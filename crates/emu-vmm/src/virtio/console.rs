@@ -84,6 +84,9 @@ impl PortBackend for Writer {
 /// before it's queued, so it never misses one however far the writer falls behind: for a reader
 /// that must see each line (emu's watch for the guest's rotation) and is cheap enough to run
 /// inline.
+///
+/// [`Spool::drain`] waits, up to a bound, for the writer to finish what's queued: a process that
+/// ends with `_exit` loses whatever is still in the queue.
 #[derive(Clone)]
 pub struct Spool {
     /// None with only a tap.
@@ -93,6 +96,15 @@ pub struct Spool {
     /// Dropped but not yet noted in the stream.
     unreported: Arc<std::sync::atomic::AtomicU64>,
     tap: Option<Arc<std::sync::Mutex<Tap>>>,
+    progress: Arc<Progress>,
+}
+
+/// How far a [`Spool`]'s writer has got: chunks queued, and chunks written (and flushed).
+#[derive(Default)]
+struct Progress {
+    queued: std::sync::atomic::AtomicU64,
+    written: std::sync::Mutex<u64>,
+    wrote: std::sync::Condvar,
 }
 
 /// Reads a [`Spool`]'s chunks inline, as they're sent.
@@ -102,8 +114,9 @@ impl Spool {
     pub fn new(name: &str, mut out: Box<dyn std::io::Write + Send>, depth: usize) -> std::io::Result<Spool> {
         use std::sync::atomic::Ordering::Relaxed;
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(depth);
-        let spool = Spool { tx: Some(tx), dropped: Default::default(), unreported: Default::default(), tap: None };
-        let unreported = spool.unreported.clone();
+        let spool =
+            Spool { tx: Some(tx), dropped: Default::default(), unreported: Default::default(), tap: None, progress: Default::default() };
+        let (unreported, progress) = (spool.unreported.clone(), spool.progress.clone());
         std::thread::Builder::new().name(name.into()).spawn(move || {
             // Writes logcat to a file: nothing in the guest waits on it.
             emu_hvf::host::set_qos(emu_hvf::host::Qos::Utility);
@@ -114,6 +127,8 @@ impl Spool {
                 }
                 // A failed write (a full disk, a closed pipe) loses that chunk, nothing more.
                 let _ = out.write_all(&chunk).and_then(|()| out.flush());
+                *progress.written.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+                progress.wrote.notify_all();
             }
         })?;
         Ok(spool)
@@ -127,7 +142,8 @@ impl Spool {
 
     /// A spool with no writer: `tap` reads every chunk, and nothing is queued or dropped.
     pub fn tap_only(tap: Tap) -> Spool {
-        Spool { tx: None, dropped: Default::default(), unreported: Default::default(), tap: None }.with_tap(tap)
+        Spool { tx: None, dropped: Default::default(), unreported: Default::default(), tap: None, progress: Default::default() }
+            .with_tap(tap)
     }
 
     /// Hands `data` to the tap, then queues it, or drops it when the queue is full or the writer
@@ -141,10 +157,24 @@ impl Spool {
             (tap.lock().unwrap_or_else(|e| e.into_inner()))(data);
         }
         let Some(tx) = &self.tx else { return };
+        // Counted before the writer can take it, so the count is never behind the chunk the
+        // writer holds (a `drain` covers it); undone when the chunk isn't queued.
+        self.progress.queued.fetch_add(1, Relaxed);
         if tx.try_send(data.to_vec()).is_err() {
+            self.progress.queued.fetch_sub(1, Relaxed);
             self.dropped.fetch_add(data.len() as u64, Relaxed);
             self.unreported.fetch_add(data.len() as u64, Relaxed);
         }
+    }
+
+    /// Waits until the writer has written every chunk queued before the call, or `bound` has
+    /// passed, so a stuck writer (a pipe nobody reads) can't hold up the caller. Whether it caught
+    /// up; a spool with only a tap always has.
+    pub fn drain(&self, bound: std::time::Duration) -> bool {
+        let target = self.progress.queued.load(std::sync::atomic::Ordering::Relaxed);
+        let written = self.progress.written.lock().unwrap_or_else(|e| e.into_inner());
+        let (written, _) = self.progress.wrote.wait_timeout_while(written, bound, |w| *w < target).unwrap_or_else(|e| e.into_inner());
+        *written >= target
     }
 
     /// Bytes dropped so far because the writer fell behind.
@@ -737,6 +767,92 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A writer that finishes every chunk at once: `drain` returns with all of them written.
+    #[test]
+    fn a_drain_writes_every_queued_chunk_when_the_writer_keeps_up() {
+        let out = Shared::default();
+        let spool = Spool::new("test-drain", Box::new(out.clone()), 1024).expect("spool");
+        let mut want = Vec::new();
+        for i in 0..500 {
+            let line = format!("line {i}\n");
+            spool.send(line.as_bytes());
+            want.extend_from_slice(line.as_bytes());
+        }
+        assert!(spool.drain(Duration::from_secs(10)), "a writer that keeps up catches up");
+        assert_eq!(spool.dropped(), 0);
+        assert_eq!(*out.0.lock().expect("buf"), want, "every chunk, in order");
+        // Nothing queued: at once.
+        assert!(spool.drain(Duration::ZERO));
+        assert!(Spool::tap_only(Box::new(|_| ())).drain(Duration::ZERO), "nothing to write");
+    }
+
+    /// A writer stuck in a write (a pipe nobody reads): `drain` gives up at its bound.
+    #[test]
+    fn a_drain_returns_at_its_bound_when_the_writer_is_stuck() {
+        struct Stuck(std::sync::mpsc::Receiver<()>);
+        impl std::io::Write for Stuck {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                // Until the test lets go (drops the sender).
+                let _ = self.0.recv();
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (release, rx) = std::sync::mpsc::channel();
+        let spool = Spool::new("test-stuck", Box::new(Stuck(rx)), 16).expect("spool");
+        for _ in 0..4 {
+            spool.send(b"held\n");
+        }
+        let bound = Duration::from_millis(200);
+        let t = Instant::now();
+        assert!(!spool.drain(bound), "still behind");
+        let took = t.elapsed();
+        assert!(took >= bound, "waited its bound: {took:?}");
+        assert!(took < Duration::from_secs(3), "and no longer: {took:?}");
+        drop(release);
+        assert!(spool.drain(Duration::from_secs(10)), "caught up once unstuck");
+    }
+
+    /// A chunk is counted before the writer can take it (#933), so the writer never holds one the
+    /// count is missing; a chunk the full queue drops isn't counted, so a drain still catches up.
+    #[test]
+    fn the_queued_count_covers_the_writers_chunk_and_skips_dropped_ones() {
+        type Seen = Arc<std::sync::OnceLock<Arc<Progress>>>;
+        struct Checked(Seen, std::sync::mpsc::Receiver<()>, Arc<std::sync::atomic::AtomicBool>);
+        impl std::io::Write for Checked {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                let p = self.0.get().expect("progress");
+                let written = *p.written.lock().expect("written");
+                if p.queued.load(std::sync::atomic::Ordering::Relaxed) <= written {
+                    self.2.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                // Held until the test lets go (drops the sender).
+                let _ = self.1.recv();
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let seen: Seen = Arc::default();
+        let uncounted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (release, rx) = std::sync::mpsc::channel();
+        let spool = Spool::new("test-count", Box::new(Checked(seen.clone(), rx, uncounted.clone())), 1).expect("spool");
+        assert!(seen.set(spool.progress.clone()).is_ok());
+        // One taken by the writer, at most one more queued; the rest dropped.
+        for _ in 0..20 {
+            spool.send(b"0123456789");
+        }
+        assert!(spool.dropped() >= 170, "the queue dropped: {}", spool.dropped());
+        let queued = spool.progress.queued.load(std::sync::atomic::Ordering::Relaxed);
+        assert!((1..=2).contains(&queued), "only what reached the queue is counted: {queued}");
+        drop(release);
+        assert!(spool.drain(Duration::from_secs(10)), "caught up: dropped chunks aren't waited for");
+        assert!(!uncounted.load(std::sync::atomic::Ordering::Relaxed), "the writer held a chunk the count missed");
     }
 
     #[test]

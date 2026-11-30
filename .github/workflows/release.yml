@@ -123,6 +123,10 @@ jobs:
           mkdir -p "dist/$name"
           cp LICENSE README.md CHANGELOG.md "dist/$name/"
           cp "target/$TARGET/dist/simee" "target/$TARGET/dist/emu" "dist/$name/"
+          # simee starts emu as `emulator/emu`, a hard link (tar keeps it one): a stock emulator
+          # run with -grpc keeps only advertisements whose executable path contains `emulator` (#984).
+          mkdir "dist/$name/emulator"
+          ln "dist/$name/emu" "dist/$name/emulator/emu"
           cd dist
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"

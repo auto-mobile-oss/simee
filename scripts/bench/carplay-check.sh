@@ -16,9 +16,11 @@
 # it and the screenshots to --out (default bench/results/carplay-<date>). Paste the rows into
 # docs/ios-versions.md ("CarPlay, per Xcode release").
 #
-# simee refuses CarPlay on an iOS 27 runtime (`sim_core::carplay::runtime_supports`); this script
-# sets SIMEE_CARPLAY_UNGATED=1 for the call so the runtime is tried anyway, since the gate is what
-# the check exists to re-test. If a release renders on iOS 27, drop the gate and update its test.
+# iOS 27 runtimes render through simee's CarPlayApp shim (`sim_core::carplay::plan`, #831), which
+# adds the method only where CarPlayApp's CarKit lacks it: on a release that fixes the bug the shim
+# does nothing, so a lit screenshot there says CarPlay works, shim or not. The Renders column says
+# which: "shim added" while the runtime still needs it, "shim not needed" once Apple fixed it (the
+# shim's log line, read from the device's log).
 #
 # CARPLAY_BOOT_WRAP, when set, is a command prefix for each boot (a host-wide boot gate, e.g.
 # "boot-slot.sh --"). Creates its own simulators and set and deletes them on exit; touches no
@@ -140,6 +142,20 @@ print("%s (%.1f%% of pixels lit)" % ("yes" if lit > 0.01 else "no", lit * 100))
 ' "$1"
 }
 
+# shim_state UDID: what the CarPlayApp shim logged on the device since `carplay on`: "shim added"
+# (the runtime still lacks -[CARSession appearancePreference]), "shim not needed" (Apple fixed it),
+# or nothing (no shim on this runtime, or no log line).
+shim_state() {
+  local lines
+  lines=$(xcrun simctl --set "$set_dir" spawn "$1" log show --last 5m --style compact \
+    --predicate 'eventMessage CONTAINS "simee-carplay-shim"' 2>/dev/null)
+  case $lines in
+    *"simee-carplay-shim: not needed"*) echo "; shim not needed (Apple fixed CarPlayApp)" ;;
+    *"simee-carplay-shim: added"*) echo "; shim added" ;;
+    *) ;;
+  esac
+}
+
 rows=""
 n=0
 while IFS=$'\t' read -r id name build dtype; do
@@ -166,7 +182,7 @@ while IFS=$'\t' read -r id name build dtype; do
   fi
   sleep "$settle"
   call=ok
-  if ! SIMEE_CARPLAY_UNGATED=1 sim carplay "$udid" on >>"$out/$short.log" 2>&1; then
+  if ! sim carplay "$udid" on >>"$out/$short.log" 2>&1; then
     call="refused: $(tail -1 "$out/$short.log" | cut -c1-120)"
   fi
   sleep "$attach_wait"
@@ -176,6 +192,7 @@ while IFS=$'\t' read -r id name build dtype; do
   else
     verdict="no (no CarPlay screenshot)"
   fi
+  verdict="$verdict$(shim_state "$udid")"
   rows="$rows| $date_s | $xcode | $name ($build), $dtype | $call | $verdict |
 "
   sim carplay "$udid" off >/dev/null 2>&1

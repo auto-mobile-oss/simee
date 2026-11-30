@@ -1,0 +1,829 @@
+//! `simee tooling ...`: the `tooling_*` methods (docs/api.md, #834). `list` is
+//! `tooling_inventory`: one line an item (kind, id, revision, size, use, references), then the AVD
+//! homes scanned and the total.
+
+use std::io::Write;
+
+use anyhow::{Context, Result};
+use clap::Subcommand;
+use serde_json::{Value, json};
+
+#[derive(Subcommand)]
+pub enum ToolingCmd {
+    /// What the Android tools take on this host: system images, simee's renderer, the SDK's own
+    /// emulator package (listed, never managed), platform-tools, .downloads, and in every known AVD
+    /// home its AVDs, orphan .avd directories and goldens, each with its size, what references it
+    /// and whether a running device uses it. Changes nothing.
+    List(ListArgs),
+    /// Which installed Android packages (system images, platform-tools, simee's renderer) have a
+    /// newer revision in Google's SDK manifests. Compares each with the newest in the channel it
+    /// was installed from, never offers a downgrade, and says how old the manifests are. Reads
+    /// the day's manifest cache (fetching a manifest older than that, never an archive) and
+    /// changes nothing else. `simee serve` runs one a day and reports only.
+    Check(CheckArgs),
+    /// The approval policy for tooling updates and cleanup: per class (download, apply, delete)
+    /// `ask` (a person says yes), `auto` (no prompt, and only with a lock file naming the exact
+    /// revisions: without one it still asks) or `never`. With no flags it prints the policy, what
+    /// each class does now, the lock's drift from what is installed, and the pins.
+    Policy(PolicyArgs),
+    /// Hold an installed package back from updates and cleanup (a system image's id,
+    /// `platform-tools`, `simee-renderer`); `--unpin` releases it; with no item, lists the pins.
+    Pin(PinArgs),
+    /// Download and unpack the newest revision of installed packages that have an update (see
+    /// `check`), beside the SDK: the installed package isn't touched. Goes through the policy's
+    /// download class: `ask` prompts (`--yes` answers it), a pin or `never` refuses, and it refuses
+    /// with the numbers when the SDK's volume lacks room. A complete stage is reused and a
+    /// partial download resumes.
+    Stage(StageArgs),
+    /// Switch staged packages in. The installed copy is kept as the package's one rollback copy
+    /// (until the next good apply, or 7 days). Never a downgrade. Refused while a running device
+    /// uses the package, unless `--when idle`, which waits for it. Goes through the policy's apply
+    /// class. Naming `simee-renderer` fetches and switches the renderer in one step.
+    Apply(ApplyArgs),
+    /// Restore a package's rollback copy: the revision before the last apply comes back, and the
+    /// installed one becomes the rollback copy. Same policy and in-use checks as `apply`.
+    Rollback(RollbackArgs),
+}
+
+/// `simee tooling stage`'s arguments.
+#[derive(clap::Args)]
+pub struct StageArgs {
+    /// Packages to stage (as `list` shows them); default: every one with an update.
+    pub items: Vec<String>,
+    /// The channel to follow for a package simee didn't install: stable (default), beta, dev or canary.
+    #[arg(long)]
+    pub channel: Option<String>,
+    /// Answer the policy's prompt: a person already agreed.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling apply`'s arguments.
+#[derive(clap::Args)]
+pub struct ApplyArgs {
+    /// Packages to apply; default: every staged one.
+    pub items: Vec<String>,
+    /// `now` (default): refuse a package a running device uses. `idle`: wait for those devices to stop.
+    #[arg(long, value_parser = ["now", "idle"])]
+    pub when: Option<String>,
+    /// How long `--when idle` waits, in seconds (default 3600, at most a day).
+    #[arg(long)]
+    pub wait_secs: Option<u64>,
+    /// Answer the policy's prompt: a person already agreed.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling rollback`'s arguments.
+#[derive(clap::Args)]
+pub struct RollbackArgs {
+    /// The package to roll back (as `list` shows it).
+    pub item: String,
+    #[arg(long, value_parser = ["now", "idle"])]
+    pub when: Option<String>,
+    #[arg(long)]
+    pub wait_secs: Option<u64>,
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling check`'s arguments.
+#[derive(clap::Args)]
+pub struct CheckArgs {
+    /// The channel to follow for a package simee didn't install: stable (default), beta, dev or canary.
+    #[arg(long)]
+    pub channel: Option<String>,
+    /// Fetch every manifest again instead of using the day's cache.
+    #[arg(long, conflicts_with = "offline")]
+    pub refresh: bool,
+    /// Read the cached manifests only: no network.
+    #[arg(long)]
+    pub offline: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling policy`'s arguments.
+#[derive(clap::Args)]
+pub struct PolicyArgs {
+    /// ask, auto or never.
+    #[arg(long)]
+    pub download: Option<String>,
+    #[arg(long)]
+    pub apply: Option<String>,
+    #[arg(long)]
+    pub delete: Option<String>,
+    /// The maintenance window for an automatic apply, HH:MM-HH:MM local time; `none` clears it.
+    #[arg(long)]
+    pub window: Option<String>,
+    /// Use this lock file instead of the default one in the state directory.
+    #[arg(long)]
+    pub lock: Option<String>,
+    /// Write the lock file from what is installed now (never over an existing one).
+    #[arg(long)]
+    pub snapshot_lock: bool,
+    /// Don't ask before setting a class to `auto`.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee tooling pin`'s arguments.
+#[derive(clap::Args)]
+pub struct PinArgs {
+    pub item: Option<String>,
+    #[arg(long)]
+    pub unpin: bool,
+    /// Don't ask before unpinning.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Asks a person a yes/no question; `None` when nobody can be asked (stdin isn't a terminal).
+pub type Ask<'a> = &'a mut dyn FnMut(&str) -> Result<Option<bool>>;
+
+/// `simee tooling list`'s arguments.
+#[derive(clap::Args)]
+pub struct ListArgs {
+    /// Only this kind: system_image, renderer, sdk_emulator, platform_tools, downloads, avd,
+    /// orphan_avd_dir, golden.
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Skip the size walk (faster on a large SDK).
+    #[arg(long)]
+    pub no_sizes: bool,
+    /// List the AVD homes recorded earlier that are gone (by default they fold into one count).
+    #[arg(long)]
+    pub missing: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
+    match command {
+        ToolingCmd::Policy(a) => policy(a, call, out, ask)?,
+        ToolingCmd::Check(CheckArgs { channel, refresh, offline, json }) => {
+            let r = call("tooling_check", json!({"channel": channel, "refresh": refresh, "offline": offline}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                print_check(&r, out)?;
+            }
+        }
+        ToolingCmd::Pin(PinArgs { item, unpin, yes, json }) => {
+            if unpin && !yes {
+                let what = item.as_deref().unwrap_or("it");
+                agree(ask, &format!("Unpin {what}? Updates and cleanup can then reach it."), "unpinning")?;
+            }
+            let r = call("tooling_pin", json!({"item": item, "unpin": unpin}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                match (item, r["changed"].as_bool()) {
+                    (Some(i), Some(true)) => writeln!(out, "{} {i}", if unpin { "unpinned" } else { "pinned" })?,
+                    (Some(i), _) => writeln!(out, "{i} was already {}", if unpin { "not pinned" } else { "pinned" })?,
+                    (None, _) => {}
+                }
+                print_pins(&r["pins"], out)?;
+            }
+        }
+        ToolingCmd::Stage(StageArgs { items, channel, yes, json }) => {
+            let params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
+            change("tooling_stage", params, yes, json, call, out, ask)?;
+        }
+        ToolingCmd::Apply(ApplyArgs { items, when, wait_secs, yes, json }) => {
+            let params = json!({"items": (!items.is_empty()).then_some(items), "when": when, "wait_secs": wait_secs});
+            change("tooling_apply", params, yes, json, call, out, ask)?;
+        }
+        ToolingCmd::Rollback(RollbackArgs { item, when, wait_secs, yes, json }) => {
+            change("tooling_rollback", json!({"item": item, "when": when, "wait_secs": wait_secs}), yes, json, call, out, ask)?;
+        }
+        ToolingCmd::List(ListArgs { kind, no_sizes, json, missing }) => {
+            let r = call("tooling_inventory", json!({"kind": kind, "sizes": !no_sizes}))?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            }
+            print_inventory(&r, missing, out)?;
+            if let Some(hint) = sim_api::update_hint() {
+                eprintln!("{hint}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs `method` (stage, apply or rollback). Without `--yes` the first call changes nothing the
+/// policy asks about; what it says needs a person's yes is shown, asked, and then done with
+/// `confirm: true` for just those packages.
+fn change(
+    method: &str,
+    mut params: Value,
+    yes: bool,
+    json: bool,
+    call: &mut dyn FnMut(&str, Value) -> Result<Value>,
+    out: &mut dyn Write,
+    ask: Ask,
+) -> Result<()> {
+    params["confirm"] = json!(yes);
+    let mut r = call(method, params.clone())?;
+    let pending: Vec<&Value> = r["results"].as_array().into_iter().flatten().filter(|i| i["status"] == "needs_confirmation").collect();
+    if !yes && !pending.is_empty() {
+        let lines: Vec<String> =
+            pending.iter().map(|i| format!("{}: {} ({})", text(&i["id"]), text(&i["would"]), text(&i["reason"]))).collect();
+        let ids: Vec<Value> = pending.iter().map(|i| i["id"].clone()).collect();
+        // What the first call did without asking stays in the output.
+        let done: Vec<Value> =
+            r["results"].as_array().into_iter().flatten().filter(|i| i["status"] != "needs_confirmation").cloned().collect();
+        agree(ask, &format!("{}\nGo ahead?", lines.join("\n")), "this change")?;
+        params["confirm"] = json!(true);
+        if method != "tooling_rollback" {
+            params["items"] = json!(ids);
+        }
+        r = call(method, params)?;
+        if let Some(results) = r["results"].as_array_mut() {
+            results.splice(0..0, done);
+        }
+    }
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else {
+        print_change(&r, out)?;
+    }
+    Ok(())
+}
+
+fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let results = r["results"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if results.is_empty() {
+        writeln!(out, "{}", r["note"].as_str().unwrap_or("nothing to do"))?;
+    }
+    for i in results {
+        let detail = match i["status"].as_str() {
+            Some("staged") => format!("r{} staged ({})", text(&i["revision"]), size(i["bytes"].as_u64().unwrap_or(0))),
+            Some("applied" | "rolled_back") => format!("{} -> {}", text(&i["from"]), text(&i["to"])),
+            _ => i["reason"].as_str().unwrap_or_default().to_owned(),
+        };
+        writeln!(out, "{:<19} {}  {detail}", text(&i["status"]), text(&i["id"]))?;
+        if let Some(by) = i["in_use_by"].as_array().filter(|b| !b.is_empty()) {
+            writeln!(out, "{:<19} in use by {}", "", by.iter().map(text).collect::<Vec<_>>().join(", "))?;
+        }
+        for n in i["notes"].as_array().into_iter().flatten() {
+            writeln!(out, "{:<19} note: {}", "", text(n))?;
+        }
+        if let Some(hint) = i["hint"].as_str().or_else(|| i["undo"].as_str()).or_else(|| i["next"].as_str()) {
+            writeln!(out, "{:<19} {hint}", "")?;
+        }
+    }
+    if let Some(p) = r["policy_note"].as_str() {
+        writeln!(out, "note: {p}")?;
+    }
+    Ok(())
+}
+
+/// A person's yes to `question`, or an error saying why not.
+fn agree(ask: Ask, question: &str, what: &str) -> Result<()> {
+    match ask(question)? {
+        Some(true) => Ok(()),
+        Some(false) => anyhow::bail!("not changed"),
+        None => anyhow::bail!("{what} needs a person's yes: run it in a terminal, or pass --yes"),
+    }
+}
+
+fn policy(a: PolicyArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
+    let PolicyArgs { download, apply, delete, window, lock, snapshot_lock, yes, json } = a;
+    // The server resolves nothing against its own directory: a relative path is this shell's.
+    let lock =
+        lock.map(|l| std::path::absolute(&l).map(|p| p.display().to_string()).with_context(|| format!("lock path '{l}'"))).transpose()?;
+    let params =
+        json!({"download": download, "apply": apply, "delete": delete, "window": window, "lock": lock, "snapshot_lock": snapshot_lock});
+    if sim_api::policy_loosens(&params) && !yes {
+        agree(
+            ask,
+            "Loosen the approval policy? Anything but `never` per class, a window, a lock file or a snapshot of one lets updates or \
+             cleanup run with less asking: with a lock file naming exact revisions, `auto` runs them without asking anyone.",
+            "loosening the policy",
+        )?;
+    }
+    let r = call("tooling_policy", params)?;
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        return Ok(());
+    }
+    print_policy(&r, out)
+}
+
+fn print_policy(r: &Value, out: &mut dyn Write) -> Result<()> {
+    for n in r["notes"].as_array().into_iter().flatten() {
+        writeln!(out, "{}", text(n))?;
+    }
+    for class in ["download", "apply", "delete"] {
+        let (set, now) = (text(&r["policy"][class]), text(&r["effective"][class]));
+        if set == now {
+            writeln!(out, "{class:<9}{set}")?;
+        } else {
+            writeln!(out, "{class:<9}{set} (asks: no usable lock file)")?;
+        }
+    }
+    writeln!(out, "{:<9}{}", "window", r["policy"]["window"].as_str().unwrap_or("none"))?;
+    let lock = &r["lock"];
+    match (lock["packages"].as_u64(), lock["error"].as_str()) {
+        (Some(n), _) => writeln!(out, "{:<9}{} ({n} packages)", "lock", text(&lock["path"]))?,
+        (None, Some(e)) => writeln!(out, "{:<9}{e}", "lock")?,
+        (None, None) => writeln!(out, "{:<9}none at {} (`simee tooling policy --snapshot-lock` writes one)", "lock", text(&lock["path"]))?,
+    }
+    for d in lock["drift"].as_array().into_iter().flatten() {
+        let have = d["installed"].as_str().map_or_else(|| "not installed".to_owned(), |v| format!("installed {v}"));
+        writeln!(out, "drift    {}  locked {}  {have}", text(&d["id"]), text(&d["locked"]))?;
+    }
+    print_pins(&r["pins"], out)?;
+    for k in ["state_error", "window_error", "note"] {
+        if let Some(n) = r[k].as_str() {
+            writeln!(out, "{k}: {n}")?;
+        }
+    }
+    Ok(())
+}
+
+/// One line a package: `id  installed -> newest (channel, size)  status`, then what the manifests
+/// were and how old.
+fn print_check(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let empty = Vec::new();
+    for i in r["items"].as_array().unwrap_or(&empty) {
+        let (id, have) = (text(&i["id"]), i["installed"].as_str().unwrap_or("unknown revision"));
+        let newest = i["newest"]["revision"].as_str();
+        let line = match (i["status"].as_str(), newest) {
+            (Some("update"), Some(n)) => {
+                let bytes = i["newest"]["archive_bytes"].as_u64().map_or(String::new(), |b| format!(", {}", size(b)));
+                format!("{id}  {have} -> {n} ({}{bytes})  update available", text(&i["newest"]["channel"]))
+            }
+            (Some("up_to_date"), _) => format!("{id}  {have}  up to date ({})", text(&i["channel"])),
+            (Some("ahead"), Some(n)) => format!("{id}  {have}  newer than {n} in {}: not downgraded", text(&i["channel"])),
+            _ => format!("{id}  {have}  unknown: {}", i["reason"].as_str().unwrap_or("no reason given")),
+        };
+        let pinned = if i["pinned"] == true { "  pinned" } else { "" };
+        let from = match i["channel_from"].as_str() {
+            Some("install") => "installed from",
+            Some(_) => "set by --channel",
+            None => "",
+        };
+        let channel = if from.is_empty() { String::new() } else { format!("  channel: {} ({from})", text(&i["channel"])) };
+        writeln!(out, "{line}{channel}{pinned}")?;
+    }
+    let n = r["updates"].as_u64().unwrap_or(0);
+    writeln!(out, "{n} update{} available", if n == 1 { "" } else { "s" })?;
+    if r["stale"] == true {
+        writeln!(out, "stale: {}", r["stale_reason"].as_str().unwrap_or("the manifests are old"))?;
+    }
+    for e in r["errors"].as_array().unwrap_or(&empty) {
+        writeln!(out, "error: {}", text(e))?;
+    }
+    if let Some(note) = r["note"].as_str() {
+        writeln!(out, "note: {note}")?;
+    }
+    Ok(())
+}
+
+fn print_pins(pins: &Value, out: &mut dyn Write) -> Result<()> {
+    let pins: Vec<String> = pins.as_array().into_iter().flatten().map(text).collect();
+    if pins.is_empty() {
+        writeln!(out, "no pins")?;
+    }
+    for p in pins {
+        writeln!(out, "pinned   {p}")?;
+    }
+    Ok(())
+}
+
+fn print_inventory(r: &Value, missing: bool, out: &mut dyn Write) -> Result<()> {
+    let empty = Vec::new();
+    if r["stock_emulators_running"] == true {
+        writeln!(out, "a stock emulator is running: images nothing here claims show `use unknown`")?;
+    }
+    for i in r["items"].as_array().unwrap_or(&empty) {
+        writeln!(out, "{}", item_line(i))?;
+    }
+    let (gone, present): (Vec<&Value>, Vec<&Value>) =
+        r["avd_homes"].as_array().unwrap_or(&empty).iter().partition(|h| h["exists"] == false);
+    for h in present {
+        writeln!(out, "AVD home {}", text(&h["path"]))?;
+    }
+    if missing {
+        for h in &gone {
+            writeln!(out, "AVD home {} (missing)", text(&h["path"]))?;
+        }
+    } else if !gone.is_empty() {
+        let n = gone.len();
+        let (noun, verb) = if n == 1 { ("home", "is") } else { ("homes", "are") };
+        writeln!(out, "{n} AVD {noun} recorded earlier {verb} gone (`simee tooling list --missing` lists them)")?;
+    }
+    if let Some(sdk) = r["sdk_root"].as_str() {
+        writeln!(out, "SDK {sdk}")?;
+    }
+    if let Some(note) = r["note"].as_str() {
+        writeln!(out, "note: {note}")?;
+    }
+    if let Some(note) = r["registry_note"].as_str() {
+        writeln!(out, "registry: {note}")?;
+    }
+    if let Some(b) = r["bytes"].as_u64() {
+        let unreferenced: u64 = r["items"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .filter(|i| matches!(i["kind"].as_str(), Some("system_image" | "orphan_avd_dir")))
+            .filter(|i| i["in_use"] == false)
+            .filter(|i| i["referenced_by"].as_array().is_none_or(Vec::is_empty))
+            .filter_map(|i| i["bytes"].as_u64())
+            .sum();
+        // Goldens are left out (nothing records what uses one) and so are images of unknown use:
+        // the total is what can be reclaimed for sure, not an upper bound.
+        writeln!(
+            out,
+            "total on disk: {}, of which unreferenced {} (idle images and orphan AVD directories; goldens and images of unknown use aren't counted)",
+            size(b),
+            size(unreferenced)
+        )?;
+    }
+    Ok(())
+}
+
+/// `kind  id  rev R  SIZE  in use (who)|idle|use unknown  N refs|unreferenced  [loaded] [not managed]`.
+fn item_line(i: &Value) -> String {
+    let mut parts = vec![text(&i["kind"]), text(&i["id"])];
+    if let Some(rev) = i["revision"].as_str() {
+        parts.push(format!("rev {rev}"));
+    }
+    if let Some(b) = i["bytes"].as_u64() {
+        parts.push(size(b));
+    }
+    parts.push(match i["in_use"].as_bool() {
+        Some(true) => {
+            let by: Vec<String> = i["in_use_by"].as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default();
+            if by.is_empty() { "in use".into() } else { format!("in use ({})", by.join(", ")) }
+        }
+        Some(false) => "idle".into(),
+        None => "use unknown".into(),
+    });
+    let refs = i["referenced_by"].as_array().map_or(0, Vec::len);
+    if matches!(i["kind"].as_str(), Some("system_image" | "golden")) || refs > 0 {
+        parts.push(if refs == 0 { "unreferenced".into() } else { format!("{refs} refs") });
+    }
+    if i["loaded"] == true {
+        parts.push("loaded".into());
+    }
+    if i["kind"] == "orphan_avd_dir" && i["empty"] == true {
+        parts.push("empty".into());
+    }
+    if i["kind"] == "sdk_emulator" {
+        parts.push("not managed".into());
+    }
+    parts.join("  ")
+}
+
+/// Bytes in decimal units, as `du -h --si` and Finder print them.
+fn size(b: u64) -> String {
+    match b {
+        b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
+        b if b >= 1_000_000 => format!("{:.1} MB", b as f64 / 1e6),
+        b if b >= 1_000 => format!("{:.1} kB", b as f64 / 1e3),
+        b => format!("{b} B"),
+    }
+}
+
+fn text(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn printed(cmd: ToolingCmd, reply: Value) -> (String, Vec<(String, Value)>) {
+        let mut calls = Vec::new();
+        let mut out = Vec::new();
+        run(
+            cmd,
+            &mut |m, p| {
+                calls.push((m.to_owned(), p));
+                Ok(reply.clone())
+            },
+            &mut out,
+            &mut |_| panic!("nothing here asks"),
+        )
+        .expect("run");
+        (String::from_utf8(out).expect("utf8"), calls)
+    }
+
+    #[test]
+    fn check_prints_each_package_and_what_it_cant_say() {
+        let reply = json!({"updates": 1, "stale": true, "stale_reason": "the manifests are 50 h old", "errors": ["x isn't cached"],
+            "items": [
+                {"id": "platform-tools", "installed": "37.0.1", "status": "update", "channel": "stable", "channel_from": "install", "pinned": false,
+                    "newest": {"revision": "37.0.3", "channel": "stable", "archive_bytes": 17_000_000}},
+                {"id": "system-images;android-34;google-xr;arm64-v8a", "installed": "8", "status": "ahead", "channel": "stable", "channel_from": "setting", "pinned": true,
+                    "newest": {"revision": "7", "channel": "stable", "archive_bytes": 1}},
+                {"id": "system-images;android-36;default;arm64-v8a", "installed": "2", "status": "unknown", "channel": "stable", "pinned": false,
+                    "reason": "no repository manifest lists it"}]});
+        let args = CheckArgs { channel: Some("beta".into()), refresh: false, offline: true, json: false };
+        let (text, calls) = printed(ToolingCmd::Check(args), reply);
+        assert_eq!(calls, [("tooling_check".to_owned(), json!({"channel": "beta", "refresh": false, "offline": true}))]);
+        assert!(
+            text.contains("platform-tools  37.0.1 -> 37.0.3 (stable, 17.0 MB)  update available  channel: stable (installed from)"),
+            "{text}"
+        );
+        assert!(text.contains("channel: stable (set by --channel)"), "{text}");
+        assert!(text.contains("8  newer than 7 in stable: not downgraded  channel: stable (set by --channel)  pinned"), "{text}");
+        assert!(text.contains("2  unknown: no repository manifest lists it"), "{text}");
+        assert!(text.contains("1 update available") && text.contains("stale: the manifests are 50 h old"), "{text}");
+        assert!(text.contains("error: x isn't cached"), "{text}");
+    }
+
+    fn policy_args() -> PolicyArgs {
+        PolicyArgs { download: None, apply: None, delete: None, window: None, lock: None, snapshot_lock: false, yes: false, json: false }
+    }
+
+    fn try_policy(a: PolicyArgs, answer: Option<bool>) -> (Result<()>, Vec<String>, Vec<String>) {
+        let (mut asked, mut calls, mut out) = (Vec::new(), Vec::new(), Vec::new());
+        let r = run(
+            ToolingCmd::Policy(a),
+            &mut |m, p| {
+                calls.push(format!("{m} {p}"));
+                Ok(json!({"policy": {"download": "auto", "apply": "ask", "delete": "never", "window": null},
+                    "effective": {"download": "ask", "apply": "ask", "delete": "never"},
+                    "lock": {"path": "/s/tooling/simee-tooling.lock", "exists": false, "packages": null}, "pins": []}))
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(answer)
+            },
+        );
+        (r, asked, calls)
+    }
+
+    #[test]
+    fn policy_asks_before_setting_auto_and_not_before_tightening() {
+        let a = PolicyArgs { download: Some("auto".into()), delete: Some("never".into()), ..policy_args() };
+        let (r, asked, calls) = try_policy(a, Some(true));
+        r.expect("agreed");
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("Loosen"), "{asked:?}");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].starts_with("tooling_policy ") && calls[0].contains(r#""download":"auto""#), "{calls:?}");
+
+        let (r, asked, calls) = try_policy(PolicyArgs { download: Some("auto".into()), ..policy_args() }, Some(false));
+        assert!(r.expect_err("declined").to_string().contains("not changed"));
+        assert_eq!((asked.len(), calls.len()), (1, 0), "a no changes nothing");
+
+        let (r, _, calls) = try_policy(PolicyArgs { download: Some("auto".into()), ..policy_args() }, None);
+        assert!(r.expect_err("no terminal").to_string().contains("--yes"));
+        assert!(calls.is_empty(), "a script without --yes sets nothing");
+
+        let (r, asked, calls) = try_policy(PolicyArgs { download: Some("auto".into()), yes: true, ..policy_args() }, None);
+        r.expect("--yes");
+        assert_eq!((asked.len(), calls.len()), (0, 1));
+
+        // Everything else that may loosen asks too: `ask` over a `never`, a window, a lock, a snapshot.
+        for a in [
+            PolicyArgs { delete: Some("ask".into()), ..policy_args() },
+            PolicyArgs { window: Some("00:00-23:59".into()), ..policy_args() },
+            PolicyArgs { lock: Some("/farm.lock".into()), ..policy_args() },
+            PolicyArgs { snapshot_lock: true, ..policy_args() },
+        ] {
+            let (r, asked, calls) = try_policy(a, None);
+            assert!(r.is_err() && asked.len() == 1 && calls.is_empty(), "loosens without a person's yes");
+        }
+        let (r, asked, calls) = try_policy(PolicyArgs { apply: Some("never".into()), window: Some("none".into()), ..policy_args() }, None);
+        r.expect("tightening");
+        assert_eq!((asked.len(), calls.len()), (0, 1));
+        let (r, asked, calls) = try_policy(policy_args(), None);
+        r.expect("read");
+        assert_eq!((asked.len(), calls.len()), (0, 1));
+    }
+
+    #[test]
+    fn a_relative_lock_path_is_made_absolute_here() {
+        let (r, _, calls) = try_policy(PolicyArgs { lock: Some("farm.lock".into()), yes: true, ..policy_args() }, None);
+        r.expect("run");
+        let sent: Value = serde_json::from_str(calls[0].trim_start_matches("tooling_policy ")).expect("params");
+        let lock = sent["lock"].as_str().expect("lock");
+        assert!(std::path::Path::new(lock).is_absolute() && lock.ends_with("farm.lock"), "{lock}");
+    }
+
+    #[test]
+    fn unpinning_asks_and_pinning_does_not() {
+        let reply = json!({"item": "platform-tools", "pinned": false, "changed": true, "pins": []});
+        let pin = |unpin, yes, answer| {
+            let (mut out, mut asked) = (Vec::new(), 0);
+            let r = run(
+                ToolingCmd::Pin(PinArgs { item: Some("platform-tools".into()), unpin, yes, json: false }),
+                &mut |_, _| Ok(reply.clone()),
+                &mut out,
+                &mut |_| {
+                    asked += 1;
+                    Ok(answer)
+                },
+            );
+            (r.is_ok(), asked)
+        };
+        assert_eq!(pin(true, false, None), (false, 1), "no terminal, no --yes");
+        assert_eq!(pin(true, false, Some(false)), (false, 1));
+        assert_eq!(pin(true, false, Some(true)), (true, 1));
+        assert_eq!(pin(true, true, None), (true, 0));
+        assert_eq!(pin(false, false, None), (true, 0), "a pin only tightens");
+    }
+
+    #[test]
+    fn policy_prints_what_each_class_does_now() {
+        let (mut out, mut ask) = (Vec::new(), |_: &str| Ok(None));
+        let r = json!({"policy": {"download": "auto", "apply": "ask", "delete": "never", "window": "02:00-04:00"},
+            "effective": {"download": "ask", "apply": "ask", "delete": "never"},
+            "lock": {"path": "/s/l.lock", "exists": true, "packages": 2, "drift": [
+                {"id": "platform-tools", "locked": "37.0.3", "installed": null, "kind": "missing"},
+                {"id": "system-images;android-36;google_apis;arm64-v8a", "locked": "6", "installed": "7", "kind": "different"}]},
+            "pins": ["platform-tools"], "note": "auto needs a lock"});
+        run(ToolingCmd::Policy(policy_args()), &mut |_, _| Ok(r.clone()), &mut out, &mut ask).expect("run");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "download auto (asks: no usable lock file)\n\
+             apply    ask\n\
+             delete   never\n\
+             window   02:00-04:00\n\
+             lock     /s/l.lock (2 packages)\n\
+             drift    platform-tools  locked 37.0.3  not installed\n\
+             drift    system-images;android-36;google_apis;arm64-v8a  locked 6  installed 7\n\
+             pinned   platform-tools\n\
+             note: auto needs a lock\n"
+        );
+    }
+
+    #[test]
+    fn pin_names_what_changed() {
+        let reply = json!({"item": "platform-tools", "pinned": true, "changed": true, "pins": ["platform-tools"]});
+        let (out, calls) =
+            printed(ToolingCmd::Pin(PinArgs { item: Some("platform-tools".into()), unpin: false, yes: false, json: false }), reply);
+        assert_eq!(out, "pinned platform-tools\npinned   platform-tools\n");
+        assert_eq!(calls, [("tooling_pin".to_owned(), json!({"item": "platform-tools", "unpin": false}))]);
+        let (out, _) = printed(ToolingCmd::Pin(PinArgs { item: None, unpin: false, yes: false, json: false }), json!({"pins": []}));
+        assert_eq!(out, "no pins\n");
+    }
+
+    #[test]
+    fn list_prints_a_line_an_item_then_homes_and_total() {
+        let reply = json!({
+            "sdk_root": "/sdk",
+            "avd_homes": [{"path": "/home/.android/avd", "sources": ["env"], "exists": true}, {"path": "/lane", "sources": ["registry"], "exists": false}],
+            "items": [
+                {"kind": "system_image", "id": "system-images;android-36;google_apis;arm64-v8a", "revision": "6", "bytes": 4_300_000_000u64,
+                 "in_use": true, "in_use_by": ["emulator-5554"], "referenced_by": [{"kind": "avd", "id": "pixel"}, {"kind": "golden", "id": "g"}]},
+                {"kind": "system_image", "id": "system-images;android-35;default;arm64-v8a", "revision": "2", "bytes": 2_000_000,
+                 "in_use": false, "in_use_by": [], "referenced_by": []},
+                {"kind": "system_image", "id": "system-images;android-34;default;arm64-v8a", "bytes": 1_000_000, "in_use": null, "in_use_by": [], "referenced_by": []},
+                {"kind": "golden", "id": "g", "bytes": 3_000_000, "in_use": false, "in_use_by": [], "referenced_by": []},
+                {"kind": "sdk_emulator", "id": "emulator", "revision": "37.2.13", "in_use": false, "in_use_by": [], "referenced_by": [], "loaded": true},
+                {"kind": "platform_tools", "id": "platform-tools", "revision": "37.0.3", "bytes": 512, "in_use": null, "in_use_by": [], "referenced_by": []},
+                {"kind": "orphan_avd_dir", "id": "gone.avd", "bytes": 4096, "in_use": false, "in_use_by": [], "referenced_by": [], "empty": true}
+            ],
+            "bytes": 4_302_004_608u64
+        });
+        let (out, calls) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: false, json: false, missing: false }), reply);
+        assert_eq!(calls, [("tooling_inventory".to_owned(), json!({"kind": null, "sizes": true}))]);
+        assert_eq!(
+            out,
+            "system_image  system-images;android-36;google_apis;arm64-v8a  rev 6  4.3 GB  in use (emulator-5554)  2 refs\n\
+             system_image  system-images;android-35;default;arm64-v8a  rev 2  2.0 MB  idle  unreferenced\n\
+             system_image  system-images;android-34;default;arm64-v8a  1.0 MB  use unknown  unreferenced\n\
+             golden  g  3.0 MB  idle  unreferenced\n\
+             sdk_emulator  emulator  rev 37.2.13  idle  loaded  not managed\n\
+             platform_tools  platform-tools  rev 37.0.3  512 B  use unknown\n\
+             orphan_avd_dir  gone.avd  4.1 kB  idle  empty\n\
+             AVD home /home/.android/avd\n\
+             1 AVD home recorded earlier is gone (`simee tooling list --missing` lists them)\n\
+             SDK /sdk\n\
+             total on disk: 4.3 GB, of which unreferenced 2.0 MB (idle images and orphan AVD directories; goldens and images of unknown use aren't counted)\n"
+        );
+    }
+
+    #[test]
+    fn missing_lists_gone_homes_and_the_stock_note_comes_first() {
+        let reply = json!({
+            "avd_homes": [{"path": "/a", "exists": false}, {"path": "/b", "exists": false}],
+            "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": null, "referenced_by": []}],
+            "stock_emulators_running": true
+        });
+        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: false }), reply.clone());
+        assert!(out.starts_with("a stock emulator is running"), "{out}");
+        assert!(out.contains("2 AVD homes recorded earlier are gone"), "{out}");
+        assert!(!out.contains("(missing)"), "{out}");
+        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: true }), reply);
+        assert!(out.contains("AVD home /a (missing)\nAVD home /b (missing)\n"), "{out}");
+        assert!(!out.contains("recorded earlier"), "{out}");
+    }
+
+    #[test]
+    fn list_passes_kind_and_no_sizes_and_prints_json() {
+        let reply = json!({"items": [], "avd_homes": []});
+        let (out, calls) =
+            printed(ToolingCmd::List(ListArgs { kind: Some("golden".into()), no_sizes: true, json: true, missing: false }), reply.clone());
+        assert_eq!(calls[0].1, json!({"kind": "golden", "sizes": false}));
+        assert_eq!(serde_json::from_str::<Value>(&out).expect("json"), reply);
+    }
+
+    #[test]
+    fn list_prints_the_registry_note_and_the_stock_emulator_warning() {
+        let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true});
+        let (out, _) = printed(ToolingCmd::List(ListArgs { kind: None, no_sizes: true, json: false, missing: false }), reply);
+        assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");
+        assert!(out.contains("a stock emulator is running"), "{out}");
+    }
+
+    /// What a call returns, as the server shapes it.
+    fn ask_reply() -> Value {
+        json!({"method": "tooling_stage", "needs_confirmation": true, "results": [
+            {"id": "platform-tools", "status": "needs_confirmation", "would": "download 17.0 MB", "reason": "the policy asks a person first"}]})
+    }
+
+    #[test]
+    fn a_stage_that_needs_a_yes_asks_then_repeats_with_confirm_for_just_those_items() {
+        let staged = json!({"needs_confirmation": false, "results": [
+            {"id": "platform-tools", "status": "staged", "revision": "37.0.3", "bytes": 17_000_000, "next": "`tooling_apply` switches it in"}]});
+        let mut calls = Vec::new();
+        let mut out = Vec::new();
+        let mut asked = Vec::new();
+        run(
+            ToolingCmd::Stage(StageArgs { items: vec![], channel: None, yes: false, json: false }),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p.clone()));
+                Ok(if p["confirm"] == true { staged.clone() } else { ask_reply() })
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            (calls[0].1["confirm"].clone(), calls[1].1["confirm"].clone(), calls[1].1["items"].clone()),
+            (json!(false), json!(true), json!(["platform-tools"]))
+        );
+        assert!(asked[0].contains("platform-tools: download 17.0 MB") && asked[0].contains("Go ahead?"), "{asked:?}");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("staged") && text.contains("r37.0.3 staged (17.0 MB)"), "{text}");
+    }
+
+    #[test]
+    fn a_no_changes_nothing_and_yes_never_asks() {
+        let mut calls = 0;
+        let mut out = Vec::new();
+        let e = run(
+            ToolingCmd::Stage(StageArgs { items: vec![], channel: None, yes: false, json: false }),
+            &mut |_, _| {
+                calls += 1;
+                Ok(ask_reply())
+            },
+            &mut out,
+            &mut |_| Ok(Some(false)),
+        )
+        .expect_err("declined");
+        assert_eq!((e.to_string(), calls), ("not changed".to_owned(), 1));
+        let mut out = Vec::new();
+        run(
+            ToolingCmd::Apply(ApplyArgs { items: vec!["platform-tools".into()], when: Some("idle".into()), wait_secs: Some(60), yes: true, json: false }),
+            &mut |m, p| {
+                assert_eq!(m, "tooling_apply");
+                assert_eq!((p["confirm"].clone(), p["when"].clone(), p["wait_secs"].clone()), (json!(true), json!("idle"), json!(60)));
+                Ok(json!({"results": [{"id": "platform-tools", "status": "busy", "reason": "in use by emulator-5554", "in_use_by": ["emulator-5554"],
+                    "hint": "stop those devices"}]}))
+            },
+            &mut out,
+            &mut |_| panic!("--yes asks nothing"),
+        )
+        .expect("run");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("busy") && text.contains("in use by emulator-5554") && text.contains("stop those devices"), "{text}");
+    }
+
+    #[test]
+    fn a_rollback_names_the_item_and_prints_both_revisions() {
+        let reply = json!({"results": [{"id": "platform-tools", "status": "rolled_back", "from": "37.0.3", "to": "36"}]});
+        let (out, calls) = printed(
+            ToolingCmd::Rollback(RollbackArgs { item: "platform-tools".into(), when: None, wait_secs: None, yes: true, json: false }),
+            reply,
+        );
+        assert_eq!(calls[0].0, "tooling_rollback");
+        assert_eq!(calls[0].1["item"], "platform-tools");
+        assert!(out.contains("rolled_back") && out.contains("37.0.3 -> 36"), "{out}");
+    }
+}

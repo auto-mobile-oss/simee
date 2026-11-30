@@ -20,6 +20,7 @@ sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
 sim-debug = { package = "simee-debug", path = "../crates/sim-debug" }
 sim-api = { package = "simee-api", path = "../crates/sim-api" }
+sim-camera = { package = "simee-camera", path = "../crates/sim-camera" }
 sim-android = { package = "simee-android", path = "../crates/sim-android" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
 serde = "1"
@@ -31,7 +32,12 @@ signal-hook = { version = "0.4.6", default-features = false, features = ["iterat
 # device. Rune doesn't re-export wgpu: this is the version and features Rune already builds, so
 # it adds no crate (its backends come from Rune's per-target features). Bump it with Rune's.
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"] }
-rune = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
+
+# HTTPS inspection (#182) behind the Network section's Inspect HTTPS: sim-api's `inspect`, which
+# builds aws-lc's C. On for every desktop target, Linux included (#714).
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
 
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).
@@ -44,14 +50,14 @@ tooling = ["rune/tooling"]
 # Rune doesn't propagate its patches; apps must repeat them at the same rev. Bump all of these
 # together with `rune` above.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "e08594ce74a1e9100e5842ab44be0ec5794a76c3" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
 
 # `deny`, not `forbid`: only `src/surface.rs` (the zero-copy IOSurface bridge) opts back in.
 [lints.rust]
@@ -112,6 +118,10 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-hvf]
 opt-level = 0
+[profile.ci.package.simee-emu-sdk]
+opt-level = 0
+[profile.ci.package.simee-emu-sparse]
+opt-level = 0
 [profile.ci.package.simee-encode]
 opt-level = 0
 [profile.ci.package.simee-host]
@@ -119,4 +129,6 @@ opt-level = 0
 [profile.ci.package.simee-netshape]
 opt-level = 0
 [profile.ci.package.simee-rtc]
+opt-level = 0
+[profile.ci.package.simee-winpipe]
 opt-level = 0

@@ -1063,7 +1063,7 @@ fn response_lines_are_pinned_byte_for_byte() {
     let (tx, rx) = channel::<String>();
     let tx = Mutex::new(tx);
     let sink: Sink = Arc::new(move |line| drop(tx.lock().expect("tx").send(line)));
-    let meta = format!(r#"{{"{META_VERSION}":"{MODERN}"}}"#);
+    let meta = format!(r#"{{"{META_VERSION}":"{MODERN}","{META_CLIENT_CAPS}":{{}}}}"#);
     let input = [
         format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"screen","arguments":{{"device":"phone"}},"_meta":{meta}}}}}"#),
         format!(r#"{{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{{"name":"tap","arguments":{{"x":1,"y":2}},"_meta":{meta}}}}}"#),

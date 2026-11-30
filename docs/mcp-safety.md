@@ -8,9 +8,9 @@ all of it is on without a flag except the limits on devices and tools, which you
 
 | Default | What it does | How to change it |
 | --- | --- | --- |
-| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it and a `console` command that stops the emulator or deletes a snapshot | Add tools with `confirm` in the policy file. Nothing turns it off |
+| Destructive tools confirm | `delete`, `erase`, `kill`, `clear_container`, `reset_keychain`, `rm`, `uninstall`, `prefs_delete`, `unlink`, `network_inspect`, `cert_install`, `cert_remove`, `perf_record_delete`, `perf_retention`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, and `shutdown` of a device this client didn't boot ask a person first, as do a `prefs_batch` with a delete in it, a `console` command that stops the emulator or deletes a snapshot, a `network_flows` with `reveal: true`, a `network_har` with `bodies: true` or `reveal: true`, and a `farm_ceiling` that sets the ceiling from a client limited to some devices | Add tools with `confirm` in the policy file. Nothing turns it off |
 | Boots are admitted | `boot`, `boot_many`, `create` and `clone` fail fast, with the verdict, when the host can't take another device | `--admission ignore` |
-| Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log` |
+| Calls are audited | Every `tools/call` is a line in `mcp-audit.log` in simee's state directory | `--audit-log PATH`, `--no-audit-log`, `SIMEE_MCP_AUDIT_DIR` (the log's directory), `SIMEE_STATE_DIR` |
 | No limits on devices or tools | A client may touch any device and use the toolsets the server serves | `--allow-device`, `--created-devices-only`, `--read-only`, `--policy FILE` |
 
 The rules apply to MCP only. `simee call`, the socket API and the CLI are the user's own hands and
@@ -77,13 +77,21 @@ matches through, so a name `emu` accepts for a deletion can't be one this layer 
 | `unlink` | Unpairs a watch, which CoreSimulator may shut down and erase as it does |
 | `shutdown`, and `console` with `kill`, `crash` or `avd stop` | Stops a device. Not asked for one this client booted |
 | `console` with `avd snapshot del` or `delete` | A snapshot's data. Always asked, also for a device this client booted |
+| `network_inspect` (on or off) | Adds this host's simee root CA to the device and decrypts its HTTPS (or takes both away) |
+| `cert_install`, `cert_remove` | Adds a root CA to the device (on Android, by default to the system store every app trusts, until reboot), so whoever holds its key can read and change the device's TLS; or takes one away. The `cert_install` prompt names the CA: its subject, SHA-256 and target store, parsed from the PEM |
+| `perf_record_delete`, `perf_retention` | A performance record and its artifact (a trace, a heap dump), or whatever a shorter retention drops: `records_gb: 0` deletes every record. Asked on every call, a read of the retention too |
+| `tooling_stage`, `tooling_apply`, `tooling_rollback` | Download a package update (gigabytes for a system image) into the SDK's download area, switch it in over the installed one, or restore the rollback copy. Asked on every call, whatever the tooling policy says: the policy's `ask` needs a person's yes, which this confirmation is, and the call then runs with `confirm: true` (a client's own `confirm` is replaced, never forwarded). A switch is refused while a running device uses the package, with `when: idle` it waits; a pin or `never` refuses whatever was confirmed. A read-only client can make none of them |
+| `farm_ceiling` with a `ceiling`, from a client limited to some devices | The farm's ceiling holds every boot of this user's simee processes on the host, not only this client's devices. A read of the ceiling doesn't ask, nor does a client allowed every device |
+| `tooling_policy` unless it only tightens, and `tooling_pin` with `unpin` | Loosens the approval policy. Anything but a class set to `never` or a cleared window may: `auto` (updates or cleanup of that class then run without asking anyone, once a lock file names the exact revisions), `ask` (lifts a `never`), a `window` (an apply may then run while a device uses the target), a `lock` file or `snapshot_lock` (what lets `auto` take effect), and an unpin (updates and cleanup can reach the package again). A read of the policy, a pin, and a pure tightening don't ask. A read-only client can set none of them |
+| `network_flows` with `reveal: true` | Returns decrypted bodies and credential headers (`Authorization`, `Cookie`, `Set-Cookie`, API keys) as sent. Not a read: a read-only client is refused it. Without `reveal`, a listing has those headers as `[redacted]` and no bodies, and is a read |
+| `network_har` with `bodies: true` or `reveal: true` | Writes decrypted bodies, or credential headers as sent, to a HAR file on the host (mode 0600; Windows has no modes, so the file has its directory's access). Without them the file has those headers as `[redacted]` and no bodies, and isn't asked about; a read-only client can't write one either way |
 
 | Doesn't confirm | Why not, and what to do |
 | --- | --- |
 | `write`, `defaults_write`, `prefs_write`, and a `prefs_batch` that only sets | They replace a value with another: the work of a test run, which an agent does constantly. Add them to `confirm` for a client that shouldn't |
 | `exec`, `launch`, `push`, `notify`, `network_shape`, the rest of `console` | They run code or change state, but delete nothing by themselves. `exec` can do anything its program can: put it in `confirm`, or out of the client's toolsets, where that matters |
 | `terminate`, `stream_stop`, `camera_unlink` | They stop something that starts again |
-| `export`, `audio_capture_start` | They write a file on the host where the caller says. The policy has no path rules yet |
+| `export`, `audio_capture_start`, `network_har` without `bodies` or `reveal` | They write a file on the host where the caller says (`network_har` replaces a file already there; its tool is marked destructive). The policy has no path rules yet |
 
 ## Which devices and tools a client may use
 
@@ -195,9 +203,20 @@ a loaded host by not asking:
 
 ## The audit log
 
-Every `tools/call` is one JSON line in `mcp-audit.log` in simee's state directory (`$SIMEE_STATE_DIR`,
-else `~/Library/Application Support/simee` on macOS and `$XDG_STATE_HOME/simee` or
-`~/.local/state/simee` elsewhere), or in `--audit-log PATH`:
+Every `tools/call` is one JSON line in `mcp-audit.log`. The first of these that is set says where:
+
+1. `--audit-log PATH` (that file; `--no-audit-log` keeps none);
+2. `$SIMEE_MCP_AUDIT_DIR` (`mcp-audit.log` in that directory, which moves the log alone);
+3. `$SIMEE_STATE_DIR` (simee's state directory, which moves the token, the certificate and the
+   other state too);
+4. `~/Library/Application Support/simee` on macOS, `$XDG_STATE_HOME/simee` or
+   `~/.local/state/simee` elsewhere.
+
+An empty variable counts as unset. `$SIMEE_MCP_AUDIT_DIR` must be an absolute path (a relative one
+follows the MCP client's working directory, so the server refuses it at start-up). A directory that
+exists must be owned by you and not writable by its group or others, or the server refuses it and
+says to `chmod 700` it; one that doesn't exist is created 0700. `simee mcp-audit` reads from the same place. Set one of them in
+test and smoke runs, so their calls stay out of the user's own log. One call's line:
 
 ```json
 {"ts_ms":1795830000123,"client":"claude-code","tool":"erase","args":{"device":"ci-1","confirm":true},"status":"ok","duration_ms":4120}
@@ -215,7 +234,7 @@ else `~/Library/Application Support/simee` on macOS and `$XDG_STATE_HOME/simee` 
 
 A task (a `boot` for a client with the tasks extension) is logged when it ends, as it ended. A call
 for a tool that doesn't exist is logged as refused with the name the client gave.
-
+**Redaction** (the rules are `sim_core::redact`, which a recording's export shares). Before a line is written:
 **Redaction.** Before a line is written:
 
 - a value whose key contains `password`, `passwd`, `passcode`, `secret`, `token`, `apikey`,
@@ -232,7 +251,8 @@ look like one (`curl -u me:hunter2`) is logged as written. Don't put credentials
 
 **Size and files.** The log is capped at `--audit-max-bytes` (8 MiB): past it, `mcp-audit.log`
 becomes `mcp-audit.log.1`, the older files move up one, and the oldest of the three kept is deleted,
-so the history is at most four times the cap. Each file is mode 0600 in a directory made 0700, a link
+so the history is at most four times the cap. Each file is mode 0600 (in a directory the server creates, made 0700; an existing
+`$SIMEE_MCP_AUDIT_DIR` is checked as above, and any other existing directory is used as it is), a link
 in the log's place is refused, and an existing file with looser permissions is tightened. A line is
 one append, so servers sharing a file don't tear each other's lines (they can race at a rotation: give
 each its own `--audit-log` for a clean history). The server won't start if it can't open the log.

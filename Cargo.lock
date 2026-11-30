@@ -722,6 +722,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "doctest-file"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2db04e74f0a9a93103b50e90b96024c9b2bdca8bce6a632ec71b88736d3d359"
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -975,6 +981,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "http"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
+dependencies = [
+ "bytes",
+ "itoa",
+]
+
+[[package]]
+name = "httparse"
+version = "1.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1002,6 +1024,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "interprocess"
+version = "2.4.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a50ad48c57a73eb3e157c55c3bf6a35cbc9c57b4ebc177d24a92b02de884388d"
+dependencies = [
+ "doctest-file",
+ "libc",
+ "recvmsg",
+ "widestring",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1090,6 +1125,12 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "js-sys"
@@ -1690,12 +1731,17 @@ checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
 dependencies = [
  "aws-lc-rs",
  "pem",
- "ring",
  "rustls-pki-types",
  "time",
  "x509-parser",
  "yasna",
 ]
+
+[[package]]
+name = "recvmsg"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3edd4d5d42c92f0a659926464d4cce56b562761267ecf0f469d85b7de384175"
 
 [[package]]
 name = "rfc6979"
@@ -1773,8 +1819,8 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "aws-lc-rs",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -1796,6 +1842,7 @@ version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted 0.9.0",
@@ -2037,6 +2084,7 @@ dependencies = [
  "simee-emu-avd",
  "simee-host",
  "simee-mcp",
+ "simee-winpipe",
  "toml_edit",
 ]
 
@@ -2044,6 +2092,7 @@ dependencies = [
 name = "simee-android"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "png",
  "simee-core",
  "simee-coresim",
@@ -2056,6 +2105,7 @@ name = "simee-api"
 version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
+ "interprocess",
  "rustix",
  "serde",
  "serde_json",
@@ -2068,10 +2118,13 @@ dependencies = [
  "simee-coresim",
  "simee-debug",
  "simee-emu-avd",
+ "simee-emu-sdk",
  "simee-encode",
  "simee-host",
  "simee-netshape",
  "simee-rtc",
+ "simee-winpipe",
+ "widestring",
 ]
 
 [[package]]
@@ -2106,6 +2159,7 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-foundation",
+ "openh264",
  "png",
  "qrcodegen",
  "serde",
@@ -2119,10 +2173,15 @@ dependencies = [
 name = "simee-core"
 version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
  "getrandom 0.4.3",
+ "jpeg-encoder",
  "png",
+ "roxmltree",
  "serde",
  "serde_json",
+ "sha2",
+ "toml_edit",
 ]
 
 [[package]]
@@ -2143,6 +2202,7 @@ name = "simee-debug"
 version = "0.2.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2232,10 +2292,21 @@ version = "0.2.0"
 dependencies = [
  "flate2",
  "roxmltree",
+ "serde",
+ "serde_json",
  "sha1_smol",
+ "sha2",
  "simee-core",
- "simee-emu-hvf",
+ "simee-emu-sparse",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simee-emu-sparse"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "rustix",
 ]
 
 [[package]]
@@ -2252,6 +2323,8 @@ dependencies = [
  "simee-emu-fdt",
  "simee-emu-gfxstream",
  "simee-emu-hvf",
+ "simee-emu-kvm",
+ "simee-emu-sparse",
  "smoltcp",
  "thiserror 2.0.21",
 ]
@@ -2280,12 +2353,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-hostclock"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "rustix",
+]
+
+[[package]]
 name = "simee-mcp"
 version = "0.2.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.23.1",
  "rcgen",
- "ring",
  "rustix",
  "rustls",
  "serde_json",
@@ -2299,7 +2380,15 @@ dependencies = [
 name = "simee-netshape"
 version = "0.2.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "flate2",
+ "rcgen",
+ "rustls",
  "serde",
+ "serde_json",
+ "simee-core",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2307,6 +2396,26 @@ name = "simee-rtc"
 version = "0.2.0"
 dependencies = [
  "str0m",
+]
+
+[[package]]
+name = "simee-whep-tests"
+version = "0.2.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "simee-core",
+ "simee-emu-avd",
+ "simee-encode",
+ "simee-rtc",
+ "tungstenite",
+]
+
+[[package]]
+name = "simee-winpipe"
+version = "0.2.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2615,6 +2724,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.10.4",
+ "sha1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2747,6 +2872,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "wide"
 version = "1.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2755,6 +2889,12 @@ dependencies = [
  "bytemuck",
  "safe_arch",
 ]
+
+[[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
 
 [[package]]
 name = "winapi-util"
@@ -3020,7 +3160,6 @@ dependencies = [
  "lazy_static",
  "nom 7.1.3",
  "oid-registry",
- "ring",
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",

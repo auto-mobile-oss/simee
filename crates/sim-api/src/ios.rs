@@ -19,26 +19,28 @@ use sim_core::hid::{Button, KeyEvent, key_events};
 use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
+use sim_core::rotation::Rotation;
 use sim_core::shot::{Lookup, ShotCache};
 use sim_core::worker::Workers;
 use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, StatusBar, WatchGesture};
 
 use crate::params::{
     PointerRequest, button, crown_delta, display, err, need_bool, need_f64, need_str, opt_bool, opt_edge, opt_form_factor, opt_orientation,
-    opt_u64, pairs, pencil_samples, png_result, pointer_request, remote_swipe_samples, screenshot_result, str_param, strings,
+    opt_u64, pairs, pencil_samples, png_result, pointer_request, remote_swipe_samples, screenshot_result, shot_shape, str_param, strings,
     swipe_samples, tap_samples, touch_sample,
 };
 // The settle rule, its options and a result's load figures: shared with Android's `settle`.
 pub(crate) use crate::settle::options as settle_options;
 use crate::settle::{not_settled, put_load, round, rule as settle_rule};
 
-/// Shaping proxies, one per device, owned by this (long-running) process.
-static PROXIES: std::sync::Mutex<Option<std::collections::HashMap<String, sim_netshape::proxy::Proxy>>> = std::sync::Mutex::new(None);
+mod park;
+pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
+#[cfg(test)]
+pub(crate) use park::{park_options, unpark_options};
 
-fn with_proxies<T>(f: impl FnOnce(&mut std::collections::HashMap<String, sim_netshape::proxy::Proxy>) -> T) -> T {
-    let mut guard = PROXIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    f(guard.get_or_insert_with(Default::default))
-}
+// Shaping proxies, one per device, owned by this (long-running) process: shared with Android's
+// inspection proxies.
+use crate::inspect::with_proxies;
 
 /// A local port nothing listens on.
 fn closed_port() -> Result<u16, String> {
@@ -99,6 +101,342 @@ fn device_proxy(device: &Device, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// The device's trust store, where trustd keeps the roots a user (or `simctl keychain
+/// add-root-cert`) added: one row per certificate, keyed by its SHA-256.
+fn trust_store(device: &Device) -> std::path::PathBuf {
+    Path::new(&device.data_path()).join("private/var/protected/trustd/private/TrustStore.sqlite3")
+}
+
+/// `network_inspect {on: true}` on iOS: the device's shaping proxy (started and set in its
+/// `configd_sim` when shaping hasn't already) gets an inspector, and the device trusts the simee
+/// CA as a root (`simctl keychain add-root-cert`, given the certificate this process signs with).
+/// The device's record is written before each change; anything that fails undoes what came
+/// before.
+fn inspect_on(d: &Device, p: &Value) -> Result<Value, String> {
+    let limit = crate::inspect::body_limit(p)?;
+    #[cfg(not(feature = "inspect"))]
+    {
+        let _ = (d, limit);
+        Err(crate::inspect::unavailable())
+    }
+    #[cfg(feature = "inspect")]
+    {
+        if d.state() != DeviceState::Booted {
+            return Err("boot the device first: inspection changes its trust store and proxy live".into());
+        }
+        let udid = d.info().udid;
+        let ca = crate::inspect::ca()?;
+        let path = match sim_netshape::profile_path(&udid) {
+            p if p.is_file() => p,
+            _ => sim_netshape::write_profile(&udid, &sim_netshape::Profile::default())?,
+        };
+        // The certificate the device is given, from the CA this process signs with, and its
+        // SHA-256 read from that very file.
+        let (cert, sha) = crate::inspect::stage_cert(&udid, ca.pem())?;
+        let staged = Staged(&cert);
+        let (port, started) = with_proxies(|m| -> Result<(u16, bool), String> {
+            if let Some(px) = m.get(&udid) {
+                return Ok((px.port, false));
+            }
+            let px = sim_netshape::proxy::Proxy::start(path).map_err(err)?;
+            let port = px.port;
+            m.insert(udid.clone(), px);
+            Ok((port, true))
+        })?;
+        // What an earlier process left recorded stays recorded if this fails.
+        let prior = crate::inspect::read_record(&udid);
+        let mut rec = crate::inspect::Record::begin(&udid, "ios", &udid);
+        rec.proxy_port = Some(port);
+        rec.device_proxy |= started;
+        let undo = |also_trust: bool| {
+            crate::inspect::stop(&udid);
+            if also_trust {
+                let _ = keychain_distrust(d, &sha);
+            }
+            if started {
+                let _ = device_proxy(d, &["clear"]);
+                with_proxies(|m| m.remove(&udid));
+                crate::inspect::set_owned(&udid, false);
+            }
+            crate::inspect::restore_record(&udid, prior.as_ref());
+        };
+        if started {
+            crate::inspect::set_owned(&udid, true);
+            if let Err(e) = crate::inspect::write_record(&udid, &rec) {
+                undo(false);
+                return Err(e);
+            }
+            let target = if sim_netshape::read_profile(&udid).offline { closed_port()? } else { port };
+            if let Err(e) = device_proxy(d, &["set", "127.0.0.1", &target.to_string()]) {
+                undo(false);
+                return Err(e);
+            }
+        }
+        if let Err(e) = crate::inspect::start(&udid, ca.clone(), limit) {
+            undo(false);
+            return Err(e);
+        }
+        // Written before the device trusts it, so a crash from here on leaves a record to undo.
+        rec.add_sha(&sha);
+        if let Err(e) = crate::inspect::write_record(&udid, &rec).and_then(|()| keychain_trust(d, &cert)) {
+            undo(true);
+            return Err(e);
+        }
+        drop(staged);
+        Ok(json!({"inspecting": true, "proxy_port": port, "ca": crate::inspect::ca_info(&ca), "trust": "keychain", "body_limit": limit}))
+    }
+}
+
+/// A file removed when this drops: the certificate staged for `simctl`.
+#[cfg(feature = "inspect")]
+struct Staged<'a>(&'a Path);
+
+#[cfg(feature = "inspect")]
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
+/// `network_inspect {on: false}` on iOS: the proxy stops decrypting (its live connections close),
+/// every simee CA the device's record lists (and the one this host has now) leaves the device's
+/// trust store, and a proxy only inspection started stops, the device's proxy setting cleared.
+/// The record makes this work from any process: after one that inspected exited, the device
+/// still trusted its CA and pointed at its proxy. Every step runs; the first failure is reported
+/// after, and the record stays until all of it is undone.
+fn inspect_off(d: &Device) -> Result<Value, String> {
+    let udid = d.info().udid;
+    let was = crate::inspect::stop(&udid);
+    let rec = crate::inspect::read_record(&udid);
+    let mut failures: Vec<String> = Vec::new();
+    let mut removed = false;
+    let mut left: Vec<String> = Vec::new();
+    for sha in crate::inspect::known_shas(rec.as_ref()) {
+        match keychain_distrust(d, &sha) {
+            Ok(r) => removed |= r,
+            Err(e) => {
+                failures.push(e);
+                left.push(sha);
+            }
+        }
+    }
+    let ours = with_proxies(|m| m.contains_key(&udid));
+    // The device's proxy setting: this process's own inspection proxy, or one a process that
+    // exited set for inspection (nothing serves it now).
+    let mut cleared = false;
+    if crate::inspect::owned(&udid) || (!ours && rec.as_ref().is_some_and(|r| r.device_proxy)) {
+        match device_proxy(d, &["clear"]) {
+            Ok(()) => cleared = true,
+            Err(e) => failures.push(e),
+        }
+        if crate::inspect::owned(&udid) {
+            with_proxies(|m| m.remove(&udid));
+        }
+        crate::inspect::set_owned(&udid, false);
+    }
+    match (&rec, left.is_empty() && failures.is_empty()) {
+        (_, true) => crate::inspect::remove_record(&udid),
+        (Some(r), false) => {
+            let _ = crate::inspect::write_record(&udid, &crate::inspect::Record { ca_sha256: left, ..r.clone() });
+        }
+        (None, false) => {}
+    }
+    if !failures.is_empty() {
+        return Err(format!("network_inspect off: {}", failures.join("; ")));
+    }
+    Ok(json!({"inspecting": false, "was_inspecting": was, "ca_removed": removed, "proxy_cleared": cleared,
+        "recovered": rec.is_some() && !was}))
+}
+
+/// Adds the CA at `cert` to the device's trusted roots, through `simctl` (in the device's own set).
+fn keychain_trust(d: &Device, cert: &Path) -> Result<(), String> {
+    let data = d.data_path();
+    let mut cmd = sim_core::xcode_host::xcrun();
+    cmd.arg("simctl");
+    if let Some(set) = Path::new(&data).parent().and_then(Path::parent) {
+        cmd.arg("--set").arg(set);
+    }
+    let out = cmd.args(["keychain", &d.info().udid, "add-root-cert"]).arg(cert).output().map_err(|e| format!("xcrun simctl: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("simctl keychain add-root-cert: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+/// A SHA-256 as the trust store's SQL compares it, or why it isn't one.
+fn sha_hex(sha256: &str) -> Result<String, String> {
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("not a SHA-256".into());
+    }
+    Ok(sha256.to_ascii_uppercase())
+}
+
+/// Removes the root with SHA-256 `sha256` (hex) from the device's trust store, and restarts trustd
+/// so it forgets it when a row went; whether one did. `simctl keychain` can add a root but not
+/// remove one.
+fn keychain_distrust(d: &Device, sha256: &str) -> Result<bool, String> {
+    let hex = sha_hex(sha256)?;
+    let db = trust_store(d);
+    if !db.is_file() {
+        return Ok(false);
+    }
+    let sql = format!(
+        "DELETE FROM tsettings WHERE hex(sha256) = '{hex}'; SELECT changes(); SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';"
+    );
+    let out = trust_store_sql(&db, false).arg(sql).output().map_err(|e| format!("sqlite3: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().map(str::trim);
+    let (changed, left) = (lines.next().unwrap_or("0"), lines.next().unwrap_or("1"));
+    if !out.status.success() || left != "0" {
+        return Err(format!(
+            "removing the root with SHA-256 {sha256} from {}: {}",
+            db.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    // trustd caches the store: a restart reads it again.
+    if changed != "0" && d.state() == DeviceState::Booted {
+        let _ = d.exec("launchctl", &["kickstart".to_owned(), "-k".to_owned(), "system/com.apple.trustd".to_owned()], &[]);
+    }
+    Ok(changed != "0")
+}
+
+/// How long a statement on the trust store waits for trustd's lock: a booted device's trustd holds
+/// the database open and writes to it, and without a wait a read or delete then fails with
+/// `database is locked`.
+const TRUST_STORE_BUSY_MS: u32 = 5000;
+
+/// `sqlite3` on the trust store `db` (read-only or not), waiting out trustd's lock; the SQL is the
+/// caller's next argument.
+fn trust_store_sql(db: &Path, readonly: bool) -> std::process::Command {
+    let mut cmd = std::process::Command::new("/usr/bin/sqlite3");
+    if readonly {
+        cmd.arg("-readonly");
+    }
+    cmd.arg("-cmd").arg(format!(".timeout {TRUST_STORE_BUSY_MS}")).arg(db);
+    cmd
+}
+
+/// Whether the device's trust store has the root with SHA-256 `sha256` now.
+fn keychain_trusts(d: &Device, sha256: &str) -> bool {
+    let (Ok(hex), db) = (sha_hex(sha256), trust_store(d)) else { return false };
+    if !db.is_file() {
+        return false;
+    }
+    let sql = format!("SELECT count(*) FROM tsettings WHERE hex(sha256) = '{hex}';");
+    trust_store_sql(&db, true)
+        .arg(sql)
+        .output()
+        .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().is_ok_and(|n| n > 0))
+}
+
+/// The roots added to the device's trust store (`simctl keychain add-root-cert`, a profile, simee's
+/// inspection CA): each row's certificate (its `data` blob, DER).
+fn added_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
+    let db = trust_store(d);
+    if !db.is_file() {
+        return Ok(Vec::new());
+    }
+    let out = trust_store_sql(&db, true).arg("SELECT hex(data) FROM tsettings;").output().map_err(|e| format!("sqlite3: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("reading {}: {}", db.display(), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| sim_core::cert::unhex(l.trim()))
+        .filter_map(|der| sim_core::cert::Cert::from_der(&der).ok())
+        .collect())
+}
+
+/// The runtime's own roots: the certificates in its `Certificates.bundle/certsTable.data`, which
+/// trustd serves as the system trust store. The file's framing isn't documented, so the
+/// certificates are found by scanning it (`sim_core::cert::scan`).
+fn system_roots(d: &Device) -> Result<Vec<sim_core::cert::Cert>, String> {
+    let root = d.runtime_root().map_err(err)?;
+    let path = Path::new(&root).join("System/Library/Security/Certificates.bundle/certsTable.data");
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(sim_core::cert::scan(&bytes))
+}
+
+/// `certs` on iOS: the roots in the device's trust store (removable), then its runtime's. A
+/// trust-store row's trust settings (`tset`) aren't read: each is listed as there, not as trusted.
+fn certs_list(d: &Device) -> Result<Value, String> {
+    use sim_core::cert::Store;
+    let simee = crate::certs::simee_shas(&d.info().udid);
+    let now = crate::certs::now();
+    let mut certs: Vec<Value> = added_roots(d)?.iter().map(|c| crate::certs::entry(c, Store::User, true, &simee, now)).collect();
+    let mut notes = Vec::new();
+    match system_roots(d) {
+        Ok(roots) if !roots.is_empty() => certs.extend(roots.iter().map(|c| crate::certs::entry(c, Store::System, false, &simee, now))),
+        Ok(_) => notes.push("no system roots were found in the runtime's certsTable.data".to_owned()),
+        Err(e) => notes.push(format!("the runtime's system roots weren't read: {e}")),
+    }
+    notes.push(
+        "iOS: a root added to the device's trust store carries trust settings simee doesn't read, so the listing says each is \
+         there (and inspection_ca.present), not that TLS trusts it (inspection_ca.trusted is null)"
+            .to_owned(),
+    );
+    Ok(crate::certs::listing("ios", certs, &simee, notes, false))
+}
+
+/// `cert_install` on iOS: the CA as a root in the device's trust store, through `simctl`.
+fn cert_install(d: &Device, p: &Value) -> Result<Value, String> {
+    use sim_core::cert::Store;
+    let cert = crate::certs::given(p)?;
+    if crate::certs::scope(p, Store::User)? == Store::System {
+        return Err(
+            "an iOS runtime's system roots come with it: an added root goes in the device's trust store (scope user, iOS's default)".into(),
+        );
+    }
+    if d.state() != DeviceState::Booted {
+        return Err("boot the device first: simctl adds a root to a booted device's trust store".into());
+    }
+    let already = keychain_trusts(d, &cert.sha256);
+    if !already {
+        let file = std::env::temp_dir().join(format!("simee-cert-{}-{}.pem", std::process::id(), &cert.sha256[..16]));
+        std::fs::write(&file, cert.pem()).map_err(|e| format!("{}: {e}", file.display()))?;
+        let added = keychain_trust(d, &file);
+        let _ = std::fs::remove_file(&file);
+        added?;
+    }
+    Ok(json!({"installed": true, "already": already, "sha256": cert.sha256, "label": cert.label(), "subject": cert.subject,
+        "store": "user", "note": "a root in the device's trust store: apps trust it for TLS from their next connection"}))
+}
+
+/// `cert_remove` on iOS: the root's row leaves the device's trust store, and trustd restarts.
+fn cert_remove(d: &Device, p: &Value) -> Result<Value, String> {
+    let given = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
+    let added = added_roots(d)?;
+    let system = system_roots(d).unwrap_or_default();
+    let all = added.iter().chain(&system).map(|c| c.sha256.as_str());
+    let Some(sha) = sim_core::cert::resolve(&given, all)? else {
+        return Err(format!("no CA with SHA-256 {given} on this device: `certs` lists them"));
+    };
+    let Some(cert) = added.into_iter().find(|c| c.sha256.eq_ignore_ascii_case(&sha)) else {
+        return Err("that is one of the runtime's own roots: simee removes only roots added to the device".into());
+    };
+    if !keychain_distrust(d, &sha)? {
+        return Err(format!("the trust store has `{}` but no row matched its SHA-256", cert.label()));
+    }
+    let mut out = json!({"removed": [{"store": "user"}], "sha256": sha, "label": cert.label(), "subject": cert.subject});
+    if let Some(note) = crate::certs::inspection_note(&d.info().udid, &sha) {
+        out["note"] = json!(note);
+    }
+    Ok(out)
+}
+
+/// `network_state`'s inspection fields on iOS: what [`crate::inspect::state_json`] says, and for
+/// a leftover, whether the device's trust store still has one of its CAs (`stale.trusted`).
+fn inspect_state(d: &Device, udid: &str) -> Value {
+    let mut v = crate::inspect::state_json(udid);
+    if v.get("stale").is_some() {
+        let shas = crate::inspect::read_record(udid).map(|r| r.ca_sha256).unwrap_or_default();
+        v["stale"]["trusted"] = shas.iter().any(|s| keychain_trusts(d, s)).into();
+    }
+    v
+}
+
 /// Whether the device was booted with the current shaper build in its environment: its
 /// SpringBoard (Apple TV: PineBoard) was started with that exact dylib in
 /// `DYLD_INSERT_LIBRARIES` (dyld stops a process whose inserted library doesn't load, so a running
@@ -150,8 +488,11 @@ fn sample(pid: i32) -> Option<sim_debug::process::Sample> {
     })
 }
 
-/// `connections`: the internet sockets of the processes of `tree`, as `lsof -i` showed them.
-fn connections_in(tree: &[i32]) -> Vec<sim_debug::net::Connection> {
+/// `connections`: the internet sockets of the processes of `tree`, as `lsof -i` showed them. With
+/// `bytes`, each connected socket also gets the bytes `nettop` lists for its flow: one process
+/// spawn, only when a socket has a remote end, which is why it is asked for (a `nettop` that fails
+/// leaves the rows without bytes). Without it nothing is spawned.
+fn connections_in(tree: &[i32], bytes: bool) -> Vec<sim_debug::net::Connection> {
     let mut sockets = Vec::new();
     for &pid in tree {
         let found = sim_coresim::procs::sockets(pid);
@@ -167,7 +508,16 @@ fn connections_in(tree: &[i32]) -> Vec<sim_debug::net::Connection> {
             local: s.local,
             remote: s.remote,
             tcp_state: s.tcp_state,
+            bytes_in: None,
+            bytes_out: None,
+            opened: None,
         }));
+    }
+    if bytes && sockets.iter().any(|s| !s.remote.ip().is_unspecified()) {
+        let pids: Vec<i32> = sockets.iter().map(|s| s.pid).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        if let Ok(flows) = sim_debug::net::flows(&pids) {
+            sim_debug::net::attach_flows(&mut sockets, &flows);
+        }
     }
     sim_debug::net::connections(&sockets)
 }
@@ -204,6 +554,81 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
             })
             .ok_or_else(|| format!("`{bundle_id}` isn't running on this device; launch it first")),
         (None, None) => Err("give `bundle_id` or `pid`".into()),
+    }
+}
+
+/// The library `launch {ui_trace: true}` inserts into an app so `ui_updates` can have SwiftUI
+/// trace its updates (built on first use for the device's simulator SDK).
+fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
+    sim_netshape::c_dylib(shaper_sdk(device)?, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[])
+        .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
+}
+
+/// Adds `library` to a launch environment's `DYLD_INSERT_LIBRARIES`, after whatever is already
+/// inserted (the shaper).
+fn insert_library(env: &mut Vec<(String, String)>, library: &std::path::Path) -> Result<(), String> {
+    let path = library
+        .to_str()
+        .filter(|p| !p.contains(':'))
+        .ok_or_else(|| format!("{} can't be inserted: dyld splits the list at `:`", library.display()))?;
+    match env.iter_mut().find(|(k, _)| k == "DYLD_INSERT_LIBRARIES") {
+        Some((_, list)) if list.is_empty() => *list = path.to_owned(),
+        Some((_, list)) => {
+            list.push(':');
+            list.push_str(path);
+        }
+        None => env.push(("DYLD_INSERT_LIBRARIES".into(), path.to_owned())),
+    }
+    Ok(())
+}
+
+/// `ui_updates`: SwiftUI view body evaluations of one running app over a window. Source `trace`
+/// (the default) has the app's AttributeGraph trace itself (`ui_trace.rs`); `instruments` records
+/// Instruments' SwiftUI template with `xctrace` (`xctrace.rs`).
+fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
+    use crate::ui_trace;
+    use sim_core::perf::store::wall_ms;
+    let app = need_str(p, "app").or_else(|_| need_str(p, "bundle_id"))?.to_owned();
+    let window = ui_trace::window(p)?;
+    let top = ui_trace::top(p)?;
+    let source = str_param(p, "source").unwrap_or("trace");
+    let default_set = s.set()?.is_none();
+    let device = s.device(p)?;
+    let info = device.info();
+    let pid = app_pid(&device_tree(&info.udid)?, &json!({"bundle_id": app}))?;
+    match source {
+        "trace" => {
+            let tmpdir = sim_coresim::procs::procargs(pid)
+                .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
+                .and_then(|a| a.var("TMPDIR").map(str::to_owned))
+                .ok_or_else(|| format!("`{app}` (pid {pid}) has no TMPDIR to read: it exited, or it isn't a process of yours"))?;
+            let control = ui_trace::Control::new(ui_trace::dir(&tmpdir), pid);
+            if !control.ready()? {
+                return Err(ui_trace::not_traced(&app));
+            }
+            control.sweep(|other| sim_coresim::procs::proc(other).is_some());
+            let called = wall_ms();
+            let summary = ui_trace::measure(&control, window, std::thread::sleep).map_err(|e| ui_trace::refused(&app, &e))?;
+            let mut result = ui_trace::trace_result(&app, &summary, top);
+            ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), &mut result);
+            Ok(result)
+        }
+        "instruments" => {
+            let tool = crate::xctrace::Xctrace::default();
+            let runtime = sim_core::xctrace::runtime_version(&info.runtime_id);
+            if let Some(why) = sim_core::xctrace::refusal(tool.version(), runtime, default_set) {
+                return Err(why);
+            }
+            let seconds = window.as_secs_f64().ceil() as u64;
+            let called = wall_ms();
+            let summary = crate::xctrace::swiftui(&tool, &info.udid, pid, seconds)?;
+            let mut result = ui_trace::result("instruments", &app, &summary, seconds as f64 * 1000.0, top, crate::xctrace::LIMITS);
+            ui_trace::keep(crate::perf::host_store(), &info.udid, "xctrace", (called, wall_ms()), &mut result);
+            Ok(result)
+        }
+        other => Err(format!(
+            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) or `instruments` (xctrace's SwiftUI template; a device in the default set)"
+        )),
     }
 }
 
@@ -246,8 +671,10 @@ fn boot_inject(device: &Device) -> Result<(), String> {
 /// runtime can't load (a library the runtime lacks) would stop every process the device starts
 /// afterwards, `launchctl` too, so injection couldn't be undone without a reboot.
 fn shaper_loads(device: &Device, env: &[(String, String)]) -> Result<(), String> {
-    let out = device.exec("launchctl", &["getenv".to_owned(), "SIMEE_NETSHAPE".to_owned()], env).map_err(err)?;
-    match crate::camera::dyld_failure(&out.stderr) {
+    let out = device
+        .exec_within("launchctl", &["getenv".to_owned(), "SIMEE_NETSHAPE".to_owned()], env, crate::launchd_env::TIMEOUT)
+        .map_err(err)?;
+    match crate::launchd_env::dyld_failure(&out.stderr) {
         Some(line) => Err(format!("the network shaper doesn't load on this device's runtime: {}", line.trim())),
         None => Ok(()),
     }
@@ -285,20 +712,28 @@ fn shape_steps(inject_mode: &str, proxy: bool, booted: bool) -> Vec<ShapeStep> {
     steps
 }
 
-/// Sets or removes device-wide socket-shaper injection for processes started from now on.
+/// The network shaper in launchd's `DYLD_INSERT_LIBRARIES`: any build of it.
+const SHAPER: crate::launchd_env::Library = crate::launchd_env::Library { what: "the network shaper", owned: sim_netshape::DYLIB };
+
+/// Sets or removes device-wide socket-shaper injection for processes started from now on: the
+/// shaper's entry in launchd's `DYLD_INSERT_LIBRARIES` and `SIMEE_NETSHAPE`, keeping every other
+/// inserted library (the camera's and CarPlay's shims), under the device's
+/// [`crate::launchd_env::hold`].
 fn device_inject(device: &Device, on: bool) -> Result<(), String> {
-    let args: Vec<String> = if on {
-        let mut a = vec!["setenv".to_owned()];
-        for (k, v) in shaper_env(device)? {
-            a.extend([k, v]);
-        }
-        a
-    } else {
-        vec!["unsetenv".into(), "DYLD_INSERT_LIBRARIES".into()]
+    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
-    device.exec("launchctl", &args, &[]).map_err(err)?;
-    if !on {
-        device.exec("launchctl", &["unsetenv".to_owned(), "SIMEE_NETSHAPE".to_owned()], &[]).map_err(err)?;
+    let udid = device.info().udid;
+    let data = device.data_path();
+    let data_dir = Path::new(&data);
+    if on {
+        let dylib = sim_netshape::dylib(shaper_sdk(device)?)?;
+        let profile = sim_netshape::profile_path(&udid).display().to_string();
+        crate::launchd_env::locked(&udid, data_dir, || {
+            crate::launchd_env::insert(&mut launchctl, SHAPER, &dylib.display().to_string(), &[(sim_netshape::PROFILE_ENV, &profile)])
+        })?;
+    } else {
+        crate::launchd_env::locked(&udid, data_dir, || crate::launchd_env::remove(&mut launchctl, SHAPER, &[sim_netshape::PROFILE_ENV]))?;
     }
     Ok(())
 }
@@ -505,8 +940,9 @@ struct Screens {
     shots: Shots,
 }
 
-/// The screenshot cache's key: which built-in screen (0 main, 1 inner) and the format.
-type ShotKey = (usize, &'static str);
+/// The screenshot cache's key: which built-in screen (0 main, 1 inner), the format, and the turn
+/// that shows it upright (a kept image is of the screen as it faced then).
+type ShotKey = (usize, &'static str, Rotation);
 type Shots = Arc<std::sync::Mutex<ShotCache<ShotKey>>>;
 
 /// A framebuffer size (width, height) and the [`TURNS`] it was read at.
@@ -516,9 +952,36 @@ type SizeAt = (u64, (u32, u32));
 /// is read again.
 static TURNS: AtomicU64 = AtomicU64::new(0);
 
-/// A screen a touch lands on: its size, and the screen ID whose digitizer takes it (`None`: the
-/// main digitizer, as before).
-type Touched = (Size, Option<u32>);
+/// A screen a touch lands on: its framebuffer's size as stored (the panel), the screen ID whose
+/// digitizer takes it (`None`: the main digitizer, as before), and how far the panel turns to show
+/// upright ([`upright_turn`]), the turn a screenshot takes.
+#[derive(Clone, Copy, Debug)]
+struct Touched {
+    raw: (u32, u32),
+    id: Option<u32>,
+    turn: Rotation,
+}
+
+impl Touched {
+    /// The same screen taking the panel's own pixels: `panel: true` on an input method.
+    fn facing(self, panel: bool) -> Self {
+        if panel { Self { turn: Rotation::Deg0, ..self } } else { self }
+    }
+
+    /// The size its points are given in: the upright screen's, as a screenshot is (#943).
+    fn size(&self) -> Size {
+        let (w, h) = self.turn.turned(self.raw);
+        Size::new(f64::from(w), f64::from(h))
+    }
+
+    /// A point of the upright screen, normalized on the panel the digitizer reports in, and the
+    /// panel edge a drag from the upright screen's `edge` starts on (#943).
+    fn on_panel(&self, p: Point, edge: Option<ScreenEdge>) -> (Point, Option<ScreenEdge>) {
+        let (x, y) = self.turn.upright_to_panel((p.x, p.y), self.raw);
+        let raw = Size::new(f64::from(self.raw.0), f64::from(self.raw.1));
+        (raw.normalize(Point::new(x, y)), edge.map(|e| self.turn.panel_edge(e)))
+    }
+}
 
 /// A second built-in screen counts as an iPhone Duo's inner screen only on that device type (as
 /// the desktop decides), so no other device's touches change path.
@@ -532,10 +995,11 @@ impl Screens {
         Ok(Self { main, inner: inner_for(&device.info().device_type_id, inner), sizes: Default::default(), shots: Shots::default() })
     }
 
-    /// The PNG screenshot of `display`, one of these: the kept one while its surface still shows
-    /// it, else the frame to encode, with the cache to store the encoded bytes in.
-    fn shot(&self, display: &Display) -> Result<(Lookup<ShotKey>, Shots), String> {
-        let key = (usize::from(!std::ptr::eq(display, &self.main)), "png");
+    /// The PNG screenshot of `display`, one of these, turned upright by `turn`: the kept one while
+    /// its surface still shows it, else the frame to encode (as stored, before the turn), with the
+    /// cache to store the encoded bytes in.
+    fn shot(&self, display: &Display, turn: Rotation) -> Result<(Lookup<ShotKey>, Shots), String> {
+        let key = (usize::from(!std::ptr::eq(display, &self.main)), "png", turn);
         let turns = TURNS.load(Ordering::Acquire);
         let found = self.shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).lookup(key, turns, &mut Surfaced(display))?;
         Ok((found, self.shots.clone()))
@@ -590,15 +1054,17 @@ impl Input {
         self.open = Some(open);
     }
 
-    /// Runs `send` with the device's HID client and, when `screen` is set, its main screen's size.
-    /// Both are reused until the device's state changes (a reboot) and dropped, with the device, on
-    /// any failure; a device whose boots can't be told apart connects on every call, as before.
-    fn run<R>(&mut self, udid: &str, screen: bool, send: impl FnOnce(&Hid, Option<Size>) -> Result<R, String>) -> Result<R, String> {
+    /// Runs `send` with the device's HID client and, when `screen` is set, its main screen
+    /// ([`Touched`]). Both are reused until the device's state changes (a reboot) and dropped, with
+    /// the device, on any failure; a device whose boots can't be told apart connects on every call,
+    /// as before.
+    fn run<R>(&mut self, udid: &str, screen: bool, send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>) -> Result<R, String> {
         let main = screen.then_some(duo::Display::Builtin(duo::Screen::Outer));
-        self.run_on(udid, main, |hid, at| send(hid, at.map(|(size, _)| size)))
+        self.run_on(udid, main, send)
     }
 
-    /// [`Input::run`] on the built-in screen `screen` names: `send` gets its size and digitizer.
+    /// [`Input::run`] on the built-in screen `screen` names: `send` gets its size, digitizer and
+    /// upright turn.
     fn run_on<R>(
         &mut self,
         udid: &str,
@@ -611,6 +1077,13 @@ impl Input {
             self.watch = None;
         }
         result
+    }
+
+    /// The CarPlay screen's size on the device's runtime ([`sim_core::carplay::plan`]).
+    fn carplay_screen(&mut self, udid: &str) -> Result<Size, String> {
+        let Self { set, open, ctx, device, changes, watch, .. } = self;
+        let (device, _) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
+        sim_core::carplay::plan(&device.info().runtime_id).map(carplay_screen)
     }
 
     /// The key of the device's current boot (none when its boots can't be told apart); the device
@@ -631,7 +1104,7 @@ impl Input {
         &mut self,
         udid: &str,
         which: duo::Display,
-        with: impl FnOnce(&Screens, &Display) -> Result<R, String>,
+        with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String>,
     ) -> Result<R, String> {
         let result = self.try_display(udid, which, with);
         if result.is_err() {
@@ -645,11 +1118,11 @@ impl Input {
         &mut self,
         udid: &str,
         which: duo::Display,
-        with: impl FnOnce(&Screens, &Display) -> Result<R, String>,
+        with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String>,
     ) -> Result<R, String> {
         let Self { set, open, ctx, device, changes, watch, screens, .. } = self;
         let (device, key) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
-        screens.with(key, || Screens::open(device), |s| with(s, s.pick(which)?.0))
+        screens.with(key, || Screens::open(device), |s| with(s, s.pick(which)?.0, device))
     }
 
     fn try_run<R>(
@@ -666,8 +1139,8 @@ impl Input {
                 || Screens::open(device),
                 |s| {
                     let (display, id) = s.pick(which)?;
-                    let (w, h) = s.size(display)?;
-                    Ok((Size::new(f64::from(w), f64::from(h)), id))
+                    let raw = s.size(display)?;
+                    Ok(Touched { raw, id, turn: upright_turn(device, display, raw) })
                 },
             )?),
             None => None,
@@ -722,7 +1195,7 @@ fn on_display<R: Send + 'static>(
     s: &mut Session,
     p: &Value,
     which: duo::Display,
-    with: impl FnOnce(&Screens, &Display) -> Result<R, String> + Send + 'static,
+    with: impl FnOnce(&Screens, &Display, &Device) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
@@ -746,34 +1219,116 @@ fn as_typed(error: String, p: &Value) -> String {
 
 /// The `display` a method names: its size, or a capture. Built-in displays go through the
 /// device's worker; the CarPlay screen is looked up per call (attaching it isn't a new boot).
+/// `screen`'s size: a built-in screen's upright, as its screenshot is and its touches take it
+/// (#943), or with `panel` the framebuffer's as stored; CarPlay's display never turns.
 fn screen_size(s: &mut Session, p: &Value) -> Result<(u32, u32), String> {
+    let panel = opt_panel(p)?;
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.size()).map_err(err),
-        which => on_display(s, p, which, |screens, d| screens.size(d)),
+        which => on_display(s, p, which, move |screens, d, device| {
+            let raw = screens.size(d)?;
+            Ok(if panel { raw } else { upright_turn(device, d, raw).turned(raw) })
+        }),
     }
 }
 
+/// The `panel` parameter of `screen`, `swipe` and `touch`: points in the framebuffer's pixels as
+/// stored, unturned (what the desktop window and the display stream send), instead of upright.
+fn opt_panel(p: &Value) -> Result<bool, String> {
+    Ok(opt_bool(p, "panel")?.unwrap_or(false))
+}
+
+/// The screen the `display` parameter names, upright ([`upright_turn`]; CarPlay's display never
+/// turns). The turn is made here, off the device's worker.
 fn capture(s: &mut Session, p: &Value) -> Result<sim_core::frame::Frame, String> {
     match display(p)? {
         duo::Display::CarPlay => s.device(p)?.external_display().and_then(|d| d.capture()).map_err(err),
-        which => on_display(s, p, which, |_, d| d.capture().map_err(err)),
+        which => {
+            let (frame, turn) = on_display(s, p, which, |_, d, device| {
+                let frame = d.capture().map_err(err)?;
+                let turn = upright_turn(device, d, (frame.width, frame.height));
+                Ok((frame, turn))
+            })?;
+            Ok(sim_core::overlay::upright(frame, turn))
+        }
     }
 }
 
-/// `screenshot`. A built-in screen is looked up in its worker's cache (#114): an unchanged surface
+/// How far `device`'s built-in screen `display`, `raw` pixels as its framebuffer stores them,
+/// turns clockwise to show upright (#913, #899; [`sim_core::rotation::ios_upright`]): by the
+/// screen's own `uiOrientation`, SpringBoard's interface orientation as simctl's screenshot turns
+/// by (whoever turned the device; an iPhone held upside down keeps its interface where it was; an
+/// iPhone Duo's inner screen's stored quarter counted). Where the screen doesn't say, its stored
+/// turn then backboardd's device orientation, else the last one this process sent, else portrait.
+/// Lying face up or down with no screen value, it keeps the interface last known
+/// ([`sim_core::rotation::ios_fallback_interface`]). The desktop's window turns by this too
+/// (#912), so it and the API can't disagree.
+///
+/// Side effects: it records the interface orientation it settled on in this process's
+/// per-device map (`INTERFACES`, read by the next call's fallback), on every call. It makes
+/// blocking service calls (`Device::info`, `Display::ui_orientation`, and in the fallback
+/// `Device::orientation`), so call it off a UI thread, with a `device` and `display` the calling
+/// thread opened itself (service objects stay on the thread that made them).
+pub fn upright_turn(device: &Device, display: &Display, raw: (u32, u32)) -> Rotation {
+    let info = device.info();
+    let screen = display.ui_orientation();
+    if let Some(ui) = screen {
+        remember_interface(&info.udid, ui);
+    }
+    // backboardd's says where the device is, not where the interface is: an iPhone held upside
+    // down keeps the interface it had, and one lying face up keeps its turn.
+    let oriented = || {
+        let read = device.orientation().ok().flatten();
+        let interface =
+            sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
+        remember_interface(&info.udid, interface);
+        interface
+    };
+    sim_core::rotation::ios_upright(&info.device_type_id, info.form_factor, raw, screen, oriented)
+}
+
+/// The interface orientation last known per device (UDID): its screen's own, or the one the
+/// fallback settled on, so an iPhone turned upside down without a screen that says keeps it.
+static INTERFACES: std::sync::Mutex<Option<std::collections::HashMap<String, Orientation>>> = std::sync::Mutex::new(None);
+
+fn known_interface(udid: &str) -> Option<Orientation> {
+    INTERFACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()?.get(udid).copied()
+}
+
+fn remember_interface(udid: &str, o: Orientation) {
+    let mut guard = INTERFACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.get_or_insert_with(Default::default).insert(udid.to_owned(), o);
+}
+
+/// `screenshot`, upright ([`upright_turn`]). A built-in screen is looked up in its worker's cache (#114): an unchanged surface
 /// answers with the bytes encoded before; a miss is captured on the worker and encoded here, so the
 /// worker is free for input meanwhile, then kept. The CarPlay screen is captured and encoded per
-/// call, as before.
+/// call, as before. A scaled or JPEG screenshot (#200) is captured and shaped per call too: the
+/// cache holds full-size PNGs, and decoding one to shrink it would cost more than a capture.
 fn screenshot(s: &mut Session, p: &Value) -> Result<Value, String> {
     let which = display(p)?;
-    if which == duo::Display::CarPlay {
+    if which == duo::Display::CarPlay || !shot_shape(p)?.is_default() {
         return screenshot_result(&capture(s, p)?, p);
     }
-    let shot = match on_display(s, p, which, |screens, d| screens.shot(d))? {
-        (Lookup::Hit(shot), _) => shot,
-        (Lookup::Miss(frame, ticket), shots) => {
+    let looked = on_display(s, p, which, |screens, d, device| {
+        let turn = upright_turn(device, d, screens.size(d)?);
+        Ok((screens.shot(d, turn)?, turn))
+    })?;
+    let shot = match looked {
+        ((Lookup::Hit(shot), _), _) => shot,
+        ((Lookup::Miss(frame, ticket), shots), turn) => {
+            // Turned here, off the worker, like the encode.
+            let frame = sim_core::overlay::upright(frame, turn);
             let png = encode_png(&frame)?;
-            shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store(ticket, frame.width, frame.height, png)
+            // One image per screen and format: the screen at another turn is gone for good.
+            let same_screen = |a: &ShotKey, b: &ShotKey| (a.0, a.1) == (b.0, b.1);
+            shots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store_replacing(
+                ticket,
+                frame.width,
+                frame.height,
+                png,
+                same_screen,
+            )
         }
     };
     png_result(shot.width, shot.height, shot.bytes.as_slice(), p)
@@ -925,6 +1480,26 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
+/// One series pass over the booted simulators (#664, `crate::frames::record_series`): each one's
+/// frame monitor started if it isn't running, and the last second of the running ones written.
+pub(crate) fn record_frames(s: &mut Session, unix_ms: u64, sink: &dyn sim_core::frames::SeriesSink) -> usize {
+    let Ok(devices) = s.ctx().and_then(|c| c.devices().map_err(err)) else { return 0 };
+    let booted: Vec<String> = devices.iter().map(Device::info).filter(|d| d.state == DeviceState::Booted).map(|d| d.udid).collect();
+    let mut written = 0;
+    for udid in booted {
+        match crate::frames::ios::running(&udid, 1.0) {
+            Some(r) => {
+                sink.append(&udid, unix_ms, &r.samples());
+                written += 1;
+            }
+            None => {
+                let _ = crate::frames::ios::start(&udid, s.opener(), s.set().ok().flatten());
+            }
+        }
+    }
+    written
+}
+
 /// The simulators to resolve a `device` across platforms with: what selection reads of each.
 pub fn selection_infos(s: &mut Session) -> Result<Vec<sim_core::device::DeviceInfo>, String> {
     s.ctx()?.selection_infos().map_err(err)
@@ -941,6 +1516,49 @@ fn camera_target(d: &Device) -> crate::camera::IosTarget {
     }
 }
 
+/// How a simulator's camera feed hands frames to a shim of protocol 2 (#679): the shim checks a
+/// Mach name in to the device's launchd_sim, found here through the simulator service, and each
+/// frame goes across as an IOSurface from a ring the shim's buffers keep in use until it lets go.
+/// Devices of the default set only: another set's device gets bytes, as does a host where the
+/// lookup is missing (`Error::Unavailable`).
+pub(crate) fn camera_surfaces(udid: &str) -> Option<Arc<dyn sim_camera::feed::SurfaceLink>> {
+    Some(Arc::new(CameraSurfaces { udid: udid.to_owned() }))
+}
+
+struct CameraSurfaces {
+    udid: String,
+}
+
+/// Surfaces a shim may hold at once before frames are dropped: the newest it keeps, the one it
+/// hands an app, a few the app's own queue holds, and those in flight.
+const CAMERA_SURFACES: usize = 8;
+
+impl sim_camera::feed::SurfaceLink for CameraSurfaces {
+    fn open(&self, name: &str) -> sim_camera::Result<Box<dyn sim_camera::feed::SurfaceSink>> {
+        let unavailable = |e: sim_coresim::Error| sim_camera::Error::Missing(format!("camera surfaces for {}: {e}", self.udid));
+        let ctx = Context::open(None).map_err(unavailable)?;
+        let port = ctx.device(&self.udid).and_then(|d| d.look_up_port(name)).map_err(unavailable)?;
+        Ok(Box::new(CameraSink {
+            outbox: sim_coresim::SurfaceOutbox::from_send_right(port),
+            ring: sim_coresim::SurfaceRing::new(CAMERA_SURFACES),
+        }))
+    }
+}
+
+struct CameraSink {
+    outbox: sim_coresim::SurfaceOutbox,
+    ring: sim_coresim::SurfaceRing,
+}
+
+impl sim_camera::feed::SurfaceSink for CameraSink {
+    fn send(&mut self, header: &sim_camera::feed::FrameHeader, bgra: &[u8]) -> sim_camera::Result<bool> {
+        let fail = |e: sim_coresim::Error| sim_camera::Error::Io(format!("camera surface: {e}"));
+        let Some(surface) = self.ring.free(header.width, header.height).map_err(fail)? else { return Ok(false) };
+        surface.write_bgra(bgra, header.width, header.height).map_err(fail)?;
+        self.outbox.send_frame(surface, sim_camera::feed::SURFACE_MSG_ID, &header.to_bytes()).map_err(fail)
+    }
+}
+
 /// The simulator `query` names, for the camera links.
 pub(crate) fn camera_device(s: &mut Session, query: &str) -> Result<crate::camera::IosTarget, String> {
     s.ctx()?.device(query).map(|d| camera_target(&d)).map_err(err)
@@ -953,7 +1571,7 @@ pub(crate) fn camera_devices(s: &mut Session) -> Result<Vec<crate::camera::IosTa
 
 /// Runs the device's own `launchctl` (the runtime's, see AGENTS.md): its stdout and stderr.
 pub(crate) fn camera_launchctl(s: &mut Session, udid: &str, args: &[String], env: &[(String, String)]) -> Result<(String, String), String> {
-    let out = s.ctx()?.device(udid).map_err(err)?.exec("launchctl", args, env).map_err(err)?;
+    let out = s.ctx()?.device(udid).map_err(err)?.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map_err(err)?;
     Ok((out.stdout, out.stderr))
 }
 
@@ -1027,6 +1645,8 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
+        // Points are upright pixels, as a screenshot shows them, or the panel's with `panel`
+        // (`swipe` and `touch`; #943).
         "tap" => play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None),
         "swipe" => play_on(input, udid, p, &swipe_samples(p)?, opt_edge(p)?),
         "touch" => {
@@ -1037,7 +1657,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             let samples = pencil_samples(p)?;
             null(input.run(udid, true, |hid, screen| {
                 let screen = screen.ok_or("no screen size")?;
-                paced(&samples, |s| hid.pencil(screen.normalize(s.point), s.phase).map_err(err))
+                paced(&samples, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))
             }))
         }
         "pointer" => pointer_on(input, udid, p),
@@ -1077,17 +1697,40 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
     }
 }
 
-/// The CarPlay screen's size: the car display simee attaches.
-fn carplay_screen() -> Size {
-    Size::new(f64::from(sim_core::carplay::WIDTH), f64::from(sim_core::carplay::HEIGHT))
+/// The CarPlay screen's size: the car display simee attaches on this plan's runtime.
+fn carplay_screen(plan: sim_core::carplay::Plan) -> Size {
+    Size::new(f64::from(plan.width), f64::from(plan.height))
+}
+
+/// Puts the CarPlayApp shim an iOS 27 runtime needs ([`crate::carplay_shim`]) into the device, or
+/// takes it out, holding the device's launchd environment lock ([`crate::launchd_env::hold`]).
+fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
+    use crate::carplay_shim as shim;
+    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
+    let staged = if on {
+        let built = sim_netshape::c_dylib(shaper_sdk(device)?, shim::BUILD_NAME, shim::SOURCE, shim::BUILD_FLAGS)?;
+        Some(shim::stage(Path::new(&device.data_path()), &built)?)
+    } else {
+        None
+    };
+    crate::launchd_env::locked(&device.info().udid, Path::new(&device.data_path()), || match &staged {
+        Some(staged) => {
+            shim::inject(&mut launchctl, staged)?;
+            shim::prune(&mut launchctl, Path::new(&device.data_path()), staged);
+            Ok(())
+        }
+        None => shim::uninject(&mut launchctl),
+    })
 }
 
 /// Plays samples on a built-in screen: the main digitizer, or the screen `screen_id` names (an
 /// iPhone Duo's inner screen).
-fn play(hid: &Hid, (screen, screen_id): Touched, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<(), String> {
+fn play(hid: &Hid, screen: Touched, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<(), String> {
     paced(samples, |s| {
-        let at = screen.normalize(s.point);
-        match (screen_id, edge) {
+        let (at, edge) = screen.on_panel(s.point, edge);
+        match (screen.id, edge) {
             (Some(id), edge) => hid.screen_touch(id, at, s.phase, edge),
             (None, Some(edge)) => hid.edge_touch(at, s.phase, edge),
             (None, None) => hid.touch(at, s.phase),
@@ -1107,14 +1750,15 @@ fn paced(samples: &[Sample], send: impl FnMut(&Sample) -> Result<(), String>) ->
 /// Duo's inner screen when it is unfolded), an iPhone Duo's `outer` or `inner` one, or the CarPlay
 /// screen; with an `edge`, as a touch that comes in from that edge of the device's screen.
 fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<Value, String> {
-    let which = display(p)?;
+    let (which, panel) = (display(p)?, opt_panel(p)?);
     let carplay = which == duo::Display::CarPlay;
     if carplay && edge.is_some() {
         return Err("`edge` is for the device's own screen, not CarPlay's".into());
     }
+    let car = if carplay { input.carplay_screen(udid)? } else { Size::new(0.0, 0.0) };
     let played = input.run_on(udid, (!carplay).then_some(which), |hid, screen| match screen {
-        Some(screen) => play(hid, screen, samples, edge),
-        None => paced(samples, |s| hid.carplay_touch(carplay_screen().normalize(s.point), s.phase).map_err(err)),
+        Some(screen) => play(hid, screen.facing(panel), samples, edge),
+        None => paced(samples, |s| hid.carplay_touch(car.normalize(s.point), s.phase).map_err(err)),
     });
     played.map(|()| Value::Null)
 }
@@ -1135,7 +1779,9 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
     let turns = TURNS.load(Ordering::Acquire);
     let from = input.pointer.start(boot, turns);
     let result = input.run(udid, true, |hid, screen| {
-        let screen = screen.ok_or("no screen size")?;
+        // The pointer moves in the interface's frame, so its points and the edges it homes
+        // against are the upright screen's (#943).
+        let screen = screen.ok_or("no screen size")?.size();
         let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
         let points = Size::new(screen.width / scale, screen.height / scale);
         let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
@@ -1207,20 +1853,42 @@ fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String>
 }
 
 /// The orientation simee last set per device (UDID), so `rotate` without one turns 90° from there.
+/// Held only to read or record one: never while a device turns, which on an iPhone Duo can take
+/// seconds (a first display-tool build and parse) and would stall every other device's `rotate`.
 static ORIENTATIONS: std::sync::Mutex<Option<std::collections::HashMap<String, Orientation>>> = std::sync::Mutex::new(None);
 
-fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String> {
-    let udid = device.info().udid;
+fn known_orientation(udid: &str) -> Option<Orientation> {
+    ORIENTATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()?.get(udid).copied()
+}
+
+fn remember_orientation(udid: &str, o: Orientation) {
     let mut guard = ORIENTATIONS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let known = guard.get_or_insert_with(Default::default);
-    let next = wanted.unwrap_or_else(|| known.get(&udid).copied().unwrap_or(Orientation::Portrait).clockwise());
+    guard.get_or_insert_with(Default::default).insert(udid.to_owned(), o);
+}
+
+/// One lock per device (UDID) that `rotate` holds while it reads, turns and records: two `rotate`s
+/// of one device at once turn it twice, one after the other, while other devices turn freely.
+fn turn_lock(udid: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static LOCKS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>>> =
+        std::sync::Mutex::new(None);
+    let mut locks = LOCKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    locks.get_or_insert_with(Default::default).entry(udid.to_owned()).or_default().clone()
+}
+
+fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String> {
+    let info = device.info();
+    let lock = turn_lock(&info.udid);
+    let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let next = wanted.unwrap_or_else(|| known_orientation(&info.udid).unwrap_or(Orientation::Portrait).clockwise());
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
     TURNS.fetch_add(1, Ordering::AcqRel);
-    let sent = device.set_orientation(next);
+    // An iPhone Duo's inner screen ignores the orientation event (#880): SpringBoard takes it
+    // with a display-tool sweep that leaves the hinge where it is.
+    let sent = if duo::folds(&info.device_type_id) { crate::duo::rotate(device, next) } else { device.set_orientation(next).map_err(err) };
     TURNS.fetch_add(1, Ordering::AcqRel);
-    sent.map_err(err)?;
-    known.insert(udid, next);
+    sent?;
+    remember_orientation(&info.udid, next);
     Ok(json!({"orientation": next.as_str()}))
 }
 
@@ -1309,10 +1977,33 @@ pub struct Profile {
 /// What each profile turns off, why, what it was measured to save and what breaks without it, and
 /// what is kept on purpose, is data: `sim_core::launchd_profiles` (docs/ios.md, "Launchd job
 /// profiles").
-pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }];
+///
+/// `automobile` is the set AutoMobile turns off in every simulator it creates (wallpaper, widgets
+/// and Live Activities; docs/research/automobile-ios-defaults.md): `create {profile}` writes it
+/// before the first boot, as AutoMobile does, and `boot {profile}` or `profile {name}` as above.
+pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: &SLIM }, Profile { name: "automobile", disabled: &AUTOMOBILE }];
 
 /// The `slim` profile's labels, from its table.
 const SLIM: [&str; sim_core::launchd_profiles::SLIM.len()] = sim_core::launchd_profiles::labels(sim_core::launchd_profiles::SLIM);
+
+/// The `automobile` profile's labels, from its table.
+const AUTOMOBILE: [&str; sim_core::launchd_profiles::AUTOMOBILE.len()] =
+    sim_core::launchd_profiles::labels(sim_core::launchd_profiles::AUTOMOBILE);
+
+/// `profile` of `create` and `boot`: absent or null for none, else a profile's name (anything
+/// else is refused, as Android refuses any value).
+fn profile_param(p: &Value) -> Result<Option<&'static Profile>, String> {
+    match p.get("profile") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) => profile(name).map(Some),
+        Some(other) => Err(format!("`profile` must be a string, not {other}")),
+    }
+}
+
+/// Each profile's name and labels, as [`sim_core::launchd::Ledger::undo`] takes them.
+fn profile_table() -> Vec<(&'static str, &'static [&'static str])> {
+    PROFILES.iter().map(|p| (p.name, p.disabled)).collect()
+}
 
 fn profile(name: &str) -> Result<&'static Profile, String> {
     PROFILES.iter().find(|p| p.name == name).ok_or_else(|| {
@@ -1383,6 +2074,11 @@ fn with_being_updated<T>(f: impl FnOnce(&mut BeingUpdated) -> T) -> T {
     f(guard.get_or_insert_with(Default::default))
 }
 
+/// Why `delete` refuses a device: it must be shut down first, as Android's `delete` demands.
+fn delete_refusal(name: &str, state: DeviceState) -> Option<String> {
+    (state != DeviceState::Shutdown).then(|| format!("{name} is running; shut it down first"))
+}
+
 /// The plan for `p`, booting `concurrent` devices at once (1 for `boot`); `settle_default` when
 /// `settle` isn't given. `shapers` resolves the network shapers the devices need (built on first
 /// use), called at most once, here on the caller's thread.
@@ -1405,7 +2101,7 @@ fn boot_plan(
         settle: if settle { Some(settle_rule(p, "settle_")?) } else { None },
         settle_timeout: opt_u64(p, "settle_timeout_s")
             .map_or_else(|| crate::settle::default_settle_timeout(concurrent), Duration::from_secs),
-        profile: str_param(p, "profile").map(profile).transpose()?,
+        profile: profile_param(p)?,
     })
 }
 
@@ -1504,13 +2200,18 @@ struct Applied {
     not_loaded: Vec<String>,
     /// Labels that were disabled and not loaded before, so left alone (counted in `changed`).
     already: usize,
+    /// Undo: the labels left disabled (another applied profile holds them, or they were disabled
+    /// before the first profile).
+    kept: Vec<String>,
 }
 
 impl Applied {
     fn to_json(&self, undo: bool) -> Value {
         let key = if undo { "enabled" } else { "disabled" };
         let mut v = json!({(key): self.changed, "failed": self.failed});
-        if !undo {
+        if undo {
+            v["kept"] = json!(self.kept);
+        } else {
             v["not_loaded"] = json!(self.not_loaded);
             v["already"] = json!(self.already);
         }
@@ -1604,25 +2305,80 @@ fn running_labels(text: &str) -> std::collections::HashSet<&str> {
 /// live in the device's launchd database, so a plain reboot keeps most of them; a few jobs come
 /// back enabled on every boot (measured, docs/farm.md), so a farm applies the profile on every
 /// boot, and a job that is still off costs nothing here.
+///
+/// Undo enables only the labels no other applied profile holds and that weren't disabled before
+/// the first profile, by simee's record of what each profile changed
+/// ([`sim_core::launchd::Ledger`], beside the overrides file).
 fn apply_profile(device: &Device, profile: &Profile, undo: bool) -> Result<Applied, String> {
     // The runtime's launchctl (a bare `launchctl` would be the host's, see AGENTS.md). The runtime
     // has no shell, so each call is its own spawn (~0.1-0.4 s), and `exec` reports no exit
     // status: a failed call is one that printed an error, and the effect is read back from
     // launchd's own lists.
-    apply_jobs(profile.disabled, undo, |args| {
+    apply_recorded(&sim_core::launchd::ledger_path(&device.info().udid), profile, undo, |args| {
         device.exec("launchctl", &args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), &[]).map_err(err)
     })
 }
 
-/// [`apply_profile`] for `labels` over `run`, one launchctl call (its arguments) at a time.
+/// [`apply_profile`] over `run`, with the ledger at `ledger`: read before, written after.
+fn apply_recorded(
+    ledger: &Path,
+    profile: &Profile,
+    undo: bool,
+    mut run: impl FnMut(&[&str]) -> Result<sim_coresim::ExecOutput, String>,
+) -> Result<Applied, String> {
+    // The lock covers each read-modify-write of the ledger, not the launchctl spawns between (a
+    // farm's apply is tens of seconds, longer than a lock is held before it counts as stale).
+    if undo {
+        let plan = {
+            let _lock = lock_ledger(ledger)?;
+            read_ledger(ledger)?.undo(profile.name, profile.disabled, &profile_table())
+        };
+        let enable: Vec<&str> = plan.enable().collect();
+        let (mut applied, _) = apply_jobs(&enable, true, &mut run)?;
+        applied.kept = plan.kept;
+        // The ledger is read again: another process may have applied a profile meanwhile.
+        let _lock = lock_ledger(ledger)?;
+        let mut record = read_ledger(ledger)?;
+        record.undo(profile.name, profile.disabled, &profile_table());
+        write_ledger(ledger, &record)?;
+        Ok(applied)
+    } else {
+        let (applied, before) = apply_jobs(profile.disabled, false, &mut run)?;
+        let _lock = lock_ledger(ledger)?;
+        let mut record = read_ledger(ledger)?;
+        let changed = match before {
+            Some(before) => record.apply(profile.name, profile.disabled, &sim_core::launchd::parse_print_disabled(&before)),
+            // The listing failed: what the labels were isn't known, and is never guessed.
+            None => record.apply_unread(profile.name, profile.disabled),
+        };
+        if changed {
+            write_ledger(ledger, &record)?;
+        }
+        Ok(applied)
+    }
+}
+
+/// The lock of the ledger at `ledger` (and of the overrides file beside it), held until dropped.
+/// Its directory is made 0700 first, as [`replace_file`] does, since it is under /private/var/tmp.
+fn lock_ledger(ledger: &Path) -> Result<sim_android::StateLock, String> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let dir = ledger.parent().ok_or("no directory")?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = ledger.file_name().and_then(|f| f.to_str()).unwrap_or(sim_core::launchd::LEDGER_FILE);
+    sim_android::StateLock::take(dir, file)
+}
+
+/// [`apply_profile`] for `labels` over `run`, one launchctl call (its arguments) at a time; also
+/// returns `print-disabled` from before (`None` for an undo, or when it couldn't run).
 fn apply_jobs(
     labels: &[&str],
     undo: bool,
     mut run: impl FnMut(&[&str]) -> Result<sim_coresim::ExecOutput, String>,
-) -> Result<Applied, String> {
+) -> Result<(Applied, Option<String>), String> {
     let loaded = if undo { String::new() } else { run(&["list"]).map(|o| o.stdout).unwrap_or_default() };
-    let before = if undo { String::new() } else { run(&["print-disabled", "system"]).map(|o| o.stdout).unwrap_or_default() };
-    let todo = if undo { labels.to_vec() } else { still_on(labels, &loaded, &before) };
+    let before = if undo { None } else { run(&["print-disabled", "system"]).map(|o| o.stdout).ok() };
+    let listed = before.clone().unwrap_or_default();
+    let todo = if undo { labels.to_vec() } else { still_on(labels, &loaded, &listed) };
     let already: Vec<&str> = labels.iter().copied().filter(|l| !todo.contains(l)).collect();
     let mut refused = Vec::new();
     for label in &todo {
@@ -1638,8 +2394,43 @@ fn apply_jobs(
     }
     // Nothing changed (a device whose disables were preset before its boot): the listing read
     // before is the one after.
-    let disabled = if todo.is_empty() { before } else { run(&["print-disabled", "system"])?.stdout };
-    Ok(profile_outcome(labels, &loaded, &already, &refused, &disabled, undo))
+    let disabled = if todo.is_empty() { listed } else { run(&["print-disabled", "system"])?.stdout };
+    Ok((profile_outcome(labels, &loaded, &already, &refused, &disabled, undo), before))
+}
+
+/// `create {profile}`: `profile`'s disables written into the new device's launchd overrides file
+/// before it ever boots, as AutoMobile writes its own when it creates a simulator. Every later
+/// boot (simee's, `simctl boot`, AutoMobile's) starts without the jobs on runtimes whose launchd
+/// reads `/private/var/tmp` (iOS 18.6 and newer); iOS 18.0's reads the file CoreSimulator writes
+/// at boot, so there nothing is written and the answer says the profile isn't applied (`applied:
+/// false` and why): `boot {profile}` does it. A failed write leaves the device made and says why.
+fn created_profile(info: &sim_core::device::DeviceInfo, profile: &Profile) -> Value {
+    created_profile_at(&sim_core::launchd::disabled_plist_path(&info.udid), &info.runtime_id, profile)
+}
+
+fn created_profile_at(path: &Path, runtime_id: &str, profile: &Profile) -> Value {
+    use sim_core::launchd::PresetRead;
+    let read = sim_core::launchd::preset_read(runtime_id);
+    if let PresetRead::Ignored(why) = read {
+        return json!({"name": profile.name, "applied": false,
+                      "reason": format!("{why}: `boot {{profile: \"{}\"}}` applies it", profile.name)});
+    }
+    match preset_disables(path, profile.name, profile.disabled) {
+        Ok(n) => {
+            let (applied, reason) = match read {
+                PresetRead::Read => (json!(true), "written before the first boot, which this runtime's launchd reads".to_owned()),
+                _ => (
+                    Value::Null,
+                    format!(
+                        "written before the first boot, but this runtime hasn't been measured to read it: `boot {{profile: \"{}\"}}` applies it for certain",
+                        profile.name
+                    ),
+                ),
+            };
+            json!({"name": profile.name, "applied": applied, "reason": reason, "preset": n, "path": path.display().to_string()})
+        }
+        Err(e) => json!({"name": profile.name, "applied": false, "reason": format!("not written: {e}"), "preset_error": e}),
+    }
 }
 
 /// Writes `profile`'s disables into the shut-down device `udid`'s launchd overrides file (see
@@ -1649,7 +2440,82 @@ fn apply_jobs(
 /// newly disabled. After the boot [`preset_held`] reads back what launchd used, and
 /// [`apply_profile`] does whatever neither this nor the boot option did.
 fn preset_profile(udid: &str, profile: &Profile) -> Result<usize, String> {
-    preset_disables(&sim_core::launchd::disabled_plist_path(udid), profile.disabled)
+    preset_disables(&sim_core::launchd::disabled_plist_path(udid), profile.name, profile.disabled)
+}
+
+/// `profile {undo}` on a shut-down device: the profile's labels put back in its overrides file
+/// as they were before simee's first profile (by the ledger beside it), except those another
+/// applied profile holds, so a create-time preset is undone before the first boot.
+fn undo_preset(udid: &str, profile: &Profile) -> Result<Value, String> {
+    undo_preset_at(&sim_core::launchd::disabled_plist_path(udid), profile)
+}
+
+fn undo_preset_at(path: &Path, profile: &Profile) -> Result<Value, String> {
+    let ledger = path.with_file_name(sim_core::launchd::LEDGER_FILE);
+    let _lock = lock_ledger(&ledger)?;
+    let entries = read_overrides(path)?;
+    let mut record = read_ledger(&ledger)?;
+    let plan = record.undo(profile.name, profile.disabled, &profile_table());
+    let restored = sim_core::launchd::restore(&entries, &plan.restore);
+    if restored != entries {
+        replace_file(path, sim_core::launchd::render_entries(&restored).as_bytes())?;
+    }
+    write_ledger(&ledger, &record)?;
+    // Only the labels that were disabled in the file and now aren't.
+    let off: std::collections::HashSet<&str> = sim_core::launchd::disabled(&entries).collect();
+    let enabled = plan.enable().filter(|l| off.contains(l)).count();
+    Ok(json!({"name": profile.name, "enabled": enabled, "failed": [], "kept": plan.kept,
+              "path": path.display().to_string()}))
+}
+
+/// The launchd overrides in the file at `path`: XML as launchd writes it, or a binary plist as
+/// AutoMobile writes it; none when the file doesn't exist. Anything else is an error, so a caller
+/// never rewrites a file it couldn't read.
+fn read_overrides(path: &Path) -> Result<Vec<(String, bool)>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    parse_overrides(&bytes).ok_or_else(|| format!("{} isn't a property list simee reads", path.display()))
+}
+
+/// [`read_overrides`]' parse: a dictionary of booleans, XML or binary.
+fn parse_overrides(bytes: &[u8]) -> Option<Vec<(String, bool)>> {
+    use crate::prefs::plist::{Plist, decode, is_binary};
+    if !is_binary(bytes) {
+        return sim_core::launchd::parse(std::str::from_utf8(bytes).ok()?);
+    }
+    match decode(bytes).ok()? {
+        Plist::Dict(entries) => entries
+            .into_iter()
+            .map(|(k, v)| match v {
+                Plist::Bool(b) => Some((k, b)),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// simee's ledger at `path`; empty when there is none.
+fn read_ledger(path: &Path) -> Result<sim_core::launchd::Ledger, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(sim_core::launchd::Ledger::parse(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Writes `ledger` to `path`; an empty one removes the file.
+fn write_ledger(path: &Path, ledger: &sim_core::launchd::Ledger) -> Result<(), String> {
+    if *ledger == sim_core::launchd::Ledger::default() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+            _ => Ok(()),
+        };
+    }
+    replace_file(path, ledger.render().as_bytes())
 }
 
 /// The `disabled_jobs` for a boot of the shut-down device `udid` with `profile`: every label
@@ -1662,7 +2528,7 @@ fn boot_jobs(udid: &str, profile: &Profile) -> Vec<(String, bool)> {
 }
 
 fn boot_jobs_from(path: &Path, labels: &[&str]) -> Vec<(String, bool)> {
-    let entries = std::fs::read_to_string(path).ok().and_then(|t| sim_core::launchd::parse(&t)).unwrap_or_default();
+    let entries = read_overrides(path).unwrap_or_default();
     sim_core::launchd::with(&entries, labels, true)
 }
 
@@ -1684,36 +2550,45 @@ fn preset_held_in(var_tmp: &Path, tmp: &Path, labels: &[&str], boot_started: std
         sim_core::launchd::DataDir::VarTmp => var_tmp,
         sim_core::launchd::DataDir::Tmp => tmp,
     };
-    let entries = sim_core::launchd::parse(&std::fs::read_to_string(read).ok()?)?;
+    let entries = parse_overrides(&std::fs::read(read).ok()?)?;
     sim_core::launchd::all_disabled(&entries, labels).then_some(labels.len())
 }
 
-/// Disables `labels` in the launchd overrides file at `path` (made, with its directory, when
-/// missing); returns how many weren't disabled there already.
-fn preset_disables(path: &Path, labels: &[&str]) -> Result<usize, String> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    let entries = match std::fs::read_to_string(path) {
-        Ok(text) => sim_core::launchd::parse(&text).ok_or_else(|| format!("{} isn't a property list simee reads", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
+/// Disables `labels` (the profile `name`'s) in the launchd overrides file at `path` (made, with
+/// its directory, when missing; XML or binary, rewritten as XML); returns how many weren't
+/// disabled there already. Records the profile, and what its labels were before, in the ledger
+/// beside the file, so `profile {undo}` can put them back.
+fn preset_disables(path: &Path, name: &str, labels: &[&str]) -> Result<usize, String> {
+    let ledger = path.with_file_name(sim_core::launchd::LEDGER_FILE);
+    let _lock = lock_ledger(&ledger)?;
+    let entries = read_overrides(path)?;
     let off: std::collections::HashSet<&str> = sim_core::launchd::disabled(&entries).collect();
     let new = labels.iter().filter(|l| !off.contains(*l)).count();
-    if new == 0 {
-        return Ok(0);
+    let mut record = read_ledger(&ledger)?;
+    if new > 0 {
+        replace_file(path, sim_core::launchd::render(&entries, labels, true).as_bytes())?;
     }
+    if record.apply(name, labels, &entries) {
+        write_ledger(&ledger, &record)?;
+    }
+    Ok(new)
+}
+
+/// Replaces the file at `path` with `bytes` by a rename, making its directory (0700) when missing.
+fn replace_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt as _;
     let dir = path.parent().ok_or("no directory")?;
     // launchd_sim makes it 0700 when it doesn't exist.
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // The directory is under world-writable /private/var/tmp: a unique name, created exclusively.
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-    let tmp = dir.join(format!("disabled.plist.simee.{}.{nanos}", std::process::id()));
-    write_new(&tmp, dir, sim_core::launchd::render(&entries, labels, true).as_bytes())?;
+    let file = path.file_name().and_then(|f| f.to_str()).unwrap_or("file");
+    let tmp = dir.join(format!("{file}.simee.{}.{nanos}", std::process::id()));
+    write_new(&tmp, dir, bytes)?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
-    })?;
-    Ok(new)
+    })
 }
 
 /// Writes `bytes` to a file that must not exist yet in `dir` (`create_new` is `O_CREAT|O_EXCL`,
@@ -1835,6 +2710,7 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
         return Err("give `devices`: a list of UDIDs or names".into());
     }
     let concurrency = crate::params::concurrency(p)?;
+    let spares = park_spare(p, udids.len())?;
     // Settles by default: the slot is held through the settle wait, so K bounds the boot
     // storms in flight (what the K sweep measured), not just the service's boot calls.
     let mut exact = Vec::with_capacity(udids.len());
@@ -1845,12 +2721,61 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
         runtimes.push(info.runtime_id);
     }
     let plan = boot_plan(p, concurrency.min(udids.len()), true, || build_shapers(&runtimes))?;
+    if spares > 0 && plan.settle.is_none() {
+        return Err("park_spare parks devices once they settle: leave settle on".into());
+    }
     let start = std::time::Instant::now();
-    let results = boot_many(&exact, concurrency, &plan, hook, &(s.set()?, s.opener()));
+    let mut results = boot_many(&exact, concurrency, &plan, hook, &(s.set()?, s.opener()));
     let failed = results.iter().filter(|r| r.get("error").is_some()).count();
     let unsettled = results.iter().filter(|r| r["settled"] == json!(false)).count();
-    Ok(json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
-        "unsettled": unsettled, "devices": results}))
+    let mut r = json!({"concurrency": concurrency, "all_s": round(start.elapsed().as_secs_f64()), "failed": failed,
+        "unsettled": unsettled});
+    if spares > 0 {
+        r["parked"] = json!(park_spares(&mut results, spares, |udid| park::park_now(s, udid)));
+    }
+    r["devices"] = Value::Array(results);
+    Ok(r)
+}
+
+/// `boot_many`'s `park_spare`: how many of the devices, counted from the end of the list, to
+/// park once they settle (at most all of them).
+fn park_spare(p: &Value, devices: usize) -> Result<usize, String> {
+    match p.get("park_spare") {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => match v.as_u64() {
+            Some(n) if n as usize <= devices => Ok(n as usize),
+            Some(n) => Err(format!("park_spare is {n}, more than the {devices} devices given")),
+            None => Err(format!("park_spare must be a whole number of devices, not {v}")),
+        },
+    }
+}
+
+/// Parks (with `park`) the last `n` of `results`' devices that booted and settled, putting each
+/// park's result (`parked`) or why it failed (`park_error`) in its entry; returns how many parked.
+///
+/// A spare parks as soon as it settles, deliberately, not after the post-boot deferred burst
+/// (about 10 minutes after boot): `boot_many` returns with its spares at about 0 CPU, and the
+/// burst lands in the first lease's unpark, whose readiness wait absorbs it (docs/farm.md
+/// "Parking spares" says so, and how to park later instead).
+fn park_spares(results: &mut [Value], n: usize, mut park: impl FnMut(&str) -> Result<Value, String>) -> usize {
+    let first = results.len().saturating_sub(n);
+    let mut parked = 0;
+    for r in &mut results[first..] {
+        if r["settled"] != json!(true) {
+            let why = if r.get("error").is_some() { "didn't boot, so not parked" } else { "not settled, so not parked" };
+            r["park_error"] = json!(why);
+            continue;
+        }
+        let Some(udid) = r["device"].as_str().map(str::to_owned) else { continue };
+        match park(&udid) {
+            Ok(done) => {
+                r["parked"] = done;
+                parked += 1;
+            }
+            Err(e) => r["park_error"] = json!(e),
+        }
+    }
+    parked
 }
 
 /// Rejects a `create` whose device type isn't the requested form factor. CarPlay (auto) is valid
@@ -1858,7 +2783,7 @@ pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, hook: &dyn crate::pro
 fn check_form_factor(ctx: &Context, device_type: &str, form_factor: FormFactor) -> Result<(), String> {
     if form_factor == FormFactor::Auto {
         return Err("CarPlay is a display attached to an iPhone simulator, not a device type: create an iPhone, boot it, then call \
-                    `carplay` with on=true (iOS 26 runtimes)"
+                    `carplay` with on=true"
             .into());
     }
     let types = ctx.device_types().map_err(err)?;
@@ -1921,11 +2846,20 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if let Some(form_factor) = opt_form_factor(p)? {
                 check_form_factor(s.ctx()?, device_type, form_factor)?;
             }
+            // Checked before the device is made: an unknown name creates nothing.
+            let profile = profile_param(p)?;
             let d = s.ctx()?.create(need_str(p, "name")?, device_type, need_str(p, "runtime")?).map_err(err)?;
-            serde_json::to_value(d.info()).map_err(err)
+            let mut v = serde_json::to_value(d.info()).map_err(err)?;
+            if let Some(profile) = profile {
+                v["profile"] = created_profile(&d.info(), profile);
+            }
+            Ok(v)
         }
         "delete" => {
             let d = s.device(p)?;
+            if let Some(why) = delete_refusal(&d.info().name, d.state()) {
+                return Err(why);
+            }
             let udid = d.info().udid;
             s.ctx()?.delete(&d).map_err(err)?;
             crate::camera::ios_stopped(&udid);
@@ -1951,6 +2885,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(if plan.settle.is_some() || plan.profile.is_some() { timed } else { Value::Null })
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        "park" => park::park(s, p),
+        "unpark" => park::unpark(s, p),
         "settle" => {
             let d = s.device(p)?;
             if d.state() != DeviceState::Booted {
@@ -1965,11 +2901,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "profile" => {
             let d = s.device(p)?;
+            let profile = profile(need_str(p, "name")?)?;
+            let undo = p.get("undo").and_then(Value::as_bool).unwrap_or(false);
+            // A shut-down device's preset (`create {profile}`) is undone in its overrides file.
+            if undo && d.state() == DeviceState::Shutdown {
+                return undo_preset(&d.info().udid, profile);
+            }
             if d.state() != DeviceState::Booted {
                 return Err(format!("{} isn't booted", d.info().name));
             }
-            let profile = profile(need_str(p, "name")?)?;
-            let undo = p.get("undo").and_then(Value::as_bool).unwrap_or(false);
             let mut r = apply_profile(&d, profile, undo)?.to_json(undo);
             r["name"] = json!(profile.name);
             Ok(r)
@@ -1981,6 +2921,23 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             let d = s.ctx()?.clone_device(&template, need_str(p, "name")?).map_err(err)?;
             serde_json::to_value(d.info()).map_err(err)
+        }
+        "rename" => {
+            // One rename at a time in this process, so two to one name can't both pass the check.
+            // Other processes can still race it: CoreSimulator itself allows duplicate names.
+            static RENAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _one = RENAMING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let d = s.device(p)?;
+            let info = d.info();
+            let all: Vec<_> = s.ctx()?.devices().map_err(err)?.iter().map(|d| d.info()).collect();
+            let name = sim_core::device::checked_name(
+                need_str(p, "name")?,
+                &info.udid,
+                all.iter().map(|d| (d.udid.as_str(), d.name.as_str())),
+                [],
+            )?;
+            s.ctx()?.rename(&d, &name).map_err(err)?;
+            Ok(json!({"device": info.udid, "name": name, "previous": info.name}))
         }
         "export" => {
             let udid = s.device(p)?.info().udid;
@@ -2026,21 +2983,65 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "screenshot" => screenshot(s, p),
         "wait_idle" => wait_idle(s, p),
+        "frames" => {
+            let window = crate::frames::window(p)?;
+            let device = s.device(p)?;
+            if device.state() != DeviceState::Booted {
+                return Err(format!("{} isn't booted", device.info().name));
+            }
+            let udid = device.info().udid;
+            let r = crate::frames::ios::rollup(&udid, window, s.opener(), s.set()?)?;
+            Ok(crate::frames::rollup_json(&udid, sim_core::platform::Platform::Ios, crate::frames::IOS_SOURCE, &r))
+        }
+        "frame_stats" => {
+            let device = s.device(p)?;
+            Err(format!("{}: unavailable: {}", device.info().name, crate::frames::IOS_STATS_UNAVAILABLE))
+        }
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
         "fold" => {
             let device = s.device(p)?;
+            // The same per-device lock as `rotate`: a fold and a turn of one device don't interleave.
+            let lock = turn_lock(&device.info().udid);
+            let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             TURNS.fetch_add(1, Ordering::AcqRel);
             let folded = crate::duo::fold(&device, p);
             TURNS.fetch_add(1, Ordering::AcqRel);
+            // A fold that told SpringBoard an orientation (laptop, tent, or one given) turned the
+            // device: a bare `rotate` turns on from there.
+            if let Some(o) = folded.as_ref().ok().and_then(|r| r["orientation"].as_str()).and_then(Orientation::parse) {
+                remember_orientation(&device.info().udid, o);
+            }
             folded
         }
         "carplay" => {
             let on = need_bool(p, "on")?;
-            s.device(p)?.set_carplay(on).map_err(err)?;
-            let size = carplay_screen();
-            Ok(if on { json!({"display": "carplay", "width": size.width, "height": size.height}) } else { Value::Null })
+            let device = s.device(p)?;
+            let shim = sim_core::carplay::plan(&device.info().runtime_id).is_ok_and(|plan| plan.shim);
+            if !on {
+                // The shim comes out even when detaching fails part way (#1060): the first error wins.
+                let detached = device.set_carplay(false).map_err(err);
+                let removed = if shim { carplay_shim(&device, false) } else { Ok(()) };
+                return detached.and(removed).map(|_| Value::Null);
+            }
+            // iOS 27: CarPlayApp crashes without the shim (an Apple bug, #831). It goes in before
+            // the display attaches, since the attach launches CarPlayApp: attaching first crashed
+            // that launch. A shim that can't go in leaves CarPlay off rather than attached and black.
+            if shim {
+                carplay_shim(&device, true)?;
+            }
+            let plan = match device.set_carplay(true) {
+                Ok(plan) => plan,
+                Err(e) => {
+                    if shim {
+                        let _ = carplay_shim(&device, false);
+                    }
+                    return Err(err(e));
+                }
+            };
+            let size = carplay_screen(plan);
+            Ok(json!({"display": "carplay", "width": size.width, "height": size.height}))
         }
         "open_url" => ok(s.device(p)?.open_url(need_str(p, "url")?)),
         "install" => ok(s.device(p)?.install(need_str(p, "path")?)),
@@ -2059,6 +3060,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
                 env.push(("MallocStackLogging".into(), "1".into()));
+            }
+            if opt_bool(p, "ui_trace")?.unwrap_or(false) {
+                insert_library(&mut env, &ui_tracer(&d)?)?;
             }
             let pid = d
                 .launch_with(bundle, &strings(p, "args"), &env, launch_restart(p)?)
@@ -2167,9 +3171,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let signal = p.get("signal").and_then(Value::as_i64).unwrap_or(15);
             kill_in(&device_tree(&s.device(p)?.info().udid)?, pid, signal)
         }
-        "connections" => serde_json::to_value(connections_in(&device_tree(&s.device(p)?.info().udid)?)).map_err(err),
+        "connections" => {
+            let bytes = opt_bool(p, "bytes")?.unwrap_or(false);
+            serde_json::to_value(connections_in(&device_tree(&s.device(p)?.info().udid)?, bytes)).map_err(err)
+        }
         "traffic" => serde_json::to_value(sim_debug::net::traffic(&device_tree(&s.device(p)?.info().udid)?)?).map_err(err),
         "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" => mem_tool(s, method, p),
+        "ui_updates" => ui_updates(s, p),
         "containers" => {
             let root = s.device(p)?.data_path();
             serde_json::to_value(sim_debug::storage::apps(Path::new(&root), p.get("sizes").and_then(Value::as_bool).unwrap_or(false)))
@@ -2272,6 +3280,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                         // with no network ("could not connect to the server"), not a proxy error.
                         let target = if profile.offline { closed_port()? } else { started };
                         device_proxy(&d, &["set", "127.0.0.1", &target.to_string()])?;
+                        // Shaping owns it now: turning inspection off leaves it running.
+                        crate::inspect::set_owned(&udid, false);
                         port = Some(started);
                     }
                     ShapeStep::Inject if inject_mode == "boot" => boot_inject(&d)?,
@@ -2288,23 +3298,43 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 .exec("launchctl", &["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()], &[])
                 .map(|o| o.stdout.contains("netshape"))
                 .unwrap_or(false);
-            Ok(
-                json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)}),
-            )
+            let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
+            if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
+                o.extend(i);
+            }
+            Ok(out)
         }
         "network_flows" => {
             let udid = s.device(p)?.info().udid;
-            with_proxies(|m| m.get(&udid).map(|px| serde_json::to_value(px.flows()).map_err(err)))
-                .unwrap_or_else(|| Err("no shaping proxy for this device; call network_shape".into()))
+            crate::inspect::flows(&udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
         }
+        "network_har" => {
+            let udid = s.device(p)?.info().udid;
+            crate::inspect::har(&udid, &udid, p, "no shaping proxy for this device; call network_shape or network_inspect")
+        }
+        "network_inspect" => {
+            let d = s.device(p)?;
+            if need_bool(p, "on")? { inspect_on(&d, p) } else { inspect_off(&d) }
+        }
+        "certs" => certs_list(&s.device(p)?),
+        "cert_install" => cert_install(&s.device(p)?, p),
+        "cert_remove" => cert_remove(&s.device(p)?, p),
         "network_clear" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
+            // Inspection ends with the proxy, and the device stops trusting the CA: this
+            // process's, or what a record left by one that exited says.
+            let inspection = if crate::inspect::state(&udid).0 || crate::inspect::read_record(&udid).is_some() {
+                inspect_off(&d).map(|_| ())
+            } else {
+                Ok(())
+            };
             sim_netshape::write_profile(&udid, &sim_netshape::Profile::default())?;
             let proxy = device_proxy(&d, &["clear"]);
             let inject = device_inject(&d, false);
             with_proxies(|m| m.remove(&udid));
-            proxy.and(inject).map(|()| Value::Null)
+            crate::inspect::set_owned(&udid, false);
+            inspection.and(proxy).and(inject).map(|()| Value::Null)
         }
         "audio_state" => {
             let d = s.device(p)?;
@@ -2658,6 +3688,31 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
 mod tests {
     use std::time::Duration;
 
+    /// The trust store is read and written waiting out trustd's lock (a booted device holds it), and
+    /// reads open it read-only.
+    #[test]
+    fn trust_store_statements_wait_for_trustds_lock() {
+        let args = |readonly| {
+            super::trust_store_sql(std::path::Path::new("/d/TrustStore.sqlite3"), readonly)
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(args(true), ["-readonly", "-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
+        assert_eq!(args(false), ["-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
+    }
+
+    #[test]
+    fn two_rotates_of_one_device_take_turns_and_other_devices_don_t_wait() {
+        let (a, b) = (super::turn_lock("duo-a"), super::turn_lock("duo-a"));
+        assert!(std::sync::Arc::ptr_eq(&a, &b), "one lock per device");
+        let held = a.lock().expect("lock");
+        assert!(b.try_lock().is_err(), "a second bare rotate waits for the first, then turns from its result");
+        assert!(super::turn_lock("duo-b").try_lock().is_ok(), "another device turns meanwhile");
+        drop(held);
+        assert!(b.try_lock().is_ok());
+    }
+
     #[test]
     fn a_wait_idle_timeout_under_its_quiet_period_is_refused_up_front() {
         let e = super::wait_idle_options(&serde_json::json!({"quiet_ms": 300, "timeout_ms": 100})).expect_err("refused");
@@ -2680,6 +3735,14 @@ mod tests {
     }
 
     #[test]
+    fn delete_refuses_a_device_that_is_not_shut_down() {
+        for state in [DeviceState::Booted, DeviceState::Booting, DeviceState::ShuttingDown, DeviceState::Creating, DeviceState::Unknown] {
+            assert_eq!(super::delete_refusal("iPhone 17", state).as_deref(), Some("iPhone 17 is running; shut it down first"), "{state:?}");
+        }
+        assert_eq!(super::delete_refusal("iPhone 17", DeviceState::Shutdown), None);
+    }
+
+    #[test]
     fn only_home_and_lock_hold_the_measured_default_and_only_on_an_iphone_or_ipad() {
         use sim_core::form_factor::FormFactor;
         use sim_core::hid::Button;
@@ -2695,6 +3758,55 @@ mod tests {
             assert_eq!(super::button_hold(Button::Home, f), Duration::from_millis(80), "{f:?}: unmeasured, as before");
         }
         assert!(super::TAP_HOLD <= Duration::from_millis(20) && super::BUTTON_HOLD <= Duration::from_millis(20));
+    }
+
+    /// `screen`, `tap`, `swipe`, `touch` and `stylus` take the upright screen's pixels, the
+    /// screenshot's (#943): a point seen in a turned device's screenshot lands on the panel pixel
+    /// that shows it, an edge on the panel edge shown there; `panel: true` keeps the framebuffer's
+    /// own pixels (the desktop and the display stream).
+    #[test]
+    fn touches_take_the_upright_screens_pixels_as_its_screenshot_shows_them() {
+        use sim_core::geometry::{Point, Size};
+        use sim_core::gesture::ScreenEdge;
+        use sim_core::hid::Orientation;
+        use sim_core::rotation::{Rotation, ios_upright};
+        let iphone = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
+        let raw = (1206, 2622);
+        let phone = Some(FormFactor::Phone);
+        // Each orientation: the upright size, and where the screenshot's top-left area lands on the
+        // panel (normalized), as the frames' turn draws it (the interface's top-left corner).
+        let cases = [
+            (Orientation::Portrait, (1206.0, 2622.0), (0.0, 0.0)),
+            (Orientation::LandscapeRight, (2622.0, 1206.0), (0.0, 1.0)),
+            (Orientation::LandscapeLeft, (2622.0, 1206.0), (1.0, 0.0)),
+            (Orientation::PortraitUpsideDown, (1206.0, 2622.0), (1.0, 1.0)),
+        ];
+        for (o, size, corner) in cases {
+            let turn = ios_upright(iphone, phone, raw, Some(o), || o);
+            let screen = super::Touched { raw, id: None, turn };
+            assert_eq!(screen.size(), Size::new(size.0, size.1), "{o:?}");
+            assert_eq!(screen.on_panel(Point::new(0.0, 0.0), None).0, Point::new(corner.0, corner.1), "{o:?}");
+            // The panel's own pixels, whatever the orientation.
+            let panel = screen.facing(true);
+            assert_eq!(panel.size(), Size::new(1206.0, 2622.0), "{o:?} panel");
+            assert_eq!(
+                panel.on_panel(Point::new(603.0, 1311.0), Some(ScreenEdge::Bottom)),
+                (Point::new(0.5, 0.5), Some(ScreenEdge::Bottom))
+            );
+        }
+        // Settings' search field in a landscape-right screenshot (2622x1206), near its top-left:
+        // on the panel it is near the left edge, low down.
+        let landscape = super::Touched { raw, id: None, turn: Rotation::Deg90 };
+        let (at, edge) = landscape.on_panel(Point::new(262.2, 120.6), Some(ScreenEdge::Bottom));
+        assert!((at.x - 0.1).abs() < 1e-9 && (at.y - 0.9).abs() < 1e-9, "{at:?}");
+        assert_eq!(edge, Some(ScreenEdge::Right), "the upright bottom (home) edge is the panel's right");
+        // An iPhone Duo's inner screen is turned even in portrait: the upright screen is 2853x2007.
+        let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+        let inner = sim_core::duo::INNER_PX;
+        let turn = ios_upright(duo, Some(FormFactor::Foldable), inner, None, || Orientation::Portrait);
+        let screen = super::Touched { raw: inner, id: Some(2), turn };
+        assert_eq!(screen.size(), Size::new(2853.0, 2007.0));
+        assert_eq!(screen.on_panel(Point::new(0.0, 2007.0), Some(ScreenEdge::Bottom)), (Point::new(1.0, 1.0), Some(ScreenEdge::Right)));
     }
 
     #[test]
@@ -2767,6 +3879,19 @@ mod tests {
         "host",
         "form_factors",
         "admission_check",
+        // The farm's ceiling: a file on the host (#207).
+        "farm_ceiling",
+        // The performance store: files on the host, keyed by device id (#664).
+        "perf_series",
+        "perf_metrics",
+        "perf_records",
+        "perf_record",
+        "perf_record_open",
+        "perf_record_delete",
+        "perf_retention",
+        "perf_check",
+        "perf_baseline",
+        "perf_baselines",
         "stream_status",
         "stream_stop",
         "audio_capture_stop",
@@ -2775,7 +3900,7 @@ mod tests {
 
     /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
     /// ones): either way is right, as long as a connection is on the call's set.
-    const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage"];
+    const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status"];
 
     /// The parameters every method needs to get as far as its device: a UDID nothing has, so even a
     /// method that reached the real service would find no device.
@@ -3030,6 +4155,42 @@ mod tests {
         assert_eq!(kept.len(), MAX_SETS);
     }
 
+    #[test]
+    fn park_spare_counts_from_the_end_and_never_past_the_list() {
+        assert_eq!(park_spare(&json!({}), 3), Ok(0));
+        assert_eq!(park_spare(&json!({"park_spare": 2}), 3), Ok(2));
+        assert_eq!(park_spare(&json!({"park_spare": 3}), 3), Ok(3));
+        assert!(park_spare(&json!({"park_spare": 4}), 3).expect_err("too many").contains("more than the 3 devices"));
+        assert!(park_spare(&json!({"park_spare": "two"}), 3).is_err());
+        let mut results = vec![
+            json!({"device": "A", "settled": true}),
+            json!({"device": "B", "error": "boot failed"}),
+            json!({"device": "C", "settled": false}),
+        ];
+        // Neither of the last two can park: one didn't boot, one didn't settle (nothing signalled).
+        let mut asked = Vec::new();
+        assert_eq!(
+            park_spares(&mut results, 2, |u| {
+                asked.push(u.to_owned());
+                Ok(json!({}))
+            }),
+            0
+        );
+        assert!(asked.is_empty());
+        assert_eq!(results[1]["park_error"], "didn't boot, so not parked");
+        assert_eq!(results[2]["park_error"], "not settled, so not parked");
+        assert!(results[0].get("park_error").is_none() && results[0].get("parked").is_none(), "the first isn't a spare");
+        // Settled spares park, each with its result or its refusal (a call in flight on it).
+        let mut results = vec![json!({"device": "A", "settled": true}), json!({"device": "B", "settled": true})];
+        let parked =
+            park_spares(&mut results, 2, |u| if u == "A" { Ok(json!({"stopped": 3})) } else { Err("busy: `launch` running on it".into()) });
+        assert_eq!(parked, 1);
+        assert_eq!((&results[0]["parked"]["stopped"], &results[1]["park_error"]), (&json!(3), &json!("busy: `launch` running on it")));
+        assert_eq!(park_options(&json!({})), Ok(false));
+        assert_eq!(unpark_options(&json!({})), Ok((true, Duration::from_secs(30))));
+        assert!(unpark_options(&json!({"ready_timeout_s": -1})).is_err());
+    }
+
     /// A session connects on the set of the call in hand, not the one of the call before.
     #[test]
     fn a_session_connects_on_each_calls_set() {
@@ -3040,6 +4201,64 @@ mod tests {
         s.use_set(Ok(None));
         assert!(s.ctx().is_err());
         assert_eq!(*seen.lock().expect("seen"), [Some("/a".to_owned()), None]);
+    }
+
+    /// `rename` on a real simulator, in a temporary device set of its own (never the default
+    /// set, so no existing device is touched): renames, lists the new name, refuses a duplicate,
+    /// a reserved word and another device's UDID, then deletes the set.
+    /// `SIMEE_E2E_CREATE=1 cargo test -p simee-api rename_in_a_temporary_set -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "creates and renames simulators in a temporary device set (SIMEE_E2E_CREATE=1)"]
+    fn rename_in_a_temporary_set() {
+        if std::env::var_os("SIMEE_E2E_CREATE").is_none() {
+            return;
+        }
+        let set = std::env::temp_dir().join(format!("simee-608-set-{}", std::process::id()));
+        /// Removes the set's directory however the test ends (its devices go with it).
+        struct Spare(std::path::PathBuf);
+        impl Drop for Spare {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _spare = Spare(set.clone());
+        let set_path = set.display().to_string();
+        let mut s = crate::methods::Session::default();
+        let ctx = s.ios.ctx().expect("service");
+        let ty = ctx.device_types().expect("types").into_iter().find(|t| t.product_family == "iPhone").expect("an iPhone type");
+        let runtime = ctx.runtimes().expect("runtimes").into_iter().rfind(|r| r.available && r.identifier.contains(".iOS-")).expect("iOS");
+        let make = |s: &mut crate::methods::Session, name: &str| {
+            let p = json!({"name": name, "device_type": ty.identifier, "runtime": runtime.identifier, "platform": "ios", "set": set_path});
+            crate::methods::call(s, "create", &p).expect("create")["udid"].as_str().expect("udid").to_owned()
+        };
+        let (a, b) = (make(&mut s, "rename-a"), make(&mut s, "rename-b"));
+        let rename = |s: &mut crate::methods::Session, udid: &str, name: &str| {
+            crate::methods::call(s, "rename", &json!({"device": udid, "name": name, "platform": "ios", "set": set_path}))
+        };
+        let listed = |s: &mut crate::methods::Session| -> Vec<(String, String)> {
+            let all = crate::methods::call(s, "devices", &json!({"platform": "ios", "set": set_path})).expect("devices");
+            all.as_array()
+                .expect("list")
+                .iter()
+                .map(|d| (d["udid"].as_str().expect("udid").to_owned(), d["name"].as_str().expect("name").to_owned()))
+                .collect()
+        };
+        let r = rename(&mut s, &a, "  Renamed A ").expect("rename");
+        assert_eq!((&r["device"], &r["name"], &r["previous"]), (&json!(a), &json!("Renamed A"), &json!("rename-a")), "{r}");
+        let now = listed(&mut s);
+        assert!(now.contains(&(a.clone(), "Renamed A".into())) && now.contains(&(b.clone(), "rename-b".into())), "{now:?}");
+        // The duplicate (ignoring case), the reserved word, another device's UDID: each refused, with the reason.
+        for (bad, why) in [("RENAMED a", "already named"), ("booted", "reserved"), (b.as_str(), "UDID"), ("a\u{200b}b", "invisible")] {
+            let e = rename(&mut s, &b, bad).expect_err(bad);
+            assert!(e.contains(why), "{bad:?} should fail with `{why}`: {e}");
+        }
+        assert_eq!(listed(&mut s).into_iter().find(|(u, _)| *u == b).map(|(_, n)| n), Some("rename-b".into()), "refusals change nothing");
+        // Its own name in another case is its own business.
+        assert_eq!(rename(&mut s, &a, "renamed a").expect("own name")["name"], "renamed a");
+        for udid in [&a, &b] {
+            crate::methods::call(&mut s, "delete", &json!({"device": udid, "platform": "ios", "set": set_path})).expect("delete");
+        }
+        assert!(listed(&mut s).is_empty(), "the set is empty again");
     }
 
     /// A session that stays open (as `simee serve`'s does) finds a device by UDID and name, then
@@ -3134,7 +4353,7 @@ mod tests {
         let exe = std::env::current_exe().expect("exe").canonicalize().expect("canonical");
         assert_eq!((rows[0].pid, rows[0].ppid, Path::new(&rows[0].path)), (me, std::os::unix::process::parent_id() as i32, exe.as_path()));
         assert!(rows[0].rss_kb > 0);
-        let conns = connections_in(&tree);
+        let conns = connections_in(&tree, false);
         assert!(
             conns.iter().any(|c| c.pid == me && c.protocol == "TCP" && c.local == format!("127.0.0.1:{port}") && c.state == "LISTEN"),
             "{conns:?}"
@@ -3189,6 +4408,83 @@ mod tests {
             assert_eq!(args.var("FOO"), Some("bar"), "{args:?}");
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_tracer_is_inserted_after_what_a_launch_already_inserts() {
+        let lib = Path::new("/cache/uitrace-00.dylib");
+        let mut env = vec![("A".to_owned(), "b".to_owned())];
+        insert_library(&mut env, lib).expect("insert");
+        assert_eq!(env[1], ("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/uitrace-00.dylib".to_owned()));
+        // With the shaper (`shaped`), both are inserted, the shaper first.
+        let mut env = vec![("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/netshape.dylib".to_owned())];
+        insert_library(&mut env, lib).expect("insert");
+        assert_eq!(env, [("DYLD_INSERT_LIBRARIES".to_owned(), "/cache/netshape.dylib:/cache/uitrace-00.dylib".to_owned())]);
+        let mut env = vec![("DYLD_INSERT_LIBRARIES".to_owned(), String::new())];
+        insert_library(&mut env, lib).expect("insert");
+        assert_eq!(env[0].1, "/cache/uitrace-00.dylib");
+        // dyld would split a path with a colon into two.
+        assert!(insert_library(&mut env, Path::new("/a:b/x.dylib")).expect_err("colon").contains("dyld splits"));
+    }
+
+    /// `ui_updates` against a booted device: launches `SIMEE_UI_UPDATES_APP` (a SwiftUI app
+    /// installed on `SIMEE_UI_UPDATES_UDID`, in the device set `SIMEE_UI_UPDATES_SET` when given)
+    /// with the tracer, measures `SIMEE_UI_UPDATES_SECONDS` (2), and prints the result.
+    /// `SIMEE_UI_UPDATES_ARGS` are the app's arguments, `SIMEE_UI_UPDATES_SOURCE` the source.
+    /// `SIMEE_UI_UPDATES_EXPECT=View:n,…` checks counts (the research note's sample app with
+    /// `-autodrive 1` evaluates `CounterLabel` 4 times a second).
+    #[test]
+    #[ignore = "measures a SwiftUI app on a booted device (SIMEE_UI_UPDATES_UDID, SIMEE_UI_UPDATES_APP)"]
+    fn ui_updates_on_a_device() {
+        let (Ok(udid), Ok(app)) = (std::env::var("SIMEE_UI_UPDATES_UDID"), std::env::var("SIMEE_UI_UPDATES_APP")) else { return };
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        let seconds: f64 = var("SIMEE_UI_UPDATES_SECONDS").map_or(2.0, |s| s.parse().expect("seconds"));
+        let source = var("SIMEE_UI_UPDATES_SOURCE").unwrap_or_else(|| "trace".to_owned());
+        let args: Vec<String> = var("SIMEE_UI_UPDATES_ARGS").map(|a| a.split(' ').map(str::to_owned).collect()).unwrap_or_default();
+        let mut s = Session::default();
+        s.use_set(Ok(var("SIMEE_UI_UPDATES_SET")));
+
+        // Not launched with the tracer: refused, with the fix.
+        call(&mut s, "launch", &json!({"device": udid, "bundle_id": app, "args": args})).expect("launch");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        if source == "trace" {
+            let e = call(&mut s, "ui_updates", &json!({"device": udid, "app": app, "duration_s": 0.2})).expect_err("no tracer");
+            assert!(e.contains("ui_trace: true"), "{e}");
+        }
+
+        let launched = call(&mut s, "launch", &json!({"device": udid, "bundle_id": app, "args": args, "ui_trace": true})).expect("launch");
+        assert!(launched["pid"].as_i64().is_some_and(|p| p > 0), "{launched}");
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let began = Instant::now();
+        let r =
+            call(&mut s, "ui_updates", &json!({"device": udid, "app": app, "duration_s": seconds, "source": source})).expect("ui_updates");
+        let took = began.elapsed();
+        println!("UI_UPDATES {}", serde_json::to_string(&r).expect("json"));
+        println!("UI_UPDATES_CALL_MS {}", took.as_millis());
+        assert_eq!(
+            (r["platform"].as_str(), r["framework"].as_str(), r["source"].as_str()),
+            (Some("ios"), Some("swiftui"), Some(source.as_str()))
+        );
+        let window = r["duration_ms"].as_f64().expect("duration_ms");
+        assert!((window - seconds * 1000.0).abs() < 1500.0, "window {window} ms of {seconds} s");
+        if let Some(expect) = var("SIMEE_UI_UPDATES_EXPECT") {
+            for pair in expect.split(',') {
+                let (name, per_second) = pair.split_once(':').expect("View:n");
+                let per_second: f64 = per_second.parse().expect("n");
+                let got = r["nodes"]
+                    .as_array()
+                    .expect("nodes")
+                    .iter()
+                    .find(|n| n["name"] == name)
+                    .map_or(0.0, |n| n["updates"].as_f64().expect("updates"));
+                let want = per_second * window / 1000.0;
+                assert!((got - want).abs() <= 1.0 + want * 0.02, "{name}: {got} updates in {window} ms, {per_second}/s expected ({want})");
+            }
+        }
+        // A second window right away works, and leaves nothing behind.
+        let again = call(&mut s, "ui_updates", &json!({"device": udid, "app": app, "duration_s": 0.3, "source": source})).expect("again");
+        assert!(again["duration_ms"].as_u64().is_some());
+        call(&mut s, "terminate", &json!({"device": udid, "bundle_id": app})).expect("terminate");
     }
 
     /// Records sim-debug's libproc fixtures from a booted device: its tree read through libproc
@@ -3402,15 +4698,17 @@ mod tests {
             streams.window("UDID", key, last, predicate, source).unwrap_or_else(|| source.show(last, predicate).expect("shown"))
         }
 
-        /// Waits (up to 2 s) until `done`.
+        /// Waits (up to 2 s) until `done`, looking every millisecond: a subscription's test waits
+        /// on a line 240 times, and a 10 ms poll made that 11 to 14 s of sleeping (#795).
         fn until(mut done: impl FnMut() -> bool) {
-            for _ in 0..200 {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
                 if done() {
                     return;
                 }
-                sleep(Duration::from_millis(10));
+                sleep(Duration::from_millis(1));
             }
-            panic!("timed out");
+            assert!(done(), "timed out");
         }
 
         fn kept_lines(streams: &LogStreams) -> usize {
@@ -3641,7 +4939,7 @@ mod tests {
         ] {
             assert!(!slim.disabled.contains(&kept), "{kept} is needed");
         }
-        assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim)");
+        assert_eq!(profile("tiny").expect_err("unknown"), "unknown profile `tiny` (slim, automobile)");
     }
 
     /// The in-device jobs simee's own methods reach (launchd labels of the iOS 27.2 runtime's
@@ -3761,14 +5059,15 @@ mod tests {
                 changed: 2,
                 failed: vec!["com.apple.b".into(), "com.apple.c".into()],
                 not_loaded: vec!["com.apple.gone".into()],
-                already: 0
+                already: 0,
+                kept: vec![]
             }
         );
         // Undone: a label is enabled once launchd no longer lists it disabled.
         let undone = "\t\"com.apple.a\" => enabled\n\t\"com.apple.gone\" => disabled\n";
         let r = profile_outcome(&labels, "", &[], &[], undone, true);
         assert_eq!((r.changed, &r.failed), (3, &vec!["com.apple.gone".to_owned()]));
-        assert_eq!(r.to_json(true), json!({"enabled": 3, "failed": ["com.apple.gone"]}));
+        assert_eq!(r.to_json(true), json!({"enabled": 3, "failed": ["com.apple.gone"], "kept": []}));
         // No listings from launchctl: judged by what it refused alone.
         let r = profile_outcome(&labels, "", &[], &["com.apple.c"], "", false);
         assert_eq!((r.changed, &r.failed, r.not_loaded.len()), (3, &vec!["com.apple.c".to_owned()], 0));
@@ -3804,7 +5103,7 @@ mod tests {
         let after = "\t\"com.apple.a\" => disabled\n\t\"com.apple.companionappd\" => disabled\n\
                      \t\"com.apple.NPKCompanionAgent\" => disabled\n\t\"com.apple.new\" => disabled\n";
         let r = profile_outcome(&labels, loaded, &["com.apple.a"], &[], after, false);
-        assert_eq!(r, Applied { changed: 4, failed: vec![], not_loaded: vec!["com.apple.new".into()], already: 1 });
+        assert_eq!(r, Applied { changed: 4, failed: vec![], not_loaded: vec!["com.apple.new".into()], already: 1, kept: vec![] });
         assert_eq!(r.to_json(false)["already"], json!(1));
         assert_eq!(r.to_json(true).get("already"), None, "undo touches every job");
     }
@@ -3882,7 +5181,7 @@ mod tests {
         let path = dir.join("com.apple.CoreSimulator.SimDevice.X").join("disabled.plist");
         let _ = std::fs::remove_dir_all(&dir);
         // A clone's first boot: no directory yet.
-        assert_eq!(preset_disables(&path, &["a", "b"]), Ok(2));
+        assert_eq!(preset_disables(&path, "test", &["a", "b"]), Ok(2));
         {
             use std::os::unix::fs::PermissionsExt as _;
             let mode = std::fs::metadata(path.parent().expect("dir")).expect("made").permissions().mode();
@@ -3890,14 +5189,42 @@ mod tests {
         }
         // A later boot: launchd (or nanoregistrylaunchd) enabled `b` and kept its own `c`.
         std::fs::write(&path, sim_core::launchd::render(&[("b".into(), false), ("c".into(), false)], &["a"], true)).expect("write");
-        assert_eq!(preset_disables(&path, &["a", "b"]), Ok(1), "only b is new");
+        assert_eq!(preset_disables(&path, "test", &["a", "b"]), Ok(1), "only b is new");
         let back = sim_core::launchd::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
         assert_eq!(back, [("b".to_owned(), true), ("c".to_owned(), false), ("a".to_owned(), true)]);
-        assert_eq!(preset_disables(&path, &["a", "b"]), Ok(0), "nothing to write");
+        assert_eq!(preset_disables(&path, "test", &["a", "b"]), Ok(0), "nothing to write");
         // A file simee can't read is left alone.
         std::fs::write(&path, "bplist00").expect("write");
-        assert!(preset_disables(&path, &["a"]).is_err());
+        assert!(preset_disables(&path, "test", &["a"]).is_err());
         assert_eq!(std::fs::read_to_string(&path).expect("read"), "bplist00");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_with_the_automobile_profile_writes_automobiles_three_disables_before_any_boot() {
+        let automobile = profile("automobile").expect("automobile");
+        assert_eq!(automobile.disabled, ["com.apple.PosterBoard", "com.apple.chronod", "com.apple.liveactivitiesd"]);
+        // slim is unchanged by it: Live Activities stay on there.
+        assert!(!profile("slim").expect("slim").disabled.contains(&"com.apple.liveactivitiesd"));
+        let dir = std::env::temp_dir().join(format!("simee-created-{}", std::process::id()));
+        let path = dir.join("com.apple.CoreSimulator.SimDevice.Y").join("disabled.plist");
+        let _ = std::fs::remove_dir_all(&dir);
+        let made = created_profile_at(&path, "com.apple.CoreSimulator.SimRuntime.iOS-27-2", automobile);
+        assert_eq!(made["preset"], 3);
+        assert_eq!(made["path"], path.display().to_string());
+        assert_eq!(made["applied"], true, "{made}");
+        assert!(made["reason"].as_str().is_some(), "{made}");
+        let back = sim_core::launchd::parse(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert!(sim_core::launchd::all_disabled(&back, automobile.disabled));
+        // Again (a re-provision): nothing new.
+        assert_eq!(created_profile_at(&path, "com.apple.CoreSimulator.SimRuntime.iOS-27-2", automobile)["preset"], 0);
+        // A file simee can't read: the device stays made, and the answer says why.
+        std::fs::write(&path, "bplist00").expect("write");
+        let failed = created_profile_at(&path, "com.apple.CoreSimulator.SimRuntime.iOS-27-2", automobile);
+        assert_eq!(failed["name"], "automobile");
+        assert!(failed["preset_error"].as_str().is_some_and(|e| e.contains("isn't a property list")), "{failed}");
+        assert_eq!(failed["applied"], false, "{failed}");
+        assert!(failed["reason"].as_str().is_some_and(|e| e.contains("isn't a property list")), "{failed}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4036,7 +5363,7 @@ mod tests {
         let enabled = "\t\"com.apple.siri.context.service\" => enabled\n\t\"com.apple.a\" => disabled\n";
         assert_eq!(still_on(&labels, idle, enabled), labels, "not disabled yet: disabled");
         let r = profile_outcome(&labels, idle, &["com.apple.siri.context.service"], &[], disabled, false);
-        assert_eq!(r, Applied { changed: 2, failed: vec![], not_loaded: vec![], already: 1 });
+        assert_eq!(r, Applied { changed: 2, failed: vec![], not_loaded: vec![], already: 1, kept: vec![] });
     }
 
     /// `boot {profile: "slim"}` as it was when the profile became a table (#199): the same 74
@@ -4070,7 +5397,14 @@ mod tests {
         assert_eq!(jobs.len(), 74);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
-        assert_eq!(boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"), "unknown profile `lean` (slim)");
+        assert_eq!(
+            boot_plan(&json!({"profile": "lean"}), 1, false, none).expect_err("unknown"),
+            "unknown profile `lean` (slim, automobile)"
+        );
+        // #871: AutoMobile's defaults are their own profile, booted the same way.
+        let automobile = boot_plan(&json!({"profile": "automobile"}), 1, false, none).expect("boot").profile.expect("a profile");
+        assert_eq!(automobile.name, "automobile");
+        assert!(boot_jobs_from(&missing, automobile.disabled).iter().all(|(_, off)| *off));
     }
 
     #[test]
@@ -4145,30 +5479,230 @@ mod tests {
         let mut loaded = slim.disabled.to_vec();
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
-        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied");
-        assert_eq!(r, Applied { changed: 74, failed: vec![], not_loaded: vec![], already: 0 });
+        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
+        assert_eq!(r, Applied { changed: 74, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
         assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (74, 74, 0));
         assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 74);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
-        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("again");
+        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("again").0;
         assert_eq!((r.changed, r.already, r.failed.len()), (74, 74, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
-        let r = apply_jobs(slim.disabled, true, |a| lc.run(a)).expect("undone");
-        assert_eq!(r.to_json(true), json!({"enabled": 74, "failed": []}));
+        let r = apply_jobs(slim.disabled, true, |a| lc.run(a)).expect("undone").0;
+        assert_eq!(r.to_json(true), json!({"enabled": 74, "failed": [], "kept": []}));
         assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (74, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
-        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied");
+        let r = apply_jobs(slim.disabled, false, |a| lc.run(a)).expect("applied").0;
         assert_eq!((r.changed, r.failed), (73, vec!["com.apple.linkd".to_owned()]));
+    }
+
+    /// A scratch overrides file `disabled.plist` in a directory of its own (removed first).
+    fn scratch_overrides(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("simee-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("com.apple.CoreSimulator.SimDevice.Z").join("disabled.plist");
+        (dir, path)
+    }
+
+    fn overrides(path: &Path) -> Vec<(String, bool)> {
+        read_overrides(path).expect("readable")
+    }
+
+    #[test]
+    fn create_on_ios_18_0_reports_the_preset_unapplied_and_writes_nothing() {
+        let automobile = profile("automobile").expect("automobile");
+        let (dir, path) = scratch_overrides("created-18-0");
+        let made = created_profile_at(&path, "com.apple.CoreSimulator.SimRuntime.iOS-18-0", automobile);
+        assert_eq!(made["name"], "automobile");
+        assert_eq!(made["applied"], false, "{made}");
+        assert!(made.get("preset").is_none(), "{made}");
+        assert!(made["reason"].as_str().is_some_and(|r| r.contains("iOS 18.0") && r.contains("boot")), "{made}");
+        assert!(!path.exists(), "nothing written that launchd won't read");
+        // iOS 26: written, as before.
+        let made = created_profile_at(&path, "com.apple.CoreSimulator.SimRuntime.iOS-26-2", automobile);
+        assert_eq!(made["preset"], 3, "{made}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_on_an_unmeasured_runtime_writes_the_preset_and_says_it_is_unverified() {
+        let automobile = profile("automobile").expect("automobile");
+        for runtime in ["iOS-18-2", "iOS-17-5", "tvOS-18-0", "watchOS-11-0", "xrOS-2-0"] {
+            let (dir, path) = scratch_overrides(&format!("created-{runtime}"));
+            let made = created_profile_at(&path, &format!("com.apple.CoreSimulator.SimRuntime.{runtime}"), automobile);
+            assert!(made["applied"].is_null() && made.get("applied").is_some(), "{runtime}: {made}");
+            assert_eq!(made["preset"], 3, "{runtime}: {made}");
+            assert!(made["reason"].as_str().is_some_and(|r| r.contains("measured") && r.contains("boot")), "{runtime}: {made}");
+            assert!(path.exists(), "{runtime}: still written");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn two_concurrent_applies_keep_both_applied_entries() {
+        let (slim, automobile) = (profile("slim").expect("slim"), profile("automobile").expect("automobile"));
+        for round in 0..20 {
+            let (dir, path) = scratch_overrides(&format!("concurrent-{round}"));
+            let gate = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for p in [slim, automobile] {
+                    let (path, gate) = (&path, &gate);
+                    s.spawn(move || {
+                        gate.wait();
+                        preset_disables(path, p.name, p.disabled).expect("applied");
+                    });
+                }
+            });
+            let ledger = read_ledger(&path.with_file_name(sim_core::launchd::LEDGER_FILE)).expect("ledger");
+            let mut applied = ledger.applied.clone();
+            applied.sort();
+            assert_eq!(applied, ["automobile", "slim"], "round {round}");
+            let all = overrides(&path);
+            assert!(sim_core::launchd::all_disabled(&all, slim.disabled) && sim_core::launchd::all_disabled(&all, automobile.disabled));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_shut_down_undo_counts_only_what_it_changed() {
+        let automobile = profile("automobile").expect("automobile");
+        let (dir, path) = scratch_overrides("undo-count");
+        // A device that never had a profile: nothing to change.
+        let undone = undo_preset_at(&path, automobile).expect("undone");
+        assert_eq!(undone["enabled"], 0, "{undone}");
+        assert!(!path.exists(), "nothing written");
+        // One label disabled by hand and recorded as applied, the rest never were.
+        std::fs::write(&path, sim_core::launchd::render_entries(&[("com.apple.chronod".to_owned(), true)])).expect("write");
+        let undone = undo_preset_at(&path, automobile).expect("undone");
+        assert_eq!(undone["enabled"], 1, "{undone}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_print_disabled_read_records_unknown_priors_that_undo_leaves_alone() {
+        let automobile = profile("automobile").expect("automobile");
+        let (dir, path) = scratch_overrides("unread");
+        let ledger = path.with_file_name(sim_core::launchd::LEDGER_FILE);
+        std::fs::create_dir_all(ledger.parent().expect("dir")).expect("dir");
+        // The owner had disabled chronod; the first read of what's disabled fails.
+        let mut lc = FakeLaunchctl::new(&[]);
+        lc.disabled.insert("com.apple.chronod".to_owned(), true);
+        let mut failed_once = false;
+        apply_recorded(&ledger, automobile, false, |a| {
+            if a[0] == "print-disabled" && !std::mem::replace(&mut failed_once, true) {
+                return Err("spawn failed".to_owned());
+            }
+            lc.run(a)
+        })
+        .expect("applied");
+        let record = read_ledger(&ledger).expect("ledger");
+        assert_eq!(record.applied, ["automobile"]);
+        assert!(record.prior.iter().all(|(_, p)| *p == sim_core::launchd::Prior::Unknown), "{:?}", record.prior);
+        // A later apply with a good read doesn't turn them into guesses.
+        apply_recorded(&ledger, automobile, false, |a| lc.run(a)).expect("again");
+        assert!(read_ledger(&ledger).expect("ledger").prior.iter().all(|(_, p)| *p == sim_core::launchd::Prior::Unknown));
+        let r = apply_recorded(&ledger, automobile, true, |a| lc.run(a)).expect("undone");
+        assert_eq!(r.to_json(true)["enabled"], 0, "nothing was read, so nothing is enabled");
+        assert_eq!(r.kept.len(), 3, "all three are left as they are");
+        assert_eq!(lc.disabled.get("com.apple.chronod"), Some(&true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undoing_automobile_before_any_boot_restores_the_plist_from_before_it() {
+        let automobile = profile("automobile").expect("automobile");
+        let (dir, path) = scratch_overrides("undo-preset");
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        // What was there before: an owner's override for chronod (enabled) and one of their own.
+        let before = vec![("com.apple.chronod".to_owned(), false), ("com.apple.mine".to_owned(), true)];
+        std::fs::write(&path, sim_core::launchd::render_entries(&before)).expect("write");
+        assert_eq!(created_profile_at(&path, "com.apple.CoreSimulator.SimRuntime.iOS-26-2", automobile)["preset"], 3);
+        let undone = undo_preset_at(&path, automobile).expect("undone");
+        assert_eq!(undone["enabled"], 3, "{undone}");
+        assert_eq!(overrides(&path), before, "the plist is the one from before the preset");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undoing_automobile_keeps_what_slim_still_disables() {
+        let (slim, automobile) = (profile("slim").expect("slim"), profile("automobile").expect("automobile"));
+        // Preset before a boot: slim, then automobile.
+        let (dir, path) = scratch_overrides("undo-layered");
+        preset_disables(&path, slim.name, slim.disabled).expect("slim");
+        preset_disables(&path, automobile.name, automobile.disabled).expect("automobile");
+        let undone = undo_preset_at(&path, automobile).expect("undone");
+        assert_eq!(undone["kept"], json!(["com.apple.PosterBoard", "com.apple.chronod"]), "{undone}");
+        let after = overrides(&path);
+        assert!(sim_core::launchd::all_disabled(&after, slim.disabled), "slim's jobs stay off");
+        assert!(!after.iter().any(|(l, _)| l == "com.apple.liveactivitiesd"), "automobile's own job is back to no override");
+
+        // On a booted device, through launchctl, in the other order.
+        let ledger = dir.join("booted").join(sim_core::launchd::LEDGER_FILE);
+        std::fs::create_dir_all(ledger.parent().expect("dir")).expect("dir");
+        let mut lc = FakeLaunchctl::new(&[]);
+        apply_recorded(&ledger, automobile, false, |a| lc.run(a)).expect("automobile");
+        apply_recorded(&ledger, slim, false, |a| lc.run(a)).expect("slim");
+        lc.calls.clear();
+        let r = apply_recorded(&ledger, automobile, true, |a| lc.run(a)).expect("undone");
+        assert_eq!(r.to_json(true), json!({"enabled": 1, "failed": [], "kept": ["com.apple.PosterBoard", "com.apple.chronod"]}));
+        assert_eq!(lc.calls, ["enable system/com.apple.liveactivitiesd", "print-disabled system"]);
+        assert_eq!(lc.disabled.get("com.apple.PosterBoard"), Some(&true), "slim still holds PosterBoard");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_non_string_profile_is_refused_on_create_and_boot() {
+        let none = || -> Result<Shapers, String> { Err("unused".into()) };
+        for bad in [json!({"profile": 3}), json!({"profile": true}), json!({"profile": ["slim"]})] {
+            let e = boot_plan(&bad, 1, false, none).expect_err("refused");
+            assert!(e.contains("`profile` must be a string"), "{e}");
+            assert!(profile_param(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(profile_param(&json!({})).expect("absent").map(|p| p.name), None);
+        assert_eq!(profile_param(&json!({"profile": null})).expect("null").map(|p| p.name), None);
+        assert_eq!(profile_param(&json!({"profile": "slim"})).expect("slim").map(|p| p.name), Some("slim"));
+    }
+
+    #[test]
+    fn automobiles_binary_plist_is_read_and_its_overrides_kept() {
+        use crate::prefs::plist::{Plist, encode};
+        let automobile = profile("automobile").expect("automobile");
+        let (dir, path) = scratch_overrides("binary");
+        std::fs::create_dir_all(path.parent().expect("dir")).expect("dir");
+        // As AutoMobile writes it after `simctl create`: PosterBoard off, binary.
+        let bin =
+            encode(&Plist::Dict(vec![("com.apple.PosterBoard".into(), Plist::Bool(true)), ("com.apple.x".into(), Plist::Bool(false))]))
+                .expect("encode");
+        std::fs::write(&path, &bin).expect("write");
+        assert_eq!(overrides(&path), [("com.apple.PosterBoard".to_owned(), true), ("com.apple.x".to_owned(), false)]);
+        assert_eq!(preset_disables(&path, automobile.name, automobile.disabled), Ok(2), "PosterBoard was off already");
+        let after = overrides(&path);
+        assert!(sim_core::launchd::all_disabled(&after, automobile.disabled));
+        assert!(after.contains(&("com.apple.x".to_owned(), false)), "AutoMobile's other overrides kept");
+        // The boot option's file and a held check read it too.
+        std::fs::write(&path, &bin).expect("write");
+        assert_eq!(boot_jobs_from(&path, &["com.apple.chronod"])[0], ("com.apple.PosterBoard".to_owned(), true));
+        // A binary plist that isn't a dictionary of booleans is still refused, and left alone.
+        let other = encode(&Plist::Dict(vec![("a".into(), Plist::String("x".into()))])).expect("encode");
+        std::fs::write(&path, &other).expect("write");
+        assert!(preset_disables(&path, automobile.name, automobile.disabled).is_err());
+        assert_eq!(std::fs::read(&path).expect("read"), other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_ios_profile_names_are_the_ones_android_knows_of() {
+        let names: Vec<&str> = PROFILES.iter().map(|p| p.name).collect();
+        assert_eq!(names, sim_core::launchd_profiles::IOS_PROFILES);
     }
 
     #[test]

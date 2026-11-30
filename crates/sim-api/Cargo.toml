@@ -17,8 +17,12 @@ doctest = false
 
 [features]
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
-# C++ source, which needs a C++ compiler). Off by default; macOS has VideoToolbox without it.
-openh264 = ["sim-encode/openh264"]
+# C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
+# Off by default; macOS has VideoToolbox and AVFoundation without it.
+openh264 = ["sim-encode/openh264", "sim-camera/openh264"]
+# HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect` (aws-lc's C). `simee` and the
+# desktop turn it on (#714); the cross-target clippy from macOS builds without.
+inspect = ["sim-netshape/inspect"]
 
 [dependencies]
 base64.workspace = true
@@ -26,6 +30,10 @@ serde.workspace = true
 serde_json.workspace = true
 sim-core.workspace = true
 sim-android.workspace = true
+# `tooling_inventory` (#859): AVD homes, goldens and running emulators; the SDK's installed
+# packages and simee's renderer.
+emu-avd.workspace = true
+emu-sdk.workspace = true
 # `import` reads a bundle's manifest to route it to its platform; iOS export and import.
 sim-bundle.workspace = true
 # `device:` camera sources are read here (`src/camera_device.rs`), not in sim-camera, which emu
@@ -44,9 +52,16 @@ signal-hook.workspace = true
 # `serve`'s accept loop waits on its listener and its shutdown's own fd at once (`poll`).
 rustix.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).
+interprocess.workspace = true
+sim-winpipe.workspace = true
+widestring.workspace = true
+
 [dev-dependencies]
-emu-avd.workspace = true
 sim-android = { workspace = true, features = ["testing"] }
+# `tooling_stage` and `tooling_apply` tests build local archives.
+emu-sdk = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

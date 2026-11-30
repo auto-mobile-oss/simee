@@ -7,7 +7,7 @@
 //! A message is a 0x20-byte header, then `count` events of [`EVENT_SIZE`] bytes each. An event is
 //! its type, a timestamp, and a union of per-type fields from offset 0x10.
 
-/// Each event's size, which the header also records at [`STRIDE_OFFSET`].
+/// Each event's size, which the header also records at `STRIDE_OFFSET`.
 pub const EVENT_SIZE: usize = 0xa0;
 /// Where the first event starts.
 pub const HEADER_SIZE: usize = 0x20;

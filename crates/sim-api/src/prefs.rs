@@ -25,13 +25,14 @@
 //!   [`Sink`], which says when the feed has ended (`is_open`), so a backend's watcher stops then
 //!   even if nothing changes. A backend's `watch` starts outside the lock on the process's feeds
 //!   (it may take a moment: an iOS feed reads every store first), and at most [`MAX_FEEDS`] run
-//!   at once.
+//!   at once. `stop: true` with a feed's cursor ends that feed at once (a client that is done
+//!   with it, such as the desktop's Preferences pane when it hides).
 //! - **`prefs_read {fresh: true}`** asks the backend for the values as the platform's preferences
 //!   service has them now, where a plain read may see a file the service hasn't written yet (iOS:
 //!   cfprefsd keeps a write in memory for up to about 10 s).
 
 pub mod ios;
-mod plist;
+pub(crate) mod plist;
 mod value;
 
 #[cfg(test)]
@@ -580,6 +581,12 @@ pub(crate) fn call(backend: &mut dyn Backend, platform: Platform, device: &str, 
                 }
             };
             let key = FeedKey { platform, device: device.to_owned(), app: app.to_owned(), store: store.as_ref().map(Store::id) };
+            if opt_bool(p, "stop")?.unwrap_or(false) {
+                // Ends the cursor's feed now, rather than after 5 idle minutes; never starts one.
+                let cursor = cursor.ok_or("`stop` needs the `cursor` of the feed to stop")?;
+                with_feeds(&FEEDS, |f| f.stop(&key, feed_id));
+                return Ok(json!({"cursor": cursor, "events": [], "ended": true}));
+            }
             let feed = feed_for(&FEEDS, key, feed_id, |sink| backend.watch(device, app, store.as_ref(), sink))?;
             Ok(feed.poll(cursor, wait.min(MAX_WAIT)))
         }
@@ -677,6 +684,16 @@ impl Feeds {
         Ok(None)
     }
 
+    /// Ends the feed for `key` if it is feed `id` (a stale cursor never stops a newer feed), and
+    /// lets it go: its thread ends within a tick and drops the source, which closes the backend's
+    /// sink. Returns whether one was stopped.
+    fn stop(&mut self, key: &FeedKey, id: Option<u64>) -> bool {
+        let Some(feed) = self.feeds.get(key).filter(|feed| Some(feed.id) == id) else { return false };
+        feed.end();
+        self.feeds.remove(key);
+        true
+    }
+
     /// Adds the feed a backend started for `key` (its `source`), unless another call added one
     /// while it started: then that one is the caller's, and `source` is dropped (its sink closes).
     fn insert(&mut self, key: FeedKey, id: Option<u64>, source: Source) -> Result<Arc<Feed>, String> {
@@ -739,6 +756,16 @@ impl Feed {
 
     fn state(&self) -> MutexGuard<'_, FeedState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends the feed (a `stop` call): what it kept goes, and waiting callers get `ended`.
+    fn end(&self) {
+        let mut state = self.state();
+        state.ended = true;
+        state.events.clear();
+        state.bytes = 0;
+        drop(state);
+        self.changed.notify_all();
     }
 
     /// The feed's thread: takes each change as the backend sends it, and ends the feed when the

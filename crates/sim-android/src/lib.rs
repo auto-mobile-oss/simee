@@ -11,12 +11,20 @@
 
 pub mod apps;
 pub mod audio;
+pub mod certs;
+pub mod compose_inspector;
+pub mod compose_trace;
 pub mod console;
+pub mod controls;
 pub mod dhu;
 pub mod display;
 pub mod files;
+pub mod forward;
 pub mod host;
+pub mod inspect;
 pub mod listing;
+pub mod logcat;
+pub mod mem;
 pub mod net;
 pub mod notify;
 pub mod procs;
@@ -26,6 +34,7 @@ pub mod state;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
+pub mod wear;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -38,7 +47,7 @@ pub use emu_avd::Env;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
 use emu_avd::{Avd, NewAvd, Running};
-use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
+use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
 use sim_core::gesture::{Phase, Sample, pace, pace_samples};
@@ -68,14 +77,50 @@ impl Default for Android {
 /// How long a launched emulator that didn't boot gets to quit after SIGINT before SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
-/// Stops a child this crate started: SIGINT (emu shuts down in order, like `kill -INT <pid>`),
-/// up to `grace` for it to exit, then SIGKILL; reaped either way.
-fn stop_child(child: &mut std::process::Child, grace: Duration) -> Result<(), String> {
+/// How [`stop_child`] asks a child to stop before the backstop kills it.
+#[derive(Debug, PartialEq, Eq)]
+enum StopRequest {
+    /// SIGINT, as `kill -INT <pid>`: emu shuts down in order (unix).
+    Interrupt,
+    /// The console's `kill` command on this port: emu shuts down in order (Windows, where there
+    /// is no SIGINT to send another process; emu advertises its console port once it is up).
+    Console(u16),
+    /// Nothing to ask with (Windows, before the child advertised a console): only the backstop.
+    None,
+}
+
+/// What asks a child to stop on `os`, given the console port it advertised, if any.
+fn stop_request(os: sim_core::exe::Os, console: Option<u16>) -> StopRequest {
+    match (os, console) {
+        (sim_core::exe::Os::Unix, _) => StopRequest::Interrupt,
+        (sim_core::exe::Os::Windows, Some(port)) => StopRequest::Console(port),
+        (sim_core::exe::Os::Windows, None) => StopRequest::None,
+    }
+}
+
+/// Stops a child this crate started: asks it to quit ([`stop_request`]: SIGINT on unix, the
+/// console's `kill` on Windows when `console` names its port), waits up to `grace` for it to
+/// exit, then kills it (SIGKILL, `TerminateProcess` on Windows); reaped either way.
+fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<u16>) -> Result<(), String> {
     if child.try_wait().map_err(|e| e.to_string())?.is_some() {
         return Ok(());
     }
-    let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    let deadline = Instant::now() + grace;
+    // The grace starts before the ask: a console that accepts and then hangs spends it, rather
+    // than adding its own timeouts in front of it.
+    let start = Instant::now();
+    let asked = match stop_request(sim_core::exe::Os::HOST, console) {
+        StopRequest::Interrupt => {
+            let _ = Command::new("kill").args(["-INT", &child.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            true
+        }
+        // `kill` closes the session after its reply, so the reply may be cut short.
+        StopRequest::Console(port) => {
+            let _ = console::send(port, &["kill".into()]);
+            true
+        }
+        StopRequest::None => false,
+    };
+    let deadline = start + if asked { grace } else { Duration::ZERO };
     while Instant::now() < deadline {
         if child.try_wait().map_err(|e| e.to_string())?.is_some() {
             return Ok(());
@@ -192,7 +237,8 @@ impl Android {
     }
 
     /// Every running emulator: simee's (their advertisements), then the stock emulator's
-    /// ([`StockCache::instances`](listing::StockCache::instances)) for AVDs simee doesn't run.
+    /// ([`StockCache::instances`](listing::StockCache::instances): its own advertisement, checked,
+    /// else its locks) for AVDs simee doesn't run.
     fn running(&self) -> Vec<Running> {
         self.running_among(&self.listed())
     }
@@ -213,24 +259,52 @@ impl Android {
 
     /// [`Android::running`] for the AVDs `avds` ([`Android::listed`]).
     fn running_among(&self, avds: &[(String, Option<PathBuf>)]) -> Vec<Running> {
-        let mut all = self.simee_running();
-        let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &all);
+        let advertised = self.advertised();
+        let stock = self.stock.instances(avds.iter().filter_map(|(n, d)| Some((n.as_str(), d.as_deref()?))), &advertised);
+        let mut all: Vec<Running> = advertised.into_iter().filter(|r| r.simee).collect();
         all.extend(stock);
         all
     }
 
-    fn simee_running(&self) -> Vec<Running> {
+    /// Every live advertisement in the discovery directory: simee's `emu`, and stock 37.x run with
+    /// gRPC, whose ones are only checked candidates for [`listing::StockCache`] (#927).
+    fn advertised(&self) -> Vec<Running> {
         self.running_dir.as_deref().map(emu_avd::running_instances_in).unwrap_or_default()
     }
 
     /// The emulator running AVD `name` alone (simee's, else the stock one's): reads that AVD's
     /// lock only, not every AVD's, which is what a call on one device needs.
     fn running_of(&self, name: &str) -> Option<Running> {
-        let simee = self.simee_running();
-        match simee.iter().find(|r| r.avd_name == name) {
+        let advertised = self.advertised();
+        match advertised.iter().find(|r| r.simee && r.avd_name == name) {
             Some(r) => Some(r.clone()),
-            None => self.stock.instance(&self.env, name, &simee),
+            None => self.stock.instance(&self.env, name, &advertised),
         }
+    }
+
+    /// How much of AVD `name`'s guest RAM the host holds resident, as its emu measures it over
+    /// its own mapping (console `memory resident`); `None` when it isn't running under simee's
+    /// emu, the emu predates the command, or the host can't say (#1004). One console round trip.
+    pub fn guest_ram_resident(&self, name: &str) -> Option<u64> {
+        let r = self.running_of(name).filter(|r| r.simee)?;
+        let lines = console::send(r.console_port, &["memory resident".to_owned()]).ok()?;
+        sim_core::memory::parse_resident_line(lines.first()?)
+    }
+
+    /// Each running emulator's AVD name (a device's UDID) and adb serial, for a caller that scopes
+    /// a list to the serials it names.
+    pub fn running_serials(&self) -> Vec<(String, String)> {
+        self.running().iter().map(|r| (r.avd_name.clone(), r.serial())).collect()
+    }
+
+    /// The AVD an adb serial (`emulator-<port>`) names: `None` when `query` isn't a serial or is
+    /// an AVD's own name (a name wins over a serial), an error listing the running serials when no
+    /// instance has that port ([`sim_core::device::resolve_serial`]).
+    pub fn avd_of_serial(&self, query: &str) -> Option<Result<String, String>> {
+        if !sim_core::device::is_emulator_serial(query) || self.env.has_avd(query) {
+            return None;
+        }
+        sim_core::device::resolve_serial(&self.running_serials(), query)
     }
 
     /// Every AVD, labelled with its form factor; running ones (simee or stock) are `Booted`.
@@ -260,6 +334,13 @@ impl Android {
     /// Resolves a UDID-or-name query (`booted` is the only running device) to a device. An exact
     /// AVD name loads just that AVD.
     pub fn device(&self, query: &str) -> Result<Device, String> {
+        // An adb serial names the AVD running on that console port, unless an AVD has that very
+        // name ([`Android::avd_of_serial`]).
+        let query = match self.avd_of_serial(query) {
+            Some(avd) => avd?,
+            None => query.to_owned(),
+        };
+        let query = query.as_str();
         // An exact AVD name (what every API call passes) is one stat of its pointer, and probes
         // that AVD alone: nothing lists the home.
         if self.env.has_avd(query) {
@@ -307,6 +388,7 @@ impl Android {
             platform: Platform::Android,
             form_factor: None,
             sub_platform: None,
+            runner: running.as_ref().map(|r| if r.simee { Runner::Simee } else { Runner::Stock }),
         };
         let avd = dir.and_then(|dir| self.env.load_in(name, dir.to_path_buf()).ok());
         if let Some(avd) = &avd {
@@ -410,6 +492,20 @@ impl Android {
         Ok(self.describe(name, &[]).info)
     }
 
+    /// Renames `device`: its display name becomes `name` (trimmed and checked by
+    /// [`sim_core::device::checked_name`] against every other AVD's id and display name, under a lock on the AVD home). The AVD's id,
+    /// folder and `.ini` stay. Works on a running AVD too. Returns the device as it now lists and
+    /// the display name it had.
+    pub fn rename_avd(&self, device: &Device, name: &str) -> Result<(DeviceInfo, String), String> {
+        // The listing, the check and the write run under the AVD home's lock, so two renames to one
+        // name (from two connections or two processes) can't both pass the check.
+        let _lock = StateLock::take(&self.env.avd_home, "simee-rename")?;
+        let all = self.devices();
+        let name = sim_core::device::checked_name(name, &device.info.udid, all.iter().map(|d| (d.udid.as_str(), d.name.as_str())), [])?;
+        self.env.set_display_name(&device.info.udid, &name).map_err(|e| e.to_string())?;
+        Ok((self.describe(&device.info.udid, &[]).info, device.info.name.clone()))
+    }
+
     /// Exports `device`, which must be shut down, to a bundle at `to` (`emu_avd::Env::export_avd`):
     /// a `.tar` file, else a new directory.
     pub fn export_avd(&self, device: &Device, to: &Path) -> Result<emu_avd::bundle::Exported, String> {
@@ -480,7 +576,7 @@ impl Android {
         let devices: Vec<Device> = avds.iter().map(|a| self.device(a)).collect::<Result<_, _>>()?;
         let taken: Vec<u16> = running.iter().flat_map(|r| [r.console_port, r.adb_port]).collect();
         let to_start = devices.iter().filter(|d| d.running.is_none()).count();
-        let last = *emu_ports().end();
+        let last = *emu_ports()?.end();
         let handed = allocate_ports(to_start, first_port, last, &taken, &free)?;
         // Where a device whose pair was taken after all (another farm, or a bare emu started by
         // another tool, claimed it between our probe and emu's claim) looks for its next one.
@@ -555,7 +651,9 @@ impl Android {
         }
         device.stop_head_unit(self).map_err(|e| format!("{}'s head unit: {e}; not deleting it", device.info.name))?;
         // Also refuses one a stock emulator holds that hasn't advertised itself (its lock files).
-        self.env.delete_avd_in(&device.info.udid, self.running_dir.as_deref()).map_err(|e| e.to_string())
+        self.env
+            .delete_avd_with(&device.info.udid, self.running_dir.as_deref(), &|pid| self.stock.host_args(pid))
+            .map_err(|e| e.to_string())
     }
 
     /// Shuts `device` down ([`Device::shutdown`]), stopping its head unit (`car_start`) and that
@@ -567,8 +665,9 @@ impl Android {
 
     /// `adb`, from the SDK's platform-tools or the PATH.
     pub fn adb(&self) -> Option<PathBuf> {
-        let sdk = self.env.sdk_root.as_ref().map(|r| r.join("platform-tools/adb")).filter(|p| p.is_file());
-        sdk.or_else(|| Command::new("adb").arg("version").output().ok().filter(|o| o.status.success()).map(|_| PathBuf::from("adb")))
+        self.env
+            .sdk_adb()
+            .or_else(|| Command::new("adb").arg("version").output().ok().filter(|o| o.status.success()).map(|_| PathBuf::from("adb")))
     }
 }
 
@@ -612,9 +711,12 @@ pub struct BootOutcome {
     pub result: Result<Duration, String>,
 }
 
-/// The console ports emulators use (stock's range: 5554 to 5682, adb on each + 1).
-pub fn emu_ports() -> std::ops::RangeInclusive<u16> {
-    5554..=5682
+pub use emu_avd::{parse_ports, set_ports_override};
+
+/// The console ports simee's boots pick from, adb on each + 1: `$SIMEE_EMU_PORTS` (or the desktop's
+/// setting) when set, else stock's range, 5554 to 5682. An unusable variable is an error.
+pub fn emu_ports() -> Result<std::ops::RangeInclusive<u16>, String> {
+    emu_avd::emu_ports()
 }
 
 /// How many other pairs [`Android::boot_many`] tries for a device whose emu reports its pair
@@ -720,6 +822,72 @@ pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, 
     beside.or_else(|| Some(debug).filter(|d| is_file(d))).unwrap_or_else(|| PathBuf::from("emu"))
 }
 
+/// Where `emu` runs from so its path contains `emulator`, or `None` when `bin` already does (an SDK
+/// overlay's `emulator/emulator`) or has no directory (a bare name, found on the PATH). A stock
+/// emulator run with `-grpc` empties `avd/running/` when it starts and exits and keeps only the
+/// advertisements of processes whose executable path contains `emulator` (#984): `<dir>/emu`
+/// runs as `<dir>/emulator/emu`, a hard link (a symlink resolves to the target's path), so stock
+/// keeps simee's `pid_<pid>.ini`. The process is still named `emu`.
+pub fn emulator_path(bin: &Path) -> Option<PathBuf> {
+    if bin.as_os_str().to_string_lossy().contains("emulator") {
+        return None;
+    }
+    let dir = bin.parent().filter(|d| !d.as_os_str().is_empty())?;
+    Some(dir.join("emulator").join(bin.file_name()?))
+}
+
+/// The path to start `bin` by: its [`emulator_path`], hard-linked to `bin` first unless it
+/// already is, else `bin` itself with the reason it couldn't be (an unwritable directory, another
+/// filesystem): the running-instance keeper (#989) then restores what stock removes.
+#[cfg(unix)]
+pub fn stage_emulator_path(bin: &Path) -> Result<PathBuf, String> {
+    use sim_core::hostfs::MetadataExt;
+    // A symlinked `emu` is resolved first: a hard link to the symlink itself would be another
+    // symlink, dangling when it is relative.
+    let real = std::fs::canonicalize(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    let bin = real.as_path();
+    let Some(link) = emulator_path(bin) else { return Ok(bin.to_path_buf()) };
+    let src = std::fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    if std::fs::metadata(&link).is_ok_and(|m| (m.dev(), m.ino()) == (src.dev(), src.ino())) {
+        return Ok(link);
+    }
+    let dir = link.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Linked beside, then renamed over: a running emu keeps its file, a concurrent launch sees
+    // the old link or the new one, never none.
+    // Unique per call: `boot_many` stages from several threads of one process at once.
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".emu.{}.{call}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::hard_link(bin, &tmp).map_err(|e| format!("linking {} to {}: {e}", bin.display(), tmp.display()))?;
+    std::fs::rename(&tmp, &link).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", link.display())
+    })?;
+    Ok(link)
+}
+
+/// [`stage_emulator_path`], falling back to `bin` with a note on stderr (once).
+fn emulator_launch_path(bin: &Path) -> PathBuf {
+    #[cfg(unix)]
+    match stage_emulator_path(bin) {
+        Ok(p) => p,
+        Err(e) => {
+            static NOTED: std::sync::Once = std::sync::Once::new();
+            NOTED.call_once(|| {
+                eprintln!(
+                    "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                    bin.display()
+                )
+            });
+            bin.to_path_buf()
+        }
+    }
+    #[cfg(not(unix))]
+    bin.to_path_buf()
+}
+
 /// The note to print when `emu` is older than the newest source in `checkout` that builds it
 /// (`apps/emu`, `crates/emu-*`, `crates/sim-core`), `None` when it is current or can't be told.
 fn stale_note(emu: &Path, checkout: &Path) -> Option<String> {
@@ -756,12 +924,17 @@ fn stale_note(emu: &Path, checkout: &Path) -> Option<String> {
 /// slower on a busy host.
 pub const ROTATE_SETTLE: Duration = Duration::from_secs(3);
 const ROTATE_POLL: Duration = Duration::from_millis(200);
+/// The most the read before the turn may take (within [`ROTATE_SETTLE`]): it delays the turn itself.
+const ROTATE_BEFORE: Duration = Duration::from_secs(1);
+/// How long `memory` waits for the balloon's driver it just loaded to start the device (the probe
+/// takes milliseconds; the rest covers a loaded host).
+pub const BALLOON_START: Duration = Duration::from_secs(3);
 
 /// What a [`Device::rotate`] did to the guest's display.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rotated {
     /// The guest's display rotation after it (as screenshots and touches follow it); None when
-    /// it couldn't be read (no adb).
+    /// it couldn't be read (no adb), or the guest's window manager didn't answer within the wait.
     pub rotation: Option<Rotation>,
     /// Why the guest didn't turn: "the guest stayed upright: the app in front (`<package>`)
     /// doesn't rotate". None when it turned or couldn't be read.
@@ -822,6 +995,70 @@ impl Device {
     /// Sends console commands in one session; returns the reply lines.
     pub fn console(&self, commands: &[String]) -> Result<Vec<String>, String> {
         console::send(self.running()?.console_port, commands)
+    }
+
+    /// The frame monitor's rollup over the last `window_s` seconds (#665): emu stamps every frame
+    /// the guest posts on the host's clock, and its console's `frames stats` reads them back. No
+    /// adb and nothing in the guest. The stock emulator keeps no such counters.
+    pub fn frame_rollup(&self, window_s: f64) -> Result<sim_core::frames::Rollup, String> {
+        let port = self.running_simee("the frame monitor")?.console_port;
+        let lines = console::send(port, &[format!("frames stats {window_s}")])?;
+        let line = lines.first().ok_or("emu's `frames stats` answered nothing")?;
+        // An emu from before the monitor answers `frames stats` with the bare frame count.
+        if line.trim().parse::<u64>().is_ok() {
+            return Err(format!("{}'s emu predates the frame monitor: boot it with this build's emu", self.info.name));
+        }
+        sim_core::frames::Rollup::parse_line(line)
+    }
+
+    /// The device's memory as emu sees it (#776): the emu process's resident memory and, when
+    /// emu runs with `-balloon`, the balloon's size and target and the guest's free, available
+    /// and total memory. `target_mib` first asks the balloon to hold that much (0 lets it all
+    /// go). The console's `memory`; the stock emulator has no such command.
+    ///
+    /// A balloon still waiting for its driver gets one (#914): stock images never load
+    /// `virtio_balloon` themselves, so this loads it over adb as root
+    /// ([`sim_core::memory::LOAD_DRIVER`]) once the guest has booted, and waits up to
+    /// [`BALLOON_START`] for the driver to start the device. A guest that can't load it (no root
+    /// shell, no module) reports `no_driver` rather than waiting for good.
+    pub fn memory(&self, android: &Android, target_mib: Option<u64>) -> Result<sim_core::memory::Report, String> {
+        use sim_core::memory::{Balloon, DriverLoad, LOAD_DRIVER};
+        let command = match target_mib {
+            Some(mib) => sim_core::memory::target_command(mib)?,
+            None => "memory".to_owned(),
+        };
+        let mut report = self.memory_report(command)?;
+        if report.balloon != Balloon::Waiting {
+            return Ok(report);
+        }
+        let Ok(adb) = self.adb(android) else { return Ok(report) };
+        let Ok((_, out)) = adb.run(&["shell", LOAD_DRIVER], adb.deadlines.query) else { return Ok(report) };
+        match DriverLoad::parse(&out) {
+            Some(DriverLoad::Loaded | DriverLoad::Bound) => {
+                let deadline = Instant::now() + BALLOON_START;
+                while report.balloon == Balloon::Waiting && Instant::now() < deadline {
+                    sleep(Duration::from_millis(100));
+                    report = self.memory_report("memory".to_owned())?;
+                }
+            }
+            Some(load) => report.balloon = load.waiting_balloon(),
+            None => {}
+        }
+        Ok(report)
+    }
+
+    /// One console `memory` (or `memory target`) and its report.
+    fn memory_report(&self, command: String) -> Result<sim_core::memory::Report, String> {
+        let port = self.running_simee("the memory report")?.console_port;
+        let lines = console::send(port, &[command]).map_err(|e| {
+            if e.contains("'memory' is not implemented") {
+                format!("{}'s emu predates the memory report: boot it with this build's emu", self.info.name)
+            } else {
+                e
+            }
+        })?;
+        let line = lines.first().ok_or("emu's `memory` answered nothing")?;
+        sim_core::memory::Report::parse_line(line)
     }
 
     /// Screen size in pixels (the AVD's LCD).
@@ -896,7 +1133,10 @@ impl Device {
     ) -> Result<(), String> {
         let now = self.live(android);
         let d = now.as_ref().unwrap_or(self);
-        d.boot_launching(android, timeout, || d.launch_command(None, audio), launching)
+        // emu picks the port itself (the lowest free pair in the configured range, `SIMEE_EMU_PORTS`),
+        // so a range that can't be read is refused here, before it launches anything.
+        let launching = || emu_avd::emu_ports().map(|_| ()).and_then(|()| launching());
+        d.boot_launching(android, timeout, || d.launch_command(None, audio), &launching)
     }
 
     /// This AVD as it runs now, when this `Device` (read earlier) says it isn't running but an
@@ -911,12 +1151,15 @@ impl Device {
     fn launch_command(&self, port: Option<u16>, audio: bool) -> Command {
         let bin = emu_binary();
         let signer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign-run.sh");
+        // emu runs from a path containing `emulator` (#984): sign-run.sh signs `bin` and then
+        // links it there (signing replaces the file, so the link comes after); started directly,
+        // it is linked here.
         let mut cmd = if cfg!(target_os = "macos") && signer.is_file() {
             let mut c = Command::new(signer);
             c.arg(&bin);
             c
         } else {
-            Command::new(&bin)
+            Command::new(emulator_launch_path(&bin))
         };
         cmd.args(["-avd", &self.info.udid, "-no-boot-anim"]);
         if !audio {
@@ -929,6 +1172,10 @@ impl Device {
         }
         if let Some(port) = port {
             cmd.args(["-port", &port.to_string()]);
+        }
+        // The range a desktop setting configured reaches emu too (the variable is inherited as is).
+        if let Ok(Some(range)) = emu_avd::configured_ports() {
+            cmd.env(emu_avd::PORTS_VAR, format!("{}-{}", range.start(), range.end()));
         }
         // The cameras simee linked (`camera_link`, `boot` with `camera_back`): they win over
         // config.ini, so they come back on every boot.
@@ -1009,7 +1256,15 @@ impl Device {
             if Instant::now() >= deadline {
                 // A device that failed leaves nothing behind: the emulator this call started is
                 // stopped and reaped (no zombie in a long-lived caller), its ports released.
-                let stopped = child.as_mut().map(|c| stop_child(c, STOP_GRACE));
+                let stopped = child.as_mut().map(|c| {
+                    // Only Windows asks through the console; unix signals and needs no listing.
+                    let console = cfg!(windows)
+                        .then(find)
+                        .flatten()
+                        .filter(|r| u32::try_from(r.pid).is_ok_and(|p| p == c.id()))
+                        .map(|r| r.console_port);
+                    stop_child(c, STOP_GRACE, console)
+                });
                 let note = match stopped {
                     Some(Ok(())) => "; stopped it",
                     Some(Err(_)) => "; it could not be stopped",
@@ -1024,7 +1279,9 @@ impl Device {
     /// Asks the emulator to quit (console `kill`) and waits for it to go.
     pub fn shutdown(&self) -> Result<(), String> {
         let r = self.running()?;
-        if r.simee {
+        // Windows has no SIGINT to send another process: the stock emulator gets the console's
+        // `kill` too (the session authenticates with the user's console token).
+        if r.simee || cfg!(windows) {
             // `kill` closes the session after its reply, so the reply may be cut short.
             let _ = console::send(r.console_port, &["kill".into()]);
         } else {
@@ -1287,9 +1544,11 @@ impl Device {
 
     /// Rotates the device 90° clockwise (the virtual accelerometer) and reports what the guest
     /// did: its display's rotation once it turned, or after [`ROTATE_SETTLE`] without turning,
-    /// with why it stayed (the app in front fixes its orientation, auto-rotate is off, or the
-    /// turn is upside down). Read with `dumpsys window displays` over adb: without adb, or when
-    /// the guest's window manager doesn't answer, the rotate is sent and nothing is reported.
+    /// with why it stayed (the app in front pins its orientation or keeps to one axis, auto-rotate
+    /// is off, or the turn is upside down). It returns after one read when the guest can't turn
+    /// ([`WindowState::wont_turn`](sim_core::window::WindowState::wont_turn)). Read with
+    /// `dumpsys window displays` over adb: without adb, or when the guest's window manager
+    /// doesn't answer, the rotate is sent and nothing is reported.
     pub fn rotate(&self, android: &Android) -> Result<Rotated, String> {
         self.rotate_within(android, ROTATE_SETTLE)
     }
@@ -1297,25 +1556,48 @@ impl Device {
     fn rotate_within(&self, android: &Android, settle: Duration) -> Result<Rotated, String> {
         self.running()?;
         let adb = self.adb(android).ok();
-        let read = |adb: &apps::Adb| {
-            let text = adb.shell("dumpsys window displays", adb.deadlines.query).ok()?;
+        // One deadline covers every read, the one before the turn included: a wedged adbd can't
+        // stretch a rotate past `settle`. Each read gets what is left (the one before the turn,
+        // which delays the turn itself, at most ROTATE_BEFORE and a third of the wait).
+        let deadline = Instant::now() + settle;
+        let read = |adb: &apps::Adb, limit: Duration| {
+            let text = adb.shell("dumpsys window displays", limit.min(adb.deadlines.query)).ok()?;
             Some(sim_core::window::WindowState::parse(&text)).filter(|s| s.rotation.is_some())
         };
-        let before = adb.as_ref().and_then(read);
+        let before = adb.as_ref().and_then(|adb| read(adb, ROTATE_BEFORE.min(settle / 3)));
         self.console(&["rotate".into()])?;
+        let turned = Instant::now();
         let (Some(adb), Some(before)) = (adb, before) else { return Ok(Rotated::default()) };
-        let deadline = Instant::now() + settle;
-        let mut last = before.clone();
+        // The guest can't follow the turn when the app in front pins its orientation, or when
+        // auto-rotate is off and the app doesn't ask for the sensor over it: its rotation is
+        // known now, one more read confirms it. Any other state may still turn, later on a busy
+        // guest (an app kept to landscape follows the sensor to its other side), so it is read
+        // until it turns or the wait is over.
+        let refused = before.wont_turn();
+        let mut last = None;
         loop {
-            sleep(ROTATE_POLL.min(settle));
-            if let Some(now) = read(&adb) {
-                last = now;
-            }
-            if last.rotation != before.rotation || Instant::now() >= deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 break;
             }
+            sleep(ROTATE_POLL.min(left));
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            if let Some(now) = read(&adb, left) {
+                let done = refused || now.rotation != before.rotation;
+                last = Some(now);
+                if done {
+                    break;
+                }
+            }
         }
-        Ok(Rotated { rotation: last.rotation, note: sim_core::window::stayed_note(&before, &last) })
+        // No read after the turn answered in time: the guest's rotation is unknown.
+        let Some(last) = last else { return Ok(Rotated::default()) };
+        // What the guest had to turn in: from the turn, not from the read before it.
+        let waited = deadline.saturating_duration_since(turned).as_secs_f64();
+        Ok(Rotated { rotation: last.rotation, note: sim_core::window::stayed_note(&before, &last, waited) })
     }
 
     fn require(&self, input: InputMethod, what: &str) -> Result<(), String> {
@@ -1555,7 +1837,7 @@ fn read_cameras(avd_dir: &Path) -> (Vec<(String, String)>, Vec<String>) {
 
 /// Holds the lock of one of simee's files in a state directory (an advisory lock file next to it:
 /// `<file>.lock`) until dropped, so two saves of it run one after the other. A lock file older
-/// than [`LOCK_STALE`] is a dead holder's and is taken over. Camera links (`cameras.ini`) and
+/// than `LOCK_STALE` is a dead holder's and is taken over. Camera links (`cameras.ini`) and
 /// device links (`links.json`, on both platforms) take it.
 pub struct StateLock(PathBuf);
 
@@ -1846,6 +2128,53 @@ mod tests {
     }
 
     #[test]
+    fn emu_runs_from_a_path_containing_emulator() {
+        assert_eq!(emulator_path(Path::new("/repo/target/release/emu")), Some(PathBuf::from("/repo/target/release/emulator/emu")));
+        assert_eq!(emulator_path(Path::new("/opt/simee/bin/emu")), Some(PathBuf::from("/opt/simee/bin/emulator/emu")));
+        // Already there: the SDK overlay's, or a staged one.
+        assert_eq!(emulator_path(Path::new("/home/me/.simee/sdk/emulator/emulator")), None);
+        assert_eq!(emulator_path(Path::new("/repo/target/release/emulator/emu")), None);
+        // A bare name from the PATH has no directory to stage in.
+        assert_eq!(emulator_path(Path::new("emu")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_links_emu_once_and_follows_a_rebuild() {
+        use sim_core::hostfs::MetadataExt;
+        let root = std::env::temp_dir().join(format!("sa-stage-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        // Staging works on the real path (macOS's temp dir is behind the /var symlink).
+        let root = std::fs::canonicalize(&root).expect("canonical");
+        let bin = root.join("emu");
+        std::fs::write(&bin, b"one").expect("emu");
+        let ino = |p: &Path| std::fs::metadata(p).expect("stat").ino();
+        let staged = stage_emulator_path(&bin).expect("staged");
+        assert_eq!(staged, root.join("emulator/emu"));
+        assert_eq!(ino(&staged), ino(&bin), "a hard link, not a copy");
+        assert_eq!(stage_emulator_path(&bin).expect("again"), staged, "kept when current");
+        // A rebuild writes a new file (cargo replaces it): the link moves to it.
+        std::fs::remove_file(&bin).expect("rm");
+        std::fs::write(&bin, b"two").expect("rebuilt");
+        assert_ne!(ino(&staged), ino(&bin));
+        stage_emulator_path(&bin).expect("relinked");
+        assert_eq!(std::fs::read(&staged).expect("read"), b"two");
+        assert_eq!(std::fs::read_dir(root.join("emulator")).expect("dir").count(), 1, "no temporary left");
+        // Already under `emulator`: run as is.
+        assert_eq!(stage_emulator_path(&staged).expect("as is"), staged);
+        // Missing: an error, so the caller falls back.
+        assert!(stage_emulator_path(&root.join("none/emu")).is_err());
+        // A relative symlink to emu stages its target, never a dangling link to the symlink.
+        let linked = root.join("bin");
+        std::fs::create_dir_all(&linked).expect("bin dir");
+        std::os::unix::fs::symlink("../emu", linked.join("emu")).expect("symlink");
+        let via = stage_emulator_path(&linked.join("emu")).expect("via symlink");
+        assert_eq!(via, staged);
+        assert_eq!(std::fs::read(&via).expect("runs"), b"two");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn a_release_emu_older_than_its_sources_is_called_out() {
         let root = PathBuf::from("/tmp").join(format!("sa-stale-{}", std::process::id()));
         let src = root.join("apps/emu/src");
@@ -1864,6 +2193,46 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// A running instance's serial and its advertisement file, from a fake emulator for `avd`.
+    fn serial_of(f: &Fixture, avd: &str) -> (crate::testing::FakeEmulator, String, PathBuf) {
+        let fake = fake_emulator(&f.android, avd);
+        let ad = f.android.running_dir.clone().expect("running").join(format!("pid_{}.ini", std::process::id()));
+        let serial = f.android.running_serials().into_iter().find(|(a, _)| a == avd).expect("advertised").1;
+        (fake, serial, ad)
+    }
+
+    #[test]
+    fn an_adb_serial_resolves_to_its_running_avd_and_an_avd_named_like_one_wins() {
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        let f = fixture("serial");
+        f.android.create("phone", image, None).expect("phone");
+        let (_fake, serial, ad) = serial_of(&f, "phone");
+        assert_eq!(f.android.device(&serial).expect("by serial").info.udid, "phone");
+        assert!(f.android.device(&serial).expect("by serial").running.is_some());
+        let err = f.android.device("emulator-1").map(|d| d.info.udid).expect_err("no instance on that port");
+        assert!(err.contains(&format!("{serial} (phone)")), "{err}");
+
+        // An AVD named like a serial that is not running: its name wins over the other AVD's port.
+        f.android.create(&serial, image, None).expect("lookalike");
+        let d = f.android.device(&serial).expect("the AVD of that name");
+        assert_eq!((d.info.udid.as_str(), d.running.is_none()), (serial.as_str(), true));
+
+        // The same AVD running on its own port: found by name, with no recursion.
+        let text = std::fs::read_to_string(&ad).expect("ad").replace("avd.name=phone", &format!("avd.name={serial}"));
+        std::fs::write(&ad, text).expect("rewrite");
+        let d = f.android.device(&serial).expect("running lookalike");
+        assert_eq!((d.info.udid.as_str(), d.running.is_some()), (serial.as_str(), true));
+    }
+
+    #[test]
+    fn an_avd_named_like_a_serial_boots_by_name_when_nothing_runs_there() {
+        let f = fixture("serialname");
+        f.android.create("emulator-5554", "system-images;android-36;google_apis;arm64-v8a", None).expect("avd");
+        let d = f.android.device("emulator-5554").expect("by name");
+        assert_eq!((d.info.udid.as_str(), d.running.is_none()), ("emulator-5554", true));
+        assert_eq!(f.android.avd_of_serial("emulator-5554"), None);
+    }
+
     #[test]
     fn stock_emulator_devices_refuse_display_only_operations_clearly() {
         let f = fixture("stockrun");
@@ -1874,6 +2243,15 @@ mod tests {
         assert!(err.contains("stock emulator") && err.contains("emulator-5750") && err.contains("needs simee's emu"), "{err}");
         assert!(err.contains("simee boot phone"), "{err}");
         assert_eq!(d.running.as_ref().map(Running::emulator), Some("stock"));
+    }
+
+    #[test]
+    fn running_devices_say_which_emulator_runs_them() {
+        let f = fixture("runner");
+        let run = |name: &str, simee| Running { pid: 1, avd_name: name.into(), console_port: 5750, adb_port: 5751, avd_dir: None, simee };
+        let running = [run("a", true), run("b", false)];
+        let runner = |n| f.android.describe_in(n, None, &running).info.runner;
+        assert_eq!((runner("a"), runner("b"), runner("c")), (Some(Runner::Simee), Some(Runner::Stock), None));
     }
 
     #[test]
@@ -2081,23 +2459,40 @@ mod tests {
     /// A fake `adb` whose `dumpsys window displays` answers `before` the first time and `after`
     /// from then on (each with the focused app and its orientation, as an API 35 guest dumps them).
     fn fake_dumpsys(f: &Fixture, before: (&str, &str, i32, u32), after: (&str, &str, i32, u32)) {
+        fake_dumpsys_reads(f, false, &[before, after]);
+    }
+
+    /// A fake `adb` whose `dumpsys window displays` answers `reads` in turn, the last from then
+    /// on, with auto-rotate off when `locked`.
+    fn fake_dumpsys_reads(f: &Fixture, locked: bool, reads: &[(&str, &str, i32, u32)]) {
+        fake_dumpsys_reads_slow_first(f, locked, reads, "0");
+    }
+
+    /// [`fake_dumpsys_reads`] whose first read, the one before the turn, takes `delay` seconds.
+    fn fake_dumpsys_reads_slow_first(f: &Fixture, locked: bool, reads: &[(&str, &str, i32, u32)], delay: &str) {
         let dir = f.root.join("sdk/platform-tools");
         std::fs::create_dir_all(&dir).expect("platform-tools");
-        let dump = |(package, activity, orientation, rotation): (&str, &str, i32, u32)| {
-            format!(
-                "  mFocusedApp=ActivityRecord{{9a3b2c1 u0 {package}/{activity} t3}}\n  DisplayRotation\n    mLastOrientation={orientation}\n    mRotation={rotation} mDeferredRotationPauseCount=0\n    mUserRotationMode=USER_ROTATION_FREE mUserRotation=ROTATION_0\n"
-            )
-        };
-        std::fs::write(dir.join("before.txt"), dump(before)).expect("before");
-        std::fs::write(dir.join("after.txt"), dump(after)).expect("after");
-        let script = r#"d="$(dirname "$0")"
+        let mode = if locked { "USER_ROTATION_LOCKED" } else { "USER_ROTATION_FREE" };
+        for (n, (package, activity, orientation, rotation)) in reads.iter().enumerate() {
+            let dump = format!(
+                "  mFocusedApp=ActivityRecord{{9a3b2c1 u0 {package}/{activity} t3}}\n  DisplayRotation\n    mLastOrientation={orientation}\n    mRotation={rotation} mDeferredRotationPauseCount=0\n    mUserRotationMode={mode} mUserRotation=ROTATION_0\n"
+            );
+            std::fs::write(dir.join(format!("read-{}.txt", n + 1)), dump).expect("read");
+        }
+        let script = format!(
+            r#"d="$(dirname "$0")"
 case "$*" in
   *"shell dumpsys window displays")
-    if [ -e "$d/asked" ]; then cat "$d/after.txt"; else touch "$d/asked"; cat "$d/before.txt"; fi;;
+    n=$(( $(cat "$d/reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$d/reads"
+    if [ "$n" = 1 ]; then sleep {delay}; fi
+    if [ -e "$d/read-$n.txt" ]; then cat "$d/read-$n.txt"; else cat "$d/read-{}.txt"; fi;;
   *) echo 1;;
 esac
-"#;
-        crate::testing::write_script(&dir.join("adb"), script);
+"#,
+            reads.len(),
+            delay = delay
+        );
+        crate::testing::write_script(&dir.join("adb"), &script);
     }
 
     #[test]
@@ -2108,7 +2503,9 @@ esac
         let fake = fake_emulator(&f.android, "phone");
         fake_dumpsys(&f, LAUNCHER, LAUNCHER);
         let d = f.android.device("phone").expect("phone");
-        let r = d.rotate_within(&f.android, Duration::from_millis(300)).expect("rotate");
+        // A wait long enough that the read before the turn (a third of it) answers on a loaded
+        // host; the launcher can't turn, so it returns after one more read anyway.
+        let r = d.rotate_within(&f.android, Duration::from_secs(3)).expect("rotate");
         assert_eq!(r.rotation, Some(Rotation::Deg0));
         assert_eq!(
             r.note.as_deref(),
@@ -2124,6 +2521,89 @@ esac
         let d = f.android.device("phone").expect("phone");
         let r = d.rotate_within(&f.android, Duration::from_secs(5)).expect("rotate");
         assert_eq!(r, Rotated { rotation: Some(Rotation::Deg90), note: None });
+    }
+
+    #[test]
+    fn rotate_returns_within_its_wait_when_adbd_hangs() {
+        let f = fixture("rothang");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let fake = fake_emulator(&f.android, "phone");
+        let dir = f.root.join("sdk/platform-tools");
+        std::fs::create_dir_all(&dir).expect("platform-tools");
+        crate::testing::write_script(&dir.join("adb"), "case \"$*\" in\n  *dumpsys*) exec sleep 30;;\n  *) echo 1;;\nesac\n");
+        let d = f.android.device("phone").expect("phone");
+        let started = Instant::now();
+        let r = d.rotate_within(&f.android, Duration::from_millis(900)).expect("rotate");
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(2500), "bounded by the one deadline, took {took:?}");
+        assert_eq!(r, Rotated::default(), "nothing could be read");
+        assert_eq!(wait_for(&fake.console, 1), ["rotate"], "the turn was still sent");
+    }
+
+    #[test]
+    fn rotate_returns_at_once_when_the_app_in_front_refuses_it() {
+        // A portrait-only app, and auto-rotate off under an app that doesn't ask for the sensor.
+        let portrait = ("com.example.portrait", ".Main", 1, 0);
+        let settings = ("com.android.settings", ".Settings", -1, 0);
+        for (name, locked, app, why) in
+            [("rotearly", false, portrait, "doesn't rotate"), ("rotlocked", true, settings, "auto-rotate is off")]
+        {
+            let f = fixture(name);
+            f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+            let _fake = fake_emulator(&f.android, "phone");
+            fake_dumpsys_reads(&f, locked, &[app]);
+            let d = f.android.device("phone").expect("phone");
+            let started = Instant::now();
+            let r = d.rotate_within(&f.android, Duration::from_secs(30)).expect("rotate");
+            assert!(started.elapsed() < Duration::from_secs(5), "{name}: known from the first read, not after the wait");
+            assert_eq!(r.rotation, Some(Rotation::Deg0), "{name}");
+            let note = r.note.expect("note");
+            assert!(note.contains(why), "{name}: {note}");
+        }
+    }
+
+    #[test]
+    fn rotate_waits_for_a_late_turn_the_app_or_the_sensor_still_makes() {
+        // A sensorLandscape app at 90° (ROTATION_270), and a sensor app with auto-rotate off:
+        // both follow the sensor, so a turn the second read hasn't seen yet is still caught.
+        let landscape = |rotation| ("com.example.game", ".Game", 6, rotation);
+        let sensor = |rotation| ("com.example.video", ".Player", 4, rotation);
+        for (name, locked, reads, turned) in [
+            ("rotsensorland", false, [landscape(3), landscape(3), landscape(1)], Rotation::Deg270),
+            ("rotsensorlock", true, [sensor(0), sensor(0), sensor(3)], Rotation::Deg90),
+        ] {
+            let f = fixture(name);
+            f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+            let _fake = fake_emulator(&f.android, "phone");
+            fake_dumpsys_reads(&f, locked, &reads);
+            let d = f.android.device("phone").expect("phone");
+            let started = Instant::now();
+            let r = d.rotate_within(&f.android, Duration::from_secs(10)).expect("rotate");
+            assert_eq!(r, Rotated { rotation: Some(turned), note: None }, "{name}");
+            assert!(started.elapsed() < Duration::from_secs(8), "{name}: returned at the turn, not after the wait");
+        }
+    }
+
+    #[test]
+    fn rotate_from_upright_says_a_slow_guest_may_only_be_late() {
+        let f = fixture("rotslow");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = fake_emulator(&f.android, "phone");
+        let settings = ("com.android.settings", ".Settings", -1, 0);
+        // The read before the turn takes 0.4 s, so the guest had 2.6 s from the turn, not the 3 s
+        // from before that read. The read may take a third of the wait, 1 s here: 0.6 s of room
+        // for the fake adb script to start, which a macOS runner needs (0.1 s was not enough, and
+        // a read past its limit is no read: the rotate then reports nothing, not a late guest).
+        fake_dumpsys_reads_slow_first(&f, false, &[settings, settings], "0.4");
+        let d = f.android.device("phone").expect("phone");
+        let note = d.rotate_within(&f.android, Duration::from_secs(3)).expect("rotate").note.expect("note");
+        let waited: f64 = note
+            .split("didn't turn within ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{note}"));
+        assert!((1.5..=2.8).contains(&waited), "counted from the turn, after the slow read: {note}");
     }
 
     /// Adds an installed system image under the fixture's SDK.
@@ -2158,6 +2638,77 @@ esac
         f.root.join("adb-runs")
     }
 
+    /// A fake `adb` that answers simee's balloon driver load with `<root>/balloon-mode`'s marker
+    /// (`loaded` also creates `<root>/balloon.loaded`, the fake guest's driver), logging each run
+    /// to `<root>/adb-log`.
+    fn balloon_adb(f: &Fixture, mode: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = f.root.join("sdk/platform-tools");
+        std::fs::create_dir_all(&dir).expect("platform-tools");
+        let root = f.root.display();
+        std::fs::write(f.root.join("balloon-mode"), mode).expect("mode");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> {root}/adb-log\ncase \"$*\" in *@balloon:*) m=$(cat {root}/balloon-mode); \
+             [ \"$m\" = loaded ] && touch {root}/balloon.loaded; echo \"@balloon:$m\";; esac\n"
+        );
+        std::fs::write(dir.join("adb"), script).expect("adb");
+        std::fs::set_permissions(dir.join("adb"), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[test]
+    fn memory_loads_the_balloon_driver_a_stock_image_leaves_out() {
+        let f = fixture("balloonload");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let fake = fake_emulator(&f.android, "phone");
+        *fake.balloon_driver.lock().expect("driver") = Some(f.root.join("balloon.loaded"));
+        balloon_adb(&f, "loaded");
+        let d = f.android.device("phone").expect("running");
+        let r = d.memory(&f.android, None).expect("memory");
+        assert_eq!(r.balloon, sim_core::memory::Balloon::Active, "{r:?}");
+        assert_eq!(r.guest_total_bytes, Some(crate::testing::FAKE_GUEST_TOTAL), "the driver's statistics");
+        let log = std::fs::read_to_string(f.root.join("adb-log")).expect("adb ran");
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("shell ") && log.contains("modprobe -d $d virtio_balloon"), "{log}");
+        // Running now: no second load.
+        assert_eq!(d.memory(&f.android, Some(256)).expect("target").target_bytes, 256 << 20);
+        assert_eq!(std::fs::read_to_string(f.root.join("adb-log")).expect("log").lines().count(), 1);
+        let console = fake.console.lock().expect("console").clone();
+        assert_eq!(console.first().map(String::as_str), Some("memory"));
+        assert_eq!(console.last().map(String::as_str), Some("memory target 256"));
+    }
+
+    #[test]
+    fn memory_says_no_driver_when_the_guest_cant_load_one() {
+        use sim_core::memory::Balloon;
+        let f = fixture("balloonnone");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let fake = fake_emulator(&f.android, "phone");
+        *fake.balloon_driver.lock().expect("driver") = Some(f.root.join("balloon.loaded"));
+        let d = f.android.device("phone").expect("running");
+        for (mode, balloon) in
+            [("noroot", Balloon::NoDriver), ("nomodule", Balloon::NoDriver), ("failed", Balloon::NoDriver), ("booting", Balloon::Waiting)]
+        {
+            balloon_adb(&f, mode);
+            let r = d.memory(&f.android, None).expect("memory");
+            assert_eq!((r.balloon, r.guest_total_bytes), (balloon, None), "{mode}");
+            assert_eq!(r.host_rss_bytes, Some(crate::testing::FAKE_HOST_RSS), "{mode}: the host's side still reads");
+        }
+        // adb that answers nothing it knows: the console's word stands.
+        std::fs::write(f.root.join("balloon-mode"), "").expect("mode");
+        assert_eq!(d.memory(&f.android, None).expect("memory").balloon, Balloon::Waiting);
+    }
+
+    #[test]
+    fn memory_of_a_running_balloon_never_reaches_adb() {
+        let f = fixture("balloonup");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let _fake = fake_emulator(&f.android, "phone");
+        balloon_adb(&f, "loaded");
+        let d = f.android.device("phone").expect("running");
+        assert_eq!(d.memory(&f.android, None).expect("memory").balloon, sim_core::memory::Balloon::Active);
+        assert!(!f.root.join("adb-log").exists(), "adb isn't run for a balloon that runs");
+    }
+
     fn adb_runs(counter: &Path) -> usize {
         std::fs::read_to_string(counter).map(|t| t.lines().count()).unwrap_or(0)
     }
@@ -2184,6 +2735,31 @@ esac
         // room for a loaded host, where the fake adb's spawn alone can take a second.
         assert!(took < Duration::from_secs(5), "from the log, not the process exit: {took:?}");
         assert_eq!(adb_runs(&runs), 1, "no adb until the line, then one confirmation");
+    }
+
+    #[test]
+    fn a_configured_range_bounds_the_ports_and_a_full_one_refuses() {
+        let range = emu_avd::parse_ports("5700-5706").expect("range");
+        let (first, last) = (*range.start(), *range.end());
+        // The fake probe says 5702's console port is in use: it's skipped, the rest go lowest first.
+        let free = |p: u16| p != 5702;
+        assert_eq!(allocate_ports(2, first, last, &[], &free), Ok(vec![5700, 5704]));
+        assert_eq!(allocate_ports(3, first, last, &[], &free), Ok(vec![5700, 5704, 5706]), "5706 is the range's last");
+        let e = allocate_ports(4, first, last, &[], &free).expect_err("full");
+        assert!(e.starts_with("only 3 free") && e.contains("5700..5706"), "{e}");
+        assert!(allocate_ports(1, first, last, &[5700, 5701, 5704, 5705, 5706], &free).is_err(), "nothing left");
+    }
+
+    #[test]
+    fn an_explicit_port_is_passed_to_emu_as_is() {
+        let f = fixture("explicit-port");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let d = f.android.device("phone").expect("device");
+        let args = |p| d.launch_command(p, false).get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let a = args(Some(5554));
+        let at = a.iter().position(|x| x == "-port").expect("-port");
+        assert_eq!(a[at + 1], "5554", "an explicit port is never moved into the range");
+        assert!(!args(None).iter().any(|x| x == "-port"), "emu picks from the range itself");
     }
 
     #[test]
@@ -2287,7 +2863,7 @@ esac
         let mut child = sh("trap '' INT; while :; do sleep 0.05; done").spawn().expect("spawn");
         sleep(Duration::from_millis(200)); // the trap is set
         let t = Instant::now();
-        stop_child(&mut child, Duration::from_millis(300)).expect("stopped");
+        stop_child(&mut child, Duration::from_millis(300), None).expect("stopped");
         assert!(t.elapsed() >= Duration::from_millis(300), "waited the grace first");
         assert!(child.try_wait().expect("wait").is_some(), "reaped");
     }
@@ -2540,10 +3116,14 @@ esac
         let ad = std::fs::read_to_string(&me).expect("fake ad");
         let console = Running::parse(&format!("pid_{}.ini", std::process::id()), &ad).expect("parse").console_port;
         let run = f.android.running_dir.clone().expect("running");
+        // Each fake advertises itself only as it prints its boot line. The four share one console
+        // and the fake adb says every device booted, so an advertisement up during the boot let
+        // adb's fallback (a second in) take `slow` as booted 0.5 s early: on a loaded runner that
+        // came before f3 started (#795).
         let launch = |d: &Device, _port: u16| {
             let took = if d.info.udid == "slow" { 1.5 } else { 0.2 };
             sh(&format!(
-                "printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; sleep {took}; \
+                "sleep {took}; printf 'port.serial={console}\\navd.name={}\\nemulator=simee\\n' > {}/pid_$$.ini; \
                  echo 'emu: boot completed in {took}s'; sleep 3",
                 d.info.udid,
                 run.display()
@@ -2990,5 +3570,20 @@ esac
         let frame = Frame { width: 1, height: 2, rgba: vec![1, 2, 3, 255, 4, 5, 6, 255] };
         assert_eq!(decode_png(&sim_core::frame::encode_png(&frame).expect("png")), Ok(frame));
         assert!(decode_png(b"nope").is_err());
+    }
+}
+
+/// Runs on every host: the Windows rules are data.
+#[cfg(test)]
+mod stop_tests {
+    use super::{StopRequest, stop_request};
+    use sim_core::exe::Os;
+
+    #[test]
+    fn windows_stops_a_child_through_its_console_and_unix_with_sigint() {
+        assert_eq!(stop_request(Os::Unix, None), StopRequest::Interrupt);
+        assert_eq!(stop_request(Os::Unix, Some(5554)), StopRequest::Interrupt, "SIGINT needs no console");
+        assert_eq!(stop_request(Os::Windows, Some(5554)), StopRequest::Console(5554));
+        assert_eq!(stop_request(Os::Windows, None), StopRequest::None, "nothing to ask: the backstop only");
     }
 }

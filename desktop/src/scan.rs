@@ -13,6 +13,7 @@ use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::platform::Platform;
 
 use crate::device::{self, Context};
+use crate::scope;
 
 /// What one scan found.
 #[derive(Clone, Debug, Default)]
@@ -24,10 +25,6 @@ pub struct Scan {
     /// That device, resolved, when it's an AVD (its config, profile and running instance), or
     /// why it couldn't be.
     pub android: Option<Result<sim_android::Device, String>>,
-    /// That AVD's guest log, newest last: the console's critical lines (quiet unless
-    /// `-show-kernel`), then the logcat stream emu writes for devices booted from here
-    /// (`sim_android::device_log_tail`).
-    pub console_log: Vec<String>,
     /// Why there's nothing to list.
     pub error: Option<String>,
 }
@@ -36,16 +33,12 @@ impl Scan {
     /// Whether `other` shows the window anything this one doesn't.
     fn same_as(&self, other: &Scan) -> bool {
         let running = |s: &Scan| s.android.as_ref().map(|a| a.as_ref().map(|d| d.running.is_some()).map_err(String::clone));
-        self.devices == other.devices
-            && self.selected == other.selected
-            && self.console_log == other.console_log
-            && self.error == other.error
-            && running(self) == running(other)
+        self.devices == other.devices && self.selected == other.selected && self.error == other.error && running(self) == running(other)
     }
 }
 
 /// Scans every iOS device and AVD; resolves `selected` when it's an AVD.
-fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, selected: Option<&str>) -> Scan {
+fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut scope::Scope, selected: Option<&str>) -> Scan {
     let mut out = Scan { selected: selected.map(str::to_owned), ..Scan::default() };
     match ctx {
         Ok(ctx) => match device::list(ctx) {
@@ -54,7 +47,10 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, selected: O
         },
         Err(e) => out.error = Some(e.to_owned()),
     }
-    let avds = android.devices();
+    let mut avds = android.devices();
+    if scope.limits_android() {
+        scope.retain_android(&mut avds, &android.running_serials());
+    }
     // No simulator service is only worth saying when there's nothing else to show.
     if ctx.is_err() && !avds.is_empty() {
         out.error = None;
@@ -64,18 +60,22 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, selected: O
     if let Some(udid) = selected
         && out.devices.iter().any(|d| d.udid == udid && d.platform == Platform::Android)
     {
-        let resolved = android.device(udid);
-        if let Some(dir) = resolved.as_ref().ok().and_then(|d| d.avd.as_ref()).map(|a| a.dir.clone()) {
-            out.console_log = sim_android::device_log_tail(&dir, 200);
-        }
-        out.android = Some(resolved);
+        out.android = Some(android.device(udid));
     }
     out
 }
 
+/// What the window wants from the next scan. One lock covers both fields, so a scan that takes
+/// `asked` also sees the `selected` that came with it: an ask landing between two separate reads
+/// would post the asked scan, then a second one for the same ask.
+#[derive(Default)]
+struct Wanted {
+    selected: Option<String>,
+    asked: bool,
+}
+
 struct Shared {
-    selected: Mutex<Option<String>>,
-    asked: AtomicBool,
+    wanted: Mutex<Wanted>,
     stop: AtomicBool,
     latest: Mutex<Option<Scan>>,
 }
@@ -90,9 +90,15 @@ impl Scanner {
     /// Scans every `every` and on [`Scanner::ask`]; `waker` wakes the window for each posted scan.
     pub fn start(every: Duration, waker: rune::Waker) -> Result<Scanner, String> {
         Scanner::start_with(every, waker, || {
-            let ctx = Context::new().map_err(|e| e.to_string());
+            let ctx = device::open_context();
             let android = sim_android::Android::from_env();
-            move |selected: Option<&str>| scan(ctx.as_ref().map_err(String::as_str), &android, selected)
+            // A scope that can't be read lists nothing: never the owner's devices instead. It
+            // remembers the AVDs it saw on its serials from one scan to the next (#659).
+            let mut scope = scope::Scope::from_env();
+            move |selected: Option<&str>| match &mut scope {
+                Ok(scope) => scan(ctx.as_ref().map_err(String::as_str), &android, scope, selected),
+                Err(e) => Scan { selected: selected.map(str::to_owned), error: Some(e.clone()), ..Scan::default() },
+            }
         })
     }
 
@@ -103,8 +109,7 @@ impl Scanner {
         F: FnOnce() -> S + Send + 'static,
     {
         let shared = Arc::new(Shared {
-            selected: Mutex::new(None),
-            asked: AtomicBool::new(true),
+            wanted: Mutex::new(Wanted { selected: None, asked: true }),
             stop: AtomicBool::new(false),
             latest: Mutex::new(None),
         });
@@ -115,8 +120,10 @@ impl Scanner {
                 let mut scan = make();
                 let mut last: Option<Scan> = None;
                 while !s.stop.load(Ordering::Acquire) {
-                    let asked = s.asked.swap(false, Ordering::AcqRel);
-                    let selected = s.selected.lock().ok().and_then(|g| g.clone());
+                    let (asked, selected) = match s.wanted.lock() {
+                        Ok(mut w) => (std::mem::take(&mut w.asked), w.selected.clone()),
+                        Err(_) => (false, None),
+                    };
                     let found = scan(selected.as_deref());
                     if asked || last.as_ref().is_none_or(|l| !l.same_as(&found)) {
                         last = Some(found.clone());
@@ -134,15 +141,17 @@ impl Scanner {
 
     /// Follows `selected` from the next scan on, without asking for one.
     pub fn follow(&self, selected: Option<&str>) {
-        if let Ok(mut s) = self.shared.selected.lock() {
-            *s = selected.map(str::to_owned);
+        if let Ok(mut w) = self.shared.wanted.lock() {
+            w.selected = selected.map(str::to_owned);
         }
     }
 
     /// Asks for a scan now (posted even if nothing changed), resolving `selected`.
     pub fn ask(&self, selected: Option<&str>) {
-        self.follow(selected);
-        self.shared.asked.store(true, Ordering::Release);
+        if let Ok(mut w) = self.shared.wanted.lock() {
+            w.selected = selected.map(str::to_owned);
+            w.asked = true;
+        }
         self.thread.unpark();
     }
 
@@ -165,10 +174,11 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::Instant;
 
+    /// Waits on a condition; the limit only bounds a real hang, never a slow runner.
     fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
         let start = Instant::now();
         while !f() {
-            assert!(start.elapsed() < Duration::from_secs(5), "{what}");
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}");
             std::thread::sleep(Duration::from_millis(2));
         }
     }
@@ -179,39 +189,96 @@ mod tests {
     #[test]
     #[ignore = "bench; reads this host's simulator set and AVDs"]
     fn scan_bench() {
-        let ctx = Context::new().map_err(|e| e.to_string());
+        let ctx = device::open_context();
         let android = sim_android::Android::from_env();
         let mut times: Vec<Duration> = (0..9)
             .map(|_| {
                 let start = Instant::now();
-                let found = scan(ctx.as_ref().map_err(String::as_str), &android, None);
+                let found = scan(ctx.as_ref().map_err(String::as_str), &android, &mut scope::Scope::default(), None);
                 assert!(found.devices.len() < 100_000);
                 start.elapsed()
             })
             .collect();
         times.sort();
-        let n = scan(ctx.as_ref().map_err(String::as_str), &android, None).devices.len();
+        let n = scan(ctx.as_ref().map_err(String::as_str), &android, &mut scope::Scope::default(), None).devices.len();
         println!("scan of {n} devices: median {:?} (min {:?}, max {:?})", times[4], times[0], times[8]);
     }
 
-    /// A selected AVD's panel gets its logcat stream: the console is empty on a normal boot.
+    /// `SIMEE_ANDROID_SERIALS` lists only the AVDs running on those serials, `SIMEE_ANDROID_AVDS`
+    /// the AVDs it names, and a custom AVD home lists only its AVDs; iOS comes from the set the
+    /// service opened.
     #[test]
-    fn a_selected_avds_log_includes_its_logcat() {
-        let root = std::env::temp_dir().join(format!("desktop-scan-log-{}", std::process::id()));
+    fn the_scope_limits_the_android_list() {
+        let root = std::env::temp_dir().join(format!("desktop-scan-scope-{}", std::process::id()));
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
         std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nPkg.Revision=7\nSystemImage.TagId=google_apis\n")
             .expect("props");
-        let mut android = sim_android::Android::new(sim_android::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        let mut android =
+            sim_android::Android::new(sim_android::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("lane-avds") });
         android.running_dir = Some(root.join("running"));
-        android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
-        let dir = root.join("avd/phone.avd/simee");
-        std::fs::create_dir_all(&dir).expect("simee");
-        std::fs::write(dir.join("console.log"), "").expect("quiet console");
-        std::fs::write(dir.join("logcat.txt"), "11-23 20:00:00.000  512  512 I ActivityManager: Start proc\n").expect("logcat");
-        let found = scan(Err("no simulator service"), &android, Some("phone"));
-        assert_eq!(found.console_log, ["11-23 20:00:00.000  512  512 I ActivityManager: Start proc"]);
+        for name in ["lane", "idle"] {
+            android.create(name, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        }
+        std::fs::create_dir_all(root.join("running")).expect("running dir");
+        let ad = "port.serial=5700\navd.name=lane\nemulator=simee\n";
+        std::fs::write(root.join(format!("running/pid_{}.ini", std::process::id())), ad).expect("advertisement");
+        let names = |mut scope: scope::Scope| -> Vec<String> {
+            scan(Err("no simulator service"), &android, &mut scope, None).devices.into_iter().map(|d| d.udid).collect()
+        };
+        assert_eq!(names(scope::Scope::default()), ["lane", "idle"], "no serials: the AVD home's AVDs, the running one first");
+        let only = |serials: &str| scope::Scope::parse(None, None, Some(serials)).expect("parses");
+        assert_eq!(names(only("emulator-5700")), ["lane"]);
+        assert!(names(only("emulator-5554")).is_empty(), "the owner's serial isn't listed, nor a shut-down AVD");
+        // #659: an AVD named by `SIMEE_ANDROID_AVDS` is listed running or not.
+        let named = |avds: &str| scope::Scope::parse(None, None, None).expect("parses").with_avds(Some(avds));
+        assert_eq!(names(named("idle")), ["idle"], "shut down, and named");
+        assert_eq!(names(named("idle,lane")), ["lane", "idle"]);
+        assert_eq!(names(only("emulator-5554").with_avds(Some("idle"))), ["idle"], "a serial or a name");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #659: a window scoped by serial keeps its AVD's row through a shutdown, a restart on
+    /// another port and a boot: an AVD seen running on a listed serial stays the window's. An AVD
+    /// it never saw on one, or one only the owner runs, is never listed.
+    #[test]
+    fn a_scoped_avd_keeps_its_row_through_shutdown_restart_and_boot() {
+        let root = std::env::temp_dir().join(format!("desktop-scan-lifecycle-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nPkg.Revision=7\nSystemImage.TagId=google_apis\n")
+            .expect("props");
+        let mut android =
+            sim_android::Android::new(sim_android::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("lane-avds") });
+        android.running_dir = Some(root.join("running"));
+        for name in ["lane", "owners"] {
+            android.create(name, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        }
+        std::fs::create_dir_all(root.join("running")).expect("running dir");
+        let ad = root.join(format!("running/pid_{}.ini", std::process::id()));
+        // The owner's emulator: an advertisement counts only while its process lives, and init does.
+        let owners = root.join("running/pid_1.ini");
+        let run = |at: &std::path::Path, name: &str, port: u16| {
+            std::fs::write(at, format!("port.serial={port}\navd.name={name}\nemulator=simee\n")).expect("advertisement")
+        };
+        let mut scope = scope::Scope::parse(None, None, Some("emulator-5700,emulator-5702")).expect("parses");
+        let rows = |scope: &mut scope::Scope| -> Vec<(String, DeviceState)> {
+            scan(Err("no simulator service"), &android, scope, None).devices.into_iter().map(|d| (d.udid, d.state)).collect()
+        };
+        run(&owners, "owners", 5554);
+        assert!(rows(&mut scope).is_empty(), "nothing on a listed serial yet: the owner's AVD isn't listed");
+        run(&ad, "lane", 5700);
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Booted)]);
+        std::fs::remove_file(&ad).expect("shut down");
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Shutdown)], "shut down, still the window's");
+        run(&ad, "lane", 5702);
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Booted)], "restarted on the next port");
+        std::fs::remove_file(&ad).expect("shut down");
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Shutdown)]);
+        run(&ad, "lane", 5700);
+        assert_eq!(rows(&mut scope), [("lane".to_owned(), DeviceState::Booted)], "booted again");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -245,11 +312,13 @@ mod tests {
         assert_eq!(woken.load(Ordering::Relaxed), 1, "unchanged scans don't wake the window");
         assert!(scanner.take().is_none());
         scanner.ask(Some("pixel_9"));
-        // At least once: a scan that read `asked` just before the ask but the selection just
-        // after it posts the new selection as news, then the ask posts it again, so the count
-        // can pass 2 between two looks.
-        wait_for("asked scan posted", || woken.load(Ordering::Relaxed) >= 2);
-        assert_eq!(scanner.take().and_then(|s| s.selected).as_deref(), Some("pixel_9"));
+        // Wait for the asked scan itself, not a wake count: a wake can carry an older scan.
+        let mut asked = None;
+        wait_for("asked scan posted", || {
+            asked = scanner.take().and_then(|s| s.selected);
+            asked.is_some()
+        });
+        assert_eq!(asked.as_deref(), Some("pixel_9"));
         drop(scanner);
         let stopped = scans.load(Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(30));

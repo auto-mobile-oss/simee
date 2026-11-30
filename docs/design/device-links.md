@@ -114,7 +114,7 @@ PR #447 (`docs/research/wearos-pairing.md`) arrived at the same file name, `link
 {"links": [{"id": "lnk-3f9a2c41", "kind": "watch-phone", "rev": 4, "mechanism": "adb-forward",
   "members": [{"platform": "android", "device": "pixel-9", "role": "phone"},
               {"platform": "android", "device": "wear-5", "role": "watch"}],
-  "params": {"phone_port": 5602}, "state": "active", "since": "2026-11-28T10:41:07Z"}]}
+  "params": {"phone_port": 49152}, "state": "active", "since": "2026-11-28T10:41:07Z"}]}
 ```
 
 Writing and reading:
@@ -176,7 +176,7 @@ selector checked with `respondsToSelector:` first so a missing one is `Error::Un
 - Pairing a watch to a phone it isn't paired to, with `maxPairs` reached: CoreSimulator refuses
   ("Failed to pair ... (pairs: %lu max: %lu)"); the error is passed through as the refusal.
 
-### Wear OS through emu (`watch-phone`, #424)
+### Wear OS through emu (`watch-phone`, #424, #445)
 
 The Wear OS research (PR #447, `docs/research/wearos-pairing.md`, not merged yet) finds that
 Android Studio's pairing assistant uses TCP through adb, not Bluetooth: `adb -s <phone> forward
@@ -188,10 +188,38 @@ screen on the phone may stay manual. Two mechanisms:
 1. **`adb-forward`** (the default, #444/#445): the forward and the reverse above. Needs nothing
    new in emu if `forward` and `reverse` work over emu's adb bridge (#442 checks that on a
    device). The adb server holds both, so they outlive simee; after a boot of either member or an
-   adb server restart, `member_booted` (or the next `link_status`) re-adds them. Host ports are
+   adb server restart, the reconciler re-adds them (below). Host ports are
    shared by every device, so the adapter picks a free one and saves it in `params`. The link
    stays `pending`, with the companion's reported state as `reason`, until the phone logs the
    watch connected. Wear OS has no "active watch" switch, so `active` is ignored on Android.
+
+   Built (#445, `crates/sim-api/src/links/wear.rs`; the state rules are `sim_core::wear::pair_state`):
+
+   - The record: `kind: watch-phone`, `mechanism: adb-forward`, `params {phone_port, node,
+     companion}` (the host port the phone forwards to the companion, the watch's Data Layer
+     node, the companion package), in both AVDs' `links.json`. Nothing about its state is kept.
+   - `link` needs both devices running (the phone first), runs `wear::preflight` (API, Play
+     Store, Play services features), bridges with the saved port and the other pairs' ports
+     (`link::bridge_ports`, server-wide), then the companion's handshake. A re-link of a pair
+     Play services still has skips the handshake. A consent screen leaves it `pending`, `needs:
+     "consent on <phone>"`; a failed handshake takes the new bridge down and saves nothing. A
+     watch is in one `watch-phone` link; a phone may be in several.
+   - State is read from the guests when both devices run (`links` and `link_status` probe the
+     forward, the reverse, the companion and the phone's pairing status). A device that isn't
+     running makes the pair `broken` with `<device> isn't running` and `needs: start <device>`
+     (`pair_state`'s rule, not the `pending` the other kinds use); a deleted one, `no longer
+     exists`.
+   - The reconciler (`wear::reconcile_all`) runs at server start, after every `boot` and
+     `boot_many`, and from `link_status`: when both devices run and the forward or the reverse
+     is gone it bridges again with the saved port (a new one when another pair or program took
+     it, saved with a higher `rev`), with no handshake. Booting the phone first matters only
+     because the watch's half waits for the phone to run.
+   - `unlink` takes the bridge down on the devices that run (`wear::unbridge`: only this pair's
+     forward and reverse, and the Pixel companion's data only when the phone has no other pair).
+     A device that is shut down gets a **tombstone** in place of its copy (the record again,
+     `params.removed`, the next `rev`): it outranks every older copy, is never listed or linked,
+     and the next boot of that device applies it (takes its half down) and deletes it. Its port
+     stays reserved until then.
 2. **`bt-netsim`** (later): a real Bluetooth link, not needed for Wear OS pairing but required for
    AAOS below. emu's controller answers the stack but has no peers (`crates/emu-vmm/src/bt/mod.rs`:
    "Neither radio has peers yet"). The next step in [research/bluetooth.md](../research/bluetooth.md)

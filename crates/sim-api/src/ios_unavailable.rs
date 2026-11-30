@@ -21,12 +21,23 @@ impl Session {
     }
 }
 
+/// No simulator here to hand camera surfaces into: a feed's readers get bytes.
+#[cfg(unix)]
+pub(crate) fn camera_surfaces(_udid: &str) -> Option<std::sync::Arc<dyn sim_camera::feed::SurfaceLink>> {
+    None
+}
+
 /// No HID input is sent on this host.
 pub fn track_input() {}
 
 /// Nothing is ever pending.
 pub fn flush_input(_timeout: std::time::Duration) -> bool {
     true
+}
+
+/// No simulators to watch frames on.
+pub(crate) fn record_frames(_: &mut Session, _: u64, _: &dyn sim_core::frames::SeriesSink) -> usize {
+    0
 }
 
 /// No simulators to select from.
@@ -37,6 +48,21 @@ pub fn selection_infos(_: &mut Session) -> Result<Vec<sim_core::device::DeviceIn
 /// No iOS devices to boot.
 pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, _: &dyn crate::progress::BootHook) -> Result<Value, String> {
     call(s, "boot_many", p)
+}
+
+/// No simulator is ever parked here: nothing to continue before a method.
+pub(crate) fn ensure_unparked(_: &mut Session, _: &str, _: &str, _: bool) -> Result<crate::park::Prior, String> {
+    Ok(crate::park::Prior::Untouched)
+}
+
+/// Nothing to sweep: no simulator runs here.
+pub(crate) fn sweep_parked(_: &crate::park::Store, _: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// No simulator runs here, so none is parked.
+pub(crate) fn parked_states(_: &[String]) -> std::collections::HashMap<String, (bool, Option<u64>)> {
+    std::collections::HashMap::new()
 }
 
 /// Listings are empty; every other method names a device that can't exist here.

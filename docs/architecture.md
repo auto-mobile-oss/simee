@@ -14,7 +14,7 @@ including where the two projects it grew from (sim-rs and emu-rs, together renam
 | Host health | `sim-host` | everywhere (macOS reads sysctls, `NSProcessInfo` and IOKit through `sim-coresim`; Linux reads `/proc` and `/sys`) | Load, memory pressure, swap, disk, thermal state and power, a 15-minute ring, and the admit/hold/backoff verdict (thresholds ported from spectra); per-device CPU, memory, disk I/O and energy from one libproc pass per sample (`usage`, macOS; attribution rules ported from spectra) |
 | Streaming | `sim-rtc`, `sim-encode` | everywhere (the DTLS backend is CryptoKit on Apple targets, opt-in RustCrypto on Linux; the encoder is VideoToolbox, macOS only for now) | The WHIP publisher: H.264 over RTP on str0m (sans-IO WebRTC), keyframe requests and bandwidth estimates for the encoder; the encoder: H.264 straight from the iOS framebuffer IOSurface or emu's frame ring, paced by the device's frames ([streaming.md](streaming.md)) |
 | Android backend, client | `sim-android` | everywhere | AVDs as devices, starting and stopping `emu`, the console client and the display-socket client |
-| Android backend, emulator | `apps/emu`, `emu-vmm`, `emu-hvf`, `emu-gfxstream`, `emu-avd`, `emu-sdk`, `emu-ext4`, `emu-fdt`, `emu-container` | VMM on Apple silicon Macs; the rest everywhere | The emulator itself: Hypervisor.framework VM, stock board, virtio devices, gfxstream renderer, console and display servers, AVD files, Java-free provisioning |
+| Android backend, emulator | `apps/emu`, `emu-vmm`, `emu-hvf`, `emu-gfxstream`, `emu-avd`, `emu-sdk`, `emu-sparse`, `emu-ext4`, `emu-fdt`, `emu-container` | VMM on Apple silicon Macs; the rest everywhere | The emulator itself: Hypervisor.framework VM, stock board, virtio devices, gfxstream renderer, console and display servers, AVD files, Java-free provisioning |
 | Front ends | `apps/simee`, `desktop/` | everywhere (devices only on macOS) | The CLI and the Rune window, both clients of `sim-api` |
 
 ## Process model
@@ -42,6 +42,15 @@ under `launchd_sim`); for Android it's both forced and wanted:
 The front ends drive an Android device the way any tool can: `sim-android` sends console commands
 (input events, sensors, location, rotation, the hinge, screenshots, `kill`) and streams frames and
 touches over the display socket. It never links the VMM.
+
+Inside `emu`, the machine reaches the hypervisor through one seam, `emu-vmm`'s `hv` module, with
+one backend per host selected at build time (Hypervisor.framework today; KVM on Linux is #54).
+The seam sits above the vCPU run loop rather than at the raw vCPU calls, because hypervisors
+differ in what the kernel does for the VMM: Hypervisor.framework hands WFI wakeups, PSCI and raw
+MMIO syndromes to userspace, while KVM handles WFI, the timer, PSCI and interrupt injection
+(irqfd) in the kernel and reports MMIO already decoded. A seam at the HVF calls would force KVM
+through HVF's userspace slow paths. Each backend owns its loop. The device dispatch, exit counters
+and stop protocol they share (`vcpu.rs`) build and test on any host.
 
 ## One device model
 
@@ -102,7 +111,7 @@ See [form-factors.md](form-factors.md).
 | Check | Runs on | Covers |
 | --- | --- | --- |
 | `cargo clippy` + `cargo test` (CI `linux`) | Linux | the shared core, the API (both backends' dispatch), the CLI, `sim-android` against a fake emulator, emu-avd/ext4/fdt/sdk |
-| `cargo clippy --target aarch64-apple-darwin` | any host | type-checks and lints the macOS-only code without linking |
+| `cargo clippy --target aarch64-apple-darwin --no-default-features` | any host | type-checks and lints the macOS-only code without linking |
 | CI `lint-test` | macOS 26 | everything above plus the iOS backend and the VMM's unit tests (modem, virtio, ...), and links the release `emu` |
 | CI `desktop`, `desktop-linux` | macOS, Linux | the window's headless view tests |
 | `SIMEE_E2E_UDID`, `scripts/parity.sh`, the iOS AutoMobile harness | a Mac with a booted simulator | real iOS devices |

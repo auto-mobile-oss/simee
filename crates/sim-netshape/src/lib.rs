@@ -10,6 +10,15 @@
 //! daemons (background `URLSession` transfers in `nsurlsessiond`) is not covered unless those
 //! daemons are injected too.
 
+pub mod capture;
+pub mod h1;
+pub mod h2;
+pub mod har;
+pub mod hpack;
+#[cfg(feature = "inspect")]
+pub mod inspect;
+#[cfg(feature = "inspect")]
+mod mitm;
 pub mod proxy;
 
 use std::fmt::Write as _;
@@ -264,9 +273,12 @@ pub fn profile_path(udid: &str) -> PathBuf {
 
 /// Writes a device's profile; running injected apps pick it up within a quarter second.
 pub fn write_profile(udid: &str, profile: &Profile) -> Result<PathBuf, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = profile_path(udid);
     std::fs::create_dir_all(cache_dir()).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("tmp");
+    // A name of this write's own: two writers of one profile at once each rename a whole file.
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{n}", std::process::id()));
     std::fs::write(&tmp, profile.to_conf()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(path)
@@ -294,7 +306,7 @@ fn build(sdk: Sdk, name: &str, ext: &str, source: &str, flags: &[&str]) -> Resul
     let src = dir.join(format!("{name}.{src_ext}"));
     std::fs::write(&src, source).map_err(|e| e.to_string())?;
     let tmp = dir.join(format!("{name}.building"));
-    run(Command::new("/usr/bin/xcrun")
+    run(sim_core::xcode_host::xcrun()
         .args(["--sdk", sdk.sdk(), "clang", "-target", sdk.target(), "-O2"])
         .args(flags)
         .arg("-o")
@@ -304,6 +316,12 @@ fn build(sdk: Sdk, name: &str, ext: &str, source: &str, flags: &[&str]) -> Resul
     std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     Ok(out)
 }
+
+/// The variable that names the shaper's profile file in an injected process.
+pub const PROFILE_ENV: &str = "SIMEE_NETSHAPE";
+
+/// The shaper's builds in a `DYLD_INSERT_LIBRARIES` (`netshape-<source hash>.dylib`, [`dylib`]).
+pub const DYLIB: sim_core::dyld::Owned<'static> = sim_core::dyld::Owned::Build { prefix: "netshape-", suffix: ".dylib" };
 
 /// Builds (or reuses) the shaper dylib for `sdk`'s simulator and returns its path.
 pub fn dylib(sdk: Sdk) -> Result<PathBuf, String> {
@@ -338,6 +356,14 @@ pub fn objc_tool(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<P
     build(sdk, name, "", source, &flags)
 }
 
+/// Builds (or reuses) a C library another part of simee inserts into a device's processes, for
+/// `sdk`'s simulator, cached beside the shaper (once per `source`), and returns its path. `flags`
+/// are clang's: frameworks and linker options.
+pub fn c_dylib(sdk: Sdk, name: &str, source: &str, flags: &[&str]) -> Result<PathBuf, String> {
+    let flags: Vec<&str> = std::iter::once("-dynamiclib").chain(flags.iter().copied()).collect();
+    build(sdk, name, ".dylib", source, &flags)
+}
+
 fn run(cmd: &mut Command) -> Result<(), String> {
     let out = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
     if out.status.success() { Ok(()) } else { Err(format!("{cmd:?} failed: {}", String::from_utf8_lossy(&out.stderr).trim())) }
@@ -345,12 +371,23 @@ fn run(cmd: &mut Command) -> Result<(), String> {
 
 /// The environment that makes a launched simulator process shaped by `udid`'s profile.
 pub fn launch_env(udid: &str, dylib: &Path) -> Vec<(String, String)> {
-    vec![("DYLD_INSERT_LIBRARIES".into(), dylib.display().to_string()), ("SIMEE_NETSHAPE".into(), profile_path(udid).display().to_string())]
+    vec![(sim_core::dyld::VAR.into(), dylib.display().to_string()), (PROFILE_ENV.into(), profile_path(udid).display().to_string())]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // DYLD_INSERT_LIBRARIES holds the device's unix paths; a Windows cache dir's `\\` isn't one.
+    #[cfg(unix)]
+    #[test]
+    fn the_shapers_builds_are_known_in_dyld_insert_libraries() {
+        // `build` names them `<name>-<source hash><ext>`.
+        let built = cache_dir().join(format!("netshape-{:016x}.dylib", fnv1a(SOURCE)));
+        assert!(DYLIB.owns(&built.display().to_string()));
+        assert!(!DYLIB.owns(&cache_dir().join("carplay_shim-0001.dylib").display().to_string()));
+        assert!(!DYLIB.owns("/d/simee/camera-1/libsimee-camera.dylib"));
+    }
 
     #[test]
     fn each_runtime_gets_its_own_simulator_sdk() {

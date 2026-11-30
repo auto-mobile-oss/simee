@@ -4,8 +4,10 @@
 //! last minute per device, from `devices_usage`; a device's running stream from `streams`. Each
 //! row has quick actions: show the device in the window, stop its stream, shut it down.
 //!
-//! ⌘⌥R, View > Resources or the gauge button in the inspector's top-right corner shows and hides
-//! it in place of the platform panel. Its visibility and sort persist in [`crate::settings`].
+//! ⌘⌥R, View > Resources or the Resources toggle pinned at the bottom of the device list (#602)
+//! shows and hides it in place of the right sidebar's panes ([`crate::sidebar`]): never the
+//! canvas's (#641, #662), and not one of the sidebar's panes (#701). Its visibility and sort persist in
+//! [`crate::settings`].
 //!
 //! Idle cost is near zero: the panel samples at most once every [`INTERVAL`] and only while it
 //! shows (the inspector visible, the window on screen); hidden, it asks for no sample and no
@@ -393,6 +395,8 @@ pub struct Resources {
     /// Set by `setup` in a live window: headless scenes and tests never start the thread.
     waker: Option<rune::Waker>,
     worker: Option<Worker>,
+    /// The window lists a scope's devices only ([`crate::scope`]); set by `connect`.
+    pub scoped: bool,
 }
 
 impl Default for Resources {
@@ -413,6 +417,7 @@ impl Resources {
             call,
             waker: None,
             worker: None,
+            scoped: false,
         }
     }
 
@@ -420,6 +425,21 @@ impl Resources {
     /// shown never starts one.
     pub fn connect(&mut self, waker: rune::Waker) {
         self.waker = Some(waker);
+        // A scope that can't be read lists nothing, so it limits the panel too.
+        self.scoped = match crate::scope::Scope::from_env() {
+            Ok(scope) => scope.is_scoped(),
+            Err(_) => true,
+        };
+    }
+
+    /// Keeps the sample's rows for the devices in `listed` (the window's scoped list): the panel
+    /// shows, and can stop or shut down, nothing outside the scope (#554). Returns whether a row
+    /// went.
+    pub fn retain_listed(&mut self, listed: &[&str]) -> bool {
+        let Some(r) = self.reading.as_mut().filter(|_| self.scoped) else { return false };
+        let before = r.rows.len();
+        r.rows.retain(|row| listed.contains(&row.id.as_str()));
+        r.rows.len() != before
     }
 
     fn send(&mut self, job: Job) -> bool {
@@ -502,7 +522,9 @@ pub fn showing(s: &State) -> bool {
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let show = showing(s);
     let tick = s.resources.tick(t, show);
-    let changed = tick.changed || !tick.status.is_empty();
+    let listed: Vec<&str> = s.devices.iter().map(|d| d.udid.as_str()).collect();
+    let trimmed = s.resources.retain_listed(&listed);
+    let changed = trimmed || tick.changed || !tick.status.is_empty();
     if let Some(line) = tick.status.into_iter().last() {
         s.status = Some(line);
     }
@@ -519,7 +541,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// ⌘⌥R, the View menu's Resources and the inspector's gauge button: shows the panel (and the
+/// ⌘⌥R, the View menu's Resources and the device list's Resources toggle: shows the panel (and the
 /// inspector, if hidden), or swaps it back for the platform panel when it's on screen. It
 /// changes nothing else, and nothing else changes it (#561): a scan, a boot or a selection
 /// leaves it as it is.
@@ -723,6 +745,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         Sort::Cpu => sparkline(format!("resource-spark-{}", r.id), history.map(|h| &h.cpu), 10.0, true, tok::accent(0, true), t),
         Sort::Memory => sparkline(format!("resource-spark-{}", r.id), history.map(|h| &h.memory), 64.0, false, tok::accent(1, true), t),
     };
+    let shown_name = crate::list::resource_name(s, &r.id, &r.name, &r.platform);
     let platform = match r.platform.as_str() {
         "ios" => "iOS",
         "android" => "Android",
@@ -750,7 +773,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         actions = actions.child(b);
     }
     if let Some(stream) = r.stream.clone() {
-        let name = r.name.clone();
+        let name = shown_name.clone();
         actions = actions.child(crate::debug::icon_button(
             format!("resource-stream-{}", r.id),
             &icons::RECORD,
@@ -761,7 +784,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
         ));
     }
     if let Some(udid) = known {
-        let (platform, name) = (r.platform.clone(), r.name.clone());
+        let (platform, name) = (r.platform.clone(), shown_name.clone());
         actions = actions.child(crate::debug::icon_button(
             format!("resource-shutdown-{}", r.id),
             &icons::POWER,
@@ -783,7 +806,7 @@ fn device_row(s: &State, r: &Row, sort: Sort, t: Theme) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(text(r.name.clone()).font(type_::BODY).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
+                .child(text(shown_name).font(type_::BODY).color(t.text).grow(1.0).shrink().min_w(0.0).truncate())
                 .child(text(platform).font(type_::LABEL).color(t.text_secondary))
                 .child(spark),
         )
@@ -822,7 +845,8 @@ fn section(title: &str, t: Theme) -> El {
     text(title.to_string()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
 }
 
-/// The panel, in the inspector's place.
+/// The panel, in the inspector's place: its title and verdict, the host gauges, and the device
+/// rows.
 pub fn panel(s: &State, t: Theme) -> El {
     let sort = s.prefs.current.resources.sort;
     let mut title = row().w_full().gap(8.0).center_y().child(text("RESOURCES").font(type_::SECTION).color(t.text_secondary));
@@ -866,36 +890,18 @@ pub fn panel(s: &State, t: Theme) -> El {
         .h_full()
         .padding(12.0)
         .gap(10.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .child(el().h(10.0))
-        // Clear of the toggle pinned in the corner.
-        .child(row().w_full().child(title.grow(1.0)).child(el().w(30.0)))
+        .fill(crate::panes::pane_fill(t))
+        .child(title)
         .child(col().w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
 }
 
-/// The gauge button pinned in the inspector's top-right corner.
-fn toggle_button(s: &State, t: Theme) -> El {
-    let on = s.prefs.current.resources.visible;
-    let label = if on { "Hide resources" } else { "Show resources" };
-    row()
-        .key("resources-toggle")
-        .role("button")
-        .label(label)
-        .size(26.0, 26.0)
-        .center_y()
-        .padding(5.0)
-        .radius(radius::SM)
-        .fill(if on { tok::accent(0, true) } else { t.control_off })
-        .on_press(|s: &mut State| toggle(s, Cause::Button))
-        .child(rune::icon(&icons::GAUGE, 16.0).color(t.text))
-}
-
 /// The inspector: the resource panel while chosen (with or without a device on screen),
-/// otherwise the platform panel; either way with the toggle in its corner.
+/// otherwise the platform panel. Either way it runs to the window's top edge, with its top area
+/// (the panel's toggle at the top-right, #601) over the panel's first [`crate::panes::TITLE_H`]
+/// points.
 pub fn inspector(s: &State, t: Theme, platform: El) -> El {
     let panel = if s.prefs.current.resources.visible { panel(s, t) } else { platform };
-    panel.child(toggle_button(s, t).pin(None, Some(10.0), Some(12.0), None))
+    panel.pt(crate::panes::TITLE_H).child(crate::panes::inspector_bar().pin(Some(0.0), Some(0.0), Some(0.0), None))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
@@ -1201,6 +1207,22 @@ mod tests {
         assert_eq!(offline.tick(0.0, true).status, ["resources: no API in this window"]);
     }
 
+    /// A scoped window's panel lists (and so can stop or shut down) only devices the window lists,
+    /// not every running device on the host (#554); an unscoped one lists them all.
+    #[test]
+    fn a_scoped_panel_shows_only_listed_devices() {
+        let mut r = Resources::with_call(counting_call);
+        r.apply(0.0, demo_reading());
+        let ids =
+            |r: &Resources| r.reading.as_ref().map(|x| x.rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        assert!(!r.retain_listed(&["A1"]), "unscoped: every row stays");
+        assert_eq!(ids(&r), ["A1", "pixel_9", "qemu-system-aar pid 4182"]);
+        r.scoped = true;
+        assert!(r.retain_listed(&["pixel_9"]));
+        assert_eq!(ids(&r), ["pixel_9"]);
+        assert!(!r.retain_listed(&["pixel_9"]), "nothing more to drop");
+    }
+
     #[test]
     fn a_sample_that_changes_nothing_draws_nothing() {
         let mut r = Resources::with_call(counting_call);
@@ -1256,7 +1278,8 @@ mod tests {
         #[test]
         fn the_panel_shows_gauges_and_rows_by_the_chosen_sort() {
             let mut rt = runtime(scene);
-            assert!(rt.find("resources-panel").is_some() && rt.find("debug-panel").is_none(), "in the inspector's place");
+            assert!(rt.find("resources-panel").is_some() && rt.find("pane-host").is_none(), "in the inspector's place (#641)");
+            assert!(rt.find("split").is_none(), "never in the canvas");
             for key in ["gauge-cpu", "gauge-load", "gauge-memory", "gauge-swap", "gauge-disk", "gauge-thermal", "resources-verdict"] {
                 assert!(rt.find(key).is_some(), "{key}");
             }
@@ -1301,16 +1324,16 @@ mod tests {
         #[test]
         fn the_toggle_and_shortcut_show_and_hide_it() {
             let mut rt = runtime(crate::demo);
-            assert!(rt.find("debug-panel").is_some() && rt.find("resources-panel").is_none());
+            assert!(rt.find("pane-host").is_some() && rt.find("resources-panel").is_none());
             press(&mut rt, "resources-toggle");
-            assert!(rt.state.prefs.current.resources.visible);
+            assert!(crate::panes::ViewItem::Resources.on(&rt.state));
             assert!(rt.find("resources-panel").is_some());
             assert!(rt.find("resources-empty").is_some(), "no sample yet");
             let cmd_alt_r = KeyEvent { key: Key::Command('r'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
             rt.key(cmd_alt_r.clone());
             rt.frame(1.0 / 60.0);
-            assert!(!rt.state.prefs.current.resources.visible);
-            assert!(rt.find("debug-panel").is_some());
+            assert!(!crate::panes::ViewItem::Resources.on(&rt.state));
+            assert!(rt.find("pane-host").is_some() && rt.find("resources-panel").is_none());
             // With the inspector hidden, ⌘⌥R brings it back with the panel in it.
             rt.state.prefs.current.inspector.visible = false;
             rt.key(cmd_alt_r);
@@ -1319,6 +1342,9 @@ mod tests {
             let mut s = crate::init();
             s.prefs.current.resources.visible = true;
             assert!(showing(&s));
+            s.prefs.current.inspector.visible = false;
+            assert!(!showing(&s), "a hidden panel samples nothing");
+            s.prefs.current.inspector.visible = true;
             s.visible = false;
             assert!(!showing(&s), "a hidden window samples nothing");
         }

@@ -17,14 +17,16 @@ doctest = false
 
 [features]
 # TLS for the HTTP transport (`simee mcp --http --tls-cert/--tls-key`, `--tls-self-signed`): rustls
-# with the ring provider, TLS 1.3 only. Off by default: it adds a C build (ring).
-tls = ["dep:rustls", "dep:rcgen", "dep:ring"]
+# with the aws-lc-rs provider, TLS 1.3 only. On in `simee`'s default features (#714).
+tls = ["dep:rustls", "dep:rcgen", "dep:aws-lc-rs"]
 
 [dependencies]
+# Streamable HTTP's `Mcp-Name` header in its Base64 sentinel form (`=?base64?…?=`).
+base64.workspace = true
 serde_json.workspace = true
 rustls = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
-ring = { workspace = true, optional = true }
+aws-lc-rs = { workspace = true, optional = true }
 sim-api.workspace = true
 # Random bytes for tokens and ids (`sim_core::entropy`).
 sim-core.workspace = true
@@ -35,7 +37,6 @@ sim-core.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 emu-avd.workspace = true
 sim-android = { workspace = true, features = ["testing"] }
 

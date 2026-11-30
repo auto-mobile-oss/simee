@@ -1202,6 +1202,43 @@ default pace (`SIMEE_MCP_SCREEN_FPS` raises or lowers it), and each is the call 
 device is [not yet measured](#not-yet-measured). A resource nobody subscribed to costs nothing:
 the server has no thread and makes no read (a test counts the backend's calls).
 
+## Desktop: Android frame hand-off
+
+Linux VM (4 vCPU, 3.8 GiB, Mesa lavapipe Vulkan), not the Mac the other sections use, 2026-11-28.
+[research/frame-bench](research/frame-bench) streams 1080x2400 RGBA frames through Rune's `Pixels`
+exactly as `desktop/src/android.rs` does: each frame is read into the spare buffer that
+`Pixels::replace` handed back, then the window's frame (layout, upload, draw, submit, wait into a
+108x240 target). Rune `e08594ce` is main's pin and `e9233e38` the new one (Rune #2688, which drops
+the CPU page buffers from the image atlas and uploads rows straight from the `Pixels` frame). Both
+columns were built and run for this table. 300 frames after 20 warm-up, three interleaved runs each.
+
+| Per changed frame | Rune `e08594ce` | Rune `e9233e38` |
+|---|---|---|
+| Atlas page copy (`rt.frame`), median | 3.0 / 3.2 / 3.0 ms | **0.12 / 0.11 / 0.11 ms** |
+| Whole frame, median | 19.0 / 19.2 / 19.0 ms | **16.3 / 16.1 / 15.9 ms** |
+| Process CPU | 37.7 / 36.9 / 37.2 ms | **34.9 / 34.4 / 34.1 ms** |
+| Peak RSS | 191 / 191 / 191 MB | **181 / 181 / 181 MB** |
+| Frames that needed a fresh 10 MB buffer | 0 of 300 | 0 of 300 |
+
+Only the atlas-copy row is Rune #2688's doing; the other rows also include whatever else changed in
+`render/upload.rs` between the two revs.
+
+**Buffer recycling under contention.** At the new rev the atlas holds a frame's buffer until its
+upload finishes, so a frame that arrives in that window gets no spare back and `android.rs` allocates
+a fresh one (`newest_frame_into` with an empty `spare`). `frame-bench contend 600` runs a producer at
+60 fps against back-to-back window frames, the app's two threads: it needed a fresh buffer 2, 2 and 2
+times at `e08594ce` and 3, 3 and 3 times at `e9233e38` (the first frames, which start with an empty
+spare, count in both). That is one extra allocation per run of 312 to 324 frames, so recycling still
+holds and the app is unchanged. `Pixels::replace` stayed under 0.05 ms at both revs.
+
+```bash
+cd docs/research/frame-bench && cargo run --release -- render 300   # per-phase times
+cd docs/research/frame-bench && cargo run --release -- contend 600  # producer against the window
+```
+
+The upload (13 ms) is unchanged and lavapipe always stages it; a Mac's Metal backend may take the
+in-place path and is not measured here.
+
 ## Build times (local)
 
 Apple silicon Mac, 16 CPUs, macOS 26.6, 2026-11-26. The host was heavily loaded by other builds
@@ -1336,6 +1373,36 @@ PR's own before/after, with no script unless named:
 
 Claims that would belong in the README once someone runs them:
 
+- The iOS camera feed's protocol 2 (#679): per-frame CPU and latency of surfaces against socket
+  bytes at 720p and 1080p, 30 fps, `docs/research/camera-feed-v2/run.sh <udid>` under the
+  quiet-host protocol. Only a spike run on a busy shared host exists
+  ([research/camera-feed-v2.md](research/camera-feed-v2.md)), which is not publishable.
+- Per-pane cost of a split device canvas (#843, docs/research/split-screen.md): host CPU and GPU per live pane for 1, 4, 9 and 16 panes of mixed iOS and Android devices, focused vs unfocused panes (lower fps) and parked hidden panes, with frame pacing, under the quiet-host protocol. The research doc's figures are estimates.
+
+- What `-balloon` gives back (#197): host RSS of an API 36 AVD before and after closing an app and
+  idling 30 s or more, with and without `-balloon`, at N=1 and N=4 devices, under the quiet-host
+  protocol; and any vCPU stall while the guest reports free pages during settle.
+
+- What `ui_updates`' `trace` source costs the measured app, on a quiet host: one trace section
+  cost 0.7 µs under capture against 0.02 µs without, and per-composable tracing added 3% to 37% to
+  the median recomposition pass, on a host at load 23 to 35 (docs/research/compose-trace.md
+  "Overhead"). Neither is a publishable row.
+
+- Agent-sized screenshots (#200): bytes and end-to-end time of `screenshot` with `max_size: 1024`
+  (and `scale: 0.5`) and `format: "jpeg"` against today's full-size PNG, on a home screen of each
+  platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
+  least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
+  (`cargo test -p simee-core --lib screenshot`), which is not a device number.
+
+- The always-on frame monitor's overhead on a farm (#665): 4 Android and 4 iOS devices, idle and
+  under a scripted swipe loop, monitor on and off, `devices_usage` CPU-s per device and `settle`
+  time under the quiet-host protocol. Only the hot path's microbenchmark exists
+  (`cargo test -p simee-core --release --lib frames::tests::record_cost -- --ignored --nocapture`),
+  which is not a farm number.
+
+- CPU and time per frame of Linux `video:` playback (H.264 through OpenH264, Motion JPEG,
+  uncompressed) at 640x480, 720p and 1080p, with and without `nasm`, on a quiet host
+  (`crates/sim-camera/src/movie.rs`; docs/camera.md "Video files (Linux)").
 - Where a cold-cache boot's other 3.4 s over a warm one goes (renderer init is 1.2 s of its
   4.6 s): likely the guest's own pipelines compiling through MoltenVK, which
   `-provision-renderer`'s guest-less warm-up can't reach.
@@ -1346,6 +1413,13 @@ Claims that would belong in the README once someone runs them:
   the emulator package (`-provision-renderer -dry-run`), which wasn't run without the owner's
   go-ahead; the host load was also 15 to 17, not under 16.
 
+- What `connections` with `bytes` costs (#649) on a quiet host. Only a smoke measurement from the
+  review of #688 (2026-11-29, a Mac with a booted emulator, API 36, not a quiet-host run, so not
+  publishable): the `nettop -n -x -L 1 -J bytes_in,bytes_out -p <pid>...` spawn it adds on iOS takes
+  26 ms wall and 0.02 s CPU for one pid, 34 ms and 0.03 s for four, on top of the 2.5 ms,
+  spawn-free call in the introspection table above; the desktop's Network requests stream asks
+  every 2 seconds, about 1.5% of a core per window with the stream in front. On Android `ss -tine`
+  as root adds about 0.00 s inside the one adb call.
 - The idle cost of a `net-segment` (#539): host CPU and resident memory of an emu process with a
   second NIC joined to a segment of two and of four members, against the same AVD with none, on a
   quiet host after boot (`emu -avd <avd> -net-segment dir=<dir>,subnet=1,member=<k>`, then
@@ -1383,7 +1457,17 @@ Claims that would belong in the README once someone runs them:
 - Host CPU of an idle booted device with and without the virtio-snd card (`EMU_VIRTIO_SND=0`),
   median of 3 boots each on the same host and day (an earlier sample on API 36 showed no
   difference, but its boots and command weren't recorded).
+- Host CPU of an idle booted device with and without Wi-Fi (`EMU_VIRTIO_WIFI=1` and `0`), median
+  of 3 boots each on a quiet host: the AP beacons ten times a second, and Wi-Fi stays off by
+  default until this is measured (#836; two unrecorded samples on a loaded host suggested a few
+  percent of a core more).
 - A farm of SDK emulators on the same host, to compare with the emu farm above.
+- Linux KVM (arm64 host): emu against the SDK emulator on the same host and day, median of at
+  least 3 cold boots to `sys.boot_completed`, idle host CPU, RSS per device, launcher frame
+  pacing (`scripts/android-jank.sh`) and screenshot/tap latency
+  ([#54](https://github.com/kaeawc/simee/issues/54)). Owed on arm64 KVM hardware: GitHub's
+  hosted arm64 runners have no `/dev/kvm`, and `scripts/kvm-smoke.sh` without `--native` runs
+  KVM inside an emulated machine, so its times aren't comparable to anything.
 - Android `settle` (#420): time from `boot` to settled on an API 34 and an API 36 phone, cold
   and from a golden, and the guest's idle CPU it settles at; and what the Android `slim` profile
   saves per entry (settle time, idle CPU, `dumpsys meminfo` total PSS), applied to a clone of

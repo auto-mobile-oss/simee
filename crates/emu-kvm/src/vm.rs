@@ -60,6 +60,13 @@ impl Vm {
         self.map_raw(host, ram.base())
     }
 
+    /// The guest's stage-2 translation granule in KiB. KVM builds stage 2 with the host kernel's
+    /// page size (4, 16 or 64 KiB, fixed when the kernel was built); the VMM can't choose it, and
+    /// every guest memory region must be aligned to it ([`Vm::map_raw`]).
+    pub fn granule_kib(&self) -> u32 {
+        u32::try_from(page_size() >> 10).unwrap_or(4)
+    }
+
     /// Maps host memory the VMM doesn't own (a GPU renderer's host-visible allocation) as guest
     /// memory at `ipa`. Callable from any thread.
     ///
@@ -122,7 +129,7 @@ impl Vm {
         Ok(Notifier(evt))
     }
 
-    /// Drives interrupt line `irq` (`KVM_IRQ_LINE`; on arm64 see [`Vm::spi`]) to `level`. Callable
+    /// Drives interrupt line `irq` (`KVM_IRQ_LINE`; on arm64 see `Vm::spi`) to `level`. Callable
     /// from any thread; the in-kernel interrupt controller kicks the vCPU that takes it, so no
     /// vCPU thread is involved.
     pub fn set_irq_line(&self, irq: u32, level: bool) -> Result<()> {

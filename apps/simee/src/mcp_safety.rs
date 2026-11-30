@@ -35,8 +35,8 @@ pub struct McpSafety {
     /// verdict (an agent may ask to `wait` instead), `ignore` boots anyway and reports the verdict.
     #[arg(long, value_name = "MODE", value_parser = ["refuse", "ignore"])]
     admission: Option<String>,
-    /// Where to write the audit log of every tool call (default: `mcp-audit.log` in simee's state
-    /// directory).
+    /// Where to write the audit log of every tool call (default: `mcp-audit.log` in
+    /// `$SIMEE_MCP_AUDIT_DIR`, else in simee's state directory).
     #[arg(long, value_name = "PATH", conflicts_with = "no_audit_log")]
     audit_log: Option<PathBuf>,
     /// Keep no audit log.

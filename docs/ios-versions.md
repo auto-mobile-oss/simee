@@ -31,28 +31,57 @@ device type of the iOS 27.1 and `iOS-27-2-iPhone19-4` runtimes), `simee boot`, w
 | network shaping: proxy | pass | pass | pass | pass | pass | pass | pass |
 | network shaping: injected (`inject: true`) | pass | pass | pass | pass | pass | pass | pass |
 | audio: state, volume, mute, capture start/stop | pass | pass | pass | pass | pass | pass | pass |
-| CarPlay attach/detach | pass² | pass² | pass² | unsupported³ | unsupported³ | unsupported³ | unsupported³ |
+| CarPlay attach/detach | pass² | pass² | pass² | not run³ | not run³ | pass³ | not run³ |
 | AutoMobile harness (getApple, observe, pressButton) | pass | — | — | — | — | pass | pass (folded and unfolded) |
 | `fold`, the inner screen (`display=inner`) | — | — | — | — | not run | — (one screen) | pass |
 
 1. In the first minute after boot `push` fails with "Simulator device failed to complete the
    requested operation" while the device's `apsd` is still starting; the same call passes once it
    has. Wait for the device to settle (`simee settle`).
-2. The guest connects the car display (SpringBoard logs `Car[2-3]` at 800×480) and taps and
-   screenshots reach it, but on this host it stays black on every runtime. Not yet compared with
-   Simulator.app's CarPlay window on the same host.
-3. `carplay` refuses iOS 27 runtimes: Apple renders CarPlay black there ([CarPlay, per Xcode
-   release](#carplay-per-xcode-release)).
+2. The CarPlay dashboard renders on iOS 26.5 once `carplay on` calls
+   `-[SimDevice enableCarPlay:error:]`, which starts CarPlayApp; before that call was added the
+   car display stayed black ([form-factors.md](form-factors.md#known-gaps), #831).
+3. iOS 27 runtimes render CarPlay through a workaround for an Apple bug: TVOut's 720×480 mode
+   (the guest refuses 800×480) and a shim simee injects into CarPlayApp, whose
+   `-[CARSession appearancePreference]` call crashes it on every connect ([CarPlay, per Xcode
+   release](#carplay-per-xcode-release), #831). Measured on iOS 27.2 (24B8117), iPhone 17: the
+   dashboard renders, a tap opens Settings, and on, off, on again renders. The other iOS 27
+   runtimes take the same path but weren't run.
 
 ## CarPlay, per Xcode release
 
 On Xcode 27 CarPlay moved to Device Hub, whose documentation asks for an iPhone connected over USB
 and lists "iOS Simulator is not supported for CarPlay" as a known issue; a feedback report
 (FB24785359, open when read on 2026-11-28) says Device Hub's CarPlay plugin asks for an
-internal-only entitlement. `sim_core::carplay::runtime_supports` therefore refuses iOS 27 runtimes,
-and its message points at an iOS 26 runtime and at kaeawc/simee#441, which stays open (label
-`upstream`) until Apple restores simulated CarPlay or documents it as removed. simee has no
-real-iPhone path: a cable and a physical device are another product.
+internal-only entitlement. simee has no real-iPhone path: a cable and a physical device are another
+product.
+
+simee renders CarPlay on iOS 27 runtimes anyway, on by default (#831), by working around two
+things in the runtime:
+
+- TVOut's only fixed mode is 720×480@60 (it also takes 640×480 up to 3840×2160 at 120 Hz), so
+  800×480 is refused (`Unsupported Mode: 800x480@60hz`). iOS 27 gets 720×480, in the StarkConfig
+  and the mode both (`sim_core::carplay::plan`).
+- CarPlayApp crashes on every connect with `-[CARSession appearancePreference]: unrecognized
+  selector` (DashBoard's `-[DBEnvironmentConfiguration effectiveVehicleAppearancePreference]`
+  calls it; the runtime's CarKit lacks it). That is an Apple bug. `carplay on` builds a small
+  shim (`crates/sim-api/native/carplay_shim.c`, with the simulator SDK, cached like the network
+  shaper), puts it in the device launchd's `DYLD_INSERT_LIBRARIES` (another inserted library
+  stays) and restarts `com.apple.CarPlayApp`; the shim adds the method, returning 0, only in
+  CarPlayApp and only where the class lacks it, so a fixed runtime is untouched. `carplay off`
+  takes it out of launchd's environment.
+
+The experiment behind it (2026-11-30, Xcode 27.2, iOS 27.2 24B8117, iPhone 17, headless):
+
+| Variant | `enableCarPlay:` | Display (tag, mode) | CarPlayApp | Renders |
+| --- | --- | --- | --- | --- |
+| StarkConfig, `carplay on` at 800×480 | YES | TVOut refused: `Unsupported Mode: 800x480@60hz` | starts | no (no surface) |
+| no StarkConfig, TVOut 720×480 | YES | AirPlay 0x6, 720×480 | crashes | no |
+| StarkConfig, TVOut 720×480@60 | YES | Car 0x20, 720×480 | crashes | no |
+| StarkConfig, TVOut 1280×720@120 | YES | Car 0x20, 1280×720 | crashes | no |
+| StarkConfig, wireless screen 800×480@60 | YES | AirPlay 0x4 | crashes | no |
+| StarkConfig before boot, enable after, 720×480 | YES | Car 0x20, 720×480 | crashes | no |
+| StarkConfig, TVOut 720×480 and the CarPlayApp shim | YES | Car 0x20, 720×480 | runs | **yes** (1280×720 stays black) |
 
 **Run the check on each new Xcode release** (and when a new iOS runtime installs), on a quiet host:
 
@@ -63,26 +92,25 @@ scripts/bench/carplay-check.sh                 # every installed iOS 26+ runtime
 For each runtime it creates an iPhone (the first iPhone type for a runtime that has no `iPhone 17`,
 such as the Duo-only ones) with `simee --set`, boots it, calls `carplay on`, takes
 `screenshot --display carplay` and calls it rendered when over 1% of the pixels are lit; it prints
-the rows below and deletes everything it created. It sets `SIMEE_CARPLAY_UNGATED=1` for the
-`carplay` call so iOS 27 runtimes are tried despite the gate, which is the thing under test. Paste
-the rows into the table and record the Xcode build. When an iOS 27 runtime renders, drop the gate
-in `runtime_supports` and update its tests (`carplay.rs`), `docs/form-factors.md` and the table
-above. Pass `CARPLAY_BOOT_WRAP="<boot gate> --"` on a shared host.
+the rows below and deletes everything it created. Paste the rows into the table and record the
+Xcode build. When Apple fixes CarPlayApp the shim does nothing (it adds the method only where it
+is missing); the script reads the shim's log line and adds "shim added" (the release still needs
+it) or "shim not needed" (Apple fixed it) to the Renders column. Pass `CARPLAY_BOOT_WRAP="<boot gate> --"` on a shared host.
 
 | Date | Xcode | Runtime | `carplay on` | Renders |
 | --- | --- | --- | --- | --- |
-| 2026-11-28 | 26.6 (17F113) | iOS 26.5 (23F77), iPhone 17 | ok | no (screenshot all black) |
+| 2026-11-28 | 26.6 (17F113) | iOS 26.5 (23F77), iPhone 17 | ok | no (screenshot all black; before `enableCarPlay`) |
+| 2026-11-30 | 27.2 | iOS 26.5, iPhone 17 | ok | yes (with `enableCarPlay`, #831; touches unverified, #1024) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.0 (24A434), iPhone 17 | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.1 (24A94401), iPhone Duo | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.2 (24B8117), iPhone 17 | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
 | 2026-11-28 | 26.6 (17F113) | iOS 27.2 (24B91016s), iPhone Duo | refused: `Unsupported Mode: 800x480@60hz` | no (no external display) |
-| not run | 27 | | | Xcode 27 is not installed on this host (the iOS 27 runtimes above are installed under Xcode 26.6) |
+| 2026-11-30 | 27.2 | iOS 27.2 (24B8117), iPhone 17 | ok, 720×480 | yes (TVOut 720×480 and the CarPlayApp shim, #831; a tap on Settings opens it; on, off, on renders) |
+| 2026-11-30 | 27.2 | iOS 26.5 (23F77), iPhone 17 | ok, 800×480 | yes (the plain path, no shim, after #831's iOS 27 change) |
 
-Reading it: on iOS 27 the guest itself rejects the CarPlay screen mode, so the gate isn't hiding a
-working path. On iOS 26.5 the attach works and touches reach the car display, but its framebuffer
-stays black on this host, as footnote 2 says; it has not been compared with Simulator.app's CarPlay
-window, so the message's "use an iOS 26 runtime" is the better of the two, not a promise of a
-picture. The screenshots and logs: `bench/results/carplay-<date>/`.
+Reading it: on iOS 27 the guest rejects 800×480, and at 720×480 CarPlayApp crashes until the shim
+is in; with both the dashboard renders. On iOS 26.5 the attach works at 800×480 without the shim
+since #831's `enableCarPlay:` call. The screenshots and logs: `bench/results/carplay-<date>/`.
 
 ## iPhone Duo
 

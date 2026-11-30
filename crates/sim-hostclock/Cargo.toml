@@ -1,0 +1,37 @@
+[package]
+name = "simee-hostclock"
+description = "The host's raw monotonic clock in nanoseconds, comparable across processes: CLOCK_UPTIME_RAW on macOS, CLOCK_MONOTONIC on Linux."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["clock", "monotonic", "time"]
+categories = ["date-and-time"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+# Linux and other unix hosts: rustix's safe `clock_gettime`.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+rustix.workspace = true
+
+# macOS: `clock_gettime(CLOCK_UPTIME_RAW)`, which rustix doesn't expose on Darwin (one `unsafe`
+# call, `mono_ns` below).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+
+# The workspace's lints, but `unsafe` is denied rather than forbidden: the macOS reader has one
+# `unsafe` call, allowed on that function alone.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

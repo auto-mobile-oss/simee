@@ -7,10 +7,7 @@
 //! swallow them. (`signal-hook`, which `simee serve` uses, installs a handler the renderer would
 //! replace.) Built into emu and into `tests/signals.rs`, which sends real signals to a child.
 // Only a host that boots stops a machine on a signal.
-#![cfg_attr(
-    not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))),
-    allow(dead_code)
-)]
+#![cfg_attr(not(boots), allow(dead_code))]
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -125,13 +122,20 @@ pub(crate) fn exit_code(sig: i32) -> i32 {
     128 + sig
 }
 
-/// The exit status of a machine that stopped in order: 128 + the signal that stopped it, or
-/// success when none did.
-pub(crate) fn stopped() -> ExitCode {
+/// The exit code of a machine that stopped in order: 128 + the signal that stopped it, or 0 when
+/// none did.
+pub(crate) fn stopped_code() -> i32 {
     match STOPPED_BY.load(Ordering::SeqCst) {
-        0 => ExitCode::SUCCESS,
-        sig => ExitCode::from(u8::try_from(exit_code(sig)).unwrap_or(u8::MAX)),
+        0 => 0,
+        sig => exit_code(sig).min(i32::from(u8::MAX)),
     }
+}
+
+/// [`stopped_code`] as an exit status, for `tests/signals.rs`'s child (emu itself `_exit`s with
+/// the code).
+#[allow(dead_code)]
+pub(crate) fn stopped() -> ExitCode {
+    ExitCode::from(u8::try_from(stopped_code()).unwrap_or(u8::MAX))
 }
 
 #[cfg(all(test, unix))]
@@ -183,5 +187,8 @@ mod tests {
         assert_eq!(watch(&rx, Duration::ZERO, || ()), Some((libc::SIGINT, Forced::Overrun)));
         drop(tx);
         assert_eq!(watch(&rx, Duration::ZERO, || panic!("no signal came")), None);
+        // The status an orderly stop exits with is the one the signal set (#829: `_exit` keeps it).
+        assert_eq!(stopped_code(), 130);
+        assert_eq!(super::stopped(), ExitCode::from(130));
     }
 }

@@ -9,7 +9,7 @@
 //! - [`Source`] produces BGRA frames at a requested size; [`Hub`] runs one capture per source and
 //!   fans it out to every subscriber, stopping it when the last one goes. A webcam opens in the
 //!   mode nearest the request (size, then frame rate): AVFoundation on macOS, V4L2 streaming
-//!   (YUYV and Motion JPEG to BGRA) on Linux.
+//!   (YUYV, NV12, I420 and Motion JPEG to BGRA) on Linux.
 //! - [`hotplug`]: [`Hub::events`] streams cameras added and removed (host notifications, debounced)
 //!   and captures whose source went missing.
 //! - [`device`]: another simee device's live screen as a camera (`device:<udid or name>`,
@@ -20,8 +20,9 @@
 //!   size, number and link generation, paced by the source, per reader): to the capture shim
 //!   injected into an iOS simulator's apps (`shims/ios-camera`), and to emu's camera HAL, which
 //!   reads it as a `feed:<socket>` source ([`feed::FeedSource`]).
-//! - `video:<path>` plays a movie file looped at its own frame rate (`video.rs` is the timeline,
-//!   AVFoundation's `AVAssetReader` the decoder; macOS only).
+//! - `video:<path>` plays a movie file looped at its own frame rate (`video.rs` is the timeline;
+//!   the decoder is AVFoundation's `AVAssetReader` on macOS, and on Linux `mp4.rs`'s demuxer with
+//!   `movie.rs`'s decoders: Motion JPEG, uncompressed RGB and, with the `openh264` feature, H.264).
 //! - [`tcc`] reads the host camera permission (never prompting) and turns a missing grant into an
 //!   error that names the fix, instead of black frames.
 //!
@@ -29,6 +30,8 @@
 //! VideoToolbox encoder, the iOS feed) copies one in with `sim_coresim::videotoolbox`'s
 //! `PixelBufferPool::fill`, the one copy on that path; this crate doesn't link VideoToolbox.
 
+#[cfg(all(target_os = "linux", feature = "openh264"))]
+mod avc;
 #[cfg(target_os = "macos")]
 mod avf;
 pub mod catalog;
@@ -43,6 +46,10 @@ pub mod frame;
 pub mod hotplug;
 pub mod hub;
 pub mod id;
+#[cfg(any(target_os = "linux", test))]
+mod movie;
+#[cfg(any(target_os = "linux", test))]
+mod mp4;
 /// The feed's name from when only iOS read it.
 #[cfg(unix)]
 pub use feed as ios_feed;
@@ -55,7 +62,7 @@ pub mod synth;
 pub mod tcc;
 #[cfg(target_os = "linux")]
 mod v4l2;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod video;
 
 pub use catalog::{CameraKind, Change, Format, HostCamera, host_cameras};

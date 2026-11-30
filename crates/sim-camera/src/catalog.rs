@@ -72,6 +72,21 @@ pub struct SyntheticKind {
     pub supported: bool,
 }
 
+/// Whether this build plays the movies people have: macOS decodes anything AVFoundation does;
+/// Linux needs the `openh264` feature for H.264 (a build without it plays only Motion JPEG and
+/// uncompressed movies, which a camera clip almost never is, so it doesn't claim `video:`).
+const VIDEO_SUPPORTED: bool = cfg!(any(target_os = "macos", all(target_os = "linux", feature = "openh264")));
+
+#[cfg(target_os = "macos")]
+const VIDEO_DESCRIPTION: &str = "a movie file's first video track, looped at its own frame rate (anything AVFoundation decodes)";
+#[cfg(all(target_os = "linux", feature = "openh264"))]
+const VIDEO_DESCRIPTION: &str =
+    "a movie file's first video track, looped at its own frame rate (H.264, Motion JPEG and uncompressed RGB in MP4, M4V and MOV)";
+#[cfg(all(target_os = "linux", not(feature = "openh264")))]
+const VIDEO_DESCRIPTION: &str = "a movie file's first video track, looped at its own frame rate; this build has no H.264 decoder (rebuild with the openh264 feature) and plays only Motion JPEG and uncompressed RGB movies";
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+const VIDEO_DESCRIPTION: &str = "a movie file's first video track: plays on macOS and Linux only";
+
 /// The synthetic kinds: no hardware needed.
 pub const SYNTHETIC: &[SyntheticKind] = &[
     SyntheticKind {
@@ -83,12 +98,7 @@ pub const SYNTHETIC: &[SyntheticKind] = &[
     SyntheticKind { prefix: "qr", example: "qr:hello", description: "a QR code of the text", supported: true },
     SyntheticKind { prefix: "text", example: "text:Hello", description: "the text, centred and wrapped", supported: true },
     SyntheticKind { prefix: "image", example: "image:/path/to/photo.jpg", description: "a PNG or JPEG still", supported: true },
-    SyntheticKind {
-        prefix: "video",
-        example: "video:/path/to/clip.mp4",
-        description: "a movie file's first video track, looped at its own frame rate (macOS: decoded with AVFoundation)",
-        supported: cfg!(target_os = "macos"),
-    },
+    SyntheticKind { prefix: "video", example: "video:/path/to/clip.mp4", description: VIDEO_DESCRIPTION, supported: VIDEO_SUPPORTED },
     SyntheticKind { prefix: "solid", example: "solid:#336699", description: "one colour (name or hex)", supported: true },
 ];
 
@@ -222,6 +232,18 @@ pub(crate) mod tests {
         assert_eq!(events, vec![Change::Removed(a), Change::Added(c)]);
         let same = std::slice::from_ref(&b);
         assert!(changes(same, same).is_empty());
+    }
+
+    #[test]
+    fn video_is_supported_where_the_build_decodes_h264() {
+        let video = SYNTHETIC.iter().find(|k| k.prefix == "video").unwrap_or_else(|| panic!("no video kind"));
+        assert_eq!(video.supported, cfg!(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))));
+        // Without the decoder the catalog says what to build, and what still plays.
+        let without = cfg!(all(target_os = "linux", not(feature = "openh264")));
+        assert_eq!(video.description.contains("openh264"), without, "{}", video.description);
+        for other in SYNTHETIC.iter().filter(|k| k.prefix != "video") {
+            assert!(other.supported, "{}", other.prefix);
+        }
     }
 
     #[test]

@@ -14,11 +14,15 @@ use sim_android::testing::{fake_emulator, wait_for};
 
 const VERSION: &str = "2026-07-28";
 const IMAGE: &str = "system-images;android-36;google_apis;arm64-v8a";
+/// The variable that moves the audit log out of the state directory.
+const AUDIT_DIR: &str = "SIMEE_MCP_AUDIT_DIR";
 
 struct Env {
     root: PathBuf,
     /// A stand-in for `emu` (`SIMEE_EMU`) in the servers this environment starts, if any.
     emu: Option<PathBuf>,
+    /// `SIMEE_MCP_AUDIT_DIR` in the processes this environment starts, if any.
+    audit_dir: Option<PathBuf>,
 }
 
 impl Drop for Env {
@@ -37,7 +41,7 @@ impl Env {
         std::fs::write(d.join("system.img"), b"s").expect("system.img");
         std::fs::write(d.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
         std::fs::create_dir_all(root.join("home")).expect("home");
-        Env { root, emu: None }
+        Env { root, emu: None, audit_dir: None }
     }
 
     fn android(&self) -> sim_android::Android {
@@ -78,6 +82,8 @@ impl Env {
             .args(args)
             .env("HOME", self.root.join("home"))
             .env("SIMEE_STATE_DIR", self.state())
+            .env_remove(AUDIT_DIR)
+            .envs(self.audit_dir.iter().map(|d| (AUDIT_DIR, d)))
             .output()
             .expect("simee runs")
     }
@@ -97,6 +103,8 @@ impl Env {
             .args(flags)
             .env("HOME", self.root.join("home"))
             .env("SIMEE_STATE_DIR", self.state())
+            .env_remove(AUDIT_DIR)
+            .envs(self.audit_dir.iter().map(|d| (AUDIT_DIR, d)))
             .env("ANDROID_HOME", self.root.join("sdk"))
             .env("ANDROID_AVD_HOME", self.root.join("avd"))
             .env_remove("ANDROID_SDK_ROOT")
@@ -345,6 +353,27 @@ fn deleting_a_device_needs_the_users_confirmation_and_every_call_is_in_the_audit
 }
 
 #[test]
+fn the_audit_directory_variable_keeps_the_log_out_of_the_state_directory() {
+    let mut e = Env::new("auditdir");
+    let dir = e.root.join("audit");
+    e.audit_dir = Some(dir.clone());
+    let mut mcp = e.mcp_flags(&["--admission", "ignore"]);
+    assert_eq!(mcp.call("devices", json!({"platform": "android"}))["structuredContent"], json!([]));
+    assert!(mcp.close().success());
+
+    assert!(dir.join("mcp-audit.log").is_file(), "the log is in $SIMEE_MCP_AUDIT_DIR");
+    let state = e.state();
+    let in_state: Vec<_> = std::fs::read_dir(&state).map(|d| d.filter_map(Result::ok).map(|f| f.file_name()).collect()).unwrap_or_default();
+    assert!(in_state.iter().all(|name| !name.to_string_lossy().starts_with("mcp-audit")), "nothing in {}: {in_state:?}", state.display());
+    // `simee mcp-audit` reads the same place.
+    let shown = e.simee(&["mcp-audit", "--json"]);
+    assert!(shown.status.success(), "{}", String::from_utf8_lossy(&shown.stderr));
+    let text = String::from_utf8(shown.stdout).expect("utf-8");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains(r#""tool":"devices""#), "{text}");
+}
+
+#[test]
 fn a_read_only_server_lists_and_runs_only_what_changes_nothing() {
     let e = Env::new("readonly");
     let mut mcp = e.mcp_flags(&["--read-only", "--no-audit-log"]);
@@ -524,7 +553,7 @@ fn http_call(addr: std::net::SocketAddr, id: u64, tool: &str, arguments: Value) 
     stream.set_read_timeout(Some(DEADLINE)).expect("timeout");
     let request = format!(
         "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\n\
-         MCP-Protocol-Version: {VERSION}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+         MCP-Protocol-Version: {VERSION}\r\nMcp-Method: tools/call\r\nMcp-Name: {tool}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).expect("write");

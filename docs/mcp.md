@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`, `mem_leaks`, `mem_heap` as pollable, cancellable tasks |
+| Tasks | `boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`, `mem_leaks`, `mem_heap`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback` as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -20,22 +20,32 @@ The server runs in its user account, with the same reach as `simee` itself.
 
 ## Set it up
 
-Claude Code, in the project's `.mcp.json` (or `claude mcp add simee -- simee mcp`):
+One command per client writes simee into the client's own config file, keeping everything else in
+it ([mcp-clients.md](mcp-clients.md) has each client's file, the options and the snippets):
 
-```json
-{
-  "mcpServers": {
-    "simee": {
-      "command": "simee",
-      "args": ["mcp"]
-    }
-  }
-}
+```bash
+simee mcp install claude-code       # Claude Code starts `simee mcp` (stdio)
+simee mcp install claude-desktop    # Claude Desktop, the same
+simee mcp install cursor            # also: vscode, windsurf, codex, gemini
+simee mcp install claude-code --http   # or connect to a running `simee mcp --http`, with its bearer token
 ```
 
-Give `command` the full path of the binary if `simee` isn't on the agent's `PATH`
-(`cargo run -p simee -- mcp` works too). The SDK and AVD home come from the environment
-(`ANDROID_HOME`, `ANDROID_AVD_HOME`), as for the CLI; add them under `"env"` to pin them.
+Restart the client afterwards. The entry names this binary by its absolute path, since GUI clients
+don't start with your shell's `PATH`. The SDK and AVD home come from the environment
+(`ANDROID_HOME`, `ANDROID_AVD_HOME`), as for the CLI; pin them with `--env KEY=VALUE`.
+
+Which transport: stdio, the default, needs nothing running and nothing on the network can reach
+it; each client starts its own server. HTTP is for a client in another process, container or
+machine, or several clients sharing one server; it needs the server running and a bearer token
+([Over HTTP](#over-http)). Which tools: `--toolsets` ([Toolsets](#toolsets)). What to restrict:
+[mcp-safety.md](mcp-safety.md).
+
+What the server keeps on disk (its audit log, the HTTP token and a development certificate) lives
+in simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS
+and `$XDG_STATE_HOME/simee` or `~/.local/state/simee` elsewhere. `SIMEE_MCP_AUDIT_DIR` moves only
+the audit log; `--audit-log PATH` comes before both ([mcp-safety.md](mcp-safety.md#the-audit-log)).
+A test or smoke run sets `SIMEE_STATE_DIR` (or `SIMEE_MCP_AUDIT_DIR`, or passes `--no-audit-log`) so
+its calls stay out of the user's own log.
 
 To look at the protocol by hand, one line per message:
 
@@ -57,12 +67,51 @@ as an object, `resources/subscribe` for change notifications, and a long method 
 `notifications/progress` if the request has a progress token) instead of becoming a task. The older
 revisions' own experimental tasks (`tasks/result`, `tasks/list`) are not implemented.
 
+A request that names a version the server doesn't speak gets -32022 with the `supported` list; a
+current-revision request without `io.modelcontextprotocol/clientCapabilities` (an object, `{}` for
+none) gets -32602. `initialize` answers with the version the client asked for when it is one of the
+three, and otherwise with 2025-11-25, the newest of them.
+
 Extensions: `io.modelcontextprotocol/tasks` is advertised by the server and used for a client that
 declares it; `io.modelcontextprotocol/ui` (MCP Apps) is how the view reaches a host that renders
 apps, and costs a host that doesn't nothing, since the view tool also answers with text.
 
 Stdout carries protocol messages and nothing else; diagnostics go to stderr. The server exits when
 stdin closes, after answering the requests it has in flight (waiting at most 10 s).
+
+### Conformance
+
+`crates/sim-mcp/tests/conformance.rs` pins the four revisions above and checks negotiation on both
+transports: stdio served from a real OS pipe, Streamable HTTP from a loopback socket, against a stub
+backend (no device). It covers `server/discover`'s version list, -32022 with the list for an
+unknown version, -32602 for missing `_meta` fields, `initialize` agreeing on each older revision and
+offering the newest for one it lacks (2024-11-05), output schemas only from 2025-06-18, the HTTP
+headers below, and older revisions' sessions. CI runs it on its own in the `MCP conformance`
+workflow (`.github/workflows/mcp-conformance.yml`) as well as in the test jobs:
+`cargo test -p simee-mcp --test conformance`.
+
+It is a Rust test, not a CI job driving an outside tool, because of what each tool checks
+(researched 2026-11-29):
+
+- The [MCP Inspector](https://github.com/modelcontextprotocol/inspector)'s CLI calls methods and
+  prints results. Its own documentation calls it "deliberately not a conformance suite": it shows that
+  one client can connect, not that negotiation follows the rules. It would also add Node and an npm
+  dependency tree to CI, and its 2.x line needs Node 22.23.4 or later.
+- The [official conformance suite](https://github.com/modelcontextprotocol/conformance) drives
+  servers over HTTP only (it has no stdio mode). Most of its server scenarios expect fixture tools
+  (`test_simple_text`, `test_prompt`, …) that a real server doesn't have. Its 2026-07-28 scenarios
+  exist only in an untagged alpha (0.2.0-alpha.12; the stable 0.1.16 stops at 2025-11-25).
+- The Rust test runs both transports and both eras with no new dependency, in a fraction of a
+  second, on every host CI builds (Linux, macOS, Windows). It can assert exact codes and statuses,
+  which the specification fixes. Its weakness is that it is written by the same people as the server.
+  The Inspector checks below are the outside view for that.
+
+Checked by hand with the official SDK's client, Inspector CLI 2.17.0 (2026-11-29, Linux):
+`initialize`, `tools/call` and `resources/read` against `simee mcp` and `simee mcp --http` with a
+bearer token, in both its `legacy` and `modern` protocol eras. Every call succeeded, and a wrong token
+was refused. Running the official suite's fixture-free scenarios (`server-initialize`,
+`server-stateless`, `http-header-validation`) in CI is worth revisiting once its 2026-07-28 support is
+released.
 
 ### Why the protocol layer is hand-written
 
@@ -102,12 +151,15 @@ crate:
   required, choices (`display?(main|carplay)`), ranges (`level(0-100)`), defaults
   (`settle_foreground?(true)`), which platform reads a parameter (`iOS: device_type`), and its unit
   from its name (`_ms` milliseconds, `_s` seconds, `_pct` percent; `x`/`y` device pixels on `tap`,
-  `swipe`, `touch`, `stylus` and `pointer`). A quoted single value (`profile?("slim")`) is the one
-  value an optional parameter takes, with no default: leaving `profile` out applies none. A test
+  `swipe`, `touch`, `stylus` and `pointer`). Choices on an optional parameter have no default unless
+  one is written: leaving `profile?(slim|automobile)` out applies none (a quoted single value,
+  `kind?("x")`, is the one value an optional parameter takes, likewise with no default). A test
   checks every advertised `default` against what the dispatchers do without the key (the options
   each parses the parameters into, with the key and without), so a default the server doesn't apply
   can't be advertised. A parameter's type comes from its name, in `crates/sim-api/src/schema.rs`; a
-  test lists any name that doesn't have one yet.
+  test lists any name that doesn't have one yet. A tool that takes `bundle_id` on Android devices also
+  advertises `package`, its Android alias (the package name; give one, not both), and `bundle_id`
+  stays the required name.
   JSON Schema can't say "one of `ticks` or `delta`" without `anyOf` at the top, which tool
   clients refuse, so such a group's members are each optional and their descriptions say which they
   go with; `required` holds what every platform needs. A test checks the lists against the
@@ -123,14 +175,16 @@ crate:
   schemas, so its clients get none.
 - Annotations follow what the method does, from one table in `crates/sim-api/src/catalog.rs` that
   classifies every method (a test fails for one that isn't listed). Read-only means it changes
-  nothing on the device or the host: listings, reads, `screenshot`. Settings are idempotent;
-  `exec`, `launch`, `push`, `notify`, `network_shape`, `console`, `kill`, `export`, `audio_capture_start`
-  and `stream_start` are marked destructive (they run code, reboot or restart things, write a file, or
-  send the screen elsewhere), and so are
+  nothing on the device or the host: listings, reads, screenshots. Settings are idempotent;
+  `exec`, `launch`, `push`, `notify`, `network_shape`, `network_inspect`, `cert_install`, `console`, `kill`, `export`,
+  `audio_capture_start`, `stream_start`, `stream_stop` and `network_har` (it replaces the file it writes) are marked destructive (they run code, reboot or restart
+  things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
-  `reset_keychain`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch` and
-  the other overwrites. `openWorldHint` is true for `open_url` (the device may fetch the URL
-  from anywhere) and `stream_start` (it publishes to a WHIP server you name). A method nobody has classified gets the specification's defaults (writes, may
+  `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
+  `unlink`, `perf_baseline`, `perf_record_delete`, `perf_retention`, `tooling_apply`, `tooling_rollback` (`perf_retention`: a shorter retention deletes history). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
+  `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
+  is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
+  from anywhere) and `stream_start` (it publishes to a WHIP server you name), `tooling_check` (it fetches Google's SDK manifests), `tooling_stage` (it downloads Google's archives) and `tooling_apply` (it fetches the renderer's archive when named). A method nobody has classified gets the specification's defaults (writes, may
   destroy), not a claim of safety.
 - `processes`, `logs`, `connections` and `devices_usage` (its `devices`) page: with `limit` (1 to
   1000) the result is a page, `{items, next_cursor, total}` (`devices_usage` keeps its shape, with
@@ -140,7 +194,11 @@ crate:
   shift between pages. Without `limit` or `cursor` the result is the whole list, as before.
 - A failing method is a tool result with `isError: true` and its message, so the agent can correct
   itself; protocol errors are for unknown tools and malformed requests.
-- `screenshot` returns an image block (and the size). It doesn't take the API's `path`: writing a
+- `screenshot` returns an image block (and the size): a full-size PNG by default. Its description
+  recommends `max_size: 1024` and `format: "jpeg"` for reading the screen, a small fraction of the
+  PNG's bytes; the block's `mimeType` follows the format, and a resized image's structure adds
+  `image_width` and `image_height` beside the screen's `width` and `height` (coordinates stay in
+  the screen's units; docs/api.md "screenshot"). It doesn't take the API's `path`: writing a
   file anywhere on the host isn't something a read-only tool may do, so the schema leaves it out
   and a call that passes it gets a tool error. Other results are JSON as text and as
   `structuredContent`.
@@ -159,19 +217,20 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | Toolset | Tools |
 | --- | --- |
 | `core` (the default) | `devices`, `boot`, `shutdown`, `info`, `screen`, `screenshot`, `tap`, `swipe`, `type`, `key`, `button`, `rotate`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `logs`, `appearance`, `location`, `device_view` |
-| `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status` |
+| `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
 | `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
-| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `biometric` |
-| `observe` | `screen`, `screenshot`, `wait_idle`, `contrast_check`, `logs`, `device_view` |
-| `settings` | `appearance`, `location`, `status_bar`, `clear_status_bar`, `content_size`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop` |
-| `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `crash_reports`, `console` |
-| `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read`, `defaults_write`, `reset_keychain` |
+| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `biometric`, `sensor`, `shake` |
+| `observe` | `screen`, `screenshot`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `logs`, `ui_updates`, `device_view` |
+| `settings` | `appearance`, `location`, `status_bar`, `clear_status_bar`, `content_size`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms` |
+| `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
+| `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read` (deprecated, use `prefs_read`), `defaults_write` (deprecated, use `prefs_write`), `reset_keychain` |
 | `prefs` | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` |
-| `network` | `network_shape`, `network_state`, `network_flows`, `network_clear`, `network_env` |
+| `network` | `network_shape`, `network_state`, `network_flows`, `network_har`, `network_inspect`, `network_clear`, `network_env`, `cellular`, `certs`, `cert_install`, `cert_remove` |
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
-| `host` | `help`, `identity`, `host`, `devices_usage` |
+| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `tooling_inventory`, `tooling_check`, `tooling_policy`, `tooling_pin`, `tooling_stage`, `tooling_apply`, `tooling_rollback` |
+| `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines` |
 | `all` | Every tool |
 
 ```json
@@ -194,11 +253,17 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `screenshot`, `contrast_check`, `tap`, `swipe`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
-| `console`, `fold`, `xr`, `vehicle`, `touchpad` | Android |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `screenshot`, `contrast_check`, `tap`, `swipe`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `console`, `xr`, `vehicle`, `touchpad` | Android |
+| `fold` | Android, iOS (iOS: the iPhone Duo, through SpringBoard's display tool: a sweep with the real device's hand-fold timing and continuous profile by default, or `motion: "hand"` to replay SpringBoard's hand recording) |
+| `battery`, `cellular`, `phone_call`, `sms`, `sensor`, `shake` | Android (the emulator console's `power`, `gsm`, `sms send` and `sensor`, typed and read back; a shake swings the accelerometer and restores it) |
+| `memory` | Android (emu's console `memory`: the emulator's host RSS, how much of it is guest RAM and, with `-balloon`, the balloon's size and target and the guest's free memory; a target sizes the balloon) |
 | `export`, `import` | Android, iOS (Android: an AVD's simee disks; iOS: a simulator's data directory, without its caches; `import` follows the bundle's platform) |
 | `car_start`, `car_stop` | Android (Android Auto: Google's Desktop Head Unit against the phone, then `display: "car"` on `screenshot`, `tap` and `swipe`, and `vehicle` for speed, gear, night and parking-brake; see [research/car-pairing.md](research/car-pairing.md)) |
 | `stream_start`, `stream_status`, `stream_stop`, `streams` | Android, iOS (macOS: VideoToolbox, both platforms; Linux: Android only, in a build with `--features openh264`) |
+| `frames`, `frame_stats` | Android, iOS (`frames`: the host-side frame monitor, emu's on Android, the frame callback on iOS; `frame_stats`: Android's `dumpsys gfxinfo`, iOS unavailable until #676) |
+| `network_inspect`, `network_flows`, `network_har` | Android, iOS (HTTPS inspection, in a default build (the `inspect` feature): the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system, APEX and user CA stores on a google_apis image (Chrome reads only the user store), or with `trust: "manual"` a CA the person installs on a Play Store image (refused without it; `trust: "manual"` is refused on an image with root), with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` always confirms; `network_har` writes a HAR 1.2 file, without bodies or credentials unless `bodies: true` or `reveal: true`, either of which confirms) |
+| `certs`, `cert_install`, `cert_remove` | Android, iOS (the device's trusted CAs, system and user, and whether it trusts the host's simee inspection CA. Android: the system store apps read and, with root (a google_apis image), the user store; `cert_install` puts a CA in the system store until reboot or in the user store. iOS: the trust store's added roots and the runtime's own; `cert_install` through `simctl keychain add-root-cert` on a booted device. `cert_remove` takes away only what was added; both always confirm, and a read-only client is refused them) |
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; mute needs API 35) |
@@ -207,9 +272,19 @@ reverse):
 | `erase`, `status_bar`, `clear_status_bar`, `increase_contrast`, `hardware_keyboard`, `memory_warning` | Android, iOS (Android: SystemUI's demo mode, settings and `am send-trim-memory` over adb; `erase` on the AVD's disks) |
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
-| `wait_idle`, `appearance`, `privacy`, `content_size`, `dynamic_island`, `backlight`, `keyboard_language`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `logs`, `defaults_read`, `defaults_write`, `crash_reports`, `network_flows`, `network_env`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `watch_gesture`, `remote_swipe`, `pointer`, `carplay` | iOS |
-| `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS links come with #445, see [design/device-links.md](design/device-links.md)) |
-| `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history` | iOS (the host's memory tools on one app; Android answers that they aren't available there) |
+| `wait_idle`, `appearance`, `privacy`, `content_size`, `dynamic_island`, `backlight`, `keyboard_language`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `logs`, `defaults_read`, `defaults_write`, `crash_reports`, `network_env`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `watch_gesture`, `remote_swipe`, `pointer`, `carplay` | iOS |
+| `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS watch-phone: `adb-forward`, saved in both AVDs and rebuilt on boot, see [design/device-links.md](design/device-links.md)) |
+| `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention` | Android, iOS (the performance store in `~/.simee/perf`, by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` and `perf_retention` always confirm, as `perf_retention` deletes what a shorter retention drops; see [research/perf-store.md](research/perf-store.md)) |
+| `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` overwrites a baseline of the same name; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
+| `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
+| `mem_meminfo` | Android (`dumpsys meminfo`: categories and object counts, any app, no root) |
+| `ui_updates` | Android, iOS (which views or composables re-ran over a window. iOS, SwiftUI: source `trace`, the app's own graph trace when launched with `ui_trace`, or `instruments`, xctrace's SwiftUI template. Android, Compose: source `inspector`, simee's agent in a debuggable app, or `trace`, the runtime's own trace sections in a Perfetto capture of any app; see [api.md](api.md#ui-updates-ui_updates)) |
+| `tooling_inventory` | Android (the host's SDK packages, simee's renderer, AVD homes, orphan `.avd` directories and goldens, with sizes, references and in-use state; read-only; Apple's tools with [#865](https://github.com/kaeawc/simee/issues/865); design in [#834](https://github.com/kaeawc/simee/issues/834)) |
+| `tooling_check` | Android (newer revisions of the installed system images, platform-tools and renderer against Google's SDK manifests, per install channel, never a downgrade; read-only, `openWorldHint` since it fetches manifests; see [api.md](api.md))|
+| `tooling_policy`, `tooling_pin` | Android (the approval policy for tooling updates and cleanup, `ask`, `auto` or `never` per class, with the lock file that makes `auto` possible, and the pins that hold a package back; a call with no parameters only reads; anything that may loosen it (a class set to `auto` or `ask`, a window, a lock file, an unpin) asks for confirmation, and a read-only client can set nothing; [#863](https://github.com/kaeawc/simee/issues/863), design in [#834](https://github.com/kaeawc/simee/issues/834)) |
+| `tooling_stage`, `tooling_apply`, `tooling_rollback` | Android (download and unpack a package update beside the SDK; switch a stage in, keeping the replaced copy as the one rollback copy; restore it. Each goes through the tooling policy and confirms every time; a switch is refused while a running device uses the package, or waits with `when: idle`; never a downgrade except a rollback; tasks, so they report progress and can be cancelled; [#862](https://github.com/kaeawc/simee/issues/862), design in [#834](https://github.com/kaeawc/simee/issues/834)) |
+| `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
+| `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `screen` and `screenshot` answer with `parked: true` (`processes` answers as usual), and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
 
 A test keeps this page honest: it fails if a tool isn't named here.
 
@@ -231,6 +306,10 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`) |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
+
+A resource read never unparks a parked simulator (#653): nobody asked for it, and a subscription
+reads every second or two. Info, screen, screenshot and processes are read from the host as it
+is; logs, apps and preferences fail saying the device is parked (call the tool, or `unpark`).
 
 `{device}` is a UDID or an AVD name; `{bundle_id}` and `{store}` are as the `prefs_*` tools take
 them. Each is percent-encoded as one path segment. `simee://device/{device}…` is read as
@@ -313,8 +392,8 @@ context.
 | --- | --- | --- | --- |
 | `boot-and-install` | `platform` (`ios` or `android`), `form_factor`, `app_path` | `devices`; if none, `form_factors`, `runtimes`, `device_types` (iOS), `create`; `boot` with `admission: "wait"`; `install`, `apps`, `launch`; `screenshot` | A booted device of that form factor running the app in front |
 | `reproduce-bug` | `device?`, `steps`, `capture` (`logs`, `recording` or `both`) | `devices` (no `device`); `screen`, `screenshot`; `logs` with `stream` (logs); `tap`, `swipe`, `type`, `key`, `button`, a `screenshot` after each step (recording); `logs`, `crash_reports` | Whether it reproduced, the steps as run, the screenshots and log lines |
-| `audit-contrast` | `device?`, `screen_description?` | `devices` (no `device`); `screenshot`, then `tap`, `swipe`, `button` to reach the screen; `contrast_check` with `appearance: "both"` | Each finding with its element, box, colours and ratio, worst first |
-| `find-slowness` | `device` | `host`, `devices_usage`, `processes`, then `mem_vmmap`, `mem_heap`, `mem_leaks` on the app's process (iOS) | The cause with its numbers: the host, the device's share, or a process |
+| `audit-contrast` | `device?`, `screen_description?` | `devices` (no `device`); `screenshot`, then `tap`, `swipe`, `button` to reach the screen (at the screenshot's upright pixels); `contrast_check` with `appearance: "both"` | Each finding with its element, box (upright pixels, as the screenshot), colours and ratio, worst first |
+| `find-slowness` | `device` | `host`, `devices_usage`, `processes`, then `mem_vmmap`, `mem_heap`, `mem_leaks` on the app's process | The cause with its numbers: the host, the device's share, or a process |
 | `across-form-factors` | `app_path`, `form_factors` (separated by commas) | `form_factors`, `devices`, `create`; `boot_many` with `admission: "wait"`; per device `install`, `apps`, `launch`, `screenshot`; `shutdown` when done | A screenshot per form factor with its layout problems |
 
 - Arguments are strings, as MCP has them. `prompts/get` refuses (`-32602`) an unknown prompt,
@@ -339,8 +418,8 @@ context.
 ## Tasks
 
 A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a blocked call, for
-`boot`, `boot_many`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`, `mem_leaks` and
-`mem_heap` (seconds each; see their notes in docs/api.md): the result
+`boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`,
+`mem_leaks`, `mem_heap` and `ui_updates` (seconds each; see their notes in docs/api.md): the result
 has `resultType: "task"`, a `taskId`, `pollIntervalMs` (1 s) and `ttlMs` (an hour). The methods are
 a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
 
@@ -363,7 +442,7 @@ a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
   - `create`, `clone` and `import` delete the device they made, if the cancel came while they ran.
   - A call waiting for the host to admit its devices (`admission: "wait"`) stops waiting and starts
     nothing.
-  - `install`, `erase`, `settle`, `shutdown`, `export` and the memory tools stop only before they
+  - `install`, `erase`, `settle`, `shutdown`, `export`, the memory tools and `ui_updates` stop only before they
     start (an install after measuring its bundle): once running they can't be interrupted, finish
     in the background, and their result is discarded.
 
@@ -447,8 +526,15 @@ This is the Streamable HTTP transport: one endpoint, `/mcp`.
   own negotiated revision, requests and subscriptions. `GET` opens the session's stream for what
   belongs to no request (`notifications/resources/updated`); `DELETE` ends the session.
   `notifications/cancelled` names one of the session's own requests.
-- `MCP-Protocol-Version`, when sent, must be a revision the server speaks (400 otherwise) and agree
-  with the request's `_meta` version.
+- A request of the current revision (one whose `_meta` names it) mirrors its body in headers, as
+  2026-07-28 requires: `MCP-Protocol-Version` equal to the `_meta` version, `Mcp-Method` equal to
+  the method (case-sensitive) and, for `tools/call`, `prompts/get` and `resources/read`, `Mcp-Name`
+  equal to the `name` or `uri`. `Mcp-Name` may use the `=?base64?…?=` form, which is decoded before
+  comparing. A missing or different one is 400 with -32020 (HeaderMismatch). A missing
+  `clientCapabilities` is 400 with -32602, a method the server doesn't have is 404 with -32601, and
+  an unsupported version is 400 with -32022.
+- `MCP-Protocol-Version`, when sent, must be a revision the server speaks (400 otherwise). An older
+  revision's client may leave it out (2025-03-26 had none).
 - Request ids and progress tokens are replaced by ones unique to the process on the way in and put
   back on the way out, so clients that reuse ids don't see each other's answers. Every message goes
   through the same server code as stdio: the transport only carries it.
@@ -458,10 +544,11 @@ This is the Streamable HTTP transport: one endpoint, `/mcp`.
 ### TLS
 
 `simee mcp --http` serves HTTPS itself when asked, so a client on another machine can connect with
-a token and nothing else in between. TLS is a cargo feature that is off by default (it builds
-[rustls](https://github.com/rustls/rustls) and its crypto, ring, with the host's C compiler, and
-nothing else on the system): build with `cargo build -p simee --features tls`. A build without it refuses the
-flags below and says how to build it.
+a token and nothing else in between. TLS is the `tls` cargo feature, on in the default build (#714). It is
+[rustls](https://github.com/rustls/rustls) on the aws-lc-rs provider, the crypto HTTPS inspection
+uses too, built with the host's C compiler (cmake or NASM on some targets), and nothing else on the
+system. A build with `--no-default-features` refuses the flags below and says how to build it
+(`--features tls`).
 
 ```bash
 # A certificate you have: PEM files, the chain leaf first (Let's Encrypt's fullchain.pem works).
@@ -528,7 +615,7 @@ concurrent load, a network between the two ends. These rows are not in
 
 ### Security
 
-- OAuth is not built in (a follow-up issue tracks it), and without `--features tls` neither is
+- OAuth is not built in (a follow-up issue tracks it), and in a `--no-default-features` build neither is
   TLS. Over HTTPS the token is protected from the network. Without TLS, for access from another
   machine put the server behind a TLS-terminating reverse proxy (nginx, Caddy) on the same host,
   keep it bound to loopback, and keep the token on. A non-loopback bind without TLS serves plain
@@ -602,7 +689,7 @@ takes milliseconds). Reproduce: `cargo test --release -p simee-mcp http_call_ove
   API), and an input made through simee's own tools doesn't bring the next read forward.
   A change between a client's last read and its subscription's baseline read isn't announced.
 - Over HTTP: no OAuth (a bearer token from a file is the only authentication; tracked in a
-  follow-up issue), TLS only in a build with `--features tls` and with certificates read at start,
+  follow-up issue), TLS only in a build with the `tls` feature (on by default) and with certificates read at start,
   no resumable streams, and an `Origin` allowlist beyond loopback and the connection limits aren't
   configurable.
 - Tool calls run in the server's process, on its own threads, with a session per thread; they don't
@@ -619,6 +706,15 @@ takes milliseconds). Reproduce: `cargo test --release -p simee-mcp http_call_ove
 - Transports: [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
   and [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
   (Streamable HTTP: one endpoint, `Mcp-Session-Id`, `MCP-Protocol-Version`, `Origin` validation).
+- [Versioning](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning) and
+  [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+  in 2026-07-28: per-request versions, -32022's `supported` list, the dual-era rules, the mirrored
+  headers and -32020; [lifecycle 2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle)
+  for `initialize`'s negotiation.
+- Conformance tooling, for the comparison in [Conformance](#conformance): the
+  [Inspector](https://github.com/modelcontextprotocol/inspector) (its README and
+  `docs/cli-smoke-testing.md`) and the [conformance suite](https://github.com/modelcontextprotocol/conformance)
+  (README, `--help`, `requirements/`).
 - [Tasks extension](https://github.com/modelcontextprotocol/ext-tasks) (`io.modelcontextprotocol/tasks`).
 - [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) (`io.modelcontextprotocol/ui`,
   specification 2026-01-26): `ui://` resources, `_meta.ui.resourceUri`, the postMessage protocol.

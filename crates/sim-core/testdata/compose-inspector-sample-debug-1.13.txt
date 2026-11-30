@@ -1,0 +1,36 @@
+simee-compose-inspector 1
+status ok
+runtime Landroidx/compose/runtime/GapComposer;,Landroidx/compose/runtime/LinkComposer;
+env full
+lambdas by_class
+window_ns 7749641920
+events 1720
+callback_ns 2102846
+dropped 0
+lambda_unresolved 0
+node fn 12 12 118 Ldev/simee/composesample/MainActivityKt; StaticLabel (Ljava/lang/String;Landroidx/compose/runtime/Composer;I)V MainActivity.kt
+node fn 24 0 125 Landroidx/compose/foundation/lazy/layout/LazyLayoutItemContentFactoryKt; SkippableItem-JVlU9Rs (Landroidx/compose/foundation/lazy/layout/LazyLayoutItemProvider;Ljava/lang/Object;ILjava/lang/Object;Landroidx/compose/runtime/Composer;I)V LazyLayoutItemContentFactory.kt
+node lambda 24 0 79 Landroidx/compose/foundation/lazy/LazyListItemProviderImpl; Item$lambda$0 (Landroidx/compose/foundation/lazy/LazyListItemProviderImpl;ILandroidx/compose/runtime/Composer;I)Lkotlin/Unit; LazyListItemProvider.kt
+node fn 12 12 123 Ldev/simee/composesample/MainActivityKt; StableLabel (Ldev/simee/composesample/StableData;Landroidx/compose/runtime/Composer;I)V MainActivity.kt
+node fn 241 0 233 Landroidx/compose/foundation/layout/BoxKt; Box (Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;I)V Box.kt
+node fn 46 2 101 Landroidx/compose/foundation/text/BasicTextKt; BasicText-RWo7tUw (Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/text/TextStyle;Lkotlin/jvm/functions/Function1;IZIILandroidx/compose/ui/graphics/ColorProducer;Landroidx/compose/foundation/text/TextAutoSize;Landroidx/compose/runtime/Composer;II)V BasicText.kt
+node fn 24 0 78 Landroidx/compose/foundation/lazy/layout/LazySaveableStateHolder; SaveableStateProvider (Ljava/lang/Object;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V LazySaveableStateHolder.kt
+node fn 24 0 77 Landroidx/compose/foundation/lazy/LazyListItemProviderImpl; Item (ILjava/lang/Object;Landroidx/compose/runtime/Composer;I)V LazyListItemProvider.kt
+node fn 241 0 153 Ldev/simee/composesample/MainActivityKt; PulseBar (FLandroidx/compose/runtime/Composer;I)V MainActivity.kt
+node fn 241 240 165 Landroidx/compose/animation/core/InfiniteTransition; run$androidx_compose_animation_animation_core (Landroidx/compose/runtime/Composer;I)V InfiniteTransition.kt
+node fn 24 24 93 Ldev/simee/composesample/MainActivityKt; TapButton (Ljava/lang/String;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V MainActivity.kt
+node fn 12 0 128 Ldev/simee/composesample/MainActivityKt; UnstableLabel (Ldev/simee/composesample/Unstable;Landroidx/compose/runtime/Composer;I)V MainActivity.kt
+node lambda 24 0 86 Landroidx/compose/foundation/lazy/layout/LazyLayoutItemContentFactory$CachedItemContent; createContentLambda$lambda$0 (Landroidx/compose/foundation/lazy/layout/LazyLayoutItemContentFactory;Landroidx/compose/foundation/lazy/layout/LazyLayoutItemContentFactory$CachedItemContent;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit; LazyLayoutItemContentFactory.kt
+node fn 24 0 165 Ldev/simee/composesample/MainActivityKt; RowItem (ILandroidx/compose/runtime/Composer;I)V MainActivity.kt
+node fn 24 0 51 Landroidx/compose/foundation/lazy/layout/LazyLayoutPinnableItemKt; LazyLayoutPinnableItem (Ljava/lang/Object;ILandroidx/compose/foundation/lazy/layout/LazyLayoutPinnedItemList;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V LazyLayoutPinnableItem.kt
+node lambda 24 0 160 Ldev/simee/composesample/ComposableSingletons$MainActivityKt; lambda__1516751211$lambda$0 (Landroidx/compose/foundation/lazy/LazyItemScope;ILandroidx/compose/runtime/Composer;I)Lkotlin/Unit; MainActivity.kt
+node fn 12 0 68 Ldev/simee/composesample/MainActivityKt; Screen (Landroidx/compose/runtime/Composer;I)V MainActivity.kt
+node lambda 24 0 127 Landroidx/compose/foundation/lazy/layout/LazyLayoutItemContentFactoryKt; SkippableItem_JVlU9Rs$lambda$0 (Landroidx/compose/foundation/lazy/layout/LazyLayoutItemProvider;ILjava/lang/Object;Landroidx/compose/runtime/Composer;I)Lkotlin/Unit; LazyLayoutItemContentFactory.kt
+node fn 24 0 477 Landroidx/compose/runtime/CompositionLocalKt; CompositionLocalProvider (Landroidx/compose/runtime/ProvidedValue;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V CompositionLocal.kt
+node fn 12 12 158 Ldev/simee/composesample/MainActivityKt; Rows (Landroidx/compose/runtime/Composer;I)V MainActivity.kt
+node fn 12 2 108 Ldev/simee/composesample/MainActivityKt; CounterLabel (ILandroidx/compose/runtime/Composer;I)V MainActivity.kt
+node fn 24 0 457 Landroidx/compose/runtime/CompositionLocalKt; CompositionLocalProvider ([Landroidx/compose/runtime/ProvidedValue;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V CompositionLocal.kt
+node fn 12 10 133 Ldev/simee/composesample/MainActivityKt; AnimationSlot (ZLandroidx/compose/runtime/Composer;I)V MainActivity.kt
+node fn 24 0 104 Landroidx/compose/runtime/saveable/SaveableStateHolderImpl; SaveableStateProvider (Ljava/lang/Object;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V SaveableStateHolder.kt
+node fn 241 0 140 Ldev/simee/composesample/MainActivityKt; Pulse (Landroidx/compose/runtime/Composer;I)V MainActivity.kt
+end

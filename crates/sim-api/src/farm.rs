@@ -1,0 +1,228 @@
+//! The farm (#207): `farm_status` and `farm_ceiling`, the ceiling every admission applies, and the
+//! queue `admission: "wait"` boots take turns in. The state is `simee-host`'s
+//! [`Farm`](sim_host::farm::Farm), kept in `<state dir>/farm`, so every simee process of one user
+//! (a server, the CLI, `simee mcp`, the desktop) shares one queue and one ceiling.
+
+use serde_json::{Value, json};
+use sim_core::device::DeviceState;
+use sim_core::form_factor::FormFactor;
+use sim_core::platform::Platform;
+use sim_host::admission::{Admission, Item, verdict_name};
+use sim_host::farm::{Farm, MAX_CEILING, Queued, Ticket};
+use std::io;
+
+use crate::methods::Session;
+
+pub const METHODS: &[&str] = &["farm_status", "farm_ceiling"];
+
+pub fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+/// How many more phones of a platform `farm_status` asks admission about: its `headroom`
+/// counts at most this many.
+const HEADROOM_PROBE: usize = 64;
+
+pub(crate) const NO_STATE: &str = "no state directory for the farm: set HOME or SIMEE_STATE_DIR";
+
+/// Where the farm's state is: `<state dir>/farm`; `None` without a state directory (no queue,
+/// no ceiling). Tests name their own directory, or have none.
+pub(crate) fn farm(s: &Session) -> Option<Farm> {
+    #[cfg(test)]
+    {
+        s.fake_farm_dir.as_ref().map(Farm::at)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = s;
+        crate::state_dir().map(|d| Farm::at(d.join("farm")))
+    }
+}
+
+/// The ceiling set for this host, if any. One that can't be read is none, said on stderr.
+fn ceiling(s: &Session) -> Option<usize> {
+    let farm = farm(s)?;
+    farm.ceiling().unwrap_or_else(|e| {
+        eprintln!("simee: the farm's ceiling in {} can't be read ({e}); judging without it", farm.dir().display());
+        None
+    })
+}
+
+/// The devices running on the host, as `devices_usage` labels them (every simulator and emulator
+/// the host's process table shows, booting ones too, simee's or not); where the process table
+/// can't be read (Linux), the Android devices simee runs.
+pub(crate) fn running(s: &mut Session) -> Vec<Value> {
+    #[cfg(test)]
+    if let Some(r) = &s.fake_running {
+        return r.clone();
+    }
+    let report = sim_host::global().usage_now();
+    if report.available {
+        let rows = crate::usage::labelled(s, &report).unwrap_or_default();
+        return rows["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                json!({"id": r["id"], "name": r["name"], "platform": r["platform"], "form_factor": r["form_factor"],
+                    "kind": r["kind"], "cpu_pct": r["cpu_pct"], "footprint_bytes": r["footprint_bytes"]})
+            })
+            .collect();
+    }
+    s.android
+        .devices()
+        .into_iter()
+        .filter(|d| matches!(d.state, DeviceState::Booted | DeviceState::Booting))
+        .map(|d| json!({"id": d.udid, "name": d.name, "platform": d.platform, "form_factor": d.form_factor}))
+        .collect()
+}
+
+/// `a` with the ceiling applied, when one is set.
+pub(crate) fn cap(s: &mut Session, a: &mut Admission) {
+    if a.predicted.devices == 0 {
+        return;
+    }
+    if let Some(c) = ceiling(s) {
+        let n = running(s).len();
+        sim_host::farm::apply_ceiling(a, n, c);
+    }
+}
+
+/// A place at the end of the queue for a boot that waits for admission. `None` without a state
+/// directory, or when it can't be written (said on stderr): the boot then waits on the host alone.
+pub(crate) fn join(s: &Session, method: &str, items: &[Item], devices: Vec<String>) -> Option<Ticket> {
+    let farm = farm(s)?;
+    farm.join(sim_host::farm::entry(method, items, devices))
+        .map_err(|e| eprintln!("simee: can't join the boot queue in {} ({e}); waiting on the host alone", farm.dir().display()))
+        .ok()
+}
+
+/// `a`, held while boots are queued before `ticket`'s.
+pub(crate) fn queued(a: Admission, ticket: Option<&Ticket>) -> Admission {
+    queued_by(a, ticket.map(|t| (t.farm_dir().to_owned(), t.ahead())))
+}
+
+/// [`queued`] given what the ticket's `ahead` read: a queue that can't be read holds `a` too,
+/// since booting then could start beside the head.
+fn queued_by(mut a: Admission, ahead: Option<(std::path::PathBuf, io::Result<Vec<Queued>>)>) -> Admission {
+    match ahead {
+        None => {}
+        Some((_, Ok(ahead))) => sim_host::farm::hold_for_queue(&mut a, &ahead),
+        Some((dir, Err(e))) => sim_host::farm::hold_for_unread_queue(&mut a, &dir, &e),
+    }
+    a
+}
+
+pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    match method {
+        "farm_status" => status(s),
+        "farm_ceiling" => set_ceiling(s, p),
+        other => Err(format!("unknown farm method `{other}`")),
+    }
+}
+
+/// `farm_ceiling`'s `ceiling`: `None` when absent (read it), `Some(None)` for 0 (clear it).
+fn ceiling_param(p: &Value) -> Result<Option<Option<usize>>, String> {
+    match p.get("ceiling") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_u64().filter(|n| *n as usize <= MAX_CEILING) {
+            Some(0) => Ok(Some(None)),
+            Some(n) => Ok(Some(Some(n as usize))),
+            None => Err(format!("ceiling must be a whole number from 0 (none) to {MAX_CEILING}")),
+        },
+    }
+}
+
+fn set_ceiling(s: &Session, p: &Value) -> Result<Value, String> {
+    let want = ceiling_param(p)?;
+    let farm = farm(s).ok_or(NO_STATE)?;
+    if let Some(c) = want {
+        farm.set_ceiling(c).map_err(|e| format!("can't write the farm's ceiling in {}: {e}", farm.dir().display()))?;
+    }
+    let now = farm.ceiling().map_err(|e| e.to_string())?;
+    Ok(json!({"ceiling": now}))
+}
+
+/// `farm_status`: the ceiling, the devices running, the boots queued (in order, with how long
+/// each has waited or booted) and how many more phones of each platform the host admits now.
+fn status(s: &mut Session) -> Result<Value, String> {
+    let farm = farm(s);
+    let ceiling = ceiling(s);
+    let queue = match &farm {
+        Some(f) => f.queue().map_err(|e| format!("can't read the boot queue in {}: {e}", f.dir().display()))?,
+        None => Vec::new(),
+    };
+    let devices = running(s);
+    crate::methods::observe(s);
+    let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
+    let headroom: Vec<Value> = platforms
+        .iter()
+        .map(|&platform| {
+            let item = Item { platform, form_factor: Some(FormFactor::Phone) };
+            let mut one = crate::methods::host_admission(s, &[item], 1);
+            let mut many = crate::methods::host_admission(s, &[item; HEADROOM_PROBE], 1);
+            if let Some(c) = ceiling {
+                sim_host::farm::apply_ceiling(&mut one, devices.len(), c);
+                sim_host::farm::apply_ceiling(&mut many, devices.len(), c);
+            }
+            json!({"platform": platform, "form_factor": "phone", "admissible": many.predicted.admissible,
+                "verdict": verdict_name(one.verdict), "reasons": one.reasons})
+        })
+        .collect();
+    Ok(json!({
+        "ceiling": ceiling,
+        "running": devices.len(),
+        "devices": devices,
+        "queue": queue,
+        "headroom": headroom,
+        "dir": farm.as_ref().map(|f| f.dir().display().to_string()),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ceiling_parameters() {
+        assert_eq!(ceiling_param(&json!({})), Ok(None));
+        assert_eq!(ceiling_param(&json!({"ceiling": 0})), Ok(Some(None)));
+        assert_eq!(ceiling_param(&json!({"ceiling": 6})), Ok(Some(Some(6))));
+        let bad = Err("ceiling must be a whole number from 0 (none) to 1000".to_owned());
+        assert_eq!(ceiling_param(&json!({"ceiling": 1001})), bad);
+        assert_eq!(ceiling_param(&json!({"ceiling": -1})), bad);
+        assert_eq!(ceiling_param(&json!({"ceiling": "six"})), bad);
+    }
+
+    fn one_phone() -> Admission {
+        use sim_host::admission::{HostState, Limits, admit, seed};
+        use sim_host::verdict::{Decision, Verdict};
+        let host = HostState {
+            cpus: 16,
+            load1: Some(1.0),
+            memory_total_bytes: Some(64 << 30),
+            memory_available_bytes: None,
+            memory_free_pct: Some(80.0),
+            now: Decision { verdict: Verdict::Admit, reason: String::new(), reasons: Vec::new(), load_limit: 24.0 },
+            basis: None,
+        };
+        let items = [Item { platform: Platform::Android, form_factor: Some(FormFactor::Phone) }];
+        admit(&host, &items, 1, seed, &Limits::default())
+    }
+
+    #[test]
+    fn a_queue_that_cant_be_read_holds_the_boot() {
+        use sim_host::verdict::Verdict;
+        let free = one_phone();
+        assert_eq!((free.verdict, free.predicted.admissible), (Verdict::Admit, 1), "a calm host admits");
+        // No ticket, or nobody ahead: unchanged.
+        assert_eq!(queued_by(one_phone(), None), free);
+        assert_eq!(queued_by(one_phone(), Some((std::path::PathBuf::new(), Ok(Vec::new())))), free);
+        // An I/O error reading the queue: held, never booted beside the head.
+        let err = io::Error::new(io::ErrorKind::PermissionDenied, "denied");
+        let a = queued_by(one_phone(), Some((std::path::PathBuf::from("/q"), Err(err))));
+        assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
+        assert!(a.reasons[0].starts_with("queue: can't read the boot queue (denied) in /q;"), "{:?}", a.reasons);
+        assert!(a.reasons[0].contains("permissions"), "{:?}", a.reasons);
+    }
+}

@@ -73,8 +73,8 @@ pub enum Target {
 }
 
 impl Target {
-    /// Decodes `GICD_IROUTER`: Aff3 in [39:32], the 1-of-N mode bit (IRM) in 31, Aff2..Aff0 in
-    /// [23:0]. vCPU n has MPIDR Aff0 = n; anything else (1-of-N, other affinities) is `Any`.
+    /// Decodes `GICD_IROUTER`: Aff3 in \[39:32\], the 1-of-N mode bit (IRM) in 31, Aff2..Aff0 in
+    /// \[23:0\]. vCPU n has MPIDR Aff0 = n; anything else (1-of-N, other affinities) is `Any`.
     pub fn from_irouter(value: u64) -> Target {
         const IRM: u64 = 1 << 31;
         const AFF1_TO_AFF3: u64 = 0xff_00ff_ff00;

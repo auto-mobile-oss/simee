@@ -56,6 +56,9 @@ From `DevicesConnectionStep.kt`, `WearPairingManager.createPairedDeviceBridge` a
 3. Check Google Play services is new enough on each side (version codes: reverse forwarding
    210915000 on the watch, multi-watch 213204000 on the phone, status 214412000, refresh
    213013000). An older one opens the Play Store page for GMS on that device and stops.
+   simee gates more strictly than Studio, which falls back to `dumpsys` and a restart of Play
+   services below status and refresh: it has neither fallback, so its preflight needs reverse
+   forwarding, refresh and status on the watch, and multi-watch and status on the phone.
 4. If the watch already has a peer that isn't this phone, it needs a **factory reset** (a Wear OS
    emulator pairs with one phone; a phone can pair several watches).
 5. Check the companion is installed on the phone; if not, open its Play Store page and wait for
@@ -155,7 +158,10 @@ adb per device with deadlines, `apps.rs`).
   stock emulator runs (as `install` and `launch` already do).
 - Cost: no process of its own and no per-device CPU beyond the forwarded stream.
 - Limits: the bridge must be rebuilt after an adb server restart or a device reboot (a
-  reconciler, below), and ports from 5602 up are claimed on the host.
+  reconciler, below), and a host port per pair is claimed. simee takes them from 49152 up, not from
+  stock's 5602: 5554 to 5682 is the emulators' own console and adb range, and a farm of 25 devices
+  or more reaches 5602 (the watch dials whichever host port its reverse names, so the number is
+  free to choose).
 
 ### Option 2: a virtual Bluetooth link between two emu instances
 
@@ -236,7 +242,13 @@ they do; the Android adapter below is the part this issue owns.
   both devices of a saved pair are running and it is down: at start, on a device's boot, and
   when the adb server restarts (poll `adb forward --list` and `reverse --list`). It picks a free
   port again if the saved one is taken, runs the three bridge commands from step 6 and the status
-  check. No companion step: GMS kept the pairing.
+  check. No companion step: GMS kept the pairing. A phone's reboot drops all its forwards, so a pair that is down looks like a free
+  port. Host ports belong to the whole adb server, so the reconciler passes `bridge_with` every
+  other recorded pair's port, on any phone (`taken`: a pair on another phone must not take a down
+  phone's port, or the watch's reverse dials the wrong companion), and `unbridge` only the same
+  phone's other pairs (`others`). So a new watch never takes a down pair's port, and unbridging
+  one pair never removes another's forward or clears the companion while another pair of that
+  phone remains.
 - Boot order: the phone first (#427); booting a watch with a saved pair boots its phone, if the
   API method that boots takes the companion.
 - Shutdown or deletion of one device: the other's pair is `broken` (`peer not running`), not

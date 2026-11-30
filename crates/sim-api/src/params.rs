@@ -8,14 +8,16 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use sim_core::form_factor::FormFactor;
-#[cfg(target_os = "macos")]
-use sim_core::frame::{Frame, encode_png};
+use sim_core::frame::Frame;
+#[cfg(any(target_os = "macos", test))]
+use sim_core::frame::encode_png;
 use sim_core::geometry::Point;
 use sim_core::gesture::{self, Phase, Sample, ScreenEdge};
 use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, Orientation};
 use sim_core::indigo::PointerButton;
 use sim_core::platform::Platform;
 use sim_core::pointer::PointerAction;
+use sim_core::screenshot::{Format, Shape};
 use sim_core::{stylus, vhal};
 
 pub fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
@@ -26,10 +28,61 @@ pub fn need_str<'a>(p: &'a Value, key: &str) -> Result<&'a str, String> {
     str_param(p, key).ok_or_else(|| format!("missing string parameter `{key}`"))
 }
 
-/// The iOS device set a call uses (#409): its `set`, else `$SIMEE_IOS_DEVICE_SET`, else `None`
-/// (the default set); see [`sim_core::device::device_set`].
+/// The app a call names: `bundle_id`, else `package`, its Android alias (#802). For what a call
+/// says about itself (progress, confirmations); dispatch goes through `package_alias`.
+pub fn app_param(p: &Value) -> Option<&str> {
+    str_param(p, "bundle_id").or_else(|| str_param(p, "package"))
+}
+
+/// `p` with Android's name for an app, `package` (adb's, `dumpsys`'s and the `package` the
+/// `mem_*` replies answer with), read as `bundle_id`, the API's one cross-platform name (#802).
+/// Both at once is refused, even when they agree. Every Android-bound dispatch applies it.
+pub fn package_alias(p: &Value) -> Result<Cow<'_, Value>, String> {
+    let Some(package) = p.get("package").filter(|v| !v.is_null()) else {
+        return Ok(Cow::Borrowed(p));
+    };
+    if p.get("bundle_id").is_some_and(|v| !v.is_null()) {
+        return Err("give `bundle_id` or `package` (its Android alias), not both".into());
+    }
+    let mut p = p.clone();
+    if let Some(m) = p.as_object_mut() {
+        let package = package.clone();
+        m.remove("package");
+        m.insert("bundle_id".into(), package);
+    }
+    Ok(Cow::Owned(p))
+}
+
+/// An error that asks for `bundle_id`, from an Android call that gave none, with what it means
+/// there: the package name (`package` is accepted too), and the key the caller gave instead, if one.
+pub fn bundle_id_hint(err: String, p: &Value) -> String {
+    if !err.contains("`bundle_id`") || p.get("bundle_id").is_some_and(|v| !v.is_null()) {
+        return err;
+    }
+    let mut hint = "on Android, `bundle_id` is the package name, e.g. com.android.settings; `package` is accepted too".to_owned();
+    if let Some(key) = ["app", "package_name", "pkg"].into_iter().find(|k| p.get(*k).is_some()) {
+        hint.push_str(&format!("; `{key}` isn't a parameter here"));
+    }
+    format!("{err} ({hint})")
+}
+
+/// The device set a front end chose for this whole process, which a call naming no `set` uses
+/// instead of `$SIMEE_IOS_DEVICE_SET` ([`use_device_set`]).
+static PROCESS_SET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Makes `set` (an absolute directory) the iOS device set every call in this process uses when it
+/// names none, as if `SIMEE_IOS_DEVICE_SET` named it; for a front end given its own option (the
+/// desktop's `SIMEE_SET`), since setting the environment from safe code isn't possible. The first
+/// call wins; returns whether this one did.
+pub fn use_device_set(set: &str) -> bool {
+    PROCESS_SET.set(set.to_owned()).is_ok()
+}
+
+/// The iOS device set a call uses (#409): its `set`, else the process's ([`use_device_set`]), else
+/// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set); see [`sim_core::device::device_set`].
 pub fn device_set(p: &Value) -> Result<Option<String>, String> {
-    device_set_with(p, std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref())
+    let env = PROCESS_SET.get().cloned().or_else(|| std::env::var(sim_core::device::DEVICE_SET_ENV).ok());
+    device_set_with(p, env.as_deref())
 }
 
 /// [`device_set`] with `env` as the environment's set.
@@ -395,25 +448,100 @@ pub fn reading_json(r: &vhal::Reading) -> Value {
     json!({"property": r.property, "id": format!("{:#010x}", r.id as u32), "area_id": r.area_id, "status": r.status, "value": value})
 }
 
-/// `screenshot`'s result: written to `path`, else the PNG inline (see [`png_result`]).
+/// `screenshot`'s result: written to `path`, else inline (see [`png_result`]), at the size and
+/// format `p` asks for ([`shot_shape`]).
 #[cfg(target_os = "macos")]
 pub fn screenshot_result(frame: &Frame, p: &Value) -> Result<Value, String> {
-    png_result(frame.width, frame.height, encode_png(frame)?, p)
+    let shape = shot_shape(p)?;
+    if shape.is_default() {
+        return png_result(frame.width, frame.height, encode_png(frame)?, p);
+    }
+    shaped_result(frame, &shape, p)
+}
+
+/// A screenshot's requested size and format (#200): `scale` (a factor in (0, 1]) or `max_size`
+/// (the longest side's cap in pixels, 0: full size), `format` (png, jpeg) and `quality` (1-100, JPEG). None of them
+/// is the full-size PNG of before.
+pub fn shot_shape(p: &Value) -> Result<Shape, String> {
+    let present = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let scale = present("scale").map(|v| v.as_f64().ok_or("`scale` must be a number")).transpose()?;
+    let whole = |key: &str| present(key).map(|v| v.as_u64().ok_or_else(|| format!("`{key}` must be a whole number, not {v}"))).transpose();
+    let format = present("format").map(|v| v.as_str().ok_or("`format` must be a string")).transpose()?;
+    Shape::new(scale, whole("max_size")?, format, whole("quality")?)
+}
+
+/// `frame` at `shape`, written to `path` or inline like [`png_result`].
+pub fn shaped_result(frame: &Frame, shape: &Shape, p: &Value) -> Result<Value, String> {
+    let (w, h, bytes) = shape.render(frame)?;
+    image_result(frame.width, frame.height, (w, h), shape.format, bytes, p)
+}
+
+/// A screenshot the device encoded as a full-size PNG (an emulator's own file), at `p`'s shape:
+/// passed through untouched when that is the default, else decoded, scaled and re-encoded.
+pub fn shaped_png_result(width: u32, height: u32, png: Vec<u8>, p: &Value) -> Result<Value, String> {
+    let shape = shot_shape(p)?;
+    if shape.is_default() {
+        return png_result(width, height, png, p);
+    }
+    shaped_result(&sim_core::frame::decode_png(&png)?, &shape, p)
+}
+
+/// An encoded screenshot of a `width` x `height` screen, `image` pixels in size, in `format`:
+/// [`png_result`]'s shape, its bytes under the format's name (`png`, `jpeg`). A result adds
+/// `format` when it isn't PNG and `image_width`/`image_height` when the image isn't the screen's
+/// size; `width` and `height` stay the screenshot's full size (not necessarily `screen`'s units).
+pub fn image_result<'a>(
+    width: u32,
+    height: u32,
+    image: (u32, u32),
+    format: Format,
+    bytes: impl Into<Cow<'a, [u8]>>,
+    p: &Value,
+) -> Result<Value, String> {
+    let bytes = bytes.into();
+    let mut result = match str_param(p, "path") {
+        Some(path) => {
+            std::fs::write(path, &bytes).map_err(|e| sim_core::screenshot::write_error(std::path::Path::new(path), &e))?;
+            json!({"path": path, "width": width, "height": height})
+        }
+        None => {
+            let mut result = json!({"width": width, "height": height});
+            result[format.name()] = bytes_field(bytes);
+            result
+        }
+    };
+    if format != Format::Png {
+        result["format"] = json!(format.name());
+    }
+    if image != (width, height) {
+        result["image_width"] = json!(image.0);
+        result["image_height"] = json!(image.1);
+    }
+    Ok(result)
+}
+
+/// Checks that a screenshot can go to `path` before another process (the emulator, the Desktop
+/// Head Unit) writes it there: its directory exists and the path isn't a directory. A failure names
+/// the path and why, as a write here would (#801).
+pub fn shot_path_ready(path: &str) -> Result<(), String> {
+    use std::io::{Error, ErrorKind};
+    let file = std::path::Path::new(path);
+    let fail = |e: &Error| Err(sim_core::screenshot::write_error(file, e));
+    if file.is_dir() {
+        return fail(&Error::from(ErrorKind::IsADirectory));
+    }
+    match file.parent().filter(|d| !d.as_os_str().is_empty()).map(std::fs::metadata) {
+        Some(Err(e)) => fail(&e),
+        Some(Ok(m)) if !m.is_dir() => fail(&Error::from(ErrorKind::NotADirectory)),
+        _ => Ok(()),
+    }
 }
 
 /// An encoded screenshot written to `path`, or inline without one: base64 in `png`, or, while
 /// the caller takes raw bytes ([`taking_bytes`]), `png` holding `{"binary": <len>}` and the bytes
 /// moved beside the result (an owned `png` moves without a copy).
 pub fn png_result<'a>(width: u32, height: u32, png: impl Into<Cow<'a, [u8]>>, p: &Value) -> Result<Value, String> {
-    let png = png.into();
-    match str_param(p, "path") {
-        Some(path) => std::fs::write(path, &png).map(|()| json!({"path": path, "width": width, "height": height})).map_err(err),
-        None => {
-            let mut result = json!({"width": width, "height": height});
-            result["png"] = bytes_field(png);
-            Ok(result)
-        }
-    }
+    image_result(width, height, (width, height), Format::Png, png, p)
 }
 
 thread_local! {
@@ -564,8 +692,77 @@ mod tests {
         let path = std::env::temp_dir().join(format!("simee-png-result-{}.png", std::process::id()));
         let (saved, bytes) = taking_bytes(|| png_result(2, 1, &png, &json!({"path": path.to_str()})));
         assert_eq!((saved.map(|r| r["width"].clone()), bytes), (Ok(json!(2)), None));
-        assert_eq!(std::fs::read(&path).ok(), Some(png));
+        assert_eq!(std::fs::read(&path).ok(), Some(png.clone()));
+        std::fs::remove_file(&path).ok();
+        // A write that fails names the file and why (#801), not a bare OS error.
+        let missing = path.with_file_name(format!("simee-no-dir-{}", std::process::id())).join("e.png");
+        let e = png_result(2, 1, &png, &json!({"path": missing.to_str()})).expect_err("no directory");
+        assert!(e.starts_with(&format!("can't write {}: its directory ", missing.display())) && e.ends_with(" doesn't exist"), "{e}");
+        // The same before another process writes it.
+        assert_eq!(shot_path_ready(missing.to_str().expect("path")), Err(e));
+        let dir = std::env::temp_dir();
+        assert!(shot_path_ready(dir.to_str().expect("dir")).expect_err("a directory").ends_with("it is a directory; name a file in it"));
+        assert_eq!(shot_path_ready(path.to_str().expect("path")), Ok(()));
+        assert_eq!(shot_path_ready("relative.png"), Ok(()));
+        #[cfg(unix)]
+        {
+            let under_file = std::path::Path::new("/dev/null/e.png");
+            let e = shot_path_ready(under_file.to_str().expect("path")).expect_err("under a file");
+            assert!(e.starts_with("can't write /dev/null/e.png: "), "{e}");
+        }
+    }
+
+    /// `screenshot`'s size and format (#200): absent is the full-size PNG passed through as it
+    /// was; a shaped one carries its bytes under the format's name, the screen's size in width
+    /// and height, and the image's beside it.
+    #[test]
+    fn a_shaped_screenshot_keeps_the_screens_size_and_names_its_format() {
+        use base64::engine::general_purpose::STANDARD;
+        let frame = Frame { width: 40, height: 20, rgba: [9, 99, 199, 255].repeat(800) };
+        let png = encode_png(&frame).expect("png");
+        assert_eq!(shot_shape(&json!({})), Ok(Shape::default()));
+        let passed = shaped_png_result(40, 20, png.clone(), &json!({})).expect("default");
+        assert_eq!(passed, json!({"width": 40, "height": 20, "png": STANDARD.encode(&png)}), "the device's PNG untouched");
+
+        let half = shaped_png_result(40, 20, png.clone(), &json!({"scale": 0.5, "format": "jpeg", "quality": 70})).expect("jpeg");
+        assert_eq!((half["width"].clone(), half["height"].clone()), (json!(40), json!(20)), "the screenshot's full size");
+        assert_eq!(
+            (half["image_width"].clone(), half["image_height"].clone(), half["format"].clone()),
+            (json!(20), json!(10), json!("jpeg"))
+        );
+        assert!(half.get("png").is_none());
+        assert!(STANDARD.decode(half["jpeg"].as_str().expect("jpeg")).expect("base64").starts_with(&[0xff, 0xd8, 0xff]));
+
+        // A scaled PNG has no `format`; an image that already fits has no image size.
+        let small = shaped_png_result(40, 20, png.clone(), &json!({"max_size": 10})).expect("png");
+        assert_eq!((small.get("format"), small["image_width"].clone()), (None, json!(10)));
+        let fits = shaped_png_result(40, 20, png.clone(), &json!({"max_size": 100, "format": "jpeg"})).expect("fits");
+        assert_eq!((fits.get("image_width"), fits["format"].clone()), (None, json!("jpeg")));
+
+        // Taken raw, a JPEG is the reply's attachment like a PNG; with `path` the file holds it.
+        let (result, bytes) = taking_bytes(|| shaped_result(&frame, &shot_shape(&json!({"format": "jpeg"})).expect("shape"), &json!({})));
+        let len = bytes.as_ref().map(Vec::len).expect("taken");
+        assert_eq!(result.expect("jpeg")["jpeg"], json!({"binary": len}));
+        let path = std::env::temp_dir().join(format!("simee-shot-{}.jpg", std::process::id()));
+        let saved = shaped_png_result(40, 20, png.clone(), &json!({"format": "jpeg", "path": path.to_str()})).expect("saved");
+        assert_eq!((saved["path"].as_str(), saved["format"].clone(), saved.get("jpeg")), (path.to_str(), json!("jpeg"), None));
+        assert!(std::fs::read(&path).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
         std::fs::remove_file(path).ok();
+
+        // Wrong types and values are refused, not ignored.
+        for (p, want) in [
+            (json!({"scale": "half"}), "number"),
+            (json!({"max_size": -1}), "whole number"),
+            (json!({"max_size": 1.5}), "whole number"),
+            (json!({"format": 1}), "string"),
+            (json!({"format": "webp"}), "WebP"),
+            (json!({"quality": 50}), "lossless"),
+            (json!({"scale": 2}), "only shrink"),
+        ] {
+            let e = shaped_png_result(40, 20, png.clone(), &p).expect_err("refused");
+            assert!(e.contains(want), "{p}: {e}");
+        }
+        assert_eq!(shot_shape(&json!({"scale": null, "format": null})), Ok(Shape::default()), "null is absent");
     }
 
     #[test]

@@ -15,6 +15,7 @@ usage: emu -avd NAME [options]
        emu -provision API [-tag google_apis] [-abi arm64-v8a] [-no-renderer] [-dry-run] [-create-avd NAME [-lcd WxH@DPI] [-cores N] [-memory MB] [-profile software-lite]]
        emu -provision-renderer [-dry-run]
        emu -provision-dhu [-dhu-beta] [-accept-licenses] [-dry-run]
+       emu -provision-tracing VERSION [-dry-run]
        emu -list-images [-tag TAG] [-abi arm64-v8a]
 
 provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/Android/sdk):
@@ -28,6 +29,12 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     $ANDROID_HOME/extras/google/auto, only when asked; it is under the SDK license,
                     which -accept-licenses accepts (simee never bundles it). -dhu-beta picks the
                     beta (r2.1) over the stable release (r2.0)
+  -provision-tracing VERSION
+                    fetch libtracing_perfetto.so VERSION (androidx.tracing:tracing-perfetto-binary,
+                    Apache-2.0) from Google's Maven into $ANDROID_HOME/simee/tracing-perfetto/VERSION,
+                    only when asked: its SHA-256 is pinned. ui_updates {source: trace} pushes it to
+                    an app that bundles Compose's runtime-tracing without it; the app's answer names
+                    the version (requiredVersion)
   -no-renderer      with -provision: skip the renderer (emu then boots without graphics)
   -profile NAME     with -create-avd: software-lite makes a phone for software mode (x86_64 Linux
                     without KVM): 540x960 at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a
@@ -85,16 +92,32 @@ options:
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
                     these, #535); the NAT and eth0 are unchanged. Apple silicon only
+  -balloon          add a virtio-balloon (not on the stock board): the guest reports pages that
+                    stay free and emu gives them back to the host, so an idle device shrinks
   -camera-back S    the back camera's source: emulated (the test card), webcam0 (the host's first
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
                     text:TEXT, image:PATH, solid:COLOUR, webcam:NAME); default hw.camera.back
   -camera-front S   the same for the front camera (default hw.camera.front)
+  -prop NAME=VALUE  a boot property for the guest's qemu-props, as stock's (repeatable; after the
+                    AVD's boot.prop, and a repeated NAME replaces the earlier value). Recent images'
+                    qemu-props set most names as vendor.NAME and SELinux decides which it may set,
+                    so the image's own properties (debug.sf.*, ro.surface_flinger.*) can't be
+                    changed this way (docs/research/idle-vsync.md)
+  -sensors-on-change
+                    send a sensor's value once when the guest enables it and then only when it
+                    changes (console `sensor set`, rotation, the hinge), at most once per the
+                    guest's set-delay, instead of every enabled sensor every tick as stock does:
+                    an idle device's sensor feed then costs no host wakeups (#204). Needs API 31+,
+                    whose sensors HAL replays continuous sensors (accelerometer, gyroscope,
+                    magnetometer) at the app's rate from the last value and already drops
+                    repeated on-change values, so apps see little difference; on older images
+                    emu prints a notice and keeps stock's feed
 Other SDK emulator flags are accepted.
 ";
 
 /// Whether this build boots in software mode, the only one `-accel` chooses for: on a Mac the
 /// hypervisor is the only accelerator, so there `-accel` is listed as not implemented.
-const SOFTWARE_MODE: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+const SOFTWARE_MODE: bool = cfg!(soft);
 
 /// Flags that take a value and that we don't act on (yet).
 const IGNORED_WITH_VALUE: &[&str] = &[
@@ -109,7 +132,6 @@ const IGNORED_WITH_VALUE: &[&str] = &[
     "http-proxy",
     "timezone",
     "shell-serial",
-    "prop",
     "datadir",
     "sdcard",
     "partition-size",
@@ -169,6 +191,8 @@ pub struct Opts {
     pub network: sim_core::network::Conditions,
     /// `-net-segment dir=PATH,subnet=N,member=K`: the segment NIC (#539), checked.
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    /// `-balloon`: a virtio-balloon whose free page reporting gives idle guest memory back.
+    pub balloon: bool,
     /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
     pub disk_fsync: bool,
     pub create_avd: Option<String>,
@@ -187,6 +211,8 @@ pub struct Opts {
     pub provision_renderer: bool,
     /// `-provision-dhu`: install the Android Auto Desktop Head Unit.
     pub provision_dhu: bool,
+    /// `-provision-tracing VERSION`: fetch that version of `libtracing_perfetto.so`.
+    pub provision_tracing: Option<String>,
     /// `-dhu-beta`: with `-provision-dhu`, the beta channel's release.
     pub dhu_beta: bool,
     /// `-accept-licenses`: the user accepts the SDK license of what is being installed.
@@ -202,6 +228,10 @@ pub struct Opts {
     /// `-camera-back`, `-camera-front`: the stock camera value or a simee source id, checked.
     pub camera_back: Option<String>,
     pub camera_front: Option<String>,
+    /// `-prop NAME=VALUE`, in order: boot properties handed to the guest's `qemu-props`.
+    pub props: Vec<(String, String)>,
+    /// `-sensors-on-change`: the sensor feed sends on enable and change, not every tick.
+    pub sensors_on_change: bool,
     /// Flags accepted for compatibility but not implemented.
     pub ignored: Vec<String>,
 }
@@ -253,6 +283,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "verbose" | "debug-init" => o.verbose = true,
             "no-boot-anim" => o.no_boot_anim = true,
             "no-window" => o.no_window = true,
+            "sensors-on-change" => o.sensors_on_change = true,
             "no-audio" => o.no_audio = true,
             "allow-host-audio" => o.allow_host_audio = true,
             // `-audio BACKEND`: QEMU's audio driver; only `none` means anything here.
@@ -278,6 +309,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
                 }
             }
             "netfast" => o.network = Default::default(),
+            "balloon" => o.balloon = true,
             "net-segment" => {
                 let v = value(flag)?;
                 o.net_segment = Some(v.parse().map_err(|e| anyhow::anyhow!("invalid -net-segment value '{v}': {e}"))?);
@@ -305,6 +337,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "provision" => o.provision = Some(value(flag)?),
             "provision-renderer" => o.provision_renderer = true,
             "provision-dhu" => o.provision_dhu = true,
+            "provision-tracing" => o.provision_tracing = Some(value(flag)?),
             "dhu-beta" => o.dhu_beta = true,
             "accept-licenses" => o.accept_licenses = true,
             "no-renderer" => o.no_renderer = true,
@@ -313,6 +346,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "tag" => o.tag = Some(value(flag)?),
             "abi" => o.abi = Some(value(flag)?),
             "dry-run" => o.dry_run = true,
+            "prop" => o.props.push(parse_prop(&value(flag)?)?),
             "camera-back" | "camera-front" => {
                 let v = value(flag)?;
                 if let Err(e) = emu_vmm::pipe::camera::parse_link(&v) {
@@ -342,10 +376,7 @@ impl Opts {
     /// What each camera links to at start: its flag, else `hw.camera.back` / `hw.camera.front`
     /// from config.ini (`config`), else none. A config value that isn't a source is reported and
     /// skipped; flags were checked when parsed.
-    #[cfg_attr(
-        not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(boots), allow(dead_code))]
     pub fn camera_links(&self, config: impl Fn(&str) -> Option<String>) -> Vec<(Facing, Option<SourceSpec>)> {
         [(Facing::Back, &self.camera_back), (Facing::Front, &self.camera_front)]
             .into_iter()
@@ -375,7 +406,7 @@ impl Opts {
 /// `virtualscene`, `videoplayback`, `webcam0`, `webcamN` and any other bare word are the test
 /// card, and only an explicit choice (a `-camera-*` flag, the console's `camera link`, or a simee
 /// source id such as `webcam:obs` in the file) links a host camera.
-#[cfg_attr(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 fn config_link(key: &str, value: &str) -> Result<Option<SourceSpec>, String> {
     let v = value.trim();
     if matches!(v, "" | "none" | "emulated" | "virtualscene") || v.contains(':') {
@@ -393,9 +424,31 @@ fn parse_lcd(v: &str) -> Result<(u32, u32, u32)> {
     Ok((w.parse()?, h.parse()?, dpi.parse()?))
 }
 
+/// `-prop NAME=VALUE`: split at the first `=`. The name can't be empty or hold whitespace or
+/// another `=` (qemu-props reads `NAME=VALUE` lines); the value may be empty.
+fn parse_prop(v: &str) -> Result<(String, String)> {
+    match v.split_once('=') {
+        Some((name, value)) if !name.is_empty() && !name.contains(char::is_whitespace) => Ok((name.to_string(), value.to_string())),
+        _ => bail!("-prop wants NAME=VALUE, got '{v}'"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn props_are_name_value_pairs_in_order() {
+        let o = p("-avd x -prop ro.surface_flinger.set_idle_timer_ms=500 -prop debug.sf.x=a=b -prop empty= -port 5570");
+        let props: Vec<(&str, &str)> = o.props.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(props, [("ro.surface_flinger.set_idle_timer_ms", "500"), ("debug.sf.x", "a=b"), ("empty", "")]);
+        assert_eq!(o.port, Some(5570));
+        assert!(o.ignored.is_empty(), "-prop is acted on, not ignored: {:?}", o.ignored);
+        for bad in ["-prop novalue", "-prop =1", "-prop"] {
+            assert!(parse(bad.split_whitespace().map(String::from)).is_err(), "{bad}");
+        }
+        assert!(p("-avd x").props.is_empty());
+    }
 
     fn p(s: &str) -> Opts {
         parse(s.split_whitespace().map(String::from)).expect("parse")
@@ -431,6 +484,15 @@ mod tests {
     }
 
     #[test]
+    fn the_sensor_feed_is_stocks_unless_asked() {
+        assert!(!p("-avd x").sensors_on_change, "stock's every-tick feed by default");
+        let o = p("-avd x -sensors-on-change -port 5570");
+        assert!(o.sensors_on_change && o.ignored.is_empty());
+        assert_eq!(o.port, Some(5570), "-sensors-on-change takes no value");
+        assert!(USAGE.contains("-sensors-on-change"));
+    }
+
+    #[test]
     fn harness_launch_line() {
         let o = p("-avd pixel -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect -grpc 8554 -port 5570 -no-boot-anim");
         assert_eq!(o.avd.as_deref(), Some("pixel"));
@@ -448,6 +510,10 @@ mod tests {
         assert!(p("-avd pixel -audio none").no_audio);
         assert!(!p("-avd pixel -audio coreaudio").no_audio);
         assert!(!p("-avd pixel").no_audio && !p("-avd pixel").allow_host_audio);
+        assert!(!p("-avd pixel").balloon, "off by default: the stock board has no balloon");
+        let o = p("-avd pixel -balloon -port 5570");
+        assert!(o.balloon && o.ignored.is_empty());
+        assert_eq!(o.port, Some(5570), "-balloon takes no value");
     }
 
     #[test]
@@ -501,6 +567,10 @@ mod tests {
 
         let o = p("-provision-dhu -dhu-beta -accept-licenses -dry-run");
         assert!(o.provision_dhu && o.dhu_beta && o.accept_licenses && o.dry_run && o.ignored.is_empty());
+        let o = p("-provision-tracing 1.0.1 -dry-run");
+        assert_eq!(o.provision_tracing.as_deref(), Some("1.0.1"));
+        assert!(o.dry_run && !o.provision_dhu && o.provision.is_none() && o.ignored.is_empty());
+        assert!(crate::args::parse(["-provision-tracing".to_owned()]).is_err());
         let o = p("-provision-dhu");
         assert!(o.provision_dhu && !o.dhu_beta && !o.accept_licenses);
 

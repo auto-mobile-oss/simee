@@ -29,6 +29,8 @@ pub const DOCS: &[Doc] = &[
     doc!("Use", "cli"),
     doc!("Use", "api"),
     doc!("Use", "mcp"),
+    doc!("Use", "mcp-clients"),
+    doc!("Use", "mcp-safety"),
     doc!("Use", "desktop"),
     doc!("Use", "debugging"),
     doc!("Use", "streaming"),
@@ -38,17 +40,53 @@ pub const DOCS: &[Doc] = &[
     doc!("Platforms", "ios-versions"),
     doc!("Platforms", "android"),
     doc!("Platforms", "form-factors"),
+    doc!("Platforms", "camera"),
     doc!("Platforms", "roadmap-android"),
     doc!("Build", "architecture"),
     doc!("Build", "development"),
     doc!("Build", "build"),
     doc!("Build", "automobile-tool-matrix"),
+    doc!("Build", "mcp-evals"),
 ];
 
 pub const GROUPS: [&str; 4] = ["Start", "Use", "Platforms", "Build"];
 
 /// The images under `docs/` the site serves at `/img/{name}`.
 pub const IMAGES: [&str; 2] = ["desktop.png", "desktop-android.png"];
+
+/// Where the site's own figures live (`/demos/`'s, rendered by the desktop: `website/README.md`),
+/// relative to the repository. The build serves them at `/img/{name}` beside [`IMAGES`].
+pub const FIGURES_DIR: &str = "website/assets/demos";
+
+/// The figures under [`FIGURES_DIR`] the site serves at `/img/{name}`.
+pub const FIGURES: [&str; 16] = [
+    "window.webp",
+    "window-3d.webp",
+    "iphone.webp",
+    "pixel.webp",
+    "duo-open.webp",
+    "duo-half.webp",
+    "duo-folded.webp",
+    "fold-open.webp",
+    "fold-half.webp",
+    "fold-folded.webp",
+    "apple-watch.webp",
+    "wear-os.webp",
+    "ipad.webp",
+    "apple-tv.webp",
+    "carplay.webp",
+    "automotive.webp",
+];
+
+/// Every image the site serves at `/img/{name}`, as its path in the repository.
+pub fn image_sources() -> impl Iterator<Item = String> {
+    IMAGES.iter().map(|n| format!("docs/{n}")).chain(FIGURES.iter().map(|n| format!("{FIGURES_DIR}/{n}")))
+}
+
+/// The repository path of the image served at `/img/{name}`.
+pub fn image_source(name: &str) -> Option<String> {
+    image_sources().find(|p| p.rsplit('/').next() == Some(name))
+}
 
 impl Doc {
     pub fn find(slug: &str) -> Option<&'static Doc> {
@@ -280,12 +318,10 @@ pub fn site_url(target: &str, dir: &str) -> String {
 }
 
 /// A heading's anchor on the site: GitHub's, made an id the static page keeps. Rune's HTML export
-/// drops an element id that doesn't start with an ASCII letter or has other than ASCII letters,
-/// digits, `-` and `_` (`3d-device-view`, `1-boot-to-adb--done`), which left those headings with
-/// no id and their contents entries with nowhere to go; such an anchor gets an `h-` prefix.
+/// keeps an element id of ASCII letters, digits, `-` and `_`, a leading digit included
+/// (`3d-device-view`, rune#2656); any other character becomes `_`.
 pub fn site_anchor(anchor: &str) -> String {
-    let id: String = anchor.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    if id.starts_with(|c: char| c.is_ascii_alphabetic()) { id } else { format!("h-{id}") }
+    anchor.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
 /// `path` relative to `dir`, as a path from the repository root.

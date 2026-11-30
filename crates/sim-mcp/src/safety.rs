@@ -31,14 +31,46 @@ use crate::tools::{self, VIEW_TOOL};
 
 /// The tools every client confirms: they delete a device or data that nothing replaces (a file, an
 /// app and its data, a container, the keychain, a preference), kill a process, (for `shutdown`)
-/// stop a device this client didn't boot, or (`unlink`) unpair a watch, which CoreSimulator may shut
-/// down and erase as it does. A policy may add tools (`confirm`).
-pub const CONFIRM: &[&str] =
-    &["delete", "erase", "kill", "clear_container", "reset_keychain", "rm", "uninstall", "prefs_delete", "shutdown", "unlink"];
+/// stop a device this client didn't boot, (`unlink`) unpair a watch, which CoreSimulator may shut
+/// down and erase as it does, (`network_inspect`) add a root CA to a device and decrypt its
+/// HTTPS, or take both away, (`cert_install`, `cert_remove`) add any root CA to a device, which
+/// lets whoever holds its key read the device's TLS, or take one away, or delete performance history nothing replaces (`perf_record_delete`
+/// a record and its artifact, `perf_retention` whatever a shorter retention drops, every record
+/// at `records_gb: 0`). A policy may add tools (`confirm`).
+pub const CONFIRM: &[&str] = &[
+    "delete",
+    "erase",
+    "kill",
+    "clear_container",
+    "reset_keychain",
+    "rm",
+    "uninstall",
+    "prefs_delete",
+    "shutdown",
+    "unlink",
+    "network_inspect",
+    "cert_install",
+    "cert_remove",
+    "perf_record_delete",
+    "perf_retention",
+    "tooling_stage",
+    "tooling_apply",
+    "tooling_rollback",
+];
 
-/// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key, and
-/// `console` for a command that stops the emulator or deletes a snapshot.
-pub const CONFIRM_SOMETIMES: &[&str] = &["prefs_batch", "console"];
+/// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
+/// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
+/// with it set, and the client's own `confirm` never reaches the method.
+const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "tooling_rollback"];
+
+/// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
+/// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
+/// with `reveal: true` (decrypted bodies and credential headers as sent), `network_har` with
+/// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
+/// host's ceiling for a client limited to some devices (it limits every device), and
+/// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked).
+pub const CONFIRM_SOMETIMES: &[&str] =
+    &["prefs_batch", "console", "network_flows", "network_har", "farm_ceiling", "tooling_policy", "tooling_pin"];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -57,11 +89,18 @@ pub fn confirm_sentence(tool: &str) -> String {
         "shutdown" => "for a device this client didn't boot",
         "prefs_batch" => "when an op deletes a key",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
+        "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
+        "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
+        "tooling_policy" => {
+            "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
+        }
+        "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
+        "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         _ => "every time",
     };
     format!(
-        "Needs the user's confirmation {when}: a client that supports elicitation asks the user; any other must pass `confirm: true`, \
-         which only a person's agreement allows."
+        "Needs the user's confirmation {when}: a client that supports elicitation asks the user; any other passes `confirm: true`, \
+         only on a person's agreement."
     )
 }
 
@@ -170,7 +209,7 @@ impl Safety {
     /// Looks at a call before it runs.
     pub fn check(&self, backend: &dyn Backend, client: &str, tool: &str, args: &Value) -> Verdict {
         let policy = self.policy_for(client);
-        if policy.read_only && !tools::read_only(tool) {
+        if policy.read_only && !tools::read_only_call(tool, args) {
             return Verdict::Refuse(read_only_refusal(tool));
         }
         if tool == "console"
@@ -184,7 +223,7 @@ impl Safety {
         {
             return Verdict::Refuse(refusal);
         }
-        let sometimes = destructive_args(tool, args);
+        let sometimes = destructive_args(tool, args).or_else(|| ceiling_for_some(&policy, tool, args));
         let asks = CONFIRM.contains(&tool) || policy.confirm_also.contains(tool) || sometimes.is_some();
         if (asks || may_confirm(tool)) && args.get("confirm").is_some() {
             let mut stripped = changed.take().unwrap_or_else(|| args.clone());
@@ -192,6 +231,13 @@ impl Safety {
                 fields.remove("confirm");
             }
             changed = Some(stripped);
+        }
+        if asks && CONFIRMED_BY_SERVER.contains(&tool) {
+            let mut with = changed.take().unwrap_or_else(|| args.clone());
+            if let Some(fields) = with.as_object_mut() {
+                fields.insert("confirm".into(), Value::Bool(true));
+            }
+            changed = Some(with);
         }
         // Devices whose state decides what this call is (and what it leaves behind).
         let wants_state = asks || matches!(tool, "boot" | "boot_many");
@@ -426,8 +472,12 @@ fn call_set(params: &Value) -> Option<&Value> {
 
 /// The device `query` names (a UDID, a name, `booted`) in the device set `set`, by the API's own
 /// lookup (a device has a different UDID in each set); `None` is the default lookup.
+///
+/// Passive (`sim_api::PASSIVE`): it runs before a confirmation is asked and for every call a
+/// device-limited client makes, so it never unparks a parked device (#653); `info` answers from
+/// the host either way.
 fn resolve_in(backend: &dyn Backend, query: &str, set: Option<&Value>) -> Result<Resolved, String> {
-    let mut params = json!({"device": query});
+    let mut params = json!({"device": query, sim_api::PASSIVE: true});
     if let Some(set) = set {
         params["set"] = set.clone();
     }
@@ -559,6 +609,8 @@ fn what_it_does(
     let on = targets.iter().map(|(q, r)| label(q, r)).collect::<Vec<_>>().join(", ");
     let on = if on.is_empty() { "the device".to_owned() } else { on };
     let text = |key: &str| args.get(key).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).unwrap_or_else(|| "?".into());
+    // The app: `bundle_id`, or on Android its alias `package` (#802).
+    let app = || sim_api::app_param(args).map_or_else(|| text("bundle_id"), str::to_owned);
     match tool {
         "delete" => format!("delete the device {on} and everything on it"),
         "erase" => format!("erase {on}: its content and settings are deleted"),
@@ -584,9 +636,105 @@ fn what_it_does(
             None => format!("unlink every link of {on}: CoreSimulator may shut each watch down and erase it"),
         },
         "rm" => format!("remove `{}` from the data of {on}: files are deleted", text("path")),
-        "uninstall" => format!("uninstall `{}` from {on}, with its data", text("bundle_id")),
-        "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), text("bundle_id")),
-        "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", text("bundle_id"), text("store")),
+        "perf_record_delete" => format!("delete the performance record `{}` and its artifact (a trace, a heap dump)", text("id")),
+        "perf_retention" => "set how long performance history is kept: data older than the new limits is deleted at once, and \
+                             `records_gb: 0` deletes every record"
+            .to_owned(),
+        "uninstall" => format!("uninstall `{}` from {on}, with its data", app()),
+        "farm_ceiling" => format!(
+            "set the farm's device ceiling to {} (0 clears it): it limits every boot of this user's simee processes on the host, not \
+             only this client's devices",
+            text("ceiling")
+        ),
+        "tooling_policy" => {
+            let mut changes: Vec<String> = ["download", "apply", "delete"]
+                .into_iter()
+                .filter(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+                .map(|k| format!("{k} to `{}`", text(k)))
+                .collect();
+            if args.get("window").is_some_and(|v| !v.is_null()) {
+                changes.push(format!("the maintenance window to `{}`", text("window")));
+            }
+            if args.get("lock").is_some_and(|v| !v.is_null()) {
+                changes.push(format!("the lock file to `{}`", text("lock")));
+            }
+            if args.get("snapshot_lock").is_some_and(|v| v != &Value::Bool(false) && !v.is_null()) {
+                changes.push("a new lock file written from what is installed".to_owned());
+            }
+            format!(
+                "change tooling's approval policy: {}. A class that is `auto` with a lock file naming exact revisions runs updates or \
+                 cleanup without asking anyone, an apply may run inside the window, and `ask` lifts a `never`",
+                changes.join(", ")
+            )
+        }
+        "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "tooling_stage" => {
+            let items = if args.get("items").is_some_and(|v| !v.is_null()) {
+                text("items")
+            } else {
+                "every installed package with an update".to_owned()
+            };
+            format!(
+                "download and unpack updates of {items} into the SDK's download area (gigabytes for a system image); nothing installed changes"
+            )
+        }
+        "tooling_apply" => {
+            let items = if args.get("items").is_some_and(|v| !v.is_null()) { text("items") } else { "every staged package".to_owned() };
+            format!(
+                "switch {items} to the staged revision: the installed copy is replaced (the old one is kept as a rollback copy for 7 days); \
+                 refused while a running device uses it unless `when` is `idle`, which waits for it"
+            )
+        }
+        "tooling_rollback" => format!(
+            "restore `{}`'s rollback copy: the installed revision is replaced by the one before it (refused while a running device uses it unless `when` is `idle`)",
+            text("item")
+        ),
+        "prefs_delete" => format!("delete the preference `{}` in `{}` of `{}` on {on}", text("key"), text("store"), app()),
+        "prefs_batch" => format!("delete preference keys of `{}` in `{}` on {on}", app(), text("store")),
+        "network_inspect" if args.get("on") == Some(&Value::Bool(true)) && args.get("trust").and_then(Value::as_str) == Some("manual") => {
+            format!(
+                "route {on}'s HTTPS through simee's proxy and leave its simee root CA in Download for you to install from \
+                 Settings: simee adds nothing to the device's stores itself, and a CA you install stays trusted after inspection \
+                 is turned off until you remove it in Settings; whoever holds that CA's key can read and change the device's TLS \
+                 traffic. Requests' headers and bodies (tokens, cookies) are recorded once the device trusts it"
+            )
+        }
+        "network_inspect" if args.get("on") == Some(&Value::Bool(true)) => format!(
+            "make {on} trust this host's simee root CA and decrypt its HTTPS: requests' headers and bodies (tokens, cookies) are \
+             recorded"
+        ),
+        "network_inspect" => format!("turn HTTPS inspection off on {on}: its simee CA and proxy setting are removed"),
+        "cert_install" => {
+            let scope = match args.get("scope").and_then(Value::as_str) {
+                Some("user") => "its user CA store (apps that opt in trust it)",
+                _ => "its trusted roots (on Android, the system store every app trusts, until reboot)",
+            };
+            // Name the CA from the PEM, so a person approves a certificate, not "a root CA".
+            let ca = match args.get("pem").and_then(Value::as_str).map(sim_core::cert::Cert::parse_text) {
+                Some(Ok(c)) => format!("the root CA `{}` (subject `{}`, SHA-256 `{}`)", c.label(), c.subject, c.sha256),
+                Some(Err(e)) => format!("a root CA simee can't read ({e})"),
+                None => "a root CA".to_owned(),
+            };
+            format!("add {ca} to {scope} on {on}: whoever holds that CA's key can read and change the device's TLS traffic")
+        }
+        "cert_remove" => {
+            // `certs` prints only the start of a SHA-256, and the call takes that: say which it is.
+            let print = text("fingerprint");
+            let digits = print.chars().filter(char::is_ascii_hexdigit).count();
+            let which = if digits >= 64 { format!("with SHA-256 `{print}`") } else { format!("whose SHA-256 starts `{print}`") };
+            format!("remove the CA {which} from {on}: apps stop trusting it, and inspection through it stops working")
+        }
+        "network_flows" => {
+            format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
+        }
+        "network_har" => {
+            let what = match (args.get("bodies") == Some(&Value::Bool(true)), args.get("reveal") == Some(&Value::Bool(true))) {
+                (true, true) => "request and response bodies, bearer tokens, cookies and API keys",
+                (true, false) => "request and response bodies (which may hold tokens and personal data)",
+                _ => "bearer tokens, cookies and API keys",
+            };
+            format!("write the decrypted HTTPS of {on} to `{}` (mode 0600): {what}", text("path"))
+        }
         "console" => {
             let commands = console_commands(args).join("; ").replace(['\r', '\n'], " ");
             match sometimes {
@@ -636,6 +784,20 @@ enum Destructive {
     Console(sim_core::console::Effects),
     /// A batch of preferences with a delete in it.
     Deletes,
+    /// A `network_flows` that reveals secrets (`reveal: true`), or a `network_har` that writes
+    /// them (`bodies` or `reveal`).
+    Reveals,
+    /// A `farm_ceiling` that sets the ceiling, from a client limited to some devices.
+    Ceiling,
+    /// A `tooling_policy` that may loosen the policy, or a `tooling_pin` that unpins: only a person does.
+    Loosens,
+}
+
+/// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
+/// holds every boot of this user's simee processes, so it asks first. Reading it doesn't.
+fn ceiling_for_some(policy: &ClientPolicy, tool: &str, args: &Value) -> Option<Destructive> {
+    let sets = args.get("ceiling").is_some_and(|v| !v.is_null());
+    (tool == "farm_ceiling" && sets && policy.devices.is_some()).then_some(Destructive::Ceiling)
 }
 
 /// The commands a `console` call sends.
@@ -660,7 +822,12 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             // An op that isn't an object is the method's to refuse; one that says `delete` at all is asked about.
             ops.iter().any(|op| op.get("delete").is_some_and(|d| d != &json!(false))).then_some(Destructive::Deletes)
         }
-        _ => None,
+        "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
+        "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
+        // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
+        // credential headers, and any method added later): one rule, asked of every tool.
+        // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)
+        _ => sim_api::reveals_secrets(tool, args).then_some(Destructive::Reveals),
     }
 }
 
@@ -718,19 +885,21 @@ impl Guard {
     /// What the policy says about a call, before it runs: the read-only rule and, for a client
     /// limited to some devices, every device the call names.
     fn authorize(&self, method: &str, params: &Value) -> Result<(), String> {
-        if self.policy.read_only && !tools::read_only(method) {
+        if self.policy.read_only && !tools::read_only_call(method, params) {
             return Err(read_only_refusal(method));
         }
         if self.policy.devices.is_none() {
             return Ok(());
         }
         let mut queries = named_devices(method, params);
-        if method == "clone" || method == "create" || method == "import" {
+        if matches!(method, "clone" | "create" | "import" | "rename") {
             // A device made here is the client's to touch only if its name allows or created counts.
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let name = if method == "rename" { name.trim() } else { name };
             if !self.policy.allows_new_name(name) {
+                let made = if method == "rename" { "give a device the name" } else { "make" };
                 return Err(format!(
-                    "{REFUSED}`{method}` would make `{name}`, which this client couldn't touch afterwards (its policy allows {}). Pick a name it allows",
+                    "{REFUSED}`{method}` would {made} `{name}`, which this client couldn't touch afterwards (its policy allows {}). Pick a name it allows",
                     self.policy.devices.as_deref().map(|d| d.join(", ")).unwrap_or_default()
                 ));
             }
@@ -787,6 +956,16 @@ impl Backend for Guard {
                 "devices_usage" => {
                     if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
                         rows.retain(|r| self.visible(r, "id"));
+                    }
+                }
+                // The farm's devices as `devices_usage`'s, and a queued boot only when the client
+                // may see every device it boots (`running` still counts them all: the ceiling does).
+                "farm_status" => {
+                    if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
+                        rows.retain(|r| self.visible(r, "id"));
+                    }
+                    if let Some(rows) = result.get_mut("queue").and_then(Value::as_array_mut) {
+                        rows.retain(|q| q["devices"].as_array().into_iter().flatten().all(|d| self.visible(&json!({"id": d}), "id")));
                     }
                 }
                 // A link shows both its members: one the client may not see hides it.

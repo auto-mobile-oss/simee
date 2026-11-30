@@ -1,0 +1,1792 @@
+//! The camera tool (#324): the sidebar's Camera pane (#662), the same on iOS and Android, where
+//! each device's back and front cameras are linked to a source with a live look at what they get.
+//!
+//! - **The pane:** one row in [`crate::sidebar::PANES`] and a [`crate::sidebar::PaneId`], with
+//!   [`popout_body`] for a pop-out's own sidebar. [`view`] is its body: the [`Model`] (on the
+//!   window's [`crate::debug::Debug`]), the device and the theme in, an element out. Its presses
+//!   queue [`DebugAction::Camera`] for the window's API worker, which names the device on every
+//!   call ([`crate::debug::Debug::camera_do`]).
+//! - **Capture runs only while the pane is visible:** [`Model::set_visible`] is the one thing
+//!   that starts and stops the previews' captures, and [`crate::debug::Debug::camera_tick`] calls
+//!   it on every poll with whether the pane is the one on screen in a visible window with a
+//!   device running. Another pane, a closed sidebar, the resource panel in its place, a hidden
+//!   or minimised window or no device releases every camera.
+//! - The catalog is `camera_sources` (the host's cameras, virtual ones badged, and the synthetic
+//!   kinds that need no argument), shown as thumbnails. The links are `camera_links` for the
+//!   device on the stage. Linking and unlinking are `camera_link` and `camera_unlink`, each naming
+//!   the device; the answer carries the device's links, which replace what the pane shows.
+//! - A source is linked by pressing its caption (to the camera the "Link to" switch names), by
+//!   dragging its thumbnail onto the device (its back camera; the main window only), or, for a
+//!   file, by dropping an image or a movie on the device. Rune's drag-and-drop carries files
+//!   between apps and has no in-window payload, so the thumbnail drag is a pointer drag whose
+//!   release is tested against the device's rect ([`dropped_on`]), as the bezel's edge drag is.
+//! - The previews are the hub's own captures ([`sim_camera::Hub`]), in this process: one capture
+//!   per source, shared by its thumbnail and its link row. A thumbnail asks for [`IDLE_FPS`] frame
+//!   a second at [`SIZE`]; the source a camera is linked to asks for [`LINKED_FPS`]. A webcam is
+//!   captured only when the host camera permission allows it ([`Model::wants`]). Opening a
+//!   camera can take a second, so the captures run on a thread of their own ([`Previews`]).
+//!
+//! The permission is this process's: the desktop is the app that started the in-process API, so
+//! the status `camera_sources` reports is the one the previews need, and the pane's buttons ask
+//! for access (the one explicit prompt) or open System Settings.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use rune::tok::{self, Theme, radius, type_};
+use rune::{Color, Drag, El, Phase, Pixels, SurfaceFit, Tx, col, el, icon, row, text};
+use serde_json::Value;
+use sim_camera::{FrameSpec, HostOpener, Hub, SourceSpec};
+use sim_core::device::DeviceInfo;
+use sim_core::platform::Platform;
+
+use crate::debug::{DebugAction, icon_button};
+use crate::popout::Window;
+use crate::sidebar::{PaneId, header, no_device};
+use crate::{Action, State, icons};
+
+/// The size every preview is captured at (4:3 would crop a 16:10 thumbnail; this is the box's
+/// own shape).
+pub const SIZE: (u32, u32) = (192, 120);
+
+/// Frames a second for a source nothing is linked to: one small frame, cheap enough to leave on.
+pub const IDLE_FPS: u32 = 1;
+
+/// Frames a second for a source a camera of this device is linked to ("what the device receives").
+pub const LINKED_FPS: u32 = 5;
+
+/// Seconds between the section's own refreshes of the catalog and the links while it shows (a
+/// camera plugged in, an emulator's state).
+pub const REFRESH: f64 = 5.0;
+
+/// How long a failed preview waits before it is opened again.
+const RETRY: Duration = Duration::from_secs(5);
+
+/// A drag shorter than this is a press, never a drop (points).
+const DRAG_THRESHOLD: f32 = 6.0;
+
+/// The width of a catalog tile: two fit the panel's 316 points.
+const TILE_W: f32 = 155.0;
+
+/// The height of a thumbnail: [`SIZE`]'s shape at [`TILE_W`].
+const TILE_H: f32 = 96.0;
+
+// ----- data -------------------------------------------------------------------------------------
+
+/// Which camera of a device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Facing {
+    #[default]
+    Back,
+    Front,
+    Both,
+}
+
+impl Facing {
+    pub const ALL: [Facing; 3] = [Facing::Back, Facing::Front, Facing::Both];
+
+    /// The API's `facing`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Facing::Back => "back",
+            Facing::Front => "front",
+            Facing::Both => "both",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Facing::Back => "Back",
+            Facing::Front => "Front",
+            Facing::Both => "Both",
+        }
+    }
+}
+
+/// One entry of the catalog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    /// The id `camera_link` takes (`webcam:<id>`, `pattern:testcard`, …).
+    pub id: String,
+    pub name: String,
+    /// A virtual camera (OBS Virtual Camera, Camo, …).
+    pub is_virtual: bool,
+    /// What it is, for the tooltip.
+    pub detail: String,
+}
+
+impl Source {
+    /// Whether the host camera permission is what a capture of it needs.
+    fn is_webcam(&self) -> bool {
+        self.id.starts_with("webcam:")
+    }
+}
+
+/// The host's camera permission, as `camera_sources` reports it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Permission {
+    /// `authorized`, `denied`, `not-determined`, `restricted`, `not-required` or `unknown`; empty
+    /// before the first answer.
+    pub status: String,
+    pub fix: Option<String>,
+}
+
+impl Permission {
+    /// Whether a webcam may be opened: only a status that says no blocks it (an unreadable one
+    /// leaves it to the capture to fail with its own reason).
+    pub fn allows(&self) -> bool {
+        !matches!(self.status.as_str(), "denied" | "restricted" | "not-determined")
+    }
+}
+
+/// One linked camera of the device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub facing: String,
+    pub source: String,
+    /// A host camera's name.
+    pub name: Option<String>,
+    /// What the running device shows, when it differs from what is saved.
+    pub live: Option<String>,
+    /// `linked`, `saved`, `relinked`, `unsaved`, `off`, `source missing`, `permission missing`, …
+    pub state: String,
+    pub fix: Option<String>,
+}
+
+impl Link {
+    /// The source the device shows now.
+    pub fn effective(&self) -> &str {
+        self.live.as_deref().unwrap_or(&self.source)
+    }
+
+    /// A state that needs the user's attention.
+    pub fn problem(&self) -> bool {
+        !matches!(self.state.as_str(), "linked" | "saved" | "off" | "relinked" | "unsaved")
+    }
+}
+
+/// The catalog from `camera_sources`: its entries, the permission and why the host's cameras
+/// couldn't be listed. A source that needs an argument (a file's path) or this build can't serve
+/// has no thumbnail to show, so it isn't listed: a file is linked by dropping it on the device.
+pub fn parse_sources(v: &Value) -> (Vec<Source>, Permission, Option<String>) {
+    let permission = Permission {
+        status: v["permission"]["status"].as_str().unwrap_or_default().to_owned(),
+        fix: v["permission"]["fix"].as_str().map(str::to_owned),
+    };
+    let sources = v["sources"].as_array().map(|a| a.iter().filter_map(source_row).collect()).unwrap_or_default();
+    (sources, permission, v["cameras_error"].as_str().map(str::to_owned))
+}
+
+fn source_row(r: &Value) -> Option<Source> {
+    let id = r["source"].as_str()?.to_owned();
+    if r["supported"] == false || id.contains('<') || id.contains("/path/") {
+        return None;
+    }
+    let synthetic = r["kind"] == "synthetic";
+    let name = r["name"].as_str().unwrap_or(&id);
+    let name = if synthetic { friendly(name) } else { name.to_owned() };
+    let detail = match (r["description"].as_str(), r["manufacturer"].as_str()) {
+        (Some(d), _) => d.to_owned(),
+        (None, Some(m)) => m.to_owned(),
+        (None, None) => String::new(),
+    };
+    Some(Source { id, name, is_virtual: r["virtual"] == true, detail })
+}
+
+/// A synthetic kind's name for people.
+fn friendly(prefix: &str) -> String {
+    match prefix {
+        "pattern" => "Test card".into(),
+        "qr" => "QR code".into(),
+        "text" => "Text".into(),
+        "solid" => "Solid colour".into(),
+        other => other.to_owned(),
+    }
+}
+
+/// The links of `device` from `camera_links` (or a link call's `links`).
+pub fn parse_links(v: &Value, device: &str) -> Vec<Link> {
+    let Some(rows) = v.as_array() else { return Vec::new() };
+    rows.iter()
+        .filter(|r| r["device"].as_str().is_none_or(|d| d == device))
+        .filter_map(|r| {
+            let text = |k: &str| r[k].as_str().map(str::to_owned);
+            Some(Link {
+                facing: text("facing")?,
+                source: text("source")?,
+                name: text("name"),
+                live: text("live"),
+                state: text("state").unwrap_or_default(),
+                fix: text("fix"),
+            })
+        })
+        .collect()
+}
+
+/// The id to preview for a link, or `None` when there is nothing to show: a camera that is off,
+/// another device's screen (the server serves it; this process can't open it) and the AVD's own
+/// camera, which emu draws as the test card.
+pub fn preview_id(source: &str) -> Option<String> {
+    match source {
+        "none" | "" => None,
+        "emulated" => Some("pattern:testcard".into()),
+        s if s.starts_with("device:") => None,
+        s => SourceSpec::parse(s).ok().map(|_| s.to_owned()),
+    }
+}
+
+// ----- previews ---------------------------------------------------------------------------------
+
+/// One source to capture for a preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Want {
+    pub id: String,
+    pub fps: u32,
+}
+
+enum Cmd {
+    Set(Vec<(Want, Pixels)>),
+}
+
+/// The previews' captures, on a thread: `set` tells it which sources to capture and how fast, it
+/// subscribes to the hub for each (outside the window's thread, since opening a camera waits for
+/// the device), and each frame goes into its source's [`Pixels`], which wake the window by
+/// themselves. A source that can't be opened is tried again every [`RETRY`]; its reason is in
+/// [`Previews::failure`].
+#[derive(Default)]
+pub struct Previews {
+    tx: Option<mpsc::Sender<Cmd>>,
+    pixels: HashMap<String, Pixels>,
+    sent: Vec<Want>,
+    failures: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl Previews {
+    /// Starts the capture thread over the host's cameras. `waker` wakes the window when a source
+    /// fails.
+    pub fn start(&mut self, waker: rune::Waker) {
+        self.start_with(|| Hub::new(HostOpener::new()), waker);
+    }
+
+    /// Starts it over `hub`, made on the thread when the first source is wanted (fakes in tests;
+    /// the host's hub is only made once something shows).
+    pub fn start_with(&mut self, hub: impl FnOnce() -> Hub + Send + 'static, waker: rune::Waker) {
+        let (tx, rx) = mpsc::channel();
+        let failures = self.failures.clone();
+        let spawned = std::thread::Builder::new().name("simee-camera-previews".into()).spawn(move || run(&rx, hub, &failures, &waker));
+        if spawned.is_ok() {
+            self.tx = Some(tx);
+        }
+    }
+
+    /// Whether the thread runs (a headless scene has none).
+    pub fn running(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    /// Captures exactly `wants`: the others stop (and a webcam is released). Sends nothing when
+    /// the set is what the thread already has.
+    pub fn set(&mut self, wants: &[Want]) {
+        let Some(tx) = &self.tx else { return };
+        if self.sent == wants {
+            return;
+        }
+        let list = wants.iter().map(|w| (w.clone(), self.pixels.entry(w.id.clone()).or_default().clone())).collect();
+        if tx.send(Cmd::Set(list)).is_ok() {
+            self.sent = wants.to_vec();
+        }
+    }
+
+    /// What the source's captures last drew (empty until its first frame).
+    pub fn pixels(&self, id: &str) -> Option<&Pixels> {
+        self.pixels.get(id)
+    }
+
+    /// A preview of `id` that has a frame to show.
+    pub fn has_frame(&self, id: &str) -> bool {
+        self.pixels.get(id).is_some_and(|p| p.size() != (0, 0))
+    }
+
+    /// Why `id` has no preview, when it failed.
+    pub fn failure(&self, id: &str) -> Option<String> {
+        self.failures.lock().ok()?.get(id).cloned()
+    }
+
+    /// Puts a still image in for `id` (headless scenes draw their previews so).
+    pub fn paint(&mut self, id: &str, (w, h): (u32, u32), rgba: Vec<u8>) {
+        self.pixels.entry(id.to_owned()).or_default().replace(w, h, rgba);
+    }
+
+    /// Records a failure (headless scenes).
+    pub fn fail(&mut self, id: &str, why: &str) {
+        if let Ok(mut f) = self.failures.lock() {
+            f.insert(id.to_owned(), why.to_owned());
+        }
+    }
+}
+
+/// One source being captured.
+struct Feed {
+    fps: u32,
+    pixels: Pixels,
+    sub: Option<sim_camera::Subscription>,
+    /// When a failed open is tried again.
+    retry: Option<Instant>,
+}
+
+fn run(rx: &mpsc::Receiver<Cmd>, make: impl FnOnce() -> Hub, failures: &Mutex<HashMap<String, String>>, waker: &rune::Waker) {
+    let mut make = Some(make);
+    let mut hub: Option<Hub> = None;
+    let mut feeds: HashMap<String, Feed> = HashMap::new();
+    loop {
+        // With nothing to capture the thread sleeps until it is told; otherwise it wakes about
+        // twice per frame of the fastest preview, and never spins.
+        let got = if feeds.is_empty() {
+            rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        } else {
+            let fastest = feeds.values().map(|f| f.fps).max().unwrap_or(IDLE_FPS);
+            rx.recv_timeout(Duration::from_millis((500 / u64::from(fastest.max(1))).clamp(40, 250)))
+        };
+        match got {
+            Ok(Cmd::Set(mut list)) => {
+                // Only the newest set matters.
+                while let Ok(Cmd::Set(newer)) = rx.try_recv() {
+                    list = newer;
+                }
+                if hub.is_none()
+                    && !list.is_empty()
+                    && let Some(make) = make.take()
+                {
+                    hub = Some(make());
+                }
+                feeds.retain(|id, _| list.iter().any(|(w, _)| w.id == *id));
+                for (want, pixels) in list {
+                    match (feeds.get_mut(&want.id), &hub) {
+                        (Some(f), _) if f.fps == want.fps => {}
+                        // A new rate subscribes first and lets the old subscription go after,
+                        // so the hub keeps the capture (and a webcam stays open) across it.
+                        (Some(f), Some(hub)) => {
+                            f.fps = want.fps;
+                            match open(hub, &want.id, want.fps) {
+                                Ok(sub) => f.sub = Some(sub),
+                                Err(why) => {
+                                    f.sub = None;
+                                    f.retry = Some(Instant::now() + RETRY);
+                                    report(failures, &want.id, Some(why), waker);
+                                }
+                            }
+                        }
+                        _ => {
+                            feeds.insert(want.id, Feed { fps: want.fps, pixels, sub: None, retry: Some(Instant::now()) });
+                        }
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        let Some(hub) = &hub else { continue };
+        for (id, feed) in &mut feeds {
+            if feed.sub.is_none() && feed.retry.is_some_and(|at| at <= Instant::now()) {
+                feed.retry = None;
+                match open(hub, id, feed.fps) {
+                    Ok(sub) => feed.sub = Some(sub),
+                    Err(why) => {
+                        feed.retry = Some(Instant::now() + RETRY);
+                        report(failures, id, Some(why), waker);
+                    }
+                }
+            }
+            let Some(sub) = &feed.sub else { continue };
+            let mut newest = None;
+            let outcome = loop {
+                match sub.try_recv() {
+                    Ok(Some(frame)) => newest = Some(frame),
+                    Ok(None) => break Ok(()),
+                    Err(e) => break Err(e.to_string()),
+                }
+            };
+            if let Some(frame) = newest {
+                let rgba = frame.to_rgba();
+                feed.pixels.replace(rgba.width, rgba.height, rgba.rgba);
+                report(failures, id, None, waker);
+            }
+            if let Err(why) = outcome {
+                feed.sub = None;
+                feed.retry = Some(Instant::now() + RETRY);
+                report(failures, id, Some(why), waker);
+            }
+        }
+    }
+}
+
+fn open(hub: &Hub, id: &str, fps: u32) -> Result<sim_camera::Subscription, String> {
+    let source = SourceSpec::parse(id).map_err(|e| e.to_string())?;
+    let spec = FrameSpec::new(SIZE.0, SIZE.1, fps).map_err(|e| e.to_string())?;
+    hub.subscribe(&source, spec).map_err(|e| e.to_string())
+}
+
+/// Sets or clears `id`'s failure, waking the window when what it shows changes.
+fn report(failures: &Mutex<HashMap<String, String>>, id: &str, why: Option<String>, waker: &rune::Waker) {
+    let Ok(mut f) = failures.lock() else { return };
+    let changed = match why {
+        Some(why) => f.insert(id.to_owned(), why.clone()).as_deref() != Some(why.as_str()),
+        None => f.remove(id).is_some(),
+    };
+    drop(f);
+    if changed {
+        waker();
+    }
+}
+
+// ----- the section's state ----------------------------------------------------------------------
+
+/// A thumbnail being dragged toward the device.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dragging {
+    pub source: String,
+    pub name: String,
+    /// The pointer, in window points.
+    pub at: (f32, f32),
+}
+
+/// What the section's controls do, queued as [`DebugAction::Camera`] and performed with the
+/// selected device's id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// `camera_link` for the device.
+    Link { facing: Facing, source: String },
+    /// `camera_unlink` for the device.
+    Unlink(Facing),
+    /// Shows the host's camera prompt (a thread: it waits for the answer).
+    Allow,
+    /// Opens the host's camera privacy settings.
+    OpenSettings,
+    /// Lists the cameras and the device's links again (after an error).
+    Retry,
+}
+
+#[derive(Default)]
+pub struct Model {
+    pub sources: Vec<Source>,
+    pub permission: Permission,
+    pub cameras_error: Option<String>,
+    /// `camera_sources` has answered.
+    pub loaded: bool,
+    /// Why `camera_sources` last failed (cleared by an answer).
+    pub sources_error: Option<String>,
+    /// Why `camera_links` last failed (cleared by an answer).
+    pub links_error: Option<String>,
+    /// The host says the pane is on screen: [`Model::set_visible`].
+    host_visible: bool,
+    /// The selected device's links.
+    pub links: Vec<Link>,
+    /// The camera a pressed source links to.
+    pub target: Facing,
+    /// The last call's error, until the next call.
+    pub error: Option<String>,
+    /// What the last link call said (an iOS device's two cameras share one feed).
+    pub note: Option<String>,
+    pub dragging: Option<Dragging>,
+    /// A drag or a file over the device: the device is drawn as the drop target.
+    pub over_device: bool,
+    /// Each thumbnail's rect in window points, as last laid out: a drag's origin.
+    tiles: HashMap<String, [f32; 4]>,
+    pub previews: Previews,
+    /// When the pane next refreshes itself, in the window's clock; none while it isn't showing.
+    next_refresh: Option<f64>,
+    /// Set by the prompt's thread when the user has answered.
+    answered: Arc<AtomicBool>,
+    /// Why the prompt wasn't shown (a bundle without a usage description), set by that thread.
+    refusal: Arc<std::sync::Mutex<Option<String>>>,
+    waker: Option<rune::Waker>,
+}
+
+impl Model {
+    pub fn start(&mut self, waker: rune::Waker) {
+        self.previews.start(waker.clone());
+        self.waker = Some(waker);
+    }
+
+    /// Shows the host's camera prompt, on a thread (it waits for the answer): the next
+    /// [`crate::debug::Debug::camera_tick`] then lists the cameras and the permission again.
+    pub fn request_access(&mut self) {
+        let (answered, waker, refusal) = (self.answered.clone(), self.waker.clone(), self.refusal.clone());
+        let asked = std::thread::Builder::new().name("simee-camera-access".into()).spawn(move || {
+            if let Err(e) = sim_camera::tcc::request_access() {
+                *refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+            }
+            answered.store(true, Ordering::SeqCst);
+            if let Some(wake) = waker {
+                wake();
+            }
+        });
+        if asked.is_err() {
+            self.error = Some("couldn't start the camera access request".into());
+        }
+    }
+
+    /// Whether the prompt has been answered since the last call.
+    pub fn answered(&mut self) -> bool {
+        if let Some(why) = self.refusal.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            self.error = Some(why);
+        }
+        self.answered.swap(false, Ordering::SeqCst)
+    }
+
+    /// The window says whether the pane is on screen. This alone starts and stops the previews:
+    /// hidden, nothing is captured and every camera is released.
+    pub fn set_visible(&mut self, visible: bool) {
+        self.host_visible = visible;
+        if !visible {
+            self.next_refresh = None;
+        }
+        self.previews.set(&self.wants(visible));
+    }
+
+    /// Whether the pane is on screen: what captures.
+    pub fn showing(&self) -> bool {
+        self.host_visible
+    }
+
+    /// Whether the pane lists again at `now` (and, if so, schedules the next). The first call
+    /// after it started showing is due: it lists on opening.
+    pub fn refresh_due(&mut self, now: f64) -> bool {
+        match self.next_refresh {
+            Some(at) if now < at => false,
+            _ => {
+                self.next_refresh = Some(now + REFRESH);
+                true
+            }
+        }
+    }
+
+    /// Seconds until the next refresh, for the window's wake.
+    pub fn next_refresh_in(&self, now: f64) -> f64 {
+        self.next_refresh.map_or(REFRESH, |at| (at - now).max(0.05))
+    }
+
+    /// The device on the stage changed: its links are not the old device's.
+    pub fn aim(&mut self) {
+        self.links.clear();
+        self.links_error = None;
+        self.next_refresh = None;
+        self.error = None;
+        self.note = None;
+        self.dragging = None;
+        self.over_device = false;
+    }
+
+    pub fn set_sources(&mut self, v: &Value) {
+        (self.sources, self.permission, self.cameras_error) = parse_sources(v);
+        self.loaded = true;
+        self.sources_error = None;
+    }
+
+    pub fn set_links(&mut self, v: &Value, device: &str) {
+        self.links = parse_links(v, device);
+        self.links_error = None;
+    }
+
+    /// The link of `facing`, as the device has it.
+    pub fn link(&self, facing: Facing) -> Option<&Link> {
+        self.links.iter().find(|l| l.facing == facing.id())
+    }
+
+    /// The cameras of this device a source is linked to, for its tile's badge.
+    pub fn used_by(&self, id: &str) -> Vec<&'static str> {
+        [Facing::Back, Facing::Front]
+            .into_iter()
+            .filter(|f| self.link(*f).is_some_and(|l| l.source == id || l.effective() == id))
+            .map(Facing::label)
+            .collect()
+    }
+
+    /// What to capture while the section shows: every source of the catalog a thumbnail is drawn
+    /// for (webcams only when the permission allows them), the ones a camera is linked to at
+    /// [`LINKED_FPS`] and the rest at [`IDLE_FPS`]; and the linked sources the catalog doesn't
+    /// list (a file, a QR code). `visible: false` wants nothing: the cameras are released.
+    pub fn wants(&self, visible: bool) -> Vec<Want> {
+        if !visible {
+            return Vec::new();
+        }
+        let mut out: Vec<Want> = Vec::new();
+        let mut want = |id: String, fps: u32| match out.iter_mut().find(|w| w.id == id) {
+            Some(w) => w.fps = w.fps.max(fps),
+            None => out.push(Want { id, fps }),
+        };
+        for l in &self.links {
+            if let Some(id) = preview_id(l.effective()) {
+                if id.starts_with("webcam:") && !self.permission.allows() {
+                    continue;
+                }
+                want(id, LINKED_FPS);
+            }
+        }
+        for s in &self.sources {
+            if preview_id(&s.id).is_some() && (!s.is_webcam() || self.permission.allows()) {
+                want(s.id.clone(), IDLE_FPS);
+            }
+        }
+        out
+    }
+
+    /// The thumbnail of `id` was laid out at `rect`.
+    pub fn laid_out(&mut self, id: &str, rect: [f32; 4]) {
+        self.tiles.insert(id.to_owned(), rect);
+    }
+
+    /// The pointer of a drag from `id`'s thumbnail, in window points.
+    fn pointer(&self, id: &str, d: &Drag) -> Option<(f32, f32)> {
+        let [x, y, ..] = *self.tiles.get(id)?;
+        Some((x + d.x, y + d.y))
+    }
+}
+
+/// Whether a drag that ended at `at` links the device whose screen is `screen`: it travelled far
+/// enough to be a drag, wasn't cancelled and ended on the screen.
+pub fn dropped_on(screen: [f32; 4], at: (f32, f32), travel: f32, cancelled: bool) -> bool {
+    let [x, y, w, h] = screen;
+    !cancelled && travel >= DRAG_THRESHOLD && w > 0.0 && h > 0.0 && at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
+}
+
+/// A thumbnail's drag (`id`, shown as `name`): it follows the pointer, the device lights up when
+/// the pointer is over it, and releasing there links the source to the device's back camera.
+fn on_thumb_drag<S: Host>(s: &mut S, id: &str, name: &str, d: &Drag, tx: &mut Tx) {
+    let screen = s.screen();
+    let Some(at) = s.camera().pointer(id, d) else { return };
+    let travel = d.dx.hypot(d.dy);
+    let over = dropped_on(screen, at, travel, false);
+    let camera = s.camera();
+    match d.phase {
+        Phase::Down => camera.dragging = None,
+        Phase::Move => {
+            if travel >= DRAG_THRESHOLD {
+                camera.dragging = Some(Dragging { source: id.to_owned(), name: name.to_owned(), at });
+            }
+            camera.over_device = over;
+        }
+        Phase::Up => {
+            camera.dragging = None;
+            camera.over_device = false;
+            if dropped_on(screen, at, travel, d.cancelled()) {
+                s.queue(Action::Debug(DebugAction::Camera(Op::Link { facing: Facing::Back, source: id.to_owned() })));
+                tx.request_poll();
+            }
+        }
+    }
+}
+
+/// Opens the host's camera privacy settings (macOS's System Settings); returns the status line.
+pub fn open_settings() -> String {
+    if !cfg!(target_os = "macos") {
+        return "this host has no camera privacy settings".into();
+    }
+    let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera";
+    match std::process::Command::new("/usr/bin/open").arg(pane).spawn() {
+        Ok(mut child) => {
+            // `open` can take a while to answer: don't wait for it (a thread reaps the child).
+            std::thread::spawn(move || child.wait());
+            "opening the camera privacy settings".into()
+        }
+        Err(e) => format!("couldn't open the camera privacy settings: {e}"),
+    }
+}
+
+/// The source id a dropped file links: an image or a movie by its absolute path.
+pub fn file_source(path: &std::path::Path) -> Option<String> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let kind = match ext.as_str() {
+        "png" | "jpg" | "jpeg" => "image",
+        "mp4" | "mov" | "m4v" if cfg!(target_os = "macos") => "video",
+        _ => return None,
+    };
+    Some(format!("{kind}:{}", path.to_str()?))
+}
+
+/// Makes the device's screen a drop target for an image or a movie file, linking it to the back
+/// camera, and draws it outlined while a drag is over it. A thumbnail dragged over it lights it
+/// the same way ([`Model::over_device`]).
+pub fn on_device(device: El, m: &Model, dark: bool) -> El {
+    let device = device
+        .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx| {
+            s.debug.camera.over_device = false;
+            let Some(source) = files.iter().find_map(|f| file_source(f)) else { return };
+            s.actions.push(Action::Debug(DebugAction::Camera(Op::Link { facing: Facing::Back, source })));
+            tx.request_poll();
+        })
+        .accepts_files(|p| file_source(p).is_some())
+        .on_drop_hover(|s: &mut State, over: bool, _: &mut Tx| s.debug.camera.over_device = over);
+    if m.over_device { device.border(3.0, tok::accent(0, dark)) } else { device }
+}
+
+/// A window that hosts the pane: the main window, and each pop-out for its own device. Its
+/// state holds the pane's [`Model`] (on its [`crate::debug::Debug`]) and queues its actions for
+/// that window's API worker.
+pub trait Host: crate::debug::Queue {
+    /// Whether the window can take a thumbnail dropped on its device: the main window can (it
+    /// tracks the screen's rect); a pop-out doesn't yet.
+    const DRAG: bool;
+
+    fn camera(&mut self) -> &mut Model;
+
+    /// The device screen's rect in window points (the thumbnail drag's target).
+    fn screen(&self) -> [f32; 4];
+}
+
+impl Host for State {
+    const DRAG: bool = true;
+
+    fn camera(&mut self) -> &mut Model {
+        &mut self.debug.camera
+    }
+
+    fn screen(&self) -> [f32; 4] {
+        self.bezel.screen
+    }
+}
+
+impl Host for Window {
+    const DRAG: bool = false;
+
+    fn camera(&mut self) -> &mut Model {
+        &mut self.debug.camera
+    }
+
+    fn screen(&self) -> [f32; 4] {
+        [0.0; 4]
+    }
+}
+
+// ----- view -------------------------------------------------------------------------------------
+
+/// The element key of a source's tile.
+pub fn tile_key(id: &str) -> String {
+    format!("camera-source:{id}")
+}
+
+/// The element key of a source's thumbnail (the drag handle).
+pub fn thumb_key(id: &str) -> String {
+    format!("camera-thumb:{id}")
+}
+
+fn heading(title: &str, t: Theme) -> El {
+    text(title.to_owned()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
+}
+
+fn problem_color(dark: bool) -> Color {
+    tok::accent(2, dark)
+}
+
+/// What the pane draws from: its model, the device's platform and the theme's polarity.
+struct Env<'a> {
+    m: &'a Model,
+    android: bool,
+    dark: bool,
+}
+
+fn queue<S: Host>(op: Op) -> impl Fn(&mut S) + 'static {
+    move |s: &mut S| s.queue(Action::Debug(DebugAction::Camera(op.clone())))
+}
+
+/// Whether `id`'s last frame is drawn: a webcam's isn't once the permission is gone (the camera
+/// isn't open any more).
+fn shows_frame(m: &Model, id: &str) -> bool {
+    m.previews.has_frame(id) && (!id.starts_with("webcam:") || m.permission.allows())
+}
+
+/// A preview box of `w`×`h`: the source's frames, or a camera glyph (and why, when it failed)
+/// until there are some.
+fn preview(s: &Env, id: Option<&str>, w: f32, h: f32, t: Theme) -> El {
+    let p = &s.m.previews;
+    let frame = id.filter(|id| shows_frame(s.m, id)).and_then(|id| p.pixels(id));
+    let mut b = el().w(w).h(h).radius(radius::SM).fill(t.control_off);
+    match frame {
+        Some(px) => b = b.pixels_fit(px, SurfaceFit::Fill),
+        None => {
+            let why = id.and_then(|id| p.failure(id));
+            b = b.center().child(icon(&icons::CAMERA, 18.0).color(t.text_secondary.alpha(if why.is_some() { 0.4 } else { 0.7 })));
+            if let Some(why) = why {
+                b = b.help(why);
+            }
+        }
+    }
+    b
+}
+
+/// The permission banner: what blocks the previews and the button that fixes it.
+fn permission_banner<S: Host>(s: &Env, t: Theme) -> Option<El> {
+    let p = &s.m.permission;
+    if p.allows() {
+        return None;
+    }
+    let mut c = col().key("camera-permission").w_full().gap(6.0).padding(10.0).radius(radius::MD).fill(t.control_off);
+    c = c.child(
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(icon(&icons::ALERT, 15.0).color(problem_color(s.dark)))
+            .child(text(format!("Camera access: {}", p.status.replace('-', " "))).font(type_::LABEL).color(t.text)),
+    );
+    if let Some(fix) = &p.fix {
+        c = c.child(text(fix.clone()).key("camera-permission-fix").font(type_::LABEL).color(t.text_secondary).wrap());
+    }
+    let button = if p.status == "not-determined" {
+        icon_button("camera-allow", &icons::CAMERA, "Allow camera access", true, t, queue::<S>(Op::Allow))
+    } else {
+        icon_button("camera-open-settings", &icons::GLOBE, "Open Camera settings", true, t, queue::<S>(Op::OpenSettings))
+    };
+    Some(c.child(button.self_start()))
+}
+
+/// One camera of the device: its preview, the source it is linked to and its state.
+fn link_row<S: Host>(s: &Env, facing: Facing, t: Theme) -> El {
+    let m = s.m;
+    let link = m.link(facing);
+    let id = link.and_then(|l| preview_id(l.effective()));
+    let name = match link {
+        Some(l) if l.state == "off" || l.effective() == "none" => "Off".to_owned(),
+        Some(l) => l.name.clone().unwrap_or_else(|| display(m, l.effective())),
+        None => "Not linked".to_owned(),
+    };
+    let mut info =
+        col().grow(1.0).min_w(0.0).gap(1.0).child(text(facing.label()).font(type_::LABEL).color(t.text)).child(
+            text(name).key(format!("camera-link-name-{}", facing.id())).font(type_::MONO_CAPTION).color(t.text_secondary).truncate(),
+        );
+    if let Some(l) = link {
+        let color = if l.problem() { problem_color(s.dark) } else { t.text_secondary };
+        info =
+            info.child(text(l.state.clone()).key(format!("camera-link-state-{}", facing.id())).font(type_::LABEL).color(color).truncate());
+    }
+    let mut r = row()
+        .key(format!("camera-link-{}", facing.id()))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(preview(s, id.as_deref(), 72.0, 45.0, t).key(format!("camera-link-preview-{}", facing.id())))
+        .child(info);
+    if link.is_some_and(|l| l.state != "off") {
+        r = r.child(icon_button(
+            format!("camera-unlink-{}", facing.id()),
+            &icons::CLOSE,
+            &format!("Unlink {}", facing.label()),
+            false,
+            t,
+            queue::<S>(Op::Unlink(facing)),
+        ));
+    }
+    if let Some(fix) = link.and_then(|l| l.fix.as_ref()) {
+        r = r.help(fix.clone());
+    }
+    r
+}
+
+/// A source's name for people: the catalog's, else the id.
+fn display(m: &Model, id: &str) -> String {
+    m.sources.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone())
+}
+
+/// The switch that names which camera a pressed source links to.
+fn target_switch<S: Host>(s: &Env, t: Theme) -> El {
+    let mut r = row().key("camera-target").gap(4.0).center_y().child(text("Link to").font(type_::LABEL).color(t.text_secondary));
+    for f in Facing::ALL {
+        let on = s.m.target == f;
+        r = r.child(
+            row()
+                .key(format!("camera-target-{}", f.id()))
+                .role("button")
+                .label(f.label())
+                .checked(on)
+                .h(24.0)
+                .px(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if on { tok::accent(0, s.dark) } else { t.control_off })
+                .on_press(move |s: &mut S| s.camera().target = f)
+                .child(text(f.label()).font(type_::LABEL).color(t.text)),
+        );
+    }
+    r
+}
+
+/// One source of the catalog: its thumbnail, which is also what is dragged onto the device, and
+/// its caption, which links it.
+fn tile<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
+    let m = s.m;
+    let used = m.used_by(&src.id);
+    let (id, name) = (src.id.clone(), src.name.clone());
+    let (layout_id, drag_id, drag_name) = (id.clone(), id.clone(), name.clone());
+    let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t)
+        .key(thumb_key(&src.id))
+        .help(if S::DRAG { format!("{name}: drag onto the device to link its back camera") } else { name.clone() })
+        .on_layout(move |s: &mut S, r: [f32; 4]| s.camera().laid_out(&layout_id, r))
+        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_thumb_drag(s, &drag_id, &drag_name, d, tx));
+    let mut caption = row()
+        .key(format!("camera-link-source:{}", src.id))
+        .role("button")
+        .label(format!("Link {} to {}", src.name, m.target.label()))
+        .help(if src.detail.is_empty() {
+            format!("Link {} to the {} camera", src.name, m.target.label())
+        } else {
+            format!("{}: {}", src.name, src.detail)
+        })
+        .w_full()
+        .h(24.0)
+        .px(2.0)
+        .gap(4.0)
+        .center_y()
+        .radius(radius::SM)
+        .hover(t.hover)
+        .on_press(queue::<S>(Op::Link { facing: m.target, source: id }))
+        .child(text(name).font(type_::LABEL).color(t.text).grow(1.0).min_w(0.0).truncate());
+    if src.is_virtual {
+        caption = caption.child(text("virtual").key(format!("camera-virtual:{}", src.id)).font(type_::LABEL).color(t.text_secondary));
+    }
+    if !used.is_empty() {
+        caption = caption.child(text(used.join(" + ")).font(type_::LABEL).color(tok::accent(0, s.dark)));
+    }
+    col().key(tile_key(&src.id)).w(TILE_W).gap(3.0).child(thumb).child(caption)
+}
+
+/// The pane's body for `device`: the permission, its two cameras, and the catalog. Every press
+/// queues a [`DebugAction::Camera`] the window performs for the device on the stage.
+pub fn view<S: Host>(m: &Model, device: &DeviceInfo, dark: bool, t: Theme) -> El {
+    body::<S>(&Env { m, android: device.platform == Platform::Android, dark }, t)
+}
+
+/// The main window's Camera pane: its header (with the busy mark and reload) over [`view`], or
+/// what it needs when no device is running.
+pub fn main_body(s: &State, why_empty: Option<String>, t: Theme) -> El {
+    let (Some(d), None) = (s.selected_info(), why_empty.as_ref()) else {
+        return no_device(PaneId::Camera, why_empty.as_deref().unwrap_or("Select a running device to link its cameras here"), t);
+    };
+    col()
+        .key("camera-pane")
+        .w_full()
+        .gap(6.0)
+        .child(header(PaneId::Camera, crate::debug::view_trailing::<State>(&s.debug, t), t))
+        .child(view::<State>(&s.debug.camera, d, s.dark, t))
+}
+
+/// A pop-out's Camera pane, for its own device: the same view, on the window's own model. Its
+/// device's screen isn't tracked in a pop-out, so a thumbnail can't be dragged onto it there:
+/// pressing a caption links it, and a file dropped on the device still does.
+pub fn popout_body(w: &Window, t: Theme) -> El {
+    let Some(d) = w.device.as_ref().filter(|d| !d.stopped()) else {
+        return no_device(PaneId::Camera, "Its device stopped: boot it to link its cameras", t);
+    };
+    col()
+        .key("camera-pane")
+        .w_full()
+        .gap(6.0)
+        .child(header(PaneId::Camera, crate::debug::view_trailing::<Window>(&w.debug, t), t))
+        .child(view::<Window>(&w.debug.camera, &d.info, true, t))
+}
+
+fn body<S: Host>(s: &Env, t: Theme) -> El {
+    let m = s.m;
+    let mut c = col().key("panel-camera").w_full().gap(8.0);
+    c = c.children(permission_banner::<S>(s, t));
+    c = c.child(heading("THIS DEVICE", t));
+    c = c.child(link_row::<S>(s, Facing::Back, t)).child(link_row::<S>(s, Facing::Front, t));
+    if s.android {
+        c = c.child(
+            text("An unlinked camera is the AVD's own (config.ini hw.camera.*).")
+                .key("camera-android-note")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
+        );
+    } else {
+        c = c.child(
+            text("An iOS device's back and front cameras read one feed: linking either links both.")
+                .key("camera-ios-note")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap(),
+        );
+    }
+    if let Some(note) = &m.note {
+        c = c.child(text(note.clone()).key("camera-note").font(type_::LABEL).color(t.text_secondary).wrap());
+    }
+    if let Some(e) = &m.error {
+        c = c.child(text(e.clone()).key("camera-error").font(type_::LABEL).color(problem_color(s.dark)).wrap());
+    }
+    // A listing that failed says so and can be asked again; a loaded catalog stays under it.
+    for (key, what, why) in [
+        ("camera-sources-failed", "The cameras couldn't be listed", &m.sources_error),
+        ("camera-links-failed", "This device's links couldn't be read", &m.links_error),
+    ] {
+        if let Some(e) = why {
+            c = c.child(text(format!("{what}: {e}")).key(key).font(type_::LABEL).color(problem_color(s.dark)).wrap());
+        }
+    }
+    if m.sources_error.is_some() || m.links_error.is_some() {
+        c = c.child(icon_button("camera-retry", &icons::REFRESH, "Retry", true, t, queue::<S>(Op::Retry)).self_start());
+    }
+    c = c.child(heading(&format!("SOURCES ({})", m.sources.len()), t)).child(target_switch::<S>(s, t));
+    c = c.child(
+        text(if S::DRAG {
+            "Drag a source onto the device to link its back camera, or drop an image or a movie file there."
+        } else {
+            "Press a source's name to link it, or drop an image or a movie file on the device."
+        })
+        .key("camera-hint")
+        .font(type_::LABEL)
+        .color(t.text_secondary)
+        .wrap(),
+    );
+    if let Some(e) = &m.cameras_error {
+        c = c.child(
+            text(format!("The host's cameras couldn't be listed: {e}"))
+                .key("camera-sources-error")
+                .font(type_::LABEL)
+                .color(problem_color(s.dark))
+                .wrap(),
+        );
+    }
+    if !m.loaded && m.sources_error.is_some() {
+        return c;
+    }
+    if !m.loaded {
+        return c.child(text("Loading cameras…").key("camera-loading").font(type_::BODY).color(t.text_secondary));
+    }
+    let mut grid = row().key("camera-sources").w_full().gap(6.0).flex_wrap();
+    for src in &m.sources {
+        grid = grid.child(tile::<S>(s, src, t));
+    }
+    c.child(grid)
+}
+
+// ----- scenes -----------------------------------------------------------------------------------
+
+/// A gradient frame for a headless scene's preview: each source its own hue.
+pub fn demo_frame(seed: u32) -> Vec<u8> {
+    let (w, h) = SIZE;
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let r = ((x * 255 / w) + seed * 53) % 256;
+            let g = ((y * 255 / h) + seed * 97) % 256;
+            let b = (255 - (x + y) * 255 / (w + h) + seed * 29) % 256;
+            px.extend([r as u8, g as u8, b as u8, 255]);
+        }
+    }
+    px
+}
+
+/// Fills `m` as the scene shows it: the host's webcams, a virtual camera and the test card, with
+/// the back camera linked to the virtual one and the front to the built-in webcam.
+pub fn demo(m: &mut Model) {
+    let host = |id: &str, name: &str, is_virtual: bool, detail: &str| Source {
+        id: id.into(),
+        name: name.into(),
+        is_virtual,
+        detail: detail.into(),
+    };
+    m.sources = vec![
+        host("webcam:0x1424000005ac8600", "FaceTime HD Camera", false, "Apple Inc."),
+        host("webcam:obs-virtual-camera", "OBS Virtual Camera", true, ""),
+        host("webcam:0x8020000046d085c", "Logitech BRIO", false, "Logitech"),
+        host("pattern:testcard", "Test card", false, "colour bars, a moving marker, the frame number"),
+        host("qr:hello", "QR code", false, "a QR code of the text"),
+    ];
+    m.permission = Permission { status: "authorized".into(), fix: None };
+    m.loaded = true;
+    let link = |facing: &str, source: &str, name: &str| Link {
+        facing: facing.into(),
+        source: source.into(),
+        name: Some(name.into()),
+        live: None,
+        state: "linked".into(),
+        fix: None,
+    };
+    m.links = vec![
+        link("back", "webcam:obs-virtual-camera", "OBS Virtual Camera"),
+        link("front", "webcam:0x1424000005ac8600", "FaceTime HD Camera"),
+    ];
+    for (i, s) in m.sources.iter().enumerate() {
+        m.previews.paint(&s.id, SIZE, demo_frame(i as u32 + 1));
+    }
+}
+
+/// `camera-blocked`: the iPhone's Camera pane while the host camera permission is denied: no
+/// webcam is previewed, the banner says how to fix it. (`pane-camera`, `-light`, `-android` and
+/// `-android-light` are the sidebar's.)
+pub fn blocked_scene(s: &mut State) {
+    crate::sidebar::scene(s, PaneId::Camera, false, true);
+    let m = &mut s.debug.camera;
+    m.permission = Permission { status: "denied".into(), fix: sim_camera::Authorization::Denied.fix().map(str::to_owned) };
+    m.error = Some("camera_link: the host camera permission is denied".into());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicUsize;
+
+    use rune::{Env, Runtime};
+    use serde_json::json;
+    use sim_camera::{CameraFrame, Opener, Source as FrameSource, Tick, synth};
+
+    use super::*;
+
+    /// What `camera_sources` answers on a Mac with a webcam, OBS and a denied permission or not.
+    fn catalog(status: &str) -> Value {
+        json!({
+            "permission": {"status": status, "fix": if status == "authorized" { Value::Null } else { json!("allow it in System Settings") }},
+            "sources": [
+                {"source": "webcam:cam0", "name": "FaceTime HD Camera", "kind": "built-in", "virtual": false, "manufacturer": "Apple Inc."},
+                {"source": "webcam:obs", "name": "OBS Virtual Camera", "kind": "virtual", "virtual": true, "manufacturer": null},
+                {"source": "pattern:testcard", "name": "pattern", "kind": "synthetic", "virtual": false, "description": "colour bars", "supported": true},
+                {"source": "qr:hello", "name": "qr", "kind": "synthetic", "virtual": false, "description": "a QR code", "supported": true},
+                {"source": "image:/path/to/photo.jpg", "name": "image", "kind": "synthetic", "virtual": false, "description": "a still", "supported": true},
+                {"source": "video:/path/to/clip.mp4", "name": "video", "kind": "synthetic", "virtual": false, "description": "a movie", "supported": false}
+            ]
+        })
+    }
+
+    fn link_rows() -> Value {
+        json!([
+            {"device": "A1", "platform": "ios", "facing": "back", "source": "webcam:obs", "name": "OBS Virtual Camera", "state": "linked"},
+            {"device": "A1", "platform": "ios", "facing": "front", "source": "webcam:cam0", "name": "FaceTime HD Camera", "state": "permission missing", "fix": "allow it"},
+            {"device": "B2", "platform": "android", "facing": "back", "source": "pattern:testcard", "state": "saved"}
+        ])
+    }
+
+    fn model(status: &str) -> Model {
+        let mut m = Model::default();
+        m.set_sources(&catalog(status));
+        m.set_links(&link_rows(), "A1");
+        m
+    }
+
+    #[test]
+    fn the_catalog_lists_what_a_thumbnail_can_show() {
+        let m = model("authorized");
+        let ids: Vec<&str> = m.sources.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["webcam:cam0", "webcam:obs", "pattern:testcard", "qr:hello"],
+            "no file kinds (they need a path), none this build can't serve"
+        );
+        assert_eq!(m.sources[2].name, "Test card");
+        assert!(m.sources[1].is_virtual && !m.sources[0].is_virtual);
+        assert_eq!(m.sources[0].detail, "Apple Inc.");
+        assert!(m.loaded && m.permission.allows());
+        let denied = model("denied");
+        assert!(!denied.permission.allows() && denied.permission.fix.is_some());
+        assert!(!model("not-determined").permission.allows());
+        assert!(model("not-required").permission.allows() && model("unknown").permission.allows());
+        let (none, permission, error) =
+            parse_sources(&json!({"permission": {"status": "authorized"}, "sources": [], "cameras_error": "no AVFoundation"}));
+        assert!(none.is_empty() && permission.allows());
+        assert_eq!(error.as_deref(), Some("no AVFoundation"));
+    }
+
+    #[test]
+    fn links_are_the_selected_devices() {
+        let m = model("authorized");
+        assert_eq!(m.links.len(), 2, "B2's link isn't A1's");
+        let back = m.link(Facing::Back).expect("back");
+        assert_eq!((back.source.as_str(), back.name.as_deref(), back.state.as_str()), ("webcam:obs", Some("OBS Virtual Camera"), "linked"));
+        assert!(!back.problem());
+        let front = m.link(Facing::Front).expect("front");
+        assert!(front.problem() && front.fix.as_deref() == Some("allow it"), "permission missing is a problem with its fix");
+        assert_eq!(parse_links(&link_rows(), "B2").len(), 1);
+        // A link call's answer has the device's links and none for the other cameras.
+        assert!(parse_links(&json!([]), "A1").is_empty() && parse_links(&Value::Null, "A1").is_empty());
+        assert_eq!(m.used_by("webcam:obs"), ["Back"]);
+        assert_eq!(m.used_by("webcam:cam0"), ["Front"]);
+        assert!(m.used_by("pattern:testcard").is_empty());
+    }
+
+    #[test]
+    fn a_link_previews_what_the_device_shows() {
+        assert_eq!(preview_id("webcam:obs").as_deref(), Some("webcam:obs"));
+        assert_eq!(preview_id("pattern:testcard").as_deref(), Some("pattern:testcard"));
+        assert_eq!(preview_id("emulated").as_deref(), Some("pattern:testcard"), "the AVD's own camera is the test card");
+        assert_eq!(preview_id("none"), None, "off");
+        assert_eq!(preview_id("device:booted"), None, "another device's screen is served by the simee server");
+        assert_eq!(preview_id("bogus:thing"), None);
+        let mut link = model("authorized").links[0].clone();
+        link.live = Some("pattern:testcard".into());
+        assert_eq!(link.effective(), "pattern:testcard", "what the running device shows wins over what is saved");
+    }
+
+    fn want(id: &str, fps: u32) -> Want {
+        Want { id: id.into(), fps }
+    }
+
+    /// The previews cost: nothing hidden, a frame a second for a thumbnail, the linked sources
+    /// faster, no webcam without the permission.
+    #[test]
+    fn previews_capture_only_what_is_shown_and_allowed() {
+        let m = model("authorized");
+        assert!(m.wants(false).is_empty(), "hidden: every camera released");
+        let wants = m.wants(true);
+        assert_eq!(
+            wants,
+            [
+                want("webcam:obs", LINKED_FPS),
+                want("webcam:cam0", LINKED_FPS),
+                want("pattern:testcard", IDLE_FPS),
+                want("qr:hello", IDLE_FPS)
+            ]
+        );
+        assert_eq!(IDLE_FPS, 1, "one small frame per second per idle thumbnail (#324)");
+        let denied = model("denied");
+        assert_eq!(
+            denied.wants(true),
+            [want("pattern:testcard", IDLE_FPS), want("qr:hello", IDLE_FPS)],
+            "synthetic previews need no permission; webcams do"
+        );
+        // A linked source the catalog doesn't list (a dropped file) previews too; one camera on
+        // another device's screen doesn't.
+        let mut m = model("authorized");
+        m.set_links(
+            &json!([
+                {"device": "A1", "facing": "back", "source": "qr:Wi-Fi", "state": "linked"},
+                {"device": "A1", "facing": "front", "source": "device:booted", "state": "linked"}
+            ]),
+            "A1",
+        );
+        assert_eq!(m.wants(true).first(), Some(&want("qr:Wi-Fi", LINKED_FPS)));
+        assert!(m.wants(true).iter().all(|w| !w.id.starts_with("device:")));
+        // The same source on both cameras and as a tile is one capture, at the fastest rate.
+        let mut m = model("authorized");
+        m.set_links(&json!([{"device": "A1", "facing": "back", "source": "qr:hello", "state": "linked"}]), "A1");
+        assert_eq!(m.wants(true).iter().filter(|w| w.id == "qr:hello").collect::<Vec<_>>(), [&want("qr:hello", LINKED_FPS)]);
+    }
+
+    #[test]
+    fn a_drop_needs_a_drag_that_ends_on_the_screen() {
+        let screen = [100.0, 50.0, 200.0, 400.0];
+        assert!(dropped_on(screen, (150.0, 100.0), 80.0, false));
+        assert!(!dropped_on(screen, (150.0, 100.0), 2.0, false), "a press is not a drag");
+        assert!(!dropped_on(screen, (150.0, 100.0), 80.0, true), "cancelled");
+        assert!(!dropped_on(screen, (50.0, 100.0), 80.0, false), "left of it");
+        assert!(!dropped_on(screen, (150.0, 460.0), 80.0, false), "below it");
+        assert!(!dropped_on([0.0; 4], (0.0, 0.0), 80.0, false), "no screen laid out yet");
+    }
+
+    #[test]
+    fn a_dropped_file_links_by_its_kind() {
+        let image = file_source(&PathBuf::from("/Users/x/Pictures/Photo One.JPG"));
+        assert_eq!(image.as_deref(), Some("image:/Users/x/Pictures/Photo One.JPG"));
+        assert_eq!(file_source(&PathBuf::from("/tmp/a.png")).as_deref(), Some("image:/tmp/a.png"));
+        assert_eq!(file_source(&PathBuf::from("/tmp/notes.txt")), None);
+        assert_eq!(file_source(&PathBuf::from("/tmp/noext")), None);
+        let video = file_source(&PathBuf::from("/tmp/clip.mov"));
+        assert_eq!(video.is_some(), cfg!(target_os = "macos"), "movies decode with AVFoundation");
+    }
+
+    // ----- the capture thread, over a fake hub -------------------------------------------------
+
+    #[derive(Default)]
+    struct Counts {
+        opened: AtomicUsize,
+        dropped: AtomicUsize,
+        /// Frames drawn for the webcam, and for every other source.
+        cam_frames: AtomicUsize,
+        other_frames: AtomicUsize,
+    }
+
+    struct Counting(Box<dyn FrameSource>, Arc<Counts>, bool);
+
+    impl FrameSource for Counting {
+        fn frame(&mut self, spec: FrameSpec, tick: Tick) -> sim_camera::Result<CameraFrame> {
+            let frames = if self.2 { &self.1.cam_frames } else { &self.1.other_frames };
+            frames.fetch_add(1, Ordering::SeqCst);
+            self.0.frame(spec, tick)
+        }
+
+        fn synthetic(&self) -> bool {
+            self.0.synthetic()
+        }
+    }
+
+    impl Drop for Counting {
+        fn drop(&mut self) {
+            self.1.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct Fake(Arc<Counts>);
+
+    impl Opener for Fake {
+        fn open(&self, source: &SourceSpec, _: FrameSpec) -> sim_camera::Result<Box<dyn FrameSource>> {
+            let inner = match source {
+                SourceSpec::Webcam(id) if id == "unplugged" => return Err(sim_camera::Error::Missing("no such camera".into())),
+                SourceSpec::Webcam(_) => synth::open(&SourceSpec::parse("pattern:testcard")?)?,
+                other => synth::open(other)?,
+            };
+            self.0.opened.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Counting(inner, self.0.clone(), matches!(source, SourceSpec::Webcam(_)))))
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn started() -> (Previews, Arc<Counts>, Arc<AtomicUsize>) {
+        let (counts, wakes) = (Arc::new(Counts::default()), Arc::new(AtomicUsize::new(0)));
+        let (c, w) = (counts.clone(), wakes.clone());
+        let mut p = Previews::default();
+        p.start_with(
+            move || Hub::new(Fake(c)),
+            Arc::new(move || {
+                w.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        (p, counts, wakes)
+    }
+
+    #[test]
+    fn frames_reach_a_sources_pixels_and_stopping_releases_it() {
+        let (mut p, counts, _) = started();
+        assert!(p.running());
+        p.set(&[want("webcam:cam0", 5), want("qr:hello", 1)]);
+        wait_until("both previews' first frames", || p.has_frame("webcam:cam0") && p.has_frame("qr:hello"));
+        assert_eq!(p.pixels("qr:hello").map(Pixels::size), Some(SIZE), "captured at the preview size");
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 2);
+        // The same set again asks for nothing. A new rate subscribes before it lets the old
+        // subscription go, so the hub keeps the capture: nothing is closed or reopened, and the
+        // source speeds up from 1 to 5 frames a second.
+        p.set(&[want("webcam:cam0", 5), want("qr:hello", 1)]);
+        wait_until("a first qr frame", || counts.other_frames.load(Ordering::SeqCst) >= 1);
+        let before = counts.other_frames.load(Ordering::SeqCst);
+        p.set(&[want("webcam:cam0", 5), want("qr:hello", 5)]);
+        let start = Instant::now();
+        wait_until("four more qr frames", || counts.other_frames.load(Ordering::SeqCst) >= before + 4);
+        assert!(start.elapsed() < Duration::from_millis(2500), "at 1 frame a second four frames would take 4 s: {:?}", start.elapsed());
+        assert_eq!(
+            (counts.opened.load(Ordering::SeqCst), counts.dropped.load(Ordering::SeqCst)),
+            (2, 0),
+            "no capture was closed and reopened"
+        );
+        assert!(p.has_frame("qr:hello") && p.has_frame("webcam:cam0"));
+        // Showing nothing releases every camera.
+        p.set(&[]);
+        wait_until("every capture dropped", || {
+            let opened = counts.opened.load(Ordering::SeqCst);
+            opened >= 2 && counts.dropped.load(Ordering::SeqCst) == opened
+        });
+        assert!(p.failure("webcam:cam0").is_none());
+    }
+
+    #[test]
+    fn a_source_that_cannot_open_says_why_and_wakes_the_window() {
+        let (mut p, counts, wakes) = started();
+        p.set(&[want("webcam:unplugged", 1), want("pattern:testcard", 1)]);
+        wait_until("the failure", || p.failure("webcam:unplugged").is_some());
+        assert!(p.failure("webcam:unplugged").is_some_and(|w| w.contains("no such camera")), "{:?}", p.failure("webcam:unplugged"));
+        assert!(wakes.load(Ordering::SeqCst) >= 1, "the window redraws to show it");
+        wait_until("the other preview still runs", || p.has_frame("pattern:testcard"));
+        assert!(!p.has_frame("webcam:unplugged"));
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 1);
+        // A source id the hub can't parse fails too, without a thread panic.
+        p.set(&[want("nonsense:x", 1)]);
+        wait_until("the parse failure", || p.failure("nonsense:x").is_some());
+    }
+
+    #[test]
+    fn nothing_opens_until_something_is_wanted() {
+        let (mut p, counts, _) = started();
+        p.set(&[]);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 0);
+        let mut headless = Previews::default();
+        headless.set(&[want("qr:hello", 1)]);
+        assert!(!headless.running() && !headless.has_frame("qr:hello"), "a headless scene captures nothing");
+    }
+
+    // ----- the section, in the window ----------------------------------------------------------
+
+    /// The sidebar's `pane-camera` and `pane-camera-android` scenes, dark.
+    fn scene(s: &mut State) {
+        crate::sidebar::scene(s, PaneId::Camera, false, true);
+    }
+
+    fn android_scene(s: &mut State) {
+        crate::sidebar::scene(s, PaneId::Camera, true, true);
+    }
+
+    fn runtime(scene: fn(&mut State)) -> Runtime<State> {
+        let mut s = crate::init();
+        scene(&mut s);
+        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 870.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn queued(rt: &mut Runtime<State>) -> Vec<Action> {
+        std::mem::take(&mut rt.state.actions)
+    }
+
+    fn link(facing: Facing, source: &str) -> Action {
+        Action::Debug(DebugAction::Camera(Op::Link { facing, source: source.into() }))
+    }
+
+    const OBS: &str = "webcam:obs-virtual-camera";
+
+    /// The same keys on both platforms (the owner's rule): the cameras, each source's tile with
+    /// its thumbnail and caption, the virtual badge; only the note under the cameras differs.
+    #[test]
+    fn the_section_is_the_same_on_ios_and_android() {
+        let mut keys = Vec::new();
+        for (scene, note, other) in
+            [(scene as fn(&mut State), "camera-ios-note", "camera-android-note"), (android_scene, "camera-android-note", "camera-ios-note")]
+        {
+            let rt = runtime(scene);
+            for key in [
+                "panel-camera",
+                "camera-link-back",
+                "camera-link-front",
+                "camera-link-name-back",
+                "camera-link-state-front",
+                "camera-unlink-back",
+                "camera-unlink-front",
+                "camera-target-back",
+                "camera-target-front",
+                "camera-target-both",
+                "camera-hint",
+                "camera-sources",
+                "camera-virtual:webcam:obs-virtual-camera",
+                "camera-pane",
+                "sidebar-tab-camera",
+            ] {
+                assert!(rt.find(key).is_some(), "{key} rendered");
+            }
+            for src in ["webcam:0x1424000005ac8600", OBS, "webcam:0x8020000046d085c", "pattern:testcard", "qr:hello"] {
+                for k in [tile_key(src), thumb_key(src), format!("camera-link-source:{src}")] {
+                    assert!(rt.find(&k).is_some(), "{k} rendered");
+                }
+            }
+            assert!(rt.find(note).is_some() && rt.find(other).is_none(), "{note} only");
+            assert!(rt.find("camera-permission").is_none() && rt.find("camera-error").is_none());
+            keys.push(
+                rt.elements()
+                    .into_iter()
+                    .filter_map(|e| e.key)
+                    .filter(|k| k.starts_with("camera-") && !k.ends_with("-note"))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(keys[0], keys[1], "one section, both platforms");
+    }
+
+    /// The pane is one row in the sidebar's registry and a `PaneId`, with a pop-out body (#662): a
+    /// tab like the others, its body in the right panel, the canvas the device's alone.
+    #[test]
+    fn camera_is_a_sidebar_pane_with_a_popout_body() {
+        use crate::sidebar::{PANES, PaneId};
+        assert_eq!(PaneId::named("camera"), Some(PaneId::Camera));
+        let reg = PaneId::Camera.pane();
+        assert!(
+            (reg.id, reg.name, reg.pane) == ("camera", "Camera", PaneId::Camera) && reg.popout.is_some(),
+            "one row, with its pop-out body"
+        );
+        assert!(std::ptr::eq(reg, &PANES[PaneId::ALL.len() - 1]), "the last row");
+        assert_eq!(PaneId::Camera.digit(), None, "the tenth pane has no digit chord");
+        let rt = runtime(scene);
+        assert!(rt.find("sidebar-tab-camera").is_some(), "its tab is on the bar (selected, so it is named)");
+        assert!(rt.find("panel-camera").is_some() && rt.find("camera-pane").is_some());
+        let host = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("pane-host")).expect("the pane host").target;
+        let inside = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("panel-camera")).expect("pane").target;
+        assert!(inside[0] >= host[0] && inside[0] < host[0] + host[2], "in the right sidebar, not the canvas");
+        assert!(rt.find("split").is_none() && rt.find("camera-pane-toggle").is_none(), "no collapsing block: the tab is the switch");
+        // Another pane selected: no camera body.
+        let rt = runtime(|s| {
+            scene(s);
+            s.prefs.current.pane = Some(PaneId::Tools);
+        });
+        assert!(rt.find("panel-camera").is_none());
+        // No device on the stage: it says so.
+        let rt = runtime(|s| {
+            scene(s);
+            s.selected = None;
+        });
+        assert!(rt.find("pane-no-device").is_some() && rt.find("panel-camera").is_none());
+    }
+
+    /// A pop-out's sidebar hosts it for its own device: the same view on the window's own model,
+    /// and its data loads while the pane is selected, open and the window on screen.
+    #[test]
+    fn a_popout_hosts_the_pane_for_its_own_device() {
+        use crate::sidebar::{PaneId, Popout};
+        let mut w = Window::default();
+        w.panel = Popout { open: true, pane: PaneId::Camera };
+        assert_eq!(w.loading(), Some(PaneId::Camera), "the pane its sidebar shows loads");
+        w.panel.open = false;
+        assert_eq!(w.loading(), None, "a closed sidebar loads nothing");
+        // With no device it says so, and builds.
+        let _ = popout_body(&w, rune::tok::theme(true));
+    }
+
+    #[test]
+    fn pressing_a_source_links_the_camera_the_switch_names() {
+        let mut rt = runtime(scene);
+        press(&mut rt, &format!("camera-link-source:{OBS}"));
+        assert_eq!(queued(&mut rt), [link(Facing::Back, OBS)], "back is the default");
+        press(&mut rt, "camera-target-front");
+        assert_eq!(rt.state.debug.camera.target, Facing::Front, "the switch is the section's own state");
+        press(&mut rt, "camera-link-source:webcam:0x8020000046d085c");
+        press(&mut rt, "camera-target-both");
+        press(&mut rt, "camera-link-source:pattern:testcard");
+        assert_eq!(queued(&mut rt), [link(Facing::Front, "webcam:0x8020000046d085c"), link(Facing::Both, "pattern:testcard")]);
+        press(&mut rt, "camera-unlink-front");
+        press(&mut rt, "camera-unlink-back");
+        assert_eq!(
+            queued(&mut rt),
+            [Action::Debug(DebugAction::Camera(Op::Unlink(Facing::Front))), Action::Debug(DebugAction::Camera(Op::Unlink(Facing::Back)))]
+        );
+    }
+
+    #[test]
+    fn a_camera_with_no_link_has_no_unlink_and_says_so() {
+        let mut rt = runtime(|s| {
+            scene(s);
+            s.debug.camera.links.clear();
+        });
+        assert!(rt.find("camera-unlink-back").is_none() && rt.find("camera-unlink-front").is_none());
+        assert!(rt.find("camera-link-name-back").is_some() && rt.find("camera-link-state-back").is_none());
+        press(&mut rt, "camera-link-source:pattern:testcard");
+        assert_eq!(queued(&mut rt), [link(Facing::Back, "pattern:testcard")]);
+    }
+
+    /// Dragging a webcam's thumbnail onto the device links its back camera (#324); a drag that
+    /// ends elsewhere, a cancelled one and a mere click link nothing.
+    #[test]
+    fn dragging_a_source_onto_the_device_links_its_back_camera() {
+        for scene in [scene as fn(&mut State), android_scene] {
+            let mut rt = runtime(scene);
+            let thumb = thumb_key("webcam:0x8020000046d085c");
+            let (tx, ty) = rt.find(&thumb).expect("thumbnail");
+            let ([sx, sy, sw, sh], _) = rt.presented("device-screen").expect("device drawn");
+            let (cx, cy) = (sx + sw / 2.0, sy + sh / 2.0);
+            rt.pointer_down(tx, ty);
+            rt.frame(1.0 / 60.0);
+            rt.pointer_move((tx + cx) / 2.0, (ty + cy) / 2.0);
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.debug.camera.dragging.is_some() && !rt.state.debug.camera.over_device, "on its way, not over the device yet");
+            rt.pointer_move(cx, cy);
+            rt.frame(1.0 / 60.0);
+            let dragging = rt.state.debug.camera.dragging.clone().expect("dragging");
+            assert_eq!(dragging.source, "webcam:0x8020000046d085c");
+            assert!(
+                (dragging.at.0 - cx).abs() < 2.0 && (dragging.at.1 - cy).abs() < 2.0,
+                "the pointer in window points: {:?}",
+                dragging.at
+            );
+            assert!(rt.state.debug.camera.over_device, "the device lights up under the pointer");
+            rt.pointer_up(cx, cy);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(queued(&mut rt), [link(Facing::Back, "webcam:0x8020000046d085c")]);
+            assert!(rt.state.debug.camera.dragging.is_none() && !rt.state.debug.camera.over_device);
+
+            // Released off the device, in the panel.
+            rt.pointer_down(tx, ty);
+            rt.pointer_move(tx + 30.0, ty + 30.0);
+            rt.pointer_up(tx + 30.0, ty + 30.0);
+            rt.frame(1.0 / 60.0);
+            // A click on the thumbnail.
+            rt.pointer_down(tx, ty);
+            rt.pointer_up(tx, ty);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(queued(&mut rt), [], "neither is a link");
+        }
+    }
+
+    /// An image or a movie dropped on the device from another app links its back camera; any
+    /// other file is refused, and the device is outlined while an acceptable file is over it.
+    #[test]
+    fn dropping_a_file_on_the_device_links_its_back_camera() {
+        let mut rt = runtime(scene);
+        let ([sx, sy, sw, sh], _) = rt.presented("device-screen").expect("device drawn");
+        let at = (sx + sw / 2.0, sy + sh / 2.0);
+        rt.drag_files(vec![PathBuf::from("/tmp/photo.png")], Some(at));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.debug.camera.over_device, "outlined while the file is over it");
+        rt.drop_files(vec![PathBuf::from("/tmp/photo.png")], Some(at));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(queued(&mut rt), [link(Facing::Back, "image:/tmp/photo.png")]);
+        assert!(!rt.state.debug.camera.over_device);
+        rt.drag_files(vec![PathBuf::from("/tmp/notes.txt")], Some(at));
+        rt.frame(1.0 / 60.0);
+        rt.drop_files(vec![PathBuf::from("/tmp/notes.txt")], Some(at));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(queued(&mut rt), [], "a text file isn't a camera source");
+    }
+
+    #[test]
+    fn a_blocked_permission_is_a_banner_with_its_fix_and_no_webcam_preview() {
+        let mut rt = runtime(blocked_scene);
+        assert!(rt.find("camera-permission").is_some() && rt.find("camera-permission-fix").is_some());
+        assert!(rt.find("camera-error").is_some(), "the failed call's error is under the cameras");
+        assert!(rt.find("camera-allow").is_none(), "denied can't be asked again from the app");
+        let m = &rt.state.debug.camera;
+        assert!(m.previews.has_frame(OBS), "the scene had drawn a frame");
+        assert!(!shows_frame(m, OBS) && shows_frame(m, "pattern:testcard"), "no webcam frame while the permission blocks it");
+        press(&mut rt, "camera-open-settings");
+        assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::OpenSettings))]);
+        assert!(rt.state.debug.camera.wants(true).iter().all(|w| !w.id.starts_with("webcam:")));
+        // Not asked yet: the one explicit prompt.
+        let mut rt = runtime(|s| {
+            scene(s);
+            s.debug.camera.permission = Permission { status: "not-determined".into(), fix: Some("ask".into()) };
+        });
+        assert!(rt.find("camera-open-settings").is_none());
+        press(&mut rt, "camera-allow");
+        assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::Allow))]);
+    }
+
+    #[test]
+    fn before_the_first_answer_the_pane_says_it_is_loading() {
+        let rt = runtime(|s| {
+            scene(s);
+            s.debug.camera = Model::default();
+        });
+        assert!(rt.find("camera-loading").is_some() && rt.find("camera-link-back").is_some());
+        assert!(rt.find("camera-sources").is_none());
+    }
+
+    /// A listing that fails shows its error with Retry, never "Loading cameras…" for good; a
+    /// failed links read says so too, and an answer clears each.
+    #[test]
+    fn a_failed_listing_says_so_and_can_be_retried() {
+        let mut rt = runtime(|s| {
+            scene(s);
+            s.debug.camera = Model::default();
+            s.debug.camera.sources_error = Some("AVFoundation isn't available".into());
+        });
+        assert!(rt.find("camera-loading").is_none(), "not loading any more");
+        assert!(rt.find("camera-sources-failed").is_some(), "the error is shown");
+        press(&mut rt, "camera-retry");
+        assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::Retry))]);
+        let mut m = model("authorized");
+        m.links_error = Some("the emulator's console isn't answering".into());
+        m.sources_error = Some("timed out".into());
+        m.set_sources(&catalog("authorized"));
+        assert!(m.sources_error.is_none() && m.links_error.is_some(), "a listing clears its own error");
+        m.set_links(&link_rows(), "A1");
+        assert!(m.links_error.is_none());
+        // A loaded catalog stays under a later failure of the refresh.
+        let rt = runtime(|s| {
+            scene(s);
+            s.debug.camera.links_error = Some("console down".into());
+        });
+        assert!(rt.find("camera-links-failed").is_some() && rt.find("camera-retry").is_some() && rt.find("camera-sources").is_some());
+    }
+
+    /// A refresh lists on opening, then every few seconds, and stops with the pane.
+    #[test]
+    fn the_refresh_lists_on_opening_then_every_few_seconds() {
+        let mut m = Model::default();
+        assert!(m.refresh_due(10.0), "opening lists");
+        assert!(!m.refresh_due(10.0 + REFRESH - 0.1));
+        assert!(m.refresh_due(10.0 + REFRESH));
+        assert!((m.next_refresh_in(10.0 + REFRESH) - REFRESH).abs() < 1e-9);
+        m.set_visible(false);
+        assert!(m.refresh_due(100.0), "after being hidden it lists afresh");
+    }
+
+    // ----- the pane's visibility ----------------------------------------------------------------
+
+    /// Capture runs only while the Camera pane is the one on screen in a visible window with a
+    /// device: another pane, a closed sidebar (no pane), a hidden or minimised window and no
+    /// device each release every camera, on every poll, with or without a device.
+    #[test]
+    fn captures_stop_whenever_the_pane_cannot_be_seen() {
+        use crate::debug::{Debug, DebugAction};
+        let (previews, counts, _) = started();
+        let mut d = Debug::default();
+        d.camera.previews = previews;
+        d.camera.set_sources(&catalog("authorized"));
+        d.camera.set_links(&link_rows(), "A1");
+        let released = |counts: &Counts, want_opened: usize| {
+            wait_until("every capture released", || {
+                counts.opened.load(Ordering::SeqCst) >= want_opened
+                    && counts.dropped.load(Ordering::SeqCst) == counts.opened.load(Ordering::SeqCst)
+            });
+        };
+        // Back on screen: all four sources open again.
+        let reopen = |d: &mut Debug, counts: &Counts, opened: usize| {
+            d.camera_tick(Some("A1"), true);
+            wait_until("reopened", || counts.opened.load(Ordering::SeqCst) >= opened + 4);
+            counts.opened.load(Ordering::SeqCst)
+        };
+        // Another pane on screen: nothing opens, whatever else is true.
+        d.pane = Some(PaneId::Tools);
+        d.camera_tick(Some("A1"), true);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(counts.opened.load(Ordering::SeqCst), 0, "another pane captures nothing");
+        // The Camera pane on screen: every source is captured.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        d.camera_tick(Some("A1"), true);
+        wait_until("the previews", || counts.opened.load(Ordering::SeqCst) >= 4 && d.camera.previews.has_frame("pattern:testcard"));
+        let opened = counts.opened.load(Ordering::SeqCst);
+        // No device on the stage (it stopped, or the selection moved to one that isn't running).
+        d.camera_tick(None, true);
+        released(&counts, opened);
+        let opened = reopen(&mut d, &counts, opened);
+        // A hidden or minimised window.
+        d.camera_tick(Some("A1"), false);
+        released(&counts, opened);
+        let opened = reopen(&mut d, &counts, opened);
+        // Another pane chosen, or the sidebar closed: `Showing` says so before the next tick.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Logs)));
+        released(&counts, opened);
+        d.camera_tick(Some("A1"), true);
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        let opened = reopen(&mut d, &counts, opened);
+        d.perform("A1", DebugAction::Showing(None));
+        released(&counts, opened);
+        d.camera_tick(Some("A1"), true);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(counts.opened.load(Ordering::SeqCst), opened, "a closed sidebar captures nothing");
+    }
+
+    /// The Debug step (`camera_tick`) turns the pane's visibility on only for the Camera pane in
+    /// a visible window with a device, and off in every other case.
+    #[test]
+    fn a_tick_shows_the_pane_only_when_it_could_be_seen() {
+        let mut d = crate::debug::Debug::default();
+        d.camera_tick(Some("A1"), true);
+        assert!(!d.camera.showing(), "another pane is on screen");
+        d.pane = Some(PaneId::Camera);
+        d.camera_tick(Some("A1"), true);
+        assert!(d.camera.showing());
+        d.camera_tick(Some("A1"), false);
+        assert!(!d.camera.showing(), "the window is hidden");
+        d.camera_tick(Some("A1"), true);
+        d.camera_tick(None, true);
+        assert!(!d.camera.showing(), "no device");
+        d.camera_tick(Some("A1"), true);
+        d.set_pane(Some(PaneId::Logs));
+        assert!(!d.camera.showing(), "another pane chosen");
+    }
+
+    #[test]
+    fn the_demo_scenes_draw_their_previews() {
+        let rt = runtime(scene);
+        let m = &rt.state.debug.camera;
+        assert!(m.sources.iter().all(|s| m.previews.has_frame(&s.id)), "every thumbnail has a frame");
+    }
+}

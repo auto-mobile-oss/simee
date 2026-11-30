@@ -1,9 +1,10 @@
 //! Pop-out windows: any running device leaves the main window for a native window of its own,
 //! sized to its screen, and comes back (#286).
 //!
-//! Pop out from the device list's context menu, the stage toolbar's pop-out button or ⌘⇧O; the
-//! main window then shows the next running device. Pop back in from the pop-out's toolbar, ⌘⇧O
-//! in it, or by closing it: closing returns the device to the main window, it never shuts it
+//! Pop out from the device's actions menu (Open In, on the stage's title or a list row's
+//! right-click, [`crate::device_menu`]) or ⌘⇧O; the main window then shows the next running
+//! device. Pop back in from the pop-out's toolbar, ⌘⇧O in it, Open In › Main Window, or by
+//! closing it: closing returns the device to the main window, it never shuts it
 //! down. Several devices can be out at once, each in its own window.
 //!
 //! The device's connection itself moves, not a copy of it: an iOS device's capture thread and HID
@@ -18,7 +19,12 @@
 //! on the UI thread, so the [`Hub`] they share is an `Rc`: it lists the open pop-outs (for the
 //! device list's marks and their frames) and carries a device handed back to the main window.
 //!
-//! Pop-outs are flat: the 3D device view (#304) stays in the main window. Each window's frame is
+//! Pop-outs are flat: the 3D device view (#304) stays in the main window, and a pop-out's 3D
+//! toggle is dimmed with that reason ([`FLAT`]). A pop-out has no device list of its own, so ⌘⌥S
+//! there says it's the main window's. It has a right sidebar of its own (#662, [`crate::sidebar`]):
+//! closed until its user opens it (its toolbar's toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N or ⌘⌥1…⌘⌥9), with the same
+//! tab bar as the main window's; Logs, Network, Storage and Processes load for its own device on
+//! API lanes of its own, and the other panes say they're the main window's. Each window's frame is
 //! kept in the settings by device ([`crate::settings::Settings::popouts`]), so popping the same
 //! device out again, in this run or the next, opens it where it was.
 
@@ -27,10 +33,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{
-    AppSpec, Cx, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerPress, PopupItem, PopupMenu, SurfaceFit, Tx, Waker,
-    col, el, icon, row, text,
-};
+use rune::{AppSpec, Cx, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, SurfaceFit, Tx, Waker, col, el, icon, row, text};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::hid::{Button, Direction};
@@ -41,18 +44,19 @@ use crate::keys::KeyAction;
 use crate::settings::WindowFrame;
 use crate::{Action, Input, State, android, icons, work};
 
-/// The traffic lights' clearance at the top of the window.
-const TITLE_BAR: f32 = 22.0;
-
-/// The narrowest pop-out: its toolbar still fits.
+/// The narrowest fitted pop-out, and the narrowest with no shape lock; narrower, its toolbar
+/// collapses into the "…" menu.
+/// A portrait phone's lock lets it narrower ([`min_size_for`]); its toolbar then overflows into
+/// its … menu ([`Bar`]).
 pub const MIN_W: f32 = 420.0;
 
 /// The widest a fitted pop-out gets, in points: a 13-inch laptop's display holds it whole.
 const MAX_W: f32 = 1440.0;
 
-/// Points around the screen: the gutters, and the toolbar and status line above and below it.
+/// Points around the screen: the gutters, and the toolbar (in the window's top area, beside the
+/// traffic lights, #607), the gaps and the status line above and below it.
 const CHROME_W: f32 = 32.0;
-const CHROME_H: f32 = 16.0 + TITLE_BAR + 28.0 + 12.0 + 12.0 + 16.0 + 16.0;
+const CHROME_H: f32 = crate::panes::TITLE_H + 4.0 + 12.0 + 16.0 + 16.0;
 
 /// Seconds a pop-out asked for waits for its device to connect before it gives up.
 const PENDING_FOR: f64 = 10.0;
@@ -67,6 +71,62 @@ pub fn fit(size: (u32, u32)) -> (f32, f32) {
     ((screen_w + CHROME_W).max(MIN_W), screen_h + CHROME_H)
 }
 
+/// A pop-out's sidebar's width (#662): the main window's default.
+pub const PANEL_W: f32 = 440.0;
+
+/// The window that fits a device screen of `size` with its sidebar `open` or not: [`fit`], wider
+/// by [`PANEL_W`] while the sidebar shows (never past [`MAX_W`]).
+pub fn fit_panel(size: (u32, u32), open: bool) -> (f32, f32) {
+    let (w, h) = fit(size);
+    if open { ((w + PANEL_W).min(MAX_W).max(w), h) } else { (w, h) }
+}
+
+/// The content shape a pop-out keeps as the user resizes it (#850): the fitted window's, so the
+/// screen grows and shrinks with the window rather than leaving bands beside it. None while the
+/// sidebar shows: its width doesn't scale with the window.
+pub fn aspect_for(size: (u32, u32), open: bool) -> Option<(f32, f32)> {
+    (!open).then(|| fit(size))
+}
+
+/// The shortest a pop-out gets, in points.
+const MIN_H: f32 = 320.0;
+
+/// A pop-out's minimum content size while it holds to `shape` ([`aspect_for`]): [`MIN_H`] tall
+/// at that shape, so the minimum and the lock agree (#850). A floor of [`MIN_W`] under a portrait
+/// phone's lock would make its minimum height 848 points. With no shape (the sidebar shows),
+/// [`MIN_W`] by [`MIN_H`].
+pub fn min_size_for(shape: Option<(f32, f32)>) -> (f32, f32) {
+    match shape.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
+        Some((w, h)) => (MIN_H * w / h, MIN_H),
+        None => (MIN_W, MIN_H),
+    }
+}
+
+/// `size` held to `room` (the usable area of the window's display, [`crate::room_on_display`]).
+/// Under a `shape` lock it scales down whole, so it opens on its shape rather than clamped one
+/// axis at a time (Rune clamps each axis to the usable area, and the lock snaps it back on the
+/// first drag); never below [`min_size_for`]. Without a lock each axis is held on its own.
+pub fn fit_in_room(size: (f32, f32), shape: Option<(f32, f32)>, room: Option<(f32, f32)>) -> (f32, f32) {
+    let Some(room) = room.filter(|r| r.0 > 0.0 && r.1 > 0.0) else { return size };
+    let min = min_size_for(shape);
+    if shape.is_some() && size.0 > 0.0 && size.1 > 0.0 {
+        let k = (room.0 / size.0).min(room.1 / size.1).min(1.0).max(min.1 / size.1);
+        (size.0 * k, size.1 * k)
+    } else {
+        (size.0.min(room.0).max(min.0), size.1.min(room.1).max(min.1))
+    }
+}
+
+/// `size` reshaped to `shape` at the same height, when it is more than a point off it: a frame
+/// saved before the lock, or clamped by its display, reopens on the device's shape instead of
+/// jumping to it on the first drag.
+fn on_shape(size: (f32, f32), shape: Option<(f32, f32)>) -> (f32, f32) {
+    match shape.filter(|(w, h)| *w > 0.0 && *h > 0.0) {
+        Some((w, h)) if (size.1 * w / h - size.0).abs() > 1.0 => (size.1 * w / h, size.1),
+        _ => size,
+    }
+}
+
 /// What the main window and its pop-outs share (on the UI thread, where they take turns).
 #[derive(Default)]
 pub struct Hub {
@@ -74,6 +134,10 @@ pub struct Hub {
     open: Vec<Open>,
     /// Devices handed back, for the main window's next poll.
     returned: Vec<Returned>,
+    /// Pop-outs' sidebars as they changed, by device, for the main window's settings.
+    panels: Vec<(String, crate::sidebar::Popout)>,
+    /// Pop-outs' framerate HUDs as they were turned on or off, by device, for the settings.
+    frame_rates: Vec<(String, bool)>,
     /// Wakes the main window for what's returned.
     main_waker: Option<Waker>,
     /// Pop-outs opened so far, for unique window keys.
@@ -179,17 +243,66 @@ pub struct Popped {
     pub shape: Shape,
     /// Finds an Android device for its console work (the main window's backend).
     pub backend: Option<sim_android::Android>,
+    /// A headless scene's fixed frame rollup, for the framerate HUD.
+    pub scene_frames: Option<sim_core::frames::Rollup>,
+}
+
+/// A live iOS screen's size upright, as a pop-out's box takes it: the main window's
+/// ([`crate::device::Shared::size`]); `None` before a device connects or its first frame.
+fn live_size_on(shared: Option<&crate::device::Shared>) -> Option<(u32, u32)> {
+    shared.and_then(crate::device::Shared::size)
+}
+
+/// Where a touch at `p` on a live iOS screen shown upright lands on its stored panel, by the turn
+/// and size of the screen shown read together ([`crate::device::Shared::view`]), as the main
+/// window's touches do ([`crate::live_point_of`]); as it is before a device connects.
+fn live_touch_on(shared: Option<&crate::device::Shared>, p: (f32, f32)) -> (f32, f32) {
+    let (turn, raw) = shared.map_or((Rotation::Deg0, None), crate::device::Shared::view);
+    crate::live_point_of(turn, raw, p, None).0
 }
 
 impl Popped {
-    /// The device screen in pixels, upright.
+    /// The device screen in pixels, upright (an iPhone Duo's inner screen turned, as the main
+    /// window shows it).
     pub fn screen_size(&self) -> (u32, u32) {
-        let live = self.live.as_ref().and_then(|l| l.shared.size());
+        let live = live_size_on(self.shared());
         live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.size)
     }
 
+    /// [`Popped::screen_size`] and the turn its pixels take, read together: a live iOS screen's
+    /// from one snapshot ([`crate::live_view_of`]), as the main window's redraw reads them (#957).
+    fn screen_view(&self) -> ((u32, u32), Rotation) {
+        let (live, turn) = match self.shared() {
+            Some(shared) => crate::live_view_of(Some(shared)),
+            None => (None, self.rotation()),
+        };
+        (live.or_else(|| self.screen.as_ref().and_then(android::Screen::device_size)).unwrap_or(self.size), turn)
+    }
+
+    /// How far to turn the screen's pixels clockwise to show them upright: a live iOS device's
+    /// turn (the Duo's inner screen, then the device's orientation), a turned Android panel's, or
+    /// a headless scene's.
     fn rotation(&self) -> Rotation {
+        if self.live.is_some() {
+            return self.live_turn();
+        }
         self.screen.as_ref().map_or(self.turn, android::Screen::rotation)
+    }
+
+    /// The live iOS device's shared state, while connected.
+    fn shared(&self) -> Option<&crate::device::Shared> {
+        self.live.as_ref().map(|l| &*l.shared)
+    }
+
+    /// The live iOS device's whole turn: the main window's rule ([`crate::live_turn_of`]); a
+    /// pop-out never shows CarPlay.
+    fn live_turn(&self) -> Rotation {
+        crate::live_turn_of(self.shared())
+    }
+
+    /// Where a touch at `p` on the upright screen lands on the live frame ([`live_touch_on`]).
+    fn live_touch(&self, p: (f32, f32)) -> (f32, f32) {
+        live_touch_on(self.shared(), p)
     }
 
     /// No live connection: a headless scene's device.
@@ -198,7 +311,7 @@ impl Popped {
     }
 
     /// The device stopped: shut down (here or elsewhere), or its emulator went away.
-    fn stopped(&self) -> bool {
+    pub fn stopped(&self) -> bool {
         self.info.state != DeviceState::Booted || self.screen.as_ref().is_some_and(|sc| !sc.alive())
     }
 
@@ -228,17 +341,117 @@ pub struct Window {
     /// The screen size the window was last fitted to; a window opened at its saved frame starts
     /// with its size, so its first fit keeps it.
     sized_for: Option<(u32, u32)>,
+    /// The screen's turn the view was last built with ([`crate::State`]'s `drawn_turn`).
+    drawn_turn: Rotation,
     keep_size: bool,
+    /// Whether the last fit made room for the sidebar.
+    fitted_panel: bool,
+    /// The content shape the window holds to as the user resizes it ([`aspect_for`]), as last
+    /// asked of Rune.
+    aspect: Option<(f32, f32)>,
+    /// The minimum content size that agrees with it ([`min_size_for`]), as last asked of Rune.
+    min_size: (f32, f32),
+    /// The size the last fit asked for, held to the display ([`fit_in_room`]); none when it kept
+    /// the window's size.
+    resized_to: Option<(f32, f32)>,
     titled: bool,
     /// The screen element's size in points.
     screen_view: (f32, f32),
     /// Where the window opened: its saved frame's place, on a connected display.
     placed: Option<(i32, i32)>,
+    /// The window's own sidebar (#662), its tab bar's … menu, the data its panes show (on API
+    /// lanes of its own), and the sidebar as the hub last heard it.
+    pub panel: crate::sidebar::Popout,
+    pub menu: bool,
+    /// The toolbar's overflow menu (…) is open ([`Bar`]).
+    pub toolbar_menu: bool,
+    /// The width the toolbar's buttons and title last had, past its leading padding ([`Bar::of`]).
+    bar_room: Option<f32>,
+    /// A tool that asks first, waiting on its answer ([`crate::palette::sheet`]).
+    pub confirm: Option<crate::tools::Tool>,
+    pub debug: crate::debug::Debug,
+    synced: Option<crate::sidebar::Popout>,
+    /// Hidden or minimised: its Network requests stream asks for nothing.
+    hidden: bool,
+    /// Its framerate HUD (#667): on or off for this window, as the hub last heard it, and what
+    /// it shows.
+    pub frame_rate: bool,
+    frame_rate_synced: Option<bool>,
+    pub hud: crate::hud::Hud,
+    /// Its app, to check or uncheck View > Frame Rate (macOS's menu bar).
+    #[cfg(target_os = "macos")]
+    app: Option<rune::AppHandle<Window>>,
+}
+
+impl crate::debug::Queue for Window {
+    fn queue(&mut self, a: Action) {
+        self.actions.push(a);
+    }
+
+    /// Its Network pane's rebooting shape: the same question as the main window's, over this one.
+    fn ask(&mut self, tool: &crate::tools::Tool) {
+        self.confirm = Some(tool.clone());
+    }
+}
+
+impl crate::palette::Asks for Window {
+    fn answer(&mut self, yes: bool) {
+        use crate::tools::Does;
+        let Some(tool) = self.confirm.take().filter(|_| yes) else { return };
+        match tool.does {
+            Does::Act(a) => self.actions.push(a),
+            Does::Pane(pane) => self.actions.push(Action::Pane(pane)),
+            Does::Nothing => self.status = Some(tool.help()),
+        }
+    }
+}
+
+impl crate::sidebar::Host for Window {
+    /// A tab, the … menu or a key: the pane, in the window's sidebar (opened if it was closed).
+    fn pick(&mut self, pane: crate::sidebar::PaneId) {
+        self.panel.pane = pane;
+        self.panel.open = true;
+        self.menu = false;
+    }
+
+    fn tab_menu(&mut self) -> &mut bool {
+        &mut self.menu
+    }
+}
+
+impl Window {
+    /// The pane whose data loads: the selected one while the sidebar shows in a window on screen,
+    /// if this window hosts it.
+    pub fn loading(&self) -> Option<crate::sidebar::PaneId> {
+        let pane = self.panel.pane;
+        (self.panel.open && !self.hidden && pane.pane().popout.is_some()).then_some(pane)
+    }
+}
+
+impl crate::requests::Streams for Window {
+    fn requests(&mut self) -> &mut crate::requests::Stream {
+        &mut self.debug.requests
+    }
+
+    fn stream(&self) -> &crate::requests::Stream {
+        &self.debug.requests
+    }
 }
 
 impl Window {
     pub fn udid(&self) -> Option<&str> {
         self.device.as_ref().map(|d| d.info.udid.as_str())
+    }
+
+    /// Where this window is, from its native window (tests set one through
+    /// `panes::set_test_placement`).
+    fn placement(&self) -> Option<rune::WindowPlacement> {
+        #[cfg(test)]
+        if let Some(p) = crate::panes::window_placement() {
+            return Some(p);
+        }
+        let udid = self.udid()?;
+        self.hub.borrow().window(udid).and_then(rune::WindowHandle::placement)
     }
 
     /// Hands the device back to the main window (once), with where this window is.
@@ -336,6 +549,7 @@ fn move_out(s: &mut State) -> bool {
         turn: s.screen_rotation(),
         shape: s.shape,
         backend: s.android_backend.clone(),
+        scene_frames: s.hud_scene,
         info,
     };
     // The main window's next device presents into a surface of its own.
@@ -345,13 +559,28 @@ fn move_out(s: &mut State) -> bool {
     s.sized_for = None;
     let udid = device.info.udid.clone();
     let frame = s.prefs.current.popouts.get(&udid).copied().filter(|f| f.width > 0.0 && f.height > 0.0);
+    // Its own sidebar, as it was the last time this device was out (#662).
+    let panel = s.prefs.current.popout_panes.get(&udid).copied().unwrap_or_default();
+    // Its framerate HUD, as it was the last time this device was out (#667).
+    let frame_rate = s.prefs.current.popout_frame_rate.get(&udid).copied().unwrap_or(false);
     let mut w = Window {
         hub: s.popouts.hub.clone(),
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
         keep_size: frame.is_some(),
+        drawn_turn: Rotation::Deg0,
+        synced: Some(panel),
+        panel,
+        frame_rate,
+        frame_rate_synced: Some(frame_rate),
         ..Window::default()
     };
-    let fitted = fit(device.screen_size());
+    w.debug.aim(&udid, device.info.platform == sim_core::platform::Platform::Android);
+    // Storage's "Reveal in Finder" opens the iOS device's data folder.
+    w.debug.data_path = device.live.as_ref().map(Live::data_path);
+    w.debug.pane = w.loading();
+    w.fitted_panel = w.panel.open;
+    let fitted = fit_panel(device.screen_size(), w.fitted_panel);
+    w.min_size = min_size_for(aspect_for(device.screen_size(), w.fitted_panel));
     w.device = Some(device);
     let n = {
         let mut hub = s.popouts.hub.borrow_mut();
@@ -366,7 +595,7 @@ fn move_out(s: &mut State) -> bool {
     if s.offline || cfg!(test) {
         s.popouts.unopened.push(w);
     } else {
-        let size = frame.map_or(fitted, |f| (f.width.max(MIN_W), f.height));
+        let size = frame.map_or(fitted, |f| (f.width.max(w.min_size.0), f.height.max(w.min_size.1)));
         // Keyed by count too: the device's last window may still be closing this turn.
         let key = format!("popout-{udid}-{n}");
         let position = w.placed;
@@ -417,15 +646,26 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
         setup: Some(setup),
         poll: Some(poll_window),
         on_key: Some(window_key),
-        min_size: Some((MIN_W, 320.0)),
+        min_size: Some(w.min_size),
         ..AppSpec::new("simee", size, Window::default, view)
     };
-    let app = rune::App::new(spec).on_close(on_close).on_quit(on_quit).on_visibility(on_visibility);
+    // The main window's seamless frame (#607): content to the top edge, the traffic lights in
+    // the toolbar's top area, which moves the window from its empty parts.
+    let app = rune::App::new(spec).chrome(crate::panes::CHROME).on_close(on_close).on_quit(on_quit).on_visibility(on_visibility);
     // A menu of its own, so the menu bar is this window's while it has focus: the main window's
     // View items (⌘⌥S, ⌘⌥I, ⌘⌥R) leave with it and can't change the main window's panes from here
     // (#560). An App without items would leave the bar to the main window's.
     #[cfg(target_os = "macos")]
-    let app = app.menu_item(
+    let app = menu(w.frame_rate).into_iter().fold(app, rune::App::menu_item);
+    #[cfg(target_os = "macos")]
+    let w = Window { app: Some(app.handle()), ..w };
+    rune::WindowSpec::from_app(key, app).state(w).options(rune::WindowOptions { position, ..rune::WindowOptions::default() })
+}
+
+/// A pop-out's View menu: Pop Back In, and its own Frame Rate (checked while its HUD is on).
+#[cfg(target_os = "macos")]
+fn menu(frame_rate: bool) -> Vec<rune::MenuItem<Window>> {
+    vec![
         rune::MenuItem::new("Pop Back In", |w: &mut Window, tx: &mut Tx| {
             w.actions.push(Action::PopIn(w.udid().unwrap_or_default().to_owned()));
             tx.request_poll();
@@ -434,8 +674,53 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
         .menu("View")
         .key_equivalent("cmd+shift+o".parse().expect("a valid shortcut"))
         .keys_first(),
-    );
-    rune::WindowSpec::from_app(key, app).state(w).options(rune::WindowOptions { position, ..rune::WindowOptions::default() })
+        rune::MenuItem::new("Frame Rate", |w: &mut Window, tx: &mut Tx| {
+            w.frame_rate = !w.frame_rate;
+            tx.request_poll();
+        })
+        .id("popout-frame-rate")
+        .menu("View")
+        .key_equivalent("cmd+alt+f".parse().expect("a valid shortcut"))
+        .keys_first()
+        .checked(frame_rate),
+    ]
+}
+
+/// A pop-out's framerate HUD (#667): sampled from its own device while on; a change goes to the
+/// settings through the main window, and to its menu's checkmark.
+fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
+    let on = w.frame_rate && !w.hidden && w.device.as_ref().is_some_and(|d| !d.stopped());
+    let source = match w.device.as_ref() {
+        _ if !on => crate::hud::Source::Nothing,
+        Some(Popped { live: Some(l), .. }) => crate::hud::Source::Ios {
+            monitor: &l.shared.monitor,
+            view_frames: u64::from(l.shared.frames.load(std::sync::atomic::Ordering::Relaxed)),
+        },
+        Some(Popped { screen: Some(sc), backend, .. }) => {
+            crate::hud::Source::Android { udid: &sc.udid, backend: backend.as_ref(), view_frames: sc.frames_read() }
+        }
+        Some(Popped { scene_frames: Some(r), .. }) => crate::hud::Source::Fixed(*r),
+        _ => crate::hud::Source::Nothing,
+    };
+    let mut changed = w.hud.poll(on, t, source, tx);
+    if w.frame_rate_synced != Some(w.frame_rate)
+        && let Some(udid) = w.udid().map(str::to_owned)
+    {
+        changed = true;
+        w.frame_rate_synced = Some(w.frame_rate);
+        #[cfg(target_os = "macos")]
+        if let Some(app) = &w.app
+            && let Err(e) = app.set_menu(menu(w.frame_rate))
+        {
+            eprintln!("simee-desktop: pop-out View menu: {e}");
+        }
+        let mut hub = w.hub.borrow_mut();
+        hub.frame_rates.push((udid, w.frame_rate));
+        if let Some(wake) = &hub.main_waker {
+            wake();
+        }
+    }
+    changed
 }
 
 /// Every main-window poll: brings handed-back devices home and pops out a pending one once
@@ -443,6 +728,13 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
 pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let returned = std::mem::take(&mut s.popouts.hub.borrow_mut().returned);
     let mut changed = !returned.is_empty();
+    // Each pop-out's sidebar goes to the settings by device, as its frame does.
+    for (udid, panel) in std::mem::take(&mut s.popouts.hub.borrow_mut().panels) {
+        s.prefs.current.popout_panes.insert(udid, panel);
+    }
+    for (udid, on) in std::mem::take(&mut s.popouts.hub.borrow_mut().frame_rates) {
+        s.prefs.current.popout_frame_rate.insert(udid, on);
+    }
     for r in returned {
         move_in(s, r);
     }
@@ -513,15 +805,19 @@ fn move_in(s: &mut State, r: Returned) {
             sc.set_console(work::Worker::start("simee-android-console", android::lookup(backend, udid.clone()), s.outbox.clone()));
             sc.set_visible(s.visible);
         }
+        p.live.iter().for_each(|l| l.set_visible(s.visible));
         if let Some(w) = &s.waker {
             p.native.set_waker(w.clone());
             p.live.iter().for_each(|l| l.shared.set_waker(w.clone()));
         }
         if let Some(live) = &p.live {
             s.debug.data_path = Some(live.data_path());
+            s.debug.aim(&udid, false);
+            s.debug.reload(&udid);
+        } else if p.screen.is_some() {
+            s.debug.aim(&udid, true);
             s.debug.reload(&udid);
         }
-        s.console_log.clear();
     }
     s.live = p.live;
     s.screen = p.screen;
@@ -556,6 +852,8 @@ pub fn on_main_close(s: &mut State, tx: &mut Tx) {
             tx.quit();
         }
     }
+    // The camera feeds this window serves end with it: remove their sockets (#870).
+    sim_api::stop_feeds();
     crate::panes::on_close(s, tx);
 }
 
@@ -574,26 +872,6 @@ fn is_toggle(k: &KeyEvent) -> bool {
     k.key == Key::Command('o') && k.mods.shift && !k.mods.alt
 }
 
-/// A device row's context menu: pop a running device out, or show its window and pop it back in.
-pub fn row_menu(s: &mut State, udid: String, press: PointerPress, tx: &mut Tx) {
-    let running = s.devices.iter().any(|d| d.udid == udid && d.state == DeviceState::Booted);
-    let menu = if s.popouts.is_open(&udid) {
-        PopupMenu::new().item(PopupItem::new("popout-focus", "Show Window")).item(PopupItem::new("popout-in", "Pop Back In"))
-    } else {
-        PopupMenu::new().item(PopupItem::new("popout-out", "Pop Out to Window").enabled(running))
-    };
-    tx.popup_menu(menu, press, move |s: &mut State, picked, tx| {
-        let action = match picked {
-            Some("popout-out") => Action::PopOut(udid.clone()),
-            Some("popout-in") => Action::PopIn(udid.clone()),
-            Some("popout-focus") => return focus(s, &udid),
-            _ => return,
-        };
-        s.actions.push(action);
-        tx.request_poll();
-    });
-}
-
 /// Headless scene: the demo with its iPhone out in a window of its own, still selected, so the
 /// stage says where it went and the list marks it. Headless runs open no native windows (Rune's
 /// `open_window`), so the pop-out itself renders in the tests, not in a snapshot.
@@ -604,13 +882,8 @@ pub fn scene(s: &mut State) {
     s.status = None;
 }
 
-/// The stage's toolbar button for the selected, running device.
-pub fn stage_button(udid: &str, t: Theme) -> El {
-    let udid = udid.to_owned();
-    crate::debug::icon_button("popout-button", &icons::REVEAL, "Pop out to a window (⌘⇧O)", false, t, move |s: &mut State| {
-        s.actions.push(Action::PopOut(udid.clone()))
-    })
-}
+/// What a pop-out's 3D toggle says: the view is the main window's (#304, #591).
+pub const FLAT: &str = "Pop-outs are flat: pop back in (⌘⇧O) for the 3D view (⌘3)";
 
 /// The device list's mark on a device that's out in its own window.
 pub fn row_mark(udid: &str, t: Theme) -> El {
@@ -644,9 +917,17 @@ pub fn placeholder(udid: &str, t: Theme) -> El {
 
 fn setup(w: &mut Window, waker: Waker) {
     w.outbox = work::Outbox::new(Some(waker.clone()));
+    // The sidebar's data, on API lanes of the window's own: for a live device only (a test's or a
+    // headless scene's has nothing to list).
+    if let Some(udid) = w.device.as_ref().filter(|d| !d.offline()).map(|d| d.info.udid.clone()) {
+        w.debug.start(waker.clone());
+        w.debug.reload(&udid);
+    }
     let Some(d) = &mut w.device else { return };
     d.native.set_waker(waker.clone());
     d.live.iter().for_each(|l| l.shared.set_waker(waker.clone()));
+    // A new window shows: its iOS device presents even if the window it left was hidden.
+    d.live.iter().for_each(|l| l.set_visible(true));
     if let Some(sc) = &mut d.screen {
         // Its console work (rotate, fold, screenshots) reports in this window.
         let find = android::lookup(d.backend.clone().unwrap_or_default(), d.info.udid.clone());
@@ -667,18 +948,50 @@ fn on_close(w: &mut Window, _: &mut Tx) {
 
 fn on_quit(_: &mut Window, _: &mut Tx) {}
 
-/// A hidden or minimised pop-out's Android screen reads no frames, as the main window's doesn't.
-fn on_visibility(w: &mut Window, visible: bool, _: &mut Tx) {
+/// A hidden or minimised pop-out's Android screen reads no frames and its iOS device's capture
+/// thread parks, as the main window's do.
+fn on_visibility(w: &mut Window, visible: bool, tx: &mut Tx) {
+    w.hidden = !visible;
+    if visible && w.frame_rate {
+        // Its HUD resumes sampling at once.
+        tx.wake_after(std::time::Duration::from_millis(1));
+    }
     if let Some(sc) = w.device.as_ref().and_then(|d| d.screen.as_ref()) {
         sc.set_visible(visible);
     }
+    if let Some(live) = w.device.as_ref().and_then(|d| d.live.as_ref()) {
+        live.set_visible(visible);
+    }
 }
 
-/// ⌘⇧O pops the device back in; ⌘S saves a screenshot wherever the focus is. The panes'
-/// shortcuts are the main window's: here they only say so, and change nothing there (#560).
+/// ⌘⇧O pops the device back in; ⌘S saves a screenshot wherever the focus is. ⌘⌥I shows and hides
+/// the window's own sidebar, and ⌘⌥L, ⌘⌥N and ⌘⌥1…⌘⌥9 pick its pane (#662). The device list and
+/// Resources are the main window's: their shortcuts only say so here, and change nothing there
+/// (#560).
 fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
-    if crate::panes::ViewItem::for_key(k).is_some() {
-        w.status = Some("The device list and the panel are in the main window".into());
+    use crate::sidebar::Host;
+    let pane = match crate::panes::ViewItem::for_key(k) {
+        Some(crate::panes::ViewItem::Data(pane)) => Some(pane),
+        Some(crate::panes::ViewItem::Inspector) => {
+            w.panel.open = !w.panel.open;
+            tx.request_poll();
+            return true;
+        }
+        // This window's own framerate HUD (#667).
+        Some(crate::panes::ViewItem::FrameRate) => {
+            w.frame_rate = !w.frame_rate;
+            tx.request_poll();
+            return true;
+        }
+        Some(_) => {
+            w.status = Some("The device list and Resources are in the main window".into());
+            return true;
+        }
+        None => crate::sidebar::for_key(k),
+    };
+    if let Some(pane) = pane {
+        w.pick(pane);
+        tx.request_poll();
         return true;
     }
     let action = if is_toggle(k) {
@@ -716,31 +1029,313 @@ fn button(key: &str, glyph: &'static Icon, label: &str, action: Action, t: Theme
         .child(icon(glyph, 15.0).color(t.text))
 }
 
-pub fn view(w: &Window, _: &mut Cx<Window>) -> El {
+/// One of the pop-out toolbar's buttons after its title: on the bar while there's room, else in
+/// its overflow menu (…, [`Bar`]).
+struct Tool {
+    key: String,
+    glyph: &'static Icon,
+    label: String,
+    press: Press,
+}
+
+/// What a toolbar button does.
+#[derive(Clone)]
+enum Press {
+    Action(Action),
+    /// Shows or hides the window's sidebar.
+    Sidebar,
+    /// Nothing: dimmed, with the reason.
+    Dimmed(&'static str),
+}
+
+/// A toolbar button and the gap before it, in points: the icon (15) and its padding (7 each
+/// side), and the toolbar's gap (8). The sidebar toggle (28) is a point narrower.
+const TOOL_W: f32 = 15.0 + 14.0 + 8.0;
+
+/// What the device title keeps of the toolbar before buttons go to the overflow menu: none, as
+/// at a phone's fitted width (the window's own title names the device too).
+const TITLE_MIN: f32 = 0.0;
+
+/// The pop-out toolbar's buttons (#850): a portrait phone's pop-out can be dragged narrower than
+/// the toolbar is wide, so the buttons that don't fit after the title go to an overflow menu (…)
+/// at the end instead of past the window's edge. Pop back in and the sidebar toggle stay longest,
+/// then the device's own buttons in order; the dimmed 3D toggle leaves first.
+struct Bar {
+    shown: Vec<Tool>,
+    more: Vec<Tool>,
+}
+
+impl Bar {
+    /// `room` is the width past the toolbar's leading padding (`None` before its first layout).
+    fn of(w: &Window, room: Option<f32>) -> Bar {
+        let Some(d) = &w.device else { return Bar { shown: Vec::new(), more: Vec::new() } };
+        let mut tools = Vec::new();
+        if !d.stopped() {
+            for c in controls(&d.info) {
+                tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), press: Press::Action(c.action) });
+            }
+            // The 3D toggle is there, dimmed with the reason, so the view stays discoverable: the
+            // scene's compositor draws only in the main window.
+            tools.push(Tool {
+                key: "view3d-button".into(),
+                glyph: &crate::view::CUBE,
+                label: crate::view::VIEW3D_LABEL.into(),
+                press: Press::Dimmed(FLAT),
+            });
+        }
+        tools.push(Tool {
+            key: "popin-button".into(),
+            glyph: &icons::RECENTS,
+            label: "Pop back in (⌘⇧O)".into(),
+            press: Press::Action(Action::PopIn(d.info.udid.clone())),
+        });
+        // The window's own sidebar (#662).
+        let title = if w.panel.open { "Hide Sidebar" } else { "Show Sidebar" };
+        tools.push(Tool { key: "popout-sidebar-toggle".into(), glyph: &icons::SIDEBAR_RIGHT, label: title.into(), press: Press::Sidebar });
+        let n = tools.len();
+        // The sidebar toggle is a point narrower than [`TOOL_W`].
+        let fit = room.map_or(n, |r| ((r - TITLE_MIN + 1.0) / TOOL_W).floor().max(0.0) as usize);
+        if fit >= n {
+            return Bar { shown: tools, more: Vec::new() };
+        }
+        // The … takes one place. What stays, most needed first.
+        let rank = |i: usize| match tools[i].press {
+            Press::Action(Action::PopIn(_)) => 0,
+            Press::Sidebar => 1,
+            Press::Dimmed(_) => n + 2,
+            Press::Action(_) => 2 + i,
+        };
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| rank(i));
+        let keep: Vec<bool> = (0..n).map(|i| order.iter().take(fit.saturating_sub(1)).any(|&j| j == i)).collect();
+        let (mut shown, mut more) = (Vec::new(), Vec::new());
+        for (tool, keep) in tools.into_iter().zip(keep) {
+            if keep { shown.push(tool) } else { more.push(tool) }
+        }
+        Bar { shown, more }
+    }
+
+    /// The toolbar's buttons after the title.
+    fn buttons(&self, w: &Window, t: Theme) -> Vec<El> {
+        let mut out: Vec<El> = self
+            .shown
+            .iter()
+            .map(|c| match &c.press {
+                Press::Action(a) => button(&c.key, c.glyph, &c.label, a.clone(), t),
+                Press::Dimmed(why) => crate::view::toggle_button(&c.key, c.glyph, &c.label, false, Some(why), t),
+                Press::Sidebar => crate::panes::glyph_toggle(&c.key, c.glyph, &c.label, "⌘⌥I", w.panel.open, t)
+                    .on_press(|w: &mut Window| w.panel.open = !w.panel.open),
+            })
+            .collect();
+        if !self.more.is_empty() {
+            let names: Vec<&str> = self.more.iter().map(|c| c.label.as_str()).collect();
+            let label = format!("More: {}", names.join(", "));
+            out.push(
+                crate::view::toggle_button("popout-more", &crate::view::MORE, &label, w.toolbar_menu, None, t)
+                    .on_press(|w: &mut Window| w.toolbar_menu = !w.toolbar_menu),
+            );
+        }
+        out
+    }
+
+    /// The overflow menu, while it's open: under its button, over the window. A pick, a press
+    /// outside it or Escape closes it.
+    fn menu(&self, w: &Window, t: Theme) -> Option<El> {
+        if !w.toolbar_menu || self.more.is_empty() {
+            return None;
+        }
+        let mut menu = col()
+            .key("popout-toolbar-menu")
+            .role("menu")
+            .label("More")
+            .anchored("popout-more", rune::Side::Bottom, rune::Align::End, 4.0)
+            .modal(true, |w: &mut Window| w.toolbar_menu = false)
+            .min_w(180.0)
+            .padding(4.0)
+            .gap(2.0)
+            .radius(radius::MD)
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .shadow(6.0, 18.0, rune::Color::BLACK.alpha(0.45));
+        for c in &self.more {
+            let item = row()
+                .key(format!("{}-more", c.key))
+                .role("menuitem")
+                .label(c.label.clone())
+                .h(28.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(radius::SM);
+            let item = match c.press.clone() {
+                Press::Dimmed(why) => item
+                    .help(why.to_owned())
+                    .disabled(true)
+                    .child(icon(c.glyph, 15.0).color(t.text_secondary.alpha(0.5)))
+                    .child(text(c.label.clone()).font(type_::LABEL).color(t.text_secondary)),
+                press => item
+                    .hover(t.hover)
+                    .on_press(move |w: &mut Window| {
+                        w.toolbar_menu = false;
+                        match &press {
+                            Press::Action(a) => w.actions.push(a.clone()),
+                            Press::Sidebar => w.panel.open = !w.panel.open,
+                            Press::Dimmed(_) => {}
+                        }
+                    })
+                    .child(icon(c.glyph, 15.0).color(t.text))
+                    .child(text(c.label.clone()).font(type_::LABEL).color(t.text)),
+            };
+            menu = menu.child(item);
+        }
+        Some(menu)
+    }
+}
+
+/// A pop-out (#607): seamless like the main window. Its toolbar floats in the window's top area
+/// beside the traffic lights, on the window's own background with no rule under it, and its
+/// empty parts move the window; the screen is centred below it.
+pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     let t = tok::theme(true);
-    let root = col().key("popout-window").w_full().h_full().fill(t.bg).padding(16.0).pt(16.0 + TITLE_BAR).gap(12.0);
+    let root = col().key("popout-window").w_full().h_full().fill(t.bg);
     let Some(d) = &w.device else {
         return root.center().child(text("Back in the main window").key("popout-empty").font(type_::BODY).color(t.text_secondary));
     };
     let title = format!("{} · {}", d.info.name, d.info.label());
-    let mut bar = row().key("popout-controls").w_full().gap(8.0).center_y();
-    bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(t.text).grow(1.0).truncate());
-    if !d.stopped() {
-        for c in controls(&d.info) {
-            bar = bar.child(button(c.key, c.icon, c.label, c.action, t));
-        }
-    }
-    bar = bar.child(button("popin-button", &icons::RECENTS, "Pop back in (⌘⇧O)", Action::PopIn(d.info.udid.clone()), t));
+    // The buttons' room is what the layout gave the bar, read back in the same commit (the first
+    // frame too), less its leading padding: the last button may take the trailing inset, as it
+    // does at a phone's fitted width ([`MIN_W`]).
+    let pad = cx.titlebar_inset().max(0.0) + crate::panes::TOGGLE_INSET;
+    let tools = Bar::of(w, cx.layout_with("popout-controls", |r| r[2].floor()).map(|r| r - pad));
+    let mut bar = crate::panes::drag_band(
+        row()
+            .key("popout-controls")
+            .w_full()
+            .h(crate::panes::TITLE_H)
+            .min_h(crate::panes::TITLE_H)
+            .pl(pad)
+            .pr(crate::panes::TOGGLE_INSET)
+            .gap(8.0)
+            .center_y()
+            .on_layout(move |w: &mut Window, r: [f32; 4]| w.bar_room = Some(r[2].floor() - pad)),
+    );
+    bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(t.text).grow(1.0).min_w(0.0).truncate());
+    bar = bar.children(tools.buttons(w, t));
     let body = if d.stopped() {
         col().key("popout-stopped").w_full().grow(1.0).center().child(text("The device stopped").font(type_::BODY).color(t.text_secondary))
     } else {
         screen(d)
     };
-    let mut root = root.child(bar).child(body);
+    // The device alone in its canvas (#662), with the window's sidebar beside it when open.
+    let mut below = col().key("popout-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
+        col()
+            .key("popout-area")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(body)
+            // Its framerate HUD over the stage's corner (#667): inert.
+            .children((w.frame_rate && !d.stopped()).then(|| crate::hud::overlay(&w.hud.readout()))),
+    );
     if let Some(msg) = &w.status {
-        root = root.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
+        below = below.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
-    root
+    let tabs_w = cx.layout_with("sidebar-tabs", |r| r[2].floor());
+    let main = row().key("popout-main").w_full().grow(1.0).min_h(0.0).child(col().grow(1.0).min_w(0.0).h_full().child(below));
+    let main = if w.panel.open { main.child(sidebar(w, tabs_w, t)) } else { main };
+    root.child(bar)
+        .child(main)
+        .children(crate::sidebar::tab_menu::<Window>(&crate::sidebar::PaneId::ALL, w.panel.pane, tabs_w, w.menu && w.panel.open, t))
+        .children(tools.menu(w, t))
+        .children(w.confirm.as_ref().map(|tool| crate::palette::sheet::<Window>(tool, true, t)))
+}
+
+/// The pop-out's sidebar (`popout-sidebar`, #662): the main window's tab bar over the selected
+/// pane, for this window's own device; a pane the main window keeps says so.
+fn sidebar(w: &Window, tabs_w: Option<f32>, t: Theme) -> El {
+    use crate::sidebar::{PaneId, body_area};
+    let pane = w.panel.pane;
+    let body = match pane.pane().popout {
+        Some(body) => body(w, t),
+        None => {
+            crate::sidebar::no_device(pane, &format!("{} is the main window's: pop the device back in (⌘⇧O) to see it", pane.name()), t)
+        }
+    };
+    col()
+        .key("popout-sidebar")
+        .w(PANEL_W)
+        .min_w(PANEL_W)
+        .h_full()
+        .padding(crate::sidebar::PAD)
+        .pt(4.0)
+        .gap(10.0)
+        .fill(crate::panes::pane_fill(t))
+        .child(el().key("popout-sidebar-line").w(1.0).h_full().fill(t.separator).pin(Some(0.0), Some(0.0), None, Some(0.0)))
+        .child(crate::sidebar::tab_bar::<Window>(&PaneId::ALL, pane, tabs_w, w.menu, t))
+        .child(body_area(body, pane == PaneId::Network))
+}
+
+/// Why a pop-out's pane has nothing to show for its device, if it hasn't.
+fn why_empty(w: &Window) -> Option<String> {
+    let d = w.device.as_ref()?;
+    d.stopped().then(|| format!("{} stopped", d.info.name))
+}
+
+/// The pop-out's Logs pane: the log of its own device. iOS's is loaded by its buttons; an Android
+/// device's guest log is read on the window's own API lane while the pane shows.
+pub fn logs_body(w: &Window, t: Theme) -> El {
+    use crate::sidebar::{PaneId, header, no_device};
+    if let Some(why) = why_empty(w) {
+        return no_device(PaneId::Logs, &why, t);
+    }
+    if w.device.as_ref().is_some_and(|d| d.info.platform == sim_core::platform::Platform::Android) {
+        return col().w_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::view::android_log(
+            &w.debug.logs,
+            "pane-log",
+            None,
+            t,
+        ));
+    }
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(header(PaneId::Logs, crate::debug::view_trailing::<Window>(&w.debug, t), t))
+        .child(crate::debug::logs_view::<Window>(&w.debug, t))
+}
+
+/// The pop-out's Network pane: shaping and the requests table, for its device.
+pub fn network_body(w: &Window, t: Theme) -> El {
+    use crate::sidebar::{PaneId, no_device};
+    if let Some(why) = why_empty(w) {
+        return no_device(PaneId::Network, &why, t);
+    }
+    crate::debug::network_pane::<Window>(&w.debug, PANEL_W - 2.0 * crate::sidebar::PAD, t)
+}
+
+/// The pop-out's Storage pane.
+pub fn storage_body(w: &Window, t: Theme) -> El {
+    use crate::sidebar::{PaneId, header, no_device};
+    if let Some(why) = why_empty(w) {
+        return no_device(PaneId::Storage, &why, t);
+    }
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(header(PaneId::Storage, crate::debug::view_trailing::<Window>(&w.debug, t), t))
+        .child(crate::debug::storage_view::<Window>(&w.debug, t))
+}
+
+/// The pop-out's Processes pane.
+pub fn processes_body(w: &Window, t: Theme) -> El {
+    use crate::sidebar::{PaneId, header, no_device};
+    if let Some(why) = why_empty(w) {
+        return no_device(PaneId::Processes, &why, t);
+    }
+    col()
+        .w_full()
+        .gap(6.0)
+        .child(header(PaneId::Processes, crate::debug::view_trailing::<Window>(&w.debug, t), t))
+        .child(crate::debug::processes_view::<Window>(&w.debug, t))
 }
 
 /// Keys on the focused screen go to the device; what maps to nothing is left to the window.
@@ -756,13 +1351,14 @@ fn device_key(w: &mut Window, k: &KeyEvent, _: &mut Tx) -> bool {
 /// The live screen, flat, filling the window at the device's aspect ratio. Pointer positions are
 /// local to it, so they map to device pixels by scaling alone.
 fn screen(d: &Popped) -> El {
-    let (w, h) = d.screen_size();
+    // One snapshot of the size and the turn, as the main window's redraw takes them (#957).
+    let ((w, h), turn) = d.screen_view();
     let ratio = w as f32 / h.max(1) as f32;
     let corners = crate::view::screen_radius(d.shape, 10_000.0);
     let device = el().key("popout-screen").aspect_fit(ratio).radius(corners);
-    let turn = d.rotation();
     let device = match (&d.live, &d.screen) {
-        (Some(_), _) => device.native_surface(&d.native, SurfaceFit::Fill),
+        // Turned upright as the main window does: the Duo's inner screen, a turned iPhone (#800).
+        (Some(_), _) => crate::view::live_surface(device, &d.native, turn, ratio, corners, "popout-pixels"),
         (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
         (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
         (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, &d.pixels, turn, ratio, corners),
@@ -812,12 +1408,62 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     }
     for action in std::mem::take(&mut w.actions) {
         changed = true;
-        if let Action::PopIn(_) = action {
-            w.give_back();
-            tx.close_window();
-            return true;
+        match action {
+            Action::PopIn(_) => {
+                w.give_back();
+                tx.close_window();
+                return true;
+            }
+            Action::Pane(pane) | Action::TogglePane(pane) => crate::sidebar::Host::pick(w, pane),
+            // The sidebar's data, on this window's own device.
+            Action::Debug(a) => {
+                if let Some(udid) = w.udid().map(str::to_owned)
+                    && let Some(msg) = w.debug.perform(&udid, a)
+                {
+                    w.status = Some(msg);
+                }
+            }
+            action => perform_action(w, action, t, tx),
         }
-        perform_action(w, action, t, tx);
+    }
+    let (debug_changed, debug_status) = w.debug.drain();
+    changed |= debug_changed;
+    if let Some(msg) = debug_status {
+        w.status = Some(msg);
+    }
+    // The pane on screen loads; none does while the sidebar is closed or the window hidden.
+    let loading = w.loading();
+    if loading != w.debug.pane {
+        match w.device.as_ref().filter(|d| !d.offline() && !d.stopped()).map(|d| d.info.udid.clone()) {
+            Some(udid) => {
+                w.debug.perform(&udid, crate::debug::DebugAction::Showing(loading));
+            }
+            None => w.debug.pane = loading,
+        }
+        changed = true;
+    }
+    // Its Camera pane captures only while it is on screen in a window on screen, with its device
+    // running (every poll says so, so a stopped device or a hidden window releases the cameras).
+    let running = w.device.as_ref().filter(|d| !d.offline() && !d.stopped()).map(|d| d.info.udid.clone());
+    w.debug.camera_tick(running.as_deref(), !w.hidden);
+    // Its Network pane, every few seconds while on screen in a window on screen.
+    if !w.hidden
+        && let Some(udid) = w.udid().map(str::to_owned)
+        && let Some(secs) = w.debug.due(&udid, t)
+    {
+        tx.wake_after(std::time::Duration::from_secs_f64(secs.max(0.05)));
+    }
+    changed |= poll_hud(w, t, tx);
+    // Its sidebar goes to the settings, by device, through the main window.
+    if w.synced != Some(w.panel)
+        && let Some(udid) = w.udid().map(str::to_owned)
+    {
+        w.synced = Some(w.panel);
+        let mut hub = w.hub.borrow_mut();
+        hub.panels.push((udid, w.panel));
+        if let Some(wake) = &hub.main_waker {
+            wake();
+        }
     }
     for input in crate::coalesce_moves(std::mem::take(&mut w.inputs)) {
         perform_input(w, input, t, tx);
@@ -826,13 +1472,46 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         w.status = Some(line);
         changed = true;
     }
+    // The overflow menu's flag goes once nothing overflows (a wider window, a stopped device), so
+    // it doesn't reopen on its own when the toolbar next overflows.
+    if w.toolbar_menu && Bar::of(w, w.bar_room).more.is_empty() {
+        w.toolbar_menu = false;
+        changed = true;
+    }
+    let open = w.panel.open;
     if let Some(size) = w.device.as_ref().map(Popped::screen_size)
-        && w.sized_for != Some(size)
+        && (w.sized_for != Some(size) || (w.sized_for.is_some() && w.fitted_panel != open))
     {
-        if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
-            tx.resize_window(fit(size));
+        // Resizes keep the device's shape (#850), which a turn or a fold changes, with a minimum
+        // that agrees with it (applied before the resize below, in the same turn).
+        w.aspect = aspect_for(size, open);
+        w.min_size = min_size_for(w.aspect);
+        tx.set_window_aspect_ratio(w.aspect);
+        tx.set_window_size_limits(Some(w.min_size), None);
+        let placement = w.placement();
+        let room = placement.as_ref().and_then(crate::room_on_display);
+        let to = if w.sized_for.is_some() || !std::mem::take(&mut w.keep_size) {
+            Some(fit_panel(size, open))
+        } else {
+            // Opened at its saved frame: kept, unless it is off the device's shape or its display.
+            placement.as_ref().map(rune::WindowPlacement::logical_content_size).and_then(|now| {
+                let to = on_shape(now, w.aspect);
+                ((to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0 || fit_in_room(to, w.aspect, room) != to).then_some(to)
+            })
+        };
+        w.resized_to = to.map(|to| fit_in_room(to, w.aspect, room));
+        if let Some(to) = w.resized_to {
+            tx.resize_window(to);
         }
         w.sized_for = Some(size);
+        w.fitted_panel = open;
+        changed = true;
+    }
+    // A turn the size doesn't show redraws the screen turned (#800).
+    if let Some(turn) = w.device.as_ref().map(Popped::rotation)
+        && w.drawn_turn != turn
+    {
+        w.drawn_turn = turn;
         changed = true;
     }
     changed
@@ -935,7 +1614,9 @@ fn perform_input(w: &mut Window, input: Input, t: f64, tx: &mut Tx) {
                 Input::Move(..) => sim_core::gesture::Phase::Move,
                 _ => sim_core::gesture::Phase::Up,
             };
-            d.live.iter().for_each(|l| l.touch(x, y, phase));
+            // Upright on screen, as the stored panel takes it (the Duo's inner screen).
+            let (lx, ly) = d.live_touch((x, y));
+            d.live.iter().for_each(|l| l.touch(lx, ly, phase));
             d.screen.iter().for_each(|sc| sc.touch(x, y, phase));
         }
         Input::Key(KeyAction::Ignore) | Input::Hover(..) | Input::Leave | Input::Edge(..) => {}
@@ -958,7 +1639,7 @@ fn screenshot(w: &mut Window) {
         });
         return;
     }
-    match d.live.as_ref().map(Live::capture) {
+    match d.live.as_ref().map(|l| l.capture().map(|f| sim_core::overlay::upright(f, d.rotation()))) {
         Some(Ok(frame)) if frame.width > 0 && frame.height > 0 => work::save_png(frame, path, w.outbox.clone(), |_, _| {}),
         Some(Ok(_)) => w.status = Some("no frame to save".into()),
         Some(Err(e)) => w.status = Some(format!("screenshot failed: {e}")),
@@ -1076,7 +1757,7 @@ mod tests {
     #[test]
     fn popping_out_and_back_in() {
         let mut main = main_window(two_running);
-        assert!(main.find("popout-button").is_some(), "the stage has the pop-out button");
+        assert!(main.find(crate::device_menu::CHEVRON_KEY).is_some(), "the title's menu has Open In");
         act(&mut main, Action::PopOut("A1".into()));
         assert!(main.state.popouts.is_open("A1"));
         assert_eq!(main.state.selected.as_deref(), Some("pixel_9"), "the main window shows the next running device");
@@ -1085,6 +1766,25 @@ mod tests {
         let mut win = take_window(&mut main, "A1");
         assert!(win.find("popout-screen").is_some() && win.find("home-button").is_some() && win.find("popin-button").is_some());
         assert!(win.find("scene-3d").is_none(), "pop-outs are flat");
+        // #591: its 3D toggle is there, dimmed, saying where the view is; a press does nothing.
+        let cube = win.elements().into_iter().find(|e| e.key.as_deref() == Some("view3d-button")).expect("the 3D toggle");
+        assert_eq!(cube.help.as_deref(), Some(FLAT));
+        let (x, y) = win.find("view3d-button").unwrap();
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        assert!(win.state.actions.is_empty() && win.find("scene-3d").is_none());
+        // #588: a pop-out has no panes, so no pane toggles.
+        assert!(win.find("sidebar-toggle").is_none() && win.find("inspector-toggle").is_none());
+        // #607: seamless like the main window: the toolbar is the window's top area, from y = 0,
+        // on the window's own background with no border, and the screen sits below it.
+        let at = |win: &rune::Runtime<Window>, k: &str| win.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).expect(k);
+        let (root, bar, screen) = (at(&win, "popout-window"), at(&win, "popout-controls"), at(&win, "popout-screen"));
+        assert_eq!((root.rect[1], bar.rect[1], bar.rect[3]), (0.0, 0.0, crate::panes::TITLE_H), "{:?}", bar.rect);
+        assert!(bar.border_color.is_none() && bar.fill.a == 0.0, "no bar of its own");
+        assert!(screen.rect[1] >= bar.rect[3], "the screen is below the toolbar: {:?}", screen.rect);
+        // #627: its top area moves and zooms the window from its blank part, as the main window's do.
+        crate::panes::assert_top_area_moves_window(&mut win, "popout-controls");
         // Selecting it in the list focuses its window rather than showing it twice.
         act(&mut main, Action::Select("A1".into()));
         assert_eq!(main.state.selected.as_deref(), Some("pixel_9"));
@@ -1099,6 +1799,358 @@ mod tests {
         assert_eq!(main.state.selected.as_deref(), Some("A1"), "back as the main window's device");
         assert!(main.find("device-popped:A1").is_none());
         assert!(main.find("device-screen").is_some());
+    }
+
+    /// #720: the pop-out's Network pane asks before the rebooting shape runs, as the main
+    /// window's does: Cancel runs nothing, Run queues the shape on the window's own device.
+    #[test]
+    fn a_pop_outs_rebooting_shape_asks_first() {
+        let cmd_alt = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.poll = None;
+        win.key(cmd_alt('n'));
+        win.frame(1.0 / 60.0);
+        let press = |win: &mut Runtime<Window>, key: &str| {
+            let (x, y) = win.find(key).unwrap_or_else(|| panic!("{key}"));
+            win.pointer_down(x, y);
+            win.pointer_up(x, y);
+            win.frame(1.0 / 60.0);
+        };
+        press(&mut win, "net-boot");
+        assert!(win.find("tool-confirm-sheet").is_some() && win.state.actions.is_empty(), "asked, not run");
+        assert!(win.state.confirm.as_ref().is_some_and(|t| t.consequence == crate::tools::REBOOTS));
+        // #811: the pop-out's sheet says it reboots once, as the main window's does.
+        let body = win.elements().into_iter().find(|e| e.key.as_deref() == Some("tool-confirm-body") && !e.exiting).and_then(|e| e.text);
+        assert_eq!(body.as_deref(), Some(crate::tools::REBOOTED_SHAPE_QUESTION));
+        press(&mut win, "tool-confirm-cancel");
+        assert!(win.find("tool-confirm-sheet").is_none() && win.state.actions.is_empty(), "Cancel runs nothing");
+        press(&mut win, "net-boot");
+        press(&mut win, "tool-confirm-yes");
+        assert!(
+            matches!(&win.state.actions[..], [Action::Debug(crate::debug::DebugAction::Api { method: "network_shape", .. })]),
+            "{:?}",
+            win.state.actions
+        );
+        // A preset that doesn't reboot runs at once.
+        win.state.actions.clear();
+        press(&mut win, "net-lte");
+        assert!(win.find("tool-confirm-sheet").is_none() && win.state.actions.len() == 1, "{:?}", win.state.actions);
+    }
+
+    /// #662: a pop-out has a sidebar of its own, closed until its user opens it. Its keys, toggle
+    /// and tabs pick its own device's panes there and leave the main window's pane alone (and the
+    /// other way round); the device list and Resources stay the main window's. Its sidebar is
+    /// saved by device and comes back when the device pops out again.
+    #[test]
+    fn a_pop_out_has_its_own_sidebar() {
+        use crate::sidebar::{PaneId, Popout};
+        let cmd_alt = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let mut main = main_window(two_running);
+        main.update(|s, _| crate::sidebar::select(s, PaneId::Logs, crate::panes::Cause::Key));
+        settle(&mut main);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        assert!(!win.state.panel.open && win.find("popout-sidebar").is_none(), "a new pop-out starts with the device alone");
+        assert_eq!(crate::sidebar::selected(&main.state), PaneId::Logs, "popping out changes nothing in the main window");
+        win.key(cmd_alt('n'));
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.panel, Popout { open: true, pane: PaneId::Network });
+        assert!(win.find("popout-sidebar").is_some() && win.find("popout-screen").is_some(), "the device beside its sidebar");
+        assert!(win.find("requests").is_some(), "the Network pane");
+        assert_eq!(win.state.debug.pane, Some(PaneId::Network), "its own data loads");
+        // A pane the main window keeps says so; Resources and the list are the main window's.
+        win.key(cmd_alt('7'));
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.panel.pane, PaneId::Database);
+        assert!(win.find("pane-no-device").is_some() && win.state.debug.pane.is_none(), "nothing loads for it here");
+        win.key(cmd_alt('r'));
+        win.frame(1.0 / 60.0);
+        assert!(win.find("popout-status").is_some());
+        let press = |win: &mut Runtime<Window>, key: &str| {
+            let (x, y) = win.find(key).unwrap_or_else(|| panic!("{key}"));
+            win.pointer_down(x, y);
+            win.pointer_up(x, y);
+            for _ in 0..60 {
+                win.frame(1.0 / 60.0);
+            }
+        };
+        press(&mut win, "sidebar-tab-storage");
+        assert_eq!(win.state.panel.pane, PaneId::Storage);
+        // The window widens to make room for the sidebar, and narrows again.
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        assert_eq!(fit_panel(size, true).0, fit(size).0 + PANEL_W);
+        assert_eq!(fit_panel(size, false), fit(size));
+        assert!(win.state.fitted_panel);
+        settle(&mut main);
+        assert_eq!(crate::sidebar::selected(&main.state), PaneId::Logs, "the main window's pane is its own");
+        let saved = main.state.prefs.current.popout_panes.get("A1").copied().expect("saved by device");
+        assert_eq!(saved, win.state.panel);
+        // The main window's changes don't reach the pop-out.
+        main.update(|s, _| crate::sidebar::select(s, PaneId::Tools, crate::panes::Cause::Key));
+        settle(&mut main);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.panel.pane, PaneId::Storage);
+        // Its toggle and ⌘⌥I close it; nothing loads then.
+        press(&mut win, "popout-sidebar-toggle");
+        assert!(!win.state.panel.open && win.state.debug.pane.is_none() && win.find("popout-sidebar").is_none());
+        win.key(cmd_alt('i'));
+        win.frame(1.0 / 60.0);
+        assert!(win.state.panel.open);
+        // Back in and out again: the pop-out's sidebar as it was.
+        press(&mut win, "popin-button");
+        settle(&mut main);
+        assert!(!main.state.popouts.is_open("A1"));
+        let saved = main.state.prefs.current.popout_panes.get("A1").copied().expect("saved by device");
+        act(&mut main, Action::PopOut("A1".into()));
+        let again = take_window(&mut main, "A1");
+        assert_eq!(again.state.panel, saved);
+        assert!(again.find("popout-sidebar").is_some());
+        // Another device's pop-out has its own.
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let pixel = take_window(&mut main, "pixel_9");
+        assert!(!pixel.state.panel.open);
+    }
+
+    /// #850: a pop-out keeps its device's shape as the user resizes it: the fitted window's, which
+    /// follows a turn (or a fold) of the device, and none while its sidebar shows.
+    #[test]
+    fn a_pop_out_keeps_its_device_s_shape() {
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        assert!(size.1 > size.0, "portrait: {size:?}");
+        assert_eq!(win.state.aspect, Some(fit(size)), "the fitted shape");
+        // The device turns: the window's shape turns with it.
+        let turned = (size.1, size.0);
+        win.state.device.as_mut().expect("a device").size = turned;
+        win.frame(1.0 / 60.0);
+        let aspect = win.state.aspect.expect("a shape");
+        assert_eq!(aspect, fit(turned));
+        assert!(aspect.0 > aspect.1, "landscape: {aspect:?}");
+        // The sidebar's width doesn't scale, so the window takes any shape while it shows.
+        win.update(|w, _| w.panel.open = true);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.aspect, None);
+        win.update(|w, _| w.panel.open = false);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.aspect, Some(fit(turned)));
+    }
+
+    /// Frames of `win` until what a resize removed has faded out.
+    fn settle_window(win: &mut Runtime<Window>) {
+        for _ in 0..5 {
+            win.frame(0.5);
+        }
+    }
+
+    /// #850: a portrait phone's pop-out drags narrower than its toolbar is wide, so the buttons
+    /// that don't fit go to an overflow menu (…) at the end instead of past the window's edge;
+    /// pop back in stays longest, the dimmed 3D toggle leaves first, and a pick
+    /// from the menu does what its button does. At the fitted width the toolbar shows whole.
+    #[test]
+    fn a_narrow_pop_out_overflows_its_toolbar_into_a_menu() {
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.set_titlebar_inset(crate::panes::CHROME.titlebar_inset());
+        let keys = |win: &Runtime<Window>| -> Vec<(String, [f32; 4])> {
+            win.elements()
+                .into_iter()
+                .filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H)
+                .filter_map(|e| e.key.map(|k| (k, e.rect)))
+                .collect()
+        };
+        let fitted = fit(win.state.device.as_ref().map(Popped::screen_size).unwrap());
+        win.set_viewport(fitted, 2.0);
+        settle_window(&mut win);
+        let whole = keys(&win);
+        assert!(!whole.iter().any(|(k, _)| k == "popout-more"), "fits whole at its fitted width: {whole:?}");
+        assert!(whole.iter().any(|(k, _)| k == "view3d-button") && whole.iter().any(|(k, _)| k == "home-button"));
+        // The narrowest the shape lock lets it go.
+        let min = min_size_for(win.state.aspect);
+        assert!(min.0 < MIN_W, "a portrait phone drags narrower than the old floor: {min:?}");
+        win.set_viewport(min, 2.0);
+        settle_window(&mut win);
+        let narrow = keys(&win);
+        let names: Vec<&str> = narrow.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names.last(), Some(&"popout-more"), "the overflow menu ends it: {names:?}");
+        assert!(names.contains(&"popin-button"), "pop back in stays longest: {names:?}");
+        assert!(!names.contains(&"view3d-button"), "the dimmed 3D toggle leaves first: {names:?}");
+        for (k, r) in &narrow {
+            assert!(r[0] >= 0.0 && r[0] + r[2] <= min.0, "{k} inside the window ({}): {r:?}", min.0);
+        }
+        // The menu holds the rest, the 3D toggle dimmed with its reason.
+        let (x, y) = win.find("popout-more").unwrap();
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        assert!(win.state.toolbar_menu && win.find("popout-toolbar-menu").is_some());
+        let cube = win.elements().into_iter().find(|e| e.key.as_deref() == Some("view3d-button-more")).expect("the 3D toggle in the menu");
+        assert_eq!(cube.help.as_deref(), Some(FLAT));
+        assert!(win.find("popout-sidebar-toggle-more").is_some(), "the sidebar toggle, at the narrowest");
+        let item = win
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .find_map(|e| e.key.filter(|k| k != "view3d-button-more"))
+            .expect("a device button in the menu");
+        let control = controls(&win.state.device.as_ref().unwrap().info)
+            .into_iter()
+            .find(|c| format!("{}-more", c.key) == item)
+            .expect("one of the device's buttons");
+        // Not performed, so what it queued shows.
+        win.poll = None;
+        let (x, y) = win.find(&item).unwrap();
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        assert_eq!(std::mem::take(&mut win.state.actions), vec![control.action], "{item} queues what its button does");
+        win.poll = Some(poll_window);
+        assert!(!win.state.toolbar_menu && win.find("popout-toolbar-menu").is_none(), "a pick closes it");
+        // The sidebar toggle's pick opens the sidebar.
+        let press = |win: &mut Runtime<Window>, key: &str| {
+            let (x, y) = win.find(key).unwrap_or_else(|| panic!("{key}"));
+            win.pointer_down(x, y);
+            win.pointer_up(x, y);
+            win.frame(1.0 / 60.0);
+        };
+        let open = win.state.panel.open;
+        press(&mut win, "popout-more");
+        press(&mut win, "popout-sidebar-toggle-more");
+        assert_eq!(win.state.panel.open, !open);
+        win.state.panel.open = open;
+        // Wider again: whole, and the menu's flag doesn't linger.
+        win.state.toolbar_menu = true;
+        win.set_viewport(fitted, 2.0);
+        settle_window(&mut win);
+        assert!(!win.state.toolbar_menu && win.find("popout-more").is_none());
+    }
+
+    /// #850: the minimum agrees with the shape lock, so a portrait phone's pop-out drags down to
+    /// [`MIN_H`] tall (under a [`MIN_W`] floor the lock held it at 848 points or taller).
+    #[test]
+    fn a_locked_pop_out_drags_below_the_old_minimum() {
+        let phone = (1080, 2400);
+        let shape = aspect_for(phone, false).expect("a shape");
+        assert_eq!(shape, (MIN_W, 848.0), "a portrait phone's fit is floored at the toolbar's width");
+        let min = min_size_for(Some(shape));
+        assert_eq!(min.1, MIN_H);
+        assert!((min.0 / min.1 - shape.0 / shape.1).abs() < 1e-4, "the minimum is on the lock's shape: {min:?}");
+        // A drag to 400 points tall, below the old effective minimum of 848, stays on the shape
+        // and above the minimum on both axes.
+        let dragged = (400.0 * shape.0 / shape.1, 400.0);
+        assert!(dragged.0 >= min.0 && dragged.1 >= min.1, "{dragged:?} is allowed by {min:?}");
+        // No lock (the sidebar shows): the toolbar's width and the shortest height.
+        assert_eq!(min_size_for(None), (MIN_W, MIN_H));
+    }
+
+    /// #850: on a display whose usable area is shorter than the fit, the pop-out is scaled down
+    /// whole, so it opens on its shape and the lock has nothing to snap back on the first drag.
+    #[test]
+    fn a_pop_out_fits_a_short_usable_area_on_its_shape() {
+        let phone = (1080, 2400);
+        let shape = aspect_for(phone, false);
+        let fitted = fit(phone);
+        // A 1440 by 900 display with a bottom Dock: about 800 points usable.
+        let to = fit_in_room(fitted, shape, Some((1440.0, 800.0)));
+        assert!((to.1 - 800.0).abs() < 0.01, "as tall as the room: {to:?}");
+        assert!((to.0 / to.1 - fitted.0 / fitted.1).abs() < 1e-4, "on its shape: {to:?}");
+        assert!(to.0 >= min_size_for(shape).0);
+        // A landscape tablet on a display narrower than its fit.
+        let tablet = (2560, 1600);
+        let (shape, fitted) = (aspect_for(tablet, false), fit(tablet));
+        let to = fit_in_room(fitted, shape, Some((1280.0, 760.0)));
+        assert!(to.0 <= 1280.0 + 0.01 && to.1 <= 760.0 + 0.01, "{to:?}");
+        assert!((to.0 / to.1 - fitted.0 / fitted.1).abs() < 1e-4, "on its shape: {to:?}");
+        // A fit that fits is kept; no room to read keeps it too.
+        assert_eq!(fit_in_room(fitted, shape, Some((3000.0, 2000.0))), fitted);
+        assert_eq!(fit_in_room(fitted, shape, None), fitted);
+        // Never below the minimum height.
+        assert_eq!(fit_in_room(fit(phone), aspect_for(phone, false), Some((1440.0, 200.0))).1, MIN_H);
+        // Unlocked (the sidebar shows): each axis on its own.
+        assert_eq!(fit_in_room((1300.0, 1000.0), None, Some((1200.0, 800.0))), (1200.0, 800.0));
+    }
+
+    /// #850, in the window: its first fit is held to the usable area on its shape, the minimum it
+    /// asks of Rune agrees with its lock, and a turn updates both.
+    #[test]
+    fn a_pop_out_s_fit_and_minimum_follow_its_display_and_shape() {
+        let mut main = main_window(two_running);
+        // 1440 by 800 usable points at 2x, below a menu bar.
+        crate::panes::set_test_placement_in(Some((400.0, 700.0)), (2880, 1800), Some(((0, 50), (2880, 1600))));
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.frame(1.0 / 60.0);
+        let size = win.state.device.as_ref().map(Popped::screen_size).expect("a device");
+        let shape = win.state.aspect.expect("a shape");
+        assert_eq!(win.state.min_size, min_size_for(Some(shape)));
+        let to = win.state.resized_to.expect("fitted");
+        assert!(to.1 <= 800.0 + 0.01, "held to the usable area: {to:?}");
+        assert!((to.0 / to.1 - shape.0 / shape.1).abs() < 1e-4, "on its shape: {to:?}");
+        // The device turns: a new shape, a new minimum.
+        win.state.device.as_mut().expect("a device").size = (size.1, size.0);
+        win.frame(1.0 / 60.0);
+        let turned = win.state.aspect.expect("a shape");
+        assert!(turned.0 > turned.1);
+        assert_eq!(win.state.min_size, min_size_for(Some(turned)));
+        // The sidebar shows: no lock, the toolbar's width again.
+        win.update(|w, _| w.panel.open = true);
+        win.frame(1.0 / 60.0);
+        assert_eq!(win.state.min_size, (MIN_W, MIN_H));
+        crate::panes::set_test_placement(None, (2880, 1800));
+    }
+
+    /// #850: a pop-out reopened at a saved frame off its device's shape is reshaped to it at the
+    /// same height; one already on its shape is kept.
+    #[test]
+    fn a_saved_frame_off_its_shape_reopens_on_it() {
+        let shape = Some((MIN_W, 848.0));
+        assert_eq!(on_shape((600.0, 848.0), shape), (MIN_W, 848.0));
+        assert_eq!(on_shape((MIN_W, 848.0), shape), (MIN_W, 848.0));
+        assert_eq!(on_shape((600.0, 500.0), None), (600.0, 500.0));
+    }
+
+    /// #667: a pop-out has its own framerate HUD, toggled with ⌘⌥F, over its stage's corner,
+    /// inert, and remembered by device through the main window; the main window's is its own.
+    #[test]
+    fn a_pop_out_has_its_own_framerate_hud() {
+        let cmd_alt_f = KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let scene = |s: &mut State| {
+            two_running(s);
+            s.hud_scene = Some(crate::hud::scene_rollup(58.0, 1));
+        };
+        let mut main = main_window(scene);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        assert!(win.find(crate::hud::KEY).is_none(), "off in a new pop-out");
+        win.key(cmd_alt_f);
+        for _ in 0..80 {
+            win.frame(1.0 / 60.0);
+        }
+        assert!(win.state.frame_rate);
+        let hud = win.elements().into_iter().find(|e| e.key.as_deref() == Some(crate::hud::KEY)).expect("the HUD");
+        let area = win.elements().into_iter().find(|e| e.key.as_deref() == Some("popout-area")).expect("the stage");
+        assert!(hud.inert);
+        assert!(
+            (hud.rect[0] - area.rect[0] - crate::hud::INSET).abs() < 0.5 && (hud.rect[1] - area.rect[1] - crate::hud::INSET).abs() < 0.5
+        );
+        let rate = win.elements().into_iter().find(|e| e.key.as_deref() == Some("fps-hud-rate")).and_then(|e| e.text);
+        assert_eq!(rate.as_deref(), Some("58 fps"), "the same readout as the main window's");
+        settle(&mut main);
+        assert_eq!(main.state.prefs.current.popout_frame_rate.get("A1"), Some(&true), "saved by device");
+        assert!(!main.state.prefs.current.frame_rate, "the main window's is its own");
+        // Back in and out again: on, as it was.
+        let (x, y) = win.find("popin-button").expect("pop back in");
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        settle(&mut main);
+        act(&mut main, Action::PopOut("A1".into()));
+        let again = take_window(&mut main, "A1");
+        assert!(again.state.frame_rate);
     }
 
     /// #560: popping a device out and back in leaves the main window's panes as they were (the
@@ -1133,7 +2185,7 @@ mod tests {
             s.offline_screen = false;
         });
         settle(&mut main);
-        assert!(main.find("inspector-empty").is_some(), "the panel stays, empty, while no screen shows");
+        assert!(main.find("pane-no-device").is_some(), "the sidebar stays, saying why, while no screen shows");
         main.update(|s, _| s.offline_screen = true);
         let (x, y) = win.find("popin-button").unwrap();
         win.pointer_down(x, y);
@@ -1141,7 +2193,7 @@ mod tests {
         win.frame(1.0 / 60.0);
         settle(&mut main);
         assert!(!main.state.popouts.is_open("A1"));
-        assert!(main.find("device-list").is_none() && main.find("debug-panel").is_some(), "docked: the panes as they were");
+        assert!(main.find("device-list").is_none() && main.find("pane-host").is_some(), "docked: the panes as they were");
         assert_eq!(main.state.panes.changes.len(), logged.len() + 1, "only the resource panel's key: {:?}", main.state.panes.changes);
     }
 
@@ -1204,26 +2256,37 @@ mod tests {
         act(&mut main, Action::PopOut("B2".into()));
         assert!(!main.state.popouts.is_open("B2"));
         assert_eq!(main.state.status.as_deref(), Some("Boot iPhone 17 Pro Max to pop it out"));
-        // The menu itself.
+        // The menu itself (#608): a row's right-click opens the device's actions menu, whose
+        // Open In › New Window pops it out, and Main Window brings it back.
         let (x, y) = main.find("device-row:A1").unwrap();
         main.secondary_down(x, y);
         main.secondary_up(x, y);
-        main.frame(1.0 / 60.0);
-        let titles: Vec<String> = main
-            .popup_menu()
-            .expect("a menu")
-            .entries()
-            .iter()
-            .filter_map(|e| match e {
-                rune::PopupEntry::Item(i) => Some(i.title().to_owned()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(titles, ["Pop Out to Window"]);
-        main.resolve_popup(Some("popout-out")).expect("picked");
-        main.frame(1.0 / 60.0);
-        main.frame(1.0 / 60.0);
+        settle(&mut main);
+        assert!(main.find("device-menu").is_some(), "the row's menu");
+        let (x, y) = main.find("device-menu-open-in").unwrap();
+        main.pointer_down(x, y);
+        main.pointer_up(x, y);
+        settle(&mut main);
+        let (x, y) = main.find("device-menu-own-window").expect("Open In's New Window");
+        main.pointer_down(x, y);
+        main.pointer_up(x, y);
+        settle(&mut main);
+        settle(&mut main);
         assert!(main.state.popouts.is_open("A1"));
+        assert!(main.find("device-menu").is_none(), "a pick closes the menu");
+        main.update(|s, _| crate::device_menu::toggle(s, "A1", crate::device_menu::Place::Row));
+        settle(&mut main);
+        let (x, y) = main.find("device-menu-open-in").unwrap();
+        main.pointer_down(x, y);
+        main.pointer_up(x, y);
+        settle(&mut main);
+        assert!(main.find("device-menu-own-window-checked").is_some(), "it's in its own window");
+        let (x, y) = main.find("device-menu-main-window").unwrap();
+        main.pointer_down(x, y);
+        main.pointer_up(x, y);
+        settle(&mut main);
+        settle(&mut main);
+        assert!(!main.state.popouts.is_open("A1"), "back in the main window");
     }
 
     /// Each window's touches and keys go to its own device, in its own screen's pixels; the main
@@ -1357,6 +2420,60 @@ mod tests {
         assert_eq!(main.state.screen.as_ref().map(|sc| sc.pixels.signature()), signature, "the same screen, back");
         until(&mut main, "the visible main window streams it again", |_| last_hello().as_deref() == Some("hello 1080"));
         assert!(main.find("device-screen").is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The device of every `logs` call [`logcat_call`] answered.
+    static LOG_CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A stand-in for the API's `logs`: one line naming the device it was asked for.
+    fn logcat_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        if method != "logs" {
+            return Ok(serde_json::json!([]));
+        }
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        let line = format!("11-29 10:00:00.000 1 1 I ActivityManager: {device} started");
+        LOG_CALLS.lock().map_err(|e| e.to_string())?.push(device);
+        Ok(serde_json::json!([line]))
+    }
+
+    fn log_reads() -> usize {
+        LOG_CALLS.lock().expect("calls").len()
+    }
+
+    /// #656: an Android pop-out's Logs pane shows its own device's guest log, read on the window's
+    /// own API lane (the main window reads nothing for it), keeps reading while it shows and
+    /// stops asking once another pane is selected.
+    #[test]
+    fn an_android_pop_outs_logs_pane_reads_its_own_device() {
+        let cmd_alt = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let (mut main, dir, _lines) = live_pixel("popout-log");
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let mut win = take_window(&mut main, "pixel_9");
+        win.update(|w, _| w.debug.start_with(Arc::new(|| {}), logcat_call));
+        win.key(cmd_alt('l'));
+        until(&mut win, "its own log shows", |w| w.find("pane-log-0").is_some());
+        assert!(win.find("pane-no-device").is_none(), "no more telling it to pop back in");
+        assert_eq!(win.state.debug.logs, ["11-29 10:00:00.000 1 1 I ActivityManager: pixel_9 started"]);
+        assert!(LOG_CALLS.lock().expect("calls").iter().all(|d| d == "pixel_9"));
+        assert!(main.state.debug.logs.is_empty(), "the main window reads nothing for a device that's out");
+
+        // It reads again as time passes while the pane shows.
+        let reads = log_reads();
+        win.frame(2.5);
+        until(&mut win, "another read", |_| log_reads() > reads);
+
+        // Another pane: nothing is asked for, however long the window runs.
+        win.key(cmd_alt('4'));
+        win.frame(1.0 / 60.0);
+        assert!(win.find("pane-log-0").is_none() && win.state.debug.pane == Some(crate::sidebar::PaneId::Storage));
+        std::thread::sleep(Duration::from_millis(50));
+        let reads = log_reads();
+        for _ in 0..6 {
+            win.frame(2.5);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(log_reads(), reads, "no read for a log nobody shows");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1527,6 +2644,82 @@ mod tests {
             turn: Rotation::Deg0,
             shape: Shape::Rounded,
             backend: None,
+            scene_frames: None,
         }
+    }
+
+    /// A pop-out's live turn itself (#903), as the main window's: the turn [`Popped::live_turn`]
+    /// gives ([`crate::live_turn_of`]), the size shown ([`live_size_on`]) and where a touch lands
+    /// ([`live_touch_on`]) follow the turn the capture thread recorded by the API's rule (#912),
+    /// for an iPhone, an iPad and a Duo's inner screen; a device reading CarPlay's display shows
+    /// upright.
+    #[test]
+    fn a_pop_outs_live_turn_follows_the_devices_orientation() {
+        use crate::device::Shared;
+        use sim_core::hid::Orientation::{LandscapeLeft, LandscapeRight, Portrait};
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        let read = |s: &crate::State, udid: &str, raw, o, carplay| {
+            Shared::read_as(s.devices.iter().find(|d| d.udid == udid).expect("a demo device"), raw, o, carplay)
+        };
+        let phone = (1206, 2622);
+        let (w, h) = phone;
+        let iphone = read(&s, "A1", phone, LandscapeRight, false);
+        assert_eq!((crate::live_turn_of(Some(&iphone)), live_size_on(Some(&iphone))), (Rotation::Deg90, Some((h, w))), "an iPhone");
+        // The upright screen's top-left is the panel's bottom-left, a quarter turned.
+        assert_eq!(live_touch_on(Some(&iphone), (0.0, 0.0)), (0.0, (h - 1) as f32));
+        assert_eq!(crate::live_turn_of(Some(&read(&s, "A1", phone, Portrait, false))), Rotation::Deg0);
+        assert_eq!(crate::live_turn_of(None), Rotation::Deg0, "no live device");
+        let car = (800, 480);
+        assert_eq!(crate::live_turn_of(Some(&read(&s, "A1", car, LandscapeRight, true))), Rotation::Deg0, "CarPlay");
+        let pad = (1668, 2420);
+        let ipad = read(&s, "D4", pad, LandscapeLeft, false);
+        assert_eq!((crate::live_turn_of(Some(&ipad)), live_size_on(Some(&ipad))), (Rotation::Deg270, Some((2420, 1668))), "an iPad");
+        crate::duo_scene(&mut s);
+        let inner = sim_core::duo::INNER_PX;
+        assert_eq!(crate::live_turn_of(Some(&read(&s, "H8", inner, LandscapeRight, false))), Rotation::Deg180, "the Duo");
+        assert_eq!(crate::live_turn_of(Some(&read(&s, "H8", inner, Portrait, false))), crate::DUO_INNER_TURN);
+    }
+
+    /// A popped-out iPhone Duo shows its inner screen upright, as the main window does (#880): the
+    /// stored frame turns a quarter for display and the box is landscape. A live device's turn is
+    /// the main window's (`crate::live_turn_of`, the API's turn the capture thread read, #912).
+    #[test]
+    fn a_duo_pop_out_turns_its_inner_screen_for_display_and_touches() {
+        let (inner, outer) = (sim_core::duo::INNER_PX, sim_core::duo::OUTER_PX);
+        let (w, h) = inner;
+        // Before a device connects, a live touch goes as it is.
+        assert_eq!(popped("A1").live_touch((10.0, 20.0)), (10.0, 20.0));
+        assert_eq!((live_size_on(None), crate::live_turn_of(None)), (None, Rotation::Deg0));
+        // A live Duo's inner screen, as the capture thread records it (the API's turn, #912): the
+        // stored frame turns a quarter, the box is landscape, and an upright touch lands on the
+        // stored panel; the upright screen's bottom-left corner is the stored frame's bottom-right.
+        let live = crate::device::Shared::default();
+        live.follow_screen(Some(crate::DUO_INNER_TURN), Some(inner), false);
+        assert_eq!(crate::live_turn_of(Some(&live)), crate::DUO_INNER_TURN);
+        assert_eq!(live_size_on(Some(&live)), Some((h, w)), "an upright landscape box");
+        assert_eq!(live_touch_on(Some(&live), (0.0, (w - 1) as f32)), ((w - 1) as f32, (h - 1) as f32));
+        // Its cover, and any other iPhone, stay as they are.
+        let cover = crate::device::Shared::default();
+        cover.follow_screen(Some(Rotation::Deg0), Some(outer), false);
+        assert_eq!((crate::live_turn_of(Some(&cover)), live_size_on(Some(&cover))), (Rotation::Deg0, Some(outer)), "the cover");
+        assert_eq!(live_touch_on(Some(&cover), (10.0, 20.0)), (10.0, 20.0));
+        let iphone = crate::device::Shared::default();
+        iphone.follow_screen(Some(Rotation::Deg0), Some((1206, 2622)), false);
+        assert_eq!(live_touch_on(Some(&iphone), (10.0, 20.0)), (10.0, 20.0), "another iPhone");
+        // Connected before its first frame: as it is.
+        let unframed = crate::device::Shared::default();
+        unframed.follow(Some(crate::DUO_INNER_TURN), false);
+        assert_eq!((live_touch_on(Some(&unframed), (10.0, 20.0)), live_size_on(Some(&unframed))), ((10.0, 20.0), None));
+        // Popped out of the main window, the Duo keeps the turn and the upright size, and its
+        // window draws the turned picture in a landscape box.
+        let mut main = main_window(crate::duo_scene);
+        act(&mut main, Action::PopOut("H8".into()));
+        let win = take_window(&mut main, "H8");
+        let d = win.state.device.as_ref().expect("the popped Duo");
+        assert_eq!((d.screen_size(), d.rotation()), ((h, w), crate::DUO_INNER_TURN));
+        assert_eq!(d.screen_view(), ((h, w), crate::DUO_INNER_TURN), "read together, the same (#957)");
+        let r = win.elements().into_iter().find(|e| e.key.as_deref() == Some("popout-screen")).expect("the screen").rect;
+        assert!(r[2] > r[3], "landscape: {r:?}");
     }
 }

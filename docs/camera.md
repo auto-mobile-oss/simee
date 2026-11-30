@@ -22,10 +22,10 @@ tried again after 0.5 s, doubling to 8 s.
 |---|---|---|
 | Host camera listing (`catalog::host_cameras`) | AVFoundation `AVCaptureDeviceDiscoverySession`: built-in, external, Continuity Camera, Desk View, and every CoreMediaIO camera extension | V4L2: every `/dev/video*` node that can capture, with `VIDIOC_QUERYCAP` and the format, size and interval enumerations |
 | Virtual camera marking | transport type `virt` (what camera extensions report), or a known name, maker or model (OBS, Camo, mmhmm, "virtual", …) | the v4l2loopback driver or bus (`platform:v4l2loopback-*`), the vivid and akvcam test drivers |
-| Capture from a host camera | `AVCaptureSession` with a BGRA video data output, in the format nearest the request, scaled to each request | V4L2 streaming (4 mmap buffers), YUYV and Motion JPEG to BGRA ([details](#capture-details)) |
+| Capture from a host camera | `AVCaptureSession` with a BGRA video data output, in the format nearest the request, scaled to each request | V4L2 streaming (4 mmap buffers), YUYV, NV12, I420 and Motion JPEG to BGRA ([details](#capture-details)) |
 | Camera permission (`tcc::status`) | `authorizationStatusForMediaType:`, never prompts | none needed (`not-required`) |
 | Synthetic sources (`pattern:`, `qr:`, `text:`, `image:`, `solid:`) | all | all |
-| Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | no (`Unsupported`: video files are decoded with AVFoundation) |
+| Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate: Motion JPEG and uncompressed RGB always, H.264 in a build with the `openh264` feature; the same player, upright, looped ([details](#capture-details)) |
 | Another device's screen (`device:`) | AVDs and simulators | AVDs |
 | Hot-plug (`Hub::events`) | `AVCaptureDeviceWasConnected` / `WasDisconnected`, debounced, then a fresh listing diffed against the last | inotify on `/dev` for `video*` nodes, the same way |
 
@@ -52,7 +52,7 @@ cargo test -p simee-camera lists_host_cameras -- --nocapture
 | `text:<text>` | the text in white on dark grey, centred, wrapped at spaces, as large as fits (`\n` breaks lines) |
 | `image:<path>` | a PNG or JPEG still, filling the frame (aspect kept, overflow cropped) |
 | `solid:<colour>` | one colour: a name (`red`, `grey`, `orange`, …) or hex (`#336699`, `#369`) |
-| `video:<path>` | a movie file's first video track (anything AVFoundation decodes: H.264, HEVC, ProRes, Motion JPEG in `.mov`/`.mp4`/`.m4v`), looped at its own frame rate, upright (the track's rotation applied), filling the frame. Frames up to 8192 px a side and 36 megapixels, as for `image:`. macOS only; `Unsupported` on Linux. |
+| `video:<path>` | a movie file's first video track, looped at its own frame rate, upright (the track's rotation applied), filling the frame. macOS: anything AVFoundation decodes (H.264, HEVC, ProRes, Motion JPEG in `.mov`/`.mp4`/`.m4v`). Linux: H.264 (in a build with the `openh264` feature, which the catalog reports `video` as supported by; without it H.264 is refused at open, naming the feature), Motion JPEG and uncompressed RGB in `.mp4`/`.m4v`/`.mov`; another codec is refused at open, naming it. Frames up to 8192 px a side and 36 megapixels, as for `image:`. `Unsupported` on other hosts. |
 | `device:<udid or name>[:x,y,w,h]` | another simee device's live screen, optionally cropped to a region in that device's pixels: an AVD name, or a simulator's UDID, name or `booted` (macOS). [Below](#another-devices-screen). |
 | `feed:<socket>` | a camera feed's socket (absolute path): what emu reads another device's screen from, served by simee. Not for linking by hand: `camera_link` refuses it (link `device:`). |
 
@@ -157,8 +157,11 @@ id share one):
 (`ENUM_FMT`/`FRAMESIZES`/`FRAMEINTERVALS`) and sets them with `S_FMT`/`G_FMT` and `S_PARM`. It
 then streams through 4 mmap buffers (`REQBUFS`, `QBUF`/`DQBUF` with `poll`, `STREAMON`/`OFF`).
 
-- YUYV (BT.601) and MJPEG become BGRA only when a subscriber asks for a frame. MJPEG frames that
-  leave out the standard Huffman tables get them added.
+- YUYV, NV12, I420 (`YU12`; BT.601, limited range) and MJPEG become BGRA only when a subscriber
+  asks for a frame (the driver's colourspace field isn't read, so an HD camera that sends BT.709 shows
+  slightly off colours). Planar rows are read with the stride the driver reports (the Y plane's; I420's
+  chroma rows are half of it). Of formats of equal size and rate, YUYV is preferred, then NV12, I420
+  and MJPEG. MJPEG frames that leave out the standard Huffman tables get them added.
 - Damaged frames are skipped.
 - A camera already in use (EBUSY) gives `Busy`. EACCES gives a permission error naming the `video`
   group. An unplug (ENODEV) gives `Missing`.
@@ -205,6 +208,56 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   failure mid-file keeps the last frame on show and restarts the reader where playback is, after
   100 ms, doubling; five failures in a row end the capture with the `Capture` error.
 
+**Video files (Linux):** `video:<path>` plays through the same looping player as macOS
+(`src/video.rs`: timeline, rate, loop, jumps, retries) with a decoder of this crate's own.
+`src/mp4.rs` reads the first video track of an MP4, M4V or MOV file into one table entry per frame
+(file offset, size, presentation time, keyframe); `src/movie.rs` decodes the frames:
+
+- **Codecs:** uncompressed 24-bit RGB (`raw `) and Motion JPEG (`jpeg`) in every build (the JPEG
+  decoder is the one webcams use); H.264 (`avc1`, `avc3`) with `--features openh264`, which builds
+  Cisco's OpenH264 decoder from source (`simee`, `emu` and the crates between forward the feature;
+  needs a C++ compiler, the [streaming.md](streaming.md#linux-openh264) notes on `nasm` and
+  patents apply). Without the feature an H.264 file is refused at open with the flag to build
+  with, and the catalog (`camera_sources`) lists `video` as not supported on Linux, with a
+  description saying what to build and that Motion JPEG and uncompressed movies still play:
+  release builds leave the feature off, so a shipped binary doesn't offer `video:` for the
+  files people have (turning it on is a licence and size decision). HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
+  what plays: there is no pure-Rust decoder for them to build on, and a system library would make
+  the build depend on the host.
+- **B-frames:** a stream whose decode order differs from its display order (`ctts` offsets) is
+  played in display order. OpenH264 releases pictures in display order, late; each is stamped
+  with the earliest presentation time among the frames fed and not yet shown (so a frame the
+  decoder drops skews the times after it until the next jump or loop). A stream with no
+  B-frames stamps each picture with the frame just fed, whatever the decoder dropped. At the end
+  of the file the decoder is flushed, and the pictures it still holds are the last frames fed:
+  with no B-frames each takes its own frame's time, so the tail of a clip isn't lost.
+- **Jumps and loops:** the player asks the decoder to start over at a time. H.264 restarts at the
+  keyframe at or before the frame due and decodes forward without copying the frames before it.
+  When the frame due is within one tick's decode budget of that keyframe (`DECODES_PER_TICK`,
+  120 frames) the first frame handed out is the one showing at that time; further away the first
+  frame is the keyframe's and the player decodes the rest over its next ticks (its catch-up,
+  120 frames a tick, with no second jump before it gets there), so a jump into a long group of
+  pictures never stalls one capture tick. Motion JPEG and raw frames are read by position.
+- **Colour:** I420 is converted as BT.709 for pictures at least 1280 wide or 720 high and BT.601
+  below, limited range: the stream's own colour signalling isn't read.
+- **Rotation:** the track's matrix (`tkhd`), as its nearest quarter turn, is applied as the frame
+  is copied out, as on macOS; a flip isn't, and a matrix that says nothing means no turn.
+- **Errors:** as on macOS, a failed frame keeps the last one on show and the reader restarts
+  where playback is, five failures in a row ending the capture. A stream whose decoder releases
+  no picture in 300 frames in a row (parameter sets it can't read, say) fails at once instead of
+  being fed the whole file.
+- **Not read:** fragmented files (`moof`; refused, saying to remux), edit lists (the track plays
+  from its first frame; the earliest frame is time 0), a second video track, audio. A track
+  whose boxes don't parse is skipped for the next video track; a time table longer than the
+  frame table is cut to it. A file is refused if a frame lies past its end (a truncated
+  download), has more than 2 million frames, or a `moov` over 256 MiB. Every table count is
+  checked against its box before anything is allocated.
+- Test clips (`crates/sim-camera/fixtures/`, their generation commands in its README):
+  `clip-64x48.mp4` is OpenH264's own encoding of eight frames (`cargo test -p simee-camera
+  --features openh264 write_the_h264_fixture -- --ignored` writes it again), and
+  `clip-x264-64x48.mp4` the same frames from ffmpeg's libx264 with B-frames, so the decoder is
+  also checked against a stream it didn't encode.
+
 **Hot-plug:** `Hub::events()` gives `Added` and `Removed` events.
 
 - **Linux:** inotify on `/dev` for `video*` nodes.
@@ -234,7 +287,8 @@ the MCP server's `camera` toolset (docs/mcp.md):
   that matches several cameras fails, listing them. A host camera is saved by its stable id
   (`webcam:<id>`), so a rename or a replug keeps the link. An `image:` or `video:` path must be
   absolute and name a file that exists when it is linked (the CLI makes a relative one
-  absolute); `video:` links on macOS only.
+  absolute); `video:` links on macOS and Linux only (a codec the host doesn't decode is refused
+  by the emulator when it opens the file, not at the link).
 - **Saved:** links live in the device's state (`<avd>/simee/cameras.ini`, `back=<source>` and
   `front=<source>` lines). Every boot passes them to emu as `-camera-back` / `-camera-front`, so
   they come back after a reboot or a server restart, whichever front end boots the device.
@@ -266,6 +320,16 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
   its own process (`simee camera link` with no server running, or an MCP server) hands the call to
   a running server of the same build, or fails naming `simee serve` and saves nothing. Linking a
   shut-down simulator only saves the link, so it needs no server.
+- **The desktop owns a feed it serves.** The desktop window serves the API on
+  `$TMPDIR/simee-desktop.sock`, so a feed linked through it lives in the window. A command outside
+  a server hands its call to `simee serve`, else to the desktop. A `simee serve` that finds the
+  device's `cam.sock` served by another process fails with "the simee desktop serves this device's
+  camera: change it there, or quit it"; its `camera unlink` asks the desktop to unlink (stopping
+  its feed) or fails with the same words and changes nothing. The desktop and `simee serve` are
+  different executables, so they reach each other by a peer handshake (the same build, a server
+  on a socket this user owns) rather than the CLI's same-executable one; a forwarded call is
+  never forwarded again, and a process never calls the socket it serves on itself. Quitting the
+  window stops its feeds and removes their `cam.sock`.
 - **Injection** is device-wide: `launchctl setenv DYLD_INSERT_LIBRARIES <shim> SIMEE_CAMERA_SOCKET
   <socket>` in the device's launchd, joined with `:` to a library already inserted (the network
   shaper's), and taken out again on unlink. Apps started afterwards get the camera; apps that were
@@ -462,15 +526,22 @@ and the relink to `qr:hello`.
 
 ## Not yet
 
-Tracked in #335:
+Left of #335, each in an issue of its own:
 
-- `video:` on Linux: this crate has no video decoder there. A `video:` link hasn't been run on a
-  device yet (a guest's camera app showing the file, Android and iOS).
+- `video:` on Linux plays only H.264 (with `--features openh264`), Motion JPEG and uncompressed
+  movies; other codecs, fragmented files and edit lists are refused or ignored
+  ([above](#capture-details), #682). A `video:` link hasn't been run on a device yet (a guest's
+  camera app showing the file, Android and iOS). Linux decode cost isn't measured under the
+  quiet-host protocol (docs/benchmarks.md "Not yet measured").
 - A live capture from a macOS camera has no automated test: it needs the camera permission, which
   the tests never ask for. The nearest-format selection was checked live once ([Live
   check](#live-check-2026-11-27), 1280x720 at 30 fps); the live check of hot-plug, and confirming
-  that the device notifications arrive without a main run loop, are still to do.
-- NV12 frames and IOSurface-backed output: frames are BGRA bytes.
+  that the device notifications arrive without a main run loop, are still to do (#681). Linux
+  capture has only run against a fake V4L2 device (#683).
+- IOSurface-backed frames (macOS) and YUV frames that skip the BGRA round trip: every frame is BGRA
+  bytes. NV12, I420 and YUYV sources are converted to BGRA once, and the Android HAL converts that
+  back to the guest's NV21/NV12/YV12/YU12 (`sim_core::yuv`). Tracked in #679 (IOSurface) and #680
+  (planar frames).
 - `device:`: the optional `:warp` (a mild perspective and noise, like a camera pointed at a phone)
   isn't done. Not yet run on devices: the checks (a QR code on A, B's back camera linked to
   `device:<A>`, B's scanner fixture decodes it, Android to Android and iOS to iOS) are to do.

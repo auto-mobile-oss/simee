@@ -1,0 +1,189 @@
+//! The CarPlayApp shim for iOS 27 runtimes (#831): a workaround for an Apple bug.
+//!
+//! iOS 27's CarPlayApp calls `-[CARSession appearancePreference]`, which the runtime's CarKit
+//! lacks, and crashes on every connect, so the car display stays black. `native/carplay_shim.c`
+//! adds the method (returning 0) where the class lacks it. `carplay on` builds it with the
+//! simulator SDK (cached by source hash, as the network shaper is), copies it to a stable path in
+//! the device's data directory, puts it in the device launchd's `DYLD_INSERT_LIBRARIES` (keeping any
+//! other inserted library) before the car display attaches, so CarPlayApp starts with it; `carplay off` takes it out again. Every process
+//! started while it is in launchd's environment loads it, and it returns at once outside CarPlayApp.
+
+use std::path::{Path, PathBuf};
+
+use sim_core::carplay::{CARPLAY_APP_JOB, SHIM_NAME};
+
+use crate::launchd_env::{Launchctl, Library};
+
+/// The shim's C source, compiled on demand.
+pub(crate) const SOURCE: &str = include_str!("../native/carplay_shim.c");
+/// The cache name its builds get (`sim_netshape::c_dylib`).
+pub(crate) const BUILD_NAME: &str = "carplay_shim";
+/// What the build links: the Objective-C runtime only.
+pub(crate) const BUILD_FLAGS: &[&str] = &["-lobjc"];
+
+/// The shim in launchd's `DYLD_INSERT_LIBRARIES`: any staged build of it, by file name.
+const LIBRARY: Library = Library { what: "the CarPlay shim", owned: sim_core::dyld::Owned::Name(SHIM_NAME) };
+
+/// The prefix of a staged build's directory in `<data>/simee/`.
+const STAGED_PREFIX: &str = "carplay-";
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| (*a).to_owned()).collect()
+}
+
+/// Copies the built shim to `<data>/simee/carplay-<hash>/libsimee-carplay.dylib`, the path the
+/// device inserts: a rebuild or a cleared cache can't leave launchd inserting a library that is gone
+/// (dyld would then stop every process the device starts).
+pub(crate) fn stage(data_dir: &Path, built: &Path) -> Result<PathBuf, String> {
+    use std::hash::{Hash, Hasher};
+    let bytes = std::fs::read(built).map_err(|e| format!("reading {}: {e}", built.display()))?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let dir = data_dir.join("simee").join(format!("{STAGED_PREFIX}{:016x}", hasher.finish()));
+    let staged = dir.join(SHIM_NAME);
+    let text = staged.display().to_string();
+    if text.contains([':', '\n', '\r', '\0']) {
+        return Err(format!("the CarPlay shim's path {text} has a character DYLD_INSERT_LIBRARIES can't hold"));
+    }
+    if std::fs::read(&staged).is_ok_and(|b| b == bytes) {
+        return Ok(staged);
+    }
+    let fail = |e: std::io::Error| format!("staging the CarPlay shim in {}: {e}", dir.display());
+    std::fs::create_dir_all(&dir).map_err(fail)?;
+    let tmp = dir.join(format!(".{SHIM_NAME}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, &bytes).map_err(fail)?;
+    std::fs::rename(&tmp, &staged).map_err(fail)?;
+    Ok(staged)
+}
+
+/// Removes the staged builds of the shim other than `keep`'s and any the device's launchd still
+/// inserts ([`crate::launchd_env::prune_staged`]). Call it holding the device's lock
+/// ([`crate::launchd_env::hold`]), once `keep` is inserted.
+pub(crate) fn prune(launchctl: &mut Launchctl<'_>, data_dir: &Path, keep: &Path) {
+    crate::launchd_env::prune_staged(launchctl, data_dir, keep, STAGED_PREFIX);
+}
+
+/// Inserts `shim` into processes the device starts from now on (every other inserted library
+/// stays: [`crate::launchd_env::insert`]). `carplay on` calls this before it attaches the car
+/// display, so the CarPlayApp the attach launches loads the shim: attaching first let that launch
+/// crash ("CarPlay quit unexpectedly") before the shim went in. A CarPlayApp already running
+/// without the shim is restarted (`-k`); one not running is left alone (the attach launches it,
+/// with the shim). The caller holds the device's [`crate::launchd_env::hold`].
+pub(crate) fn inject(launchctl: &mut Launchctl<'_>, shim: &Path) -> Result<(), String> {
+    let changed = crate::launchd_env::insert(launchctl, LIBRARY, &shim.display().to_string(), &[])?;
+    if changed && carplay_app_running(launchctl)? {
+        launchctl(&strings(&["kickstart", "-k", &format!("system/{CARPLAY_APP_JOB}")]), &[])?;
+    }
+    Ok(())
+}
+
+/// Whether the device's CarPlayApp job has a running process (`launchctl print` says
+/// `state = running`); a job launchd doesn't know isn't running.
+fn carplay_app_running(launchctl: &mut Launchctl<'_>) -> Result<bool, String> {
+    let (out, _) = launchctl(&strings(&["print", &format!("system/{CARPLAY_APP_JOB}")]), &[])?;
+    Ok(out.lines().any(|l| l.trim() == "state = running"))
+}
+
+/// Takes the shim out of the device launchd's environment (every other inserted library stays).
+/// The caller holds the device's [`crate::launchd_env::hold`].
+pub(crate) fn uninject(launchctl: &mut Launchctl<'_>) -> Result<(), String> {
+    crate::launchd_env::remove(launchctl, LIBRARY, &[]).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::launchd_env::tests::Launchd;
+
+    const SHIM: &str = "/data/simee/carplay-1/libsimee-carplay.dylib";
+
+    #[test]
+    fn inject_keeps_other_libraries_and_restarts_only_a_running_carplayapp() {
+        let kicked = |d: &Launchd| d.calls.iter().any(|c| c[0] == "kickstart");
+        // Not running (the attach that follows launches it): set, no restart, so no crash.
+        let mut d = Launchd::with_dyld("/data/simee/camera-1/libsimee-camera.dylib");
+        inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("inject");
+        assert_eq!(d.dyld(), format!("/data/simee/camera-1/libsimee-camera.dylib:{SHIM}"));
+        assert!(!kicked(&d), "{:?}", d.calls);
+        // Already in: nothing set, nothing restarted, even with CarPlayApp running (it has the shim).
+        d.calls.clear();
+        d.app_running = true;
+        inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("again");
+        assert!(!d.calls.iter().any(|c| c[0] == "setenv") && !kicked(&d), "{:?}", d.calls);
+        // A CarPlayApp running from before the shim went in is restarted with it.
+        let mut d = Launchd { app_running: true, ..Default::default() };
+        inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect("running");
+        assert_eq!(d.calls.last().expect("kickstart"), &strings(&["kickstart", "-k", "system/com.apple.CarPlayApp"]));
+        uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("uninject");
+        assert_eq!(d.dyld(), "");
+    }
+
+    #[test]
+    fn uninject_unsets_an_environment_of_the_shim_alone_and_skips_one_without_it() {
+        let mut d = Launchd::with_dyld(SHIM);
+        uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("uninject");
+        assert_eq!(d.dyld(), "");
+        assert!(d.calls.iter().any(|c| c[0] == "unsetenv"));
+        d.calls.clear();
+        uninject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e)).expect("nothing to do");
+        assert_eq!(d.calls, vec![strings(&["getenv", "DYLD_INSERT_LIBRARIES"])]);
+    }
+
+    #[test]
+    fn a_shim_dyld_refuses_is_never_injected() {
+        let mut d = Launchd { refuses: Some(SHIM_NAME), ..Default::default() };
+        let e = inject(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), Path::new(SHIM)).expect_err("refused");
+        assert!(e.contains("doesn't load") && e.contains("Library not loaded"), "{e}");
+        assert_eq!(d.dyld(), "");
+        assert!(!d.calls.iter().any(|c| c[0] == "setenv" || c[0] == "kickstart"));
+    }
+
+    // The staged path is the device's (a unix path); a Windows temp dir's `C:` is refused by design.
+    #[cfg(unix)]
+    #[test]
+    fn stage_copies_to_a_stable_path_once() {
+        let dir = std::env::temp_dir().join(format!("simee-carplay-stage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let built = dir.join("carplay_shim-0123.dylib");
+        std::fs::write(&built, b"shim").expect("write");
+        let staged = stage(&dir, &built).expect("stage");
+        assert_eq!(staged.file_name().and_then(|n| n.to_str()), Some(SHIM_NAME));
+        assert!(staged.starts_with(dir.join("simee")));
+        assert_eq!(std::fs::read(&staged).expect("read"), b"shim");
+        assert_eq!(stage(&dir, &built).expect("again"), staged);
+        std::fs::write(&built, b"shim 2").expect("rebuild");
+        let rebuilt = stage(&dir, &built).expect("rebuilt");
+        assert_ne!(rebuilt, staged);
+        // Pruning keeps the current build and what isn't the shim's (the camera's staged shim).
+        std::fs::create_dir_all(dir.join("simee/camera-1")).expect("camera");
+        let mut d = Launchd::with_dyld(&rebuilt.display().to_string());
+        prune(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), &dir, &rebuilt);
+        assert!(rebuilt.is_file() && !staged.exists() && dir.join("simee/camera-1").is_dir());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_keeps_a_build_launchd_still_inserts() {
+        let dir = std::env::temp_dir().join(format!("simee-carplay-prune-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let built = dir.join("carplay_shim-0123.dylib");
+        std::fs::write(&built, b"theirs").expect("write");
+        let theirs = stage(&dir, &built).expect("theirs");
+        std::fs::write(&built, b"ours").expect("rebuild");
+        let ours = stage(&dir, &built).expect("ours");
+        let gone = dir.join("simee/carplay-0000000000000000");
+        std::fs::create_dir_all(&gone).expect("old build");
+        // Another simee process inserted its build after this one's: launchd names `theirs`.
+        let mut d = Launchd::with_dyld(&format!("/cache/netshape-00ff.dylib:{}", theirs.display()));
+        prune(&mut |a: &[String], e: &[(String, String)]| d.run(a, e), &dir, &ours);
+        assert!(theirs.is_file(), "a build launchd inserts stays though it isn't this one");
+        assert!(ours.is_file() && !gone.exists());
+        // A launchd that doesn't answer prunes nothing.
+        std::fs::create_dir_all(&gone).expect("old build");
+        prune(&mut |_: &[String], _: &[(String, String)]| Ok((String::new(), "boom".to_owned())), &dir, &ours);
+        assert!(gone.is_dir());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

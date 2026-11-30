@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- macOS on Apple silicon to run devices (versions per feature: [Support matrix](#support-matrix)): Xcode (`xcode-select -p`, or `DEVELOPER_DIR`) with at
+- macOS on Apple silicon to run devices (versions per feature: [Support matrix](#support-matrix)): Xcode (`DEVELOPER_DIR`, else the `xcode-select` one when it works, else the newest `Xcode*.app` in `/Applications` or `~/Applications`) with at
   least one simulator runtime for iOS; for Android, an SDK system image (`emu -provision` fetches
   one, no Java needed).
   Xcode 26 and 27 both work, and several can be installed side by side: `DEVELOPER_DIR` picks one
@@ -12,6 +12,11 @@
   SimulatorKit keeps every HID builder, the HID client class and selectors simee uses, and builds
   byte-identical messages to Xcode 26.6's apart from timestamps.
 - Rust 1.99.1 (pinned in `rust-toolchain.toml`).
+- A C compiler: the default build includes HTTPS inspection and the MCP server's TLS (#714), rustls
+  on the aws-lc-rs provider, whose aws-lc-sys builds C (cmake or NASM on some targets). The Linux
+  cross-clippy from macOS has no cross C compiler, so `scripts/check.sh` and `cargo xtask check` run
+  it, the macOS one from Linux and the Windows one from any host, with `--no-default-features` and say so; CI's Linux and
+  Windows jobs build the default features.
 - On Linux the shared core, the API, the CLI and the desktop window build and test (CI runs them
   there); there are no devices to run, since both runtimes need macOS.
 - On Windows (`x86_64-pc-windows-msvc`) the workspace builds, lints and runs its device-free tests;
@@ -28,10 +33,13 @@ compiled to a clear "not on Windows yet" answer instead of being left out of the
 
 Check it from any host, without Windows: `rustup target add x86_64-pc-windows-msvc`, then
 `cargo install cargo-xwin` (it fetches the MSVC headers and libraries; no Visual Studio) and
-`cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+`cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 `cargo check --target x86_64-pc-windows-msvc` alone stops at the C dependencies' build scripts,
 which need an MSVC-compatible compiler. Tests only run on Windows (CI): a runtime failure a
-cross-check can't see shows up there.
+cross-check can't see shows up there. `scripts/check.sh` and `cargo xtask check` run that clippy
+on Linux and macOS (not with `--quick`) when the target and `cargo-xwin` are installed, and print a
+`skipped:` line saying what to install when not: dead code behind a `#[cfg(unix)]` test shows only
+on this target (#770).
 
 `scripts/check.sh` is bash and stays the macOS and Linux path. `cargo xtask check [--quick|--all]`
 (`xtask/`) runs the same steps with the same names on any host, with no bash: it is what the
@@ -41,13 +49,15 @@ equal to the script's.
 | Part | On Windows | Where it goes next |
 | --- | --- | --- |
 | `sim-core`, `sim-bundle`, `sim-debug`, `sim-camera`, `sim-mcp`, `emu-ext4`, `emu-fdt` | build and test | |
+| `emu-sparse` | builds and tests; `punch_hole` answers `Unsupported` (no `FSCTL_SET_ZERO_DATA` yet), which callers treat as a filesystem without holes | |
 | `emu-sdk` | builds and tests; an install shells out to `curl` and `unzip`, and Windows has no `unzip`, so `-provision` and the install tests that unpack archives are unix only | [#245](https://github.com/kaeawc/simee/issues/245) |
 | `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-vmm` | the device models build and test; the NAT (`net::Nat::new`) and the adb bridge (`pipe::adb`) answer `Unsupported`, and no machine runs | [#247](https://github.com/kaeawc/simee/issues/247), [#248](https://github.com/kaeawc/simee/issues/248) |
-| `emu-avd` | builds; the SDK and AVD homes still use the unix defaults, `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/kaeawc/simee/issues/245) |
-| `sim-api`, `simee`, `sim-android` | build; `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`), so no server or client connects (`serve` and `shutdown::watch` answer `Unsupported`), and the tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out | [#246](https://github.com/kaeawc/simee/issues/246) |
+| `emu-avd` | builds and tests; the SDK and AVD homes follow Android Studio's Windows defaults (`%USERPROFILE%`, then `HOME`, for the home; `%LOCALAPPDATA%\Android\Sdk` for the SDK; `ANDROID_AVD_HOME`, `ANDROID_EMULATOR_HOME` and `ANDROID_USER_HOME` as on any host), and the SDK's `adb` is `platform-tools\adb.exe`; `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/kaeawc/simee/issues/245) |
+| `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`), so the display stream and the camera feeds don't connect, and the tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else `TerminateProcess` at once; the stock emulator is stopped through its console too (with the user's console token). A process group for a tool's deadline is still a no-op there (no Job Object) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-container` | empty: the container backend needs a Linux host (the crate is `cfg(unix)`) | |
+| `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list); Windows only, empty elsewhere | |
 | `emu-gfxstream` | not built: no renderer loads | [#249](https://github.com/kaeawc/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
 | `desktop/` | not built | [#250](https://github.com/kaeawc/simee/issues/250) |
@@ -57,10 +67,9 @@ Where std has no Windows spelling of a unix call, `sim_core::hostfs` (positional
 once: std's own on unix, and on Windows a stand-in whose limits are written on it. Code that must
 compile on Windows imports those instead of `std::os::unix`.
 
-The Windows job restores `rust-cache` and never saves it: the repository's Actions cache is over
-its limit, so a Windows entry would evict the Linux and macOS ones, and each run builds its
-dependencies cold (about as long as the Linux job's cold build). Allow `main` to save it
-(`save-if` in `windows.yml`) when there is room.
+The Windows job's `rust-cache` entry is saved by `main` and restored by pull requests, like the
+Linux and macOS ones. It holds the dependencies' builds, about 220 MB of the repository's 10 GB;
+with it the workspace build took 41 s instead of 104 s on `windows-latest` (2026-11-29).
 
 ## Support matrix
 
@@ -139,7 +148,12 @@ a host record beside its results. `--no-quiet-gate` skips the gate for a smoke r
 --quiet` is the run whose numbers get published. The protocol, the record's fields and the noise
 budgets are in [research/bench-protocol.md](research/bench-protocol.md); its tests are
 `scripts/bench/test-quiet.sh`, `test-run-all.sh`, `test-renderers.sh`, `test-ios-slim.sh` and `test-soft-host.sh`,
-which need no device.
+which need no device. `scripts/android-bench.sh` records `avd=`, `boot=` (first or warm, `BENCH_BOOT`) and `group=`
+(`BENCH_GROUP`) on each result line and marks a run `vcpu0_starved` (and `starved=yes`) when its
+`vcpu0_runs` is under half (`VCPU0_FRACTION`) the median of the other runs of the same kind, boot type
+and group, which catches a starved host the 1-minute load rule (`load_starved`) misses.
+`scripts/android-bench-summary.sh` applies the same rule to a set of `bench/*.result` files, and
+`scripts/test-android-bench-summary.sh` tests both.
 
 ## Harness
 
@@ -224,6 +238,51 @@ one is):
 5. Push the `vX.Y.Z` tag at the commit you published from (`git tag v0.1.0 <sha> && git push
    origin v0.1.0`): the Release workflow builds the binaries and creates the GitHub release, and
    its `scripts/publish.sh` skips every crate, now that each one is up.
+
+## ffmpeg
+
+The recorder and player (#1031) use an LGPL-only ffmpeg, pinned and hosted by simee because no
+download exists for macOS ([#1076](https://github.com/kaeawc/simee/issues/1076); the choice among
+sources is in the record/playback spike, #1063). The `ffmpeg` workflow
+(`.github/workflows/ffmpeg.yml`) makes it:
+
+| Host | Where it comes from |
+| --- | --- |
+| macOS arm64 and x86_64 | `scripts/ffmpeg-build.sh`, on GitHub's hosted macOS runners (`macos-26`, `macos-26-intel`): ffmpeg's source tarball (SHA-256 pinned and its signature checked against the release key's fingerprint), libvpx and libopus built from pinned tarballs and linked statically, `--enable-version3`, never `--enable-gpl` or `--enable-nonfree` |
+| Linux x86_64 and arm64 | `scripts/ffmpeg-mirror.sh`: FFmpeg-Builds' `lgpl` assets at one pinned `autobuild-*` tag, checked against their SHA-256 and re-published byte for byte, because their tags are deleted after 14 days |
+
+Every pin (versions, URLs, SHA-256s, the key fingerprint, the FFmpeg-Builds tag) is in
+`scripts/ffmpeg-pins.sh`; bump a source by changing its version and hash together. Every binary
+passes `scripts/ffmpeg-verify-lgpl.sh <ffmpeg>` before the workflow keeps it: `-buildconf` has no
+`--enable-gpl`, `--enable-nonfree` or GPL-only library flag, has `--enable-version3`, `-L` says
+Lesser, and the VP9 and Opus encoders exist (`FFMPEG_VERIFY_STATIC=1` also rejects a macOS binary
+that links outside the system). `scripts/test-ffmpeg-verify-lgpl.sh` tests the verifier and the
+mirror's pin check with fake binaries.
+
+A manual run (`workflow_dispatch`) builds and verifies everything and leaves workflow artifacts.
+Pushing a tag `ffmpeg-v<FFMPEG_VERSION>-<RELEASE_REV>` (it must match the pins) also publishes a
+GitHub release of that name: the four tarballs, a `.sha256` file for each, and
+`ffmpeg-<version>-licenses.tar.xz` (the LGPL texts, libvpx's and libopus's licences, and
+`BUILD.txt` with the build configuration and where the sources are; each macOS tarball carries
+them too). Changing the pins releases nothing by itself: a person pushes the tag.
+
+## Rustdoc
+
+Doc comments build with warnings denied (#611): `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`
+(and the same in `desktop/`). CI's `linux`, `lint-test`, `emu-desktop` and `desktop-linux` jobs and `scripts/check.sh` run it,
+on macOS too (#637).
+A link to a private item, or to one that exists only on another platform (the hypervisor's `Vm`,
+the encoder's `VtEncoder`), is a plain code span, not an intra-doc link; an index like `argv[0]` in
+prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS jobs.
+
+## Coverage
+
+CI's `linux` job runs the tests once, instrumented, and fails under its `--fail-under-lines` floor
+(raise it with coverage, never lower it). Before the report, `scripts/coverage-prune.sh` drops any
+`.profraw` that `llvm-profdata` can't read (#758). A child killed while its profile runtime writes
+at exit leaves one truncated, and one bad file fails the whole merge. Each dropped file is named in
+the log (its name holds the writer's PID and binary signature) and counted in the job summary, so
+the test behind it can be found. Its tests are `scripts/test-coverage-prune.sh`.
 
 ## Linters
 

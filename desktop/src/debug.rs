@@ -1,79 +1,73 @@
-//! The debug panel: device toggles, network, storage, processes and logs. Every operation goes
-//! through the same API methods the unix socket serves, run on a worker thread so the UI never
-//! waits on the device or host tools.
+//! The data behind the right sidebar's device panes (#662, [`crate::sidebar`]): iOS's controls
+//! and switches, the log, the network (shaping, traffic, sockets, and the proxied connections the
+//! Network pane's requests stream ([`crate::requests`]) is built from), storage, processes,
+//! preferences and the memory tools ([`crate::data`]). Only the pane on screen loads
+//! ([`Debug::pane`]): another pane, a closed sidebar or a hidden window asks for nothing. Every
+//! operation goes through the same API methods the unix socket serves, run on a worker thread so
+//! the UI never waits on the device or host tools.
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
+use rune::{Color, El, Icon, col, el, icon, row, text};
 use serde_json::{Value, json};
 use sim_api::{Session, call_method};
-use sim_core::debug::{CA_OPTIONS, CONTENT_SIZES};
+use sim_core::debug::CONTENT_SIZES;
+use sim_core::platform::Platform;
 use sim_debug::net::{Connection, Traffic};
 use sim_debug::process::Process;
 use sim_debug::storage::App;
 
 use crate::icons;
+use crate::sidebar::PaneId;
+use crate::tools::Does;
 use crate::{Action, State};
 
-/// Panel tabs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Tab {
-    #[default]
-    Device,
-    Network,
-    Storage,
-    Processes,
-    Logs,
-}
-
-impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Device, Tab::Network, Tab::Storage, Tab::Processes, Tab::Logs];
-
-    fn icon(self) -> &'static Icon {
-        match self {
-            Tab::Device => &icons::SLIDERS,
-            Tab::Network => &icons::GLOBE,
-            Tab::Storage => &icons::FOLDER,
-            Tab::Processes => &icons::CPU,
-            Tab::Logs => &icons::TERMINAL,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Tab::Device => "Device",
-            Tab::Network => "Network",
-            Tab::Storage => "Storage",
-            Tab::Processes => "Processes",
-            Tab::Logs => "Logs",
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Tab::Device => "tab-device",
-            Tab::Network => "tab-network",
-            Tab::Storage => "tab-storage",
-            Tab::Processes => "tab-processes",
-            Tab::Logs => "tab-logs",
-        }
-    }
-}
+/// The lines of an Android device's guest log a window asks for: what it keeps on screen.
+const TAIL_LINES: usize = 200;
 
 /// What a finished job updates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tag {
     CaState,
+    /// `audio_state`: Android's mute is read from the device.
+    Audio,
     Processes,
     Connections,
     Traffic,
     Containers,
     Logs,
+    /// An Android device's guest log, read again every few seconds while a pane shows it: not
+    /// counted as busy, and its failures aren't reported (the next read tries again).
+    Tail,
     NetState,
     Flows,
+    /// One proxied request's bodies (`network_flows {seq}`), for the row selected.
+    Bodies(u64),
+    /// `apps`, for the Preferences pane's picker.
+    Apps,
+    /// `prefs_read` of the chosen app.
+    Prefs,
+    /// `prefs_watch`'s changes since the cursor.
+    PrefsWatch,
+    /// `prefs_watch {stop: true}`: a feed the pane is done with, released; its answer is ignored.
+    PrefsStop,
+    /// A memory tool's answer.
+    Mem,
+    /// `certs`: the device's trusted CAs.
+    Certs,
+    /// `cert_install` or `cert_remove`: the Certificates pane reports it.
+    CertChange,
     RecordStarted,
+    /// `camera_sources`: the catalog and the host camera permission.
+    CameraSources,
+    /// `camera_links` for the device.
+    CameraLinks,
+    /// `camera_link` or `camera_unlink`: the answer carries the device's links.
+    CameraDone,
+    /// `network_har`: the file written, for the status line.
+    Har,
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -81,7 +75,8 @@ pub enum Tag {
 /// A panel interaction, queued by handlers and performed in `poll`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugAction {
-    Tab(Tab),
+    /// The sidebar's pane on screen, or none (closed, hidden): its data loads.
+    Showing(Option<PaneId>),
     Reload,
     /// Calls an API method for the selected device, then reloads `then` if given.
     Api {
@@ -99,12 +94,59 @@ pub enum DebugAction {
     TextSize(i32),
     Logs(&'static str),
     Reveal(String),
+    /// The Preferences pane's app.
+    PrefsApp(String),
+    /// Writes one key, then reads the app's stores again.
+    PrefsWrite {
+        store: String,
+        key: String,
+        ty: String,
+        value: Value,
+    },
+    /// Writes the key being edited, from its field.
+    PrefsCommit,
+    /// Runs a memory tool on a process (iOS).
+    Mem(crate::data::Tool, i32),
+    /// The Camera pane's controls ([`crate::camera_tool::Op`]).
+    Camera(crate::camera_tool::Op),
+    /// Writes the device's proxied requests to a HAR file on the Desktop (`network_har`, #710).
+    ExportHar,
+    /// Installs the certificate in the file the Certificates pane names.
+    CertInstall,
+    /// Stops trusting the CA with this SHA-256 (its Remove pressed twice).
+    CertRemove(String),
 }
 
-/// Everything the panel shows.
+/// Everything the device panes show.
 #[derive(Default)]
 pub struct Debug {
-    pub tab: Tab,
+    /// The sidebar's pane on screen, whose data loads; none while the sidebar is closed.
+    pub pane: Option<PaneId>,
+    /// The Network pane's request rows ([`crate::requests`]).
+    pub requests: crate::requests::Stream,
+    /// When the Network pane next lists, in the window's clock.
+    next_stream: f64,
+    /// The Preferences pane ([`crate::data`]).
+    pub prefs: crate::data::Prefs,
+    /// The Memory pane's last tool run.
+    pub mem: crate::data::Memory,
+    /// The Camera pane: catalog, links and previews ([`crate::camera_tool`]).
+    pub camera: crate::camera_tool::Model,
+    /// The Certificates pane ([`crate::data`]).
+    pub certs: crate::data::Certs,
+    /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
+    sockets_pending: usize,
+    /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
+    tail_pending: usize,
+    /// Whether the guest log was being read at the last [`Debug::due`]: it reads at once when a
+    /// pane showing it comes up, not at the next interval.
+    log_on: bool,
+    /// The device the listings are for, and whether it's an Android device: Android has no
+    /// overlays, its `logs` are the guest's console and logcat (a stream, read every
+    /// [`crate::requests::INTERVAL`] seconds while a pane shows it), and its shaping and storage
+    /// rows have no proxy, push or Finder.
+    pub for_udid: Option<String>,
+    pub android: bool,
     pub overlays: Vec<(u32, bool)>,
     pub contrast: bool,
     pub hardware_keyboard: bool,
@@ -120,8 +162,15 @@ pub struct Debug {
     pub logs: Vec<String>,
     /// `network_state`: profile, proxy port, injection.
     pub net_state: Value,
+    /// What turning HTTPS inspection on was refused with when the image has no root shell (#873):
+    /// shown beside a chip that retries with `trust: "manual"`. Kept with the device id it came
+    /// from; cleared when inspection turns on or off from here or the device changes.
+    pub inspect_refusal: Option<(String, String)>,
     pub flows: Vec<sim_netshape::proxy::Flow>,
     pub busy: usize,
+    /// Each device's contrast, keyboard and mute switches as last set from here, for the devices
+    /// the panel has moved away from (the window holds one device's at a time in the fields).
+    toggles: Vec<(String, [bool; 3])>,
     pub data_path: Option<String>,
     worker: Option<Worker>,
     /// The number the next submitted job gets; results are applied in this order per tag.
@@ -131,17 +180,24 @@ pub struct Debug {
     applied: Vec<(Tag, u64)>,
 }
 
-/// Finished jobs waiting for `poll`, with the number each was submitted under.
-type Results = Arc<Mutex<Vec<(Tag, u64, Result<Value, String>)>>>;
+/// A finished job: its tag, the number it was submitted under, its device, its app (`bundle_id`,
+/// if it named one) and its answer.
+type Finished = (Tag, u64, String, Option<String>, Result<Value, String>);
+
+/// Finished jobs waiting for `poll`.
+type Results = Arc<Mutex<Vec<Finished>>>;
 
 type Jobs = mpsc::Sender<(Tag, u64, &'static str, Value)>;
 
-/// Two lanes, each a thread with its own API session, so a slow listing (container sizes,
-/// `nettop`, a log query) never holds up a toggle: commands and the reloads that must follow
-/// them go on `quick`, the tabs' listings on `slow`. Each lane keeps its own order.
+/// Three lanes, each a thread with its own API session, so a slow listing (container sizes,
+/// `nettop`, a log query) never holds up a toggle, and a long tool run never holds up a listing:
+/// commands and the reloads that must follow them go on `quick`, the panes' listings on `slow`,
+/// and the memory tools (`mem_leaks` and `mem_heap` can run for up to 2 minutes) on `tools`.
+/// Each lane keeps its own order.
 struct Worker {
     quick: Jobs,
     slow: Jobs,
+    tools: Jobs,
     results: Results,
 }
 
@@ -150,28 +206,55 @@ struct Worker {
 enum Lane {
     Quick,
     Slow,
+    /// Long tool runs, pressed by hand and never polled.
+    Tools,
 }
 
 impl Tag {
-    /// Commands (and the cheap overlay state) are quick; listings are slow.
+    /// Commands (and the cheap overlay state) are quick; listings are slow; memory tools have a
+    /// lane of their own.
     fn lane(self) -> Lane {
         match self {
-            Tag::CaState | Tag::RecordStarted | Tag::Done(_) => Lane::Quick,
-            Tag::Processes | Tag::Connections | Tag::Traffic | Tag::Containers | Tag::Logs | Tag::NetState | Tag::Flows => Lane::Slow,
+            Tag::CaState
+            | Tag::Audio
+            | Tag::RecordStarted
+            | Tag::Har
+            | Tag::Done(_)
+            | Tag::PrefsWatch
+            | Tag::PrefsStop
+            | Tag::Bodies(_)
+            | Tag::CameraLinks
+            | Tag::CameraDone
+            | Tag::CertChange => Lane::Quick,
+            Tag::Mem => Lane::Tools,
+            Tag::Processes
+            | Tag::Connections
+            | Tag::Traffic
+            | Tag::Containers
+            | Tag::Logs
+            | Tag::Tail
+            | Tag::NetState
+            | Tag::Flows
+            | Tag::Apps
+            | Tag::Prefs
+            | Tag::CameraSources
+            | Tag::Certs => Lane::Slow,
         }
     }
 }
 
-type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
+pub(crate) type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
 
 fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> Option<Jobs> {
     let (tx, rx) = mpsc::channel::<(Tag, u64, &'static str, Value)>();
     let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
         let mut session = Session::default();
         for (tag, seq, method, params) in rx {
+            let device = params["device"].as_str().unwrap_or_default().to_owned();
+            let app = params["bundle_id"].as_str().map(str::to_owned);
             let result = call(&mut session, method, &params);
             if let Ok(mut r) = results.lock() {
-                r.push((tag, seq, result));
+                r.push((tag, seq, device, app, result));
             }
             waker();
         }
@@ -185,13 +268,18 @@ impl Debug {
         self.start_with(waker, call_method);
     }
 
-    fn start_with(&mut self, waker: rune::Waker, call: Call) {
+    pub(crate) fn start_with(&mut self, waker: rune::Waker, call: Call) {
+        self.requests.connect_images(waker.clone());
         let results: Results = Arc::default();
         let quick = spawn_lane("simee-debug", call, results.clone(), waker.clone());
-        let slow = spawn_lane("simee-debug-lists", call, results.clone(), waker);
-        if let (Some(quick), Some(slow)) = (quick, slow) {
-            self.worker = Some(Worker { quick, slow, results });
+        let slow = spawn_lane("simee-debug-lists", call, results.clone(), waker.clone());
+        let camera_waker = waker.clone();
+        let tools = spawn_lane("simee-debug-tools", call, results.clone(), waker);
+        if let (Some(quick), Some(slow), Some(tools)) = (quick, slow, tools) {
+            self.worker = Some(Worker { quick, slow, tools, results });
             self.text_size = 3;
+            self.camera.start(camera_waker);
+            self.requests.utc_offset = crate::requests::host_utc_offset();
         }
     }
 
@@ -202,17 +290,28 @@ impl Debug {
     fn submit_on(&mut self, lane: Lane, udid: &str, tag: Tag, method: &'static str, mut params: Value) {
         let Some(w) = &self.worker else { return };
         params["device"] = json!(udid);
-        let jobs = if lane == Lane::Quick { &w.quick } else { &w.slow };
+        let jobs = match lane {
+            Lane::Quick => &w.quick,
+            Lane::Slow => &w.slow,
+            Lane::Tools => &w.tools,
+        };
         self.seq += 1;
         if jobs.send((tag, self.seq, method, params)).is_ok() {
-            self.busy += 1;
+            if tag == Tag::Tail {
+                self.tail_pending += 1;
+            } else {
+                self.busy += 1;
+            }
+            if tag == Tag::Connections {
+                self.sockets_pending += 1;
+            }
         }
     }
 
     /// Whether a result of `tag` submitted as `seq` is newer than the last one applied (and, if
     /// so, records it as applied). Commands' own results are always reported.
     fn newest(&mut self, tag: Tag, seq: u64) -> bool {
-        if matches!(tag, Tag::Done(_)) {
+        if matches!(tag, Tag::Done(_) | Tag::CameraDone) {
             return true;
         }
         match self.applied.iter_mut().find(|(t, _)| *t == tag) {
@@ -228,30 +327,249 @@ impl Debug {
         }
     }
 
-    /// Loads what the current tab shows.
-    pub fn reload(&mut self, udid: &str) {
-        match self.tab {
-            Tab::Device => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
-            Tab::Network => {
-                self.submit(udid, Tag::NetState, "network_state", json!({}));
-                self.submit(udid, Tag::Flows, "network_flows", json!({}));
-                self.submit(udid, Tag::Connections, "connections", json!({}));
-                self.submit(udid, Tag::Traffic, "traffic", json!({}));
+    /// Points the listings at `udid` (`android` or not): another device's are cleared, so the
+    /// views never show one device's rows under another's name.
+    pub fn aim(&mut self, udid: &str, android: bool) {
+        if self.for_udid.as_deref() != Some(udid) {
+            // The old device's live feed is let go now, not after its 5 idle minutes.
+            self.release_prefs();
+            if let Some(old) = self.for_udid.replace(udid.to_owned()) {
+                let now = [self.contrast, self.hardware_keyboard, self.muted];
+                match self.toggles.iter_mut().find(|(u, _)| *u == old) {
+                    Some((_, t)) => *t = now,
+                    None => self.toggles.push((old, now)),
+                }
             }
-            Tab::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
-            Tab::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
-            Tab::Logs => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
+            let [contrast, keyboard, muted] = self.toggles.iter().find(|(u, _)| u == udid).map_or([false; 3], |(_, t)| *t);
+            (self.contrast, self.hardware_keyboard, self.muted) = (contrast, keyboard, muted);
+            self.processes.clear();
+            self.connections.clear();
+            self.traffic.clear();
+            self.containers.clear();
+            self.logs.clear();
+            self.log_on = false;
+            self.flows.clear();
+            self.requests.clear();
+            self.prefs.clear();
+            self.camera.aim();
+            self.mem = crate::data::Memory::default();
+            self.certs.clear();
+            self.net_state = Value::Null;
+            self.inspect_refusal = None;
         }
+        self.android = android;
+    }
+
+    /// Loads what the pane on screen shows; nothing while no pane is.
+    pub fn reload(&mut self, udid: &str) {
+        let Some(pane) = self.pane else { return };
+        match pane {
+            PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
+            PaneId::Tools => self.submit(udid, Tag::Audio, "audio_state", json!({})),
+            PaneId::Logs if self.android => self.read_log(udid),
+            PaneId::Logs => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
+            PaneId::Network => {
+                self.submit(udid, Tag::NetState, "network_state", json!({}));
+                self.submit(udid, Tag::Traffic, "traffic", json!({}));
+                self.list_requests(udid);
+            }
+            PaneId::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
+            PaneId::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
+            PaneId::Memory if !self.android => self.submit(udid, Tag::Processes, "processes", json!({})),
+            // Android's preferences backend isn't built yet (#179): its pane says so, and asks
+            // the API for nothing.
+            PaneId::Preferences if self.android => {}
+            PaneId::Preferences => {
+                // A reload is the user's retry: the feed tries again at once.
+                self.prefs.failures = 0;
+                self.prefs.last_watch = None;
+                self.submit(udid, Tag::Apps, "apps", json!({}));
+                self.read_prefs(udid);
+            }
+            PaneId::Camera => self.reload_camera(udid),
+            PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
+            PaneId::Database | PaneId::Memory => {}
+        }
+    }
+
+    /// The Camera pane's catalog and the device's links.
+    fn reload_camera(&mut self, udid: &str) {
+        self.submit(udid, Tag::CameraSources, "camera_sources", json!({}));
+        self.submit(udid, Tag::CameraLinks, "camera_links", json!({}));
+    }
+
+    /// The Camera pane's controls, each naming the selected device. A link or an unlink answers
+    /// with the device's links; a failure is shown in the pane and the status line.
+    fn camera_do(&mut self, udid: &str, op: crate::camera_tool::Op) -> Option<String> {
+        use crate::camera_tool::Op;
+        match op {
+            Op::Link { facing, source } => {
+                self.camera.error = None;
+                self.camera.note = None;
+                self.submit(udid, Tag::CameraDone, "camera_link", json!({"facing": facing.id(), "source": source}));
+            }
+            Op::Unlink(facing) => {
+                self.camera.error = None;
+                self.camera.note = None;
+                self.submit(udid, Tag::CameraDone, "camera_unlink", json!({"facing": facing.id()}));
+            }
+            Op::Allow => self.camera.request_access(),
+            Op::Retry => self.reload_camera(udid),
+            Op::OpenSettings => return Some(crate::camera_tool::open_settings()),
+        }
+        None
+    }
+
+    /// The Camera pane's per-poll step, called on every poll of a window, with or without a
+    /// device: `visible` is the window on screen (not hidden or minimised). The previews capture
+    /// only while the pane is the one on screen ([`Debug::pane`]), the window visible and a
+    /// device (`udid`) running; otherwise every camera is released.
+    pub fn camera_tick(&mut self, udid: Option<&str>, visible: bool) {
+        self.camera.set_visible(visible && udid.is_some() && self.pane == Some(PaneId::Camera));
+    }
+
+    /// Reads the Android device's guest log: the console's critical lines and logcat, streamed by
+    /// the device's own `adb logcat` on this window's API lane (the stream stops by itself once
+    /// nobody has read it for 30 seconds).
+    fn read_log(&mut self, udid: &str) {
+        self.submit(udid, Tag::Tail, "logs", json!({"stream": true, "last": "1d", "lines": TAIL_LINES}));
+    }
+
+    /// The Network pane's request rows: the sockets (with their bytes, the Size column) and the
+    /// device's proxy log.
+    fn list_requests(&mut self, udid: &str) {
+        // Both platforms: the device's proxy (iOS's shaping proxy; on Android the one Inspect HTTPS
+        // starts). With none, the listing fails and lists nothing. `reveal`: the person at the
+        // desktop sees their own app's headers as sent (an MCP agent's listing has credentials
+        // redacted unless confirmed).
+        self.submit(udid, Tag::Flows, "network_flows", json!({"reveal": true}));
+        self.submit(udid, Tag::Connections, "connections", json!({"bytes": true}));
+    }
+
+    /// Reads the chosen app's preference stores, if one is chosen.
+    fn read_prefs(&mut self, udid: &str) {
+        if let Some(app) = self.prefs.app.clone() {
+            self.submit(udid, Tag::Prefs, "prefs_read", json!({"bundle_id": app, "fresh": true}));
+        }
+    }
+
+    /// Lets the chosen app's live feed go (`prefs_watch {stop: true}`), on the device the panes
+    /// show: the pane hid, its app changed or its device did. The next watch starts a new feed.
+    fn release_prefs(&mut self) {
+        // A watch still out is dropped when it lands ([`Debug::drain`]), so the next may go.
+        self.prefs.watch = None;
+        self.prefs.last_watch = None;
+        let (Some(udid), Some(app), Some(cursor)) = (self.for_udid.clone(), self.prefs.app.clone(), self.prefs.cursor.take()) else {
+            return;
+        };
+        self.stop_feed(&udid, &app, &cursor);
+    }
+
+    fn stop_feed(&mut self, udid: &str, app: &str, cursor: &str) {
+        self.submit(udid, Tag::PrefsStop, "prefs_watch", json!({"bundle_id": app, "cursor": cursor, "stop": true}));
+    }
+
+    /// The pane on screen, `pane` (none: the sidebar is closed or the window hidden). Leaving
+    /// Preferences releases its feed.
+    pub fn set_pane(&mut self, pane: Option<PaneId>) {
+        if self.pane == Some(PaneId::Preferences) && pane != self.pane {
+            self.release_prefs();
+        }
+        if pane != Some(PaneId::Camera) {
+            self.camera.set_visible(false);
+        }
+        self.pane = pane;
+    }
+
+    /// While a live pane is on screen (Network, an Android device's Logs or its Tools pane, whose
+    /// last lines are the guest log's, or Preferences with an app chosen): whether its next listing
+    /// is due at `now` (and, if so, asks for it); returns the seconds until the next one, for the
+    /// window's wake. A listing still running holds the next one back. `None`: nothing streams, and
+    /// no wake is asked for.
+    pub fn due(&mut self, udid: &str, now: f64) -> Option<f64> {
+        self.worker.as_ref()?;
+        let log = self.android && matches!(self.pane, Some(PaneId::Logs | PaneId::Tools));
+        if !log {
+            self.log_on = false;
+        }
+        match self.pane {
+            Some(PaneId::Logs | PaneId::Tools) if log => {
+                if now >= self.next_stream || !self.log_on {
+                    if self.tail_pending == 0 {
+                        self.read_log(udid);
+                    }
+                    self.next_stream = now + crate::requests::INTERVAL;
+                }
+                self.log_on = true;
+                Some((self.next_stream - now).max(0.0))
+            }
+            Some(PaneId::Network) => {
+                // A selected request's bodies, as soon as it is selected.
+                if let Some(seq) = self.requests.take_body_request() {
+                    self.submit(udid, Tag::Bodies(seq), "network_flows", json!({"seq": seq, "reveal": true}));
+                }
+                if now >= self.next_stream {
+                    if self.sockets_pending == 0 {
+                        self.list_requests(udid);
+                    }
+                    self.next_stream = now + crate::requests::INTERVAL;
+                }
+                Some((self.next_stream - now).max(0.0))
+            }
+            // Lists on opening, then every few seconds (the previews themselves capture only
+            // while the pane can be seen: [`Debug::camera_tick`]).
+            Some(PaneId::Camera) => {
+                let (answered, due) = (self.camera.answered(), self.camera.refresh_due(now));
+                if answered || due {
+                    self.reload_camera(udid);
+                }
+                Some(self.camera.next_refresh_in(now))
+            }
+            Some(PaneId::Preferences) if self.android => None,
+            Some(PaneId::Preferences) => {
+                let app = self.prefs.app.clone()?;
+                // Every interval while it answers; after a failure, backing off (and Reload
+                // retries at once), so a failing feed doesn't call every 2 s for as long as the
+                // pane shows.
+                let wait = self.prefs.backoff();
+                let at = self.prefs.last_watch.map_or(now, |t| t + wait);
+                if self.prefs.watch.is_some() || now < at {
+                    return Some(if self.prefs.watch.is_some() { wait } else { at - now });
+                }
+                let mut p = json!({"bundle_id": app, "wait_ms": 0});
+                if let Some(c) = &self.prefs.cursor {
+                    p["cursor"] = json!(c);
+                }
+                self.prefs.last_watch = Some(now);
+                self.submit(udid, Tag::PrefsWatch, "prefs_watch", p);
+                self.prefs.watch = Some(self.seq);
+                Some(wait)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this window has read the shown device's network state and it says inspection is
+    /// off: the one state an `on` request may start from.
+    fn known_off(&self) -> bool {
+        self.net_state.is_object() && self.net_state["inspecting"] == false
     }
 
     /// Performs one panel action; returns a status line for actions that finish immediately.
     pub fn perform(&mut self, udid: &str, action: DebugAction) -> Option<String> {
         match action {
-            DebugAction::Tab(tab) => {
-                self.tab = tab;
+            DebugAction::Showing(pane) => {
+                self.set_pane(pane);
                 self.reload(udid);
             }
             DebugAction::Reload => self.reload(udid),
+            DebugAction::Camera(op) => return self.camera_do(udid, op),
+            DebugAction::Api { method: "network_inspect", params, .. } if params["on"] == true && !self.known_off() => {
+                // The device's proxy is the user's to change: turn inspection on only from a
+                // state this window has read for this device and that says it is off (#884).
+                // Anything else (not read yet, or on already) changes nothing.
+                return Some("HTTPS inspection: reading the device's state first".into());
+            }
             DebugAction::Api { label, method, params, then } => {
                 self.submit(udid, Tag::Done(label), method, params);
                 if let Some(tag) = then {
@@ -259,6 +577,7 @@ impl Debug {
                         Tag::Containers => ("containers", json!({"sizes": true})),
                         Tag::Processes => ("processes", json!({})),
                         Tag::NetState => ("network_state", json!({})),
+                        Tag::Prefs => ("prefs_read", json!({"bundle_id": self.prefs.app.clone()?, "fresh": true})),
                         _ => ("ca_debug_state", json!({})),
                     };
                     // Behind the command it reloads after, on the same lane.
@@ -296,6 +615,10 @@ impl Debug {
                     self.submit(udid, Tag::RecordStarted, "audio_capture_start", json!({"path": path}));
                 }
             },
+            DebugAction::ExportHar => {
+                let path = crate::requests::har_path(std::env::var_os("HOME").map(std::path::PathBuf::from), crate::requests::now_ms());
+                self.submit(udid, Tag::Har, "network_har", json!({"path": path.to_string_lossy()}));
+            }
             DebugAction::TextSize(delta) => {
                 self.text_size = (self.text_size + delta).clamp(0, CONTENT_SIZES.len() as i32 - 1);
                 self.submit(udid, Tag::Done("text size"), "content_size", json!({"size": self.text_size.to_string()}));
@@ -313,6 +636,54 @@ impl Debug {
                     Err(_) => format!("could not reveal {path}"),
                 });
             }
+            DebugAction::PrefsApp(app) => {
+                if self.prefs.app.as_ref() != Some(&app) {
+                    self.release_prefs();
+                }
+                self.prefs.pick(app);
+                self.read_prefs(udid);
+            }
+            DebugAction::PrefsWrite { store, key, ty, value } => {
+                let app = self.prefs.app.clone()?;
+                self.prefs.editing = None;
+                self.prefs.error = None;
+                let params = json!({"bundle_id": app, "store": store, "key": key, "type": ty, "value": value});
+                return self.perform(
+                    udid,
+                    DebugAction::Api { label: "preference written", method: "prefs_write", params, then: Some(Tag::Prefs) },
+                );
+            }
+            DebugAction::PrefsCommit => {
+                let ed = self.prefs.editing.clone()?;
+                match crate::data::typed(&ed.ty, &self.prefs.edit.text) {
+                    Ok(value) => return self.perform(udid, DebugAction::PrefsWrite { store: ed.store, key: ed.key, ty: ed.ty, value }),
+                    Err(e) => self.prefs.error = Some(e),
+                }
+            }
+            DebugAction::Mem(tool, pid) => {
+                self.mem.running = Some((tool, pid));
+                self.mem.error = None;
+                self.submit(udid, Tag::Mem, tool.method(), json!({"pid": pid}));
+            }
+            DebugAction::CertInstall => {
+                self.certs.status = None;
+                match crate::data::install_params(&self.certs.path.text, self.android, self.certs.user_scope) {
+                    Ok(params) => {
+                        self.certs.error = None;
+                        self.submit(udid, Tag::CertChange, "cert_install", params);
+                        // Behind it, on the same lane: the listing shows what it did.
+                        self.submit_on(Lane::Quick, udid, Tag::Certs, "certs", json!({}));
+                    }
+                    Err(e) => self.certs.error = Some(e),
+                }
+            }
+            DebugAction::CertRemove(sha) => {
+                self.certs.confirm = None;
+                self.certs.status = None;
+                self.certs.error = None;
+                self.submit(udid, Tag::CertChange, "cert_remove", json!({"fingerprint": sha}));
+                self.submit_on(Lane::Quick, udid, Tag::Certs, "certs", json!({}));
+            }
         }
         None
     }
@@ -323,11 +694,51 @@ impl Debug {
         let mut done: Vec<_> = w.results.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
         // Two lanes finish out of order: apply in submission order, and skip what a newer result
         // of the same tag has already replaced.
-        done.sort_by_key(|&(_, seq, _)| seq);
+        done.sort_by_key(|&(_, seq, ..)| seq);
         let mut status = None;
         let changed = !done.is_empty();
-        for (tag, seq, result) in done {
-            self.busy = self.busy.saturating_sub(1);
+        for (tag, seq, device, app, result) in done {
+            if tag == Tag::Tail {
+                self.tail_pending = self.tail_pending.saturating_sub(1);
+            } else {
+                self.busy = self.busy.saturating_sub(1);
+            }
+            if tag == Tag::Connections {
+                self.sockets_pending = self.sockets_pending.saturating_sub(1);
+            }
+            if tag == Tag::PrefsStop {
+                continue;
+            }
+            // A watch for a feed the pane has let go while it ran (it hid, the window did, or its
+            // app or device changed) is never applied: its cursor would seed another feed. Only
+            // the watch out now ([`crate::data::Prefs::watch`], its generation) applies, so one
+            // from before a hide and show, or before the app went A, B and back to A, is dropped
+            // too. Its feed, if it started one, is released, unless the pane shows this device and
+            // app: the server keeps one feed per (device, app, store), so the watch the pane
+            // takes up next (or runs now) shares it, and stopping it would reset that one.
+            if tag == Tag::PrefsWatch
+                && (self.pane != Some(PaneId::Preferences)
+                    || self.prefs.app != app
+                    || self.for_udid.as_deref() != Some(device.as_str())
+                    || self.prefs.watch != Some(seq))
+            {
+                if let (Ok(v), Some(app)) = (&result, &app)
+                    && let Some(cursor) = v["cursor"].as_str()
+                    && v["ended"] != true
+                    && self.prefs.cursor.as_deref() != Some(cursor)
+                    && !(self.pane == Some(PaneId::Preferences)
+                        && self.prefs.app.as_deref() == Some(app.as_str())
+                        && self.for_udid.as_deref() == Some(device.as_str()))
+                {
+                    self.stop_feed(&device, app, cursor);
+                }
+                continue;
+            }
+            // A listing asked for another device (the selection moved while it ran) would show
+            // its rows, and put their pids and paths behind this device's buttons.
+            if !matches!(tag, Tag::Done(_)) && self.for_udid.as_deref().is_some_and(|u| u != device) {
+                continue;
+            }
             if !self.newest(tag, seq) {
                 continue;
             }
@@ -338,7 +749,65 @@ impl Debug {
                     self.flows.clear();
                     continue;
                 }
+                // The next read tries again.
+                Err(_) if tag == Tag::Tail => continue,
+                Err(e) if matches!(tag, Tag::Bodies(_)) => {
+                    if let Tag::Bodies(seq) = tag {
+                        self.requests.attach_bodies(seq, Err(e));
+                    }
+                    continue;
+                }
+                // The Network pane says so itself, with Retry.
+                Err(e) if tag == Tag::Connections && self.pane == Some(PaneId::Network) => {
+                    self.requests.error = Some(e);
+                    continue;
+                }
+                // The Preferences and Memory panes say so themselves; a failed watch backs off.
+                Err(e) if matches!(tag, Tag::Prefs | Tag::PrefsWatch | Tag::Apps) => {
+                    if tag == Tag::PrefsWatch {
+                        self.prefs.watch = None;
+                        self.prefs.failures = self.prefs.failures.saturating_add(1);
+                    }
+                    self.prefs.error = Some(e);
+                    continue;
+                }
+                // The Camera pane says so itself, under the cameras it couldn't link or list.
+                Err(e) if tag == Tag::CameraDone => {
+                    status = Some(format!("camera: {e}"));
+                    self.camera.error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::CameraSources => {
+                    self.camera.sources_error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::CameraLinks => {
+                    self.camera.links_error = Some(e);
+                    continue;
+                }
+                // The Certificates pane says so itself.
+                Err(e) if matches!(tag, Tag::Certs | Tag::CertChange) => {
+                    self.certs.error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::Mem => {
+                    self.mem.running = None;
+                    self.mem.error = Some(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::Har => {
+                    status = Some(format!("HAR export failed: {e}"));
+                    continue;
+                }
                 Err(e) => {
+                    // Only an `on` request's refusal (a failed off carries the same words), and only
+                    // for the device on screen.
+                    if tag == Tag::Done(INSPECT_LABEL)
+                        && e.contains("trust: \"manual\"")
+                        && self.for_udid.as_deref().is_none_or(|u| u == device)
+                    {
+                        self.inspect_refusal = Some((device.clone(), e.clone()));
+                    }
                     status = Some(format!("{tag:?}: {e}"));
                     continue;
                 }
@@ -350,11 +819,20 @@ impl Debug {
                         .map(|a| a.iter().filter_map(|o| Some((o["id"].as_u64()? as u32, o["on"].as_bool()?))).collect())
                         .unwrap_or_default();
                 }
+                Tag::Audio => {
+                    if let Some(m) = value["muted"].as_bool() {
+                        self.muted = m;
+                    }
+                }
                 Tag::Processes => self.processes = parse(value),
-                Tag::Connections => self.connections = parse(value),
-                Tag::Traffic => self.traffic = parse(value),
+                Tag::Connections => {
+                    self.connections = crate::requests::lenient_rows(value);
+                    self.requests.error = None;
+                    self.requests.merge_sockets(&self.connections, crate::requests::now_ms());
+                }
+                Tag::Traffic => self.traffic = crate::requests::lenient_rows(value),
                 Tag::Containers => self.containers = parse(value),
-                Tag::Logs => {
+                Tag::Logs | Tag::Tail => {
                     let lines: Vec<String> = parse(value);
                     self.logs = lines.into_iter().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
                 }
@@ -365,8 +843,64 @@ impl Debug {
                         status = Some(format!("recording to {path}"));
                     }
                 }
-                Tag::Flows => self.flows = parse(value),
-                Tag::Done(label) => status = Some(format!("{label}: done")),
+                Tag::Flows => {
+                    self.flows = parse(value);
+                    self.requests.merge_flows(&self.flows);
+                }
+                Tag::Bodies(seq) => {
+                    let flows: Vec<sim_netshape::proxy::Flow> = parse(value);
+                    self.requests.attach_bodies(seq, Ok(flows.first()));
+                }
+                Tag::Apps => self.prefs.apps = parse(value),
+                Tag::Prefs => {
+                    self.prefs.stores = crate::data::stores(&value);
+                    self.prefs.error = None;
+                }
+                // Something changed: read the stores again, on this device (`drain` has checked
+                // it is the one the panes show).
+                Tag::PrefsWatch => {
+                    if self.prefs.watched(&value) {
+                        self.read_prefs(&device);
+                    }
+                }
+                Tag::PrefsStop => {}
+                Tag::Mem => {
+                    if let Some((tool, pid)) = self.mem.running.take() {
+                        self.mem.result = Some((tool, pid, value));
+                    }
+                }
+                Tag::CameraSources => self.camera.set_sources(&value),
+                Tag::CameraLinks => self.camera.set_links(&value, &device),
+                Tag::CameraDone => {
+                    self.camera.set_links(&value["links"], &device);
+                    self.camera.note = value["note"].as_str().map(str::to_owned);
+                    status = Some("camera: done".into());
+                }
+                Tag::Har => status = Some(crate::requests::har_saved(&value)),
+                Tag::Certs => self.certs.listed(&value),
+                Tag::CertChange => {
+                    let what = if value.get("removed").is_some() {
+                        "removed"
+                    } else if value["already"] == true {
+                        "already trusted"
+                    } else {
+                        "installed"
+                    };
+                    let line = format!("{} {what}", value["label"].as_str().unwrap_or("the CA"));
+                    self.certs.status = Some(value["note"].as_str().map_or_else(|| line.clone(), |n| format!("{line}: {n}")));
+                    if what == "installed" {
+                        self.certs.path = rune::TextEdit::default();
+                    }
+                    status = Some(line);
+                }
+                Tag::Done(label) => {
+                    if (label == INSPECT_LABEL || label == INSPECT_OFF_LABEL)
+                        && self.inspect_refusal.as_ref().is_some_and(|(u, _)| *u == device)
+                    {
+                        self.inspect_refusal = None;
+                    }
+                    status = Some(format!("{label}: done"));
+                }
             }
         }
         (changed, status)
@@ -379,23 +913,43 @@ fn parse<T: serde::de::DeserializeOwned + Default>(v: Value) -> T {
 
 // ----- view -------------------------------------------------------------------------------------
 
-/// A press that queues `a` for `poll`, which Rune runs again after the press's handlers.
-fn act(a: DebugAction) -> impl Fn(&mut State) + 'static {
-    move |s: &mut State| s.actions.push(Action::Debug(a.clone()))
+/// A window whose presses queue [`Action`]s for its poll: the main window and each pop-out.
+pub trait Queue: 'static {
+    fn queue(&mut self, a: Action);
+
+    /// Pins or unpins `tool` (a right-click on it). Only the main window has pins.
+    fn pin(&mut self, _tool: &crate::tools::Tool) {}
+
+    /// Asks before `tool` runs ([`crate::tools::Tool::asks_first`]): the window's confirmation.
+    fn ask(&mut self, tool: &crate::tools::Tool);
 }
 
-fn api(label: &'static str, method: &'static str, params: Value) -> DebugAction {
+/// A press that queues `a` for `poll`, which Rune runs again after the press's handlers.
+pub fn act<S: Queue>(a: DebugAction) -> impl Fn(&mut S) + 'static {
+    move |s: &mut S| s.queue(Action::Debug(a.clone()))
+}
+
+pub fn api(label: &'static str, method: &'static str, params: Value) -> DebugAction {
     DebugAction::Api { label, method, params, then: None }
 }
 
+/// The status bar `status_bar` sets from the panel: 9:41, full bars, charged.
+pub fn demo_status_bar() -> DebugAction {
+    api(
+        "status bar",
+        "status_bar",
+        json!({"time": "9:41", "data_network": "5g", "cellular_mode": "active", "cellular_bars": 4, "wifi_mode": "active", "wifi_bars": 3, "battery_state": "charged", "battery_level": 100}),
+    )
+}
+
 /// A button with an icon and an optional label. `key` makes it findable in tests.
-pub fn icon_button(
+pub fn icon_button<S: 'static>(
     key: impl Into<String>,
     glyph: &'static Icon,
     label: &str,
     show_label: bool,
     t: Theme,
-    on: impl Fn(&mut State) + 'static,
+    on: impl Fn(&mut S) + 'static,
 ) -> El {
     let mut b = row()
         .key(key.into())
@@ -415,7 +969,7 @@ pub fn icon_button(
     b
 }
 
-fn switch(on: bool, t: Theme) -> El {
+pub(crate) fn switch(on: bool, t: Theme) -> El {
     let knob = el().size(14.0, 14.0).radius(7.0).fill(Color::WHITE);
     let mut track = row().w(30.0).h(18.0).padding(2.0).radius(9.0).fill(if on { tok::accent(0, true) } else { t.control_off });
     if on {
@@ -424,27 +978,12 @@ fn switch(on: bool, t: Theme) -> El {
     track.child(knob)
 }
 
-fn toggle_row(key: impl Into<String>, glyph: &'static Icon, label: &str, on: bool, t: Theme, a: DebugAction) -> El {
-    row()
-        .key(key.into())
-        .role("switch")
-        .label(label.to_string())
-        .w_full()
-        .h(30.0)
-        .gap(8.0)
-        .center_y()
-        .on_press(act(a))
-        .child(icon(glyph, 15.0).color(t.text_secondary))
-        .child(text(label.to_string()).font(type_::BODY).color(t.text).grow(1.0).truncate())
-        .child(switch(on, t))
-}
-
 fn section(title: &str, t: Theme) -> El {
     text(title.to_string()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
 }
 
 /// Buttons in rows of three, so a group never overflows the panel.
-fn wrap_row(children: Vec<El>) -> El {
+pub(crate) fn wrap_row(children: Vec<El>) -> El {
     let mut rows = col().w_full().gap(6.0);
     let mut it = children.into_iter().peekable();
     while it.peek().is_some() {
@@ -457,86 +996,34 @@ fn wrap_row(children: Vec<El>) -> El {
     rows
 }
 
-fn device_tab(s: &State, t: Theme) -> El {
-    let d = &s.debug;
-    let mut c = col().w_full().gap(6.0).child(section("RENDER OVERLAYS", t));
-    for (id, key, label) in CA_OPTIONS {
-        let on = d.overlays.iter().any(|&(i, on)| i == *id && on);
-        c = c.child(toggle_row(format!("overlay-{key}"), &icons::LAYERS, label, on, t, DebugAction::ToggleOverlay(*id)));
+/// The device's summary: kind, runtime and screen, keyed `<prefix>-kind` and so on.
+pub fn facts(s: &State, prefix: &str, t: Theme) -> El {
+    let mut facts = col().key(format!("{prefix}-facts")).w_full().gap(4.0);
+    if let Some(d) = s.selected_info() {
+        let (w, h) = s.screen_size();
+        for (key, line) in [
+            (format!("{prefix}-kind"), d.label()),
+            (format!("{prefix}-runtime"), crate::view::runtime_label(&d.runtime_id)),
+            (format!("{prefix}-screen"), format!("{w}×{h} px")),
+        ] {
+            facts = facts.child(text(line).key(key).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
+        }
     }
-    let size_label = CONTENT_SIZES.get(d.text_size as usize).copied().unwrap_or("large").replace('-', " ");
-    c = c
-        .child(section("ACCESSIBILITY", t))
-        .child(toggle_row("toggle-contrast", &icons::CONTRAST, "Increase contrast", d.contrast, t, DebugAction::ToggleContrast))
-        .child(
-            row()
-                .w_full()
-                .h(30.0)
-                .gap(8.0)
-                .center_y()
-                .child(icon(&icons::TEXT_SIZE, 15.0).color(t.text_secondary))
-                .child(text(format!("Text size: {size_label}")).key("text-size-label").font(type_::BODY).color(t.text).grow(1.0).truncate())
-                .child(icon_button("text-smaller", &icons::MINUS, "Smaller text", false, t, act(DebugAction::TextSize(-1))))
-                .child(icon_button("text-larger", &icons::PLUS, "Larger text", false, t, act(DebugAction::TextSize(1)))),
-        )
-        .child(section("HARDWARE", t))
-        .child(toggle_row("toggle-keyboard", &icons::KEYBOARD, "Hardware keyboard", d.hardware_keyboard, t, DebugAction::ToggleHardwareKeyboard))
-        .child(toggle_row("toggle-island", &icons::ISLAND, "Hide Dynamic Island", d.island_hidden, t, DebugAction::ToggleIsland))
-        .child(wrap_row(vec![
-            icon_button("memory-warning", &icons::ALERT, "Memory warning", true, t, act(api("memory warning", "memory_warning", json!({})))),
-            icon_button("reset-keychain", &icons::KEY, "Reset keychain", true, t, act(api("reset keychain", "reset_keychain", json!({})))),
-        ]))
-        .child(section("AUDIO", t))
-        .child(toggle_row("toggle-mute", &icons::SPEAKER_OFF, "Mute this device on the host", d.muted, t, DebugAction::ToggleMute))
-        .child(toggle_row("toggle-record", &icons::RECORD, "Record device audio (WAV on Desktop)", d.recording.is_some(), t, DebugAction::ToggleRecording))
-        .child(section("BIOMETRICS", t))
-        .child(wrap_row(vec![
-            icon_button("bio-enroll", &icons::FACE, "Enroll", true, t, act(api("enroll", "biometric", json!({"action": "enroll"})))),
-            icon_button("bio-unenroll", &icons::CLOSE, "Unenroll", true, t, act(api("unenroll", "biometric", json!({"action": "unenroll"})))),
-            icon_button("bio-face-match", &icons::FACE, "Face match", true, t, act(api("face match", "biometric", json!({"action": "match", "face": true})))),
-            icon_button("bio-face-nomatch", &icons::FACE, "Face no match", true, t, act(api("face no match", "biometric", json!({"action": "nomatch", "face": true})))),
-            icon_button("bio-touch-match", &icons::FINGERPRINT, "Touch match", true, t, act(api("touch match", "biometric", json!({"action": "match", "face": false})))),
-        ]))
-        .child(section("STATUS BAR", t))
-        .child(wrap_row(vec![
-            icon_button(
-                "status-demo",
-                &icons::SIGNAL,
-                "Demo (9:41)",
-                true,
-                t,
-                act(api(
-                    "status bar",
-                    "status_bar",
-                    json!({"time": "9:41", "data_network": "5g", "cellular_mode": "active", "cellular_bars": 4, "wifi_mode": "active", "wifi_bars": 3, "battery_state": "charged", "battery_level": 100}),
-                )),
-            ),
-            icon_button("status-clear", &icons::CLOSE, "Clear", true, t, act(api("clear status bar", "clear_status_bar", json!({})))),
-        ]))
-        .child(section("LOCATION", t))
-        .child(wrap_row(
-            [("Cupertino", 37.3349, -122.009), ("London", 51.5074, -0.1278), ("Tokyo", 35.6762, 139.6503)]
-                .into_iter()
-                .map(|(name, lat, lon)| {
-                    icon_button(
-                        format!("location-{}", name.to_lowercase()),
-                        &icons::PIN,
-                        name,
-                        true,
-                        t,
-                        act(api("location", "location", json!({"latitude": lat, "longitude": lon}))),
-                    )
-                })
-                .collect(),
-        ));
-    c
+    facts
+}
+
+/// The Tools pane on iOS (`ios-tools`): `head`, the device's summary, then its controls
+/// ([`crate::tools::pane`]): overlays, accessibility, hardware, audio, biometrics, the status bar
+/// and location, in sections.
+pub fn ios_tools(s: &State, head: El, t: Theme) -> El {
+    col().key("ios-tools").w_full().gap(8.0).child(head).child(facts(s, "ios", t)).child(crate::tools::pane(s, t))
 }
 
 fn mono_row(key: String, cells: Vec<(String, f32)>, t: Theme, trailing: Option<El>) -> El {
     let mut r = row().key(key).w_full().h(24.0).gap(6.0).center_y();
     for (i, (value, w)) in cells.into_iter().enumerate() {
         let cell = text(value).font(type_::MONO_CAPTION).color(if i == 0 { t.text } else { t.text_secondary }).truncate();
-        r = r.child(if w == 0.0 { cell.grow(1.0) } else { cell.w(w) });
+        r = r.child(if w == 0.0 { cell.grow(1.0).min_w(0.0) } else { cell.w(w) });
     }
     if let Some(tr) = trailing {
         r = r.child(tr);
@@ -544,7 +1031,7 @@ fn mono_row(key: String, cells: Vec<(String, f32)>, t: Theme, trailing: Option<E
     r
 }
 
-fn bytes(n: u64) -> String {
+pub fn bytes(n: u64) -> String {
     match n {
         n if n >= 1 << 30 => format!("{:.1} GB", n as f64 / f64::from(1u32 << 30)),
         n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / f64::from(1u32 << 20)),
@@ -586,94 +1073,246 @@ fn net_summary(v: &Value) -> String {
     if how.is_empty() { profile } else { format!("{profile} · {}", how.join(" + ")) }
 }
 
-fn network_tab(s: &State, t: Theme) -> El {
-    let d = &s.debug;
-    let boot = d.net_state["boot_injected"] == true;
-    let shape = |preset: &'static str| {
-        act(DebugAction::Api {
-            label: "network",
-            method: "network_shape",
-            params: json!({"preset": preset, "proxy": !boot}),
-            then: Some(Tag::NetState),
-        })
-    };
-    let mut c = col()
-        .w_full()
-        .gap(2.0)
-        .child(section("SHAPING", t))
-        .child(text(net_summary(&d.net_state)).key("net-summary").font(type_::MONO_CAPTION).color(t.text).truncate())
-        .child(wrap_row(vec![
-            icon_button("net-none", &icons::GLOBE, "None", true, t, shape("none")),
-            icon_button("net-offline", &icons::WIFI_OFF, "Offline", true, t, shape("offline")),
-            icon_button("net-lossy", &icons::ALERT, "Lossy", true, t, shape("lossy")),
-            icon_button("net-3g", &icons::SIGNAL, "3G", true, t, shape("3g")),
-            icon_button("net-edge", &icons::GAUGE, "Edge", true, t, shape("edge")),
-            icon_button("net-lte", &icons::SIGNAL, "LTE", true, t, shape("lte")),
-        ]));
-    if !boot {
-        c = c.child(icon_button(
-            "net-boot",
-            &icons::POWER,
-            "Shape every process (reboots)",
-            true,
-            t,
-            act(DebugAction::Api {
-                label: "reboot shaped",
-                method: "network_shape",
-                params: json!({"inject": "boot", "proxy": false}),
-                then: Some(Tag::NetState),
-            }),
-        ));
+/// The label of the action that turns HTTPS inspection on or off.
+const INSPECT_LABEL: &str = "HTTPS inspection";
+/// The label of the action that turns it off (or cleans up a leftover): its failures aren't the
+/// refusal of turning it on.
+const INSPECT_OFF_LABEL: &str = "HTTPS inspection off";
+
+/// One line for HTTPS inspection's state in `network_state`.
+pub fn inspect_summary(v: &Value) -> String {
+    if let Some(stale) = v.get("stale").filter(|s| s.is_object()) {
+        let what = match (stale["trusted"] == true, stale["guest_proxy"].is_string() || stale["proxy_port"].is_number()) {
+            (true, true) => "still trusts its simee CA and points at its proxy",
+            (true, false) => "still trusts its simee CA",
+            (false, _) => "may still trust its simee CA or point at its proxy",
+        };
+        return format!("left on by a simee that exited: the device {what}. Clean up removes them");
     }
-    if !d.flows.is_empty() {
-        c = c.child(section(&format!("PROXIED HOSTS ({})", d.flows.len()), t));
-        for (i, f) in d.flows.iter().rev().take(40).enumerate() {
-            c = c.child(mono_row(
-                format!("flow-{i}"),
-                vec![(format!("{}:{}", f.host, f.port), 0.0), (f.outcome.clone(), 64.0), (format!("↓{}", bytes(f.bytes_down)), 70.0)],
-                t,
-                None,
-            ));
-        }
+    if let Some(pid) = v["inspected_by"].as_u64() {
+        return format!("on in another simee process (pid {pid}): stop it there, or here");
     }
-    c = c.child(section(&format!("TRAFFIC ({})", d.traffic.len()), t));
-    for (i, tr) in d.traffic.iter().take(30).enumerate() {
-        c = c.child(mono_row(
-            format!("traffic-{i}"),
-            vec![(tr.process.clone(), 0.0), (format!("↓{}", bytes(tr.bytes_in)), 70.0), (format!("↑{}", bytes(tr.bytes_out)), 70.0)],
-            t,
-            None,
-        ));
+    if v["inspecting"] != true {
+        return "off: requests' HTTPS isn't decrypted, and the device trusts no simee CA".into();
     }
-    c = c.child(section(&format!("SOCKETS ({})", d.connections.len()), t));
-    for (i, cn) in d.connections.iter().take(80).enumerate() {
-        let peer = if cn.remote.is_empty() { cn.local.clone() } else { cn.remote.clone() };
-        c = c.child(mono_row(
-            format!("socket-{i}"),
-            vec![(cn.process.clone(), 110.0), (format!("{} {peer}", cn.protocol), 0.0), (cn.state.clone(), 80.0)],
-            t,
-            None,
-        ));
+    // The manual path (#873): simee can't tell whether the person installed the CA, so say what
+    // decrypts only once they have, never "decrypting" and never "nothing is decrypted".
+    if let Some(note) = v["trust_note"].as_str() {
+        return format!("on: decrypts only what trusts the simee CA, which is trusted only if you installed it from Settings: {note}");
     }
-    c
+    match v["pinned"].as_array().map_or(0, Vec::len) {
+        0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
+        1 => "on: decrypting · 1 pinned host tunnelled".into(),
+        n => format!("on: decrypting · {n} pinned hosts tunnelled"),
+    }
 }
 
-fn storage_tab(s: &State, t: Theme) -> El {
-    let d = &s.debug;
+/// HTTPS inspection (#182), beside the shaping controls: the same toggle on both platforms; the
+/// device trusts the host's simee CA only while it is on. What a simee that exited left on (its CA
+/// still trusted, the device pointed at its dead proxy) is offered for cleanup rather than shown
+/// as off. The chip joins the presets' row; a line under them says what is on or left over (off
+/// takes no room: the chip's help says it, so a short window keeps its table).
+fn inspection<S: Queue>(d: &Debug, t: Theme) -> (El, Option<El>) {
+    let inspecting = d.net_state["inspecting"] == true;
+    let stale = d.net_state.get("stale").is_some_and(Value::is_object);
+    // The label is whole for a screen reader; the chip's text is short, for the narrowest sidebar.
+    let (label, shown, on) = match (stale, inspecting) {
+        (true, _) => ("Clean up HTTPS inspection", "Clean up", false),
+        (false, true) => ("Stop inspecting HTTPS", "Stop HTTPS", false),
+        (false, false) => ("Inspect HTTPS", "Inspect HTTPS", true),
+    };
+    let summary = inspect_summary(&d.net_state);
+    let label_for_action = if on { INSPECT_LABEL } else { INSPECT_OFF_LABEL };
+    let action =
+        DebugAction::Api { label: label_for_action, method: "network_inspect", params: json!({"on": on}), then: Some(Tag::NetState) };
+    let chip = row()
+        .key("net-inspect")
+        .role("button")
+        .label(label)
+        .help(summary.clone())
+        .h(18.0)
+        .px(6.0)
+        .gap(5.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .hover(t.hover)
+        .on_press(act::<S>(action))
+        .child(icon(&icons::LOCK, 13.0).color(t.text))
+        .child(text(shown).font(type_::LABEL).color(t.text));
+    let mut line = (inspecting || stale || d.net_state["inspected_by"].is_number())
+        .then(|| text(summary).key("net-inspect-summary").font(type_::MONO_CAPTION).color(t.text).truncate().w_full());
+    // No root shell: the refusal, and the way forward the API offers, as a control.
+    let refusal = d.inspect_refusal.as_ref().filter(|(u, _)| d.for_udid.as_deref() == Some(u.as_str())).map(|(_, why)| why);
+    if let (Some(why), false) = (refusal, inspecting) {
+        let manual = DebugAction::Api {
+            label: INSPECT_LABEL,
+            method: "network_inspect",
+            params: json!({"on": true, "trust": "manual"}),
+            then: Some(Tag::NetState),
+        };
+        line = Some(
+            col()
+                .key("net-inspect-refused")
+                .w_full()
+                .gap(3.0)
+                .child(text(why.clone()).key("net-inspect-refusal").font(type_::MONO_CAPTION).color(t.text).w_full())
+                .child(
+                    row()
+                        .key("net-inspect-manual")
+                        .role("button")
+                        .label("Inspect HTTPS, installing the CA by hand")
+                        .help("Leaves the simee CA in Download for you to install from Settings; it stays trusted after inspection is off until you remove it")
+                        .h(18.0)
+                        .px(6.0)
+                        .center_y()
+                        .radius(radius::SM)
+                        .fill(t.control_off)
+                        .hover(t.hover)
+                        .on_press(act::<S>(manual))
+                        .child(text("Install the CA by hand").font(type_::LABEL).color(t.text)),
+                ),
+        );
+    }
+    (chip, line)
+}
+
+/// The top of the Network pane: shaping presets and state, and the traffic totals of the busiest
+/// processes or apps. Each request and socket is a row of the requests table under it.
+fn shaping<S: Queue>(d: &Debug, t: Theme) -> El {
+    let boot = d.net_state["boot_injected"] == true;
+    let platform = if d.android { Platform::Android } else { Platform::Ios };
+    // The presets are tools ([`crate::tools::shaping`]): the palette runs the same ones.
+    // Compact chips, so the requests table under them keeps its room in a short window.
+    let mut buttons = row().key("net-presets").w_full().gap(4.0).flex_wrap();
+    for tool in crate::tools::shaping(Some(platform), boot) {
+        let Does::Act(Action::Debug(action)) = tool.does.clone() else { continue };
+        let pin = tool.clone();
+        let asked = tool.asks_first().then(|| tool.clone());
+        buttons = buttons.child(
+            row()
+                .key(tool.key.clone())
+                .role("button")
+                .label(tool.label.clone())
+                .help(tool.about.clone())
+                .h(24.0)
+                .px(8.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .hover(t.hover)
+                .on_press(move |s: &mut S| match &asked {
+                    Some(tool) => s.ask(tool),
+                    None => s.queue(Action::Debug(action.clone())),
+                })
+                .on_secondary_press(move |s: &mut S, _, tx: &mut rune::Tx| {
+                    s.pin(&pin);
+                    tx.request_poll();
+                })
+                .child(text(tool.label.clone()).font(type_::LABEL).color(t.text)),
+        );
+    }
+    let (chip, inspect_line) = inspection::<S>(d, t);
+    let c = col()
+        .key("panel-network")
+        .w_full()
+        .gap(4.0)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .center_y()
+                .child(section("SHAPING", t))
+                .child(
+                    text(net_summary(&d.net_state))
+                        .key("net-summary")
+                        .font(type_::MONO_CAPTION)
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(chip),
+        )
+        .child(buttons);
+    let c = match inspect_line {
+        Some(line) => c.child(line),
+        None => c,
+    };
+    let mut busiest: Vec<&Traffic> = d.traffic.iter().collect();
+    busiest.sort_by_key(|tr| std::cmp::Reverse(tr.bytes_in + tr.bytes_out));
+    let line = busiest
+        .iter()
+        .take(3)
+        .map(|tr| format!("{} ↓{} ↑{}", tr.process, bytes(tr.bytes_in), bytes(tr.bytes_out)))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let line = if line.is_empty() { "No traffic yet".to_owned() } else { line };
+    c.child(
+        row()
+            .key("net-traffic")
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .help(
+                busiest
+                    .iter()
+                    .map(|tr| format!("{}: ↓{} ↑{}", tr.process, bytes(tr.bytes_in), bytes(tr.bytes_out)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .child(section(&format!("TRAFFIC ({})", d.traffic.len()), t))
+            .child(text(line).key("net-traffic-top").font(type_::MONO_CAPTION).color(t.text_secondary).truncate().grow(1.0).min_w(0.0)),
+    )
+}
+
+/// The Network pane (#662): its header, shaping at its top, then the requests table
+/// ([`crate::requests::view`]), which scrolls itself both ways and fits its columns to `width`,
+/// the pane's.
+pub fn network_pane<S: crate::requests::Streams>(d: &Debug, width: f32, t: Theme) -> El {
+    col()
+        .key("network-pane")
+        .w_full()
+        .h_full()
+        .gap(8.0)
+        .child(crate::sidebar::header(PaneId::Network, view_trailing::<S>(d, t), t))
+        .child(shaping::<S>(d, t))
+        .child(el().w_full().h(1.0).fill(t.separator))
+        .child(crate::requests::view::<S>(&d.requests, d.android, width, t).grow(1.0).min_h(0.0))
+}
+
+/// The Storage view: app containers, largest first, with a test push and Finder (iOS) and
+/// clearing an app's data.
+pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut apps: Vec<&App> = d.containers.iter().filter(|a| a.data.is_some()).collect();
     apps.sort_by_key(|a| std::cmp::Reverse(a.data_bytes + a.bundle_bytes));
-    let mut c = col().w_full().gap(2.0).child(section(&format!("APP CONTAINERS ({})", apps.len()), t));
-    for (i, a) in apps.into_iter().take(60).enumerate() {
+    let mut c = col().key("panel-storage").w_full().gap(2.0).child(section(&format!("APP CONTAINERS ({})", apps.len()), t));
+    for (i, a) in apps.into_iter().take(200).enumerate() {
         let data = a.data.clone().unwrap_or_default();
         let name = a.bundle_id.strip_prefix("com.apple.").map_or_else(|| a.bundle_id.clone(), |n| format!("·{n}"));
-        let buttons = row()
-            .gap(4.0)
-            .child(icon_button(format!("push-{i}"), &icons::BELL, "Send test push", false, t, {
-                let id = a.bundle_id.clone();
-                act(api("push", "push", json!({"bundle_id": id, "payload": {"aps": {"alert": {"title": "simee", "body": "Test notification"}, "sound": "default"}}})))
-            }))
-            .child(icon_button(format!("reveal-{i}"), &icons::REVEAL, "Reveal in Finder", false, t, act(DebugAction::Reveal(data.clone()))))
-            .child(icon_button(format!("clear-{i}"), &icons::TRASH, "Clear app data", false, t, act(DebugAction::Api { label: "clear data", method: "clear_container", params: json!({"path": data}), then: Some(Tag::Containers) })));
+        let mut buttons = row().gap(4.0);
+        if !d.android {
+            // An APNs payload, and the data container in Finder: iOS's.
+            buttons = buttons
+                .child(icon_button(format!("push-{i}"), &icons::BELL, "Send test push", false, t, {
+                    let id = a.bundle_id.clone();
+                    act::<S>(api("push", "push", json!({"bundle_id": id, "payload": {"aps": {"alert": {"title": "simee", "body": "Test notification"}, "sound": "default"}}})))
+                }))
+                .child(icon_button(format!("reveal-{i}"), &icons::REVEAL, "Reveal in Finder", false, t, act::<S>(DebugAction::Reveal(data.clone()))));
+        }
+        buttons = buttons.child(icon_button(
+            format!("clear-{i}"),
+            &icons::TRASH,
+            "Clear app data",
+            false,
+            t,
+            act::<S>(DebugAction::Api {
+                label: "clear data",
+                method: "clear_container",
+                params: json!({"path": data}),
+                then: Some(Tag::Containers),
+            }),
+        ));
         c = c.child(
             mono_row(format!("container-{i}"), vec![(name, 0.0), (bytes(a.data_bytes + a.bundle_bytes), 64.0)], t, Some(buttons)).h(30.0),
         );
@@ -681,17 +1320,17 @@ fn storage_tab(s: &State, t: Theme) -> El {
     c
 }
 
-fn processes_tab(s: &State, t: Theme) -> El {
-    let d = &s.debug;
-    let mut c = col().w_full().gap(2.0).child(section(&format!("PROCESSES ({})", d.processes.len()), t));
-    for (i, p) in d.processes.iter().take(80).enumerate() {
+/// The Processes view: each with its pid, CPU and memory, and a terminate button.
+pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
+    let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&format!("PROCESSES ({})", d.processes.len()), t));
+    for (i, p) in d.processes.iter().take(200).enumerate() {
         let kill = icon_button(
             format!("kill-{i}"),
             &icons::CLOSE,
             "Terminate process",
             false,
             t,
-            act(DebugAction::Api { label: "kill", method: "kill", params: json!({"pid": p.pid}), then: Some(Tag::Processes) }),
+            act::<S>(DebugAction::Api { label: "kill", method: "kill", params: json!({"pid": p.pid}), then: Some(Tag::Processes) }),
         );
         c = c.child(
             mono_row(
@@ -706,66 +1345,203 @@ fn processes_tab(s: &State, t: Theme) -> El {
     c
 }
 
-fn logs_tab(s: &State, t: Theme) -> El {
-    let mut c = col().w_full().gap(2.0).child(wrap_row(vec![
-        icon_button("logs-30s", &icons::TERMINAL, "Last 30s", true, t, act(DebugAction::Logs("30s"))),
-        icon_button("logs-2m", &icons::TERMINAL, "Last 2m", true, t, act(DebugAction::Logs("2m"))),
-    ]));
-    for (i, line) in s.debug.logs.iter().enumerate() {
+/// The Logs pane on iOS: the unified log's last 30 seconds or 2 minutes.
+pub fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
+    let mut c = col().w_full().gap(2.0).child(
+        row()
+            .gap(6.0)
+            .child(icon_button("logs-30s", &icons::TERMINAL, "Last 30s", true, t, act::<S>(DebugAction::Logs("30s"))))
+            .child(icon_button("logs-2m", &icons::TERMINAL, "Last 2m", true, t, act::<S>(DebugAction::Logs("2m")))),
+    );
+    for (i, line) in d.logs.iter().enumerate() {
         c = c.child(text(line.clone()).key(format!("log-{i}")).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
     }
     c
 }
 
-/// The panel: tab bar, reload, and the current tab's content.
-pub fn panel(s: &State, t: Theme) -> El {
-    let mut tabs = row().key("debug-tabs").w_full().gap(4.0).center_y();
-    for tab in Tab::ALL {
-        let selected = s.debug.tab == tab;
-        tabs = tabs.child(
-            row()
-                .key(tab.key())
-                .role("tab")
-                .label(tab.label().to_string())
-                .h(28.0)
-                .px(7.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(if selected { tok::accent(0, true) } else { t.control_off })
-                .on_press(act(DebugAction::Tab(tab)))
-                .child(icon(tab.icon(), 15.0).color(t.text)),
-        );
+/// A pane header's busy mark and reload button.
+pub fn view_trailing<S: Queue>(d: &Debug, t: Theme) -> Vec<El> {
+    let mut out = Vec::new();
+    if d.busy > 0 {
+        out.push(text("…").key("pane-busy").font(type_::BODY).color(t.text_secondary));
     }
-    tabs = tabs.child(el().grow(1.0));
-    if s.debug.busy > 0 {
-        tabs = tabs.child(text("…").font(type_::BODY).color(t.text_secondary));
-    }
-    tabs = tabs.child(icon_button("debug-reload", &icons::REFRESH, "Reload", false, t, act(DebugAction::Reload)));
-    let body = match s.debug.tab {
-        Tab::Device => device_tab(s, t),
-        Tab::Network => network_tab(s, t),
-        Tab::Storage => storage_tab(s, t),
-        Tab::Processes => processes_tab(s, t),
-        Tab::Logs => logs_tab(s, t),
-    };
-    col()
-        .key("debug-panel")
-        .w(340.0)
-        .min_w(340.0)
-        .h_full()
-        .padding(12.0)
-        .gap(10.0)
-        .fill(t.card)
-        .border(1.0, t.card_border)
-        .child(el().h(10.0))
-        .child(text(s.debug.tab.label().to_uppercase()).font(type_::SECTION).color(t.text_secondary))
-        .child(tabs)
-        .child(col().w_full().child(body).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
+    out.push(icon_button("pane-reload", &icons::REFRESH, "Reload", false, t, act::<S>(DebugAction::Reload)));
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_says_decrypting_only_when_the_device_trusts_the_ca() {
+        assert!(inspect_summary(&json!({"inspecting": true, "pinned": []})).starts_with("on: decrypting"));
+        let manual = inspect_summary(&json!({"inspecting": true, "pinned": [], "trust_note": "install it from Settings"}));
+        assert!(!manual.contains("decrypting") && manual.ends_with("install it from Settings"), "{manual}");
+        assert!(manual.contains("only if you installed it") && !manual.contains("nothing is decrypted"), "{manual}");
+        assert!(inspect_summary(&json!({"inspecting": false})).starts_with("off"));
+    }
+
+    /// A refusal for no root shell is kept for the pane (with its retry chip) and cleared when
+    /// inspection turns on.
+    #[test]
+    fn a_no_root_refusal_is_kept_until_inspection_turns_on() {
+        fn call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+            match (method, params.get("trust")) {
+                ("network_inspect", None) => Err("this image has no root shell; pass trust: \"manual\" to install it yourself".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.net_state = json!({"inspecting": false});
+        let on = |trust: Option<&str>| {
+            let mut params = json!({"on": true});
+            if let Some(t) = trust {
+                params["trust"] = json!(t);
+            }
+            DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params, then: None }
+        };
+        d.perform("A1", on(None));
+        while d.busy > 0 {
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(d.inspect_refusal.as_ref().is_some_and(|(u, e)| u == "A1" && e.contains("no root shell")));
+        d.perform("A1", on(Some("manual")));
+        while d.busy > 0 {
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(d.inspect_refusal.is_none(), "turning it on by hand clears the refusal");
+    }
+
+    /// The refusal belongs to the device that was refused and to an `on` request: a result for
+    /// another device, or a failed off (whose error holds the same words), sets nothing, and a
+    /// success for the device it belongs to clears it.
+    #[test]
+    fn the_refusal_is_tied_to_its_device_and_to_turning_it_on() {
+        fn call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+            match (method, params.get("trust"), params["on"].as_bool()) {
+                ("network_inspect", None, _) => Err("this image has no root shell; pass trust: \"manual\" to install it yourself".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        fn settle(d: &mut Debug) {
+            drain_until(d, "the request settles", |d| d.busy == 0);
+        }
+        let api =
+            |label: &'static str, on: bool| DebugAction::Api { label, method: "network_inspect", params: json!({"on": on}), then: None };
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.net_state = json!({"inspecting": false});
+        d.for_udid = Some("B".into());
+        // A's refusal arrives while B is selected: dropped.
+        d.perform("A", api(INSPECT_LABEL, true));
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "another device's refusal");
+        // A failed off on the selected device is not a refusal of turning it on.
+        d.perform("B", api(INSPECT_OFF_LABEL, false));
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "a failed off");
+        // B's own refusal is kept, keyed by B.
+        d.perform("B", api(INSPECT_LABEL, true));
+        settle(&mut d);
+        assert_eq!(d.inspect_refusal.as_ref().map(|(u, _)| u.as_str()), Some("B"));
+        // A late success for A leaves B's refusal alone.
+        d.perform(
+            "A",
+            DebugAction::Api {
+                label: INSPECT_LABEL,
+                method: "network_inspect",
+                params: json!({"on": true, "trust": "manual"}),
+                then: None,
+            },
+        );
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_some(), "A's success doesn't clear B's refusal");
+        // Turning it off from here (after it was turned on elsewhere) clears it.
+        d.perform(
+            "B",
+            DebugAction::Api {
+                label: INSPECT_OFF_LABEL,
+                method: "network_inspect",
+                params: json!({"on": false, "trust": "manual"}),
+                then: None,
+            },
+        );
+        settle(&mut d);
+        assert!(d.inspect_refusal.is_none(), "a successful off clears the stale refusal");
+    }
+
+    /// What the API was asked, in order, by [`api_log_call`].
+    static ASKED: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// The inspection state [`api_log_call`] answers `network_state` with.
+    static INSPECTING: Mutex<bool> = Mutex::new(false);
+
+    fn api_log_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        ASKED.lock().unwrap().push((method.to_owned(), params.clone()));
+        match method {
+            "network_state" => Ok(json!({"inspecting": *INSPECTING.lock().unwrap()})),
+            _ => Ok(json!({})),
+        }
+    }
+
+    fn asked(method: &str) -> usize {
+        ASKED.lock().unwrap().iter().filter(|(m, _)| m == method).count()
+    }
+
+    /// #884: the desktop changes a device's proxy only when the user turns inspection on there.
+    /// Showing the Network pane, reloading it and aiming at devices read state and never ask for
+    /// inspection; when another client turns it off, the next read shows off and nothing turns it
+    /// back on. An `on` press with no state read for the device does nothing, and one from the
+    /// state that says off goes through, once.
+    #[test]
+    fn the_desktop_turns_inspection_on_only_when_the_user_presses_it() {
+        ASKED.lock().unwrap().clear();
+        *INSPECTING.lock().unwrap() = true;
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), api_log_call);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        drain_until(&mut d, "inspection reads on", |d| d.busy == 0 && d.net_state["inspecting"] == true);
+        // Another client turns it off; the desktop's next reads show it.
+        *INSPECTING.lock().unwrap() = false;
+        d.perform("A", DebugAction::Reload);
+        drain_until(&mut d, "the state reads off", |d| d.busy == 0 && d.net_state["inspecting"] == false);
+        d.aim("B", true);
+        d.perform("B", DebugAction::Reload);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Reload);
+        drain_until(&mut d, "reads settle", |d| d.busy == 0);
+        assert_eq!(asked("network_inspect"), 0, "no read, reload or device switch sets a proxy: {:?}", ASKED.lock().unwrap());
+        assert_eq!(d.net_state["inspecting"], false, "it shows the new state");
+
+        // The press asks, from a state that says off.
+        let on = || DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params: json!({"on": true}), then: None };
+        assert!(d.perform("A", on()).is_none());
+        drain_until(&mut d, "the press is answered", |d| d.busy == 0);
+        assert_eq!(asked("network_inspect"), 1, "the user's press");
+    }
+
+    /// #884: the state is per device. After aiming at another device nothing has been read for
+    /// it, and an `on` request (a press queued for the card as it was) is declined.
+    #[test]
+    fn inspection_does_not_turn_on_from_a_state_nobody_read_for_this_device() {
+        ASKED.lock().unwrap().clear();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), api_log_call);
+        d.aim("A", true);
+        d.net_state = json!({"inspecting": false});
+        d.aim("B", true);
+        let on = DebugAction::Api { label: INSPECT_LABEL, method: "network_inspect", params: json!({"on": true}), then: None };
+        assert!(d.perform("B", on.clone()).is_some_and(|m| m.contains("reading")), "declined, and says why");
+        d.net_state = json!({"inspecting": true});
+        assert!(d.perform("B", on).is_some(), "already on: nothing to ask");
+        assert_eq!(d.busy, 0);
+        assert_eq!(asked("network_inspect"), 0);
+    }
 
     #[test]
     fn byte_formatting() {
@@ -860,5 +1636,780 @@ mod tests {
         // Per tag, a result older than the newest applied is dropped.
         assert!(d.newest(Tag::Processes, 7) && !d.newest(Tag::Processes, 6) && d.newest(Tag::Processes, 8));
         assert!(d.newest(Tag::Done("x"), 1), "command results always report");
+    }
+
+    /// A listing asked for the old device that lands after the selection moved is dropped: its
+    /// rows would sit under the new device's kill and clear buttons.
+    #[test]
+    fn a_listing_for_the_previous_device_is_dropped() {
+        fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+            match method {
+                "processes" => Ok(
+                    json!([{"pid": 7, "ppid": 1, "cpu": 0.0, "rss_kb": 1, "elapsed": "1s", "path": "/x", "name": format!("of-{}", p["device"].as_str().unwrap_or_default())}]),
+                ),
+                _ => Ok(json!([])),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.pane = Some(PaneId::Processes);
+        d.aim("A", false);
+        d.reload("A");
+        d.aim("B", true);
+        d.reload("B");
+        let start = std::time::Instant::now();
+        while d.busy > 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let names: Vec<_> = d.processes.iter().map(|p| p.name.clone()).collect();
+        assert_eq!(names, ["of-B"], "only B's rows");
+    }
+
+    static CAMERA_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// The camera tests share `CAMERA_CALLS`: one at a time, each from an empty record.
+    static CAMERA_TESTS: Mutex<()> = Mutex::new(());
+
+    fn one_camera_test_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        let guard = CAMERA_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        CAMERA_CALLS.lock().expect("calls").clear();
+        guard
+    }
+
+    /// A stand-in for the camera API: one webcam, a back link, and `webcam:bad` that can't link.
+    fn camera_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        CAMERA_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), p.clone()));
+        match method {
+            "camera_sources" => Ok(json!({
+                "permission": {"status": "authorized", "fix": null},
+                "sources": [{"source": "webcam:cam0", "name": "FaceTime HD Camera", "kind": "built-in", "virtual": false}]
+            })),
+            "camera_links" => Ok(json!([
+                {"device": p["device"], "facing": "back", "source": "webcam:cam0", "state": "linked"},
+                {"device": "other", "facing": "front", "source": "pattern:testcard", "state": "linked"}
+            ])),
+            "camera_link" if p["source"] == "webcam:bad" => Err("no host camera matches `bad`".into()),
+            "camera_link" => Ok(json!({
+                "device": p["device"], "applied": "live", "note": "back and front share one feed",
+                "links": [{"device": p["device"], "facing": p["facing"], "source": p["source"], "state": "linked"}]
+            })),
+            "camera_unlink" => Ok(json!({"device": p["device"], "unlinked": [p["facing"]], "applied": "live", "links": []})),
+            _ => Ok(json!([])),
+        }
+    }
+
+    fn settle(d: &mut Debug) -> Option<String> {
+        let start = std::time::Instant::now();
+        let mut status = None;
+        while d.busy > 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
+            status = d.drain().1.or(status);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        status
+    }
+
+    fn calls_of(method: &str) -> Vec<Value> {
+        CAMERA_CALLS.lock().expect("calls").iter().filter(|(m, _)| m == method).map(|(_, p)| p.clone()).collect()
+    }
+
+    /// #324: the Camera pane loads the catalog and the device's links when it comes on screen, and
+    /// links and unlinks through the API naming the device each time; the answer's links replace
+    /// the pane's, a failure is shown in it, and another device's rows never are.
+    #[test]
+    fn the_camera_pane_links_and_unlinks_naming_the_device() {
+        use crate::camera_tool::{Facing, Op};
+        let _one = one_camera_test_at_a_time();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), camera_call);
+        d.aim("A1", false);
+        // Another pane on screen: nothing is listed.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Tools)));
+        settle(&mut d);
+        assert!(calls_of("camera_sources").is_empty());
+        // The Camera pane comes on screen: it lists the catalog and the device's links, named.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        assert_eq!(calls_of("camera_sources"), [json!({"device": "A1"})]);
+        assert_eq!(calls_of("camera_links"), [json!({"device": "A1"})], "the links of the device on the stage, named");
+        assert_eq!(d.camera.sources.len(), 1);
+        assert!(d.camera.loaded && d.camera.permission.allows());
+        assert_eq!(d.camera.links.len(), 1, "another device's row isn't shown");
+        assert_eq!(d.camera.link(Facing::Back).map(|l| l.source.as_str()), Some("webcam:cam0"));
+
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Front, source: "qr:hello".into() }));
+        let status = settle(&mut d);
+        assert_eq!(calls_of("camera_link"), [json!({"device": "A1", "facing": "front", "source": "qr:hello"})]);
+        assert_eq!(d.camera.links.len(), 1);
+        assert_eq!(
+            d.camera.link(Facing::Front).map(|l| l.source.as_str()),
+            Some("qr:hello"),
+            "the link call's answer is what the pane shows"
+        );
+        assert_eq!(d.camera.note.as_deref(), Some("back and front share one feed"));
+        assert_eq!(status.as_deref(), Some("camera: done"));
+
+        d.perform("A1", DebugAction::Camera(Op::Unlink(Facing::Both)));
+        settle(&mut d);
+        assert_eq!(calls_of("camera_unlink"), [json!({"device": "A1", "facing": "both"})]);
+        assert!(d.camera.links.is_empty() && d.camera.note.is_none());
+
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "webcam:bad".into() }));
+        let status = settle(&mut d);
+        assert_eq!(d.camera.error.as_deref(), Some("no host camera matches `bad`"));
+        assert_eq!(status.as_deref(), Some("camera: no host camera matches `bad`"));
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "qr:ok".into() }));
+        settle(&mut d);
+        assert!(d.camera.error.is_none(), "the next call clears it");
+
+        // The selection moved while a link ran: its answer isn't the new device's.
+        d.perform("A1", DebugAction::Camera(Op::Link { facing: Facing::Back, source: "qr:late".into() }));
+        d.aim("B2", true);
+        settle(&mut d);
+        assert!(d.camera.links.is_empty(), "A1's answer dropped: {:?}", d.camera.links);
+    }
+
+    /// While the pane is on screen it lists on opening and again every few seconds; another pane,
+    /// a closed sidebar or no device asks for nothing and schedules no wake.
+    #[test]
+    fn the_camera_pane_refreshes_only_while_on_screen() {
+        let _one = one_camera_test_at_a_time();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), camera_call);
+        d.aim("A1", false);
+        let jobs = || calls_of("camera_sources").len();
+        let refresh = crate::camera_tool::REFRESH;
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        assert_eq!(jobs(), 1, "opening lists");
+        assert_eq!(d.due("A1", 100.0), Some(refresh), "the first look after opening is due at once");
+        settle(&mut d);
+        assert_eq!(jobs(), 2);
+        assert_eq!(d.due("A1", 101.0), Some(refresh - 1.0));
+        settle(&mut d);
+        assert_eq!(jobs(), 2, "not before its time");
+        assert_eq!(d.due("A1", 100.0 + refresh), Some(refresh));
+        settle(&mut d);
+        assert_eq!(jobs(), 3, "one listing per refresh");
+        for pane in [Some(PaneId::Logs), None] {
+            d.perform("A1", DebugAction::Showing(pane));
+            settle(&mut d);
+            assert_eq!(d.due("A1", 500.0), None, "{pane:?}: no wake");
+        }
+        assert_eq!(jobs(), 3, "nothing asked for while another pane or none is on screen");
+        // A failed listing is the pane's to show, and Retry lists again.
+        d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
+        settle(&mut d);
+        let before = jobs();
+        d.perform("A1", DebugAction::Camera(crate::camera_tool::Op::Retry));
+        settle(&mut d);
+        assert_eq!(jobs(), before + 1);
+    }
+
+    /// A failed `camera_sources` or `camera_links` lands in the pane's own error, not the call's.
+    #[test]
+    fn the_camera_listings_report_their_failures() {
+        fn failing(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "camera_sources" => Err("no AVFoundation".into()),
+                "camera_links" => Err("console down".into()),
+                _ => Ok(json!([])),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), failing);
+        d.aim("A1", false);
+        d.perform("A1", DebugAction::Camera(crate::camera_tool::Op::Retry));
+        settle(&mut d);
+        assert_eq!(d.camera.sources_error.as_deref(), Some("no AVFoundation"));
+        assert_eq!(d.camera.links_error.as_deref(), Some("console down"));
+        assert!(d.camera.error.is_none() && !d.camera.loaded);
+    }
+
+    /// The switches are each device's own (as last set), and Android's mute is read back.
+    #[test]
+    fn switches_belong_to_their_device() {
+        let mut d = Debug::default();
+        d.aim("A", false);
+        d.muted = true;
+        d.contrast = true;
+        d.aim("B", true);
+        assert!(!d.muted && !d.contrast, "B's own");
+        d.hardware_keyboard = true;
+        d.aim("A", false);
+        assert!(d.muted && d.contrast && !d.hardware_keyboard);
+        d.aim("B", true);
+        assert!(d.hardware_keyboard && !d.muted);
+    }
+
+    static CALLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// A stand-in for the API that records each method it's asked for.
+    fn recording_call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+        CALLED.lock().map_err(|e| e.to_string())?.push(method.to_owned());
+        Ok(json!([]))
+    }
+
+    fn wait_idle(d: &mut Debug) {
+        let start = std::time::Instant::now();
+        while d.busy > 0 || d.tail_pending > 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    static CONNECTIONS_PARAMS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+    fn connections_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        if method == "connections" {
+            CONNECTIONS_PARAMS.lock().map_err(|e| e.to_string())?.push(params.clone());
+        }
+        Ok(json!([]))
+    }
+
+    /// #688: the requests listing asks `connections` for bytes, or the Size column reads "—" on
+    /// every row. Both the pane's load and its interval listing send the flag.
+    #[test]
+    fn the_requests_listing_asks_for_bytes() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), connections_call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        assert!(d.due("A", 0.0).is_some());
+        wait_idle(&mut d);
+        let sent = std::mem::take(&mut *CONNECTIONS_PARAMS.lock().expect("params"));
+        assert!(sent.len() >= 2, "{sent:?}");
+        assert!(sent.iter().all(|p| p["bytes"] == true), "{sent:?}");
+    }
+
+    /// #662: only the pane on screen loads. The Network pane lists sockets every interval while it
+    /// shows; selecting Logs or Tools, or closing the sidebar (no pane), stops it: no listing, and
+    /// no wake asked for.
+    #[test]
+    fn only_the_pane_on_screen_loads_and_network_polls_only_while_shown() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), recording_call);
+        d.aim("A", false);
+        let take = || std::mem::take(&mut *CALLED.lock().expect("calls"));
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        let first = take();
+        for m in ["network_state", "traffic", "network_flows", "connections"] {
+            assert!(first.iter().any(|c| c == m), "{m}: {first:?}");
+        }
+        assert!(d.due("A", 0.0).is_some(), "the Network pane streams");
+        wait_idle(&mut d);
+        assert!(take().contains(&"connections".to_owned()), "a listing at its interval");
+        assert_eq!(d.due("A", 0.5), Some(crate::requests::INTERVAL - 0.5), "the next one waits for its interval");
+        for pane in [Some(PaneId::Logs), Some(PaneId::Tools), None] {
+            d.perform("A", DebugAction::Showing(pane));
+            wait_idle(&mut d);
+            take();
+            assert_eq!(d.due("A", 10.0), None, "{pane:?}: no listing, no wake");
+            wait_idle(&mut d);
+            assert!(take().is_empty(), "{pane:?}: nothing asked for");
+        }
+        // Each pane loads its own data, and nothing else.
+        for (pane, want) in [
+            (PaneId::Logs, &["logs"][..]),
+            (PaneId::Tools, &["ca_debug_state"]),
+            (PaneId::Storage, &["containers"]),
+            (PaneId::Processes, &["processes"]),
+            (PaneId::Preferences, &["apps"]),
+            (PaneId::Memory, &["processes"]),
+            (PaneId::Database, &[]),
+            (PaneId::Certificates, &["certs"]),
+        ] {
+            d.perform("A", DebugAction::Showing(Some(pane)));
+            wait_idle(&mut d);
+            assert_eq!(take(), want, "{pane:?}");
+        }
+        // Android's log is the API's `logs` stream (#656): its Logs pane asks for just that.
+        d.aim("B", true);
+        d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
+        wait_idle(&mut d);
+        assert_eq!(take(), ["logs"]);
+    }
+
+    static CERT_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for the certificate methods: one added CA, an install that works and a removal
+    /// the device refuses.
+    fn cert_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        CERT_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+        match method {
+            "certs" => Ok(json!({"certs": [{"sha256": "ab", "label": "Root", "store": "user", "removable": true}],
+                "inspection_ca": {"trusted": false}, "notes": []})),
+            "cert_install" => Ok(json!({"installed": true, "already": false, "label": "Example Root CA", "note": "until reboot"})),
+            "cert_remove" => Err("the device refused".into()),
+            _ => Ok(json!([])),
+        }
+    }
+
+    /// The Certificates pane lists the device's CAs; Install reads the file here and sends its
+    /// certificate (and, on Android, the scope), then lists again; a failure shows in the pane.
+    #[test]
+    fn the_certificates_pane_installs_and_removes_through_the_api() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), cert_call);
+        d.aim("A", true);
+        let take = || std::mem::take(&mut *CERT_CALLS.lock().expect("calls"));
+        d.perform("A", DebugAction::Showing(Some(PaneId::Certificates)));
+        wait_idle(&mut d);
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["certs"]);
+        assert!(d.certs.listed && d.certs.rows.len() == 1 && d.certs.rows[0].removable);
+
+        // No path: nothing is asked for.
+        d.perform("A", DebugAction::CertInstall);
+        wait_idle(&mut d);
+        assert!(take().is_empty());
+        assert!(d.certs.error.as_deref().is_some_and(|e| e.contains("path")));
+
+        let dir = std::env::temp_dir().join(format!("simee-desktop-certs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let pem = dir.join("root.pem");
+        std::fs::write(&pem, crate::data::tests::ROOT_PEM).expect("pem");
+        d.certs.path = rune::TextEdit::new(pem.display().to_string());
+        d.certs.user_scope = true;
+        d.perform("A", DebugAction::CertInstall);
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["cert_install", "certs"]);
+        assert_eq!(calls[0].1["scope"], json!("user"));
+        assert_eq!(calls[0].1["device"], json!("A"));
+        assert!(calls[0].1["pem"].as_str().is_some_and(|p| p.starts_with("-----BEGIN CERTIFICATE-----")));
+        assert_eq!(d.certs.status.as_deref(), Some("Example Root CA installed: until reboot"));
+        assert!(d.certs.error.is_none() && d.certs.path.text.is_empty(), "the field clears once it's installed");
+
+        d.perform("A", DebugAction::CertRemove("ab".into()));
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(calls[0], ("cert_remove".to_owned(), json!({"fingerprint": "ab", "device": "A"})));
+        assert_eq!(d.certs.error.as_deref(), Some("the device refused"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Every `logs` call a test's [`logcat_call`] answered: the device it was for and its params.
+    static LOG_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+    static LOG_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+
+    /// A stand-in for the API's `logs`: one line naming the device it was asked for. The device
+    /// `slow-log` answers once `LOG_GATE` opens.
+    fn logcat_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        if method != "logs" {
+            return Ok(json!([]));
+        }
+        LOG_CALLS.lock().map_err(|e| e.to_string())?.push((device.clone(), params.clone()));
+        if device == "slow-log"
+            && let Some(gate) = LOG_GATE.lock().map_err(|e| e.to_string())?.take()
+        {
+            gate.recv().ok();
+        }
+        Ok(json!([format!("{device} line")]))
+    }
+
+    fn log_calls(device: &str) -> usize {
+        LOG_CALLS.lock().expect("calls").iter().filter(|(d, _)| d == device).count()
+    }
+
+    /// Drains `d` until `done`, failing after 5 s.
+    fn drain_until(d: &mut Debug, what: &str, done: impl Fn(&Debug) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(d) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "{what}");
+            d.drain();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// A window's data on `device`, showing `pane`, its `logs` answered by [`logcat_call`].
+    fn logging(device: &str, android: bool, pane: Option<PaneId>) -> Debug {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), logcat_call);
+        d.aim(device, android);
+        d.pane = pane;
+        d
+    }
+
+    /// #656: two windows, each with its own Debug and API lanes, read the guest log of the device
+    /// each shows, at once; neither sees the other's lines, and a read is no busy mark.
+    #[test]
+    fn two_android_windows_each_read_their_own_devices_log() {
+        let (mut a, mut b) = (logging("log-a", true, Some(PaneId::Logs)), logging("log-b", true, Some(PaneId::Logs)));
+        assert_eq!(a.due("log-a", 0.0), Some(crate::requests::INTERVAL));
+        assert_eq!(b.due("log-b", 0.0), Some(crate::requests::INTERVAL));
+        assert_eq!(a.busy + b.busy, 0, "a log read isn't a busy mark");
+        drain_until(&mut a, "a's log", |d| !d.logs.is_empty());
+        drain_until(&mut b, "b's log", |d| !d.logs.is_empty());
+        assert_eq!(a.logs, ["log-a line"]);
+        assert_eq!(b.logs, ["log-b line"]);
+        let calls = LOG_CALLS.lock().expect("calls");
+        let asked = calls.iter().find(|(d, _)| d == "log-a").expect("a asked");
+        assert_eq!(asked.1, json!({"stream": true, "last": "1d", "lines": TAIL_LINES, "device": "log-a"}));
+        assert_eq!(calls.iter().filter(|(d, _)| d == "log-a" || d == "log-b").count(), 2, "one read each");
+    }
+
+    /// The log is read again every interval while a pane shows it (Logs, or Android's Tools pane
+    /// with its last lines), and not at all once nothing does or on iOS (whose log loads by its
+    /// buttons).
+    #[test]
+    fn the_log_is_read_while_a_pane_shows_it_and_not_otherwise() {
+        let mut d = logging("log-c", true, Some(PaneId::Logs));
+        assert!(d.due("log-c", 10.0).is_some());
+        drain_until(&mut d, "the first read", |d| log_calls("log-c") == 1 && d.tail_pending == 0);
+        assert_eq!(d.due("log-c", 11.0), Some(1.0), "not due yet");
+        assert_eq!(log_calls("log-c"), 1);
+        assert!(d.due("log-c", 12.1).is_some());
+        drain_until(&mut d, "the second read", |d| log_calls("log-c") == 2 && d.tail_pending == 0);
+
+        // Nothing shows it: nothing is asked for, however long the window runs.
+        for pane in [None, Some(PaneId::Storage)] {
+            d.pane = pane;
+            for t in [20.0, 50.0, 500.0] {
+                assert_eq!(d.due("log-c", t), None, "{pane:?} {t}");
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(log_calls("log-c"), 2, "no read for a log nobody shows");
+
+        // The Tools pane's last lines show it with no Logs pane open, and read at once.
+        d.pane = Some(PaneId::Tools);
+        assert!(d.due("log-c", 600.0).is_some());
+        drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.tail_pending == 0);
+
+        // Neighbour: an iOS device's log is not polled (its Logs pane loads by its buttons), and
+        // nor is its Tools pane.
+        for pane in [PaneId::Logs, PaneId::Tools] {
+            let mut ios = logging("log-ios", false, Some(pane));
+            assert_eq!(ios.due("log-ios", 0.0), None, "{pane:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(log_calls("log-ios"), 0);
+    }
+
+    /// A read still running holds the next one back: a slow adb isn't asked again every interval.
+    #[test]
+    fn a_slow_log_read_holds_the_next_one_back() {
+        let (release, gate) = mpsc::channel::<()>();
+        *LOG_GATE.lock().expect("gate") = Some(gate);
+        let mut d = logging("slow-log", true, Some(PaneId::Logs));
+        d.due("slow-log", 0.0);
+        let start = std::time::Instant::now();
+        while log_calls("slow-log") == 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the read started");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        d.due("slow-log", 2.5);
+        d.due("slow-log", 5.0);
+        assert_eq!(log_calls("slow-log"), 1, "one read in flight");
+        release.send(()).expect("release");
+        drain_until(&mut d, "the read", |d| !d.logs.is_empty());
+        d.due("slow-log", 7.5);
+        drain_until(&mut d, "the next read", |d| log_calls("slow-log") == 2 && d.tail_pending == 0);
+    }
+
+    /// Another device's log never shows under this one's name: the lines clear with the aim.
+    #[test]
+    fn aiming_at_another_device_drops_the_log_of_the_last() {
+        let mut d = logging("log-d", true, Some(PaneId::Logs));
+        d.logs = vec!["log-d line".into()];
+        d.aim("log-e", true);
+        assert!(d.logs.is_empty());
+    }
+
+    static LEAKS_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+
+    /// `mem_leaks` waits on `LEAKS_GATE` (a large app's minutes-long run); the rest answer at once.
+    fn slow_leaks_call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+        if method == "mem_leaks"
+            && let Some(gate) = LEAKS_GATE.lock().map_err(|e| e.to_string())?.take()
+        {
+            gate.recv().ok();
+            return Ok(json!({"leak_count": 0}));
+        }
+        Ok(json!([]))
+    }
+
+    /// A memory tool runs on a lane of its own: a slow `mem_leaks` doesn't hold up the Network
+    /// pane's listings, which keep refreshing while it runs.
+    #[test]
+    fn a_slow_leaks_run_does_not_block_a_network_refresh() {
+        let (release, gate) = mpsc::channel::<()>();
+        *LEAKS_GATE.lock().expect("gate") = Some(gate);
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), slow_leaks_call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Mem(crate::data::Tool::Leaks, 812));
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        let start = std::time::Instant::now();
+        let settle = |d: &mut Debug, what: &str| {
+            while d.busy > 1 || d.sockets_pending > 0 {
+                assert!(start.elapsed() < std::time::Duration::from_secs(5), "{what} while leaks runs");
+                d.drain();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        settle(&mut d, "the Network pane listed");
+        assert!(d.mem.running.is_some(), "leaks is still running");
+        assert!(d.due("A", 100.0).is_some());
+        assert_eq!(d.sockets_pending, 1, "a refresh asked for");
+        settle(&mut d, "the refresh came back");
+        assert!(d.mem.running.is_some() && d.busy == 1, "only leaks is out");
+        release.send(()).expect("release");
+        wait_idle(&mut d);
+        assert!(d.mem.result.is_some(), "leaks answered");
+        assert_eq!(Tag::Mem.lane(), Lane::Tools);
+    }
+
+    /// Android's Preferences pane (#179) asks the API for nothing, and never polls.
+    #[test]
+    fn android_preferences_asks_for_nothing() {
+        static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            ASKED.lock().map_err(|e| e.to_string())?.push(method.to_owned());
+            Ok(json!([]))
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.aim("P", true);
+        d.perform("P", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.prefs.app = Some("com.example".into());
+        assert_eq!(d.due("P", 0.0), None, "no feed, no wake");
+        d.perform("P", DebugAction::Reload);
+        wait_idle(&mut d);
+        assert_eq!(*ASKED.lock().expect("calls"), Vec::<String>::new());
+    }
+
+    /// The live feed is released (`prefs_watch {stop: true}` with its cursor) when the pane hides,
+    /// when another app is picked and when the device changes; a watch that lands after its
+    /// feed was let go is never applied, and its feed is released too.
+    #[test]
+    fn the_preferences_feed_is_released_when_it_is_no_longer_shown() {
+        static WATCHES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+            if method != "prefs_watch" {
+                return Ok(json!([]));
+            }
+            WATCHES.lock().map_err(|e| e.to_string())?.push(p.clone());
+            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(json!({"cursor": format!("{n}:0"), "events": []}))
+        }
+        let stops = || -> Vec<(String, String, String)> {
+            WATCHES
+                .lock()
+                .expect("calls")
+                .drain(..)
+                .filter(|p| p["stop"] == true)
+                .map(|p| {
+                    let s = |k: &str| p[k].as_str().unwrap_or_default().to_owned();
+                    (s("device"), s("bundle_id"), s("cursor"))
+                })
+                .collect()
+        };
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.perform("A", DebugAction::PrefsApp("a".into()));
+        d.due("A", 0.0);
+        wait_idle(&mut d);
+        let first = d.prefs.cursor.clone().expect("the feed started");
+        stops();
+        d.perform("A", DebugAction::Showing(Some(PaneId::Logs)));
+        wait_idle(&mut d);
+        assert_eq!(stops(), [("A".into(), "a".into(), first)], "hidden: released");
+        assert_eq!(d.prefs.cursor, None);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.due("A", 10.0);
+        wait_idle(&mut d);
+        let second = d.prefs.cursor.clone().expect("a new feed");
+        d.perform("A", DebugAction::PrefsApp("b".into()));
+        wait_idle(&mut d);
+        assert_eq!(stops(), [("A".into(), "a".into(), second)], "another app: released");
+        d.due("A", 20.0);
+        wait_idle(&mut d);
+        let third = d.prefs.cursor.clone().expect("b's feed");
+        d.aim("B", false);
+        wait_idle(&mut d);
+        assert_eq!(stops(), [("A".into(), "b".into(), third)], "another device: released on the old one");
+        // A first watch still out when the pane hides: its answer is dropped and its feed let go.
+        d.perform("B", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.perform("B", DebugAction::PrefsApp("c".into()));
+        d.due("B", 30.0);
+        d.perform("B", DebugAction::Showing(None));
+        wait_idle(&mut d);
+        wait_idle(&mut d);
+        let late = stops();
+        assert_eq!(late.len(), 1, "{late:?}");
+        assert_eq!((late[0].0.as_str(), late[0].1.as_str()), ("B", "c"));
+        assert_eq!(d.prefs.cursor, None, "never applied");
+    }
+
+    /// #718, #825: a watch still out for the same app on the same device when its feed is let go
+    /// (the pane hid and showed again, or the app went A, B and back to A) is never applied when it
+    /// lands after the new feed's first watch went out: only the watch out now (its generation)
+    /// applies. The server keeps one feed per (device, app), so both watches share it: the late
+    /// answer's feed is not stopped, or the current watch's would reset.
+    #[test]
+    fn a_late_watch_for_the_same_app_is_dropped_without_stopping_the_shared_feed() {
+        static WATCHES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+        /// The server's feeds: one per (device, app), started by a watch with no cursor.
+        static FEEDS: Mutex<Vec<(String, String, u64)>> = Mutex::new(Vec::new());
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+            if method != "prefs_watch" {
+                return Ok(json!([]));
+            }
+            WATCHES.lock().map_err(|e| e.to_string())?.push(p.clone());
+            let key = (p["device"].as_str().unwrap_or_default().to_owned(), p["bundle_id"].as_str().unwrap_or_default().to_owned());
+            let mut feeds = FEEDS.lock().map_err(|e| e.to_string())?;
+            if p["stop"] == true {
+                feeds.retain(|f| (&f.0, &f.1) != (&key.0, &key.1));
+                return Ok(json!({"stopped": true}));
+            }
+            let id = match feeds.iter().find(|f| (&f.0, &f.1) == (&key.0, &key.1)) {
+                Some(f) => f.2,
+                None => {
+                    let id = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    feeds.push((key.0, key.1, id));
+                    id
+                }
+            };
+            Ok(json!({"cursor": format!("{id}:0"), "events": []}))
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.perform("A", DebugAction::PrefsApp("a".into()));
+        type Away = fn(&mut Debug);
+        let hide_and_show: Away = |d| {
+            d.perform("A", DebugAction::Showing(None));
+            d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        };
+        let other_app_and_back: Away = |d| {
+            d.perform("A", DebugAction::PrefsApp("b".into()));
+            d.perform("A", DebugAction::PrefsApp("a".into()));
+        };
+        for (i, away) in [hide_and_show, other_app_and_back].into_iter().enumerate() {
+            let now = 100.0 * i as f64;
+            wait_idle(&mut d);
+            WATCHES.lock().expect("calls").clear();
+            // The old feed's watch goes out, the pane lets the feed go and takes it up again, and
+            // the new feed's first watch goes out before the old one's answer is read.
+            assert!(d.due("A", now).is_some());
+            away(&mut d);
+            assert!(d.due("A", now + 1.0).is_some(), "the new feed's watch goes out at once");
+            wait_idle(&mut d);
+            let calls: Vec<Value> = WATCHES.lock().expect("calls").drain(..).collect();
+            let firsts: Vec<&Value> = calls.iter().filter(|p| p["stop"] != true).collect();
+            assert_eq!(firsts.len(), 2, "{calls:?}");
+            assert!(firsts[1].get("cursor").is_none(), "the new feed starts afresh: {calls:?}");
+            let cursor = d.prefs.cursor.clone().expect("the current watch applied");
+            let live = FEEDS.lock().expect("feeds").iter().any(|f| f.0 == "A" && f.1 == "a" && format!("{}:0", f.2) == cursor);
+            assert!(live, "case {i}: the current feed survives the late answer: {cursor} {calls:?}");
+            assert_eq!(d.prefs.watch, None, "nothing out");
+        }
+    }
+
+    /// A failing watch backs off (2, 4, 8 … s, at most a minute) rather than calling every 2 s,
+    /// says when it tries again, and Reload retries at once.
+    #[test]
+    fn a_failing_watch_backs_off_until_reload() {
+        static WATCHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "prefs_watch" => {
+                    WATCHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Err("no feed".into())
+                }
+                _ => Ok(json!([])),
+            }
+        }
+        let watched = || WATCHED.load(std::sync::atomic::Ordering::Relaxed);
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.perform("A", DebugAction::PrefsApp("a".into()));
+        d.due("A", 0.0);
+        wait_idle(&mut d);
+        assert_eq!((watched(), d.prefs.failures), (1, 1));
+        assert_eq!(d.due("A", 2.0), Some(2.0), "waits 4 s after one failure");
+        assert_eq!(d.due("A", 4.0), Some(4.0), "asked again");
+        wait_idle(&mut d);
+        assert_eq!((watched(), d.prefs.failures), (2, 2));
+        assert_eq!(d.due("A", 11.0), Some(1.0), "then 8 s");
+        d.due("A", 12.0);
+        wait_idle(&mut d);
+        assert_eq!(watched(), 3);
+        d.prefs.failures = 20;
+        assert_eq!(d.prefs.backoff(), crate::data::MAX_BACKOFF);
+        d.perform("A", DebugAction::Reload);
+        assert_eq!(d.prefs.failures, 0, "Reload retries");
+        d.due("A", 12.5);
+        wait_idle(&mut d);
+        assert_eq!(watched(), 4, "at once");
+    }
+
+    /// The Preferences pane: an app picked reads its stores, the live feed polls `prefs_watch`
+    /// while it shows, and a change reads them again; a commit writes the typed value.
+    #[test]
+    fn preferences_read_watch_and_write() {
+        static PREFS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+        fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+            PREFS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), p.clone()));
+            match method {
+                "prefs_watch" if p.get("cursor").is_none() => Ok(json!({"cursor": "1:0", "events": []})),
+                "prefs_watch" => {
+                    Ok(json!({"cursor": "1:1", "events": [{"store": "s", "key": "k", "old": null, "new": null, "at": "now"}]}))
+                }
+                "prefs_read" => {
+                    Ok(json!([{"store": {"id": "s", "kind": "domain", "name": "s"}, "values": {"k": {"type": "long", "value": 3}}}]))
+                }
+                _ => Ok(Value::Null),
+            }
+        }
+        let methods = || PREFS.lock().expect("calls").drain(..).collect::<Vec<_>>();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        assert_eq!(d.due("A", 0.0), None, "no app picked: no feed");
+        d.perform("A", DebugAction::PrefsApp("com.example".into()));
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.stores.len(), 1);
+        assert_eq!(d.prefs.stores[0].entries[0].key, "k");
+        methods();
+        assert!(d.due("A", 0.0).is_some());
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.cursor.as_deref(), Some("1:0"), "the feed started");
+        assert!(d.due("A", 5.0).is_some());
+        wait_idle(&mut d);
+        let calls: Vec<String> = methods().into_iter().map(|(m, _)| m).collect();
+        assert_eq!(calls, ["prefs_watch", "prefs_watch", "prefs_read"], "a change reads the stores again");
+        assert_eq!(d.prefs.changes, 1);
+        d.prefs.editing = Some(crate::data::Editing { store: "s".into(), key: "k".into(), ty: "long".into() });
+        d.prefs.edit = rune::TextEdit::new("42");
+        d.perform("A", DebugAction::PrefsCommit);
+        wait_idle(&mut d);
+        let calls = methods();
+        let write = calls.iter().find(|(m, _)| m == "prefs_write").expect("a write");
+        assert_eq!(write.1["value"], json!(42));
+        assert_eq!(write.1["type"], json!("long"));
+        assert!(calls.iter().any(|(m, _)| m == "prefs_read"), "then a read");
+        // A value that isn't its type says so, and writes nothing.
+        d.prefs.editing = Some(crate::data::Editing { store: "s".into(), key: "k".into(), ty: "long".into() });
+        d.prefs.edit = rune::TextEdit::new("lots");
+        d.perform("A", DebugAction::PrefsCommit);
+        assert!(d.prefs.error.as_deref().is_some_and(|e| e.contains("whole number")));
+        wait_idle(&mut d);
+        assert!(methods().is_empty());
     }
 }

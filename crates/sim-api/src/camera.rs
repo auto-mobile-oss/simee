@@ -108,11 +108,6 @@ pub struct Session {
 }
 
 impl Session {
-    #[cfg(all(test, unix))]
-    pub fn with(host: impl Host + 'static) -> Session {
-        Session { host: Some(Box::new(host)), ..Session::default() }
-    }
-
     /// A session whose host has these cameras, (id, name, virtual) each, and whose camera
     /// permission is authorized or denied.
     pub fn fixed(cameras: &[(&str, &str, bool)], authorized: bool) -> Session {
@@ -434,8 +429,8 @@ fn resolve_source(host: &dyn Host, source: &str, target: &[&str]) -> Result<Reso
         SourceSpec::Image(path) | SourceSpec::Video(path) if !path.is_file() => {
             Err(format!("{}:{}: no such file", spec.kind(), path.display()))
         }
-        SourceSpec::Video(path) if !cfg!(target_os = "macos") => Err(format!(
-            "video:{}: video files are decoded with AVFoundation, so they play on macOS only; here, use image:<path> for a still",
+        SourceSpec::Video(path) if !cfg!(any(target_os = "macos", target_os = "linux")) => Err(format!(
+            "video:{}: video files play on macOS (AVFoundation) and Linux only; here, use image:<path> for a still",
             path.display()
         )),
         SourceSpec::Webcam(query) => {
@@ -963,15 +958,30 @@ impl LiveFeed for sim_camera::feed::Feed {
     }
 }
 
-type Serve = dyn Fn(&Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
+/// What a call says when a feed it would serve (or stop) is another process's: the desktop owns a
+/// feed it serves (#690, #870).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) const DESKTOP_SERVES: &str = "the simee desktop serves this device's camera: change it there, or quit it";
+
+/// The same, in the desktop: the other server is `simee serve`.
+#[cfg_attr(not(unix), allow(dead_code))]
+const SERVER_SERVES: &str = "a `simee serve` process serves this device's camera: change it there, or stop it";
+
+/// Who a process that finds a feed served by another process says serves it.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn other_serves() -> &'static str {
+    if crate::forward::is_desktop() { SERVER_SERVES } else { DESKTOP_SERVES }
+}
+
+/// Starts a feed: the key it is kept under (a simulator's UDID, or an Android camera's
+/// `android:<avd>:<facing>`), its socket and its source.
+type Serve = dyn Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync;
 
 /// The feeds this process serves: one per simulator (keyed by UDID), one per Android camera linked
 /// to another device's screen (`android:<avd>:<facing>`).
 pub(crate) struct Feeds {
     serve: Box<Serve>,
     live: Mutex<HashMap<String, Box<dyn LiveFeed>>>,
-    /// One lock per simulator: a link, an unlink or a boot's reapply of it runs whole, one at a time.
-    devices: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// The feeds running devices read were served again ([`resume_feeds`]): once per server.
     resumed: AtomicBool,
 }
@@ -980,13 +990,8 @@ pub(crate) struct Feeds {
 static FEEDS: OnceLock<Arc<Feeds>> = OnceLock::new();
 
 impl Feeds {
-    pub(crate) fn new(serve: impl Fn(&Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync + 'static) -> Feeds {
-        Feeds {
-            serve: Box::new(serve),
-            live: Mutex::new(HashMap::new()),
-            devices: Mutex::new(HashMap::new()),
-            resumed: AtomicBool::new(false),
-        }
+    pub(crate) fn new(serve: impl Fn(&str, &Path, SourceSpec) -> Result<Box<dyn LiveFeed>, String> + Send + Sync + 'static) -> Feeds {
+        Feeds { serve: Box::new(serve), live: Mutex::new(HashMap::new()), resumed: AtomicBool::new(false) }
     }
 
     /// This process's feeds: real ones, all reading one capture hub (so two cameras linked to one
@@ -997,12 +1002,6 @@ impl Feeds {
 
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Box<dyn LiveFeed>>> {
         self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// `udid`'s lock: hold it across a whole link or unlink (feed, injection and saved links).
-    pub(crate) fn device(&self, udid: &str) -> Arc<Mutex<()>> {
-        let mut devices = self.devices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        devices.entry(udid.to_owned()).or_default().clone()
     }
 
     /// Serves `source` to `udid`'s shim on `socket`: relinks its running feed live (every reader
@@ -1022,7 +1021,7 @@ impl Feeds {
         if let Some(stale) = stale {
             crate::shutdown::forget(&stale.path());
         }
-        let feed = (self.serve)(socket, source)?;
+        let feed = (self.serve)(udid, socket, source)?;
         // The feed lives in a static, so it never drops on a signal's exit: the shutdown removes
         // its socket instead (its listener stays open until the process ends).
         crate::shutdown::remove_on_exit(&feed.path());
@@ -1039,6 +1038,15 @@ impl Feeds {
         feed.is_some()
     }
 
+    /// Stops every feed this process serves, removing their sockets (the desktop's quit).
+    fn stop_all(&self) {
+        let feeds = std::mem::take(&mut *self.lock());
+        for feed in feeds.values() {
+            crate::shutdown::forget(&feed.path());
+        }
+        drop(feeds);
+    }
+
     /// The source `udid`'s feed serves now.
     fn source(&self, udid: &str) -> Option<String> {
         self.lock().get(udid).map(|f| f.source())
@@ -1046,17 +1054,26 @@ impl Feeds {
 }
 
 #[cfg(unix)]
-fn serve_host_feed(socket: &Path, source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
+fn serve_host_feed(key: &str, socket: &Path, source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
     static HUB: OnceLock<Arc<sim_camera::Hub>> = OnceLock::new();
     let hub = HUB.get_or_init(|| Arc::new(sim_camera::Hub::new(crate::camera_device::DeviceOpener::default()))).clone();
     let (w, h, fps) = FEED_SPEC;
     let spec = sim_camera::FrameSpec::new(w, h, fps).map_err(|e| e.to_string())?;
-    let feed = sim_camera::feed::Feed::serve(hub, socket, source, spec).map_err(|e| e.to_string())?;
+    // A simulator's shim of protocol 2 takes its frames as surfaces handed into the device (#679);
+    // an Android camera's reader (emu) reads bytes.
+    let surfaces = if sim_core::device::is_udid(key) { crate::ios::camera_surfaces(key) } else { None };
+    let feed = sim_camera::feed::Feed::serve_with(hub, socket, source, spec, surfaces).map_err(|e| match e {
+        // This process holds no feed on the socket (`Feeds::link` relinks its own): another does.
+        sim_camera::Error::Busy(_) if sim_camera::feed::is_served(socket) => {
+            format!("{} (a feed is already served on {} by another simee process)", other_serves(), socket.display())
+        }
+        e => e.to_string(),
+    })?;
     Ok(Box::new(feed))
 }
 
 #[cfg(not(unix))]
-fn serve_host_feed(_socket: &Path, _source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
+fn serve_host_feed(_key: &str, _socket: &Path, _source: SourceSpec) -> Result<Box<dyn LiveFeed>, String> {
     Err("a camera feed needs Unix sockets".into())
 }
 
@@ -1088,6 +1105,11 @@ pub(crate) struct Env {
     serving: bool,
     /// Calls a running server of this build (`None`: none answers).
     server: Box<Server>,
+    /// Calls the other simee server of this build (the desktop's API from `simee serve`, `simee
+    /// serve`'s from the desktop), whose feed this process can't stop itself (`None`: none
+    /// answers). Never this process's own.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    peer: Box<Server>,
 }
 
 impl Env {
@@ -1097,9 +1119,18 @@ impl Env {
             feeds: Feeds::host(),
             shim: Box::new(|| find_shim(std::env::var_os(SHIM_ENV).map(PathBuf::from), std::env::current_exe().ok())),
             serving: crate::serving(),
+            // The desktop serves the API too, so a call outside a server is handed to it when
+            // no `simee serve` answers: it holds the feed it serves.
             server: Box::new(|method, params| {
-                let mut client = crate::Client::handshake(&crate::default_socket(), crate::HANDSHAKE_TIMEOUT).ok()?;
-                Some(client.call(method, params))
+                call_socket(&crate::default_socket(), method, params, false).or_else(|| call_peer(&peer_sockets(), method, params))
+            }),
+            // `simee serve` only on the exact-executable handshake (the CLI's own), the desktop
+            // as a peer: a peer handshake doesn't check the executable, so it never reaches a
+            // stale `simee serve` of the same build and environment.
+            peer: Box::new(|method, params| {
+                let default = crate::default_socket();
+                let serve = (!crate::forward::serves_on(&default)).then(|| call_socket(&default, method, params, false)).flatten();
+                serve.or_else(|| call_peer(&peer_sockets(), method, params))
             }),
         }
     }
@@ -1111,13 +1142,44 @@ impl Env {
         serving: bool,
         server: impl Fn(&str, &Value) -> Option<Result<Value, String>> + 'static,
     ) -> Env {
-        Env { feeds, shim: Box::new(shim), serving, server: Box::new(server) }
+        Env { feeds, shim: Box::new(shim), serving, server: Box::new(server), peer: Box::new(|_, _| None) }
+    }
+
+    /// This environment with the other server answered by `peer`.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_peer(mut self, peer: impl Fn(&str, &Value) -> Option<Result<Value, String>> + 'static) -> Env {
+        self.peer = Box::new(peer);
+        self
     }
 
     /// Whether a server answers that a call can be handed to.
     fn server_answers(&self) -> bool {
         (self.server)("identity", &Value::Null).is_some_and(|r| r.is_ok())
     }
+}
+
+/// Calls `method` on the server at `socket` (`peer`: another simee program of this build, like the
+/// desktop, whose executable differs); `None` when none answers.
+fn call_socket(socket: &Path, method: &str, params: &Value, peer: bool) -> Option<Result<Value, String>> {
+    let mut client = if peer {
+        crate::Client::handshake_peer(socket, crate::HANDSHAKE_TIMEOUT)
+    } else {
+        crate::Client::handshake(socket, crate::HANDSHAKE_TIMEOUT)
+    }
+    .ok()?;
+    Some(client.call(method, params))
+}
+
+/// The sockets a program of another executable may serve on, peered without an executable check:
+/// the desktop's alone. `simee serve`'s socket is reached only by the exact handshake.
+fn peer_sockets() -> Vec<PathBuf> {
+    vec![crate::desktop_socket()]
+}
+
+/// Calls `method` on the first of `sockets` that a peer answers on, skipping those this process
+/// serves on itself: a call to its own socket would wait for the very call that made it.
+fn call_peer(sockets: &[PathBuf], method: &str, params: &Value) -> Option<Result<Value, String>> {
+    sockets.iter().filter(|s| !crate::forward::serves_on(s)).find_map(|s| call_socket(s, method, params, true))
 }
 
 /// Runs `f` with the camera host, the simulators (the iOS backend's, or the session's fake) and
@@ -1184,11 +1246,6 @@ fn insertable(path: &Path) -> Result<(), String> {
     }
 }
 
-/// The first line of `stderr` that says dyld couldn't load an inserted library.
-pub(crate) fn dyld_failure(stderr: &str) -> Option<&str> {
-    stderr.lines().find(|l| l.starts_with("dyld[") || l.contains("Library not loaded"))
-}
-
 /// Copies the shim and its hooks to a stable path in the device's data directory
 /// (`<data>/simee/camera-<hash of both>/`), which the injection inserts instead of the build's
 /// own: a rebuild, a `cargo clean` or a removed worktree can no longer leave the device inserting a
@@ -1238,91 +1295,41 @@ fn stage_shim(data_dir: &Path, shim: &Path) -> Result<PathBuf, String> {
     Ok(staged)
 }
 
-/// Removes the staged shims of other builds beside `keep`.
-fn prune_staged(data_dir: &Path, keep: &Path) {
-    let Some(keep) = keep.parent().and_then(Path::file_name) else { return };
-    let Ok(entries) = std::fs::read_dir(data_dir.join("simee")) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name != keep && name.to_string_lossy().starts_with("camera-") {
-            std::fs::remove_dir_all(entry.path()).ok();
-        }
-    }
+/// Removes the staged shims of other builds beside `keep`, except any the device's launchd still
+/// inserts ([`crate::launchd_env::prune_staged`]). The caller holds the device's lock.
+fn prune_staged(ios: &mut dyn IosHost, udid: &str, data_dir: &Path, keep: &Path) {
+    let mut launchctl = |a: &[String], e: &[(String, String)]| ios.launchctl(udid, a, e);
+    crate::launchd_env::prune_staged(&mut launchctl, data_dir, keep, "camera-");
 }
 
-/// `DYLD_INSERT_LIBRARIES` with the camera shim (any build of it, by file name) taken out, and
-/// `shim` put in: another inserted library, the network shaper's, is kept.
-fn with_shim(current: &str, shim: Option<&Path>) -> String {
-    let mut parts: Vec<String> =
-        current.split(':').filter(|p| !p.is_empty() && Path::new(p).file_name().is_none_or(|n| n != SHIM)).map(str::to_owned).collect();
-    parts.extend(shim.map(|s| s.display().to_string()));
-    parts.join(":")
-}
+/// The camera shim in launchd's `DYLD_INSERT_LIBRARIES`: any build of it, by file name.
+const LIBRARY: crate::launchd_env::Library =
+    crate::launchd_env::Library { what: "the iOS camera shim", owned: sim_core::dyld::Owned::Name(SHIM) };
 
-/// The device launchd's `key`. A `launchctl` that prints anything on stderr didn't answer (when
-/// dyld can't load an inserted library it kills every process the device starts, `launchctl`
-/// too): an error, never "unset".
+/// The device launchd's `key` ([`crate::launchd_env::getenv`]).
 fn getenv(ios: &mut dyn IosHost, udid: &str, key: &str) -> Result<String, String> {
-    let (out, stderr) = ios.launchctl(udid, &["getenv".to_owned(), key.to_owned()], &[])?;
-    let stderr = stderr.trim();
-    if stderr.is_empty() {
-        return Ok(out.trim().to_owned());
-    }
-    Err(match dyld_failure(stderr) {
-        Some(line) => format!(
-            "the device's DYLD_INSERT_LIBRARIES holds a library dyld can't load ({line}), so none of its processes start: reboot it \
-             (`simee shutdown`, then `simee boot`)"
-        ),
-        None => format!("launchctl getenv {key} in the device failed: {stderr}"),
-    })
+    crate::launchd_env::getenv(&mut |a: &[String], e: &[(String, String)]| ios.launchctl(udid, a, e), key)
 }
 
 /// Injects the shim device-wide (launchd's environment, which every process started from now on
-/// inherits), keeping another inserted library. The shim must load first: a library dyld can't
-/// load would stop every process the device starts, `launchctl` too, like the network shaper's
-/// (`shaper_loads`). True when the environment changed (apps already running don't have the camera
-/// until relaunched); false when it was already so.
+/// inherits) through [`crate::launchd_env::insert`], keeping every other inserted library (the
+/// network shaper's, the CarPlay shim's). True when the environment changed (apps already running
+/// don't have the camera until relaunched); false when it was already so. The caller holds the
+/// device's lock.
 fn inject(ios: &mut dyn IosHost, udid: &str, shim: &Path, socket: &Path) -> Result<bool, String> {
-    let dyld = getenv(ios, udid, DYLD_INSERT)?;
-    let want = with_shim(&dyld, Some(shim));
-    let want_socket = socket.display().to_string();
-    if dyld == want && getenv(ios, udid, SOCKET_ENV)? == want_socket {
-        return Ok(false);
-    }
-    let probe = [(DYLD_INSERT.to_owned(), want.clone()), (SOCKET_ENV.to_owned(), want_socket.clone())];
-    let (_, stderr) = ios.launchctl(udid, &["getenv".to_owned(), SOCKET_ENV.to_owned()], &probe)?;
-    if let Some(line) = dyld_failure(&stderr) {
-        return Err(format!("the iOS camera shim doesn't load on this device's runtime (nothing was injected): {}", line.trim()));
-    }
-    let args = ["setenv", DYLD_INSERT, want.as_str(), SOCKET_ENV, want_socket.as_str()].map(str::to_owned);
-    let (_, stderr) = ios.launchctl(udid, &args, &[])?;
-    // `exec` reports no exit status: read the environment back.
-    if getenv(ios, udid, DYLD_INSERT)? != want || getenv(ios, udid, SOCKET_ENV)? != want_socket {
-        return Err(format!("launchctl setenv in the device didn't take: {}", stderr.trim()));
-    }
-    Ok(true)
+    let socket = socket.display().to_string();
+    let mut launchctl = |a: &[String], e: &[(String, String)]| ios.launchctl(udid, a, e);
+    crate::launchd_env::insert(&mut launchctl, LIBRARY, &shim.display().to_string(), &[(SOCKET_ENV, &socket)])
 }
 
 /// Takes the shim out of the device's launchd environment (another inserted library stays), then
-/// reads it back: an environment that still holds the shim is an error.
+/// reads it back: an environment that still holds the shim is an error. The caller holds the
+/// device's lock.
 fn uninject(ios: &mut dyn IosHost, udid: &str) -> Result<(), String> {
-    let dyld = getenv(ios, udid, DYLD_INSERT)?;
-    let rest = with_shim(&dyld, None);
-    if rest != dyld {
-        let args: Vec<String> =
-            if rest.is_empty() { vec!["unsetenv".into(), DYLD_INSERT.into()] } else { vec!["setenv".into(), DYLD_INSERT.into(), rest] };
-        ios.launchctl(udid, &args, &[])?;
-    }
-    if !getenv(ios, udid, SOCKET_ENV)?.is_empty() {
-        ios.launchctl(udid, &["unsetenv".to_owned(), SOCKET_ENV.to_owned()], &[])?;
-    }
-    let (after, socket) = (getenv(ios, udid, DYLD_INSERT)?, getenv(ios, udid, SOCKET_ENV)?);
-    if with_shim(&after, None) != after || !socket.is_empty() {
-        return Err("the camera shim is still in the device's launchd environment after launchctl removed it: nothing was unlinked; try \
-             again, or reboot the device"
-            .into());
-    }
-    Ok(())
+    let mut launchctl = |a: &[String], e: &[(String, String)]| ios.launchctl(udid, a, e);
+    crate::launchd_env::remove(&mut launchctl, LIBRARY, &[SOCKET_ENV])
+        .map(|_| ())
+        .map_err(|e| format!("{e}: nothing was unlinked; try again, or reboot the device"))
 }
 
 /// The error for a booted simulator's link in a process whose feed would end with the call.
@@ -1347,7 +1354,7 @@ fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, source: &str) -> 
             env.feeds.stop(&t.udid);
         }
     })?;
-    prune_staged(&t.data_dir, &shim);
+    prune_staged(ios, &t.udid, &t.data_dir, &shim);
     Ok(changed)
 }
 
@@ -1364,8 +1371,7 @@ fn ios_link(
     p: &Value,
 ) -> Result<Value, String> {
     let t = ios.target(query)?;
-    let lock = env.feeds.device(&t.udid);
-    let _one_at_a_time = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one_at_a_time = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
     let resolved = resolve_source(host, source, &[&t.udid, &t.name])?;
     let on = resolved.id != "none";
     if on {
@@ -1416,11 +1422,12 @@ fn ios_link(
 /// (both cameras: they share the feed), then removes the saved links.
 fn ios_unlink(ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p: &Value) -> Result<Value, String> {
     let t = ios.target(query)?;
-    let lock = env.feeds.device(&t.udid);
-    let _one_at_a_time = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one_at_a_time = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
     if t.booted {
         if env.serving {
-            env.feeds.stop(&t.udid);
+            if !env.feeds.stop(&t.udid) {
+                stop_foreign_feed(env, &t, p)?;
+            }
         } else {
             // The server holds the feed: it stops it. With none, there is no feed to stop.
             let mut p = p.clone();
@@ -1441,6 +1448,36 @@ fn ios_unlink(ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p
         out["note"] = json!("an iOS device's back and front cameras read one feed, so both are unlinked");
     }
     Ok(out)
+}
+
+/// `t`'s feed isn't this process's: when another process serves it (the desktop, from `simee
+/// serve`; `simee serve`, from the desktop), asks it to unlink the device (stopping its feed), or
+/// refuses saying whose feed it is. A socket nobody
+/// serves is left alone.
+#[cfg(unix)]
+fn stop_foreign_feed(env: &Env, t: &IosTarget, p: &Value) -> Result<(), String> {
+    if !socket_path(&t.data_dir).is_ok_and(|s| sim_camera::feed::is_served(&s)) {
+        return Ok(());
+    }
+    let who = other_serves();
+    // A call another server forwarded here goes no further: two servers each handing the call to
+    // the other would wait on each other for ever.
+    if p["forwarded"] == json!(true) {
+        return Err(format!("{who} (nothing was unlinked)"));
+    }
+    let mut p = p.clone();
+    p["device"] = json!(t.udid);
+    p["forwarded"] = json!(true);
+    match (env.peer)("camera_unlink", &p) {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(e)) => Err(format!("{who}; asking it to unlink failed: {e} (nothing was unlinked)")),
+        None => Err(format!("{who} (nothing was unlinked)")),
+    }
+}
+
+#[cfg(not(unix))]
+fn stop_foreign_feed(_env: &Env, _t: &IosTarget, _p: &Value) -> Result<(), String> {
+    Ok(())
 }
 
 /// `boot`'s camera flags on a simulator: one source (its cameras share one feed), checked and
@@ -1476,8 +1513,7 @@ pub(crate) fn ios_booted(ios: &mut crate::ios::Session, udid: &str) {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn reapply(ios: &mut dyn IosHost, env: &Env, udid: &str) -> Result<Option<Value>, String> {
     let t = ios.target(udid)?;
-    let lock = env.feeds.device(&t.udid);
-    let _one_at_a_time = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _one_at_a_time = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
     let Some((_, source)) = saved_cameras(&t.data_dir).into_iter().next() else { return Ok(None) };
     if source == "none" || !t.booted {
         return Ok(None);
@@ -1490,6 +1526,14 @@ fn reapply(ios: &mut dyn IosHost, env: &Env, udid: &str) -> Result<Option<Value>
     match (env.server)("camera_link", &p) {
         Some(r) => r.map(Some),
         None => Err("no simee server (`simee serve`) of this build answers to serve its feed: start one, then link again".into()),
+    }
+}
+
+/// Stops every camera feed this process serves and removes their sockets, so a quitting desktop
+/// leaves no dead `cam.sock` for a device's shim to keep dialling (#870).
+pub fn stop_feeds() {
+    if let Some(feeds) = FEEDS.get() {
+        feeds.stop_all();
     }
 }
 
@@ -1506,9 +1550,9 @@ pub(crate) fn ios_stopped(udid: &str) {
 fn ios_rows(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, t: &IosTarget) -> Vec<Value> {
     let saved = saved_cameras(&t.data_dir);
     let live = if t.booted { env.feeds.source(&t.udid) } else { None };
-    // What the device's launchd inserts now (a network_shape or network_clear replaces the whole
-    // variable): read when a feed serves it, and only once.
-    let injected = live.as_ref().map(|_| getenv(ios, &t.udid, DYLD_INSERT).map(|d| with_shim(&d, None) != d));
+    // What the device's launchd inserts now (a tool outside simee may have replaced the variable):
+    // read when a feed serves it, and only once.
+    let injected = live.as_ref().map(|_| getenv(ios, &t.udid, DYLD_INSERT).map(|d| sim_core::dyld::holds(&d, LIBRARY.owned)));
     let mut cameras: Option<Option<Vec<HostCamera>>> = None;
     let mut rows = Vec::new();
     for facing in CAMERA_FACINGS {
@@ -1525,8 +1569,8 @@ fn ios_rows(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, t: &IosTarget) ->
                     match &injected {
                         Some(Ok(false)) => {
                             row["fix"] = json!(
-                                "the camera shim is no longer in the device's DYLD_INSERT_LIBRARIES (network_shape or network_clear \
-                                 replaced it): link it again"
+                                "the camera shim is no longer in the device's DYLD_INSERT_LIBRARIES (something outside simee, such as \
+                                 `simctl spawn launchctl`, replaced it): link it again"
                             );
                             "shim missing"
                         }
@@ -1645,9 +1689,14 @@ mod tests {
             Fixture { root, android, host: host() }
         }
 
-        /// A fresh session (a server restart: nothing in memory carries over).
+        /// A fresh session (a server restart: nothing in memory carries over). It sees no
+        /// simulators and no running server: the host's own (a developer's simulators with saved
+        /// links, a simee server) never reach these tests.
         fn session(&self) -> Session {
-            Session { camera: super::Session::with(self.host.clone()), ..Session::with_android(self.android.clone()) }
+            let env =
+                Env::fake(Feeds::host(), || Err("no iOS camera shim in these tests".into()), crate::serving(), |_: &str, _: &Value| None);
+            let camera = super::Session { host: Some(Box::new(self.host.clone())), ios: Some(Box::new(NoSims)), env: Some(env) };
+            Session { camera, ..Session::with_android(self.android.clone()) }
         }
 
         fn running(&self) -> FakeEmulator {
@@ -1853,7 +1902,7 @@ mod tests {
         let clip = f.root.join("clip.mp4");
         std::fs::write(&clip, b"a movie").expect("clip");
         let linked = link(&mut s, &format!("video:{}", clip.display()));
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             linked.expect("an existing file links");
             assert_eq!(f.saved(), format!("back=video:{}\n", clip.display()));
             let p = json!({"device": "phone", "camera_front": format!("video:{}", clip.display()), "settle": true});
@@ -1862,12 +1911,14 @@ mod tests {
             assert_eq!(f.saved(), format!("back=video:{}\nfront=video:{}\n", clip.display(), clip.display()), "boot links it too");
         } else {
             let err = linked.expect_err("no decoder here");
-            assert!(err.contains("macOS"), "{err}");
+            assert!(err.contains("macOS") && err.contains("Linux"), "{err}");
             assert_eq!(f.saved(), "");
         }
         let sources = run(&mut s, "camera_sources", json!({"kind": "synthetic"})).expect("sources");
         let video = sources["sources"].as_array().expect("list").iter().find(|r| r["name"] == "video").cloned().expect("video row");
-        assert_eq!(video["supported"], cfg!(target_os = "macos"), "{video}");
+        // Linux lists it only in a build with an H.264 decoder; a link to a file still goes
+        // through, and an H.264 file is refused when the source opens, naming the feature.
+        assert_eq!(video["supported"], cfg!(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))), "{video}");
     }
 
     #[test]
@@ -1951,6 +2002,21 @@ mod tests {
     const SHAPER: &str = "/opt/netshape/libsimee-netshape.dylib";
 
     /// One simulator: its state, and the environment its launchd holds; every launchctl call.
+    /// A host with no simulators.
+    struct NoSims;
+
+    impl IosHost for NoSims {
+        fn target(&mut self, query: &str) -> Result<IosTarget, String> {
+            Err(format!("no device matches `{query}`"))
+        }
+        fn targets(&mut self) -> Result<Vec<IosTarget>, String> {
+            Ok(Vec::new())
+        }
+        fn launchctl(&mut self, udid: &str, _: &[String], _: &[(String, String)]) -> Result<(String, String), String> {
+            panic!("launchctl on {udid}, with no simulators")
+        }
+    }
+
     #[derive(Clone)]
     struct FakeIos {
         target: Arc<Mutex<IosTarget>>,
@@ -2063,7 +2129,7 @@ mod tests {
             };
             let log: Arc<Mutex<Vec<String>>> = Arc::default();
             let feed_log = log.clone();
-            let feeds = Arc::new(Feeds::new(move |path: &Path, source: sim_camera::SourceSpec| {
+            let feeds = Arc::new(Feeds::new(move |_: &str, path: &Path, source: sim_camera::SourceSpec| {
                 std::fs::write(path, b"").map_err(|e| e.to_string())?;
                 feed_log.lock().expect("log").push(format!("serve {source} on {}", path.display()));
                 Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: feed_log.clone() })
@@ -2283,6 +2349,13 @@ mod tests {
         assert_eq!(super::find_shim(Some(built.join("libsimee-camera.dylib")), None).ok(), Some(found));
         assert!(super::find_shim(Some(root.join("nope.dylib")), None).is_err());
         assert!(super::find_shim(None, None).expect_err("no exe").contains("unknown"));
+        // simee.app (scripts/desktop-app.sh) carries it beside the desktop's executable.
+        let bundled = root.join("simee.app/Contents/MacOS");
+        std::fs::create_dir_all(bundled.join("ios-camera")).expect("bundle");
+        std::fs::write(bundled.join("ios-camera/libsimee-camera.dylib"), b"").expect("shim");
+        std::fs::write(bundled.join("ios-camera/libsimee-camera-hooks.dylib"), b"").expect("hooks");
+        let found = super::find_shim(None, Some(bundled.join("simee-desktop"))).expect("bundled");
+        assert!(found.ends_with("simee.app/Contents/MacOS/ios-camera/libsimee-camera.dylib"), "{}", found.display());
     }
 
     #[test]
@@ -2394,9 +2467,8 @@ mod tests {
     fn a_link_and_an_unlink_of_one_device_run_one_at_a_time() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let ios = Ios::new("serial", true);
-        let held = ios.feeds.device(UDID);
-        assert!(Arc::ptr_eq(&held, &ios.feeds.device(UDID)) && !Arc::ptr_eq(&held, &ios.feeds.device("other")));
-        let guard = held.lock().expect("lock");
+        let data_dir = ios.sim.target.lock().expect("target").data_dir.clone();
+        let guard = crate::launchd_env::hold(UDID, &data_dir).expect("held");
         let done = Arc::new(AtomicBool::new(false));
         let (feeds, sim, finished) = (ios.feeds.clone(), ios.sim.clone(), done.clone());
         let unlink = std::thread::spawn(move || {
@@ -2412,10 +2484,210 @@ mod tests {
     }
 
     #[test]
+    fn a_link_prunes_old_staged_shims_but_keeps_one_launchd_still_inserts() {
+        let ios = Ios::new("prune", true);
+        let simee = ios.sim.target.lock().expect("target").data_dir.join("simee");
+        let mut s = ios.session(ios.env(true, false, true));
+        let link = |s: &mut Session| run(s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:hello"})).expect("link");
+        link(&mut s);
+        let first = ios.staged();
+        // Another simee process inserted a build of its own since (its hooks library): launchd names it.
+        let theirs = simee.join("camera-00000000000000aa");
+        std::fs::create_dir_all(&theirs).expect("theirs");
+        let gone = simee.join("camera-00000000000000bb");
+        std::fs::create_dir_all(&gone).expect("old");
+        let dyld = format!("{}:{}", first.display(), theirs.join("libsimee-camera-hooks.dylib").display());
+        ios.sim.env.lock().expect("env").insert("DYLD_INSERT_LIBRARIES".into(), dyld);
+        std::fs::write(&ios.shim, b"shim 2").expect("rebuild");
+        link(&mut s);
+        assert!(theirs.is_dir(), "a build launchd inserts stays though it isn't this one");
+        assert!(!gone.exists(), "a build nothing inserts goes");
+        // A launchd that doesn't answer prunes nothing.
+        std::fs::create_dir_all(&gone).expect("old");
+        std::fs::write(&ios.shim, b"shim 3").expect("rebuild");
+        ios.sim.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = run(&mut s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:hello"}));
+        assert!(gone.is_dir());
+    }
+
+    /// A listener on `ios`'s feed socket: a feed some other process (the desktop) serves.
+    fn desktop_feed(ios: &Ios) -> std::os::unix::net::UnixListener {
+        let socket = super::socket_path(&ios.sim.target.lock().expect("target").data_dir).expect("socket");
+        std::os::unix::net::UnixListener::bind(socket).expect("bind")
+    }
+
+    #[test]
+    fn an_unlink_asks_the_desktop_to_stop_its_feed() {
+        let ios = Ios::new("desk-unlink", true);
+        let _desktop = desktop_feed(&ios);
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        let env = ios.env(true, false, true).with_peer(move |method, p| {
+            log.lock().expect("asked").push(format!("{method} {}", p["device"]));
+            Some(Ok(json!({})))
+        });
+        super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &json!({"facing": "back"})).expect("unlink");
+        assert_eq!(*asked.lock().expect("asked"), [format!("camera_unlink {:?}", UDID)]);
+    }
+
+    #[test]
+    fn an_unlink_the_desktop_cant_answer_refuses_naming_it_and_changes_nothing() {
+        let ios = Ios::new("desk-refuse", true);
+        let _desktop = desktop_feed(&ios);
+        let env = ios.env(true, false, true);
+        let e = super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &Value::Null).expect_err("refused");
+        assert!(e.contains("the simee desktop serves this device's camera: change it there, or quit it"), "{e}");
+        assert!(ios.take_calls().is_empty(), "the shim stays injected: nothing was unlinked");
+    }
+
+    /// A stand-in for the desktop: another executable's API server on `path`, answering
+    /// `identity` as a different build of the same methods would, and every other call with `ok`.
+    /// Returns the methods it was asked.
+    fn stand_in_desktop(path: &Path, own_build: bool) -> Arc<Mutex<Vec<String>>> {
+        stand_in_server(path, own_build, true)
+    }
+
+    /// [`stand_in_desktop`] with this process's environment (`own_env`) or another's (another AVD
+    /// home, SDK root).
+    fn stand_in_server(path: &Path, own_build: bool, own_env: bool) -> Arc<Mutex<Vec<String>>> {
+        use std::io::{BufRead, Write};
+        let listener = std::os::unix::net::UnixListener::bind(path).expect("bind");
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = asked.clone();
+        let build = if own_build { crate::forward::build() } else { "0.0.0+other".to_owned() };
+        let env = if own_env { crate::forward::identity()["env"].clone() } else { json!("another-environment") };
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut out = stream.try_clone().expect("clone");
+                for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                    let req: Value = serde_json::from_str(&line).expect("request");
+                    let method = req["method"].as_str().expect("method").to_owned();
+                    log.lock().expect("log").push(format!("{method} {}", req["params"]["forwarded"]));
+                    let result = match method.as_str() {
+                        "identity" => json!({"build": build, "exe": "another-executable", "env": env, "app": "simee-desktop"}),
+                        _ => json!({"stopped": true}),
+                    };
+                    writeln!(out, "{}", json!({"id": req["id"], "ok": true, "result": result})).expect("reply");
+                }
+            }
+        });
+        asked
+    }
+
+    fn short_socket(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("simee-{name}-{}.sock", std::process::id()))
+    }
+
+    #[test]
+    fn a_peer_handshake_reaches_another_executable_of_this_build_that_a_strict_one_refuses() {
+        let path = short_socket("peer-hs");
+        let asked = stand_in_desktop(&path, true);
+        let t = std::time::Duration::from_secs(5);
+        let e = crate::Client::handshake(&path, t).err().expect("another executable");
+        assert!(e.contains("another build or environment"), "{e}");
+        let mut client = crate::Client::handshake_peer(&path, t).expect("a peer of this build");
+        client.call("camera_unlink", &json!({"device": UDID})).expect("call");
+        assert!(asked.lock().expect("asked").iter().any(|m| m.starts_with("camera_unlink")));
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_peer_with_another_environment_is_refused() {
+        // Another AVD home or SDK root: its feeds and devices aren't this process's.
+        let path = short_socket("peer-env");
+        let asked = stand_in_server(&path, true, false);
+        let e = crate::Client::handshake_peer(&path, std::time::Duration::from_secs(5)).err().expect("another environment");
+        assert!(e.contains("another build or environment"), "{e}");
+        assert!(super::call_peer(std::slice::from_ref(&path), "camera_unlink", &json!({})).is_none());
+        assert!(asked.lock().expect("asked").iter().all(|m| m.starts_with("identity")), "nothing but identity was asked");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_peer_of_another_build_is_refused() {
+        let path = short_socket("peer-build");
+        stand_in_desktop(&path, false);
+        let e = crate::Client::handshake_peer(&path, std::time::Duration::from_secs(5)).err().expect("another build");
+        assert!(e.contains("another build or environment"), "{e}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_call_reaches_the_peer_over_the_real_handshake_and_is_marked_forwarded() {
+        let path = short_socket("peer-call");
+        let asked = stand_in_desktop(&path, true);
+        let none = short_socket("peer-none");
+        let r = super::call_peer(&[none, path.clone()], "camera_unlink", &json!({"forwarded": true}));
+        assert_eq!(r.expect("answered").expect("ok"), json!({"stopped": true}));
+        assert_eq!(*asked.lock().expect("asked"), ["identity null", "camera_unlink true"]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_peer_is_only_ever_the_desktop_never_simee_serve() {
+        // A peer handshake checks no executable: a stale `simee serve` of the same build and
+        // environment would take the call.
+        assert_eq!(super::peer_sockets(), [crate::desktop_socket()]);
+    }
+
+    #[test]
+    fn a_process_never_calls_the_socket_it_serves_on() {
+        // The desktop unlinking a feed `simee serve` holds must not call its own API, which
+        // would wait on the per-device lock the call in progress holds.
+        let own = short_socket("peer-own");
+        let asked = stand_in_desktop(&own, true);
+        crate::forward::note_own_socket(&own);
+        assert!(super::call_peer(std::slice::from_ref(&own), "camera_unlink", &Value::Null).is_none());
+        assert!(asked.lock().expect("asked").is_empty(), "nothing connected to our own socket");
+        std::fs::remove_file(&own).ok();
+    }
+
+    #[test]
+    fn a_forwarded_unlink_is_not_forwarded_again() {
+        let ios = Ios::new("desk-loop", true);
+        let _other = desktop_feed(&ios);
+        let env = ios.env(true, false, true).with_peer(|_, _| panic!("a forwarded call goes no further"));
+        let e = super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &json!({"forwarded": true})).expect_err("refused");
+        assert!(e.contains("serves this device's camera"), "{e}");
+    }
+
+    #[test]
+    fn an_unlink_with_no_feed_anywhere_asks_nobody() {
+        let ios = Ios::new("desk-none", true);
+        let env = ios.env(true, false, true).with_peer(|_, _| panic!("no feed is served: nobody is asked"));
+        super::ios_unlink(&mut ios.sim.clone(), &env, UDID, &["back"], &Value::Null).expect("unlink");
+    }
+
+    #[test]
+    fn a_feed_another_process_serves_is_reported_as_the_desktops() {
+        let ios = Ios::new("desk-busy", true);
+        let _desktop = desktop_feed(&ios);
+        let socket = super::socket_path(&ios.sim.target.lock().expect("target").data_dir).expect("socket");
+        let spec = sim_camera::SourceSpec::parse("qr:hello").expect("spec");
+        let e = super::serve_host_feed(UDID, &socket, spec).err().expect("busy");
+        assert!(e.contains("the simee desktop serves this device's camera: change it there, or quit it"), "{e}");
+    }
+
+    #[test]
+    fn stopping_every_feed_removes_each_socket() {
+        let feeds = Feeds::new(|_: &str, path: &Path, source: sim_camera::SourceSpec| {
+            std::fs::write(path, b"").map_err(|e| e.to_string())?;
+            Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: Arc::default() })
+                as Box<dyn LiveFeed>)
+        });
+        let socket = std::env::temp_dir().join(format!("simee-feed-quit-{}.sock", std::process::id()));
+        feeds.link(UDID, &socket, sim_camera::SourceSpec::parse("qr:x").expect("spec")).expect("link");
+        feeds.stop_all();
+        assert_eq!(feeds.source(UDID), None);
+        assert!(!crate::shutdown::removes(&socket));
+        std::fs::remove_file(&socket).ok();
+    }
+
+    #[test]
     fn a_feeds_socket_is_removed_by_a_shutdown_until_the_feed_stops() {
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
         let feed_log = log.clone();
-        let feeds = Feeds::new(move |path: &Path, source: sim_camera::SourceSpec| {
+        let feeds = Feeds::new(move |_: &str, path: &Path, source: sim_camera::SourceSpec| {
             std::fs::write(path, b"").map_err(|e| e.to_string())?;
             Ok(Box::new(FakeFeed { path: path.to_owned(), source: Mutex::new(source.to_string()), log: feed_log.clone() })
                 as Box<dyn LiveFeed>)
@@ -2458,7 +2730,7 @@ mod tests {
         let cell: Arc<Mutex<Option<Arc<Feeds>>>> = Arc::default();
         let free = Arc::new(AtomicBool::new(false));
         let (c, f) = (cell.clone(), free.clone());
-        let feeds = Arc::new(Feeds::new(move |path: &Path, _| {
+        let feeds = Arc::new(Feeds::new(move |_: &str, path: &Path, _| {
             Ok(Box::new(Slow { path: path.to_owned(), feeds: c.clone(), free: f.clone() }) as Box<dyn LiveFeed>)
         }));
         *cell.lock().expect("cell") = Some(feeds.clone());
@@ -2473,16 +2745,14 @@ mod tests {
 
     #[test]
     fn the_shim_joins_another_inserted_library_and_leaves_it_behind() {
-        let shim = Path::new("/b/libsimee-camera.dylib");
-        assert_eq!(super::with_shim("", Some(shim)), "/b/libsimee-camera.dylib");
-        assert_eq!(super::with_shim(SHAPER, Some(shim)), format!("{SHAPER}:/b/libsimee-camera.dylib"));
-        // An older build's path is replaced, not added to.
-        assert_eq!(
-            super::with_shim(&format!("/a/libsimee-camera.dylib:{SHAPER}"), Some(shim)),
-            format!("{SHAPER}:/b/libsimee-camera.dylib")
-        );
-        assert_eq!(super::with_shim(&format!("{SHAPER}:/b/libsimee-camera.dylib"), None), SHAPER);
-        assert_eq!(super::with_shim("/b/libsimee-camera.dylib", None), "");
+        use super::LIBRARY;
+        let (shim, with) = ("/b/libsimee-camera.dylib", |current: &str, path| sim_core::dyld::with(current, LIBRARY.owned, path));
+        assert_eq!(with("", Some(shim)), shim);
+        assert_eq!(with(SHAPER, Some(shim)), format!("{SHAPER}:{shim}"));
+        // An older build's path is replaced where it was, not added to.
+        assert_eq!(with(&format!("/a/libsimee-camera.dylib:{SHAPER}"), Some(shim)), format!("{shim}:{SHAPER}"));
+        assert_eq!(with(&format!("{SHAPER}:{shim}"), None), SHAPER);
+        assert_eq!(with(shim, None), "");
     }
 
     // ---- Android cameras on another device's screen: a feed from the server (#325) ----
@@ -2535,7 +2805,7 @@ mod tests {
 
         // A server restart: emu still reads the feed, which nobody serves now.
         {
-            let fresh = Arc::new(Feeds::new(|_: &Path, _| Err("unused".into())));
+            let fresh = Arc::new(Feeds::new(|_: &str, _: &Path, _| Err("unused".into())));
             let mut restarted = ios.session(Env::fake(fresh, || Err("unused".into()), true, |_, _| None));
             let rows = run(&mut restarted, "camera_links", json!({"device": "phone"})).expect("links");
             assert_eq!(rows[0]["state"], "feed missing", "{rows}");

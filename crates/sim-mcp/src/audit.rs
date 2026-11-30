@@ -17,6 +17,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+// The redactor lives in `sim_core::redact` (the recordings' export shares it); the audit log
+// keeps its names here.
+use sim_core::redact::clip;
+pub use sim_core::redact::{REDACTED, redact, scrub_string};
+
 /// How many rotated files are kept next to the current one.
 pub const KEEP: usize = 3;
 /// The default size cap of the current file.
@@ -81,11 +86,67 @@ impl Config {
     }
 }
 
-/// The log's default place: [`FILE`] in simee's state directory.
+/// The environment variable naming the directory the log goes in, ahead of the state directory.
+pub const DIR_ENV: &str = "SIMEE_MCP_AUDIT_DIR";
+
+/// The log's default place: [`FILE`] in `$SIMEE_MCP_AUDIT_DIR`, else in simee's state directory
+/// (`$SIMEE_STATE_DIR`, else the platform's). `--audit-log` comes before all of them.
 pub fn default_path() -> io::Result<PathBuf> {
-    crate::http::state_dir()
-        .map(|d| d.join(FILE))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no state directory: set HOME or SIMEE_STATE_DIR, or pass --audit-log"))
+    let dir = std::env::var_os(DIR_ENV).filter(|d| !d.is_empty());
+    let path = path_in(dir.clone(), crate::http::state_dir)?;
+    if let Some(dir) = dir {
+        check_dir(Path::new(&dir))?;
+    }
+    Ok(path)
+}
+
+/// Refuses an existing audit directory another user owns or others can write to: they could
+/// pre-create the log's rotation files and stop the trail. A missing directory passes (the log
+/// creates it 0700). Windows has no such check.
+fn check_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let meta = match std::fs::metadata(dir) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let bad = |why: &str| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{DIR_ENV} {} {why}: fix it with `chmod 700 {}` (owned by you), or point it elsewhere",
+                    dir.display(),
+                    dir.display()
+                ),
+            )
+        };
+        if meta.uid() != rustix::process::getuid().as_raw() {
+            return Err(bad("is not owned by the current user"));
+        }
+        if meta.permissions().mode() & 0o022 != 0 {
+            return Err(bad("is writable by its group or others"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// [`default_path`] given the audit directory variable's value and the state directory: an empty
+/// value counts as unset, and the state directory is looked up only when it is needed.
+fn path_in(audit_dir: Option<std::ffi::OsString>, state_dir: impl FnOnce() -> Option<PathBuf>) -> io::Result<PathBuf> {
+    let audit_dir = audit_dir.filter(|d| !d.is_empty()).map(PathBuf::from);
+    if let Some(dir) = audit_dir.as_ref().filter(|d| !d.is_absolute()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{DIR_ENV} must be an absolute path, not {}: a relative one follows the MCP client's working directory", dir.display()),
+        ));
+    }
+    audit_dir.or_else(state_dir).map(|d| d.join(FILE)).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "no state directory: set HOME, SIMEE_STATE_DIR or SIMEE_MCP_AUDIT_DIR, or pass --audit-log")
+    })
 }
 
 /// The open log.
@@ -202,184 +263,6 @@ fn make_dir(dir: &Path) -> io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)
-}
-
-// ---- redaction -----------------------------------------------------------------------------
-
-/// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
-const SECRET_KEYS: &[&str] = &[
-    "password",
-    "passwd",
-    "passcode",
-    "secret",
-    "token",
-    "apikey",
-    "api_key",
-    "api-key",
-    "authorization",
-    "credential",
-    "cookie",
-    "private_key",
-    "privatekey",
-    "bearer",
-];
-
-/// Words that start a secret in text: `password=hunter2`, `Authorization: Bearer x`.
-const SECRET_WORDS: &[&str] =
-    &["password", "passwd", "secret", "token", "api_key", "apikey", "api-key", "authorization", "bearer", "access_key", "private_key"];
-
-/// What stands for a removed value.
-pub const REDACTED: &str = "[redacted]";
-
-/// The longest string kept whole: a file's contents or a payload isn't an argument worth a megabyte
-/// of log.
-const MAX_STRING: usize = 256;
-
-/// Arguments that are what the client typed, wrote or delivered: the log keeps their size, not
-/// their text (a password typed into a device is still a password).
-fn content_fields(tool: &str) -> &'static [&'static str] {
-    match tool {
-        "type" => &["text"],
-        "write" => &["text", "base64"],
-        "defaults_write" | "prefs_write" => &["value"],
-        "prefs_batch" => &["ops"],
-        "push" => &["payload"],
-        "notify" => &["extras"],
-        _ => &[],
-    }
-}
-
-/// `args` as the log keeps them: secret keys and what a tool carries as content removed, secrets
-/// inside text masked, long strings cut.
-pub fn redact(tool: &str, args: &Value) -> Value {
-    let mut out = args.clone();
-    if let Some(fields) = out.as_object_mut() {
-        for name in content_fields(tool) {
-            if let Some(v) = fields.get_mut(*name) {
-                *v = match v {
-                    Value::String(s) => format!("{REDACTED} ({} bytes)", s.len()).into(),
-                    Value::Null => Value::Null,
-                    _ => REDACTED.into(),
-                };
-            }
-        }
-    }
-    scrub(&mut out, 0);
-    out
-}
-
-fn scrub(value: &mut Value, depth: usize) {
-    // Nothing a client sends is nested this deep on purpose.
-    if depth > 16 {
-        *value = REDACTED.into();
-        return;
-    }
-    match value {
-        Value::Object(map) => {
-            for (key, v) in map.iter_mut() {
-                if is_secret_key(key) {
-                    *v = REDACTED.into();
-                } else {
-                    scrub(v, depth + 1);
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(|v| scrub(v, depth + 1)),
-        Value::String(s) => *s = scrub_string(&clip(s, MAX_STRING)),
-        _ => {}
-    }
-}
-
-fn is_secret_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    SECRET_KEYS.iter().any(|w| key.contains(w))
-}
-
-/// `text` cut to `max` characters, saying how long it was.
-fn clip(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…[{} bytes]", &text[..end], text.len()),
-        None => text.to_owned(),
-    }
-}
-
-/// `text` with the secrets in it masked: the value after `password=`, `token:`, `Bearer `, and
-/// the user and password of a URL.
-pub fn scrub_string(text: &str) -> String {
-    mask_userinfo(&mask_words(text))
-}
-
-fn is_delimiter(b: u8) -> bool {
-    b.is_ascii_whitespace() || matches!(b, b'&' | b',' | b';' | b'"' | b'\'' | b')' | b'}' | b']' | b'<' | b'>')
-}
-
-fn mask_words(text: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    let bytes = text.as_bytes();
-    let blanks = |mut i: usize| {
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-            i += 1;
-        }
-        i
-    };
-    let word_end = |mut i: usize| {
-        while i < bytes.len() && !is_delimiter(bytes[i]) {
-            i += 1;
-        }
-        i
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while let Some((start, len)) = SECRET_WORDS.iter().filter_map(|w| lower[at..].find(w).map(|i| (at + i, w.len()))).min() {
-        let end_of_word = start + len;
-        out.push_str(&text[at..end_of_word]);
-        at = end_of_word;
-        // The value follows after blanks and `=` or `:`; for `Bearer x` after the blanks alone.
-        let mut i = blanks(end_of_word);
-        let separated = bytes.get(i).is_some_and(|b| matches!(b, b'=' | b':'));
-        if separated {
-            i = blanks(i + 1);
-            while bytes.get(i).is_some_and(|b| matches!(b, b'"' | b'\'')) {
-                i += 1;
-            }
-        } else if !(lower[start..end_of_word] == *"bearer" && i > end_of_word) {
-            // `tokens`, `token_count`: a word that only starts like one.
-            continue;
-        }
-        out.push_str(&text[end_of_word..i]);
-        let mut end = word_end(i);
-        // A scheme in front of the credential (`Authorization: Bearer x`) takes the next word too.
-        if matches!(&lower[i..end], "bearer" | "basic" | "token") && bytes.get(end) == Some(&b' ') {
-            end = word_end(end + 1);
-        }
-        if end > i {
-            out.push_str(REDACTED);
-        }
-        at = end;
-    }
-    out.push_str(&text[at..]);
-    out
-}
-
-fn mask_userinfo(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(i) = rest.find("://") {
-        let (head, tail) = rest.split_at(i + 3);
-        out.push_str(head);
-        let authority_end = tail.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).unwrap_or(tail.len());
-        let authority = &tail[..authority_end];
-        match authority.rfind('@') {
-            Some(at) => {
-                out.push_str(REDACTED);
-                out.push_str(&tail[at..authority_end]);
-            }
-            None => out.push_str(authority),
-        }
-        rest = &tail[authority_end..];
-    }
-    out.push_str(rest);
-    out
 }
 
 // ---- querying ------------------------------------------------------------------------------

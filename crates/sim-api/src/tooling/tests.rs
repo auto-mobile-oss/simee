@@ -1,0 +1,617 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use super::*;
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("simee-tooling-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).expect("tmp");
+    d
+}
+
+fn write(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+    fs::write(path, body).expect("write");
+}
+
+const IMAGE_36: &str = "system-images/android-36/google_apis/arm64-v8a";
+const IMAGE_35: &str = "system-images/android-35/default/arm64-v8a";
+
+/// An SDK, two AVD homes (the second known only from the registry), a golden, an orphan and one
+/// running emu: what a host with a few lanes has.
+struct Fixture {
+    root: PathBuf,
+    sdk: PathBuf,
+    home: PathBuf,
+    lane: PathBuf,
+    running: PathBuf,
+}
+
+impl Fixture {
+    fn new(name: &str) -> Fixture {
+        let root = tmp(name);
+        let (sdk, home, lane, running) = (root.join("sdk"), root.join("avd"), root.join("lane-avd"), root.join("running"));
+        // Images: one sdkmanager installed (package.xml), one emu -provision did.
+        write(&sdk.join(IMAGE_36).join("system.img"), "system");
+        write(&sdk.join(IMAGE_36).join("source.properties"), "Pkg.Revision=6\n");
+        write(
+            &sdk.join(IMAGE_36).join("package.xml"),
+            "<r><localPackage path=\"system-images;android-36;google_apis;arm64-v8a\"><revision><major>6</major></revision></localPackage></r>",
+        );
+        write(&sdk.join(IMAGE_35).join("kernel-ranchu"), "kernel");
+        write(&sdk.join(IMAGE_35).join("source.properties"), "Pkg.Revision=2\n");
+        // A tag directory with no image is not an image.
+        fs::create_dir_all(sdk.join("system-images/android-24/google_apis")).expect("empty tag");
+        // simee's renderer, and the SDK's own emulator package, whose lib64 emu loads instead.
+        let marker = emu_sdk::renderer::Marker { revision: "37.3.10".parse().expect("rev"), sha1: "ab".into(), url: "u".into() };
+        let renderer = sdk.join("simee/renderer/37.3.10");
+        write(&renderer.join(emu_sdk::renderer::MARKER), &marker.to_string());
+        write(&renderer.join("lib64").join(emu_sdk::renderer::BACKEND), "lib");
+        write(&sdk.join("emulator/source.properties"), "Pkg.Revision=37.2.13\n");
+        write(&sdk.join("emulator/package.xml"), "<r/>");
+        write(&sdk.join("emulator/lib64").join(emu_sdk::renderer::BACKEND), "lib");
+        write(&sdk.join("platform-tools/source.properties"), "Pkg.Revision=37.0.3\n");
+        write(&sdk.join(".downloads/repository2-3.xml"), "<x/>");
+        write(&sdk.join(".downloads/emulator.zip.part"), "half");
+        // The current home: one AVD on the 36 image, an orphan directory, a golden of that image.
+        let pixel = home.join("pixel.avd");
+        write(&home.join("pixel.ini"), &format!("path={}\n", pixel.display()));
+        write(&pixel.join("config.ini"), &format!("image.sysdir.1={IMAGE_36}/\n"));
+        fs::create_dir_all(home.join("gone.avd")).expect("orphan");
+        let golden = home.join(".simee-golden/36_google_apis_arm64-v8a_abc");
+        write(&golden.join("userdata.img"), "data");
+        write(
+            &golden.join("golden.ini"),
+            &format!("disks=userdata.img:4\nimage=i\nshape=s\npackage={IMAGE_36}\nbuilt_unix=100\ncomplete=yes\n"),
+        );
+        // The lane's home: an AVD on the 35 image, and one whose image is gone.
+        write(&lane.join("tv.ini"), &format!("path={}\n", lane.join("tv.avd").display()));
+        write(&lane.join("tv.avd/config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+        write(&lane.join("old.ini"), &format!("path={}\n", lane.join("old.avd").display()));
+        write(&lane.join("old.avd/config.ini"), "image.sysdir.1=system-images/android-21/default/arm64-v8a/\n");
+        // pixel runs (this process stands in for its emu).
+        write(
+            &running.join(format!("pid_{}.ini", std::process::id())),
+            &format!("avd.name=pixel\navd.dir={}\nport.serial=5554\nport.adb=5555\nemulator=simee\n", pixel.display()),
+        );
+        Fixture { root, sdk, home, lane, running }
+    }
+
+    fn scan(&self, sizes: bool) -> Scan {
+        Scan {
+            sdk_root: Some(self.sdk.clone()),
+            homes: vec![
+                Home { path: self.home.clone(), sources: vec!["env"] },
+                Home { path: self.lane.clone(), sources: vec!["registry"] },
+            ],
+            running_dir: Some(self.running.clone()),
+            sizes,
+            processes: Some(vec![(1, "launchd".into())]),
+            args: |_| None,
+            exe: |_| None,
+        }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn items<'a>(v: &'a Value, kind: &str) -> Vec<&'a Value> {
+    v["items"].as_array().expect("items").iter().filter(|i| i["kind"] == kind).collect()
+}
+
+fn item<'a>(v: &'a Value, kind: &str, id: &str) -> &'a Value {
+    items(v, kind).into_iter().find(|i| i["id"] == id).unwrap_or_else(|| panic!("no {kind} {id} in {v:#}"))
+}
+
+#[test]
+fn images_carry_references_use_and_who_installed_them() {
+    let f = Fixture::new("images");
+    let v = inventory(&f.scan(true), None).expect("inventory");
+    assert_eq!(items(&v, "system_image").len(), 2, "the empty tag directory isn't an image");
+    let i36 = item(&v, "system_image", "system-images;android-36;google_apis;arm64-v8a");
+    assert_eq!(i36["revision"], "6");
+    assert_eq!(i36["installed_by"], "sdkmanager");
+    assert_eq!(i36["in_use"], true);
+    assert_eq!(i36["in_use_by"], serde_json::json!(["emulator-5554"]));
+    let refs: Vec<(&str, &str)> = i36["referenced_by"]
+        .as_array()
+        .expect("refs")
+        .iter()
+        .map(|r| (r["kind"].as_str().expect("k"), r["id"].as_str().expect("id")))
+        .collect();
+    assert_eq!(refs, [("avd", "pixel"), ("golden", "36_google_apis_arm64-v8a_abc")]);
+    assert!(i36["bytes"].as_u64().expect("bytes") > 0 || cfg!(windows), "allocated bytes");
+
+    let i35 = item(&v, "system_image", "system-images;android-35;default;arm64-v8a");
+    assert_eq!(i35["installed_by"], "simee", "source.properties and no package.xml");
+    assert_eq!(i35["in_use"], false);
+    assert_eq!(i35["referenced_by"][0]["id"], "tv", "referenced from the registry's home");
+    assert_eq!(i35["referenced_by"][0]["home"], serde_json::json!(f.lane));
+}
+
+#[test]
+fn an_image_no_scanned_home_uses_says_so() {
+    let f = Fixture::new("unref");
+    let mut scan = f.scan(false);
+    scan.homes.truncate(1);
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
+    let i35 = item(&v, "system_image", "system-images;android-35;default;arm64-v8a");
+    assert_eq!(i35["referenced_by"], serde_json::json!([]));
+    assert!(i35["note"].as_str().expect("note").contains("no AVD or golden"));
+}
+
+#[test]
+fn renderer_and_sdk_emulator_say_which_emu_loads() {
+    let f = Fixture::new("renderer");
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert_eq!(v["renderer_lib64"], serde_json::json!(f.sdk.join("emulator/lib64")));
+    let r = item(&v, "renderer", "emulator;37.3.10");
+    assert_eq!(r["loaded"], false);
+    assert_eq!(r["managed"], true);
+    assert_eq!(r["installed_by"], "simee");
+    assert_eq!(r["in_use"], true, "a simee emu runs and may have it mapped");
+    assert!(r["note"].as_str().expect("note").contains("SDK's own emulator"));
+    let e = item(&v, "sdk_emulator", "emulator");
+    assert_eq!(e["revision"], "37.2.13");
+    assert_eq!(e["loaded"], true);
+    assert_eq!(e["managed"], false, "sdkmanager's: listed, never managed");
+    assert_eq!(e["in_use"], true);
+
+    // Without the SDK's package, simee's renderer is the one loaded.
+    fs::remove_dir_all(f.sdk.join("emulator")).expect("rm");
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert!(items(&v, "sdk_emulator").is_empty());
+    assert_eq!(item(&v, "renderer", "emulator;37.3.10")["loaded"], true);
+}
+
+#[test]
+fn platform_tools_and_downloads() {
+    let f = Fixture::new("tools");
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    let pt = item(&v, "platform_tools", "platform-tools");
+    assert_eq!(pt["revision"], "37.0.3");
+    assert_eq!(pt["in_use"], false, "no adb among the processes");
+    let d = item(&v, "downloads", ".downloads");
+    assert_eq!(d["entries"], 2);
+    assert_eq!(d["partial"], serde_json::json!(["emulator.zip.part"]));
+}
+
+#[test]
+fn an_adb_server_from_platform_tools_puts_it_in_use() {
+    let fx = Fixture::new("adb");
+    let mut scan = fx.scan(false);
+    let tools = |v: &Value| item(v, "platform_tools", "platform-tools").clone();
+    // The server's argv[0] is the bare word `adb`: only its executable's path tells.
+    scan.processes = Some(vec![(1, "launchd".into()), (900, "adb".into())]);
+    scan.exe = |_| Some("/elsewhere/platform-tools/adb".into());
+    assert_eq!(tools(&inventory(&scan, None).expect("inventory"))["in_use"], false, "another SDK's adb");
+    scan.exe = |_| None;
+    let t = tools(&inventory(&scan, None).expect("inventory"));
+    assert_eq!(t["in_use"], Value::Null, "an adb whose path can't be read");
+    assert!(t["note"].as_str().expect("note").contains("adb"), "{t:#}");
+    thread_local!(static EXE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
+    EXE.with(|e| *e.borrow_mut() = fx.sdk.join("platform-tools").join("adb").display().to_string());
+    scan.exe = |_| Some(EXE.with(|e| e.borrow().clone()));
+    let t = tools(&inventory(&scan, None).expect("inventory"));
+    assert_eq!(t["in_use"], true);
+    assert_eq!(t["in_use_by"], serde_json::json!(["adb pid 900"]));
+    #[cfg(unix)]
+    {
+        // Started through a symlink, as a package manager's `bin/adb` is.
+        let link = fx.root.join("bin-adb");
+        write(&fx.sdk.join("platform-tools/adb"), "");
+        std::os::unix::fs::symlink(fx.sdk.join("platform-tools").join("adb"), &link).expect("link");
+        EXE.with(|e| *e.borrow_mut() = link.display().to_string());
+        assert_eq!(tools(&inventory(&scan, None).expect("inventory"))["in_use"], true, "a symlink to its adb");
+    }
+    scan.processes = None;
+    assert_eq!(tools(&inventory(&scan, None).expect("inventory"))["in_use"], Value::Null, "no process listing");
+}
+
+#[test]
+fn avds_orphans_and_goldens_in_every_home() {
+    let f = Fixture::new("avds");
+    let v = inventory(&f.scan(true), None).expect("inventory");
+    let pixel = item(&v, "avd", "pixel");
+    assert_eq!(pixel["in_use"], true);
+    assert_eq!(pixel["image"], "system-images;android-36;google_apis;arm64-v8a");
+    assert_eq!(pixel["home"], serde_json::json!(f.home));
+    assert_eq!(pixel["managed"], false, "the user's own device");
+    let tv = item(&v, "avd", "tv");
+    assert_eq!(tv["in_use"], false);
+    let old = item(&v, "avd", "old");
+    assert_eq!(old["image"], Value::Null);
+    assert!(old["note"].as_str().expect("note").contains("isn't installed"));
+
+    let orphans = items(&v, "orphan_avd_dir");
+    assert_eq!(orphans.len(), 1, "pixel.avd, tv.avd and old.avd have pointers: {orphans:#?}");
+    assert_eq!(orphans[0]["id"], "gone.avd");
+    assert_eq!(orphans[0]["empty"], true);
+    assert_eq!(orphans[0]["in_use"], false);
+
+    let g = item(&v, "golden", "36_google_apis_arm64-v8a_abc");
+    assert_eq!(g["image"], "system-images;android-36;google_apis;arm64-v8a");
+    assert_eq!(g["image_installed"], true);
+    assert_eq!(g["in_use"], false);
+    assert_eq!(g["last_used_unix"], 100);
+
+    let homes = v["avd_homes"].as_array().expect("homes");
+    assert_eq!(homes.len(), 2);
+    assert_eq!(homes[1]["sources"], serde_json::json!(["registry"]));
+    assert_eq!(homes[1]["exists"], true);
+    assert_eq!(v["running"][0]["serial"], "emulator-5554");
+}
+
+#[test]
+fn kind_filters_and_totals_add_up() {
+    let f = Fixture::new("totals");
+    let v = inventory(&f.scan(true), Some("avd")).expect("inventory");
+    assert!(v["items"].as_array().expect("items").iter().all(|i| i["kind"] == "avd"));
+    assert_eq!(v["totals"]["avd"]["count"], 3);
+    let sum: u64 = v["items"].as_array().expect("items").iter().filter_map(|i| i["bytes"].as_u64()).sum();
+    assert_eq!(v["bytes"], sum);
+    assert_eq!(v["totals"]["avd"]["bytes"], sum);
+
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert!(v.get("bytes").is_none(), "no sizes asked for");
+    assert!(v["items"].as_array().expect("items").iter().all(|i| i.get("bytes").is_none()));
+
+    assert!(kind_param(&serde_json::json!({"kind": "xcode"})).expect_err("unknown").contains("system_image"));
+    assert_eq!(kind_param(&serde_json::json!({"kind": "golden"})), Ok(Some("golden")));
+}
+
+#[test]
+fn no_sdk_still_scans_homes() {
+    let f = Fixture::new("nosdk");
+    let mut scan = f.scan(false);
+    scan.sdk_root = None;
+    let v = inventory(&scan, None).expect("inventory");
+    assert!(v["note"].as_str().expect("note").contains("no Android SDK"));
+    assert!(items(&v, "system_image").is_empty());
+    assert_eq!(items(&v, "avd").len(), 3, "listed, each without an image");
+}
+
+#[test]
+fn known_homes_puts_the_current_one_first_once() {
+    let mut reg = registry::Registry::default();
+    let cur = std::env::temp_dir().join("cur");
+    let other = std::env::temp_dir().join("other");
+    reg.note(registry::Kind::AvdHome, &other, 1);
+    reg.note(registry::Kind::AvdHome, &cur, 1);
+    let homes = known_homes(&cur, reg);
+    assert_eq!(homes, vec![Home { path: cur, sources: vec!["env", "registry"] }, Home { path: other, sources: vec!["registry"] }]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_image_a_running_emulator_uses_is_in_use_from_a_home_nobody_scanned() {
+    let f = Fixture::new("running-unknown");
+    // A stock emulator from a custom ANDROID_AVD_HOME: no scanned home lists its AVD.
+    let custom = f.root.join("custom-avd/studio.avd");
+    // An image only that emulator uses.
+    let image = "system-images/android-34/default/arm64-v8a";
+    write(&f.sdk.join(image).join("system.img"), "system");
+    write(&custom.join("config.ini"), &format!("image.sysdir.1={image}/\n"));
+    // A live process stands in for the stock emulator (a dead pid's advertisement is ignored).
+    let mut child = std::process::Command::new("sleep").arg("60").spawn().expect("sleep");
+    write(
+        &f.running.join(format!("pid_{}.ini", child.id())),
+        &format!("avd.name=studio\navd.dir={}\nport.serial=5560\nport.adb=5561\n", custom.display()),
+    );
+    // Its PID is a qemu started for `studio`: the advertisement stands.
+    let scan = Scan { args: |_| Some("qemu-system-aarch64-headless -avd studio -no-window".into()), ..f.scan(false) };
+    let v = inventory(&scan, Some("system_image")).expect("inventory");
+    let i35 = item(&v, "system_image", "system-images;android-34;default;arm64-v8a");
+    assert_eq!(i35["in_use"], true);
+    assert_eq!(i35["in_use_by"], serde_json::json!(["emulator-5560"]));
+    assert_eq!(i35["referenced_by"][0]["kind"], "running_avd");
+    assert_eq!(i35["referenced_by"][0]["id"], "studio");
+    assert!(i35["note"].is_null(), "something uses it: {i35:#}");
+    // The same file after a crash, its PID now another program's (or gone): nothing runs `studio`.
+    for args in [
+        (|_| Some("/usr/bin/vim notes.txt".into())) as fn(i32) -> Option<String>,
+        |_| Some("qemu-system-aarch64 -avd other".into()),
+        |_| None,
+    ] {
+        let v = inventory(&Scan { args, ..f.scan(false) }, None).expect("inventory");
+        assert_eq!(v["running"].as_array().map(|r| r.iter().filter(|r| r["avd"] == "studio").count()), Some(0), "{v:#}");
+        let i34 = item(&v, "system_image", "system-images;android-34;default;arm64-v8a");
+        assert_ne!(i34["in_use"], true, "{i34:#}");
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stale_stock_advertisement_for_a_scanned_avd_does_not_mark_it_in_use() {
+    let f = Fixture::new("stale-ad");
+    let pixel = f.home.join("pixel.avd");
+    // pixel's fixture advertisement is simee's; replace it with a stock one (no `emulator=simee`).
+    write(
+        &f.running.join(format!("pid_{}.ini", std::process::id())),
+        &format!("avd.name=pixel\navd.dir={}\nport.serial=5554\nport.adb=5555\n", pixel.display()),
+    );
+    let in_use = |args: fn(i32) -> Option<String>| {
+        let v = inventory(&Scan { args, ..f.scan(false) }, Some("avd")).expect("inventory");
+        item(&v, "avd", "pixel")["in_use"].clone()
+    };
+    assert_eq!(in_use(|_| Some("qemu-system-aarch64-headless -avd pixel -port 5554".into())), true, "a live qemu for it");
+    assert_eq!(in_use(|_| Some("/usr/bin/vim pixel".into())), false, "a reused pid");
+    assert_eq!(in_use(|_| Some("qemu-system-aarch64 -avd pixel2".into())), false, "a qemu for another AVD");
+    assert_eq!(in_use(|_| None), false, "a pid that has gone");
+}
+
+#[test]
+fn an_avd_directory_another_homes_pointer_names_is_not_an_orphan() {
+    let f = Fixture::new("orphan-across");
+    write(&f.lane.join("shared.ini"), &format!("path={}\n", f.home.join("gone.avd").display()));
+    write(&f.home.join("gone.avd/config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    assert!(items(&v, "orphan_avd_dir").is_empty(), "{:#?}", items(&v, "orphan_avd_dir"));
+    assert_eq!(item(&v, "avd", "shared")["home"], serde_json::json!(f.lane));
+}
+
+#[test]
+fn a_same_named_idle_avd_in_another_home_is_not_running() {
+    let f = Fixture::new("same-name");
+    write(&f.lane.join("pixel.ini"), &format!("path={}\n", f.lane.join("pixel.avd").display()));
+    write(&f.lane.join("pixel.avd/config.ini"), &format!("image.sysdir.1={IMAGE_35}/\n"));
+    let v = inventory(&f.scan(false), Some("avd")).expect("inventory");
+    let pixels: Vec<&Value> = items(&v, "avd").into_iter().filter(|a| a["id"] == "pixel").collect();
+    assert_eq!(pixels.len(), 2);
+    for p in pixels {
+        let running = p["home"] == serde_json::json!(f.home);
+        assert_eq!(p["in_use"], running, "{p:#}");
+    }
+}
+
+#[test]
+fn a_running_stock_emulator_makes_idle_images_unknown() {
+    let fx = Fixture::new("stock");
+    let mut scan = fx.scan(false);
+    scan.processes = Some(vec![(1, "launchd".into()), (4242, "/sdk/emulator/emulator".into())]);
+    let r = inventory(&scan, Some("system_image")).expect("inventory");
+    assert_eq!(r["stock_emulators_running"], true);
+    let items = r["items"].as_array().expect("items");
+    let idle = items.iter().filter(|i| i["in_use"] == Value::Null).collect::<Vec<_>>();
+    assert!(!idle.is_empty(), "{r:#}");
+    for i in idle {
+        assert!(i["note"].as_str().expect("note").contains("stock emulator"), "{i:#}");
+    }
+    assert!(items.iter().any(|i| i["in_use"] == true), "claimed images stay in use");
+    assert!(items.iter().all(|i| i["in_use"] != false), "no image claims idle while one may run");
+}
+
+#[test]
+fn stock_emulator_processes_are_recognised() {
+    assert!(is_stock_emulator("/Users/x/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"));
+    assert!(is_stock_emulator("/sdk/emulator/emulator"));
+    assert!(is_stock_emulator("qemu-system-x86_64"));
+    assert!(!is_stock_emulator("/usr/bin/emu"));
+    assert!(!is_stock_emulator("emulator-helper"));
+}
+
+#[test]
+fn a_registry_note_names_the_error_and_the_kept_files() {
+    assert_eq!(registry_note(None, &[]), None);
+    let n = registry_note(Some("bad".into()), &["/s/registry.json.corrupt-5".into()]).expect("note");
+    assert!(n.starts_with("bad; ") && n.contains("registry.json.corrupt-5"), "{n}");
+}
+
+fn running_at(pid: i32) -> Running {
+    Running { pid, avd_name: "pixel".into(), console_port: 5554, adb_port: 5555, avd_dir: None, simee: true }
+}
+
+#[test]
+fn ps_listings_parse_or_say_they_cant_be_read() {
+    let ps = parse_processes("    1 /sbin/launchd\n  812 /sdk/emulator/emulator\n").expect("rows");
+    assert_eq!(ps, vec![(1, "/sbin/launchd".to_owned()), (812, "/sdk/emulator/emulator".to_owned())]);
+    assert_eq!(parse_processes(""), None);
+    assert_eq!(parse_processes("ps: unrecognized option: x\nBusyBox v1.36\n"), None);
+}
+
+#[test]
+fn an_unlistable_host_makes_idle_images_unknown_with_its_own_note() {
+    assert_eq!(stock_emulator_among(None, &[]), None);
+    let fx = Fixture::new("noproc");
+    let mut scan = fx.scan(false);
+    scan.processes = None;
+    let r = inventory(&scan, Some("system_image")).expect("inventory");
+    assert_eq!(r["stock_emulators_running"], Value::Null);
+    let items = r["items"].as_array().expect("items");
+    let unknown = items.iter().filter(|i| i["in_use"] == Value::Null).collect::<Vec<_>>();
+    assert!(!unknown.is_empty(), "{r:#}");
+    for i in unknown {
+        assert!(i["note"].as_str().expect("note").contains("can't list processes"), "{i:#}");
+    }
+    assert!(items.iter().all(|i| i["in_use"] != false));
+    assert!(items.iter().any(|i| i["in_use"] == true), "claimed images stay in use");
+}
+
+#[test]
+fn simees_own_emulator_named_emulator_is_not_a_stock_one() {
+    let procs = vec![(1, "launchd".to_owned()), (812, "/shim/emulator/emulator".to_owned())];
+    assert_eq!(stock_emulator_among(Some(&procs), &[]), Some(true));
+    assert_eq!(stock_emulator_among(Some(&procs), &[running_at(812)]), Some(false));
+    assert_eq!(stock_emulator_among(Some(&procs), &[running_at(900)]), Some(true), "another pid's file excuses nothing");
+    assert_eq!(stock_emulator_among(Some(&procs[..1]), &[]), Some(false));
+}
+
+#[test]
+fn only_pure_tightening_of_the_policy_skips_a_person() {
+    use serde_json::json;
+    for p in [
+        json!({"download": "auto"}),
+        json!({"apply": "ask"}),
+        json!({"window": "00:00-23:59"}),
+        json!({"lock": "/l"}),
+        json!({"snapshot_lock": true}),
+        json!({"delete": 1}),
+    ] {
+        assert!(policy_loosens(&p), "{p}");
+    }
+    for p in [
+        json!({}),
+        json!({"download": null, "window": null}),
+        json!({"apply": "never", "delete": "never"}),
+        json!({"window": "none"}),
+        json!({"snapshot_lock": false}),
+    ] {
+        assert!(!policy_loosens(&p), "{p}");
+    }
+    assert!(pin_loosens(&json!({"item": "x", "unpin": true})));
+    assert!(!pin_loosens(&json!({"item": "x"})) && !pin_loosens(&json!({"unpin": false})));
+}
+
+/// `tooling_check` over recorded manifests (emu-sdk's testdata), cached so nothing is fetched:
+/// platform-tools stable 37.0.3 (dev 38), google-xr stable 7 (dev 8).
+mod check_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const XR: &str = "system-images;android-34;google-xr;arm64-v8a";
+
+    struct World {
+        root: PathBuf,
+        sdk: PathBuf,
+        state: PathBuf,
+    }
+
+    impl World {
+        /// An SDK with platform-tools 37.0.1, the XR image at `xr` (marked from `xr_channel`) and
+        /// an image no manifest lists. With `cached`, the manifests are in the download cache.
+        fn new(name: &str, xr: &str, xr_channel: Option<&str>, cached: bool) -> World {
+            let root = tmp(name);
+            let (sdk, state) = (root.join("sdk"), root.join("state"));
+            write(&sdk.join("platform-tools/source.properties"), "Pkg.Revision=37.0.1\n");
+            let image = sdk.join("system-images/android-34/google-xr/arm64-v8a");
+            write(&image.join("system.img"), "x");
+            write(&image.join("source.properties"), &format!("Pkg.Revision={xr}\n"));
+            if let Some(c) = xr_channel {
+                emu_sdk::local::write_marker(&image, c, xr).expect("marker");
+            }
+            let other = sdk.join("system-images/android-99/default/arm64-v8a");
+            write(&other.join("system.img"), "x");
+            write(&other.join("source.properties"), "Pkg.Revision=3\n");
+            fs::create_dir_all(&state).expect("state");
+            if cached {
+                let sdk_handle = emu_sdk::Sdk::new(&sdk).expect("sdk");
+                let put = |url: &str, body: &str| write(&sdk_handle.cache_path(url), body);
+                put(&emu_sdk::repository_url(), include_str!("../../../emu-sdk/testdata/repository2-3.xml"));
+                put(
+                    &emu_sdk::sites_url(),
+                    r#"<common:site-list xmlns:sdk="http://schemas.android.com/sdk/android/addons-list/5" xmlns:common="http://schemas.android.com/repository/android/sites-common/1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><site xsi:type="sdk:sysImgSiteType"><displayName>XR</displayName><url>sys-img/google_xr/sys-img2-3.xml</url></site></common:site-list>"#,
+                );
+                put(
+                    &format!("{}sys-img/google_xr/sys-img2-3.xml", emu_sdk::repository_base()),
+                    include_str!("../../../emu-sdk/testdata/sys-img-google_xr.xml"),
+                );
+            }
+            World { root, sdk, state }
+        }
+
+        fn check(&self, opts: &check::Options) -> Value {
+            let scan = Scan {
+                sdk_root: Some(self.sdk.clone()),
+                homes: vec![],
+                running_dir: None,
+                sizes: false,
+                processes: None,
+                args: emu_avd::process_args,
+                exe: |_| None,
+            };
+            let inv = inventory(&scan, None).expect("inventory");
+            check::run(Some(&self.sdk), &inv, opts, Some(&self.state)).expect("check")
+        }
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn offline(channel: &'static str) -> check::Options {
+        check::Options { channel, refresh: false, offline: true }
+    }
+
+    fn status(r: &Value, id: &str) -> String {
+        let i = r["items"].as_array().expect("items").iter().find(|i| i["id"] == id).unwrap_or_else(|| panic!("no {id} in {r}"));
+        i["status"].as_str().expect("status").to_owned()
+    }
+
+    #[test]
+    fn an_older_package_has_an_update_and_what_no_manifest_lists_is_unknown() {
+        let w = World::new("check-basic", "7", None, true);
+        let r = w.check(&offline("stable"));
+        assert_eq!(status(&r, "platform-tools"), "update");
+        assert_eq!(
+            r["items"].as_array().expect("items").iter().find(|i| i["id"] == "platform-tools").expect("pt")["newest"]["revision"],
+            "37.0.3"
+        );
+        assert_eq!(status(&r, XR), "up_to_date");
+        assert_eq!(status(&r, "system-images;android-99;default;arm64-v8a"), "unknown");
+        assert_eq!((r["updates"].clone(), r["stale"].clone()), (json!(1), json!(false)));
+        // The SDK's own emulator package isn't listed.
+        assert!(r["items"].as_array().expect("items").iter().all(|i| i["kind"] != "sdk_emulator"));
+    }
+
+    #[test]
+    fn a_package_follows_its_install_channel_and_is_never_downgraded() {
+        // Installed from dev (marker): current at 8, and an update when at 7.
+        assert_eq!(status(&World::new("check-dev8", "8", Some("dev"), true).check(&offline("stable")), XR), "up_to_date");
+        let r = World::new("check-dev7", "7", Some("dev"), true).check(&offline("stable"));
+        assert_eq!(status(&r, XR), "update");
+        // sdkmanager's dev r8, no marker, following stable: ahead of stable's 7.
+        let r = World::new("check-ahead", "8", None, true).check(&offline("stable"));
+        assert_eq!(status(&r, XR), "ahead");
+        assert_eq!(r["updates"], 1, "only platform-tools");
+    }
+
+    #[test]
+    fn with_no_manifests_nothing_reads_as_up_to_date() {
+        let w = World::new("check-empty", "7", None, false);
+        let r = w.check(&offline("stable"));
+        assert!(r["items"].as_array().expect("items").iter().all(|i| i["status"] == "unknown"), "{r}");
+        assert_eq!((r["stale"].clone(), r["updates"].clone()), (json!(true), json!(0)));
+        assert!(r["stale_reason"].as_str().expect("reason").contains("no manifest could be read"));
+        assert!(r["errors"].as_array().is_some_and(|e| !e.is_empty()));
+    }
+
+    #[test]
+    fn the_result_is_kept_for_the_hint_and_a_pinned_update_isnt_hinted() {
+        let w = World::new("check-hint", "7", None, true);
+        assert!(check::due(&w.state) && check::hint(&w.state).is_none());
+        w.check(&offline("stable"));
+        assert!(!check::due(&w.state), "a check just ran: the daily one waits");
+        assert_eq!(check::hint(&w.state).as_deref(), Some("1 tooling update available: `simee tooling check` lists them"));
+        policy::pin(&w.state, &vec![("platform-tools".to_owned(), None)], Some("platform-tools"), false).expect("pin");
+        let r = w.check(&offline("stable"));
+        let pt = r["items"].as_array().expect("items").iter().find(|i| i["id"] == "platform-tools").expect("pt").clone();
+        assert_eq!((pt["status"].clone(), pt["pinned"].clone()), (json!("update"), json!(true)));
+        assert_eq!(check::hint(&w.state), None);
+    }
+
+    #[test]
+    fn parameters_are_checked() {
+        use check::{Options, options};
+        assert_eq!(options(&json!({})).expect("defaults"), Options { channel: "stable", refresh: false, offline: false });
+        assert_eq!(
+            options(&json!({"channel": "beta", "refresh": true})).expect("beta"),
+            Options { channel: "beta", refresh: true, offline: false }
+        );
+        assert!(options(&json!({"channel": "nightly"})).is_err());
+        assert!(options(&json!({"refresh": true, "offline": true})).is_err());
+        assert!(options(&json!({"platform": "ios"})).expect_err("ios").contains("#865"));
+        assert!(options(&json!({"platform": "android"})).is_ok());
+    }
+}

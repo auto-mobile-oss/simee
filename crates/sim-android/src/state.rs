@@ -161,6 +161,22 @@ impl Adb {
         said_failed("memory warning", &out)?;
         Ok(package)
     }
+
+    /// `package`'s own frame report (`dumpsys gfxinfo`, #665's Tier B), by default the foreground
+    /// app's: one shell, run only when asked.
+    pub fn app_frame_stats(&self, package: Option<&str>) -> Result<sim_core::frames::AppFrameStats, String> {
+        let package = match package {
+            Some(p) => package_name(p)?.to_owned(),
+            None => {
+                let lines = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true";
+                let out = self.shell(lines, self.deadlines.query)?;
+                foreground_package(&out).ok_or("no app is in the foreground; give `bundle_id`")?
+            }
+        };
+        let out = self.shell(&format!("dumpsys gfxinfo {package}"), self.deadlines.query)?;
+        sim_core::frames::AppFrameStats::parse_gfxinfo(&package, &out)
+            .ok_or_else(|| format!("{package} has no frame report: it isn't running or hasn't drawn yet"))
+    }
 }
 
 impl Android {
@@ -176,9 +192,10 @@ impl Android {
         // The check delete makes, made now rather than from the device's earlier look: an
         // advertisement under any name for this directory, stock's held locks, and a `-read-only`
         // boot (no instance lock) that advertised since the device was listed.
-        let busy = emu_avd::running_blocker(&device.info.udid, &avd.dir, self.running_dir.as_deref())
-            .map(|b| b.to_string())
-            .or_else(|| device.running.as_ref().map(|r| format!("is running ({}, PID {})", r.serial(), r.pid)));
+        let busy =
+            emu_avd::running_blocker_with(&device.info.udid, &avd.dir, self.running_dir.as_deref(), &|pid| self.stock.host_args(pid))
+                .map(|b| b.to_string())
+                .or_else(|| device.running.as_ref().map(|r| format!("is running ({}, PID {})", r.serial(), r.pid)));
         if let Some(busy) = busy {
             return Err(format!("{name} {busy}; shut it down before erasing it"));
         }
@@ -233,6 +250,9 @@ mod tests {
 case "$2" in
   "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true")
     [ -e "$(dirname "$0")/nofg" ] || echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
+  "dumpsys gfxinfo com.example.app")
+    printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
+  "dumpsys gfxinfo "*) echo "No process found for: ${2#dumpsys gfxinfo }";;
   "am send-trim-memory com.example.app RUNNING_CRITICAL"|"am send-trim-memory com.android.systemui RUNNING_CRITICAL") ;;
   "am send-trim-memory "*)
     proc="${2#am send-trim-memory }"
@@ -403,6 +423,25 @@ esac
         assert_eq!(f.shells().len(), 5, "the bad name never reached adb");
     }
 
+    #[test]
+    fn an_apps_frame_report_is_the_foreground_apps_or_the_one_named() {
+        let f = fixture("gfxinfo", 36, true);
+        let adb = f.adb();
+        let s = adb.app_frame_stats(None).expect("the foreground app's");
+        assert_eq!((s.package.as_str(), s.total_frames, s.janky_frames, s.p95_ms), ("com.example.app", 120, 6, Some(19.0)));
+        let gone = adb.app_frame_stats(Some("com.example.gone")).expect_err("not running");
+        assert!(gone.contains("has no frame report"), "{gone}");
+        assert!(adb.app_frame_stats(Some("a;reboot")).is_err());
+        assert_eq!(
+            f.shells(),
+            [
+                "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true",
+                "dumpsys gfxinfo com.example.app",
+                "dumpsys gfxinfo com.example.gone",
+            ]
+        );
+    }
+
     /// What a booted guest leaves in `dir/simee/`.
     fn settle(dir: &Path, marker: &str) {
         let d = emu_avd::state_dir(dir);
@@ -512,13 +551,25 @@ esac
         let f = fixture("stocklocks", 36, false);
         let dir = f.android.device("phone").expect("phone").avd.as_ref().expect("avd").dir.clone();
         settle(&dir, "used");
+        // Held to the end of the test, never released and asserted on: another test's thread that
+        // forks while this is open hands the child the file description, and a flock lives as
+        // long as any copy of it, so on a loaded host "dropped" would still read as held.
         let held = File::create(dir.join("multiinstance.lock")).expect("lock");
         held.lock().expect("hold it");
         refused(&f, &dir, "multiinstance.lock");
-        drop(held);
-        // A PID lock whose process is alive; a stale one doesn't refuse.
+        // A PID lock whose process is alive.
         std::fs::write(dir.join("hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
         refused(&f, &dir, "hardware-qemu.ini.lock");
+    }
+
+    #[test]
+    fn erase_goes_ahead_past_stocks_lock_files_nobody_holds() {
+        let f = fixture("stalelocks", 36, false);
+        let dir = f.android.device("phone").expect("phone").avd.as_ref().expect("avd").dir.clone();
+        settle(&dir, "used");
+        // What a stock emulator leaves behind: the files, not locked, and a PID that is gone.
+        // Never flocked here, so a fork elsewhere in the process can't keep one held.
+        std::fs::write(dir.join("multiinstance.lock"), b"").expect("unlocked");
         std::fs::write(dir.join("hardware-qemu.ini.lock"), b"999999999\0").expect("stale");
         let device = Device { running: None, ..f.android.device("phone").expect("phone") };
         assert_eq!(f.android.erase(&device), Ok(None), "a stale lock is not a running emulator");

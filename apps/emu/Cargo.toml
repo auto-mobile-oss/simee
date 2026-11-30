@@ -22,6 +22,11 @@ path = "src/main.rs"
 name = "signals"
 harness = false
 
+[features]
+# H.264 `video:` camera sources on Linux: OpenH264, built from its C++ source (needs a C++ compiler;
+# `nasm` makes it several times faster on x86_64). Off by default; macOS decodes with AVFoundation.
+openh264 = ["emu-vmm/openh264"]
+
 [dependencies]
 anyhow.workspace = true
 emu-avd.workspace = true

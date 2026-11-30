@@ -9,18 +9,19 @@ pub const WIDTH: u32 = 800;
 pub const HEIGHT: u32 = 480;
 pub const SCALE: f64 = 2.0;
 
-/// The StarkConfig file, relative to the device's data directory. CoreSimulator resets it to
-/// `{stark: 0}` on every boot; the guest re-reads it whenever the TVOut screen's mode changes.
+/// The StarkConfig file, relative to the device's data directory. It can outlive a reboot (seen on
+/// iOS 26.5, #831), so detaching writes `{stark: 0}`; the guest re-reads it whenever the TVOut
+/// screen's mode changes.
 pub const CONFIG_PATH: &str = "Library/Application Support/Simulator/extended_display.plist";
 
-/// The StarkConfig plist (XML) that turns the car display on, or off.
-pub fn config_plist(on: bool) -> String {
-    let body = if on {
+/// The StarkConfig plist (XML) that turns the car display on at `size` (width, height), or off.
+pub fn config_plist(size: Option<(u32, u32)>) -> String {
+    let body = if let Some((width, height)) = size {
         format!(
             "\t<key>hasBackButton</key>\n\t<false/>\n\t<key>hasHomeButton</key>\n\t<false/>\n\t<key>hasTouchScreen</key>\n\t<true/>\n\
              \t<key>hasTouchScreenLofi</key>\n\t<false/>\n\t<key>hasWheel</key>\n\t<false/>\n\t<key>hasWheelBump</key>\n\t<false/>\n\
-             \t<key>height</key>\n\t<integer>{HEIGHT}</integer>\n\t<key>protocols</key>\n\t<array/>\n\t<key>scale</key>\n\t<real>{SCALE:.1}</real>\n\
-             \t<key>stark</key>\n\t<true/>\n\t<key>width</key>\n\t<integer>{WIDTH}</integer>\n"
+             \t<key>height</key>\n\t<integer>{height}</integer>\n\t<key>protocols</key>\n\t<array/>\n\t<key>scale</key>\n\t<real>{SCALE:.1}</real>\n\
+             \t<key>stark</key>\n\t<true/>\n\t<key>width</key>\n\t<integer>{width}</integer>\n"
         )
     } else {
         "\t<key>stark</key>\n\t<integer>0</integer>\n".to_owned()
@@ -31,26 +32,46 @@ pub fn config_plist(on: bool) -> String {
     )
 }
 
-/// The refusal of an iOS 27 or later runtime: it names the iOS 26 runtime to use and the issue that
-/// tracks whether Apple restores simulated CarPlay (kaeawc/simee#441); a test pins the text.
-pub fn unsupported_message(major: u32) -> String {
-    format!(
-        "CarPlay isn't supported on iOS {major} simulator runtimes (Apple renders it black); use an iOS 26 runtime \
-         (kaeawc/simee#441 tracks whether Apple restores it; scripts/bench/carplay-check.sh re-checks each Xcode release)"
-    )
+/// The car display an iOS 27 runtime gets: TVOut's one fixed mode. iOS 27's TVOut refuses 800×480
+/// (`Unsupported Mode: 800x480@60hz`, #831).
+pub const IOS27_WIDTH: u32 = 720;
+
+/// The launchd job of the app that draws the car display (CarPlay.app).
+pub const CARPLAY_APP_JOB: &str = "com.apple.CarPlayApp";
+
+/// The file name of the CarPlayApp shim's dylib as simee inserts it.
+pub const SHIM_NAME: &str = "libsimee-carplay.dylib";
+
+/// How simee attaches CarPlay on one runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The TVOut mode's size in pixels, which is also the StarkConfig's.
+    pub width: u32,
+    pub height: u32,
+    /// Whether CarPlayApp needs the shim that adds `-[CARSession appearancePreference]`: iOS 27's
+    /// CarPlayApp calls it, its CarKit lacks it, and it crashes on every connect (an Apple bug,
+    /// #831). The shim adds the method only where the class lacks it.
+    pub shim: bool,
 }
 
-/// Whether an iPhone on this runtime (`com.apple.CoreSimulator.SimRuntime.iOS-26-5`) can show
-/// CarPlay. iOS 27 runtimes render it black (Apple: "iOS Simulator is not supported for CarPlay").
-pub fn runtime_supports(runtime_id: &str) -> Result<(), String> {
+/// How an iPhone on this runtime (`com.apple.CoreSimulator.SimRuntime.iOS-26-5`) shows CarPlay:
+/// iOS 26 and earlier at 800×480 as Simulator.app did; iOS 27 and later at TVOut's 720×480 with
+/// the CarPlayApp shim.
+pub fn plan(runtime_id: &str) -> Result<Plan, String> {
     let name = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
     let version = name.strip_prefix("iOS-").ok_or_else(|| format!("CarPlay needs an iOS runtime; `{runtime_id}` isn't one"))?;
     let major: u32 =
         version.split('-').next().and_then(|m| m.parse().ok()).ok_or_else(|| format!("can't read the iOS version of `{runtime_id}`"))?;
-    if major >= 27 {
-        return Err(unsupported_message(major));
-    }
-    Ok(())
+    Ok(if major >= 27 {
+        Plan { width: IOS27_WIDTH, height: HEIGHT, shim: true }
+    } else {
+        Plan { width: WIDTH, height: HEIGHT, shim: false }
+    })
+}
+
+/// Whether an iPhone on this runtime can show CarPlay: any iOS runtime ([`plan`]).
+pub fn runtime_supports(runtime_id: &str) -> Result<(), String> {
+    plan(runtime_id).map(|_| ())
 }
 
 #[cfg(test)]
@@ -59,7 +80,7 @@ mod tests {
 
     #[test]
     fn config_turns_the_car_display_on_and_off() {
-        let on = config_plist(true);
+        let on = config_plist(Some((WIDTH, HEIGHT)));
         assert!(on.starts_with("<?xml"));
         assert!(on.contains("<key>stark</key>\n\t<true/>"));
         assert!(on.contains("<key>width</key>\n\t<integer>800</integer>"));
@@ -67,7 +88,8 @@ mod tests {
         assert!(on.contains("<key>scale</key>\n\t<real>2.0</real>"));
         assert!(on.contains("<key>hasTouchScreen</key>\n\t<true/>"));
         assert!(on.contains("<key>protocols</key>\n\t<array/>"));
-        let off = config_plist(false);
+        let off = config_plist(None);
+        assert!(config_plist(Some((720, 480))).contains("<key>width</key>\n\t<integer>720</integer>"));
         assert!(off.contains("<key>stark</key>\n\t<integer>0</integer>") && !off.contains("width"));
         // Keys of a plist dict are written sorted, as PropertyListSerialization does.
         let keys: Vec<&str> = on.lines().filter_map(|l| l.trim().strip_prefix("<key>")?.strip_suffix("</key>")).collect();
@@ -77,24 +99,16 @@ mod tests {
     }
 
     #[test]
-    fn only_ios_26_and_earlier_runtimes_show_carplay() {
+    fn ios_27_gets_tvouts_mode_and_the_shim() {
         let rt = "com.apple.CoreSimulator.SimRuntime.";
-        assert_eq!(runtime_supports(&format!("{rt}iOS-26-5")), Ok(()));
-        assert_eq!(runtime_supports(&format!("{rt}iOS-18-6")), Ok(()));
-        assert!(runtime_supports(&format!("{rt}iOS-27-0")).expect_err("27").contains("iOS 27"));
-        assert_eq!(runtime_supports(&format!("{rt}iOS-27-2-iPhone19-4")), Err(unsupported_message(27)));
-        assert!(runtime_supports(&format!("{rt}watchOS-26-0")).expect_err("watch").contains("needs an iOS runtime"));
-        assert!(runtime_supports(&format!("{rt}iOS-x")).is_err());
-    }
-
-    #[test]
-    fn the_refusal_points_at_ios_26_and_the_issue() {
-        assert_eq!(
-            unsupported_message(27),
-            "CarPlay isn't supported on iOS 27 simulator runtimes (Apple renders it black); use an iOS 26 runtime \
-             (kaeawc/simee#441 tracks whether Apple restores it; scripts/bench/carplay-check.sh re-checks each Xcode release)"
-        );
-        let err = runtime_supports("com.apple.CoreSimulator.SimRuntime.iOS-27-0").expect_err("27");
-        assert!(err.contains("use an iOS 26 runtime") && err.contains("#441"));
+        let plain = Plan { width: 800, height: 480, shim: false };
+        assert_eq!(plan(&format!("{rt}iOS-26-5")), Ok(plain));
+        assert_eq!(plan(&format!("{rt}iOS-18-6")), Ok(plain));
+        let shimmed = Plan { width: 720, height: 480, shim: true };
+        assert_eq!(plan(&format!("{rt}iOS-27-0")), Ok(shimmed));
+        assert_eq!(plan(&format!("{rt}iOS-27-2-iPhone19-4")), Ok(shimmed));
+        assert_eq!(runtime_supports(&format!("{rt}iOS-27-2")), Ok(()));
+        assert!(plan(&format!("{rt}watchOS-26-0")).expect_err("watch").contains("needs an iOS runtime"));
+        assert!(plan(&format!("{rt}iOS-x")).is_err());
     }
 }

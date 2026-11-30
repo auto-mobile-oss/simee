@@ -57,7 +57,7 @@ pub mod flags {
     pub const USE_EGL: u64 = 1 << 0;
     pub const USE_GLES: u64 = 1 << 4;
     pub const USE_VK: u64 = 1 << 5;
-    /// Host-visible blobs allocated so they can be exported as fds ([`Renderer::export_blob`]):
+    /// Host-visible blobs allocated so they can be exported as fds (`Renderer::export_blob`):
     /// what a frontend in another process needs to map them into its guest.
     pub const USE_EXTERNAL_BLOB: u64 = 1 << 6;
     /// Host-visible blobs from system memory (shm) rather than the Vulkan driver.
@@ -467,7 +467,7 @@ pub fn bundled_deps(lib64: &Path, root: &str) -> Vec<PathBuf> {
 }
 
 /// What [`Renderer::load`] loads before the backend, in order: the backend's bundled
-/// dependencies, then each library it `dlopen`s by bare name ([`DLOPENED`]) with its own.
+/// dependencies, then each library it `dlopen`s by bare name (`DLOPENED`) with its own.
 pub fn preloads(lib64: &Path) -> Vec<PathBuf> {
     let mut out = bundled_deps(lib64, BACKEND);
     for name in DLOPENED.iter().filter(|n| lib64.join(n).is_file()) {
@@ -1126,7 +1126,7 @@ impl Renderer {
 
     /// Whether frames can be read back from the Vulkan image without a GL backend, so the
     /// renderer may run without one. Checked before init. On macOS that takes the direct Vulkan
-    /// readback ([`VkRead`]), which this build must have in the expected shape (the exported read
+    /// readback (`VkRead`), which this build must have in the expected shape (the exported read
     /// aborts there without GL). On Linux the exported `FrameBuffer::readColorBuffer` reads the
     /// Vulkan image when there is no GL (SDK 37.3, `renderer_caps -vulkan-only`: byte-exact).
     pub fn can_read_vulkan_directly(&self) -> bool {
@@ -1157,7 +1157,7 @@ impl Renderer {
 
     /// The display was told of a post of `width` x `height`: the buffer posted last is noted with
     /// that size, and returned. Call it where the post is noticed (the post callback, the post
-    /// ticker's probe), so [`Renderer::last_posted_surface`] copies a buffer only at the size it
+    /// ticker's probe), so `Renderer::last_posted_surface` copies a buffer only at the size it
     /// was posted at.
     pub fn note_post(&self, width: u32, height: u32) -> Result<u32> {
         let cb = self.last_posted_color_buffer()?;
@@ -1180,7 +1180,7 @@ impl Renderer {
     /// copied to host memory, uploaded into the GL texture, and read back again, under the
     /// FrameBuffer lock the guest's render threads need (the renderer's own readbacks, the post
     /// callback and `getScreenshot`, skip the sync and return stale pixels). The direct path
-    /// ([`VkRead`]) reads the Vulkan image once, without that lock. It is used once its first
+    /// (`VkRead`) reads the Vulkan image once, without that lock. It is used once its first
     /// frames that could show a difference (some red/blue difference, not vertically symmetric)
     /// match the exported path's byte for byte, and never if they don't (`EMU_READBACK=gl` turns
     /// it off).
@@ -1460,7 +1460,7 @@ struct MetalPath {
 #[cfg(target_os = "macos")]
 impl Renderer {
     /// Whether this renderer build has the Metal handle of its color buffers in the expected
-    /// shape (the private `getColorBufferMetalMemoryHandle`, found as [`VkRead`] is), so
+    /// shape (the private `getColorBufferMetalMemoryHandle`, found as `VkRead` is), so
     /// [`Renderer::last_posted_surface`] can work.
     pub fn can_present_metal(&self) -> bool {
         private_vk_member(self.handle, &self.backend, COLOR_BUFFER_METAL).is_some()

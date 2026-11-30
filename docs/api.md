@@ -1,6 +1,6 @@
 # simee API reference
 
-Generated from `simee call help`. Transport: unix socket, one JSON request per line, one JSON response per line.
+Generated from `simee call help`. Transport: a unix socket (a named pipe on Windows, see [Transport](#transport)), one JSON request per line, one JSON response per line.
 
 ```text
 → {"id": 1, "method": "tap", "params": {"device": "booted", "x": 600, "y": 1300}}
@@ -10,6 +10,56 @@ Generated from `simee call help`. Transport: unix socket, one JSON request per l
 A connection may send any number of requests, each answered before the next is read; keep one open
 rather than connecting per call. Large results (a base64 `screenshot`) are written as one line
 straight from the result, so read up to the newline before parsing.
+
+## Transport
+
+The JSON lines above, and the binary replies below, are the same on every host; what carries them
+is not.
+
+- **macOS and Linux:** a unix socket, `$SIMEE_SOCKET` or `$TMPDIR/simee.sock`. A socket file left by
+  a server that died is replaced when nothing listens on it. A socket's path holds at most 103 bytes
+  on macOS and 107 on Linux (`sockaddr_un`): a longer one is refused before anything starts, by
+  `simee serve`, the desktop and every client alike, with its length, the limit and a shorter path
+  to use (#725).
+- **Windows** (#246): a named pipe, `\\.\pipe\simee-<sid>`, named for the account's SID (two
+  accounts never share a name, whatever their user names). `SIMEE_SOCKET` and `--socket` take a
+  pipe path (`\\.\pipe\work`) or a bare name (`work`); a file path is refused, with the forms that
+  are accepted. A pipe has no file, so a server that exits leaves nothing behind, and a second
+  `simee serve` on a name in use fails instead of replacing it. `simee mcp` over stdio runs the
+  methods in its own process and uses no pipe.
+
+**Who can connect on Windows.** The server creates its pipe with an access list of one entry: full
+access for the account that started it, and none for anyone else, the administrators and the
+system included. Another user of the machine is refused when they open the pipe, and the pipe
+refuses clients from other machines. `cargo test -p simee --test transport` reads the list back
+from a live pipe with `GetSecurityInfo` (CI's Windows job runs it).
+
+**Whose server answers on Windows.** Pipe names are global, so another account could create
+`\\.\pipe\simee-<your sid>` before your server starts. Every client (`simee call`, the CLI's
+forwarding, `sim_api::Client`) therefore does two things when it connects, before it sends a byte:
+it opens its end at `SECURITY_IDENTIFICATION`, so a server can see who connected but a token it
+gets by impersonating the client can't open anything; and it checks that the process serving the
+pipe runs as the same account as the client, and that the pipe's owner (`GetSecurityInfo`,
+`OWNER_SECURITY_INFORMATION`, on the client handle) is that account too, and refuses it otherwise
+(`PermissionDenied`, naming both SIDs). The server sets the owner in the pipe's security descriptor
+when it creates it (an elevated token's default owner would be the Administrators group), so the
+owner check holds even if Windows reports another process as the server (#644). A test has a server impersonate a client and fails to
+open a file with the token, where a default-level client lets it. A test makes a pipe owned by the
+Administrators group, the nearest to another account's pipe a runner allows (it needs an
+elevated token, which CI's runner has, and skips otherwise), and the client refuses it. Not
+tested: a server run by a second account, which needs a second account. What is left is a squatter running as the
+same account, which can do anything the account can; and a squatter that holds the name makes
+`simee serve` fail to bind (`AddrInUse`), the same as any name in use.
+
+Why a pipe, not loopback TCP with a token file: the kernel checks a pipe's caller against its
+access list, so the server keeps no secret and no port, and no other account can even open
+the endpoint. A TCP port is open to every local user and rests on a token file's permissions
+(and on a handshake line the protocol doesn't have). What a pipe does not give: a read or write
+deadline (the CLI's handshake bounds its own wait with a thread, which a wedged server leaves
+blocked until the process ends) or a half-close.
+
+Not covered on Windows yet: the server cannot drain on Ctrl-C (#245's console events), so Ctrl-C
+ends it at once, and `simee mcp --http` likewise has no drain.
 
 **Per-call overhead** (#202). Measured with `cargo run --release -p simee-api --example api_overhead --
 before=<old simee> after=target/release/simee`: a private `simee serve` and `simee mcp` per binary,
@@ -36,8 +86,8 @@ rounds interleaved, the median of 5 (Apple M3 Max, 16 cores, 2026-11-27, host lo
 
 **Binary replies.** A request may add `"binary": true` to take a result's bytes raw instead of as
 base64 in the line (a local client that wants the PNG skips the base64 encode, the JSON escaping and
-a third more bytes on the socket). When the result has a bytes field (today `screenshot`'s `png`
-without `path`), the response line carries `"binary": <len>`, the field holds `{"binary": <len>}`,
+a third more bytes on the socket). When the result has a bytes field (today `screenshot`'s `png`, or
+`jpeg` with `format: "jpeg"`, without `path`), the response line carries `"binary": <len>`, the field holds `{"binary": <len>}`,
 and exactly `<len>` raw bytes follow the newline before the next response:
 
 ```text
@@ -82,13 +132,15 @@ server's HID client outlives the command). The output is byte for byte the same.
   altogether. Running here costs several times more per call (screenshot 150 ms instead of 30 ms,
   tap 316 ms instead of 78 ms, measured), so a farm can see or forbid it: `--verbose` (or
   `SIMEE_VERBOSE=1`) prints where each command ran and why the server wasn't used
-  (`simee: `tap` runs in this process: the server on … can't be used: the server is another build
-  or environment: …`), and `SIMEE_REQUIRE_SERVER=1` makes such a command fail with that reason
-  instead of running here (methods that never forward still run here).
+  (`simee: `tap` runs in this process: no simee server at <path> (from SIMEE_SOCKET): …`, or `the
+  server on … can't be used: the server is another build or environment: …`), and `SIMEE_REQUIRE_SERVER=1` makes such a command fail with that reason
+  instead of running here (methods that never forward still run here). `simee call`, which always
+  needs a server, answers a missing or dead socket with the path tried, whether it came from
+  `--socket`, `SIMEE_SOCKET` or the default, and the `simee serve` command for that same path.
 - **Never forwarded** (`sim_api::IN_CALLER`): `boot` and `boot_many` (on Android both start `emu` as a child of the
   calling process; on a server it would be the server's child, in its process group, killed by
-  Ctrl-C on `simee serve` and never reaped), `network_shape`, `network_state`, `network_flows`,
-  `network_clear` (the shaping proxy is a thread of the process that starts it),
+  Ctrl-C on `simee serve` and never reaped), `network_shape`, `network_state`, `network_flows`, `network_har`,
+  `network_inspect`, `network_clear` (the shaping proxy is a thread of the process that starts it),
   `audio_capture_start`, `audio_capture_stop`, `audio_mute` and `audio_state` (a capture or mute is
   a helper process its caller owns). These always run in the caller, and need no handshake.
 
@@ -115,56 +167,82 @@ or 143 too.
 
 Relative `path` arguments (`screenshot`, `install`) are made absolute before they are sent.
 
-`device` is a UDID (an Android device's UDID is its AVD name), an exact name, or `booted` (the default: the only running device). It is resolved across both platforms; pass `platform` (`ios` or `android`) to look at one. Parameters ending in `?` are optional.
+`device` is a UDID (an Android device's UDID is its AVD name), an exact name, an Android adb serial (`emulator-5554`: the running AVD whose console port it names; an unknown serial's error lists the running ones), or `booted` (the default: the only running device). It is resolved across both platforms; pass `platform` (`ios` or `android`) to look at one. Parameters ending in `?` are optional.
+
+`bundle_id` names an app on both platforms: on Android it is the package name (`com.android.settings`). Android devices also take it as `package`, the name adb, `dumpsys` and the `mem_*` replies use, on every method that reads `bundle_id`; giving both is refused. A call on an Android device that is missing `bundle_id` says so in its error (#802). iOS devices take `bundle_id` only.
 
 `set` (iOS: every method that reaches a simulator or the simulator service, as each one's parameters say) is the CoreSimulator device set to work in: the directory of simulators `simctl --set` takes, absolute (#409). `create` makes the directory; every other method refuses one that doesn't exist. A set is named by its real directory (symlinks resolved, `.` and `..` applied), so its spellings are one set. Without it the set is `$SIMEE_IOS_DEVICE_SET`'s, else the default set (`~/Library/Developer/CoreSimulator/Devices`, Simulator.app's); `""` is the default set whatever the environment says. The CLI always sends its own: `--set`, else its `SIMEE_IOS_DEVICE_SET`, else `""`. Simulator.app opens a window for each device of the default set that boots and never for another set's, so a device created and booted in a set of its own runs headless. A device is found only in the set the call names. A device a camera source follows (`device:<name>`) is found in the environment's set, so `camera_link` (and `boot`'s `camera_back` / `camera_front`) refuses a `device:` source from a call on another set.
 
-**Platforms** says whose devices a method works on. Calling a method on a device of another platform fails with the platforms it does work on, e.g. `` `status_bar` isn't available on Android devices (it works on iOS) ``. Every device in a result carries `platform`, `form_factor` and `sub_platform`.
+**Platforms** says whose devices a method works on. Calling a method on a device of another platform fails with the platforms it does work on, e.g. `` `status_bar` isn't available on Android devices (it works on iOS) ``. Every device in a result carries `platform`, `form_factor` and `sub_platform`, and `runner`: which emulator runs a booted Android device, `"simee"` (simee's `emu`, from `emulator=simee` in its running-instance file) or `"stock"` (the SDK's emulator); `null` for a device that isn't running and for iOS.
 
 | Method | Platforms | Parameters | Description |
 | --- | --- | --- | --- |
 | `help` | Android, iOS | — | List methods with the platforms each supports |
 | `identity` | Android, iOS | — | This process's build, executable and environment (hashed): the CLI forwards a command to a server only when they match its own |
 | `host` | Android, iOS | — | Host health, sampled without forking (`simee-host`): load averages and CPU count; memory pressure (macOS: the kernel's `kern.memorystatus_vm_pressure_level` and `kern.memorystatus_level`; Linux: MemAvailable and PSI, `psi` null when the kernel has it off) and swap; free disk on the data volume; thermal (macOS: `NSProcessInfo.thermalState`; Linux: thermal zones with trip margins, the cpufreq cap, Intel throttle counters; `available: false` and null fields when a host has none); power (source, battery charge, charging, time remaining, Low Power Mode or the ACPI platform profile, cpufreq governor; the macOS energy mode is unavailable because only `pmset` reads it); 1/5/15-minute averages from a 1 s ring (including samples spent in each thermal state and throttle events); the load trend; and a verdict (`admit`, `hold`, `backoff`) with `reason` (the deciding signal) and `reasons` (every signal, each prefixed `load:`, `memory:`, `thermal:` or `power:`). Thermal `serious` holds and `critical` backs off; on battery or Low Power Mode holds, and under 20% charge on battery backs off; thresholds (load 1.5 per CPU, 8 GiB hold, 4 GiB backoff) are spectra's, with memory judged by the kernel's level on macOS. A CLI call has one sample; a server (`simee serve`) keeps the history while something reads it: the sampler runs only while `host`, `devices_usage`, an admission check or the desktop's panel read it, and parks 60 s after the last read (an idle server samples nothing). A read on a parked sampler takes one sample at once (two, 250 ms apart, on a Linux host that counts throttle events, so a throttled host holds on its first check) and starts the history over, so the averages cover only the time since, and `history_note` says so (set while under 15 minutes of history; the verdict then rests on the newest sample and the kernel's own load average) |
-| `devices_usage` | Android, iOS | iOS: set? | Which running devices load the host, from the same 1 s sampler as `host` and without forking (`simee-host`'s `usage`; one libproc pass over the process table per sample, about 0.7 ms with ~1300 host processes): each device's processes are an iOS simulator's `launchd_sim` tree (its UDID from the `launchd_bootstrap.plist` path), a simee `emu` started for an AVD with its children, or a stock emulator's `qemu-system-*` that names an AVD, runs from the SDK's `emulator/qemu/` or has an `emulator` launcher above it (with its children and launchers; a bare qemu from colima or lima is not a device). Each row has `id` (UDID or AVD name), `name`, `platform`, `form_factor`, `sub_platform`, `kind` (`simulator`, `emu`, `emulator`), `pid` (the root), `pids`, `cpu_pct` (percent of one core, `{"1s", "1m"}`, from cumulative CPU-time deltas: a call never sleeps to measure), `resident_bytes`, `footprint_bytes` (Activity Monitor's Memory: compressed and swapped pages included; libproc has no per-process compressed size), `disk_read_bytes_per_s` and `disk_write_bytes_per_s`, and `energy_w` (watts from the kernel's per-process energy counter; null where it has none, and 0 in a macOS VM, whose counters stay at zero); rows are costliest first (1-minute CPU, then footprint). `simee` is simee's own processes (`simee` serve/CLI/MCP, `simee-desktop`, an `emu` that runs no AVD, and what they started that isn't a device); `host` has `cpus`, `cpu_pct` (busy, percent of one core), `memory_total_bytes`, the devices' totals and `devices_share_pct` / `simee_share_pct` of the busy CPU. A pid is one process only with its start time: a reused pid is a new process, and one that started since the last sample counts whole. A device younger than a minute is rated over its life; `window_s` says what the windows span. The first call after the sampler starts (a CLI call, the first read of a `simee serve`, or the first after it parked) waits for the second sample; macOS only (`available: false` elsewhere) |
+| `devices_usage` | Android, iOS | iOS: set? | Which running devices load the host, from the same 1 s sampler as `host` and without forking (`simee-host`'s `usage`; one libproc pass over the process table per sample, about 0.7 ms with ~1300 host processes): each device's processes are an iOS simulator's `launchd_sim` tree (its UDID from the `launchd_bootstrap.plist` path), a simee `emu` started for an AVD with its children, or a stock emulator's `qemu-system-*` that names an AVD, runs from the SDK's `emulator/qemu/` or has an `emulator` launcher above it (with its children and launchers; a bare qemu from colima or lima is not a device). Each row has `id` (UDID or AVD name), `name`, `platform`, `form_factor`, `sub_platform`, `kind` (`simulator`, `emu`, `emulator`), `pid` (the root), `pids`, `cpu_pct` (percent of one core, `{"1s", "1m"}`, from cumulative CPU-time deltas: a call never sleeps to measure), `resident_bytes`, `footprint_bytes` (Activity Monitor's Memory: compressed and swapped pages included; libproc has no per-process compressed size; an `emu` row counts its guest RAM once, since macOS counts a resident guest page for the host's mapping and again for the VM's: it is the footprint less `guest_ram_resident_bytes`, which emu's console `memory resident` measures, and `host.devices_footprint_bytes` follows; `guest_ram_resident_bytes` is null when unmeasured, and then `footprint_bytes` is as read; a simulator row, once the macOS sampler measures it (#1101, not yet: the sampler is a seam), counts the regions its processes share with other devices' (the dyld shared cache, runtime frameworks) once on the host: `footprint_bytes` is its `private_bytes` plus an equal share of each region it uses, so the rows add up to the host's total, and `shared_bytes` is its whole use of them; unmeasured, it is as read), `disk_read_bytes_per_s` and `disk_write_bytes_per_s`, and `energy_w` (watts from the kernel's per-process energy counter; null where it has none, and 0 in a macOS VM, whose counters stay at zero); rows are costliest first (1-minute CPU, then footprint). `simee` is simee's own processes (`simee` serve/CLI/MCP, `simee-desktop`, an `emu` that runs no AVD, and what they started that isn't a device); `host` has `cpus`, `cpu_pct` (busy, percent of one core), `memory_total_bytes`, the devices' totals and `devices_share_pct` / `simee_share_pct` of the busy CPU. A pid is one process only with its start time: a reused pid is a new process, and one that started since the last sample counts whole. A device younger than a minute is rated over its life; `window_s` says what the windows span. The first call after the sampler starts (a CLI call, the first read of a `simee serve`, or the first after it parked) waits for the second sample; macOS only (`available: false` elsewhere) |
 | `form_factors` | Android, iOS | platform?, form_factor? | Every form factor on every platform: sub-platform, inputs and reference profile, or why it's unsupported |
 | `devices` | Android, iOS | booted?, platform?(android\|ios), form_factor?; iOS: set? | List devices with their platform, form factor and sub-platform |
 | `runtimes` | Android, iOS | platform?; iOS: set? | List installed runtimes (Android: system images) |
+| `tooling_inventory` | Android | kind?(system_image\|renderer\|sdk_emulator\|platform_tools\|downloads\|avd\|orphan_avd_dir\|golden), sizes?(true) | What the Android tools take on this host, changing nothing (#859, part of [#834](https://github.com/kaeawc/simee/issues/834)). Items, each with `kind`, `id` (an SDK package path such as `system-images;android-36;google_apis;arm64-v8a`, an AVD's name, a golden's directory), `path`, `revision`, `bytes` (allocated, so a sparse image counts what it takes, but not de-duplicated across APFS clones: a golden and the AVDs cloned from it each count the shared blocks in full, so `bytes` and `totals` overstate what deleting frees; skipped with `sizes: false`), `last_used_unix`, `referenced_by` (`{kind, id, home}` of the AVDs and goldens that name it, and of running emulators whose AVD sits in no scanned home, as `running_avd`), `in_use` (a running emulator uses it, or for `platform_tools` an adb, server or client, runs from it, found by the executable's path, symlinks resolved (`proc_pidpath` on macOS, `/proc/<pid>/exe` on Linux; an adb server's argv[0] is the bare word `adb`); `null` when simee can't tell: the host's processes can't be listed, or an adb's path can't be read), `in_use_by` (adb serials, or the lock file held), `installed_by` (`sdkmanager` when the package has `package.xml`, `simee` when it has only the archive's `source.properties`) and `managed` (whether later `tooling_*` methods may change it). Kinds: `system_image`; `renderer` (each revision under `<sdk>/simee/renderer/`, with `loaded`; all count as in use while a simee emu runs, since emu doesn't yet record which it loaded); `sdk_emulator` (the SDK's own `emulator` package, with `loaded`: emu prefers its `lib64`; listed, never managed); `platform_tools`; `downloads` (`<sdk>/.downloads`, with `entries` and `partial` archives); and in every known AVD home, `avd` (with `home` and `image`; the user's own, so never `managed`), `orphan_avd_dir` (a `.avd` directory no `.ini` points at, with `empty`) and `golden` (with `image` and `image_installed`; in use while its build lock is held; nothing marks a clone from it in progress, though the AVD being cloned into reads as in use). Known homes are this process's (`ANDROID_AVD_HOME` or the default) and those in the registry (`avd_homes`, each with `sources` and `exists`): `<state dir>/tooling/registry.json`, to which `create`, `clone` and `import` add the AVD home (or the iOS device set they named); the inventory only reads it. A registry file that doesn't parse is reported as `registry_note` and its homes aren't scanned; the next write keeps it as `registry.json.corrupt-<unix time>` before starting a new one (only a parse error does that: an I/O error is returned and the file is left alone), and any such kept files are listed in `registry_note` too, to merge back. A stock emulator 36.x writes no `pid_<pid>.ini` (37.x writes one only while its gRPC service runs, #927), so one running from a home no scan covers can't be seen: while a process named `qemu-system-*` or `emulator` runs that didn't advertise itself in a `pid_<pid>.ini` (simee's own emu, run as `emulator` through `scripts/sdk-shim.sh`, does), or where the host's processes can't be listed (Windows, no `ps`; `stock_emulators_running` is then `null`), a system image that would read idle reads `in_use: null` with a note. A cleanup must re-check for running emulators right before it deletes, never trust an earlier `in_use: false`. Also `sdk_root`, `renderer_lib64` (the `lib64` emu loads), `running`, `totals` per kind and `bytes` |
+| `tooling_check` | Android | platform?(android), channel?(stable\|beta\|dev\|canary), refresh?, offline? | Which installed Android packages have a newer revision in Google's SDK manifests (#860, part of [#834](https://github.com/kaeawc/simee/issues/834)): system images, `platform-tools` and simee's renderer (compared with the `emulator` package's newest revision; the SDK's own `emulator` package is sdkmanager's and isn't checked). Each item has `installed`, `status` (`update`, `up_to_date`, `ahead` or `unknown`), `channel` and `channel_from`, `newest` (`revision`, `channel`, `archive_bytes`), the `license` id, a `reason` when it can't say, and `pinned`. A package is compared with the newest revision in the channel it was installed from and the more conservative ones: simee records the channel in `.simee-install.json` inside a package it stages, and a package without that record (sdkmanager's, or older) follows `channel` (default `stable`). An install newer than anything in its channels is `ahead`, never an update to a lower revision. A package no cached or fetched manifest lists, or whose installed revision can't be read, is `unknown`, never up to date. It reads the manifest cache (a day) and fetches a manifest older than that, never an archive; `refresh` fetches them all again, `offline` reads the cache only and never touches the network. `manifests` give each source's cache age, `errors` what couldn't be read, `stale` and `stale_reason` that the answer rests on old or missing manifests. The result's updates are kept in `<state dir>/tooling/last-check.json` for the CLI's hint (`simee tooling list` prints a line to stderr when the last check found updates not pinned). `simee serve` (only it: not `simee mcp`, and not a server a test starts) starts one checker per process, which runs once a day from the manifest cache alone (`offline`, no network) and only reports (`SIMEE_TOOLING_CHECK=off` stops it). `simee tooling check` prints each package's channel and whether it came from the install record or `--channel`. The method can fetch, so MCP runs it as a task. It is read-only and open-world (it fetches Google's manifests). The Apple tools come with [#865](https://github.com/kaeawc/simee/issues/865) |
+| `tooling_policy` | Android | download?(ask\|auto\|never), apply?(ask\|auto\|never), delete?(ask\|auto\|never), window?, lock?, snapshot_lock? | The approval policy for simee's tooling updates and cleanup (#863, part of [#834](https://github.com/kaeawc/simee/issues/834)), kept in `<state dir>/tooling.json`. Three action classes, each `ask` (a person says yes: the CLI prompt or `--yes`, the MCP confirmation, `confirm: true`; the default), `auto` (no prompt) or `never` (refused, with what would have happened). `auto` is conservative: it takes effect only for a package a **lock file** names at exactly the revision in question, so with no usable lock file (`<state dir>/tooling/simee-tooling.lock`, or the `lock` path) a class set to `auto` still asks, and `effective` says so. An `apply` is auto only while no device uses its target, or inside `window` (`HH:MM-HH:MM`, local time, may wrap midnight; `none` clears it); a `delete` only for what nothing references or uses and the lock doesn't name; a pinned package is never downloaded, applied or deleted, in any mode. The lock is JSON, `{"version": 1, "packages": [{"id", "revision", "sha1"?}]}` with exact revisions (no ranges, no `latest`) and the ids `tooling_inventory` reports for system images, `platform-tools` and `simee-renderer`; `snapshot_lock: true` writes one from what is installed and never overwrites an existing file, even one written between the check and the write (a lock records what the hosts agreed on); naming a `lock` that doesn't parse is refused. With no parameters it only reads: `policy`, `effective` (what each class does now), `lock` (`path`, `packages`, `error`, and `drift`: each locked package that is `missing`, `different` or `unknown` against what is installed, which `tooling_check` will report too), `pins`. A `tooling.json` that doesn't parse is reported as `state_error`, never overwritten, and everything asks. `lock` must be an absolute path (the CLI makes it one). The MCP server confirms every call that may loosen the policy (a class set to anything but `never`, a window other than `none`, a `lock`, `snapshot_lock`, and `tooling_pin` with `unpin`), and a read-only client can set nothing. `tooling_stage` and `tooling_apply` (#862) consult it; a download byte budget isn't built yet (a stage is refused only for lack of disk space), and delete rules by age come with `tooling_cleanup` (#864) |
+| `tooling_pin` | Android | item?, unpin? | Hold an installed package back from updates and cleanup (#863): a system image's id, `platform-tools` or `simee-renderer` (the renderer's package, not one revision). The SDK's own `emulator` package isn't managed, so isn't pinned. `unpin` releases it (also when it is no longer installed); with no `item` it lists the pins. Returns `pins`, and for a change `item`, `pinned` and `changed` |
+| `tooling_stage` | Android | platform?(android), items?, channel?(stable\|beta\|dev\|canary), confirm? | Download, verify and unpack the newest revision of installed packages that `tooling_check` finds an update for (#862, part of [#834](https://github.com/kaeawc/simee/issues/834)), into `<sdk>/.downloads/staged/<package>/<revision>/`, on the SDK's own volume so the later switch is a rename; the installed package isn't touched. `items` names packages by the ids `tooling_inventory` gives (default: every one with an update); the SDK's own `emulator` package can't be named. Goes through the policy's `download` class: a pin or `never` refuses even with a yes, `ask` (the default) returns `needs_confirmation` and does nothing until the call repeats with `confirm: true` (the CLI prompt or `--yes`; MCP's confirmation, after which the tool runs with it set), `auto` runs only for a revision the lock file names. It refuses, with the numbers, when the SDK's volume lacks room: the archive, its unpacked copy (estimated at twice the archive; system images are mostly holes on disk) and 512 MiB of margin (`sim_core::tooling_apply::space_needed`). A complete stage of the same archive is reused and a partial download resumes. Result: `results`, one per package with `status` (`staged`, `needs_confirmation`, `refused`, `skipped`, `failed`, `cancelled`) and `reason`; `needs_confirmation` at the top says whether anything waits for a yes. `simee-renderer` has no staged form (it keeps its revisions side by side): `tooling_apply` fetches it. A long call: progress per step, and a cancel kills the download in flight (the partial file stays). Open-world (it fetches Google's archives) |
+| `tooling_apply` | Android | platform?(android), items?, when?(now\|idle), wait_secs?, confirm? | Switch staged packages in (#862): the installed copy moves to `<sdk>/simee/previous/<package>/` as the package's one rollback copy (kept until the next good apply of the package, or 7 days), the stage moves into place, both by rename with every move undone if one fails, and the switch is recorded in `<state dir>/tooling/history.jsonl` (`who`: `api`, or `policy` when `auto` ran it). `items` defaults to every staged package. Never a downgrade: a stage whose revision isn't newer than the installed one, or one that can't be compared, is `skipped` (`tooling_rollback` is the way back). Goes through the policy's `apply` class (a pin or `never` refuses; `auto` only while no device uses the target or inside the maintenance window, and only for a revision the lock names). A target a running device uses is `busy` with `in_use_by`, never touched, though a rename would let it succeed: a device that reboots mid-run must boot the image it booted before. `when: "idle"` waits instead, for up to `wait_secs` (default 3600, at most 86400), polling the inventory, and a cancel ends the wait; a person is asked before a wait starts, not after it. A target nothing can be said about (`in_use: null`, as `platform-tools`) is `unknown_use` for `when: "idle"` and switches under `now` once the policy or a person said yes. In-use is read right before the switch; a device that boots in the instant between that read and the rename isn't seen. Naming `simee-renderer` fetches the newest renderer revision and switches `current` in one step, through both the `download` and `apply` classes, any running emu counting as in use. Results say what a system image switch means: the AVDs on it keep their userdata and the next boot runs Android's post-upgrade work (its cost under emu is not yet measured), and the golden is rebuilt on the next `create` |
+| `tooling_rollback` | Android | platform?(android), item, when?(now\|idle), wait_secs?, confirm? | Restore a package's rollback copy (#862): the replaced revision comes back, the installed one becomes the rollback copy in turn (so a rollback can be undone), recorded in the history. The same `apply` class, pin, in-use and `when: "idle"` rules as `tooling_apply`; `auto` runs it only when the lock names the revision restored. `simee-renderer` repoints the renderer's `current` at its rollback copy. `no_rollback_copy` when nothing was replaced, or the copy is past its 7 days: it is then refused (`aged_out`) and pruned, even if no prune has run since. Open-world is `tooling_stage` and `tooling_apply` (naming the renderer fetches its archive) |
 | `device_types` | Android, iOS | platform?; iOS: set? | List device types. Android: the hardware a new AVD follows (phone and tablet, the foldables pixel_fold and surface_duo, and the SDK definitions for Wear OS, TV, Automotive and Android XR's headset and glasses), each with its screen, the scale its dpi over 160; `create` takes its form factor, and a foldable's identifier as `device` |
-| `create` | Android, iOS | name, platform?(ios\|android), form_factor?, admission?(ignore\|refuse); iOS: device_type, runtime, set?; Android: system_image, device?(pixel_fold\|surface_duo) | Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails fast, creating nothing, unless the verdict is admit |
+| `create` | Android, iOS | name, platform?(ios\|android), form_factor?, admission?(ignore\|refuse); iOS: device_type, runtime, profile?(slim\|automobile), set?; Android: system_image, device?(pixel_fold\|surface_duo) | Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), `false` when nothing was written (iOS 18.0, whose launchd doesn't read that file, or a failed write, also `preset_error`) and `null` on runtimes not measured (iOS 18.1 to 18.5, iOS 17 and older, tvOS, watchOS, xrOS), where the file is written but `boot` with the profile applies it for certain). Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails fast, creating nothing, unless the verdict is admit |
 | `delete` | Android, iOS | device; iOS: set? | Delete a device |
-| `boot` | Android, iOS | device, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), set?; Android: audio?(false), camera_back?, camera_front? | Boot and wait until finished (iOS: env is the device launchd's environment, shaped injects the network shaper; settle also waits up to settle_timeout_s (600) until the device's processes use under settle_cpu_pct (10) % of a core for settle_window_s (10) s (settle_foreground, the default: counting only foreground-QoS CPU) and returns the timings with cpu_pct, foreground_cpu_pct, background_cpu_pct and cpu_s (CPU-seconds the tree used since the boot; for a device already booted, since the first sample), settled false if it ran out of time; profile turns off a named set of daemons (written before the boot of a shut-down device, so they never start); Android: starts emu and waits for sys.boot_completed, silent unless audio, which plays the device on the host's default output; camera_back and camera_front link a camera source first, as camera_link does, saved for later boots too). Returns `admission`, what the device would do to the host (as `admission_check`; nothing for one already booted): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait waits until it is (at most admission_timeout_s, 600) and returns `pacing` |
-| `boot_many` | Android, iOS | devices, concurrency?, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?("slim"), set?; Android: first_port?(5554) | Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, and the time until all were done. Android: each on its own console port from first_port up. Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason |
+| `boot` | Android, iOS | device, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim\|automobile), set?; Android: audio?(false), camera_back?, camera_front? | Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s) |
+| `boot_many` | Android, iOS | devices, concurrency?, timeout_s?, admission?(ignore\|refuse\|wait), admission_timeout_s?; iOS: env?, shaped?, settle?(default true), settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, profile?(slim\|automobile), park_spare?, set?; Android: first_port?(5554) | Boot several devices of one platform, at most `concurrency` at once (default: a quarter of the host's CPUs, at least 2), each as `boot` does (iOS: a slot is held until the device settles, unless settle is false); returns each device's timings or error, failed and unsettled counts, and the time until all were done. iOS: park_spare parks the last n devices of the list once they settle (each entry's `parked`, as `park` returns, or `park_error`; `parked` counts them). Android: each on its own console port from first_port up (within SIMEE_EMU_PORTS when set). Returns `admission` for the devices not running yet (as `admission_check`): admission ignore, the default, only reports it; refuse fails fast unless the verdict is admit; wait paces the boots, starting as many as the host admits and asking again every 5 s, and returns `pacing` (each start and wait); devices not admitted within admission_timeout_s (600) are not started and fail with the reason |
+| `park` | iOS | device, force?(false), set? | Park a booted, settled spare: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that needs the device running unparks it first, info, screen and screenshot answer from the host with parked: true (processes answers as usual), and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns stopped, procs, passes, gone and stop_ms |
+| `unpark` | iOS | device, ready?(true), ready_timeout_s?(30), set? | Unpark a device: SIGCONT each recorded process whose start time still matches, then any process under its launchd_sim still stopped, and drop the record. With ready, wait until none of its processes is stopped, it answers inside (its app list) and its resume burst is over. Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms (null without ready) or ready false with ready_error |
 | `admission_check` | Android, iOS | platform(ios\|android), form_factor?(phone), count?(1) | Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict (on an idle sampler the check takes one sample, or two 250 ms apart where Linux counts throttle events, and judges that with the kernel's own load average; `host_basis` says so) (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the same as `admission`. See [Admission](#admission) |
+| `farm_status` | Android, iOS | iOS: set? | The farm on this host, shared by every simee process of this user (#207): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as `devices_usage` labels them, with `cpu_pct` and `footprint_bytes`), `queue` (the boots waiting with admission wait, in order: `position`, `pid`, `method`, `subject`, `devices`, `state` `waiting` or `booting`, `waited_s`, `booting_s`), `headroom` (per platform: how many more phones the host admits now, booting one at a time, ceiling included, and the verdict and reasons for one more) and `dir`. See [Admission](#admission) |
+| `farm_ceiling` | Android, iOS | ceiling? | Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process of this user (0 clears it; none by default, and then admission is unchanged). Every admission applies it: a boot past it is held with a `ceiling:` reason (wait waits, refuse fails, ignore reports). Returns `ceiling` |
 | `settle` | Android, iOS | device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set? | Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server running in place of SpringBoard |
-| `profile` | Android, iOS | device, name(slim), undo?; iOS: set? | Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot; Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image); Android returns once the guest has written the package state, about 10 s after the change (`persist` is `deadline` or `blind` when that wasn't verified). Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured) |
+| `profile` | Android, iOS | device, name(slim\|automobile; automobile: iOS), undo?; iOS: set? | Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image); Android returns once the guest has written the package state, about 10 s after the change (`persist` is `deadline` or `blind` when that wasn't verified). Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured). iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd) |
 | `clone` | Android, iOS | device, name, admission?(ignore\|refuse); iOS: set? | Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the first-boot work. Returns the copy with `admission`, as `create` does |
 | `export` | Android, iOS | device, to; iOS: set? | Pack a shut-down device into a portable bundle at `to` (a .tar file, else a new directory) with no host path in it: manifest.json and content-addressed chunks (1 MiB, BLAKE3, each LZ4-compressed; zero ranges stored as extents). Android: an AVD that has booted under simee (its simee disks, config.ini without host paths, boot.prop) and its system image's identity. iOS: the simulator's data directory (settings, apps and their containers, keychain) as data/, its directories, symlinks and modes in the manifest's tree, without the contents of Library/Caches and tmp (listed in `left_out`) or the symlinks an import refuses and the names holding an ignorable character (a zero-width joiner, a variation selector), which are dropped, a directory with its subtree, each listed in `dropped`, and its device type and runtime (identifier and build); only reads the device, refusing one that is booted or a `to` inside it. Captures disks, not RAM (resume is a cold boot). Returns sizes, the identity and the secrets inventory |
 | `import` | Android, iOS | from, name; iOS: set?; Android: allow_mismatch?(false) | Create device `name` from a bundle `export` wrote, on the platform its manifest names (`platform` only checks it). Checks every chunk and file hash and writes nothing unless it all succeeds. Android: finds the system image by content (API, tag, ABI, revision, BLAKE3 of its images, fingerprint) and refuses, naming what to install, when none matches (allow_mismatch: use another installed revision of the same API, tag and ABI, named in `mismatch`); drops config.ini keys holding host paths (listed in `dropped`); keeps the exported device's guest identity (ro.serialno, android_id). iOS: finds the runtime by identifier and build and refuses, naming what to install, when it isn't installed; creates a simulator of the bundle's device type on that exact build in the set and puts the bundle's data directory in as its own (a new UDID; the keychain and app data come along). Before it makes the device, it refuses a tree with a path or symlink target holding an ignorable or format code point (a zero-width space, a bidi control), a target over 1023 bytes, two paths that are one on a case-insensitive volume (case, ß and ss, and Unicode normalization folded) or a path under a symlink in any such spelling, and a symlink that resolves out of data/ (following the tree's own symlinks, at most 32, only as the tree spells their names) or to a host path: an absolute target, compared folded with // and . collapsed and /System/Volumes/Data read as /, under or holding /Users, /Volumes, /tmp, /var/tmp, /var/folders (or their /private forms), /Library/Caches, /opt/homebrew, /Applications or /.vol, or with a `..`. It writes nothing through a symlink. An iOS bundle carries app executables and data its apps trust: import one as you would run its code |
 | `shutdown` | Android, iOS | device; iOS: set? | Shut down |
+| `rename` | Android, iOS | device, name; iOS: set? | Rename a device, running or not (iOS: `simctl rename`; Android: the AVD's display name, its id staying). The name is trimmed, at most 100 characters, with no control, format or invisible character (a zero-width space, a bidi override), not `booted` or a UDID's shape or any device's id (either platform), and unique among the platform's devices ignoring case. Returns `{device, name, previous}` (`note` when an Android device was running) |
 | `erase` | Android, iOS | device; iOS: set? | Erase content and settings (shut down first). Android: simee's user data (the userdata, cache and metadata disks in `<avd>/simee/`) is removed and cloned again from the image's golden when one has the AVD's shape, so the next boot is warm; without one the next boot is a first boot. The AVD keeps its name and config, and the stock emulator's own files are left alone (its `-wipe-data` clears them) |
-| `link` | Android, iOS | devices?, kind?(watch-phone\|car-phone\|headset-phone\|network), ports?, active?, link?; iOS: set? | Link two devices that work together. kind is inferred from the form factors (watch + phone: watch-phone; vision + phone: headset-phone); other form factors (two watches, a watch and an iPad) are refused naming what each device is. iOS watch-phone: a CoreSimulator device pair (as `simctl pair`), kept in the device set, so it outlives the server and a host reboot; a watch already paired with another phone is refused; active true makes it the phone's active watch (as `pair_activate`: a phone may have several watches, one of them active). headset-phone (a visionOS or Android XR headset with a phone of the same platform): saved in each member's links.json; on iOS mechanism network (simulators share the host's network: a port one listens on is 127.0.0.1:<port> in the other); on Android mechanism net-forward: ports ({"<device>": [8080]}) names the ports members listen on, each forwarded to a host port (`adb forward`) that the other device dials at 10.0.2.2:<host_port> (the host at 127.0.0.1); a member that isn't running gets its forward when the devices are linked again, which also re-adds forwards a reboot or an adb server restart dropped. Android XR glasses are refused until the Bluetooth bridge (#435); Wear OS and Android Automotive links are not yet (#445, #439). Linking devices that are linked returns their link; link (an id) names an existing one. Returns `link`: id (a pair's UUID, or lnk-…), kind, mechanism (coresim-pair, network, net-forward), state (active: both booted and, for a pair, connected; pending: a member is shut down, the pair isn't connected yet or a port isn't forwarded; broken: a member is gone) with reason, since, active (watch pairs; null otherwise), members (device, name, platform, role, running) and, for net-forward, forwards (device, port, host_port) |
-| `unlink` | Android, iOS | link?, device?, kind?; iOS: set? | Remove a link (link, an id) or every link of device (of kind). iOS watch pairs: CoreSimulator unpairs it (as `simctl unpair`) and may shut the watch down and erase it while doing so. headset-phone: its forwards are removed and every member's copy. Returns unlinked (the ids) and teardown, one entry per link: id, and for a pair watch and shut_down (the watch ran and was shut down); error when a step failed |
-| `links` | Android, iOS | device?, kind?, state?(pending\|active\|broken); iOS: set? | Every link (of one device, of a kind, in a state), each as `link` returns it, its state derived now from the device set, the saved links and whether each member runs (no device I/O: a forward the adb server dropped shows in link_status) |
-| `link_status` | Android, iOS | link?, device?; iOS: set? | One link (by id, or the one device is in) as `links` shows it, probed now, with checks, each with ok and detail: whether each member exists and runs; for a watch pair whether CoreSimulator has it connected and whether it is the phone's active watch; for a headset-phone on iOS the host network; for net-forward whether each forward is still the adb server's and whether something in the device listens on its port (a forward gone or a port nothing listens on yet leaves it pending) |
-| `screen` | Android, iOS | device, display?(main\|outer\|inner\|carplay\|car); iOS: set? | Screen size in pixels, the space tap, swipe and touch take (a folded Android foldable: the size its guest lays out for, a Pixel Fold's 1080x2092, as uiautomator's bounds). display (iOS): main is the screen in use (an unfolded iPhone Duo's inner one), outer and inner an iPhone Duo's two, carplay an iPhone's CarPlay screen; car: Android Auto's head unit (car_start) |
-| `screenshot` | Android, iOS | device, path?, display?(main\|outer\|inner\|carplay\|car); iOS: set? | PNG to path, else base64 in `png` (a folded Android foldable: its outer screen as the scanout shows it, a Pixel Fold's 949x1840; an iPhone Duo's inner screen as its framebuffer holds it, 2007x2853; display car: Android Auto's head unit, see car_start) |
+| `link` | Android, iOS | devices?, kind?(watch-phone\|car-phone\|headset-phone\|network), ports?, active?, link?; iOS: set? | Link two devices that work together. kind is inferred from the form factors (watch + phone: watch-phone; vision + phone: headset-phone); other form factors are refused, naming each device. iOS watch-phone: a CoreSimulator device pair (as `simctl pair`), kept in the device set, so it outlives the server and a host reboot; a watch already paired with another phone is refused; active true makes it the phone's active watch (as `pair_activate`). Android watch-phone (Wear OS, both running, the phone first): the phone forwards a host port to the companion app and the watch reverses to it (`adb`), then the companion pairs; a consent screen on the phone leaves it pending, with needs saying so; saved in links.json (port, node), the bridge rebuilt when a device boots or the server starts; active is ignored. headset-phone (a visionOS or Android XR headset with a phone of the same platform): saved in each member's links.json; on iOS mechanism network (simulators share the host's network: a port one listens on is 127.0.0.1:<port> in the other); on Android mechanism net-forward: ports ({"<device>": [8080]}) names the ports members listen on, each forwarded to a host port (`adb forward`) that the other device dials at 10.0.2.2:<host_port> (the host at 127.0.0.1); linking again adds a forward a stopped member lacked or a reboot dropped. Android XR glasses are refused until the Bluetooth bridge (#435); Android Automotive links are not yet (#439). Linking devices that are linked returns their link; link (an id) names an existing one. Returns `link`: id (a pair's UUID, or lnk-…), kind, mechanism (coresim-pair, network, net-forward, adb-forward), state (active: both booted and, for a pair, connected; pending: a member is shut down, the pair isn't connected yet or a port isn't forwarded; broken: a member is gone; Wear OS: a member not running or the bridge down) with reason, needs (Wear OS: what a person must do), since, active (watch pairs; null otherwise), members (device, name, platform, role, running) and, for net-forward, forwards (device, port, host_port) |
+| `unlink` | Android, iOS | link?, device?, kind?; iOS: set? | Remove a link (link, an id) or every link of device (of kind). iOS watch pairs: CoreSimulator unpairs it (as `simctl unpair`) and may shut the watch down and erase it while doing so. headset-phone: its forwards are removed and every member's copy. Wear OS: the bridge is taken down; a stopped member keeps a tombstone its next boot applies. Returns unlinked (the ids) and teardown, one entry per link: id, and for a pair watch and shut_down (the watch ran and was shut down); error when a step failed; an `error` beside them when a lock timeout or another step stopped the rest of a `device` unlink (the links already unlinked are still listed) |
+| `links` | Android, iOS | device?, kind?, state?(pending\|active\|broken); iOS: set? | Every link (of one device, of a kind, in a state), each as `link` returns it, its state derived now from the device set, the saved links and whether each member runs (no device I/O, except that a Wear OS pair is read from its guests: a bridge the adb server dropped shows as broken, and link_status rebuilds it) |
+| `link_status` | Android, iOS | link?, device?; iOS: set? | One link (by id, or the one device is in) as `links` shows it, probed now, with checks, each with ok and detail: whether each member exists and runs; for a watch pair whether CoreSimulator has it connected and whether it is the phone's active watch; for a headset-phone on iOS the host network; for net-forward whether each forward is still the adb server's and whether something in the device listens on its port (a forward gone or a port nothing listens on yet leaves it pending); for a Wear OS pair the bridge (rebuilt first when both run and it is gone) and whether the phone lists the watch connected |
+| `screen` | Android, iOS | device, display?(main\|outer\|inner\|carplay\|car); iOS: set?, panel? | Screen size in pixels, the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned); display car is Android Auto's head unit (car_start) |
+| `screenshot` | Android, iOS | device, path?, display?(main\|outer\|inner\|carplay\|car), scale?, max_size?, format?(png\|jpeg), quality?; iOS: set? | PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; a resized image adds image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take `screen`'s units, which differ on a folded Android foldable) |
 | `wait_idle` | iOS | device, quiet_ms?(300), timeout_ms?(10000), screenshot?(false), path?, display?(main\|outer\|inner\|carplay), set? | Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). Follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Returns waited_ms and frames (seed changes seen), and with screenshot the still screen as screenshot returns it (path, else base64 in `png`) |
+| `frames` | Android, iOS | device, window_s?(5); iOS: set? | The always-on frame monitor (#665), host-side: nothing runs in the device. fps (frames presented in the last second), and over the last window_s (at most 10): frames, interval_p50_ms, interval_p95_ms and interval_p99_ms (frame intervals within animations), long (frames over 1.5 vsync intervals while the screen kept changing: an interval of at most 1 s between two of at most 50 ms; a still screen's lone frames, a blinking caret, are idle), idle_s, idle (no animation in the last second: nothing presented, or only slow ticks) and jank (none; some: 1 or more long frames; bad: 5 or more, the framerate HUD's colours), with vsync_hz, total, since_s and source. Android: every frame the guest posts, stamped on the host by emu and read over its console (`frames stats [window_s]`; simee's emu only). iOS: the framebuffer's frame callback, monitored in this process from the first call for the device (which waits 1 s for frames to count) while it stays booted; on iOS 26.5 the callback ticks 10 times a second on a still screen, so a still screen there reads about 10 fps but idle, with no long frames. Android's console clamps a window over 10 s to 10 s (`window_s` in the answer says what it covered). iOS vsync is taken as 60 Hz |
+| `frame_stats` | Android, iOS | device, bundle_id?; iOS: set? | An app's own frame report (#665 Tier B), read only when asked and at most every 5 s per app (calls within that share the last read; age_ms says how old it is). Android: `dumpsys gfxinfo` for the foreground app or bundle_id: total_frames, janky_frames, janky_pct, p50/p90/p95/p99_ms, missed_vsync, high_input_latency, slow_ui_thread, slow_bitmap_uploads, slow_draw_commands, deadline_missed, since the app's stats were last reset. iOS: unavailable (#676) |
 | `stream_start` | Android, iOS | device, whip_url, token?, fps?(30), max_size?(1280), bitrate?(2500000), audio?(false), input?(false); iOS: set? | Stream the screen as H.264 over WebRTC to a WHIP endpoint (plaintext http to a loopback host only, e.g. MediaMTX's `http://127.0.0.1:8889/<path>/whip`), with token as its bearer token; max_size caps the longest side (0: full size), bitrate is in bit/s; input offers the `simee-input` data channel, whose touches, keys, text, buttons, rotations, folds and scrolls reach the device (a server that refuses the data channel, as MediaMTX does, gets the stream without it: the result's input is false and input_note says why). One stream per device and URL, living in this process (`simee serve`) on a 30 s lease that stream_status renews: a stream nobody renews is stopped. Returns stream_id, whip_resource and lease_ttl_s (and, with input, whether it is on). Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only); audio isn't streamed yet |
 | `stream_status` | Android, iOS | stream_id | A stream's state (starting, running, ended and why), its stages in the order reached (requested, first_encoded_frame, whip_connected, ended; ms since requested) and stats (encoded, sent, keyframes, bytes, fps, bitrate_bps, the publisher's bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors); renews its lease |
 | `stream_stop` | Android, iOS | stream_id | Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted |
 | `streams` | Android, iOS | device?; iOS: set? | This process's streams (or one device's), each as stream_status shows it, without renewing a lease |
-| `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay) | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region is {x, y, width, height} in pixels; scale is pixels per point (default: the device's, else 1) |
-| `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car) | Tap at pixels, held hold_ms (default: iOS 10, Android 60) (display, iOS only: an iPhone Duo's outer or inner screen, an iPhone's CarPlay screen; car: Android Auto's head unit, see car_start) |
-| `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS) | Swipe between pixels over duration_ms (default 300; iOS sends its samples on schedule, so a busy host doesn't stretch it); with edge (iOS) the touch comes in from that screen edge, as a drag from Simulator.app's bezel: home and the app switcher from the bottom, Notification Center and Control Center from the top (Android's edge gestures need only the start point) |
-| `touch` | Android, iOS | device, x, y, phase(down\|move\|up), display?(main\|outer\|inner\|carplay), edge?(top\|bottom\|left\|right; iOS) | One raw touch sample |
-| `button` | Android, iOS | device, button(home\|lock\|side\|siri\|apple-pay\|action \| back\|volume-up\|volume-down\|recents\|menu\|up\|down\|left\|right\|select\|play-pause), hold_ms? | Press a hardware button, as the device's form factor has it: the Siri Remote on Apple TV (menu/back, home, select, play-pause, arrows) and the D-pad on Android TV; on Apple Watch home is the crown's press. Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80) |
+| `perf_series` | Android, iOS | device, metrics, from?, to?, last_s?, step_s? | A device's recorded metrics over `[from, to]` (Unix ms; default the last `last_s`, 900, seconds to now) at `step_s` seconds a point (default: about 600 points), from the tier that step picks, and the records that overlap the window. See "Performance store" |
+| `perf_metrics` | Android, iOS | device? | Each device's recorded metrics (or one device's), with what each tier holds (`from`, `to`, `points`), its record count, the store's root and the retention |
+| `perf_records` | Android, iOS | device?, kind?, app?, from?, to? | Performance records, oldest first: each manifest with its `dir` and `artifact` paths; `from`/`to` keep records overlapping that window |
+| `perf_record` | Android, iOS | id | One record's manifest, `dir` and `artifact` |
+| `perf_record_open` | Android, iOS | id | Open a record's artifact on the host that runs the call: Instruments, Xcode or Android Studio by `open_with`, the Perfetto UI with the trace revealed beside it (the UI can't be handed a local file), else the host's default app; returns the commands run |
+| `perf_record_delete` | Android, iOS | id | Delete a record's directory and its index entry; returns `deleted` and `bytes` |
+| `perf_check` | Android, iOS | device, budget \| baseline, app?, from?, to?, last_s?, fail_on?(error\|warning\|never), tolerance?, form_factor?, platform?(ios\|android) | Hold a window (default the last 900 s) of a device's recorded metrics to a budget (TOML or JSON: inline, a list of rules, or a `.toml`/`.json` path the server reads) and/or a saved baseline (alone, it checks each metric's p50 within `tolerance`, default 0.1, of the baseline's). Returns each rule's `value`, `limit`, `baseline`, `delta`, `delta_pct`, `noise`, `score` and `verdict` (`pass`, `warn`, `fail`, `not_evaluated` with a `reason`), `counts`, and an overall `verdict` and `passed`; a failed check is kept as a `budget_breach` record over the window (`record`). See "Budgets and regression checks" |
+| `perf_baseline` | Android, iOS | device, name, from?, to?, last_s?, metrics?, app?, ttl_d?(30), weight? | Save a window's statistics per metric (every metric recorded, or `metrics`), with each level's noise, as baseline `name` of the device; replaces one of that name, or with `weight` in (0, 1] folds the window into it while it is unexpired; trusted for `ttl_d` days. Returns the baseline, `merged` and `replaced` |
+| `perf_baselines` | Android, iOS | device?, name? | Saved baselines (one device's): name, window, `created`, `updated`, `expires`, `expired`, `runs`, metric names; with `device` and `name`, that baseline with every statistic |
+| `perf_retention` | Android, iOS | raw_h?, mid_d?, long_d?, records_gb? | How long each tier and the records are kept; any parameter sets it (saved in `retention.json`) and deletes what is now too old or over `records_gb` (`records_gb: 0` deletes every record, and no record can be added), returning `pruned` |
+| `contrast_check` | Android, iOS | device, region?, scale?, appearance?(current\|both), restore?(light\|dark), settle_ms?(500), path?, display?(main\|outer\|inner\|carplay) | Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, checks) and leaves the device in restore (default light); Android can't switch appearance yet. region and the boxes are {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1) |
+| `tap` | Android, iOS | device, x, y, hold_ms?, display?(main\|outer\|inner\|carplay\|car) | Tap at pixels, held hold_ms (default: iOS 10, Android 60) |
+| `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS); iOS: panel? | Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center |
+| `touch` | Android, iOS | device, x, y, phase(down\|move\|up), display?(main\|outer\|inner\|carplay), edge?(top\|bottom\|left\|right; iOS); iOS: panel? | One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too) |
+| `button` | Android, iOS | device, button(home\|lock\|side\|siri\|apple-pay\|action \| back\|volume-up\|volume-down\|recents\|menu\|up\|down\|left\|right\|select\|play-pause), hold_ms? | Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80) |
 | `type` | Android, iOS | device, text | Type on the hardware keyboard (iOS: a key report every 3 ms) |
 | `key` | Android, iOS | device, usage | Press a key by HID usage (iOS: down and up 3 ms apart) |
 | `open_url` | Android, iOS | device, url | Open a URL (Android: `am start -a VIEW`) |
 | `install` | Android, iOS | device, path | Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool when it is on the PATH) |
 | `uninstall` | Android, iOS | device, bundle_id | Uninstall an app (Android: the package name; `pm uninstall`) |
-| `launch` | Android, iOS | device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging? | Launch (iOS: with arguments and environment, shaped injecting the network shaper, malloc_stack_logging setting MallocStackLogging=1 for mem_leaks' stacks and mem_history; Android: the package's launcher activity); restart: terminate a running instance first, default true (Android: `am start -S`); false brings a running app to the front; returns pid (Android: and the `activity` it started) |
+| `launch` | Android, iOS | device, bundle_id, restart?; iOS: args?, env?, shaped?, malloc_stack_logging?, ui_trace? | Launch an app (iOS: args, env, shaped, malloc_stack_logging, ui_trace); restart (default true) terminates a running instance first, false brings it to the front; returns pid (Android: and the `activity`) |
 | `terminate` | Android, iOS | device, bundle_id | Terminate an app (Android: `am force-stop`) |
 | `apps` | Android, iOS | device; Android: all? | Installed bundle ids (Android: the third-party packages, with all the system's too) |
 | `appearance` | iOS | device, mode(light\|dark) | Light or dark UI |
@@ -186,15 +264,17 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `notify` | Android, iOS | device, name; iOS: state?, set?; Android: bundle_id?, extras? | Post a Darwin notification (optionally setting its state). Android: a broadcast, `am broadcast -a <name>` as the shell user, to bundle_id's receivers or every registered one (since Android 8 a manifest receiver hears an implicit broadcast only with bundle_id; only an exported receiver hears the shell user, so one with android:exported="false" or registered RECEIVER_NOT_EXPORTED gets nothing while the call still succeeds), with extras by JSON type (string, null, boolean, integer: int or long, other numbers: float); a protected system broadcast is refused, and a broadcast has no state |
 | `biometric` | Android, iOS | device, action(match\|nomatch\|enroll\|unenroll), face?; iOS: set?; Android: finger_id? | Touch ID / Face ID. Android: the fingerprint sensor (the console's `finger touch <id>` then `finger remove`): match touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll, unenroll and face are iOS's (Android enrolls fingers in Settings, each touch a match) |
 | `exec` | Android, iOS | device, program, args?, env?; Android: timeout_s?, max_bytes? | Run a program inside the device; returns stdout/stderr. Android: over adb as the shell user, the argv passed through unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too |
-| `logs` | iOS | device, last?, predicate? | Unified log lines (default last 1m) |
+| `logs` | Android, iOS | device, last?, stream?; iOS: predicate?, set?; Android: lines? | Log lines (default last 1m). iOS: the unified log. Android: the console's critical lines, then logcat (info and up), at most `lines` (1000) |
 | `processes` | Android, iOS | device | Device processes with CPU and memory. Android: the guest's `ps -A` (cpu is CPU time over the process's life), each app process with its package |
 | `kill` | Android, iOS | device, pid \| bundle_id, signal?; Android: force? | Signal a device process (default 15, SIGTERM). iOS takes pid only. Android: bundle_id stops the app instead (`am force-stop`); a process the shell user may not signal is signalled as root (`su 0`, on google_apis images); init, zygote, zygote64, system_server, surfaceflinger, servicemanager, hwservicemanager, vndservicemanager, vold, lmkd, logd, adbd, netd, installd, ueventd, keystore2 and statsd are refused unless force |
-| `connections` | Android, iOS | device; iOS: set? | Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for one no process could be matched to, as another user's is without root) |
+| `connections` | Android, iOS | device, bytes?; iOS: set? | Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and sockets the platform doesn't list have none. opened (unix ms) is set where a platform reports it |
 | `traffic` | Android, iOS | device; iOS: set? | Bytes in/out per device process (Android: per app uid since boot, from the kernel's eBPF mAppUidStatsMap as dumpsys prints it, or /proc/net/xt_qtaguid/stats on Android 9 and older; each row has the uid, and pid is the app's own process, null when it isn't running or the uid is shared) |
-| `mem_leaks` | iOS | device, bundle_id \| pid, raw?, timeout_s?(120) | Leaked memory of a running app (the host's `leaks`): totals, and the leaks grouped by type and allocation stack, most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for stacks). raw adds the report as printed. See [Memory tools](#memory-tools-mem_) |
-| `mem_heap` | iOS | device, bundle_id \| pid, raw?, timeout_s?(120) | A running app's heap by class (the host's `heap`): zones, node and byte totals, and every class with its count, bytes and average size, most instances first. raw adds the report as printed |
-| `mem_vmmap` | iOS | device, bundle_id \| pid, raw?, timeout_s?(120) | A running app's memory regions (the host's `vmmap --summary`): each region type's virtual, resident, dirty, swapped, volatile and empty bytes and count, the malloc zones with allocations and fragmentation, and the totals. raw adds the report as printed |
+| `mem_leaks` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120); iOS: set? | Leaked memory of a running app (iOS: the host's `leaks`; Android: libmemunreachable's scan, debuggable or shell-profileable apps, at most the 100 largest leaks, timeout_s ignored): totals, and the leaks grouped by type and allocation stack, most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for stacks). raw adds the report as printed. See [Memory tools](#memory-tools-mem_) |
+| `mem_heap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500) | A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered as `record`, with its id and path); record reads a kept one; raw adds what `am dumpheap` printed |
+| `mem_vmmap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120); iOS: set? | A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed |
 | `mem_history` | iOS | device, bundle_id \| pid, address, raw?, timeout_s?(120) | The allocation stack of an address in a running app (the host's `malloc_history`), as events with their stacks; needs the app launched with malloc_stack_logging (MallocStackLogging=1 logs live allocations only). raw adds the report as printed |
+| `mem_meminfo` | Android | device, bundle_id \| pid, raw?, details?(true), timeout_s?(120) | A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object counts. raw adds the report as printed |
+| `ui_updates` | Android, iOS | device, app, source?, duration_s?(5), top?(50); iOS: set?; Android: mapping? | Which views (iOS, SwiftUI) or composables (Android, Compose) of a running app re-ran over a window (the caller drives the app meanwhile): totals, the nodes that re-ran most with file, line, updates, skips, time and causes where the source sees them, and `limits`. iOS: source trace (default; the app launched with ui_trace) or instruments. Android: source inspector (default, at most 300 s) or trace (at most 120 s). Each window is kept as a `ui_updates` record. See [UI updates](#ui-updates-ui_updates) |
 | `containers` | Android, iOS | device, sizes?; iOS: set?; Android: root? | App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts adbd and drops the device's adb forwards and open shells |
 | `ls` | Android, iOS | device, path?; iOS: set?; Android: root? | List a directory under the device data dir (Android: in an app's container) |
 | `read` | Android, iOS | device, path; iOS: set?; Android: root? | Read a file (base64; Android: at most 128 MiB) |
@@ -202,45 +282,453 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `rm` | Android, iOS | device, path; iOS: set?; Android: root? | Remove a file or directory |
 | `du` | Android, iOS | device, path?; iOS: set?; Android: root? | Size in bytes (Android: of a path in an app's container) |
 | `clear_container` | Android, iOS | device, path; iOS: set?; Android: root?, pm_clear? | Empty a container (an app's data) without deleting it (Android: or a directory in one. pm_clear: true clears an app's whole data dir with `pm clear --user <n>` instead, which reaches a release app without root but also stops the app, wipes its external dir and resets its runtime permissions) |
-| `defaults_read` | iOS | device, domain | Read a preferences domain |
-| `defaults_write` | iOS | device, domain, key, value, type? | Write a preference (type: string\|int\|float\|bool) |
+| `defaults_read` | iOS | device, domain | Deprecated, removed next release: use `prefs_read`. Read a preferences domain |
+| `defaults_write` | iOS | device, domain, key, value, type? | Deprecated, removed next release: use `prefs_write`. Write a preference (type: string\|int\|float\|bool) |
 | `prefs_stores` | Android, iOS | device, bundle_id | An app's preference stores, each with the id the other prefs_* methods take: Android `shared_prefs/<name>.xml` and DataStore `datastore/<name>.preferences_pb`, iOS the app's domain (its bundle id) and its app-group suites; any other iOS domain is reachable by its name |
 | `prefs_read` | Android, iOS | device, bundle_id, store?, fresh? | Every key of an app's preference stores (or one) with its typed value, {type, value}: string, int, long, float, double, bool, string_set (Android), date (ISO 8601), data (base64), array and dictionary (iOS; of typed values), and the read-only unsupported {native, raw} for what no type holds exactly. iOS reads integers as long and reals as double. Without store, each store answers {store, values} or {store, error}. fresh (iOS): read through cfprefsd, one in-device call, for writes it hasn't flushed to disk yet (it flushes about every 10 s) |
 | `prefs_write` | Android, iOS | device, bundle_id, store, key, value, type(string\|int\|long\|float\|double\|bool\|string_set\|date\|data\|array\|dictionary) | Set one key to a typed value (refused when the value isn't of its type or the store can't hold the type); visible says whether the app sees it now or after_relaunch, app what was done to the app for it (untouched, stopped, relaunched: a running Android app writes its old values back over the file), with a note on why |
 | `prefs_delete` | Android, iOS | device, bundle_id, store, key | Remove one key; visible and app as prefs_write's |
 | `prefs_batch` | Android, iOS | device, bundle_id, store, ops([{key, type, value} \| {key, delete: true}]) | Set and remove several keys of one store, all or nothing: every op is checked first (each key once), then the store is written once or not at all (iOS: a batch refused up front changes nothing, but cfprefsd applies an accepted one key by key, so a reader at that moment can see part of it; if the final synchronize fails after the keys were handed over, the error names them and says some may already be live in the running app) |
-| `prefs_watch` | Android, iOS | device, bundle_id, store?, cursor?, wait_ms? | Changes to an app's preference stores (or one), as `logs` stream does: the first call starts a feed in this process and returns a cursor; a call with it returns the changes since, {store, key, old, new, at}, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: the feed restarted, re-read; missed: changes dropped unread past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew) |
+| `prefs_watch` | Android, iOS | device, bundle_id, store?, cursor?, wait_ms?, stop? | Changes to an app's preference stores (or one), as `logs` stream does: the first call starts a feed in this process and returns a cursor; a call with it returns the changes since, {store, key, old, new, at}, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: the feed restarted, re-read; missed: changes dropped unread past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew; stop: true with a cursor ends its feed now) |
 | `crash_reports` | iOS | device | Host crash reports for this device |
 | `info` | Android, iOS | device | Paths and identity |
 | `network_shape` | Android, iOS | device, preset?(offline\|3g\|edge\|lte\|lossy\|very-bad\|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false\|true\|"launchd"\|"boot"), set? | Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; "boot" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android |
-| `network_state` | Android, iOS | device; iOS: set? | Current profile, proxy port and injection state (Android: the console's `network status`, as network_status, and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port null, injected false) |
-| `network_flows` | iOS | device, set? | Connections through the device's shaping proxy: host, bytes, duration, outcome (not on Android: the emulator's NAT keeps only its live flows, with no history or byte counts per flow; connections lists the open sockets) |
-| `network_clear` | Android, iOS | device; iOS: set? | Remove shaping: clear the device proxy, stop the proxy, remove injection (Android: `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off) |
+| `network_state` | Android, iOS | device; iOS: set? | Current profile, proxy port, injection and inspection state (Android: the console's `network status`, as network_status, and airplane mode as offline; a latency range set from the console reads as its mean, as does a loss that differs each way; proxy_port is the inspection proxy's, null while not inspecting; injected false). trust_note: while inspecting after trust: "manual", the CA left in Download and how to install it (not trusted until the person does). stale: a simee process that exited left the device inspected (its CA trusted in the system or user store, or its proxy set): network_inspect {on: false} cleans it up; inspected_by: another live simee process's pid |
+| `network_flows` | Android, iOS | device, since?, seq?, bodies?, reveal?; iOS: set? | Connections through the device's proxy: host, bytes, duration, outcome; with network_inspect on, one per request with status, url, headers, protocol and body sizes. Credential headers (Authorization, Cookie, Set-Cookie, API keys, tokens) read [redacted] and bodies are left out unless reveal: true (in MCP, not a read: confirmed, and refused to a read-only client). since: only flows after that seq. seq: that flow (its bodies with reveal). bodies: include them (needs reveal; Android: only while inspecting) |
+| `network_har` | Android, iOS | device, path, bodies?, reveal?; iOS: set? | Write the device's proxy log to path as a HAR 1.2 file (mode 0600; Windows has no modes) a browser's network panel imports: one entry per request network_inspect decoded, tunnels left out and counted. Bodies only with bodies: true and credential headers and secret query values as sent only with reveal: true (in MCP either is confirmed, and refused to a read-only client). Returns entries, bytes and what the log (500 flows, 64 MiB of bodies and headers) had already dropped (flows_dropped, bodies_dropped, headers_dropped), which the file's log.comment says too |
+| `network_inspect` | Android, iOS | device, on, body_limit?(bytes, default 1048576); Android: trust?("manual"); iOS: set? | Decrypt the device's HTTPS through its proxy with this host's simee CA (iOS: in its keychain; Android: in its system, APEX and user stores, which Chrome needs, on a google_apis image; an image without root, a Play Store image, is refused unless trust: "manual", which leaves the CA in Download for the person to install from Settings and says how in trust_note; trust: "manual" on an image with a root shell is refused: simee installs the CA itself, omit trust). Pinned hosts pass through. Off closes decrypted connections and removes the simee CA files the device's record says inspection wrote (a CA cert_install or a person added stays) and its proxy setting, from any simee process (after one that crashed too); after trust: "manual" it removes only the file left in Download, answers ca_removed: false and notes that a CA installed from Settings stays trusted until the person removes it. Needs the `inspect` build feature to turn on, not to turn off |
+| `network_clear` | Android, iOS | device; iOS: set? | Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's emu, and airplane mode off) |
+| `certs` | Android, iOS | device; iOS: set? | The device's trusted certificate authorities: system (the image's or runtime's own) and user (added: cert_install, Settings, HTTPS inspection), each with label, subject, issuer, SHA-256, expiry, whether it is a CA, removable, added (put on the device, not shipped with it; the same on both platforms), file and disabled (Android's store file and whether the system CA is switched off; null on iOS) and simee (a simee inspection CA), user first; and inspection_ca: whether this host's simee CA is in the device's stores (present) and, on Android, trusted (iOS: null, its per-root trust settings aren't read). Android: the store apps read (Android 14+: Conscrypt's APEX store) and the user store, which needs root (a google_apis image); iOS: the roots added to the device's trust store, and its runtime's system roots |
+| `cert_install` | Android, iOS | device, pem, scope?(system\|user); iOS: set? | Trust a CA certificate (PEM, or base64 DER) on the device; one it already trusts changes nothing (already: true). Android, needs a google_apis image (root): scope system (the default) is trusted by every app until reboot, through a tmpfs over the system store (and on Android 14+ over Conscrypt's APEX store); user goes in the user store, trusted only by apps whose network security config opts in. iOS: a root in the device's trust store (simctl keychain add-root-cert), needs it booted; scope user only |
+| `cert_remove` | Android, iOS | device, fingerprint; iOS: set? | Stop trusting a CA added to the device, by its SHA-256 or the start of it, at least 16 hex digits as `certs` prints them (colons and case don't matter; a start that fits several CAs is refused with them named): Android's user store and simee's system-store tmpfs (unmounted with the last CA in it), iOS's trust store (trustd restarts). A CA the image or runtime ships is refused |
 | `audio_state` | Android, iOS | device; iOS: set? | Device audio settings. iOS: the routed host UIDs and volume, and every host audio device. Android: from `dumpsys audio`, the media stream's volume (as audio_volume's level) and mute, every stream's index, range, mute and output devices, the ringer mode and the audio focus stack with its owner; no host devices (emu plays on the host's default output) |
 | `audio_volume` | Android, iOS | device, level(0-100); iOS: set? | Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images) |
 | `audio_route` | iOS | device, scope(input\|output), uid \| "default" | Pin the device's input or output to a host device (any device, including loopback); applies to clients started afterwards |
 | `audio_capture_start` | iOS | device, path?(.wav), mute? | Capture this device's audio output with a process tap (no driver); mute silences it on the host meanwhile; returns capture_id |
 | `audio_capture_stop` | iOS | capture_id | Stop a capture: frames, duration_ms, rms, peak, dbfs, path |
 | `audio_mute` | Android, iOS | device, on; iOS: set? | Silence (or restore) this device's audio; returns whether it is muted. iOS: on the host, a per-device null sink. Android: mutes the guest's media stream (`cmd audio adj-mute`, API 35 and later; earlier images have no command for it) |
-| `camera_sources` | Android, iOS | kind?(host\|virtual\|synthetic) | The sources a device camera can link to, each with the `source` id camera_link takes: the host's cameras (built-in, external, Continuity Camera, and virtual cameras such as OBS Virtual Camera, flagged `virtual`) and the synthetic kinds (pattern:testcard, qr:, text:, image:, video: on macOS, solid:); and the host's camera permission (macOS: the TCC status of the app that started the server, with the fix when it blocks capture), read without ever prompting |
-| `camera_link` | Android, iOS | device, facing(back\|front\|both), source; iOS: set? | Feed a device camera from a source: a source id (webcam:<id>, pattern:testcard, qr:<text>, text:<text>, image:<absolute path>, video:<absolute path> (macOS, looped), solid:<colour>; emulated is the test card, none turns the camera off) or a host camera's name, index or part of its name (obs finds OBS Virtual Camera; an ambiguous one fails listing the matches), saved by its stable id. Saved with the device: it comes back on every boot and survives a server restart. Android: a running device is relinked live through emu's console (`camera link`), a shut-down one gets it at boot (-camera-back, -camera-front); a camera that was off at boot appears only after a reboot (the guest lists its cameras once). iOS: injects the camera shim device-wide and serves the source from the running server (needs `simee serve`; one feed per device, so back and front share it; apps already running need a relaunch) |
+| `camera_sources` | Android, iOS | kind?(host\|virtual\|synthetic) | The sources a device camera can link to, each with the `source` id camera_link takes: the host's cameras (built-in, external, Continuity Camera, and virtual cameras such as OBS Virtual Camera, flagged `virtual`) and the synthetic kinds (pattern:testcard, qr:, text:, image:, video: on macOS and Linux, solid:); and the host's camera permission (macOS: the TCC status of the app that started the server, with the fix when it blocks capture), read without ever prompting |
+| `camera_link` | Android, iOS | device, facing(back\|front\|both), source; iOS: set? | Feed a device camera from a source: a source id (webcam:<id>, pattern:testcard, qr:<text>, text:<text>, image:<absolute path>, video:<absolute path> (macOS and Linux, looped), solid:<colour>; emulated is the test card, none turns the camera off) or a host camera's name, index or part of its name (obs finds OBS Virtual Camera; an ambiguous one fails listing the matches), saved by its stable id. Saved with the device: it comes back on every boot and survives a server restart. Android: a running device is relinked live through emu's console (`camera link`), a shut-down one gets it at boot (-camera-back, -camera-front); a camera that was off at boot appears only after a reboot (the guest lists its cameras once). iOS: injects the camera shim device-wide and serves the source from the running server (needs `simee serve`; one feed per device, so back and front share it; apps already running need a relaunch) |
 | `camera_unlink` | Android, iOS | device, facing?(back\|front\|both); iOS: set? | Remove a device camera's link (default both): it goes back to the AVD's own camera (config.ini hw.camera.*), live on a running device and at every boot |
 | `camera_links` | Android, iOS | device?; iOS: set? | Each linked device camera (one device, or every device): facing, source (and a host camera's name), live (what the running emulator shows) and state: linked, saved (applies at the next boot), relinked (changed from the console; the next boot restores the saved link), unsaved (linked from the console only), off, source missing (the host no longer lists the camera: the device shows the test card until it is back) or permission missing, with the fix |
 | `network_env` | iOS | device, set? | Environment that makes one app launch shaped; for simctl, prefix each key with SIMCTL_CHILD_ (not on Android: an app starts from an intent with zygote's environment, and the emulator's NAT shapes the whole device, not one app) |
 | `console` | Android | device, command \| commands | Emulator console commands (`adb emu`'s protocol: sensor, geo, sms, gsm, finger, power, ...); reply lines |
-| `rotate` | Android, iOS | device, orientation?(portrait\|landscape-right\|portrait-upside-down\|landscape-left; iOS); iOS: set? | Rotate the device 90° clockwise, or to an orientation (iOS) |
-| `fold` | Android, iOS | device, folded(true\|false) \| angle(0-180; 0-360 dual-screen) \| posture(closed\|half-opened\|opened\|flipped\|tent); iOS: set? | Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, the outer screen). iOS: an iPhone Duo's (closed, half-opened is the 100° book posture, opened), which SpringBoard sweeps to, moving the content to the inner screen when it opens past its swap boundary. Returns angle, posture, folded and the size the guest lays out for (iOS: of the screen in use, named in display) |
+| `battery` | Android | device, level?(0-100), charging?, ac?, status?(unknown\|charging\|discharging\|not-charging\|full), health?(unknown\|good\|overheat\|dead\|overvoltage\|failure\|cold), present? | The emulator's battery (the console's `power`): set the level in percent, plug in or unplug the charger (charging: AC on and charging, or AC off and discharging), or set ac, status, health and present one by one; with nothing to set, reads it. Returns level, ac, status, health and present as the emulator reports them (`power display`), which the guest's `dumpsys battery` shows |
+| `cellular` | Android | device, rssi?(0-31), voice?(home\|roaming\|searching\|denied\|unregistered), data?(home\|roaming\|searching\|denied\|unregistered) | The emulator's cellular radio (the console's `gsm`): the signal strength (rssi, TS 27.007's 0 for -113 dBm or less to 31 for -51 dBm or more, which the guest shows as bars) and the voice and data registrations (data unregistered drops cellular data only; network_shape offline, airplane mode, takes the whole device offline). Returns voice and data as `gsm status` reports them (null for a state it calls unknown) |
+| `phone_call` | Android | device, action?(incoming\|accept\|busy\|hold\|cancel\|list), number? | A call's far end (the console's `gsm`): incoming rings the device from number; accept answers the device's outgoing call to number (or takes it off hold), busy refuses one, hold holds the call and cancel hangs up. Returns the calls (`gsm list`): direction (inbound\|outbound), number and state (incoming, waiting, active, held, ringing, or unknown while dialing); list (the default) only lists |
+| `sms` | Android | device, from, text | Deliver an SMS to the device (the console's `sms send`), which the guest's SMS provider stores and the default SMS app shows: from is a phone number (digits, * and #, an optional leading +; at most 20) or a sender name of at most 11 letters and digits; text is one line (its runs of spaces arrive as one), sent in several parts when long |
+| `memory` | Android | device, target_mib? | The device's memory as the emulator sees it (emu's console `memory`; not on the stock emulator): host_rss_bytes (the emulator process's resident memory on the host), guest_ram_resident_bytes (how much of the guest's RAM that is, measured over emu's own mapping; macOS counts those pages twice in host_rss_bytes and the footprint) and, when it runs with -balloon, the virtio-balloon: balloon (none, waiting for the guest's driver, no_driver, or active; a booted guest without the driver gets virtio_balloon loaded over adb as root, since stock images never load it, and no_driver means it can't be: no su, or no module), reporting (free page reporting on: pages the guest leaves free go back to the host), balloon_bytes and target_bytes (what it holds and was asked to), reported_bytes and released_bytes (what the guest reported free and the host got back since boot), and guest {total_bytes, free_bytes, available_bytes, caches_bytes} from the guest's own statistics, asked for fresh (null until its driver sends them). target_mib asks the balloon to hold that many MiB of the guest's memory (0 lets it all go; refused past the guest's RAM less 256 MiB or a tenth, whichever is more, from boot on; needs -balloon, which software mode lacks), then reports; the guest gives memory back under pressure on its own |
+| `sensor` | Android | device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values? | The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. With no name, lists the sensors the device has ({sensors}) |
+| `shake` | Android | device, duration_ms?(1000), intensity?(30) | Shake the device: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails |
+| `rotate` | Android, iOS | device, orientation?(portrait\|landscape-right\|portrait-upside-down\|landscape-left; iOS); iOS: set? | Rotate the device 90° clockwise, or to an orientation (iOS). An iPhone Duo's orientation goes with a sweep to where the hinge rests, so the hinge stays and both screens turn. That pose is, in order: where simee left it (unless the lit screen or a newer logged pose disagrees), else SpringBoard's last pose in the hour (about 3.5 s), else in its whole log (about 6 s a day of uptime), else the lit screen, else refused. Log reads try the hour first. A new angle and orientation pair first parses SpringBoard's settings (about 4 s, once) |
+| `fold` | Android, iOS | device, folded(true\|false) \| angle(0-180; 0-360 dual-screen) \| posture(closed\|half-opened\|opened\|flipped\|tent\|laptop); iOS: motion?(sweep\|hand), duration?(0-10), profile?(continuous\|fade\|default), band?(fast\|medium\|slow\|any), orientation?(portrait\|landscape-right\|portrait-upside-down\|landscape-left), set? | Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, the outer screen). iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the content to the inner screen when it opens past its swap boundary. motion sweep (default) is SpringBoard's synthetic sweep: duration in seconds (default: SpringBoard's median hand fold per direction, faster opening than closing; 0 is the instant swap, only from closed) and profile (default continuous, as the real device: the inner screen lights mid-fold; fade cross-fades; default is SpringBoard's selected one). motion hand replays one whole sweep of SpringBoard's 100 Hz hand recording of the real device to closed or opened, of a band's speed (default medium, about 0.6 s). orientation (iOS) is the one SpringBoard is told with the fold (laptop and tent: landscape-right, the hinge on top). Returns angle (where SpringBoard left the hinge when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once before the hinge moves and not in seconds; the 32 most recent sets are kept |
 | `xr` | Android | device, action(recenter \| rotate\|move: x, y, z \| options: environment(day\|night), passthrough(0-1) \| input: mode(mouse\|hand\|eye) \| viewport: mode(pan\|zoom\|rotate) \| pointer: x, y, phase?(move\|down\|up\|click) \| hand\|eye: x, y, press?(aim\|press) \| gesture: gesture(left-pinch\|left-grab\|left-poke\|right-pinch\|right-grab\|right-poke)) | Android XR: turn (radians) or move (metres) the head, recenter, set the room and passthrough, the input mode, aim or pinch the hand ray and look or select with gaze at pixels (stock's gRPC hand and eye events), a hand gesture, or point the dual-mode mouse |
 | `touchpad` | Android | device, x, y, phase?(down\|move\|up\|tap) \| x, y, to_x, to_y, duration_ms? (a swipe) | Touch or swipe the touchpad beside the screen, in touchpad units (Android XR display glasses: `hw.touchpad0`) |
-| `stylus` | Android, iOS | device, x, y, phase?(tap\|hover\|down\|move\|up\|leave), pressure?(1-255), button?, eraser? \| x, y, to_x, to_y, duration_ms? (a stroke); iOS: set? | A stylus on the touch screen at pixels. Android: what the stock emulator's gRPC pen events send: hover over it, touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil (UITouch type .pencil): tap (hold_ms?), down, move, up or a stroke; hover, leave, pressure, button and eraser are refused with the reason (the simulator's touch screen has none) |
+| `stylus` | Android, iOS | device, x, y, phase?(tap\|hover\|down\|move\|up\|leave), pressure?(1-255), button?, eraser? \| x, y, to_x, to_y, duration_ms? (a stroke); iOS: set? | A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil (UITouch type .pencil): tap (hold_ms?), down, move, up or a stroke; hover, leave, pressure, button and eraser are refused with the reason (the simulator's touch screen has none) |
 | `rotary` | Android, iOS | device, ticks \| delta (Digital Crown units; iOS); iOS: set? | Turn a watch's rotary input: the Wear OS crown or bezel, the Apple Watch Digital Crown |
 | `vehicle` | Android | device, property?(VHAL name or id: GEAR_SELECTION, gear, speed, 0x11600207, ...), area_id?, value? | Android Automotive's vehicle HAL: list every property's value, read one, or set one when `value` is given (typed by the property: drive, 12.5, true); through the emulator console's `car` command (simee) |
 | `watch_gesture` | iOS | device, gesture(double-tap\|wrist-flick), set? | An Apple Watch hand gesture |
 | `remote_swipe` | iOS | device, direction(up\|down\|left\|right), duration_ms?, set? | Swipe on the Siri Remote's touch surface (Apple TV) |
-| `pointer` | iOS | device, x, y, action?(move\|click\|down\|up), button?(primary\|secondary), hold_ms? \| x, y, to_x, to_y, button? (a drag), set? | The iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to pixels and hover there, click, press or release a button there, or drag to to_x, to_y. Exact on iOS 26.5, within ~20 pt on 27.2. A button held by `down` keeps the pointer's place for the next calls on a server (`simee serve`) until a reboot. Refused: `down` without a server (the process ends with the call: use `click` or a drag), `up` with nothing held, and `move`/`up` after a failed call lost the held button (`click`, `down` or a drag lets go and starts over) |
-| `carplay` | iOS | device, on, set? | Attach (or detach) the CarPlay display to a booted iPhone (iOS 26 runtimes); then tap/swipe/screenshot with display=carplay |
+| `pointer` | iOS | device, x, y, action?(move\|click\|down\|up), button?(primary\|secondary), hold_ms? \| x, y, to_x, to_y, button? (a drag), set? | The iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to the screenshot's pixels and hover there, click, press or release a button there, or drag to to_x, to_y. Exact on iOS 26.5, within ~20 pt on 27.2. A button held by `down` keeps the pointer's place for the next calls on a server (`simee serve`) until a reboot. Refused: `down` without a server (the process ends with the call: use `click` or a drag), `up` with nothing held, and `move`/`up` after a failed call lost the held button (`click`, `down` or a drag lets go and starts over) |
+| `carplay` | iOS | device, on, set? | Attach (or detach) the CarPlay display to a booted iPhone (iOS 27 through a CarPlayApp shim); then tap/swipe/screenshot with display=carplay |
 | `car_start` | Android | device, input?(touch\|rotary\|hybrid), resolution?(800x480\|1280x720\|1920x1080), dpi?(160), headless?(false) | Android Auto projection: run Google's Desktop Head Unit (installed by `emu -provision-dhu`) against a booted phone and supervise it (its PID is kept in the AVD's simee directory). Needs Android Auto on the phone (6.0 or newer) with its head unit server running (developer mode, then "Start head unit server"); each phone gets its own adb forward to port 5277 and its own head unit. Then tap/swipe/screenshot with display=car, and `vehicle` sets speed, gear, night and parking-brake. Returns pid, serial, forward_port, resolution, dpi, input and headless |
 | `car_stop` | Android | device | Stop the phone's Desktop Head Unit and remove its adb forward; a head unit that already exited just has its record cleared |
+
+`rotate` returns `{orientation}` on iOS. On Android it returns `{rotation, note?}`:
+
+- **When it returns.** Once the guest has turned, or at most 3 s after the turn when it hasn't.
+  When the guest can't turn at all, it returns after one read: the app in front pins its
+  orientation (portrait, landscape, nosensor, their reverses, locked), or auto-rotate is off and
+  the app doesn't ask for the sensor (sensor, full sensor, sensor landscape or portrait). A locked
+  guest whose app's orientation can't be read counts as one that may turn, and polls the full 3 s.
+  The guest's rotation is display 0's (`mDisplayId=0`), not another display's.
+- **`rotation`** is the degrees the display is at. It is `null` without adb, or when the guest's
+  window manager doesn't answer in time.
+- **`note`** says why the guest stayed, or that it may only have been slow.
+
+## Android console ports
+
+Android boots pick their console/adb pair from 5554-5682 by default, or from `SIMEE_EMU_PORTS=<first>-<last>`
+(`5700-5798`, an even first port) when it is set in the environment of simee, the desktop or `emu`
+(#658). `boot` (and the desktop's Boot button) takes the lowest free even port of the range;
+`boot_many`'s `first_port` defaults to the range's first and must lie inside it; a full range is an
+error naming it, and an unusable value is refused with a message. An explicit `emu -port N` still wins.
+The farm guide's "Console-port range" has the reasoning for the default.
+
+## Details the tool descriptions leave out
+
+The MCP `tools/list` is read by every agent on every turn, so a method's description in `METHODS`
+says what an agent needs to choose and call it. The rest is here.
+
+- `boot` on iOS: `env` is the device launchd's environment, `shaped` injects the network shaper, and `profile` turns off a named
+  set of daemons. With `settle` it waits up to `settle_timeout_s` (600) until the device's processes use under `settle_cpu_pct`
+  (10) % of a core for `settle_window_s` (10) s. `settle_foreground` (the default) counts only foreground-QoS CPU. The result
+  has the timings with `cpu_pct`, `foreground_cpu_pct`, `background_cpu_pct` and `cpu_s` (CPU-seconds the tree used since the
+  boot; for a device already booted, since the first sample), and `settled` is false if it ran out of time. `profile` writes
+  its daemon list before the boot of a shut-down device, so they never start.
+- `boot` on Android starts `emu` and waits for `sys.boot_completed`; it is silent unless `audio`. `camera_back` and
+  `camera_front` link a camera source as `camera_link` does, saved for later boots too.
+- `boot` and `admission`: `ignore` (the default) only reports the verdict as `admission` (also `admission_check`; nothing for
+  a device already booted); `refuse` fails fast unless it is admit; `wait` waits until it is (at most `admission_timeout_s`,
+  600) and returns `pacing`.
+- `logs` on Android is the guest's console and logcat, for any running device by name, in the same shape (a list of lines, oldest
+  first: the console's critical lines, at most a quarter of `lines`, then logcat's). With `stream` the first call starts one `adb
+  logcat -v threadtime *:I` for the device in this process (`-T 500`: the device's last 500 lines first) and later calls answer the
+  newest `lines` of the window `last` from what it has read (a ring of 4 MiB, each line timed when it arrives), so every window or
+  client polling its own device reads its own stream over its own connection, and two devices stream independently. A stream nobody
+  has read for 30 s stops (its `adb logcat` is killed), and the next call starts another; one for an earlier boot of the device ends
+  when it boots again. Without `stream`, and with it when adb can't read the device (it isn't running, the host has no adb, adb
+  refuses it, or the stream hasn't printed yet), the answer is what emu wrote to the AVD's `simee/` directory (`console.log` and `logcat.txt`, the last boot's too;
+  `last` has no times to cut at there). A stream that has printed nothing (adb waiting for a device it doesn't know) is answered
+  that way on every call, however often a window polls, and stops after 10 s (its `adb logcat` is killed): no new one starts for 30 s. `predicate` is refused: an Android log has none.
+- `logs` on iOS with `stream`: the first call starts one in-device `log stream` for the device's boot and later calls answer the window
+  from it without spawning; it stops after 5 idle minutes or a reboot. `log show` answers a window reaching back before the stream
+  started, a predicate, and a `last` other than <n>s|m|h|d. The stream omits launchd_sim's lines, signpost state dumps and `Last log repeated` lines (iOS 27.2: 12% of a
+  settled device's lines, 1% of a just-booted one's), and its timestamps are often 1 ms later than `log show`'s.
+- `swipe`: on iOS the samples are sent on schedule, so a busy host doesn't stretch `duration_ms`. `edge` is a drag from
+  Simulator.app's bezel: home and the app switcher from the bottom, Notification Center and Control Center from the top; Android's edge gestures need only the start point.
+- `screen`: `display` car is Android Auto's head unit (`car_start`); carplay is an iPhone's CarPlay screen. A folded Android foldable reports the size its guest lays out for (a Pixel Fold's 1080x2092, as uiautomator's
+  bounds). `main` is the screen in use (an unfolded iPhone Duo's inner one); `outer` and `inner` are an iPhone Duo's two.
+- `screenshot`: a folded Android foldable gives its outer screen as the scanout shows it (a Pixel Fold's 949x1840).
+  - iOS: upright, the way the interface faces, as `simctl io screenshot` gives it (#913, #899): an iPhone turned to
+    landscape gives 2622x1206 (an iPhone 17), one held upside down keeps the interface's last orientation, and an
+    iPhone Duo's inner screen is 2853x2007 in portrait and 2007x2853 in landscape (its framebuffer holds it 2007x2853 in
+    portrait). The turn is the screen's own interface orientation (`uiOrientation`, what `simctl io enumerate` prints);
+    `contrast_check` reads the same picture (its `region` and finding boxes are in these pixels).
+  - iOS coordinates are upright everywhere (#943): `screen` reports the upright size, and `tap`, `swipe`, `touch`,
+    `stylus` and `pointer` take points (and `edge`) of the upright screen, mapped onto the framebuffer through the same
+    turn, so a point read off a screenshot is tapped where it shows. `panel: true` on `screen`, `swipe` and `touch`
+    takes the framebuffer's own unturned pixels instead, for a client that shows the framebuffer as stored (a stream's
+    viewer: `stream_start` sends it unturned). The `fold` result's `width` and `height` are upright too.
+  - Agent-sized (#200): `scale` (a factor over 0, at most 1) or `max_size` (the longest side's cap in pixels; 0 is full size, as
+    in `stream_start`; an image that already fits is left as it is) shrinks the image by area averaging, and `format: "jpeg"`
+    with `quality` (1-100, default 80; chroma is subsampled below 90) encodes it as a baseline JPEG, its bytes in `jpeg`
+    instead of `png` (the binary reply carries either). WebP isn't offered yet: there is no pure-Rust lossy WebP encoder.
+  - `width` and `height` are the screenshot's own full-size dimensions, and a resized image adds `image_width` and
+    `image_height`. A point at (x, y) in the image is (x * width / image_width, y * height / image_height) in the full
+    screenshot. `tap` and `swipe` take the units of `screen`: the same as `width` and `height` except on a folded Android
+    foldable, where the screenshot is the scanout (949x1840) and `screen` the guest's layout (1080x2092), so convert
+    through the two sizes.
+  - Without these parameters nothing changes: the full-size PNG, from the iOS screenshot cache or the emulator's own file.
+    With them, iOS captures the frame and shapes it per call (the cache holds full-size PNGs), and Android decodes the
+    emulator's PNG, shrinks and re-encodes it. Sizes and timings on devices: `docs/benchmarks.md` once measured.
+- `tap`: held `hold_ms` (default: iOS 10, Android 60). `display` other than `main` is iOS only (an iPhone Duo's outer or inner screen, an iPhone's CarPlay screen).
+- `button`: on Apple TV the Siri Remote's buttons are menu/back, home, select, play-pause and the arrows.
+- `launch`: `restart` false brings a running app to the front (Android: `am start -S` otherwise); it returns the pid, and on
+  Android the `activity` it started. On iOS `args` and `env` are passed to the app, `shaped` injects the network shaper; `malloc_stack_logging` sets `MallocStackLogging=1` for the stacks
+  `mem_leaks` and `mem_history` read; `ui_trace` inserts the SwiftUI tracer `ui_updates` asks for its counts
+  ([UI updates on iOS](#ui-updates-on-ios)).
+
+## Trusted certificate authorities (`certs`, `cert_install`, `cert_remove`)
+
+`certs {device}` (#685) lists the CAs a device trusts, each marked `store: "system"` (the image's
+or runtime's own, and on Android what simee added over them) or `"user"`, with its SHA-256,
+subject, issuer and expiry, `removable` (it was added to the device) and `simee` (a simee
+inspection CA). `inspection_ca.present` says whether this host's simee CA is in the device's stores; on
+Android, where a store is trust, `inspection_ca.trusted` is the same. iOS keeps trust settings per
+root that simee doesn't read, so there `trusted` is null and a listed root is in the trust store,
+not necessarily trusted for TLS.
+`cert_install {device, pem, scope?}` adds a CA (PEM, or base64 DER; a certificate that isn't a CA
+is refused); `cert_remove {device, fingerprint}` takes away one that was added, by its SHA-256 in
+any spelling. A CA the image or runtime ships is listed and never removed.
+
+| | iOS | Android |
+| --- | --- | --- |
+| System CAs | the runtime's `Certificates.bundle/certsTable.data`, read-only | the store apps read: Conscrypt's APEX store on Android 14+, `/system/etc/security/cacerts` before; readable without root |
+| Added CAs | rows of the device's `TrustStore.sqlite3` | `scope: system` (the default): a tmpfs over the system store, bind-mounted over the APEX store in zygote's and every app's mount namespace on 14+, gone at reboot; `scope: user`: `/data/misc/user/0/cacerts-added` |
+| Install | `simctl keychain add-root-cert` (device booted) | as root (`su`, a google_apis image) |
+| Remove | the `tsettings` row deleted, trustd restarted (`simctl keychain` can't remove one) | the file deleted; the tmpfs and its binds go with the last CA simee added |
+
+**Why Android's default is the system store.** Apps targeting API 24 and later trust user CAs only
+when their network security config says `<certificates src="user"/>`, so a CA meant for every
+app (a proxy's, simee's own) goes in the system store. Changing it needs root, so a google_play
+image (no `su`) lists its system CAs but takes no CA. HTTPS inspection uses the same tmpfs:
+simee lists the names it added in `/data/local/tmp/simee-ca.added`, so turning inspection off
+removes only its own CA and leaves one `cert_install` added.
+The list is stamped with the guest's `/proc/sys/kernel/random/boot_id` (as is the inspection
+record). A reboot drops the tmpfs but not the list, so a list or record from an earlier boot is
+stale: simee clears it and unmounts nothing, because a tmpfs over the store now is another tool's.
+The user store survives a reboot and is still cleaned by its SHA-checked removal.
+
+## HTTPS inspection (`network_inspect`)
+
+`network_inspect {device, on: true}` (#182) makes the device's proxy decrypt its HTTPS, so
+`network_flows` lists each request with its status, URL, headers and bodies; `on: false` undoes it.
+It is off by default and per device, on iOS and Android alike. It needs the `inspect`
+feature, which is on in the default build of the CLI, the MCP server and the desktop (#714): it
+uses rustls and rcgen on the aws-lc-rs provider, the same crypto as `simee mcp --http`'s TLS, and
+builds aws-lc's C (a C compiler, plus cmake or NASM on some targets). A build with
+`--no-default-features` (what the Linux cross-clippy from macOS runs, having no cross C compiler)
+answers `network_inspect {on: true}` with that.
+
+**The CA.** One per host install, made on first use in simee's state directory (`inspect/` under
+`$SIMEE_STATE_DIR`, `~/Library/Application Support/simee` on macOS, `~/.local/state/simee`
+elsewhere): `ca.pem` and `ca.key`, the key mode 0600 in a 0700 directory (a key file others can
+read is refused). It is an ECDSA P-256 CA named `simee inspection CA <id>`, valid 397 days and
+made again on its first use in its last 30 (a long-running process reloads it then too), so a
+leaked key is good for about 13 months at most. Every simee process reads and makes it under an
+exclusive lock (`inspect/ca.lock`), each file is written to a temporary name of its own and renamed
+into place, and a pair whose key isn't the certificate's is replaced, so two processes starting at
+once share one CA. The key never leaves the host and is never logged or returned: results carry
+the certificate's subject, SHA-256, expiry and file. Each host the device asks for gets a leaf
+certificate signed by it (397 days, the most Apple's clients accept, and never past the CA's
+expiry), made once and cached.
+
+**The record, and cleaning up after a crash.** Before a device is changed, `network_inspect` writes
+`inspect/devices/<device>.json`: the SHA-256 of the certificate it gives the device (read back from
+the very file `simctl` installs, or the text Android's store gets: the CA this process signs with),
+the Android store files inspection writes (system and user store, each only when that store didn't
+already hold the CA), the proxy port and setting, and the process's pid. Off and `network_clear`
+undo what it says from any simee process, a build without `inspect` included: every recorded CA
+leaves the device's trust store (on Android, each recorded file while it still holds a simee CA, so
+a CA `cert_install` or a person put there stays), Android's bind mounts and global
+`http_proxy` go, and an iOS proxy setting inspection made is cleared even though this process
+never held that proxy. The record goes once all of it is undone; what failed stays recorded.
+`network_state` reports a record whose process has exited as `stale` (with `trusted`: whether the
+device's store still has one of its CAs; on Android the system store or the user store, which a
+reboot doesn't clear) and one held by another live simee process as
+`inspected_by: <pid>`. A pid alone isn't trusted: the record also holds the process's start time,
+so a reused pid reads as stale. The start times may differ by up to 10 seconds (a clock step
+moves what `ps` derives them from) and still be one process. Off clears an Android guest proxy only when it still reads as the
+one the record (or this process) set, so a person's own proxy at `10.0.2.2:8888` stays, and
+`network_clear` with no record leaves it. The desktop offers **Clean up** for a stale record.
+
+**What the device trusts, and only while inspection is on.**
+
+- **iOS:** the CA as a trusted root through `simctl keychain <udid> add-root-cert` (in the device's
+  own set; the device must be booted). Off deletes its row from the device's trust store
+  (`TrustStore.sqlite3`, which `simctl` can't remove from) and restarts the device's trustd. The
+  device's proxy is the shaping proxy (`configd_sim`), started for inspection if shaping hadn't
+  started it, and stopped again on off; shaping keeps applying.
+- **Android** (#873; `docs/research/ca-trust.md`): no client reads every store, so the CA goes in
+  each one the guest's API level has (`sim_core::ca_trust::android_plan`), as root (`su`, which
+  google_apis images have). Apps targeting API 24 and later ignore user CAs, so the system store:
+  a tmpfs over `/system/etc/security/cacerts` holding the image's CAs and simee's
+  (`<subject_hash_old>.<n>`), and on Android 14 and later that store bind-mounted over Conscrypt's
+  `/apex/com.android.conscrypt/cacerts` in zygote's and each app's mount namespace. Chrome reads
+  neither (since Chrome 115 it verifies against the Chrome Root Store plus the user store's roots),
+  so the CA also goes in user 0's store, `/data/misc/user/0/cacerts-added/<subject_hash_old>.<n>`,
+  and `android.security.action.TRUST_STORE_CHANGED` tells a running Chrome to read it again. Each
+  file takes a name no other CA in that store has, and a store that already holds the CA (from
+  `cert_install`, or Settings) isn't written: the record lists only inspection's files, and off
+  removes only those. The answer's `trust` names the stores. The image's disks don't change.
+  A Play Store image has no root, and `network_inspect {on: true}` is refused with what to do instead,
+  unless `trust: "manual"` (refused on an image with a root shell: "this image has a root shell; simee
+  installs the CA itself; omit trust"): then the CA is left at `/sdcard/Download/simee-inspection-ca.crt`,
+  inspection turns on, and `trust_note` (in the answer and in `network_state` while on) says how to
+  install it from Settings (Chrome trusts it then; other apps only if their network security config
+  trusts user CAs). Turn inspection off and on after installing: a host that refused the CA is
+  tunnelled undecrypted until then. Off removes only that file, answers `ca_removed: false` and
+  says in `note` that a CA installed from Settings stays trusted until the person removes it
+  (Trusted credentials > User). The guest's global HTTP proxy (`settings put global http_proxy`)
+  points at a proxy on the host's loopback that the guest reaches at 10.0.2.2. That proxy doesn't
+  shape: the emulator's NAT still does (`network_shape`). Off clears the guest's proxy, unmounts the
+  stores once simee added nothing else to them, deletes inspection's user-store file and stops the
+  proxy. A guest reboot drops the system and APEX stores (its proxy setting and the user-store file
+  stay): call `network_inspect {on: true}` again after one.
+- An app already running may keep the trust it loaded until it restarts.
+
+**What is decrypted.** Every `CONNECT` tunnel through the proxy while it is on, with this order of
+fallbacks, none of which weakens what the device checks:
+
+1. Traffic that isn't TLS, or a TLS hello whose ALPN isn't HTTP (`h2`, `http/1.1`), passes
+   through as it is (`inspect: "passthrough"`, `inspect_note` says why).
+2. simee connects to the origin itself, offering the device's ALPNs and checking the origin's
+   certificate against the Mozilla roots. When that fails (a private CA, an expired certificate),
+   the tunnel passes through untouched, so the device sees the origin's real certificate and
+   decides for itself.
+3. The device gets simee's leaf and the origin's ALPN choice. When it refuses the certificate (a
+   pinned host) or closes within 2 s of the handshake without a request (OkHttp's pinner does), the
+   flow is `inspect: "pinned"` and that host's tunnels pass through from then on (`network_state`
+   lists it under `pinned`). That first connection fails once; the app's retry goes through.
+4. Otherwise each HTTP/1.1 request (keep-alive and pipelined ones each their own) or HTTP/2
+   stream is a flow of its own, `inspect: "decrypted"`, shaped as the tunnel was. Plain HTTP
+   requests through the proxy are logged the same way while inspection is on (`inspect: "plain"`).
+
+**What simee's check of the origin doesn't cover.** simee checks the origin's chain and name with
+rustls against the Mozilla roots (`webpki-roots`), and an origin that fails passes through
+untouched (it fails open, to the device's own check). It doesn't check what a device would beyond
+that: revocation (OCSP, CRLs), Certificate Transparency (Apple's clients require SCTs), roots Apple
+distrusts but Mozilla doesn't, or the app's own pins until the app refuses simee's certificate
+(then the host is `pinned` and passes through). So an origin iOS would reject for missing SCTs or
+an Apple-only distrust, which Mozilla's roots accept, is re-signed by simee and accepted by the
+device while inspection is on. That is inherent to inspecting: test those failures with it off.
+
+**Turning it off ends decryption.** Off (and `network_clear`, and a proxy that stops) closes every
+connection being decrypted or watched, an HTTP/2 session however long-lived included: the app
+reconnects, through a plain tunnel once inspection is off. Nothing of those connections is logged
+after the change, and the bodies already logged are dropped.
+
+**Flows.** `network_flows` keeps its fields (`started`, `started_ms`, `seq`, `method`, `host`,
+`port`, `outcome`, bytes each way, `millis`) and adds, only where they are known: `status`,
+`scheme`, `path`, `url`, `protocol` (`http/1.1`, `h2`), `request_headers` and `response_headers`
+(`[name, value]` pairs in order; HTTP/2's pseudo-headers are the method, path and status),
+`request_body_size` and `response_body_size`, `content_type`, `ttfb_ms` (to the response head),
+`inspect` and `inspect_note`. A reader that predates them, or a proxy with inspection off, sees
+none of them. `since: <seq>` lists only newer flows.
+
+**Secrets are redacted unless revealed.** A listing replaces the value of every credential header
+with `[redacted]` (the name stays): `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`,
+`Authentication-Info`, `X-Amz-Security-Token`, `DPoP`, and any header whose name has `auth`
+(`X-Authorization`, `X-Auth`), `token`, `secret`, `password`, `session`, `credential`,
+`signature`, `jwt`, `appcheck` (`X-Firebase-AppCheck`) or an API key (`apikey`, `api-key`) in it
+(`X-Goog-AuthUser`, an account index, is shown), and any header whose value is a JWT (three
+base64url parts). The values of secret query parameters, in `url`, `path`, a fragment and the
+`Location`, `Referer` and `Content-Location` headers, read `[redacted]` too: `key`, `api_key`,
+`access_token`, `token`, `signature`, `sig`, `secret`, `password`, `auth`, `sid`, `session_id`,
+`ticket`, names holding `token`, `credential`, `session`, `ticket` or `signature` (which covers
+presigned S3 and GCS URLs: `X-Amz-Signature`, `X-Amz-Credential`, `X-Goog-Signature`), names ending
+in `_key` (except sort, page, cache and similar lookups: `sort_key`, `next_page_key`) and `code`
+(shown only when it reads as a country, locale or status such as `US`, `404` or `en-US` and the
+query has no OAuth parameter such as `state` or `scope`); `author`, `authority` and `authuser`
+aren't `auth`. A query value that is a JWT is redacted whatever its name.
+Bodies are left out. `reveal: true` returns the headers as sent and, with `seq` (one flow) or
+`bodies: true` (a listing; refused without `reveal`), the bodies (`request_body`, `response_body`:
+`content_type`, `size`, `truncated`, `encoding` `utf8` or `base64`, `data`, and `decoded` when a
+gzip or deflate `Content-Encoding` was undone). Only `reveal: true` shows URLs as sent.
+In MCP a `reveal` call isn't a read: a read-only client is refused it and any other confirms it
+([mcp-safety.md](mcp-safety.md)). The desktop passes it: the person at it sees their own app's.
+
+**Bounds.** Each body keeps at most `body_limit` bytes (default 1 MiB, 1 KiB to 16 MiB). One 64
+MiB budget covers every body and every decoded header list the proxy holds (a list counts as
+HTTP/2 counts it: name and value lengths plus 32 per field), the log's and those still arriving
+(an HTTP/2 connection's open streams included): a body that finds it spent takes room from the
+log's oldest bodies, then from its oldest flows' header lists, and when none are left it stops
+keeping bytes (`truncated`) but still counts its `size`; a header list keeps the fields that fit
+and the flow's `inspect_note` says it was cut.
+The log keeps 500 flows. A connection watches at most 256 open HTTP/2 streams (more aren't
+logged) and 64 pipelined HTTP/1.1 requests, and buffers no frame over 1 MiB (past either the
+watching stops and the relay goes on). Bodies may hold secrets: they stay in the proxy's memory,
+never on disk, and go when inspection goes off or the proxy stops. Turning inspection off also
+redacts what the log kept of each decrypted flow (credential headers and secret query values), so
+`reveal` can't read them afterwards, and a request that finishes after off isn't logged. Each
+decoded HTTP/2 header block is limited to 256 KiB (by HTTP/2's header list size count: name and
+value lengths plus 32 per field) and the HPACK table to 64 KiB; a peer past either stops the
+watching, and the relay goes on.
+
+**HAR export.** `network_har {device, path}` (#710) writes the log as a HAR 1.2 file, the format a
+browser's network panel imports, at `path`, made only its owner can read (0600, through a new file
+renamed into place, so a file already there is replaced rather than written through). Each request
+inspection decoded is an entry with every field HAR 1.2 requires: `startedDateTime` (UTC, from
+`started_ms`), `time` and `timings` (`wait` up to the response head, `receive` the rest, `send` 0,
+so `time` is the flow's `millis`; `blocked`, `dns`, `connect` and `ssl` are `-1`, not known),
+method, URL, `httpVersion` (`HTTP/1.1`, `HTTP/2`), headers, query, cookies (with `reveal`), status
+and reason, `content` (`size` decoded where a gzip or deflate body was kept whole, `compression`
+what it saved, `mimeType`), `bodySize` from the body sizes, and `-1` for header sizes. A failed
+exchange is status 0 with `_error` (its outcome). Tunnels, which have no request, are left out and
+counted. The file is as safe as a listing by default: credential headers and secret query values
+read `[redacted]` and bodies are left out (their sizes stay). `bodies: true` writes the bodies the
+log kept (`postData.text`, `content.text`, `encoding: "base64"` for one that isn't UTF-8; HAR has
+no encoding field for a request body, so it is `_encoding`), and `reveal: true` the credentials as
+sent; in MCP either one makes the call confirm, and a read-only client can't write the file at all.
+This is the one place bodies reach the disk.
+
+The log is bounded (500 flows, 64 MiB), so an export can be missing what came before it. The result
+counts what the log had already dropped (`flows_dropped`, `bodies_dropped`, `headers_dropped`,
+since the proxy started) and a cut body (`bodies_truncated`), and `note` says it in a sentence;
+the file carries the same sentence as `log.comment`, which HAR viewers show, and the counts under
+`log._simee` (each entry's flow `seq`, `inspect` and outcome are under its `_simee`). simee's
+fields start with `_`, as HAR requires of custom fields.
+
+**Which devices.** The API has no list of devices it won't inspect: `network_inspect` acts on any
+booted simulator or rooted AVD it is given. Through MCP, a client's `devices` policy limits it
+like any other tool ([mcp-safety.md](mcp-safety.md)), and it always confirms; give an agent a
+policy that names only the devices it may inspect.
+
+**Where it runs.** Like `network_shape`, the proxy is a thread of the process that called it
+(`network_inspect` is never forwarded to `simee serve`): the desktop or `simee mcp` keeps it for as
+long as they run. A one-shot `simee call network_inspect` (or a process that crashes) leaves the
+device pointed at a proxy that ended with it; `network_state` says so (`stale`), and
+`network_inspect {on: false}` (or `network_clear`) from any process undoes it from the record. In
+MCP it is destructive (it changes what the device trusts), so every client confirms it, on or off,
+and it is in the `network` toolset, not `core`.
+
+## Parking (`park`, `unpark`)
+
+`park` stops a settled iOS spare so it costs the host about nothing, and `unpark` gives it back in
+seconds instead of a boot (#653; measured in [#474's research](https://github.com/kaeawc/simee/issues/474), the
+farm's view in [farm.md](farm.md#parking-spares)).
+
+- **What stops.** Every descendant of the device's `launchd_sim`, by SIGSTOP. `launchd_sim` itself
+  keeps running, so CoreSimulatorService still answers (`simctl list`, `getenv`, boot status) for
+  this device and every other. A park reads a fresh process table per pass and repeats until a
+  pass finds nothing new (at most 10).
+- **The record.** Each process is written to `<simee state>/parked/<UDID>.json` (pid and start
+  time, from `proc_pidinfo`) before it is signalled: `$SIMEE_STATE_DIR`, else
+  `~/Library/Application Support/simee`. Any simee process can unpark from it, the next server
+  included.
+- **Safety.** Only a process that a fresh read, made just before its signal, shows with the
+  recorded start time and a parent inside the device's tree is signalled. A pid reused by another
+  process is never signalled. Nothing is signalled by name.
+- **The sweeper.** `launchd_sim` still starts on-demand jobs while the tree is stopped (2 in 60
+  minutes on iOS 27.2). A `simee serve` or `simee mcp` stops them every 5 s while any device is
+  parked, and starts doing so for parks it finds when it starts. A park run in a CLI process with
+  no server gets its own passes only, and its `note` says so. A sweep trusts a ledger only while
+  its root is still the device's `launchd_sim` (the same start time, the name `launchd_sim`, a
+  command line naming the UDID); any other ledger (the device shut down or rebooted, or a file
+  that names another process) is dropped and nothing is signalled.
+- **Refusals.** `park` refuses a device that isn't booted. Without `force` it also waits up to 30 s
+  for the device to settle (`settle`'s rule: foreground CPU under 10 % of a core for 10 s) and
+  refuses one that doesn't. A device parked already isn't checked again. The result has
+  `settle_check_s`.
+- **Never mid-call.** Every call in this process that needs its device running is tracked while
+  it runs, and `park` (and `boot_many`'s `park_spare`) refuses a device one is using, `busy:`
+  naming the methods. A call that starts while a park runs waits for it (at most 60 s), then
+  finds the record and unparks. Calls from another process aren't seen: park through the
+  server the farm's clients use.
+- **A park that fails midway** (a full disk on a later save, the device shutting down) continues
+  what it stopped before it returns the error and keeps no record of it; an earlier park's
+  processes stay parked and recorded.
+- **`unpark`** continues each recorded process whose start time still matches, then any
+  descendant of the running `launchd_sim` still in state T, which covers a lost record. It removes
+  the record. `gone` counts recorded processes that have exited, `skipped` those no longer in the
+  tree (left alone), `recovered` the strays it found stopped. A record whose root isn't the
+  device's running `launchd_sim` is not trusted (`stale_record: true`): only the running tree is
+  continued.
+- **Readiness.** SIGCONT takes about 70-90 ms, but the device isn't ready then: simee's own
+  screenshot answers from the host even while the device is stopped, and an app launch took about
+  5 s after a resume against 1 s unparked. With `ready` (the default) `unpark` checks that no
+  process of the tree is still in state T (a SIGCONT that failed), waits for an in-device answer
+  (the app list, on a service connection of its own) and then for the resume burst to end: the
+  tree's foreground CPU under 25 % of a core for 2 s, with nothing in T. `answer_ms` and
+  `ready_ms` time each from the SIGCONT. When `ready_timeout_s` (30) runs out, the result has
+  `ready: false` and `ready_error`, and the device is continued all the same. The in-device call
+  can't be cancelled: one that times out goes on, and the next readiness check on that device
+  joins it rather than starting another.
+- **What a call on a parked device does first** (`sim_core::park::before`):
+  - **Unparks and waits for readiness:** every method that needs the device's processes (launch,
+    terminate, input, exec, install, uninstall, apps, logs, settle, the preference and storage
+    methods, and the rest), then runs. Its result gains `unparked: true` (`{"unparked": true}`
+    for one that returns nothing). `shutdown` and `erase` unpark without waiting; `delete`
+    unparks, shuts the device down, then deletes it.
+  - **Answers parked:** `info`, `processes`, `screen` and `screenshot`, which the host answers
+    (CoreSimulatorService, libproc, the display's last frame), leave it parked. An object result
+    (`info`, `screen`, `screenshot`) gains `parked: true`; `processes` answers a list, which
+    carries no flag (`devices` says whether a device is parked). A record whose root isn't the
+    device's running `launchd_sim` (it shut down or rebooted outside simee, and no server swept
+    the record) is stale: the read removes it and doesn't say `parked`.
+  - **Never looks:** `devices`, `devices_usage`, the listings, `park`, `unpark`, `boot_many`, and
+    the methods named by a stream's or a capture's id (`stream_status`, `stream_stop`,
+    `audio_capture_stop`).
+  - When no device is parked, the check is one directory read.
+- **Passive calls.** A call with `"_passive": true` (`sim_api::PASSIVE`) never unparks: the reads
+  above still answer, and a method that needs the device is refused, saying it is parked. The MCP
+  server's resource reads and subscriptions, its confirmations' and device policies' lookups send
+  it, so nothing the agent didn't ask for unparks a device, and a declined confirmation leaves it
+  parked.
+- **`devices`** gives every simulator `parked`, read from its processes (most of its tree in state
+  T), not from the record alone, and `parked_since` (ISO 8601 UTC) when a record says when. The
+  process table is read only when some record exists; with none, every simulator is `parked:
+  false`.
+- **`boot_many {park_spare: n}`** parks the last `n` devices of the list as soon as they settle
+  (it needs `settle`). Each entry gets `parked` (what `park` returns) or `park_error`, and the
+  result counts `parked`. Parking at settle is deliberate: `boot_many` returns with its spares at
+  about 0 CPU, and the post-boot deferred burst (about 10 minutes after boot) lands in the first
+  lease's unpark instead, inside its readiness wait. To keep it out of the lease, boot without
+  `park_spare` and `park` the spares about 10 minutes later.
+- **Outside simee, a parked device hangs.** `simctl io`, `simctl launch`, `xcodebuild test`, and
+  AutoMobile talk to the device's own services and wait until it is unparked. Unpark before a
+  lease hands the device to them.
 
 ## Admission
 
@@ -262,7 +750,11 @@ start (#275), from `simee-host`'s `admission`. `admission_check` asks the same q
   `devices_usage` refines its kind's idle CPU and memory: a rolling average that starts at the
   published numbers and moves a fifth of the way to each observation (kept in memory), so one
   slim device doesn't replace them; booting memory keeps the measured ratio to idle. A server (`simee serve`) learns across calls; a CLI
-  call runs alone, so it uses the published numbers.
+  call runs alone, so it uses the published numbers. An iOS observation is the device's counted
+  footprint (#1101: the regions its processes share with other devices, such as the dyld shared
+  cache, counted once across the host and split among the devices using them), so a farm of
+  simulators isn't priced as if each paid for the cache; until the macOS sampler lands (it needs
+  a Mac) it is the footprint as read.
 - **The verdict** is the worse of the `host` verdict now (thermal, power, memory pressure, load)
   and the prediction: hold when memory used would reach 85%, available memory (Linux) would drop
   under 8 GiB, or the 1-minute load plus the booting CPU would reach the load limit (1.5 per CPU);
@@ -284,9 +776,15 @@ start (#275), from `simee-host`'s `admission`. `admission_check` asks the same q
   booted before it in the result. Each wait is a line on stderr and, over MCP, the task's status
   message or the progress message, with the reason; a cancelled call stops waiting within a
   second and boots nothing more (`pacing.cancelled`, the devices not started say so).
-- **Known limits.** Callers don't reserve: each judges the host as it is, so several callers
-  admitted at the same moment (parallel `simee boot` processes, several agents) can together go
-  past a limit (#275). A CLI boot runs in the caller, so it always uses the published numbers
+- **The queue and the ceiling** (#207). `wait` boots take turns in one queue shared by every
+  simee process on the host: only the head starts, and it keeps its place until its boot is over,
+  so the next one is judged with that storm on the host (inside its turn `boot_many` still boots
+  `concurrency` at once). A ceiling set with `farm_ceiling` caps the devices running on the host
+  for every admission; none is set by default. `farm_status` shows both, with headroom.
+  docs/farm.md "Queued boots and the ceiling" has the details.
+- **Known limits.** `ignore` and `refuse` callers don't queue or reserve: each judges the host as
+  it is, so several of them admitted at the same moment (parallel `simee boot` processes, several
+  agents) can together go past a limit (#275). A CLI boot runs in the caller, so it always uses the published numbers
   and has no `--admission` flag; its text output doesn't show the verdict, `--json` and the API
   do.
 
@@ -299,7 +797,8 @@ method names the app by `bundle_id` (the running process started under the launc
 the tool with a deadline (`timeout_s`, default 120; past it the tool simee started is killed and
 the call fails), and answers its report parsed, with `pid`, `warnings` (anything the tool printed
 to stderr while answering) and, with `raw: true`, the report as printed. Android devices answer
-that these aren't available there.
+`mem_leaks`, `mem_heap` and `mem_vmmap` too, over adb ([below](#android-memory-tools)); `mem_history` is iOS's
+alone.
 
 - **Stacks.** `launch {bundle_id, malloc_stack_logging: true}` starts the app with
   `MallocStackLogging=1`, which is "lite" mode: stacks of live allocations only, kept in memory.
@@ -329,13 +828,158 @@ that these aren't available there.
   running across every call; their time grows with its heap (the same `leaks` command line on
   the device's SpringBoard, run directly: 4.9 s wall, one run).
 
+### Android memory tools
+
+`crates/sim-android/src/mem.rs` runs the commands over adb and `sim_core::androidmem` and
+`sim_core::hprof` parse what they print (the research, sources and what each needs:
+[research/android-memory-tools.md](research/android-memory-tools.md)). `bundle_id` is the package
+(its main process, the one named for it) and `pid` one of `processes`' rows. Every answer has `pid`,
+`process` and `package`, and with `raw: true` the report as printed (`mem_heap`'s is what `am dumpheap` printed: an hprof is binary).
+
+- **`mem_vmmap`**: `/proc/<pid>/smaps` and `smaps_rollup`, read as root (`su 0`; directly when adbd
+  is root). `regions` are the mappings summed by kind (`native heap`, `art heap`, `jit cache`,
+  `stack`, `.so mmap`, `.dex mmap`, `.apk mmap`, `.oat mmap`, `.art mmap`, `ashmem/memfd`,
+  `device`, `other file mmap`, `anonymous`, …) with iOS's `virtual_bytes`, `resident_bytes`,
+  `dirty_bytes` (private plus shared dirty), `swapped_bytes` and `region_count`, and Android's
+  `pss_bytes`, `private_dirty_bytes` and `private_clean_bytes`; `total` sums them; `rollup` is
+  `smaps_rollup`'s `Pss_Anon`, `Pss_File`, `Pss_Shmem` and `SwapPss`. iOS's volatile, empty and
+  malloc-zone columns are absent. Without root the call fails saying the image's
+  `ro.debuggable` and that a google_apis (userdebug) image allows it, `google_apis_playstore`
+  (user) doesn't; `mem_meminfo` needs none.
+- **`mem_meminfo`** (Android only): `dumpsys meminfo [-d] <pid>`: `categories` (`Native Heap`,
+  `Dalvik Heap`, `.so mmap` … each with `pss_bytes`, `private_dirty_bytes`, `private_clean_bytes`
+  and, as the release prints them, `swapped_dirty_bytes`, `rss_bytes` and the heap size, alloc and
+  free), `total`, `total_pss_bytes`, with `details` (the default) `dalvik_details`, and `objects`
+  (`views`, `view_root_impl`, `app_contexts`, `activities`, `local_binders` …: the cheap check for a
+  leaked Activity). Columns are read from the report's own header, since releases differ.
+- **`mem_leaks`**: `dumpsys meminfo --unreachable <pid>` (libmemunreachable: a mark-and-sweep of
+  native memory, which pauses the app while its threads stop). It answers iOS's shape: `leak_count`
+  and `leaked_bytes` from the summary (all leaks), `leaks` as groups (`count`, `bytes`,
+  `instances` of `{address, size}`; no `type`, `zone` or `stack`: native blocks have no type and the
+  report has no stacks), `stacks: false` and a `note`. Android's report names at most the 100
+  largest leaks, so `truncated` is true and `listed_count` below `leak_count` when more exist. An
+  app that is neither debuggable nor profileable from the shell is refused by the kernel's ptrace
+  and the call fails saying which manifest flags allow it; the activity manager waits 30 s for the
+  scan (`Got IoException!` after it), so a `timeout_s` is accepted and ignored, with a warning saying so. Stacks need malloc_debug
+  backtraces on before the app starts, which `launch` can't set yet (#697).
+- **`mem_heap`**: a heap dump (`am dumpheap [-g]`, `gc_first` by default), pulled to the host, read in
+  one pass without an object graph: `classes` (`class`, `count`, `bytes`, `avg_bytes`; most
+  instances first, `limit` of them, 500 by default, with `class_count` the number in the dump),
+  `nodes` and `bytes` over all of them, `zones` the number of heaps and `heaps` each one's (`app`,
+  `zygote`, `image`). An instance counts as its class's instance size, an array as its elements'
+  bytes; ART's stand-in for a class's static overhead (a byte array with the class's id, low bit set)
+  is added to that class's bytes, not counted as a `byte[]`. ART freezes every thread of the app while
+  it writes the dump, so a big heap pauses it for as long as that takes. `am dumpheap` returns
+  before the file is written on Android 9 and older, so the device file is polled until its size
+  holds still and it ends with the `HEAP DUMP END` record (tag 0x2C), and a file without it is
+  refused, as is one that is truncated when pulled. The activity manager refuses an app that isn't
+  debuggable on a user build (a profileable one too) with `Process not debuggable`, which the
+  error turns into what to do; a userdebug image dumps any app. No retained sizes or leak paths:
+  those need the object graph (#700), and the hprof is kept for tools that do.
+- **Records.** The dump is kept as a record of the perf store (#664, `sim_core::perf`):
+  `<perf root>/records/<AVD name>/<id>/` with the hprof and a `manifest.json`, committed to the
+  store's index (`kind: "hprof"`, `device`, `platform: "android"`, `app` the package, `t0` and `t1` in
+  milliseconds, `tool: "am dumpheap"`, `format: "hprof"`, `bytes`, `path` the file's name,
+  `open_with: "android-studio"`, and a `summary` of `pid`, `process`, `gc_first`, `hprof_version` and
+  `id_size`). The perf root is `$SIMEE_PERF_DIR`, else `~/.simee/perf`. `mem_heap` answers `record`:
+  the manifest with `path` the hprof's full path on this host and `file` its name; `mem_heap
+  {record: <id>}` reads a kept one with no device call. There is no method here to list or delete
+  them: `perf_records {kind: "hprof", device}` lists them, `perf_record_open` opens one in Android
+  Studio and `perf_record_delete` removes one. The store's retention (`perf_retention`'s
+  `records_gb`, all records together) prunes them after each dump and its permissions apply
+  (0700 directories, 0600 manifest); the hprof is made 0600 here, as it holds the app's memory,
+  tokens included. Before the pull, a dump is refused if it is bigger than `records_gb` (the store would
+  delete a record that big as it added it; raise it with `perf_retention`), or unless the host keeps
+  1 GiB free where the store lives, with the sizes and `SIMEE_PERF_DIR` in the error. The hprof opens in Android Studio
+  after `hprof-conv`.
+- **`mem_history`** has no Android counterpart: it asks who allocated one address, and
+  malloc_debug records either stacks without addresses (the `backtrace` dump) or addresses without
+  stacks (`record_allocs`). The call fails with that reason (#699).
+- **Not measured.** These were written against the sources and the parsers' real or documented
+  samples, tested on a fake adb, without an Android device or emulator: the timings, output sizes
+  and the exact refusals of each image type are the research's open device checks (#698).
+
+## UI updates (`ui_updates`)
+
+`ui_updates {device, app, source?, duration_s?, top?, mapping?}` measures a running app for
+`duration_s` seconds (5 by default, at most 300) and answers which parts of its UI updated: `frames`, `passes`
+(update passes), `updates`, `skips`, `update_ms`, the `top` nodes (50) that re-ran most,
+each `{name, file, line, updates, skips, total_ms, causes}`, `truncated` (nodes not listed),
+`per_frame` and `limits`, what the source couldn't see. A field the source can't measure is null,
+never 0. Every window is kept as a `ui_updates` record of the [performance store](#performance-store-perf_)
+over the time `[t0, t1]` the window covered; `record` is its id, or null with the reason in
+`limits`. The caller drives the app (`tap`, `swipe`) from another connection while the window
+is open. Each platform has its own sources and its own default.
+
+### UI updates on Android
+
+Both sources are for Compose:
+
+- **`inspector`** (the default; at most 300 s): simee's agent attached to the app's runtime counts
+  every restartable composable's updates and skips. It needs a debuggable app (or root). A
+  minified app is read through its R8 `mapping.txt`, given as `mapping`. No times or causes.
+  [research/compose-inspector.md](research/compose-inspector.md).
+- **`trace`** (at most 120 s): the Compose runtime's own trace sections in a Perfetto capture,
+  with nothing added to the app: passes, frames, per-frame work and update time from any Compose
+  app, and per-composable counts, times and causes when the app bundles `runtime-tracing`. No
+  skips. The window opens when `perfetto` starts, after the app's own tracer is turned on.
+  An app that bundles Compose up to 1.12's tracer without `libtracing_perfetto.so` gets it pushed:
+  `SIMEE_TRACING_PERFETTO` names a copy, else the one `emu -provision-tracing <version>` fetched
+  (the app's answer names the version; the result's limits say how to fetch it). [research/compose-trace.md](research/compose-trace.md).
+
+### UI updates on iOS
+
+`ui_updates` counts SwiftUI view body evaluations of one running app over a window: the iOS
+counterpart of Compose recompositions, in the result Android's `ui_updates` answers with. How it
+was found and measured is in docs/research/swiftui-updates.md.
+
+- **`source: "trace"`** (the default). SwiftUI's dependency graph, AttributeGraph, can trace its own
+  updates, but only when asked from inside the app. `launch {bundle_id, ui_trace: true}` inserts a
+  small library (`crates/sim-api/native/uitrace.c`, built on first use with the device's simulator
+  SDK and cached) that does nothing until asked: no thread, no timer, tracing off. `ui_updates`
+  then has the app start a trace, waits `duration_s`, has it stop, reads the trace
+  (`sim_core::agtrace`) and removes it. The window is the trace's own, from the app's start to its
+  stop on the app's clock. It works on debug and release builds and on system apps, in any device
+  set, and needs no Xcode tool beyond the SDK's compiler.
+  - An app launched without `ui_trace` is refused with that fix; so is a process with no SwiftUI
+    in it. A running app keeps its environment, so `ui_trace` restarts it.
+  - Counts are exact: on the research note's sample app they equal the app's own, view by view.
+    `total_ms` is the time inside a view's evaluations, what they pulled included; `update_ms` is
+    the time in outermost evaluations; `passes` are the view graphs' update passes that evaluated a
+    body, and `per_frame` folds the passes of one frame together.
+  - Names are SwiftUI's own type names, generics included and the module left out (`Row`,
+    `Button<Text>`), so framework views are rows too, and two types of one name are one row.
+  - `skips`, `frames`, `file`, `line` and `causes` are null or empty: `limits` says why.
+- **`source: "instruments"`** records Instruments' SwiftUI template with
+  `xcrun xctrace record --template SwiftUI --device <udid> --attach <pid>` and reads the exported
+  `swiftui-updates` and `swiftui-update-groups` tables. It needs no `ui_trace`, and it fills `causes`
+  (the export's root causes). `xctrace` only sees the default device set, so a device of another
+  set is refused; so is a pair known never to finish saving (Xcode 26.6 with an iOS 26.5
+  simulator). The recording has `duration_s` (rounded up to a second) plus 180 s to stop and
+  save; past that it is stopped and the call fails. Recording a simulator this way has not been
+  verified on a device yet (#724).
+
+The app's work is the caller's to drive (`tap`, `swipe`) from another connection while the window
+is open. One window at a time per app, across processes (an agent through `simee mcp` and the
+desktop panel each run their own server): a second call on an app whose window is open is refused
+at once ("a ui_updates window is already open on this app"), not queued, since a window can last
+300 s. A window holds a file lock on `<pid>.window` in the directory it shares with the app; the
+kernel drops it when its holder exits. When the app doesn't answer `start` within 5 s or `stop`
+within 15 s, the call fails and a `stop` command stays, so the app stops tracing once its main
+thread is free.
+
+Each window, from either source, is kept as a `ui_updates` record of the performance store
+(`perf_records {kind: "ui_updates"}`; tool `simee` for the trace, `xctrace` for Instruments), and
+`record` is its id. When the store can't keep it, `record` is null and `limits` says why.
+
 ## App preferences (`prefs_*`)
 
 One typed API over Android SharedPreferences and DataStore preferences and iOS user defaults,
 with no SDK in the app (`crates/sim-api/src/prefs.rs`). The iOS backend is implemented; the
 Android backend is not yet: every `prefs_*` call on an Android device checks its parameters and
 then fails with "app preferences (`prefs_*`) are not yet available on android devices".
-`defaults_read` and `defaults_write` are unchanged.
+`defaults_read` and `defaults_write` are deprecated (#177; see "Deprecated methods"): use
+`prefs_read` and `prefs_write`.
 
 **Stores.** `prefs_stores {device, bundle_id}` lists the app's stores as
 `{id, kind, name, bundle_id, platform}` (`bundle_id` is the Android package name on Android); the
@@ -409,7 +1053,7 @@ On iOS, if cfprefsd's final synchronize fails after the keys were handed to it, 
 keys sent and says some may already be live in the running app.
 It answers `{store, keys, visible, app, note?}`.
 
-**Watching.** `prefs_watch {device, bundle_id, store?, cursor?, wait_ms?}` works like `logs`'
+**Watching.** `prefs_watch {device, bundle_id, store?, cursor?, wait_ms?, stop?}` works like `logs`'
 `stream`: the first call (no `cursor`) starts a feed of the app's stores (or one) in the process
 that answers (a `simee serve` keeps it between commands) and returns `{cursor, events: []}`. A call
 with that cursor returns the changes since, oldest first, and the next cursor:
@@ -436,6 +1080,10 @@ with that cursor returns the changes since, oldest first, and the next cursor:
   cursor starts a new feed.
 - To follow a store from a known state: `prefs_watch` first, then `prefs_read`, then poll with the
   cursor; a change made during the read is in the feed.
+- `stop: true` with a cursor ends that feed now instead of after 5 idle minutes, and answers
+  `{cursor, events: [], ended: true}`; it never starts a feed. Only the cursor's own feed stops (a
+  cursor from an older one stops nothing), and anyone else reading it gets `ended` and starts anew.
+  The desktop's Preferences pane does this when it hides, its app changes or its device does.
 
 ## Streams (`stream_*`)
 
@@ -469,3 +1117,140 @@ encoded and the WHIP session is connected (the shape below; the values are place
 - **Input.** `input: true` offers the `simee-input` data channel; its events reach the device's
   `touch`, `key`, `type`, `button`, `rotate`, `fold` and `swipe`, mapped from the stream frame to
   device pixels. docs/streaming.md, "Streams from the API", has the mapping and the limits.
+
+## Performance store (`perf_*`)
+
+simee keeps performance history twice (#664), in `$SIMEE_PERF_DIR`, else `~/.simee/perf`:
+
+- **Series**: a compact time-series store per device, queryable by device, metric and time
+  range. Raw samples (about 1 s apart) are kept 24 h, 10 s rollups 7 days and 1 min rollups 90
+  days (`perf_retention` changes them). Every point is `{t, min, max, mean, p95, count}`:
+  a raw sample is a point of count 1 (the series' `raw` says so). Metric names are shared across platforms (`frames.fps`,
+  `frames.long`, `cpu.pct`, `mem.footprint`, `energy.w`, each with its `unit`), and
+  platform-specific detail goes under `native.`.
+- **Records**: a capture artifact (a Perfetto or xctrace trace, an hprof, a memgraph), a
+  detailed event (a long-frame burst, a hang, an app death, an audit run, a budget breach) or a
+  measurement whose answer is the artifact (a `ui_updates` window, as `ui_updates.json`), each a
+  directory with a `manifest.json` (`id`, `kind`, `device`, `platform`, `app`, `t0`, `t1`, `tool`,
+  `tool_version`, `format`, `bytes`, `path`, `open_with`, `summary`) listed in an append-only
+  `records/index.jsonl`. A record links to the series by `device` and `[t0, t1]`: `perf_series`
+  returns the records that overlap its window, so a spike on a chart leads to what explains it.
+
+Times are Unix milliseconds throughout. `device` is the device's id in the store (a UDID or an AVD
+name), not resolved against the running devices, so history outlives a device. `perf_series` picks
+the coarsest tier whose points are no wider than `step_s`, or a coarser one once that tier no
+longer keeps `from`; raw samples are rolled up to the step and rollups merged (the merged p95 is
+the largest of its parts', an upper bound).
+
+One process writes a device's series (it holds `series/<device>/writer.lock`); others read the
+blocks on disk, which trail the writer by at most 10 s plus a sample interval, and the owning
+process sees the writer's samples not yet on disk too. The writer prunes its device's series and
+the records to the retention, by the host's clock, when it opens and each time an hour closes,
+and refuses a sample more than 60 s past that clock. A host clock stepped back by more than that
+doesn't wedge the writer: the hour it had moved to is closed (its samples stay at their times) and
+it follows the clock again; a step back of under 60 s is refused until the clock passes the last
+sample. A record bigger than `records_gb` is refused when it is added, not added and then deleted
+(its artifact stays in its directory for the caller to keep or delete). A chart from the 10 s or 1 min tier includes the hour not yet closed, rolled
+up from its raw samples. The store is private: directories 0700, files 0600 (records hold heap
+dumps and traces). What a crash can lose is in the research page. The samplers that write
+the series (#665, #666) and the captures that add records (#668, #669) come in their own changes:
+until then the store answers empty. The format, and what it costs, is
+[research/perf-store.md](research/perf-store.md).
+
+```text
+→ {"method": "perf_series", "params": {"device": "Pixel_9", "metrics": ["cpu.pct"], "last_s": 3600, "step_s": 10}}
+← {"id":null,"ok":true,"result":{"device":"Pixel_9","from":…,"to":…,"series":[{"metric":"cpu.pct","unit":"% of a core",
+    "tier":"mid","step_ms":10000,"raw":false,"points":[{"t":…,"min":…,"max":…,"mean":…,"p95":…,"count":10},…]}],"records":[]}}
+```
+
+### Budgets and regression checks (`perf_check`)
+
+`perf_check` holds a window of a device's series to a **budget**, a **baseline**, or both (#670).
+The rules, statistics and verdicts are the same on both platforms. The logic is
+`sim_core::perf::budget`, and why it works this way is in
+[research/perf-budgets.md](research/perf-budgets.md).
+
+A budget is a TOML or JSON document. Each rule is a metric, a statistic, a comparison, a limit and
+a severity, written as one line or as a table:
+
+```toml
+# perf-budget.toml
+app = "com.example.app"            # optional: only for this app (perf_check's `app`)
+form_factor = "phone"              # optional: only for this form factor (perf_check's `form_factor`)
+rules = [
+  "frames.fps p50 >= 55 error",
+  "frames.long per_min <= 3 warning",
+  "frames.interval_p95_ms <= 18",          # the statistic defaults to p50, the severity to error
+  "mem.footprint growth <= 1.5x",          # growth: the last tenth of the window over the first
+  "cpu.pct mean <= 80",
+  "startup.cold p50 <= 800 ms",            # units convert: ms, s, B, KB, MB, GB, KiB, MiB, GiB, %
+  "frames.fps p50 >= 0.9x baseline",       # relative to the baseline's same statistic
+  { metric = "cpu.pct", stat = "p95", op = "<", limit = 90, severity = "warning" },
+]
+```
+
+- **Statistics**: `mean`, `min`, `max`, `p50` (`median`), `p90`, `p95`, `p99`, `last`, `sum`, `per_s`,
+  `per_min`, `growth`, `count`, `stddev`. Percentiles are nearest-rank. A window the raw tier
+  still keeps (24 h by default) is read sample by sample, so every statistic is exact. An older
+  window is read from rollups: there the percentiles, `stddev` and `growth` come from each point's
+  mean, and the outcome says `exact: false`.
+- **Several budgets**: `[[budget]]` tables (JSON: `{"budgets": [...]}`), each with its own `app`,
+  `form_factor` and `rules`. A check uses the rules of every budget that applies to its `app` and
+  `form_factor`. A budget that names neither applies to every check. When no budget applies, the
+  error lists the budgets the document has. A bare list of rules is a budget for any app.
+- **Absolute limits** are hard lines: a value past the limit is a breach.
+- **Baseline limits** (`1.2x baseline`) are regression checks. A breach needs the value to be past
+  `factor × baseline` **and** at least 3 times the combined noise away from the baseline (`score`
+  ≥ 3). The noise (`noise`) combines both windows' standard errors, each estimated from five
+  chunks of its window, with the spread between the runs a baseline has folded in. A change past
+  the factor but within the noise passes, and its `reason` says so. With only `baseline` and no
+  budget, the check makes these rules itself: each metric's p50 (`frames.long`: `per_min`) within
+  `tolerance` of the baseline's, in the direction that is better for it (`frames.fps` higher;
+  frames, CPU, memory, energy and startup times lower).
+- **Verdicts**: each rule is `pass`, `warn` (a `warning` rule breached), `fail` (an `error` rule
+  breached) or `not_evaluated`, with a `reason` and never a silent pass. A rule is `not_evaluated`
+  when the window has no samples of its metric, when the metric is the other platform's
+  (`native.android.*` on iOS), or when the baseline is missing, expired or lacks that statistic.
+  The check fails when a breach reaches `fail_on`: `error` (the default), `warning` or `never`.
+  It is `not_evaluated`, not passed, when no rule could be evaluated at all.
+- **Breach records**: a failed check is kept as a `budget_breach` record over `[from, to]`. Its
+  artifact `check.json` is the whole report, and its `summary` holds the breached rules. So
+  `perf_series` over that window returns the breach with the chart.
+- **Baselines**: `perf_baseline {device, name, last_s}` saves every statistic of each metric in
+  the window, with each level's noise, to `baselines/<device>/<name>.json` in the store. Recording
+  the same name replaces the baseline. With `weight` (for example 0.3), the new window is folded
+  into the baseline as a weighted mean, and the gap between runs widens its noise. A baseline
+  expires `ttl_d` days (30 by default) after it was last recorded.
+- **The platform** decides which metrics are another platform's: a simulator UDID is iOS, and any
+  other id is Android unless `platform` says otherwise.
+
+In CI, `simee perf check` prints a line per rule. It exits 1 when the check fails and 3 when no
+rule could be evaluated. A `--budget` file is read by the CLI and sent as text.
+
+```bash
+simee perf baseline Pixel_9 main --last 5m            # once, on a known-good build
+simee perf check Pixel_9 --budget perf-budget.toml --baseline main --app com.example.app --last 60s
+```
+
+```text
+→ {"method": "perf_check", "params": {"device": "Pixel_9", "budget": ["frames.fps p50 >= 55"], "last_s": 60}}
+← {"id":null,"ok":true,"result":{"verdict":"fail","passed":false,"fail_on":"error","counts":{"fail":1,"not_evaluated":0,"pass":0,"warn":0},
+    "results":[{"rule":"frames.fps p50 >= 55","metric":"frames.fps","stat":"p50","op":">=","severity":"error","unit":"frames/s",
+    "value":43.0,"limit":55.0,"baseline":null,"delta":null,"delta_pct":null,"noise":null,"score":null,"samples":60,"exact":true,
+    "verdict":"fail","reason":null}],"device":"Pixel_9","platform":"android","from":…,"to":…,"baseline":null,
+    "record":{"id":"budget_breach-…","kind":"budget_breach",…}}}
+```
+
+The desktop's Performance pane doesn't draw breach markers or a pass/fail line yet. That waits
+on the sidebar's Performance pane (#662), and the live rules on the in-memory head come with it.
+
+## Deprecated methods
+
+A deprecated method works as before for one release, then goes. Its reply carries a top-level
+`"warning"` string beside `result`, `simee` prints it on stderr (`simee: warning: ...`; `simee call`
+does too when the call fails), and its tool description and the `help` table say so.
+
+| Method | Use instead | Issue |
+| --- | --- | --- |
+| `defaults_read` | `prefs_read` | #177 |
+| `defaults_write` | `prefs_write` | #177 |

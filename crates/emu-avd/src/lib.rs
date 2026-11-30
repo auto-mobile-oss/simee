@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 pub use bootconfig::BootConfig;
 pub use ini::parse_ini;
+use sim_core::exe::{self, Os};
 use sim_core::form_factor::{ANDROID_GLASSES_SCREEN, Density, FormFactor, Profile, Shape, android_profile};
 
 #[derive(Debug, thiserror::Error)]
@@ -49,25 +50,68 @@ pub struct Env {
     pub avd_home: PathBuf,
 }
 
-/// Where Android Studio puts the SDK, relative to the home directory.
+/// Where Android Studio puts the SDK on unix, relative to the home directory (on Windows it is
+/// `%LOCALAPPDATA%\Android\Sdk`: [`default_sdk`]).
 pub const DEFAULT_SDK: &str = if cfg!(target_os = "macos") { "Library/Android/sdk" } else { "Android/Sdk" };
+
+/// The user's home directory as the SDK tools find it: `HOME` on unix; on Windows
+/// `USERPROFILE`, then `HOME` (a shell like Git Bash sets it). `None` when neither is set.
+pub fn home_dir(var: &dyn Fn(&str) -> Option<PathBuf>, os: Os) -> Option<PathBuf> {
+    match os {
+        Os::Unix => var("HOME"),
+        Os::Windows => var("USERPROFILE").or_else(|| var("HOME")),
+    }
+}
+
+/// Where Android Studio installs the SDK: `~/Library/Android/sdk` on macOS, `~/Android/Sdk` on
+/// Linux, `%LOCALAPPDATA%\Android\Sdk` on Windows (`<home>\AppData\Local\Android\Sdk` when
+/// `LOCALAPPDATA` isn't set).
+pub fn default_sdk(var: &dyn Fn(&str) -> Option<PathBuf>, home: &Path, os: Os) -> PathBuf {
+    match os {
+        Os::Unix => home.join(DEFAULT_SDK),
+        Os::Windows => var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")).join("Android").join("Sdk"),
+    }
+}
 
 impl Env {
     /// `ANDROID_SDK_ROOT` / `ANDROID_HOME` (then the platform default) for the SDK;
     /// `ANDROID_AVD_HOME`, then `ANDROID_EMULATOR_HOME/avd`, then `ANDROID_USER_HOME/avd`,
-    /// then `~/.android/avd` for AVDs.
+    /// then `~/.android/avd` for AVDs. The home is [`home_dir`]'s, else the account's home as
+    /// the OS reports it; only a host that has neither falls back to the current directory.
     pub fn from_env() -> Env {
         let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let home = var("HOME").unwrap_or_else(|| PathBuf::from("."));
+        Env::resolve(&var, Os::HOST, std::env::home_dir(), &|p: &Path| p.is_dir())
+    }
+
+    /// [`Env::from_env`] over the variables `var` reads, for `os`'s rules: `fallback_home` is the
+    /// home when the variables name none, `is_dir` says whether the default SDK is installed.
+    pub fn resolve(var: &dyn Fn(&str) -> Option<PathBuf>, os: Os, fallback_home: Option<PathBuf>, is_dir: &dyn Fn(&Path) -> bool) -> Env {
+        let home = home_dir(var, os).or(fallback_home).unwrap_or_else(|| PathBuf::from("."));
         let sdk_root = var("ANDROID_SDK_ROOT").or_else(|| var("ANDROID_HOME")).or_else(|| {
-            let p = home.join(DEFAULT_SDK);
-            p.is_dir().then_some(p)
+            let p = default_sdk(var, &home, os);
+            is_dir(&p).then_some(p)
         });
         let avd_home = var("ANDROID_AVD_HOME")
             .or_else(|| var("ANDROID_EMULATOR_HOME").map(|p| p.join("avd")))
             .or_else(|| var("ANDROID_USER_HOME").map(|p| p.join("avd")))
-            .unwrap_or_else(|| home.join(".android/avd"));
+            .unwrap_or_else(|| home.join(".android").join("avd"));
         Env { sdk_root, avd_home }
+    }
+
+    /// Where the SDK is, or where it would be installed: the resolved root, else the platform
+    /// default ([`default_sdk`]).
+    pub fn sdk_or_default(&self) -> PathBuf {
+        self.sdk_root.clone().unwrap_or_else(|| {
+            let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+            let home = home_dir(&var, Os::HOST).or_else(std::env::home_dir).unwrap_or_else(|| PathBuf::from("."));
+            default_sdk(&var, &home, Os::HOST)
+        })
+    }
+
+    /// The SDK's `adb` (`platform-tools/adb`, `adb.exe` on Windows), when it is installed.
+    pub fn sdk_adb(&self) -> Option<PathBuf> {
+        let adb = exe::in_dir(&self.sdk_root.as_ref()?.join("platform-tools"), "adb", Os::HOST);
+        adb.is_file().then_some(adb)
     }
 
     /// AVD names, sorted, as `emulator -list-avds` prints them.
@@ -185,6 +229,63 @@ pub fn port_claimed(dir: &Path, port: u16) -> bool {
     std::fs::File::open(dir.join(format!("{port}.lock"))).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
+/// The environment variable that narrows the console ports simee's own boots pick from:
+/// `SIMEE_EMU_PORTS=5700-5798` (an even first port; each emulator takes a console and an adb
+/// port, so the pair is `p` and `p + 1`).
+pub const PORTS_VAR: &str = "SIMEE_EMU_PORTS";
+
+/// The console ports stock's `emulator` picks from, and simee's default: 5554 to 5682.
+pub const STOCK_PORTS: std::ops::RangeInclusive<u16> = 5554..=5682;
+
+static PORTS_OVERRIDE: std::sync::OnceLock<std::ops::RangeInclusive<u16>> = std::sync::OnceLock::new();
+
+/// Parses a console-port range, `<first>-<last>` (`5700-5798`): `first` even, `last` at least
+/// `first` and at most 65534, so every pair's adb port fits.
+pub fn parse_ports(text: &str) -> std::result::Result<std::ops::RangeInclusive<u16>, String> {
+    let bad = |why: &str| format!("{PORTS_VAR}={text:?}: {why}; it should look like 5700-5798");
+    let (a, b) = text.trim().split_once('-').ok_or_else(|| bad("not a range"))?;
+    let first: u16 = a.trim().parse().map_err(|_| bad("the first port isn't a number"))?;
+    let last: u16 = b.trim().parse().map_err(|_| bad("the last port isn't a number"))?;
+    if !first.is_multiple_of(2) {
+        return Err(bad("the first port must be even, since each emulator takes a console and an adb port"));
+    }
+    if last < first {
+        return Err(bad("the last port is below the first"));
+    }
+    if last > 65534 {
+        return Err(bad("the last port must be at most 65534"));
+    }
+    Ok(first..=last)
+}
+
+/// Makes `range` the configured one for this process (a desktop setting), unless one was set
+/// already. The environment variable still wins over it.
+pub fn set_ports_override(range: std::ops::RangeInclusive<u16>) {
+    let _ = PORTS_OVERRIDE.set(range);
+}
+
+/// The configured range: `$SIMEE_EMU_PORTS`, else the one set with [`set_ports_override`], else
+/// none. A variable that is set but isn't a range is an error, never silently the default.
+pub fn configured_ports() -> std::result::Result<Option<std::ops::RangeInclusive<u16>>, String> {
+    configured_ports_from(std::env::var_os(PORTS_VAR).as_deref(), PORTS_OVERRIDE.get())
+}
+
+/// [`configured_ports`] over a given variable value and override, not the process's.
+pub fn configured_ports_from(
+    var: Option<&std::ffi::OsStr>,
+    ovr: Option<&std::ops::RangeInclusive<u16>>,
+) -> std::result::Result<Option<std::ops::RangeInclusive<u16>>, String> {
+    match var {
+        Some(v) => parse_ports(v.to_str().ok_or_else(|| format!("{PORTS_VAR} is not valid text"))?).map(Some),
+        None => Ok(ovr.cloned()),
+    }
+}
+
+/// The console ports simee's boots pick from: the configured range, else [`STOCK_PORTS`].
+pub fn emu_ports() -> std::result::Result<std::ops::RangeInclusive<u16>, String> {
+    Ok(configured_ports()?.unwrap_or(STOCK_PORTS))
+}
+
 /// What emu says (in its exit error) when `-port N`'s claim is held by another instance.
 pub const PORT_TAKEN: &str = "is taken by another simee instance";
 
@@ -239,19 +340,42 @@ impl std::fmt::Display for Busy {
 }
 
 /// Whether any emulator, simee's or stock's, runs the AVD `name` whose directory is `dir`: one
-/// advertised in `running` (when given) under that name or for that directory (by path, or once
-/// both are canonical) whatever name it carries, or a lock file in `dir` that is held
-/// ([`held_lock`]). The check every operation that rewrites an AVD's files makes (delete, erase):
+/// advertised in `running` (when given) for that directory (by path, or once both are canonical)
+/// whatever name it carries, or under that name when it advertises no directory (a same-named
+/// AVD in another home isn't the one running), or a lock file in `dir` that is held
+/// (`held_lock`). The check every operation that rewrites an AVD's files makes (delete, erase):
 /// a `-read-only` emu skips `simee/instance.lock`, so that lock alone misses it.
 pub fn running_blocker(name: &str, dir: &Path, running: Option<&Path>) -> Option<Busy> {
+    running_blocker_with(name, dir, running, &host_probe_args)
+}
+
+/// [`running_blocker`] with the command line of a process given by `args` (`None` when it has
+/// gone) instead of asked of the host. A stock advertisement counts only when [`advertised_live`].
+pub fn running_blocker_with(name: &str, dir: &Path, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Option<Busy> {
     let real = dir.canonicalize().ok();
     let advertised = running.map(running_instances_in).unwrap_or_default().into_iter().find(|r| {
-        r.avd_name == name || r.avd_dir.as_deref().is_some_and(|d| d == dir || (real.is_some() && d.canonicalize().ok() == real))
+        let this_avd = match r.avd_dir.as_deref() {
+            Some(d) => d == dir || (real.is_some() && d.canonicalize().ok() == real),
+            None => r.avd_name == name,
+        };
+        this_avd && advertised_live(r, args)
     });
     if let Some(r) = advertised {
         return Some(Busy::Advertised(r));
     }
     held_lock(dir).map(Busy::Locked)
+}
+
+/// Whether the advertisement `r` still names its emulator: simee's `emu` removes its own on exit,
+/// so a live PID is enough; a stock emulator may leave one behind after a crash, so its PID must
+/// be a qemu whose command line has the exact pair `-avd <name>` (a reused PID is another program).
+pub fn advertised_live(r: &Running, args: &dyn Fn(i32) -> Option<String>) -> bool {
+    r.simee || (r.alive() && args(r.pid).is_some_and(|a| qemu_args_run_avd(&a, &r.avd_name)))
+}
+
+/// The command line of process `pid` as the host says it, `None` when it has gone or the host can't say.
+pub fn process_args(pid: i32) -> Option<String> {
+    host_probe_args(pid)
 }
 
 /// A resolved AVD: its directory, config and system image.
@@ -754,6 +878,55 @@ impl Env {
         Ok(dir)
     }
 
+    /// Sets AVD `name`'s display name (`avd.ini.displayname` in its `config.ini`, what Android
+    /// Studio and the stock tools show), adding the line when the config has none. Its id
+    /// (`AvdId`, the `<name>.ini` pointer and the `<name>.avd` directory) stays as it is. Allowed
+    /// while the AVD runs: the display name is read at boot and nothing else depends on it.
+    /// Returns the previous display name (the id when there was none).
+    pub fn set_display_name(&self, name: &str, display: &str) -> Result<String> {
+        if display.is_empty() || display.chars().any(sim_core::device::invisible) {
+            return Err(Error::Config("a display name is non-empty and has no control, format or invisible characters".into()));
+        }
+        let path = self.content_dir(name)?.join("config.ini");
+        let text = read(&path)?;
+        // A CRLF config (written on Windows) stays CRLF.
+        let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let mut previous = None;
+        let mut out = String::with_capacity(text.len() + display.len() + 32);
+        for line in text.lines() {
+            if line.split_once('=').map(|(k, _)| k.trim()) == Some("avd.ini.displayname") {
+                if previous.is_none() {
+                    previous = line.split_once('=').map(|(_, v)| v.trim().to_owned());
+                    out.push_str(&format!("avd.ini.displayname={display}{eol}"));
+                }
+            } else {
+                out.push_str(line);
+                out.push_str(eol);
+            }
+        }
+        if previous.is_none() {
+            out.push_str(&format!("avd.ini.displayname={display}{eol}"));
+        }
+        // A new file of this call's own (pid and a counter: concurrent renames, here or in another
+        // process, never share one) renamed over the config: a reader sees the old or the new,
+        // never half. A failure leaves no temporary file behind.
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_extension(format!("ini.{}.{n}.tmp", std::process::id()));
+        let written = std::fs::write(&tmp, out).map_err(|e| Error::Io(tmp.clone(), e)).and_then(|()| {
+            // The new file keeps the config's mode.
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let _ = std::fs::set_permissions(&tmp, meta.permissions());
+            }
+            std::fs::rename(&tmp, &path).map_err(|e| Error::Io(path.clone(), e))
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(previous.unwrap_or_else(|| name.to_owned()))
+    }
+
     /// Deletes AVD `name`: its directory (where its `<name>.ini` points, as [`Env::load`] finds
     /// it) and that pointer, nothing else. Refused while any emulator runs it, simee or stock:
     /// one advertised in [`running_dir`] for it, or a lock file in its directory that is held
@@ -764,6 +937,11 @@ impl Env {
 
     /// [`Env::delete_avd`] with running emulators advertised in `running`.
     pub fn delete_avd_in(&self, name: &str, running: Option<&Path>) -> Result<()> {
+        self.delete_avd_with(name, running, &host_probe_args)
+    }
+
+    /// [`Env::delete_avd_in`] with process command lines given by `args`, as [`running_blocker_with`].
+    pub fn delete_avd_with(&self, name: &str, running: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> Result<()> {
         if !valid_avd_name(name) {
             return Err(Error::Config(format!("invalid AVD name '{name}' (letters, digits, . _ -)")));
         }
@@ -772,7 +950,7 @@ impl Env {
         if dir.exists() && !dir.join("config.ini").is_file() {
             return Err(Error::Config(format!("{} has no config.ini; not deleting a directory that isn't an AVD", dir.display())));
         }
-        if let Some(busy) = running_blocker(name, &dir, running) {
+        if let Some(busy) = running_blocker_with(name, &dir, running, args) {
             return Err(Error::Config(format!("{name} {busy}; stop it before deleting it")));
         }
         if dir.exists() {
@@ -799,7 +977,10 @@ pub fn state_dir(avd_dir: &Path) -> PathBuf {
 /// consistent.
 pub const CLONED_DISKS: [&str; 3] = ["userdata.img", "cache.img", "encryptionkey.img"];
 
-/// Where running emulators advertise themselves (`pid_<pid>.ini`), as the SDK tools look for them.
+/// Where running emulators advertise themselves (`pid_<pid>.ini`), as the SDK tools look for them:
+/// `~/Library/Caches/TemporaryItems/avd/running`. Stock emulator 37.2.13 writes there too, when its
+/// gRPC service runs (#927), and keeps writing there with `ANDROID_EMULATOR_DISCOVERY_DIR` set (its
+/// console's `avd discoverypath` agrees), so that variable moves nothing here either.
 pub fn running_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches/TemporaryItems/avd/running"))
 }
@@ -813,7 +994,8 @@ pub struct Running {
     pub adb_port: u16,
     pub avd_dir: Option<PathBuf>,
     /// simee's `emu` runs it (it advertised itself with `emulator=simee`); `false` for the stock
-    /// emulator, found by [`Env::stock_instances_among_with`].
+    /// emulator: its own `pid_<pid>.ini` (37.x with gRPC), checked by
+    /// [`Env::stock_instances_among_with`], which also finds the ones that wrote none.
     pub simee: bool,
 }
 
@@ -837,7 +1019,7 @@ impl Running {
             pid,
             avd_name: kv.get("avd.name")?.clone(),
             console_port,
-            adb_port: kv.get("port.adb").and_then(|p| p.parse().ok()).unwrap_or(console_port + 1),
+            adb_port: kv.get("port.adb").and_then(|p| p.parse().ok()).unwrap_or_else(|| console_port.saturating_add(1)),
             avd_dir: kv.get("avd.dir").map(PathBuf::from),
             simee: kv.get("emulator").is_some_and(|e| e == "simee"),
         })
@@ -867,6 +1049,9 @@ pub struct Probe<'a> {
     pub args: &'a dyn Fn(i32) -> Option<String>,
     /// The TCP ports the process listens on.
     pub listening: &'a dyn Fn(i32) -> Vec<u16>,
+    /// Every PID on the host; asked only when an AVD that has run has no live PID lock (a stock
+    /// emulator run with `-read-only`, #822).
+    pub pids: &'a dyn Fn() -> Vec<i32>,
 }
 
 /// The console and adb ports a stock emulator was started with: `-port N` (adb is `N + 1`) or
@@ -896,9 +1081,15 @@ pub fn process_runs_avd(pid: i32, name: &str) -> bool {
 }
 
 /// The console port among the listening `ports` of an emulator started without `-port`: the
-/// lowest even port in the emulator range (5554..=5682) whose adb port (next) listens too.
+/// lowest even port in the emulator range (5554..=5682, or the configured one) whose adb port (next) listens too.
 pub fn console_port_from_listening(ports: &[u16]) -> Option<u16> {
-    ports.iter().copied().filter(|p| (5554..=5682).contains(p) && p % 2 == 0 && ports.contains(&(p + 1))).min()
+    console_port_from_listening_in(ports, configured_ports().ok().flatten().as_ref())
+}
+
+/// [`console_port_from_listening`] with the configured range given, not read from the process.
+pub fn console_port_from_listening_in(ports: &[u16], configured: Option<&std::ops::RangeInclusive<u16>>) -> Option<u16> {
+    let in_range = |p: &u16| STOCK_PORTS.contains(p) || configured.is_some_and(|r| r.contains(p));
+    ports.iter().copied().filter(|p| in_range(p) && p % 2 == 0 && ports.contains(&(p + 1))).min()
 }
 
 fn host_probe_args(pid: i32) -> Option<String> {
@@ -908,58 +1099,125 @@ fn host_probe_args(pid: i32) -> Option<String> {
 }
 
 impl Env {
-    /// AVDs the stock emulator is running. This emulator doesn't write the `pid_<pid>.ini` that
-    /// [`running_instances_in`] reads (checked on emulator 36.x, macOS: `<tmp>/avd/running` stays
-    /// empty); it holds `<avd>/multiinstance.lock` and writes the qemu PID into
-    /// `<avd>/hardware-qemu.ini.lock`. The PID's command line has `-avd <name>` and usually
-    /// `-port N`; without it the console port is the emulator-range port the process listens on.
-    /// Instances in `skip` (by AVD name) are left out, so a simee `emu` is never listed twice.
+    /// AVDs the stock emulator is running. Stock 36.x writes no `pid_<pid>.ini` (macOS:
+    /// `<tmp>/avd/running` stays empty). Stock 37.x (checked on 37.2.13, macOS) writes one to
+    /// [`running_dir`] only while its gRPC service runs (`-grpc <port>`): a plain `-no-window` run, with or without `-grpc-use-jwt`, writes none. Every stock run
+    /// holds `<avd>/multiinstance.lock` and, unless `-read-only`, writes the qemu PID into
+    /// `<avd>/hardware-qemu.ini.lock`.
+    ///
+    /// `advertised` is what [`running_instances_in`] read. An AVD a simee `emu` advertised is left
+    /// out, so it is never listed twice. A stock advertisement (no `emulator=simee`) for an AVD is
+    /// tried first, with its ports; then the PID lock; then, for an AVD with no live PID lock, the
+    /// host's qemu processes. Each PID must be a live qemu whose command line has `-avd <name>`; the
+    /// ports come from the advertisement, else `-port N` / `-ports C,A`, else the emulator-range
+    /// port the process listens on.
     ///
     /// Only the AVDs `names` are looked at (each one's lock), and `probe` is asked only about a
-    /// process whose lock names a live PID.
-    pub fn stock_instances_among_with(&self, names: &[String], skip: &[Running], probe: &Probe) -> Vec<Running> {
+    /// process an advertisement or lock names as live.
+    pub fn stock_instances_among_with(&self, names: &[String], advertised: &[Running], probe: &Probe) -> Vec<Running> {
         let avds: Vec<(String, PathBuf)> = names.iter().filter_map(|name| Some((name.clone(), self.content_dir(name).ok()?))).collect();
-        Self::stock_instances_in_with(avds.iter().map(|(n, d)| (n.as_str(), d.as_path())), skip, probe)
+        Self::stock_instances_in_with(avds.iter().map(|(n, d)| (n.as_str(), d.as_path())), advertised, probe)
     }
 
     /// [`Env::stock_instances_among_with`] for AVDs whose directories the caller resolved
     /// ([`Env::content_dir`]), so listing and looking at them resolves each once.
     pub fn stock_instances_in_with<'a>(
         avds: impl IntoIterator<Item = (&'a str, &'a Path)>,
-        skip: &[Running],
+        advertised: &[Running],
         probe: &Probe,
     ) -> Vec<Running> {
+        // The host's qemu processes, listed once and only if an AVD needs them.
+        let qemus = std::cell::OnceCell::new();
         avds.into_iter()
-            .filter(|(name, _)| !skip.iter().any(|r| r.avd_name == *name))
+            .filter(|(name, _)| !advertised.iter().any(|r| r.simee && r.avd_name == *name))
             .filter_map(|(name, dir)| {
-                let bytes = std::fs::read(dir.join("hardware-qemu.ini.lock")).ok()?;
-                let digits: String = bytes.iter().take_while(|c| c.is_ascii_digit()).map(|&c| c as char).collect();
-                let pid: i32 = digits.parse().ok()?;
-                let r = Running {
-                    pid,
-                    avd_name: name.to_owned(),
-                    console_port: 0,
-                    adb_port: 0,
-                    avd_dir: Some(dir.to_path_buf()),
-                    simee: false,
-                };
-                if !r.alive() {
-                    return None;
-                }
-                // A reused PID is some other program: it must be a qemu started for this AVD.
-                let args = (probe.args)(pid)?;
-                if !qemu_args_run_avd(&args, &r.avd_name) {
-                    return None;
-                }
-                let (console_port, adb_port) =
-                    ports_from_args(&args).or_else(|| console_port_from_listening(&(probe.listening)(pid)).map(|c| (c, c + 1)))?;
-                Some(Running { console_port, adb_port, ..r })
+                // A stock advertisement or PID lock whose process is a live qemu for this AVD is
+                // the answer; a stale one (a crashed run, a reused PID) says nothing about a run
+                // since.
+                stock_advertised_instance(name, dir, advertised, probe)
+                    .or_else(|| stock_pid_lock(dir).and_then(|pid| stock_instance(name, dir, pid, probe)))
+                    .or_else(|| stock_read_only_instance(name, dir, probe, &qemus))
             })
             .collect()
     }
 }
 
-/// Every advertised emulator whose process is still alive.
+/// The stock instance of AVD `name` from its own advertisement in `advertised` (lowest console
+/// port first, as for read-only runs), once its PID is a live qemu for the AVD. The advertised
+/// ports are kept: stock wrote the ones it listens on, so no listening probe is needed.
+fn stock_advertised_instance(name: &str, dir: &Path, advertised: &[Running], probe: &Probe) -> Option<Running> {
+    // Same AVD as `running_blocker` decides it: the advertised directory is this one (as written or
+    // canonicalized); an advertisement with no directory falls through to the PID lock.
+    let real = dir.canonicalize().ok();
+    let same_dir = |d: &Path| d == dir || (real.is_some() && d.canonicalize().ok() == real);
+    let mut ads: Vec<&Running> =
+        advertised.iter().filter(|r| !r.simee && r.avd_name == name && r.avd_dir.as_deref().is_some_and(same_dir)).collect();
+    ads.sort_by_key(|r| r.console_port);
+    ads.into_iter().find_map(|ad| {
+        if !ad.alive() || !qemu_args_run_avd(&(probe.args)(ad.pid)?, name) {
+            return None;
+        }
+        Some(Running { avd_dir: Some(dir.to_path_buf()), ..ad.clone() })
+    })
+}
+
+/// The PID in `<avd>/hardware-qemu.ini.lock`, if the file is there and holds one.
+fn stock_pid_lock(dir: &Path) -> Option<i32> {
+    let bytes = std::fs::read(dir.join("hardware-qemu.ini.lock")).ok()?;
+    let digits: String = bytes.iter().take_while(|c| c.is_ascii_digit()).map(|&c| c as char).collect();
+    digits.parse().ok()
+}
+
+/// A stock instance of AVD `name` still to be checked against process `pid`.
+fn stock_candidate(name: &str, dir: &Path, pid: i32) -> Running {
+    Running { pid, avd_name: name.to_owned(), console_port: 0, adb_port: 0, avd_dir: Some(dir.to_path_buf()), simee: false }
+}
+
+/// The stock instance of AVD `name` that process `pid` is, if it is alive and a qemu for it.
+fn stock_instance(name: &str, dir: &Path, pid: i32, probe: &Probe) -> Option<Running> {
+    let r = stock_candidate(name, dir, pid);
+    if !r.alive() {
+        return None;
+    }
+    // A reused PID is some other program: it must be a qemu started for this AVD.
+    let args = (probe.args)(pid)?;
+    stock_instance_ports(r, &args, probe)
+}
+
+/// `r` with the ports from `args`, its process's command line, when that is a qemu for its AVD.
+fn stock_instance_ports(r: Running, args: &str, probe: &Probe) -> Option<Running> {
+    if !qemu_args_run_avd(args, &r.avd_name) {
+        return None;
+    }
+    let (console_port, adb_port) =
+        ports_from_args(args).or_else(|| console_port_from_listening(&(probe.listening)(r.pid)).map(|c| (c, c + 1)))?;
+    Some(Running { console_port, adb_port, ..r })
+}
+
+/// Stock emulators run with `-read-only` write no `hardware-qemu.ini.lock` (nor a `pid_<pid>.ini`,
+/// unless stock 37's gRPC service runs); all they leave is `multiinstance.lock`, a file lock that is only held while
+/// they run. Taking it to test it could fail an emulator starting at that moment, so it isn't
+/// tried: an AVD that has the file (it has run) is looked for among the host's qemu processes,
+/// which name it with `-avd <name>`. Read-only runs of one AVD may be several; the one with the
+/// lowest console port is the AVD's instance, in every listing and lookup.
+fn stock_read_only_instance(name: &str, dir: &Path, probe: &Probe, qemus: &std::cell::OnceCell<Vec<(i32, String)>>) -> Option<Running> {
+    if !dir.join("multiinstance.lock").is_file() {
+        return None;
+    }
+    let qemus = qemus.get_or_init(|| {
+        let mut all: Vec<(i32, String)> = (probe.pids)().into_iter().filter_map(|pid| Some((pid, (probe.args)(pid)?))).collect();
+        all.retain(|(_, args)| args.contains("qemu"));
+        all
+    });
+    qemus
+        .iter()
+        .filter_map(|(pid, args)| stock_instance_ports(stock_candidate(name, dir, *pid), args, probe))
+        .min_by_key(|r| r.console_port)
+}
+
+/// Every advertised emulator whose process is still alive: simee's `emu` (`emulator=simee`) and
+/// stock 37.x run with gRPC. A stock one is only a candidate until
+/// [`Env::stock_instances_among_with`] checks that its PID is still a qemu for its AVD.
 pub fn running_instances() -> Vec<Running> {
     running_dir().map(|d| running_instances_in(&d)).unwrap_or_default()
 }
@@ -1029,6 +1287,56 @@ pub fn is_car_build(props: &BTreeMap<String, String>) -> bool {
 mod tests {
     use super::*;
 
+    /// A variable reader over `pairs`, as `from_env` reads the process's.
+    fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<PathBuf> {
+        let pairs: Vec<(String, PathBuf)> = pairs.iter().map(|(k, v)| ((*k).to_owned(), PathBuf::from(v))).collect();
+        move |k: &str| pairs.iter().find(|(name, _)| name == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn windows_finds_the_sdk_and_avds_where_android_studio_puts_them() {
+        let installed = |p: &Path| p == Path::new(r"C:\Users\u\AppData\Local").join("Android").join("Sdk");
+        let v = vars(&[("USERPROFILE", r"C:\Users\u"), ("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]);
+        let env = Env::resolve(&v, Os::Windows, None, &installed);
+        assert_eq!(env.sdk_root, Some(Path::new(r"C:\Users\u\AppData\Local").join("Android").join("Sdk")));
+        assert_eq!(env.avd_home, Path::new(r"C:\Users\u").join(".android").join("avd"));
+
+        // No LOCALAPPDATA: under the profile's AppData\Local, where it points by default.
+        let v = vars(&[("USERPROFILE", r"C:\Users\u")]);
+        let want = Path::new(r"C:\Users\u").join("AppData").join("Local").join("Android").join("Sdk");
+        assert_eq!(default_sdk(&v, Path::new(r"C:\Users\u"), Os::Windows), want);
+        // Not installed: no SDK, and HOME (unset here) is not what Windows reads.
+        assert_eq!(Env::resolve(&v, Os::Windows, None, &|_| false).sdk_root, None);
+        let git_bash = vars(&[("HOME", "/c/Users/u")]);
+        assert_eq!(home_dir(&git_bash, Os::Windows), Some(PathBuf::from("/c/Users/u")), "HOME when USERPROFILE is unset");
+        assert_eq!(home_dir(&vars(&[("USERPROFILE", "p"), ("HOME", "h")]), Os::Windows), Some(PathBuf::from("p")));
+        assert_eq!(home_dir(&vars(&[("USERPROFILE", "p")]), Os::Unix), None, "unix reads HOME only");
+    }
+
+    #[test]
+    fn avd_home_variables_win_over_the_profile_in_stock_order() {
+        let base = [("USERPROFILE", r"C:\Users\u")];
+        let with = |extra: &[(&str, &str)]| {
+            let all: Vec<(&str, &str)> = base.iter().chain(extra).copied().collect();
+            Env::resolve(&vars(&all), Os::Windows, None, &|_| false).avd_home
+        };
+        assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android")]), Path::new(r"D:\android").join("avd"));
+        assert_eq!(with(&[("ANDROID_USER_HOME", r"D:\android"), ("ANDROID_EMULATOR_HOME", r"E:\emu")]), Path::new(r"E:\emu").join("avd"));
+        assert_eq!(with(&[("ANDROID_EMULATOR_HOME", r"E:\emu"), ("ANDROID_AVD_HOME", r"F:\avds")]), PathBuf::from(r"F:\avds"));
+        let env = Env::resolve(&vars(&[("ANDROID_SDK_ROOT", r"S:\sdk"), ("ANDROID_HOME", r"T:\sdk")]), Os::Windows, None, &|_| true);
+        assert_eq!(env.sdk_root, Some(PathBuf::from(r"S:\sdk")), "ANDROID_SDK_ROOT, then ANDROID_HOME");
+    }
+
+    #[test]
+    fn no_home_variable_falls_back_to_the_accounts_home_not_the_working_directory() {
+        let env = Env::resolve(&vars(&[]), Os::Windows, Some(PathBuf::from(r"C:\Users\u")), &|_| false);
+        assert_eq!(env.avd_home, Path::new(r"C:\Users\u").join(".android").join("avd"));
+        let env = Env::resolve(&vars(&[]), Os::Unix, Some(PathBuf::from("/home/u")), &|_| false);
+        assert_eq!(env.avd_home, Path::new("/home/u/.android/avd"));
+        let mac_or_linux = Env::resolve(&vars(&[("HOME", "/home/u")]), Os::Unix, None, &|p| p == Path::new("/home/u").join(DEFAULT_SDK));
+        assert_eq!(mac_or_linux.sdk_root, Some(Path::new("/home/u").join(DEFAULT_SDK)));
+    }
+
     #[test]
     fn stock_ports_come_from_args_then_listening_sockets() {
         let args = "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd lane -port 5750 -no-window";
@@ -1042,8 +1350,38 @@ mod tests {
         assert!(!qemu_args_run_avd("qemu -avd other -writable-system lane", "lane"));
         assert!(!qemu_args_run_avd("qemu -avd lane2 -no-window", "lane"));
         assert!(!qemu_args_run_avd("vim -avd lane", "lane"), "not a qemu");
-        assert_eq!(console_port_from_listening(&[51686, 5555, 5554, 5555, 8080]), Some(5554));
-        assert_eq!(console_port_from_listening(&[5554]), None, "an adb port must listen too");
+        assert_eq!(console_port_from_listening_in(&[51686, 5555, 5554, 5555, 8080], None), Some(5554));
+        assert_eq!(console_port_from_listening_in(&[5554], None), None, "an adb port must listen too");
+    }
+
+    #[test]
+    fn the_configured_range_comes_from_the_variable_then_the_override() {
+        use std::ffi::OsStr;
+        let ovr = 5900..=5998;
+        assert_eq!(configured_ports_from(None, None), Ok(None));
+        assert_eq!(configured_ports_from(None, Some(&ovr)), Ok(Some(5900..=5998)));
+        assert_eq!(configured_ports_from(Some(OsStr::new("5700-5798")), Some(&ovr)), Ok(Some(5700..=5798)), "the variable wins");
+        assert!(configured_ports_from(Some(OsStr::new("nope")), Some(&ovr)).is_err(), "a bad variable is never the default");
+    }
+
+    #[test]
+    fn a_configured_range_adds_to_the_stock_one_when_finding_a_console_port() {
+        let range = 5700..=5798;
+        assert_eq!(console_port_from_listening_in(&[5700, 5701], Some(&range)), Some(5700));
+        assert_eq!(console_port_from_listening_in(&[5700, 5701], None), None, "outside the stock range");
+        assert_eq!(console_port_from_listening_in(&[5700, 5701, 5554, 5555], Some(&range)), Some(5554));
+    }
+
+    #[test]
+    fn a_port_range_parses_or_is_refused_with_a_message() {
+        assert_eq!(parse_ports("5700-5798"), Ok(5700..=5798));
+        assert_eq!(parse_ports(" 5700 - 5702 "), Ok(5700..=5702));
+        assert_eq!(parse_ports("5700-5700"), Ok(5700..=5700));
+        for bad in ["", "5700", "a-b", "5700-", "-5798", "5701-5798", "5798-5700", "5700-65535", "5700..5798"] {
+            let e = parse_ports(bad).expect_err(bad);
+            assert!(e.contains(PORTS_VAR) && e.contains("5700-5798"), "{bad}: {e}");
+        }
+        assert!(parse_ports("5701-5798").expect_err("odd").contains("even"));
     }
 
     #[test]
@@ -1069,7 +1407,7 @@ mod tests {
             }
         }
         let args = |_pid: i32| Some("/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd X -port 5750".to_owned());
-        let probe = Probe { args: &|pid| args(pid).map(|a| a.replace(" X ", " live ")), listening: &|_| vec![] };
+        let probe = Probe { args: &|pid| args(pid).map(|a| a.replace(" X ", " live ")), listening: &|_| vec![], pids: &Vec::new };
         let skip = [Running { pid: 1, avd_name: "simee".into(), console_port: 5600, adb_port: 5601, avd_dir: None, simee: true }];
         let found = env.stock_instances_among_with(&env.list_avds(), &skip, &probe);
         let names: Vec<&str> = found.iter().map(|r| r.avd_name.as_str()).collect();
@@ -1083,13 +1421,138 @@ mod tests {
         let probe = Probe {
             args: &|_| Some("qemu-system-aarch64-headless -avd noport -no-window".to_owned()),
             listening: &|_| vec![5557, 5556, 51686],
+            pids: &Vec::new,
         };
         let found = env.stock_instances_among_with(&env.list_avds(), &skip, &probe);
         let noport = found.iter().find(|r| r.avd_name == "noport").expect("noport");
         assert_eq!(noport.console_port, 5556);
         // A PID that now belongs to another program is not an emulator.
-        let probe = Probe { args: &|_| Some("/usr/bin/vim notes.txt".to_owned()), listening: &|_| vec![] };
+        let probe = Probe { args: &|_| Some("/usr/bin/vim notes.txt".to_owned()), listening: &|_| vec![], pids: &Vec::new };
         assert!(env.stock_instances_among_with(&env.list_avds(), &skip, &probe).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `pid_<pid>.ini` as stock emulator 37.2.13 wrote it with `-grpc 8760` (#927).
+    fn stock_37_advertisement(avd: &str, avd_dir: &Path, port: u16) -> String {
+        format!(
+            "emulator.build=16740729\navd.id={avd}\nemulator.version=37.2.13.0\nport.serial={port}\n\
+             launcher.dir=/sdk/emulator\nport.adb={}\navd.name={avd}\navd.dir={}\n\
+             cmdline=\"/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless\" \"-avd\" \"{avd}\" \"-port\" \"{port}\" \
+             \"-no-window\" \"-grpc\" \"8760\"\ngrpc.port=8760\ngrpc.allowlist=/sdk/emulator/lib/emulator_access.json\n",
+            port + 1,
+            avd_dir.display()
+        )
+    }
+
+    #[test]
+    fn a_stock_37_advertisement_finds_its_emulator_and_a_36_layout_still_reads_the_lock() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ad37-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: None, avd_home: tmp.join("avd") };
+        let running = tmp.join("running");
+        std::fs::create_dir_all(&running).expect("running dir");
+        let me = std::process::id() as i32;
+        let dir = |name: &str| {
+            let d = tmp.join("avd").join(format!("{name}.avd"));
+            std::fs::create_dir_all(&d).expect("avd dir");
+            std::fs::write(tmp.join("avd").join(format!("{name}.ini")), format!("path={}\n", d.display())).expect("pointer");
+            std::fs::write(d.join("multiinstance.lock"), b"").expect("multiinstance");
+            d
+        };
+        let new = dir("new");
+        // 37 layout: the advertisement, no PID lock (a `-read-only` run), and a qemu started
+        // without `-port` that listens on nothing yet: only the advertisement gives the ports.
+        std::fs::write(running.join(format!("pid_{me}.ini")), stock_37_advertisement("new", &new, 5760)).expect("ad");
+        let advertised = running_instances_in(&running);
+        assert_eq!(advertised.len(), 1);
+        assert!(!advertised[0].simee, "no emulator=simee: stock");
+        let qemu = |avd: &'static str| move |_pid: i32| Some(format!("qemu-system-aarch64-headless -avd {avd} -no-window -grpc 8760"));
+        let none = Probe { args: &qemu("new"), listening: &|_| vec![], pids: &Vec::new };
+        let found = env.stock_instances_among_with(&["new".to_owned()], &advertised, &none);
+        assert_eq!(found.len(), 1);
+        let r = &found[0];
+        assert_eq!((r.pid, r.console_port, r.adb_port, r.simee), (me, 5760, 5761, false));
+        assert_eq!(r.avd_dir.as_deref(), Some(new.as_path()));
+
+        // The advertised PID now runs something else: it isn't listed, and nothing else runs it.
+        let vim = Probe { args: &|_| Some("/usr/bin/vim notes".to_owned()), listening: &|_| vec![], pids: &Vec::new };
+        assert!(env.stock_instances_among_with(&["new".to_owned()], &advertised, &vim).is_empty());
+
+        // 36 layout: no advertisement, only the PID lock.
+        let old = dir("old");
+        std::fs::write(old.join("hardware-qemu.ini.lock"), format!("{me}\0")).expect("pid lock");
+        let lock = Probe { args: &|_| Some("qemu-system-aarch64 -avd old -port 5770".to_owned()), listening: &|_| vec![], pids: &Vec::new };
+        let found = env.stock_instances_among_with(&["old".to_owned()], &[], &lock);
+        assert_eq!(found.iter().map(|r| (r.avd_name.as_str(), r.console_port)).collect::<Vec<_>>(), [("old", 5770)]);
+
+        // A stale advertisement (its PID gone) falls back to the AVD's live PID lock.
+        let stale = Running { pid: 999_999_999, ..advertised[0].clone() };
+        std::fs::write(new.join("hardware-qemu.ini.lock"), format!("{me}\0")).expect("pid lock");
+        let lock = Probe { args: &|_| Some("qemu-system-aarch64 -avd new -port 5780".to_owned()), listening: &|_| vec![], pids: &Vec::new };
+        let found = env.stock_instances_among_with(&["new".to_owned()], &[stale], &lock);
+        assert_eq!(found.iter().map(|r| r.console_port).collect::<Vec<_>>(), [5780]);
+
+        // A same-named AVD in another AVD home is not this one; no directory falls to the PID lock.
+        let other = Running { avd_dir: Some(tmp.join("elsewhere/new.avd")), ..advertised[0].clone() };
+        assert!(env.stock_instances_among_with(&["new".to_owned()], &[other], &none).is_empty());
+        std::fs::remove_file(new.join("hardware-qemu.ini.lock")).expect("unlock");
+        let bare = Running { avd_dir: None, ..advertised[0].clone() };
+        assert!(env.stock_instances_among_with(&["new".to_owned()], &[bare], &none).is_empty());
+
+        // An AVD simee's emu advertised is left to that advertisement.
+        let simee = Running { simee: true, ..advertised[0].clone() };
+        assert!(env.stock_instances_among_with(&["new".to_owned()], &[simee], &none).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_read_only_stock_instance_is_found_among_the_hosts_qemus() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let env = Env { sdk_root: None, avd_home: tmp.clone() };
+        // `ro` and `twin` run read-only (no PID lock); `stale` has a crashed writable run's lock
+        // and a read-only run since; `idle` ran once and runs nothing; `fresh` never ran.
+        for name in ["ro", "twin", "stale", "idle", "fresh"] {
+            let dir = tmp.join(format!("{name}.avd"));
+            std::fs::create_dir_all(&dir).expect("avd dir");
+            std::fs::write(tmp.join(format!("{name}.ini")), format!("path={}\n", dir.display())).expect("pointer");
+            if name != "fresh" {
+                std::fs::write(dir.join("multiinstance.lock"), b"").expect("lock");
+            }
+        }
+        std::fs::write(tmp.join("stale.avd/hardware-qemu.ini.lock"), b"999999999\0").expect("stale pid lock");
+        let table = [
+            // Two read-only runs of `ro`, the higher port first: the lower one is its instance.
+            (4002, "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd ro -port 5558 -read-only"),
+            (4001, "/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd ro -port 5556 -read-only -no-window"),
+            (4003, "/usr/bin/vim -avd ro"),
+            (4005, "qemu-system-aarch64-headless -avd twin -no-window -read-only"),
+            (4006, "qemu-system-aarch64-headless -avd stale -port 5570 -read-only"),
+            (4007, "qemu-system-aarch64-headless -avd fresh -port 5572"),
+        ];
+        let probe = Probe {
+            args: &|pid| table.iter().find(|(p, _)| *p == pid).map(|(_, a)| (*a).to_owned()),
+            listening: &|pid| if pid == 4005 { vec![5563, 5562] } else { vec![] },
+            pids: &|| table.iter().map(|(p, _)| *p).collect(),
+        };
+        let found = env.stock_instances_among_with(&env.list_avds(), &[], &probe);
+        let mut got: Vec<(&str, i32, u16, u16)> = found.iter().map(|r| (r.avd_name.as_str(), r.pid, r.console_port, r.adb_port)).collect();
+        got.sort();
+        // `fresh` has never run (no `multiinstance.lock`); `idle` has no qemu; `vim` isn't one.
+        assert_eq!(got, [("ro", 4001, 5556, 5557), ("stale", 4006, 5570, 5571), ("twin", 4005, 5562, 5563)]);
+        assert!(found.iter().all(|r| !r.simee && r.emulator() == "stock"));
+        // One AVD alone chooses the same instance as the whole listing.
+        let one = env.stock_instances_among_with(&["ro".to_owned()], &[], &probe);
+        assert_eq!(one.iter().map(|r| r.pid).collect::<Vec<_>>(), [4001]);
+        // A live PID lock keeps the old path: the process table isn't scanned.
+        std::fs::write(tmp.join("ro.avd/hardware-qemu.ini.lock"), format!("{}\0", std::process::id())).expect("pid lock");
+        let probe = Probe {
+            args: &|_| Some("qemu-system-aarch64 -avd ro -port 5600".to_owned()),
+            listening: &|_| vec![],
+            pids: &|| panic!("a PID lock names the process"),
+        };
+        let found = env.stock_instances_among_with(&["ro".to_owned()], &[], &probe);
+        assert_eq!((found.len(), found[0].pid), (1, std::process::id() as i32));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1111,6 +1574,7 @@ mod tests {
                 Some("qemu-system-aarch64 -avd a -ports 5600,5700".to_owned())
             },
             listening: &|_| panic!("ports are in the args: no lsof"),
+            pids: &Vec::new,
         };
         let found = env.stock_instances_among_with(&["a".to_owned()], &[], &probe);
         assert_eq!(asked.get(), 1, "only the named AVD's process is asked about");
@@ -1400,6 +1864,52 @@ mod tests {
     }
 
     #[test]
+    fn a_display_name_is_set_without_touching_the_id_or_the_layout() {
+        let tmp = std::env::temp_dir().join(format!("emu-avd-display-{}", std::process::id()));
+        let sdk = tmp.join("sdk");
+        let sys = sdk.join("system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&sys).expect("mkdir");
+        std::fs::write(sys.join("kernel-ranchu"), b"k").expect("write");
+        let env = Env { sdk_root: Some(sdk), avd_home: tmp.join("avd") };
+        env.create_avd(&NewAvd::new("pixel", "system-images/android-36/google_apis/arm64-v8a")).expect("create");
+        assert_eq!(env.set_display_name("pixel", "Work phone").expect("set"), "pixel");
+        let avd = env.load("pixel").expect("load");
+        assert_eq!((avd.get("AvdId"), avd.get("avd.ini.displayname")), (Some("pixel"), Some("Work phone")));
+        assert_eq!(env.set_display_name("pixel", "Home").expect("again"), "Work phone");
+        // A config without the line gets one.
+        let cfg = env.content_dir("pixel").expect("dir").join("config.ini");
+        let text: String = std::fs::read_to_string(&cfg)
+            .expect("read")
+            .lines()
+            .filter(|l| !l.starts_with("avd.ini.displayname"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        std::fs::write(&cfg, text).expect("write");
+        assert_eq!(env.set_display_name("pixel", "Back").expect("added"), "pixel");
+        assert_eq!(env.load("pixel").expect("load").get("avd.ini.displayname"), Some("Back"));
+        assert!(env.set_display_name("pixel", "a\nb").is_err() && env.set_display_name("pixel", "").is_err());
+        for bad in ["a\u{200b}b", "a\u{202e}b", "a\u{2028}b"] {
+            assert!(env.set_display_name("pixel", bad).is_err(), "{bad:?}");
+        }
+        // A CRLF config stays CRLF, line for line.
+        let crlf = std::fs::read_to_string(&cfg).expect("read").lines().map(|l| format!("{l}\r\n")).collect::<String>();
+        std::fs::write(&cfg, &crlf).expect("write");
+        env.set_display_name("pixel", "Crlf").expect("crlf");
+        let after = std::fs::read_to_string(&cfg).expect("read");
+        assert!(after.contains("avd.ini.displayname=Crlf\r\n"), "{after:?}");
+        assert!(after.lines().count() == after.matches("\r\n").count() && !after.replace("\r\n", "").contains('\n'), "{after:?}");
+        // No temporary file is left next to it.
+        let strays = std::fs::read_dir(cfg.parent().expect("dir"))
+            .expect("ls")
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(strays, 0);
+        assert!(env.avd_home.join("pixel.ini").is_file() && env.avd_home.join("pixel.avd").is_dir());
+        std::fs::remove_dir_all(tmp).ok();
+    }
+
+    #[test]
     fn clones_copy_the_goldens_simee_disks_and_nothing_else() {
         let tmp = std::env::temp_dir().join(format!("emu-avd-clone-{}", std::process::id()));
         let sdk = tmp.join("sdk");
@@ -1494,7 +2004,8 @@ mod tests {
         std::fs::write(dir.join("hardware-qemu.ini.lock"), b"999999999\0").expect("stale pid lock");
         // An advertised instance of it (stock writes the same running file) refuses too.
         std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), "port.serial=5600\navd.name=stock\n").expect("ad");
-        assert!(env.delete_avd_in("stock", Some(&running)).expect_err("advertised").to_string().contains("emulator-5600"));
+        let qemu = |_: i32| Some("qemu-system-aarch64 -avd stock -port 5600".to_owned());
+        assert!(env.delete_avd_with("stock", Some(&running), &qemu).expect_err("advertised").to_string().contains("emulator-5600"));
         std::fs::remove_file(running.join(format!("pid_{}.ini", std::process::id()))).expect("rm ad");
         env.delete_avd_in("stock", Some(&running)).expect("stopped: deleted");
         assert!(!dir.exists() && !env.avd_home.join("stock.ini").exists());
@@ -1504,6 +2015,52 @@ mod tests {
         std::fs::write(env.avd_home.join("odd.ini"), format!("path={}\n", tmp.join("notavd").display())).expect("pointer");
         assert!(env.delete_avd_in("odd", Some(&running)).is_err());
         assert!(tmp.join("notavd").is_dir());
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn running_blocker_matches_the_directory_when_one_is_advertised() {
+        let tmp = std::env::temp_dir().join(format!("simee-blocker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (running, here, there) = (tmp.join("running"), tmp.join("a/pixel.avd"), tmp.join("b/pixel.avd"));
+        for d in [&running, &here, &there] {
+            std::fs::create_dir_all(d).expect("mkdir");
+        }
+        let ad = running.join(format!("pid_{}.ini", std::process::id()));
+        std::fs::write(&ad, format!("port.serial=5600\navd.name=pixel\navd.dir={}\n", here.display())).expect("ad");
+        let qemu = |_: i32| Some("qemu-system-aarch64 -avd pixel".to_owned());
+        let blocker = |dir: &Path| running_blocker_with("pixel", dir, Some(&running), &qemu);
+        assert!(matches!(blocker(&here), Some(Busy::Advertised(_))));
+        assert!(blocker(&there).is_none(), "same name, another directory: not running");
+        // Without a directory (stock's file) the name is all there is to go by.
+        std::fs::write(&ad, "port.serial=5600\navd.name=pixel\n").expect("ad");
+        assert!(matches!(blocker(&there), Some(Busy::Advertised(_))));
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn a_stale_stock_advertisement_blocks_nothing() {
+        let tmp = std::env::temp_dir().join(format!("simee-blocker-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (running, dir) = (tmp.join("running"), tmp.join("a/pixel.avd"));
+        for d in [&running, &dir] {
+            std::fs::create_dir_all(d).expect("mkdir");
+        }
+        let ad = running.join(format!("pid_{}.ini", std::process::id()));
+        let stock = format!("port.serial=5600\navd.name=pixel\navd.dir={}\n", dir.display());
+        std::fs::write(&ad, &stock).expect("ad");
+        let blocked = |args: &dyn Fn(i32) -> Option<String>| running_blocker_with("pixel", &dir, Some(&running), args).is_some();
+        assert!(blocked(&|_| Some("qemu-system-aarch64 -avd pixel -no-window".into())), "a live qemu for it");
+        assert!(!blocked(&|_| Some("/usr/bin/vim pixel".into())), "a reused pid, not a qemu");
+        assert!(!blocked(&|_| Some("qemu-system-aarch64 -avd pixel2".into())), "a qemu for another AVD");
+        assert!(!blocked(&|_| Some("qemu-system-aarch64 -name pixel -avd".into())), "no exact -avd pair");
+        assert!(!blocked(&|_| None), "the process has gone");
+        // The same without a directory (stock 36's shape): the name is checked the same way.
+        std::fs::write(&ad, "port.serial=5600\navd.name=pixel\n").expect("ad");
+        assert!(!blocked(&|_| Some("/usr/bin/vim pixel".into())));
+        // simee's own advertisement is removed by emu on exit: a live PID is enough.
+        std::fs::write(&ad, format!("{stock}emulator=simee\n")).expect("ad");
+        assert!(blocked(&|_| None));
         let _ = std::fs::remove_dir_all(tmp);
     }
 

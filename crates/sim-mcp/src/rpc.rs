@@ -24,6 +24,9 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
+/// Streamable HTTP: a required header (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`) is
+/// missing, malformed or disagrees with the body.
+pub const HEADER_MISMATCH: i64 = -32020;
 /// Reserved for the specification: the request needs an extension the client didn't declare.
 pub const MISSING_CAPABILITY: i64 = -32021;
 pub const UNSUPPORTED_VERSION: i64 = -32022;
@@ -148,6 +151,16 @@ pub fn meta(params: &Value) -> &Value {
 /// The version a modern request asked for, if it carries one.
 pub fn requested_version(params: &Value) -> Option<&str> {
     meta(params).get(META_VERSION).and_then(Value::as_str)
+}
+
+/// The client capabilities a current-revision request must carry in `_meta` (an object; `{}` for
+/// none). A request without them is malformed: -32602.
+pub fn client_capabilities(params: &Value) -> Result<&Value, RpcError> {
+    meta(params).get(META_CLIENT_CAPS).filter(|c| c.is_object()).ok_or_else(|| {
+        RpcError::invalid_params(format!(
+            "a {MODERN} request carries `_meta[\"{META_CLIENT_CAPS}\"]`, an object (`{{}}` for none): clientCapabilities is required"
+        ))
+    })
 }
 
 /// An error as the client's revision spells it: "resource not found" is -32602 for the current

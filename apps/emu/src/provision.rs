@@ -1,7 +1,6 @@
-//! `-provision`, `-provision-renderer`, `-provision-dhu` and `-list-images`: install what simee needs
+//! `-provision`, `-provision-renderer`, `-provision-dhu`, `-provision-tracing` and `-list-images`: install what simee needs
 //! (platform-tools, a system image and the gfxstream renderer) straight from Google's
 //! repository, with no Java, sdkmanager or avdmanager.
-use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use emu_avd::Env;
@@ -9,20 +8,16 @@ use emu_sdk::{Host, Sdk, renderer};
 
 use crate::args::Opts;
 
-/// Whether this host boots guests (and so needs the renderer): Apple silicon, and x86_64 Linux in
-/// software mode.
-const BOOTS: bool = cfg!(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")));
+/// Whether this host boots guests with the renderer (and so needs it): Apple silicon, and x86_64
+/// Linux in software mode. KVM on arm64 Linux boots without one so far.
+const BOOTS: bool = cfg!(any(hv_hvf, soft));
 const DEFAULT_TAG: &str = "google_apis";
 /// The images this host boots: software mode on x86_64 Linux runs x86_64 images only.
-const DEFAULT_ABI: &str = if cfg!(all(target_os = "linux", target_arch = "x86_64")) { "x86_64" } else { "arm64-v8a" };
+const DEFAULT_ABI: &str = if cfg!(soft) { "x86_64" } else { "arm64-v8a" };
 
 /// The SDK to provision: the resolved SDK root, else the platform default; created if missing.
 fn sdk(env: &Env) -> Result<Sdk> {
-    let root = env.sdk_root.clone().unwrap_or_else(|| {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        home.join(emu_avd::DEFAULT_SDK)
-    });
-    Ok(Sdk::new(root)?)
+    Ok(Sdk::new(env.sdk_or_default())?)
 }
 
 pub fn list_images(env: &Env, opts: &Opts) -> Result<()> {
@@ -86,7 +81,7 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
             renderer(&sdk, opts, opts.provision_renderer)?;
         } else {
             println!(
-                "skipping the renderer: emu boots guests only on Apple silicon and x86_64 Linux (-provision-renderer installs it anyway)"
+                "skipping the renderer: emu renders guests only on Apple silicon and x86_64 Linux (-provision-renderer installs it anyway)"
             );
         }
     }
@@ -133,6 +128,16 @@ pub fn provision_renderer(env: &Env, opts: &Opts) -> Result<()> {
     renderer(&sdk, opts, true)
 }
 
+/// The installed renderer at `revision`, only when `current` points at it: a kept copy that isn't
+/// current isn't the one emu loads, so it doesn't count as "have".
+fn installed_and_current(
+    installed: &[renderer::Installed],
+    current: Option<emu_sdk::Revision>,
+    revision: emu_sdk::Revision,
+) -> Option<&renderer::Installed> {
+    installed.iter().find(|i| i.marker.revision == revision && current == Some(revision))
+}
+
 /// Installs the gfxstream renderer out of the `emulator` package (see [`install_renderer`]),
 /// then, unless it's a dry run, initializes it once so the first boot finds Metal's shader
 /// cache warm ([`warm_renderer`]).
@@ -147,7 +152,7 @@ fn renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
 /// Initializes the renderer boots will use once, in a child process: its init compiles ANGLE's
 /// Metal shader library (about 4 s), which then sits in emu's own shader cache, so the first
 /// boot doesn't wait for it.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(hv_hvf)]
 fn warm_renderer(root: &std::path::Path) {
     let Some(lib64) = renderer::find_lib64(root) else { return };
     let (ok, warmed, took) = crate::vkprobe::warm(&lib64);
@@ -160,7 +165,7 @@ fn warm_renderer(root: &std::path::Path) {
     }
 }
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[cfg(not(hv_hvf))]
 fn warm_renderer(_: &std::path::Path) {}
 
 /// Installs the gfxstream renderer out of the `emulator` package. With `update` the newest
@@ -179,7 +184,7 @@ fn install_renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         return Ok(());
     }
     let d = sdk.manifest(&emu_sdk::repository_url())?.resolve(renderer::PACKAGE, renderer::host())?;
-    let have = installed.iter().find(|i| i.marker.revision == d.revision);
+    let have = installed_and_current(&installed, renderer::current_revision(root), d.revision);
     if opts.dry_run {
         let state = match (have, &existing) {
             (Some(_), _) => " (installed)".to_string(),
@@ -227,6 +232,32 @@ pub fn provision_dhu(env: &Env, opts: &Opts) -> Result<()> {
     install_dhu(&sdk, &plan, opts)
 }
 
+/// `-provision-tracing VERSION`: fetch `libtracing_perfetto.so` on request, from Google's Maven,
+/// checked against the version's pinned size and SHA-256. `-dry-run` prints what would be fetched.
+pub fn provision_tracing(env: &Env, version: &str, opts: &Opts) -> Result<()> {
+    use emu_sdk::tracing;
+    let plan = tracing::resolve(version, &tracing::maven_base())?;
+    let sdk = sdk(env)?;
+    println!("SDK: {}", sdk.root().display());
+    let into = tracing::dir(sdk.root(), version);
+    if opts.dry_run {
+        println!("libtracing_perfetto.so {version}");
+        println!("  url    {}", plan.url);
+        println!("  size   {} ({})", plan.pin.size, emu_sdk::format_size(plan.pin.size));
+        println!("  sha256 {}", plan.pin.sha256);
+        println!("  into   {}", into.display());
+        return Ok(());
+    }
+    if tracing::installed(sdk.root(), version) {
+        println!("have libtracing_perfetto.so {version} ({})", into.display());
+        return Ok(());
+    }
+    println!("installing libtracing_perfetto.so {version} ({})", emu_sdk::format_size(plan.pin.size));
+    let dest = sdk.install_tracing_perfetto(&plan)?;
+    println!("installed libtracing_perfetto.so {version} at {}", dest.display());
+    Ok(())
+}
+
 /// The license ids the user accepted on the command line: `-accept-licenses` accepts the Android
 /// SDK license, which is what the refusal message names.
 fn accepted_licenses(opts: &Opts) -> Vec<&'static str> {
@@ -268,9 +299,35 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_kept_renderer_that_is_not_current_is_not_had() {
+        let rev = |s: &str| s.parse::<emu_sdk::Revision>().expect("revision");
+        let marker = |s: &str| renderer::Marker { revision: rev(s), sha1: String::new(), url: String::new() };
+        let installed = vec![
+            renderer::Installed { dir: PathBuf::from("/r/37.3.11"), marker: marker("37.3.11") },
+            renderer::Installed { dir: PathBuf::from("/r/37.3.10"), marker: marker("37.3.10") },
+        ];
+        let want = rev("37.3.10");
+        assert!(installed_and_current(&installed, Some(rev("37.3.11")), want).is_none());
+        assert!(installed_and_current(&installed, None, want).is_none());
+        assert!(installed_and_current(&installed, Some(want), want).is_some());
+    }
 
     fn opts(line: &str) -> Opts {
         crate::args::parse(line.split(' ').map(String::from)).expect("parse")
+    }
+
+    #[test]
+    fn provision_tracing_names_a_pinned_version_and_never_fetches_on_a_dry_run() {
+        let root = std::env::temp_dir().join(format!("emu-provision-tracing-{}", std::process::id()));
+        let env = Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
+        provision_tracing(&env, "1.0.1", &opts("-provision-tracing 1.0.1 -dry-run")).expect("dry run");
+        assert!(!root.join("sdk/simee/tracing-perfetto").exists());
+        let e = provision_tracing(&env, "9.9.9", &opts("-provision-tracing 9.9.9")).expect_err("unpinned").to_string();
+        assert!(e.contains("isn't one simee fetches") && e.contains("1.0.0, 1.0.1"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -300,6 +357,7 @@ mod tests {
                 revision: Revision { major: 2, ..Revision::default() },
                 api_level: None,
                 tags: Vec::new(),
+                channel: "stable".into(),
                 url: format!("file://{}", file.display()),
                 size: zip.len() as u64,
                 sha1: sha1_hex(&zip),

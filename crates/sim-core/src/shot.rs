@@ -112,8 +112,22 @@ impl<K: PartialEq + Clone> ShotCache<K> {
 
     /// Keeps `bytes`, encoded from a missed lookup's frame, for its key (replacing what it had).
     pub fn store(&mut self, ticket: Ticket<K>, width: u32, height: u32, bytes: Vec<u8>) -> Shot {
+        self.store_replacing(ticket, width, height, bytes, |a, b| a == b)
+    }
+
+    /// [`ShotCache::store`], dropping every kept image whose key `replaces` says the new one's
+    /// stands in for: a screen's image at another turn, say, so a device turned through all four
+    /// orientations keeps one image per screen, not four.
+    pub fn store_replacing(
+        &mut self,
+        ticket: Ticket<K>,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+        replaces: impl Fn(&K, &K) -> bool,
+    ) -> Shot {
         let shot = Shot { width, height, bytes: Arc::new(bytes), cached: false };
-        self.entries.retain(|e| e.ticket.key != ticket.key);
+        self.entries.retain(|e| e.ticket.key != ticket.key && !replaces(&e.ticket.key, &ticket.key));
         self.entries.push(Entry { ticket, shot: shot.clone() });
         shot
     }
@@ -393,6 +407,30 @@ mod tests {
         }
         assert_eq!(cache.len(), 2);
         assert!(cache.get((1, "png"), 0, &mut d, counting(&encodes)).expect("inner").cached, "keys don't evict each other");
+    }
+
+    /// A screen turned through every orientation keeps one image, the last turn's, not one per
+    /// turn (review of #913): `store_replacing` drops the screen's image at another turn, and
+    /// leaves the other screen's alone.
+    #[test]
+    fn a_screen_turned_through_every_orientation_keeps_one_image() {
+        let (mut cache, mut d) = (ShotCache::default(), Fake::new());
+        let same_screen = |a: &(usize, u32), b: &(usize, u32)| a.0 == b.0;
+        let mut shoot = |cache: &mut ShotCache<(usize, u32)>, key: (usize, u32)| match cache.lookup(key, 0, &mut d).expect("lookup") {
+            Lookup::Hit(shot) => shot,
+            Lookup::Miss(frame, ticket) => {
+                let png = encode_png(&frame).expect("png");
+                cache.store_replacing(ticket, frame.width, frame.height, png, same_screen)
+            }
+        };
+        shoot(&mut cache, (1, 0));
+        for turn in 0..4 {
+            assert!(!shoot(&mut cache, (0, turn)).cached, "turn {turn}");
+            assert_eq!(cache.len(), 2, "turn {turn}: the main screen's image and the inner one's");
+        }
+        assert!(shoot(&mut cache, (0, 3)).cached, "the current turn's image is kept");
+        assert!(shoot(&mut cache, (1, 0)).cached, "the other screen's image is kept");
+        assert!(!shoot(&mut cache, (0, 0)).cached, "an earlier turn's was dropped");
     }
 
     #[test]

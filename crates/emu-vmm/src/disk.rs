@@ -265,7 +265,7 @@ impl Disk {
         }
         write_zeroes(&self.file, offset, first)?;
         write_zeroes(&self.file, last, end)?;
-        match emu_hvf::host::punch_hole(&self.file, first, last - first) {
+        match emu_sparse::punch_hole(&self.file, first, last - first) {
             Ok(()) => Ok(()),
             Err(e) => {
                 if no_holes(&e) {
@@ -337,10 +337,7 @@ fn fs_block_size(_file: &File) -> Option<u64> {
 
 /// Whether `e` says the file system can't punch holes.
 fn no_holes(e: &io::Error) -> bool {
-    #[cfg(unix)]
-    return [Some(libc::ENOTSUP), Some(libc::EOPNOTSUPP)].contains(&e.raw_os_error());
-    #[cfg(windows)]
-    return e.kind() == io::ErrorKind::Unsupported;
+    emu_sparse::is_unsupported(e)
 }
 
 /// Zeroes `[start, end)` of an ephemeral disk chunk by chunk (the partial chunks of a range).

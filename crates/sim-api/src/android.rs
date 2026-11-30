@@ -13,8 +13,8 @@ use sim_core::hid::Direction;
 use sim_core::xr::XrCommand;
 
 use crate::params::{
-    button, need_str, opt_bool, opt_u64, png_result, reading_json, str_param, swipe_samples, tap_samples, touch_sample, vehicle_area,
-    vehicle_value,
+    button, need_str, opt_bool, opt_u64, reading_json, shaped_png_result, shot_path_ready, shot_shape, str_param, swipe_samples,
+    tap_samples, touch_sample, vehicle_area, vehicle_value,
 };
 
 /// The SDK and AVD home, read from the environment on first use.
@@ -50,6 +50,7 @@ const IOS_BOOT_PARAMS: &[(&str, &str)] = &[
     ("profile", "on Android, call `profile` on the booted device"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("env", "it is a simulator launchd's environment"),
+    ("park_spare", "parking stops a simulator's process tree; an emulator's guest clock would jump"),
 ];
 
 /// `launch` parameters only iOS devices take, and why.
@@ -58,6 +59,7 @@ const IOS_LAUNCH_PARAMS: &[(&str, &str)] = &[
     ("env", "an Android app starts from an intent, with the environment its zygote gives it"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("malloc_stack_logging", "MallocStackLogging is a simulator process's environment"),
+    ("ui_trace", "the tracer is a library inserted into a simulator's SwiftUI process"),
 ];
 
 /// Rejects iOS-only boot parameters that ask for something (a `false`, `null`, empty or absent
@@ -265,10 +267,9 @@ fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     })
 }
 
-/// The first console port `boot_many` hands out: `first_port` (default 5554), even and in the
-/// emulators' range.
-fn first_port(p: &Value) -> Result<u16, String> {
-    let ports = sim_android::emu_ports();
+/// The first console port `boot_many` hands out: `first_port` (default the first of the range:
+/// 5554, or `SIMEE_EMU_PORTS`'s), even and in the range.
+fn first_port(p: &Value, ports: &std::ops::RangeInclusive<u16>) -> Result<u16, String> {
     match opt_u64(p, "first_port") {
         None => Ok(*ports.start()),
         Some(n) => u16::try_from(n)
@@ -287,7 +288,12 @@ pub(crate) fn boot_options(p: &Value) -> Result<(Duration, bool), String> {
 
 /// `boot_many`'s boot timeout and first console port.
 pub(crate) fn boot_many_options(p: &Value) -> Result<(Duration, u16), String> {
-    Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), first_port(p)?))
+    boot_many_options_in(p, &sim_android::emu_ports()?)
+}
+
+/// [`boot_many_options`] over a given console-port range, not the process's configured one.
+pub(crate) fn boot_many_options_in(p: &Value, ports: &std::ops::RangeInclusive<u16>) -> Result<(Duration, u16), String> {
+    Ok((Duration::from_secs(opt_u64(p, "timeout_s").unwrap_or(300)), first_port(p, ports)?))
 }
 
 /// `import`'s `allow_mismatch` (default false: only the exported revision of the system image).
@@ -437,6 +443,11 @@ fn profile(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Valu
 
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
+    let p = crate::params::package_alias(p)?;
+    dispatch(s, method, &p, udid).map_err(|e| crate::params::bundle_id_hint(e, &p))
+}
+
+fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let android = s.backend().clone();
     let d = android.device(udid)?;
     match crate::params::display(p)? {
@@ -462,6 +473,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let info = android.clone_avd(&d.info.udid, need_str(p, "name")?)?;
             serde_json::to_value(info).map_err(|e| e.to_string())
         }
+        "rename" => {
+            let (info, previous) = android.rename_avd(&d, need_str(p, "name")?)?;
+            let mut r = json!({"device": info.udid, "name": info.name, "previous": previous});
+            if d.running.is_some() {
+                r["note"] = json!("renamed while running: it takes effect at once; nothing running uses the display name");
+            }
+            Ok(r)
+        }
         "export" => {
             let to = need_str(p, "to")?;
             let ex = android.export_avd(&d, std::path::Path::new(to))?;
@@ -482,10 +501,13 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::android_state::is_method(m) => crate::android_state::call(&android, &d, m, p),
         // The guest's layout, which tap, swipe and touch take (a folded foldable's outer screen).
         "screen" => d.layout_size().map(|(w, h)| json!({"width": w, "height": h})),
-        // The emulator's own PNG, passed through: with `path` it writes the file itself.
+        // The emulator's own PNG, passed through: with `path` it writes the file itself. A scaled
+        // or JPEG one (#200) is that PNG decoded, shrunk and re-encoded here.
         "screenshot" => match str_param(p, "path") {
-            Some(path) => d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h})),
-            None => d.screenshot_png().and_then(|(w, h, png)| png_result(w, h, png, p)),
+            Some(path) if shot_shape(p)?.is_default() => shot_path_ready(path).and_then(|()| {
+                d.screenshot_png_to(std::path::Path::new(path)).map(|(w, h)| json!({"path": path, "width": w, "height": h}))
+            }),
+            _ => d.screenshot_png().and_then(|(w, h, png)| shaped_png_result(w, h, png, p)),
         },
         "contrast_check" => crate::contrast::run(&mut ContrastTarget(&d), p),
         "tap" => null(d.play(&tap_samples(p, TAP_HOLD)?)),
@@ -509,14 +531,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "install" | "uninstall" | "launch" | "terminate" | "apps" | "open_url" => app(&android, &d, method, p),
         m if crate::android_files::METHODS.contains(&m) => crate::android_files::call(&android, &d, m, p),
+        m if crate::android_mem::METHODS.contains(&m) => crate::android_mem::call(&android, &d, m, p),
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
+        "logs" => crate::android_logs::logs(&android, &d, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
         m if crate::android_notify::METHODS.contains(&m) => crate::android_notify::call(&android, &d, m, p),
-        "network_shape" | "network_state" | "network_clear" | "connections" | "traffic" => {
-            crate::android_net::call(&android, &d, method, p)
-        }
+        m if crate::android_controls::METHODS.contains(&m) => crate::android_controls::call(&android, &d, m, p),
+        "network_shape" | "network_state" | "network_clear" | "network_flows" | "network_har" | "network_inspect" | "connections"
+        | "traffic" => crate::android_net::call(&android, &d, method, p),
+        m if crate::certs::METHODS.contains(&m) => crate::certs::android(&android, &d, m, p),
+        m if crate::frames::METHODS.contains(&m) => crate::frames::android(&android, &d, m, p),
         "settle" => settle(&android, &d, p),
+        "ui_updates" => crate::android_ui_updates::call(&android, &d, p),
         "profile" => profile(&android, &d, p),
         "location" => {
             let (lat, lon) = (crate::params::need_f64(p, "latitude")?, crate::params::need_f64(p, "longitude")?);
@@ -609,10 +636,26 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::thread::sleep;
+    use std::time::Duration;
+
     use serde_json::{Value, json};
     use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
 
     use crate::methods::{Session, call};
+
+    #[test]
+    fn boot_many_starts_at_the_first_port_of_the_range_it_is_given() {
+        let first = |p: Value, r: std::ops::RangeInclusive<u16>| super::boot_many_options_in(&p, &r).map(|o| o.1);
+        assert_eq!(first(json!({}), emu_avd::STOCK_PORTS), Ok(5554));
+        assert_eq!(first(json!({}), 5700..=5798), Ok(5700), "a configured range's first port is the default");
+        assert_eq!(first(json!({"first_port": 5710}), 5700..=5798), Ok(5710));
+        assert_eq!(
+            first(json!({"first_port": 5554}), 5700..=5798),
+            Err("first_port must be a console port from 5700 to 5798".to_string()),
+            "the stock range doesn't apply once another is configured"
+        );
+    }
 
     /// A session over a running AVD `phone` whose adb is the fake. Keep the returned emulator:
     /// it answers the console for as long as it lives.
@@ -640,7 +683,7 @@ mod tests {
     #[test]
     fn help_lists_both_platforms_for_the_app_methods() {
         let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
-        for method in ["install", "uninstall", "launch", "terminate", "apps", "open_url"] {
+        for method in ["install", "uninstall", "launch", "terminate", "apps", "open_url", "logs"] {
             let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == method)).expect(method);
             assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
         }
@@ -685,6 +728,102 @@ mod tests {
     }
 
     #[test]
+    fn rename_changes_the_display_name_and_keeps_the_id() {
+        let (mut s, root, _adb, _emulator) = session("rename");
+        s.android.backend().create("tablet", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let config = root.join("avd/phone.avd/config.ini");
+        let before = std::fs::read_to_string(&config).expect("config");
+        let r = run(&mut s, "rename", json!({"name": "  Work Phone "})).expect("rename");
+        assert_eq!((&r["device"], &r["name"], &r["previous"]), (&json!("phone"), &json!("Work Phone"), &json!("phone")));
+        assert!(r["note"].as_str().is_some_and(|n| n.contains("running")), "a running AVD says so: {r}");
+        // The id, the folder and the pointer stay; only the display name line differs.
+        let after = std::fs::read_to_string(&config).expect("config");
+        assert!(after.contains("AvdId=phone\n") && after.contains("avd.ini.displayname=Work Phone\n"), "{after}");
+        assert_eq!(before.lines().count(), after.lines().count());
+        assert!(root.join("avd/phone.ini").is_file() && root.join("avd/phone.avd").is_dir());
+        // A rescan (a fresh backend over the same home) reads the new name under the same id.
+        let fresh = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        let phone = fresh.devices().into_iter().find(|d| d.udid == "phone").expect("phone");
+        assert_eq!(phone.name, "Work Phone");
+        // Another name, ignoring case, is refused naming the device that has it.
+        let mut p = json!({"device": "tablet", "name": "work PHONE", "platform": "android"});
+        let err = call(&mut s, "rename", &p).expect_err("duplicate");
+        assert!(err.contains("Work Phone") && err.contains("phone"), "{err}");
+        // Renaming a device to its own name in another case is its own business.
+        p["device"] = json!("phone");
+        assert_eq!(call(&mut s, "rename", &p).expect("own name")["name"], "work PHONE");
+        let settled = std::fs::read_to_string(&config).expect("config");
+        for (bad, why) in [
+            ("", "is empty"),
+            ("   ", "is empty"),
+            ("two\nlines", "control"),
+            ("tab\there", "control"),
+            ("zero\u{200b}width", "invisible"),
+            ("bidi\u{202e}override", "invisible"),
+            ("booted", "reserved"),
+            ("BOOTED", "reserved"),
+            ("tablet", "device's id"),
+            ("TABLET", "device's id"),
+            ("00000000-0000-0000-0000-000000000000", "UDID"),
+            (&"x".repeat(101), "longer than 100"),
+        ] {
+            let e = run(&mut s, "rename", json!({"name": bad})).expect_err(bad);
+            assert!(e.contains(why), "{bad:?} should fail with `{why}`: {e}");
+        }
+        // A refusal changes nothing, and leaves no temporary file.
+        assert_eq!(std::fs::read_to_string(&config).expect("config"), settled);
+        let strays = std::fs::read_dir(config.parent().expect("dir")).expect("ls").flatten();
+        assert!(strays.into_iter().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+        assert_eq!(run(&mut s, "rename", json!({})).map_err(|e| e.contains("name")), Err(true), "name is required");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Two renames of different AVDs to one name, at the same moment, from threads that each hold
+    /// their own backend (as two connections or two processes do): the home's lock makes exactly
+    /// one pass the duplicate check. The lock is a create-new file, so the test needs no
+    /// subprocess and no flock.
+    #[test]
+    fn concurrent_renames_to_one_name_leave_one_winner() {
+        let (mut s, root, _adb, _emulator) = session("rename-race");
+        for id in ["tablet", "watch"] {
+            s.android.backend().create(id, "system-images;android-36;google_apis;x86_64", None).expect("create");
+        }
+        let (home, sdk) = (root.join("avd"), root.join("sdk"));
+        let backend = |home: &std::path::Path, sdk: &std::path::Path| {
+            sim_android::Android::new(emu_avd::Env { sdk_root: Some(sdk.to_owned()), avd_home: home.to_owned() })
+        };
+        for round in 0..20 {
+            let name = format!("Shared {round}");
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let tries: Vec<_> = ["tablet", "watch"]
+                .into_iter()
+                .map(|id| {
+                    let (home, sdk, gate, name) = (home.clone(), sdk.clone(), gate.clone(), name.clone());
+                    std::thread::spawn(move || {
+                        let android = backend(&home, &sdk);
+                        let device = android.device(id).expect("device");
+                        gate.wait();
+                        android.rename_avd(&device, &name).map(|_| ())
+                    })
+                })
+                .collect();
+            let results: Vec<_> = tries.into_iter().map(|t| t.join().expect("thread")).collect();
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "round {round}: {results:?}");
+            let fresh = backend(&home, &sdk);
+            assert_eq!(fresh.devices().into_iter().filter(|d| d.name == name).count(), 1, "round {round}");
+            // The winner moves away, so the next round starts clean.
+            for id in ["tablet", "watch"] {
+                let device = fresh.device(id).expect("device");
+                if device.info.name == name {
+                    fresh.rename_avd(&device, &format!("Done {round} {id}")).expect("rename away");
+                }
+            }
+        }
+        assert!(!home.join("simee-rename.lock").exists(), "the lock is released");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn launch_restarts_unless_restart_is_false() {
         let (mut s, root, adb, _emulator) = session("restart");
         run(&mut s, "launch", json!({"bundle_id": "com.example.app", "restart": false})).expect("front");
@@ -699,9 +838,13 @@ mod tests {
     #[test]
     fn launch_refuses_what_only_ios_has() {
         let (mut s, root, adb, _emulator) = session("iosonly");
-        for (key, value) in
-            [("args", json!(["-x"])), ("env", json!({"A": "b"})), ("shaped", json!(true)), ("malloc_stack_logging", json!(true))]
-        {
+        for (key, value) in [
+            ("args", json!(["-x"])),
+            ("env", json!({"A": "b"})),
+            ("shaped", json!(true)),
+            ("malloc_stack_logging", json!(true)),
+            ("ui_trace", json!(true)),
+        ] {
             let err = run(&mut s, "launch", json!({"bundle_id": "com.example.app", key: value})).expect_err(key);
             assert!(err.starts_with(&format!("`launch` takes `{key}` for iOS devices only")), "{err}");
         }
@@ -751,7 +894,148 @@ mod tests {
             run(&mut s, "kill", json!({"pid": 4321, "bundle_id": "com.example.app"})),
             Err("give `pid` or `bundle_id`, not both".into())
         );
-        assert_eq!(run(&mut s, "kill", json!({})), Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()));
+        let err = run(&mut s, "kill", json!({})).expect_err("nothing to kill");
+        assert!(
+            err.starts_with("give `pid` (a signal) or `bundle_id` (an app stop) (on Android, `bundle_id` is the package name"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn package_is_bundle_ids_android_alias() {
+        let (mut s, root, adb, _emulator) = session("package");
+        // `package`, as adb and the `mem_*` replies name it, reaches the app as `bundle_id` does.
+        assert_eq!(
+            run(&mut s, "launch", json!({"package": "com.example.app"})),
+            Ok(json!({"pid": 4321, "activity": "com.example.app/.MainActivity"}))
+        );
+        assert_eq!(run(&mut s, "terminate", json!({"package": "com.example.app"})), Ok(Value::Null));
+        assert_eq!(run(&mut s, "kill", json!({"package": "com.example.app"})), Ok(Value::Null));
+        assert!(adb.calls().iter().filter(|c| *c == "shell am force-stop com.example.app").count() >= 2, "{:?}", adb.calls());
+        // Both at once is refused, even when they agree.
+        let both = json!({"package": "com.example.app", "bundle_id": "com.example.app"});
+        assert_eq!(run(&mut s, "launch", both), Err("give `bundle_id` or `package` (its Android alias), not both".into()));
+        // A null `package` is no `package`.
+        assert_eq!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app", "package": null})), Ok(Value::Null));
+        // A missing `bundle_id` says what it is on Android, and names the key given instead.
+        let err = run(&mut s, "launch", json!({})).expect_err("no app");
+        assert_eq!(
+            err,
+            "missing string parameter `bundle_id` (on Android, `bundle_id` is the package name, e.g. com.android.settings; \
+             `package` is accepted too)"
+        );
+        let err = run(&mut s, "mem_meminfo", json!({"app": "com.android.settings"})).expect_err("app isn't bundle_id");
+        assert!(err.starts_with("give `bundle_id` or `pid`") && err.ends_with("; `app` isn't a parameter here)"), "{err}");
+        // An error that names `bundle_id` when one was given is left as it is.
+        let err = run(&mut s, "kill", json!({"pid": 4321, "package": "com.example.app"})).expect_err("both");
+        assert_eq!(err, "give `pid` or `bundle_id`, not both");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The state directory emu writes `phone`'s console and logcat to, and its adb serial.
+    fn phone_logs(s: &mut Session) -> (std::path::PathBuf, String) {
+        let d = s.android.backend().device("phone").expect("phone");
+        let dir = emu_avd::state_dir(&d.avd.expect("avd").dir);
+        std::fs::create_dir_all(&dir).expect("state dir");
+        (dir, d.running.expect("running").serial())
+    }
+
+    /// The tests that stream share this process's streams and one serial: one runs at a time, from
+    /// none.
+    fn streaming() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::android_logs::end_all();
+        guard
+    }
+
+    #[test]
+    fn logs_without_a_stream_read_what_emu_wrote_and_ask_adb_for_nothing() {
+        let (mut s, root, adb, _emulator) = session("logsfile");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("console.log"), "Kernel panic - not syncing\n").expect("console");
+        std::fs::write(dir.join("logcat.txt"), (1..=9).map(|i| format!("l{i}\n")).collect::<String>()).expect("logcat");
+        assert_eq!(
+            run(&mut s, "logs", json!({"lines": 8})),
+            Ok(json!(["Kernel panic - not syncing", "l3", "l4", "l5", "l6", "l7", "l8", "l9"]))
+        );
+        // `last` is read (and checked) but a file has no times to cut at.
+        assert_eq!(run(&mut s, "logs", json!({"lines": 2, "last": "1s"})), Ok(json!(["l8", "l9"])));
+        assert!(run(&mut s, "logs", json!({"last": "soon"})).is_err());
+        assert!(run(&mut s, "logs", json!({"predicate": "x"})).expect_err("predicate").contains("iOS"));
+        assert!(adb.calls().is_empty(), "{:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn logs_with_a_stream_follow_the_devices_logcat_over_adb() {
+        let _one = streaming();
+        let (mut s, root, adb, _emulator) = session("logsstream");
+        let (dir, serial) = phone_logs(&mut s);
+        std::fs::write(dir.join("console.log"), "init: FATAL\n").expect("console");
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: from the file\n").expect("logcat");
+        adb.logcat(&serial, &["11-29 10:00:00.000 1 1 I live: one", "11-29 10:00:01.000 1 1 W live: two"]);
+        let stream = |s: &mut Session| run(s, "logs", json!({"stream": true, "last": "1d", "lines": 20})).expect("logs");
+        // The stream fills on its own thread, and its first call waits only for adb's first line:
+        // on a loaded host a call can answer before the rest of the backlog (#762). Poll until
+        // `word` has arrived, then return that answer.
+        let until = |s: &mut Session, word: &str| {
+            let start = std::time::Instant::now();
+            loop {
+                let lines = stream(s);
+                if lines.as_array().is_some_and(|l| l.iter().any(|l| l.as_str().is_some_and(|l| l.contains(word)))) {
+                    return lines;
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "`{word}` reaches the stream: {lines}");
+                sleep(Duration::from_millis(10));
+            }
+        };
+        assert_eq!(
+            until(&mut s, "two"),
+            json!(["init: FATAL", "11-29 10:00:00.000 1 1 I live: one", "11-29 10:00:01.000 1 1 W live: two"]),
+            "the console's critical lines, then the stream: not the file"
+        );
+        adb.logcat(&serial, &["11-29 10:00:02.000 1 1 E live: three"]);
+        until(&mut s, "three");
+        let started = adb.calls().iter().filter(|c| c.starts_with("logcat ")).count();
+        assert_eq!(started, 1, "later calls answer from the one stream: {:?}", adb.calls());
+        // `lines` caps what is answered, the console's share included.
+        let two = run(&mut s, "logs", json!({"stream": true, "last": "1d", "lines": 2})).expect("two");
+        assert_eq!(two.as_array().map(Vec::len), Some(2), "{two}");
+        crate::android_logs::end_all();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn logs_with_a_stream_fall_back_to_the_files_when_adb_refuses_the_device() {
+        let _one = streaming();
+        let (mut s, root, _adb, _emulator) = session("logsnoadb");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n").expect("logcat");
+        // An adb that fails at once, as for a device it doesn't list (the host's own adb, when it
+        // has one, isn't reached: the SDK's comes first).
+        sim_android::testing::write_script(&root.join("sdk/platform-tools/adb"), "echo 'error: device offline' >&2\nexit 1\n");
+        assert_eq!(run(&mut s, "logs", json!({"stream": true})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
+        crate::android_logs::end_all();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A host's adb that doesn't know the device blocks on "waiting for device": the call is
+    /// answered from the AVD's files, not with no lines.
+    #[test]
+    fn logs_with_a_stream_fall_back_to_the_files_when_adb_stays_silent() {
+        let _one = streaming();
+        let (mut s, root, _adb, _emulator) = session("logssilent");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n").expect("logcat");
+        sim_android::testing::write_script(&root.join("sdk/platform-tools/adb"), "exec sleep 30\n");
+        // Every read, not only the one that started the stream: a window that polls would
+        // otherwise be handed an empty log by its second read.
+        for call in 1..=3 {
+            assert_eq!(run(&mut s, "logs", json!({"stream": true})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])), "call {call}");
+        }
+        crate::android_logs::end_all();
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -1062,7 +1346,8 @@ mod tests {
         for (method, param) in
             [("install", "path"), ("uninstall", "bundle_id"), ("launch", "bundle_id"), ("terminate", "bundle_id"), ("open_url", "url")]
         {
-            assert_eq!(run(&mut s, method, json!({})), Err(format!("missing string parameter `{param}`")), "{method}");
+            let err = run(&mut s, method, json!({})).expect_err(method);
+            assert!(err.starts_with(&format!("missing string parameter `{param}`")), "{method}: {err}");
         }
         std::fs::remove_dir_all(root).ok();
     }

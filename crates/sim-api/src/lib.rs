@@ -1,4 +1,4 @@
-//! The simee unix socket API.
+//! The simee socket API: a Unix socket, or a named pipe on Windows (`transport.rs`).
 //!
 //! One request per line, one response per line, JSON:
 //!
@@ -19,29 +19,45 @@
 
 mod android;
 mod android_car;
+mod android_controls;
 mod android_files;
+mod android_logs;
+mod android_mem;
 mod android_net;
 mod android_notify;
 mod android_state;
+mod android_ui_updates;
 mod camera;
+// Only the iOS backend injects it; the injection is tested on every host.
 #[cfg_attr(not(unix), allow(dead_code))]
 mod camera_device;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod carplay_shim;
 pub mod catalog;
+mod certs;
 mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;
+mod farm;
 mod forward;
+pub mod frames;
+mod inspect;
 #[cfg(target_os = "macos")]
 mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod launchd_env;
 mod links;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
 mod outputs;
 mod params;
+// The ledgers are written and read by the iOS backend only: elsewhere only the check remains.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod park;
+mod perf;
 pub mod prefs;
 mod progress;
 mod schema;
@@ -49,9 +65,17 @@ pub mod settle;
 mod shrink;
 pub mod shutdown;
 mod stream;
+mod tooling;
+mod transport;
+// Only the iOS backend measures; the files and the runner are tested on every host.
+mod ios_memory;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ui_trace;
 mod usage;
+// Only the iOS backend measures; the files and the runner are tested on every host.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod xctrace;
 
-use sim_core::net::{UnixListener, UnixStream};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,23 +85,123 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use transport::{Listener, Stream};
 
-pub use camera::source_device;
-pub use forward::{HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity};
+pub use camera::{source_device, stop_feeds};
+pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
+#[cfg(target_os = "macos")]
+pub use ios::upright_turn;
 pub use ios::{flush_input, track_input};
-pub use methods::{METHODS, Session, call as call_method, platforms};
+pub use params::{app_param, use_device_set};
+pub use park::sweep_parked;
+
+/// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
+/// answers still answers, with `parked: true`, and a method that needs a parked device running
+/// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
+/// server's resource reads and subscriptions send it: they run without the agent asking.
+pub const PASSIVE: &str = "_passive";
+
+/// simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on
+/// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere. Parked devices'
+/// ledgers live here (`parked/`), and the MCP server's token, certificate and audit log.
+pub fn state_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SIMEE_STATE_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    if cfg!(target_os = "macos") {
+        return home.map(|h| h.join("Library/Application Support/simee"));
+    }
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|h| h.join(".local/state")))
+        .map(|d| d.join("simee"))
+}
+
+/// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
+/// `$SIMEE_IOS_DEVICE_SET`, else `None` (the default set).
+pub fn default_device_set() -> Result<Option<String>, String> {
+    params::device_set(&serde_json::Value::Null)
+}
+pub use inspect::reveals_secrets;
+pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;
 pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step, with_call_hooks};
 pub use schema::input_schema;
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
+pub use tooling::{pin_loosens, policy_loosens, update_hint};
 
-/// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`.
+/// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
+/// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
+/// `\\.\pipe\simee-<sid>`, named for the account's SID ([`sim_core::pipe`]).
 pub fn default_socket() -> PathBuf {
     if let Some(p) = std::env::var_os("SIMEE_SOCKET") {
         return PathBuf::from(p);
     }
+    #[cfg(windows)]
+    return PathBuf::from(sim_core::pipe::default_endpoint(
+        sim_winpipe::current_user_sid().ok().as_deref(),
+        std::env::var("USERNAME").ok().as_deref(),
+    ));
+    #[cfg(not(windows))]
     std::env::temp_dir().join("simee.sock")
+}
+
+/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`.
+pub fn desktop_socket() -> PathBuf {
+    std::env::temp_dir().join("simee-desktop.sock")
+}
+
+/// What [`no_server_error`] starts with.
+pub const NO_SERVER: &str = "no simee server at";
+
+/// Where a socket path came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Env,
+    Default,
+    Flag,
+}
+
+fn socket_origin(path: &Path, env: Option<&std::ffi::OsStr>, default: &Path) -> Origin {
+    match (env, path) {
+        (Some(set), p) if set == p.as_os_str() => Origin::Env,
+        (_, p) if p == default => Origin::Default,
+        _ => Origin::Flag,
+    }
+}
+
+/// The text for a failed connection to `path`: [`no_server_error`] when nothing serves it, else
+/// `path: error`.
+pub fn connect_error(path: &Path, error: &std::io::Error) -> String {
+    no_server_error(path, error).unwrap_or_else(|| format!("{}: {error}", path.display()))
+}
+
+/// For `NotFound` (nothing there) and `ConnectionRefused` (a stale socket file): which path was
+/// tried, where it came from, and the command that starts a server on that very path. `None` for
+/// any other error.
+pub fn no_server_error(path: &Path, error: &std::io::Error) -> Option<String> {
+    let origin = socket_origin(path, std::env::var_os("SIMEE_SOCKET").as_deref(), &default_socket());
+    no_server_message(path, error, origin)
+}
+
+fn no_server_message(path: &Path, error: &std::io::Error, origin: Origin) -> Option<String> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let why = match error.kind() {
+        NotFound if cfg!(windows) => "no pipe of that name exists",
+        NotFound => "the socket file does not exist",
+        ConnectionRefused => "a socket file is there but nothing listens on it (a server that died leaves one)",
+        _ => return None,
+    };
+    let shown = path.display();
+    let (from, start) = match origin {
+        Origin::Env => ("from SIMEE_SOCKET", format!("SIMEE_SOCKET={shown} simee serve")),
+        Origin::Default => ("the default socket", "simee serve".to_owned()),
+        Origin::Flag => ("given on the command line", format!("simee serve --socket {shown}")),
+    };
+    Some(format!("{NO_SERVER} {shown} ({from}): {why}. Start one with `{start}`"))
 }
 
 #[derive(Deserialize)]
@@ -107,14 +231,22 @@ struct Response<'a> {
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<&'a Value>,
+    /// A deprecation notice for the method that answered (docs/api.md, "Deprecated methods").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'static str>,
 }
 
 /// Appends one method's response line (with its newline) to `out`, saying that `binary` raw bytes
 /// follow it when there are some.
 fn respond(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, out: &mut Vec<u8>) {
+    respond_warning(id, outcome, binary, None, out);
+}
+
+/// [`respond`], with the deprecation notice of the method that answered.
+fn respond_warning(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, warning: Option<&'static str>, out: &mut Vec<u8>) {
     let response = match outcome {
-        Ok(result) => Response { binary, error: None, id, ok: true, result: Some(result) },
-        Err(error) => Response { binary: None, error: Some(error), id, ok: false, result: None },
+        Ok(result) => Response { binary, error: None, id, ok: true, result: Some(result), warning },
+        Err(error) => Response { binary: None, error: Some(error), id, ok: false, result: None, warning },
     };
     // Serializing a `Value` and plain fields into memory cannot fail.
     serde_json::to_writer(&mut *out, &response).ok();
@@ -137,7 +269,7 @@ fn reply(line: &str, binary: bool, out: &mut Vec<u8>, call: impl FnOnce(&str, &V
         false => (call(&req.method, &req.params), None),
     };
     let bytes = bytes.filter(|_| outcome.is_ok());
-    respond(&req.id, &outcome, bytes.as_ref().map(Vec::len), out);
+    respond_warning(&req.id, &outcome, bytes.as_ref().map(Vec::len), methods::deprecation(&req.method), out);
     bytes
 }
 
@@ -168,13 +300,13 @@ pub fn call_method_binary(session: &mut methods::Session, method: &str, params: 
 /// Requests are read through a buffer this large, and responses read back through one too.
 const IO_BUFFER: usize = 64 * 1024;
 
-fn serve_connection(stream: UnixStream, make: &(dyn Fn() -> methods::Session + Send + Sync)) {
+fn serve_connection(stream: Stream, make: &(dyn Fn() -> methods::Session + Send + Sync)) {
     let mut session = make();
     serve_stream(stream, |m, p| methods::call(&mut session, m, p));
 }
 
 /// Answers the requests on `stream` with `call`, one at a time, until it closes.
-fn serve_stream(stream: UnixStream, mut call: impl FnMut(&str, &Value) -> Result<Value, String>) {
+fn serve_stream(stream: Stream, mut call: impl FnMut(&str, &Value) -> Result<Value, String>) {
     let Ok(reader) = stream.try_clone() else { return };
     let mut writer = stream;
     let mut out = Vec::new();
@@ -211,7 +343,7 @@ type MakeSession = Arc<dyn Fn() -> methods::Session + Send + Sync>;
 struct Threads {
     make: MakeSession,
     /// Idle threads, newest last, by id.
-    idle: Mutex<Vec<(u64, Sender<UnixStream>)>>,
+    idle: Mutex<Vec<(u64, Sender<Stream>)>>,
     next_id: AtomicU64,
     /// At most this many threads wait for connections; more than that end with theirs.
     max_idle: usize,
@@ -228,12 +360,12 @@ impl Threads {
         Arc::new(Threads { make, idle: Mutex::default(), next_id: AtomicU64::new(0), max_idle, idle_for })
     }
 
-    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Sender<UnixStream>)>> {
+    fn idle(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Sender<Stream>)>> {
         self.idle.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Serves `stream` on an idle thread, or on a new one when none waits.
-    fn serve(self: &Arc<Threads>, stream: UnixStream) -> std::io::Result<()> {
+    fn serve(self: &Arc<Threads>, stream: Stream) -> std::io::Result<()> {
         let mut stream = stream;
         {
             // Sent under the lock, so a thread that finds itself no longer listed knows a
@@ -251,7 +383,7 @@ impl Threads {
     }
 
     /// A connection thread: serves `stream`, then the connections handed to it while it waits.
-    fn run(&self, stream: UnixStream) {
+    fn run(&self, stream: Stream) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
         let mut stream = stream;
@@ -307,13 +439,41 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 /// caller's cancel is for its own call.
 #[cfg(unix)]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
+    // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
+    tooling::check::start_daily();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
-/// The API socket is a Unix socket, and Windows has none here yet ([`sim_core::net`]).
+/// Listens on the named pipe `path` names (`transport.rs`) and serves connections until the
+/// process is stopped. Windows has no signals, and its console events aren't watched yet (#245),
+/// so there is no orderly shutdown here: a Ctrl-C ends the process, the pipe goes with it, and a
+/// call in flight is cut off.
 #[cfg(not(unix))]
-pub fn serve(_path: &Path) -> std::io::Result<i32> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the API socket isn't implemented on Windows yet"))
+pub fn serve(path: &Path) -> std::io::Result<i32> {
+    tooling::check::start_daily();
+    let listener = bind(path)?;
+    let threads = Threads::new(Arc::new(methods::Session::default));
+    let mut said = false;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => threads.serve(stream)?,
+            // Out of handles, say: keep serving, without spinning, and say so once.
+            Err(e) => {
+                if !std::mem::replace(&mut said, true) {
+                    eprintln!("simee: accepting a connection failed ({e}); still serving");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+/// Rebuilds the bridges of saved pairs whose devices run, on a thread of its own: it asks adb, which
+/// the server's first connection shouldn't wait for.
+#[cfg(unix)]
+fn reconcile_pairs(make: &MakeSession) {
+    let make = Arc::clone(make);
+    std::thread::spawn(move || links::reconcile(&mut make()));
 }
 
 /// [`serve`]'s loop and shutdown, with each connection's session made by `make` and `drain` for
@@ -327,11 +487,13 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
     listener.set_nonblocking(true)?;
     // The shutdown runs on a thread of its own while this one goes on accepting, and says it is
     // done on a socket of the server's own: nothing depends on the socket file still being there.
-    let (done, says_done) = UnixStream::pair()?;
+    let (done, says_done) = Stream::pair()?;
     shutdown::watch(move |_| {
         shut_down(drain);
         let _ = (&says_done).write_all(&[1]);
     })?;
+    // The saved Wear OS pairs whose devices still run after a restart get their bridges back.
+    reconcile_pairs(&make);
     let threads = Threads::new(make);
     ready();
     let served = accept_until_done(&listener, &done, &threads);
@@ -355,7 +517,7 @@ fn shut_down(drain: Duration) {
 
 /// Serves the connections `listener` (non-blocking) accepts until `done` is readable.
 #[cfg(unix)]
-fn accept_until_done(listener: &UnixListener, done: &UnixStream, threads: &Arc<Threads>) -> std::io::Result<()> {
+fn accept_until_done(listener: &Listener, done: &Stream, threads: &Arc<Threads>) -> std::io::Result<()> {
     use rustix::event::{PollFd, PollFlags, poll};
     loop {
         let mut fds = [PollFd::new(listener, PollFlags::IN), PollFd::new(done, PollFlags::IN)];
@@ -408,26 +570,34 @@ pub(crate) fn serving() -> bool {
     SERVING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn bind(path: &Path) -> std::io::Result<UnixListener> {
+fn bind(path: &Path) -> std::io::Result<Listener> {
+    // A path no socket can have is refused before anything starts, saying why (#725).
+    transport::check_socket_path(path)?;
     // Fix this server's identity now, before its executable can be rebuilt under it.
     identity();
+    forward::note_own_socket(path);
     SERVING.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Devices parked before this server started (by a CLI command, or a server before it) are
+    // swept from now on.
+    park::start_sweeper();
     // The host sampler is not started here: it starts at the first read (`host`, `devices_usage`,
     // an admission check) and parks again a minute after the last (`sim_host::LINGER`).
-    if path.exists() && UnixStream::connect(path).is_err() {
+    // A socket file nobody listens on is stale. A pipe has no file: it goes with its server.
+    #[cfg(unix)]
+    if path.exists() && Stream::connect(path).is_err() {
         std::fs::remove_file(path)?;
     }
-    UnixListener::bind(path)
+    Listener::bind(path)
 }
 
 /// Sends one request and waits for its response.
 pub fn call(path: &Path, method: &str, params: Value) -> Result<Value, String> {
-    Client::connect(path).map_err(|e| format!("{}: {e}", path.display()))?.call(method, &params)
+    Client::connect(path).map_err(|e| connect_error(path, &e))?.call(method, &params)
 }
 
 /// A connection to a running server: one request at a time, each answered before the next.
 pub struct Client {
-    stream: BufReader<UnixStream>,
+    stream: BufReader<Stream>,
     next_id: u64,
     line: Vec<u8>,
 }
@@ -443,12 +613,13 @@ struct Outgoing<'a> {
 
 impl Client {
     /// Connects to the server on `path`. A missing or stale socket (nothing listening) fails at
-    /// once rather than waiting.
+    /// once rather than waiting; a path too long for a socket says so, as the server does.
     pub fn connect(path: &Path) -> std::io::Result<Client> {
-        Ok(Client::from_stream(UnixStream::connect(path)?))
+        transport::check_socket_path(path)?;
+        Ok(Client::from_stream(Stream::connect(path)?))
     }
 
-    fn from_stream(stream: UnixStream) -> Client {
+    fn from_stream(stream: Stream) -> Client {
         Client { stream: BufReader::with_capacity(IO_BUFFER, stream), next_id: 1, line: Vec::new() }
     }
 
@@ -500,17 +671,7 @@ impl Client {
     }
 }
 
-/// A socket path for tests: under the temp dir when it fits a `sockaddr_un` (104 bytes on macOS),
-/// else under `/tmp`, since build wrappers point `TMPDIR` at long private directories.
-#[cfg(all(test, unix))]
-pub(crate) fn test_socket(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(name);
-    let path = if path.as_os_str().len() < 100 { path } else { PathBuf::from("/tmp").join(name) };
-    std::fs::remove_file(&path).ok();
-    path
-}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use serde_json::json;
 
@@ -532,11 +693,46 @@ mod tests {
 
     #[test]
     fn serves_over_a_socket() {
-        let path = crate::test_socket(&format!("simee-api-test-{}.sock", std::process::id()));
+        let path = transport::test_endpoint(&format!("simee-api-test-{}.sock", std::process::id()));
         serve_in_background(path.clone()).expect("bind");
         let result = call(&path, "help", Value::Null).expect("help");
         assert!(result.as_array().is_some_and(|m| m.iter().any(|x| x["method"] == "tap")));
         std::fs::remove_file(path).ok();
+    }
+
+    /// #725: a socket path too long for a `sockaddr_un` is refused up front, by the server (the
+    /// desktop, `simee serve`) and by every client (`simee call`, the CLI's handshake) with the
+    /// same message: its length, the limit and a shorter path to use.
+    #[cfg(unix)]
+    #[test]
+    fn an_over_long_socket_path_says_why_everywhere() {
+        let path = PathBuf::from(format!("/tmp/{}/simee.sock", "d".repeat(120)));
+        let (len, max) = (path.as_os_str().len(), if cfg!(any(target_os = "linux", target_os = "android")) { 107 } else { 103 });
+        let why = format!(
+            "the socket path is {len} bytes, longer than the {max} a Unix socket's path can have on this host: \
+             set SIMEE_SOCKET (or --socket) to a shorter path, such as /tmp/simee.sock"
+        );
+        let served = serve_in_background(path.clone()).expect_err("no socket can have this path");
+        assert_eq!((served.kind(), served.to_string()), (std::io::ErrorKind::InvalidInput, why.clone()));
+        assert_eq!(Client::connect(&path).err().map(|e| e.to_string()), Some(why.clone()));
+        assert_eq!(call(&path, "help", Value::Null), Err(format!("{}: {why}", path.display())));
+        assert_eq!(Client::handshake(&path, HANDSHAKE_TIMEOUT).err(), Some(why));
+    }
+
+    /// The longest path a socket can have still binds and serves; one byte more is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_path_at_the_limit_is_served() {
+        let name = format!("simee-api-limit-{}-", std::process::id());
+        let pad = transport::MAX_SOCKET_PATH - format!("/tmp/{name}.sock").len();
+        let path = PathBuf::from(format!("/tmp/{name}{}.sock", "x".repeat(pad)));
+        assert_eq!(path.as_os_str().len(), transport::MAX_SOCKET_PATH);
+        std::fs::remove_file(&path).ok();
+        serve_in_background(path.clone()).expect("the longest path binds");
+        assert!(call(&path, "help", Value::Null).is_ok());
+        std::fs::remove_file(&path).ok();
+        let over = PathBuf::from(format!("{}x", path.display()));
+        assert_eq!(transport::check_socket_path(&over).map_err(|e| e.kind()), Err(std::io::ErrorKind::InvalidInput));
     }
 
     /// The response line as it was built before: a `json!` object, then a string.
@@ -573,10 +769,22 @@ mod tests {
     /// A server answering every request with `result` (or `error` for method `fail`), with the
     /// old or the new response path.
     fn fixed_server(tag: &str, result: Value, old: bool) -> PathBuf {
-        let path = crate::test_socket(&format!("simee-api-{tag}-{}.sock", std::process::id()));
+        fixed_server_stoppable(tag, result, old).0
+    }
+
+    /// [`fixed_server`], and a function that stops it: the accept loop ends and its listener is
+    /// dropped, so the endpoint serves no more (a socket file stays behind; a pipe goes). It
+    /// returns once the loop has ended; connections already open are theirs to close.
+    fn fixed_server_stoppable(tag: &str, result: Value, old: bool) -> (PathBuf, impl FnOnce()) {
+        let path = transport::test_endpoint(&format!("simee-api-{tag}-{}.sock", std::process::id()));
         let listener = bind(&path).expect("bind");
-        std::thread::spawn(move || {
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = stopped.clone();
+        let accepting = std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if stopping.load(Ordering::SeqCst) {
+                    break;
+                }
                 let result = result.clone();
                 std::thread::spawn(move || {
                     let mut writer = stream.try_clone().expect("clone");
@@ -597,12 +805,19 @@ mod tests {
                 });
             }
         });
-        path
+        let at = path.clone();
+        let stop = move || {
+            stopped.store(true, Ordering::SeqCst);
+            // The loop is waiting for a connection: this is the one that ends it.
+            drop(Stream::connect(&at));
+            accepting.join().expect("the accept loop ends");
+        };
+        (path, stop)
     }
 
     /// The client as it was: a new connection, `read_line`, then the result cloned out.
     fn old_call(path: &Path, method: &str, params: Value) -> Result<Value, String> {
-        let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
+        let mut stream = Stream::connect(path).map_err(|e| e.to_string())?;
         let mut line = json!({"id": 1, "method": method, "params": params}).to_string();
         line.push('\n');
         stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
@@ -615,22 +830,72 @@ mod tests {
     #[test]
     fn a_client_keeps_its_connection_across_calls() {
         let shot = json!({"width": 2, "height": 1, "png": "x".repeat(200_000)});
-        let path = fixed_server("client", shot.clone(), false);
+        let (path, stop) = fixed_server_stoppable("client", shot.clone(), false);
         let mut client = Client::connect(&path).expect("connect");
         for _ in 0..3 {
             assert_eq!(client.call("screenshot", &json!({"device": "booted"})), Ok(shot.clone()));
             assert_eq!(client.call("fail", &Value::Null), Err("it failed".to_owned()));
         }
         assert_eq!(call(&path, "screenshot", Value::Null), old_call(&path, "screenshot", Value::Null));
+        // Stop the server: nothing listens any more. A socket file is left behind (and removed, as
+        // a server's shutdown does); a pipe is gone once the last connection to it has closed, so
+        // that one is waited for.
+        drop(client);
+        stop();
         std::fs::remove_file(&path).ok();
-        let gone = Client::connect(&path).err().expect("nothing listening");
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let gone = loop {
+            let gone = Client::connect(&path).err().expect("nothing listening");
+            if gone.kind() == std::io::ErrorKind::NotFound || std::time::Instant::now() > until {
+                break gone;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]
+    fn a_missing_server_says_where_and_how_to_start_one() {
+        use std::io::{Error, ErrorKind};
+        let path = Path::new("/tmp/nope.sock");
+        let msg = |kind, origin| no_server_message(path, &Error::from(kind), origin);
+        let gone = msg(ErrorKind::NotFound, Origin::Env).expect("not found");
+        assert!(gone.starts_with("no simee server at /tmp/nope.sock (from SIMEE_SOCKET): "), "{gone}");
+        assert!(gone.ends_with("`SIMEE_SOCKET=/tmp/nope.sock simee serve`"), "{gone}");
+        let stale = msg(ErrorKind::ConnectionRefused, Origin::Default).expect("refused");
+        assert!(stale.contains("(the default socket)") && stale.contains("nothing listens"), "{stale}");
+        assert!(stale.ends_with("Start one with `simee serve`"), "{stale}");
+        // The hint names the path the user gave, so retrying it reaches the new server.
+        let flag = msg(ErrorKind::NotFound, Origin::Flag).expect("not found");
+        assert!(flag.contains("(given on the command line)") && flag.ends_with("`simee serve --socket /tmp/nope.sock`"), "{flag}");
+        // The error ends a command: no suggestion that it could run in this process.
+        assert!(!flag.contains("in this process"), "{flag}");
+        // Anything else keeps its own text, with the path once.
+        let denied = Error::new(ErrorKind::PermissionDenied, "denied");
+        assert_eq!(no_server_message(path, &denied, Origin::Env), None);
+        assert_eq!(connect_error(path, &denied), "/tmp/nope.sock: denied");
+    }
+
+    #[test]
+    fn a_socket_path_says_where_it_came_from() {
+        let (a, b) = (Path::new("/a.sock"), Path::new("/b.sock"));
+        let set = Some(std::ffi::OsStr::new("/a.sock"));
+        assert_eq!(socket_origin(a, set, b), Origin::Env);
+        assert_eq!(socket_origin(b, None, b), Origin::Default);
+        assert_eq!(socket_origin(Path::new("/c.sock"), set, b), Origin::Flag);
+    }
+
+    #[test]
+    fn calling_a_missing_socket_explains_it() {
+        let path = transport::test_endpoint(&format!("simee-api-missing-{}.sock", std::process::id()));
+        let err = call(&path, "identity", Value::Null).expect_err("nothing listens");
+        assert!(err.starts_with(NO_SERVER) && err.contains(&path.display().to_string()) && err.contains("simee serve"), "{err}");
+    }
+
+    #[test]
     fn a_stale_socket_fails_at_once() {
-        let path = crate::test_socket(&format!("simee-api-stale-{}.sock", std::process::id()));
-        drop(UnixListener::bind(&path).expect("bind"));
+        let path = transport::test_endpoint(&format!("simee-api-stale-{}.sock", std::process::id()));
+        drop(Listener::bind(&path).expect("bind"));
         let start = std::time::Instant::now();
         assert!(Client::connect(&path).is_err(), "the listener is gone");
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
@@ -653,7 +918,7 @@ mod tests {
     /// A client on one end of a socket pair whose other end the real serve loop answers with
     /// `fake_method`.
     fn fake_pair() -> Client {
-        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let (ours, theirs) = transport::pair();
         std::thread::spawn(move || serve_stream(theirs, fake_method));
         Client::from_stream(ours)
     }
@@ -678,13 +943,10 @@ mod tests {
     #[test]
     fn a_binary_reply_is_the_json_line_then_exactly_its_bytes() {
         use base64::Engine as _;
-        let (mut ours, theirs) = UnixStream::pair().expect("pair");
+        let (mut ours, theirs) = transport::pair();
         std::thread::spawn(move || serve_stream(theirs, fake_method));
         ours.write_all(b"{\"id\":1,\"method\":\"screenshot\",\"binary\":true}\n{\"id\":2,\"method\":\"screenshot\"}\n").expect("write");
         ours.write_all(b"{\"id\":3,\"method\":\"screen\",\"binary\":true}\n").expect("write");
-        ours.shutdown(std::net::Shutdown::Write).expect("shutdown");
-        let mut wire = Vec::new();
-        std::io::Read::read_to_end(&mut ours, &mut wire).expect("read");
         let n = PNG.len();
         let mut expected =
             format!(r#"{{"binary":{n},"id":1,"ok":true,"result":{{"height":1,"png":{{"binary":{n}}},"width":2}}}}"#).into_bytes();
@@ -693,21 +955,46 @@ mod tests {
         let base64 = json!({"width": 2, "height": 1, "png": base64::engine::general_purpose::STANDARD.encode(PNG)});
         expected.extend((old_response(&json!(2), &Ok(base64)) + "\n").as_bytes());
         expected.extend((old_response(&json!(3), &Ok(json!({"width": 2, "height": 1}))) + "\n").as_bytes());
+        // Exactly these bytes, read as they arrive: a stream with no half-close (a pipe) can't say
+        // where the replies end any other way.
+        let mut wire = vec![0; expected.len()];
+        std::io::Read::read_exact(&mut ours, &mut wire).expect("read");
         assert_eq!(String::from_utf8_lossy(&wire), String::from_utf8_lossy(&expected));
         assert_eq!(wire, expected);
+        // And nothing after them, where the stream can say where it ends.
+        #[cfg(unix)]
+        {
+            half_close(&ours);
+            let mut rest = Vec::new();
+            std::io::Read::read_to_end(&mut ours, &mut rest).expect("read");
+            assert!(rest.is_empty(), "stray bytes after the last reply: {rest:?}");
+        }
     }
 
-    /// Everything the serve loop sends back for `input`, once the client stops writing.
+    /// Half-close our write side. macOS answers `ENOTCONN` when the serve loop has already finished
+    /// and dropped its end; the peer being gone is what the caller wants, so only that is fine.
+    #[cfg(unix)]
+    fn half_close(stream: &transport::Stream) {
+        match stream.shutdown(std::net::Shutdown::Write) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => {}
+            r => r.expect("shutdown"),
+        }
+    }
+
+    /// Everything the serve loop sends back for `input`, once the client stops writing (a socket
+    /// can half-close; a pipe can't).
+    #[cfg(unix)]
     fn served(input: &[u8]) -> Vec<u8> {
-        let (mut ours, theirs) = UnixStream::pair().expect("pair");
+        let (mut ours, theirs) = transport::pair();
         std::thread::spawn(move || serve_stream(theirs, |m, _| if m == "fail" { Err("it failed".into()) } else { Ok(json!(m)) }));
         ours.write_all(input).expect("write");
-        ours.shutdown(std::net::Shutdown::Write).expect("shutdown");
+        half_close(&ours);
         let mut wire = Vec::new();
         std::io::Read::read_to_end(&mut ours, &mut wire).expect("read");
         wire
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_serve_loop_reads_lines_as_it_always_has() {
         // `\n` and `\r\n` endings, blank and whitespace-only lines skipped, a bad line answered, and
@@ -730,11 +1017,11 @@ mod tests {
 
     #[test]
     fn served_replies_are_the_bytes_handle_line_gives() {
-        let path = crate::test_socket(&format!("simee-api-same-{}.sock", std::process::id()));
+        let path = transport::test_endpoint(&format!("simee-api-same-{}.sock", std::process::id()));
         serve_in_background(path.clone()).expect("bind");
         let mut s = methods::Session::default();
         for _ in 0..2 {
-            let mut stream = BufReader::new(UnixStream::connect(&path).expect("connect"));
+            let mut stream = BufReader::new(Stream::connect(&path).expect("connect"));
             for line in [
                 r#"{"id":1,"method":"identity"}"#,
                 r#"{"id":"two","method":"help","params":null}"#,
@@ -774,7 +1061,7 @@ mod tests {
 
     /// A client whose connection `threads` serves.
     fn connect_to(threads: &Arc<Threads>) -> Client {
-        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let (ours, theirs) = transport::pair();
         threads.serve(theirs).expect("serve");
         Client::from_stream(ours)
     }
@@ -817,7 +1104,7 @@ mod tests {
 
     #[test]
     fn a_truncated_binary_reply_is_an_error_not_a_hang() {
-        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let (ours, theirs) = transport::pair();
         std::thread::spawn(move || {
             let mut writer = theirs.try_clone().expect("clone");
             let mut line = String::new();
@@ -826,7 +1113,7 @@ mod tests {
             writer.write_all(b"{\"binary\":10,\"id\":1,\"ok\":true,\"result\":{\"png\":{\"binary\":10}}}\n\x89PNG").expect("write");
         });
         // A guard only: a hang fails the test with a timeout error instead of stalling the run.
-        ours.set_read_timeout(Some(std::time::Duration::from_secs(10))).expect("timeout");
+        transport::set_timeouts(&ours, Some(std::time::Duration::from_secs(10))).expect("timeout");
         let start = std::time::Instant::now();
         let err = Client::from_stream(ours).call_binary("screenshot", &Value::Null).expect_err("truncated");
         assert_eq!(err, "the reply ended after 4 of 10 bytes");
@@ -842,7 +1129,7 @@ mod tests {
         assert_eq!(client.call_binary("screenshot", &Value::Null), Ok((shot, None)));
         std::fs::remove_file(&path).ok();
         // The real server, a method with no bytes: its JSON, then the next call on the connection.
-        let path = crate::test_socket(&format!("simee-api-binary-{}.sock", std::process::id()));
+        let path = transport::test_endpoint(&format!("simee-api-binary-{}.sock", std::process::id()));
         serve_in_background(path.clone()).expect("bind");
         let mut client = Client::connect(&path).expect("connect");
         let (help, bytes) = client.call_binary("help", &Value::Null).expect("help");
@@ -867,7 +1154,7 @@ mod tests {
         const LEN: usize = 4_400_000;
         let png: std::sync::Arc<Vec<u8>> =
             std::sync::Arc::new((0..LEN as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect());
-        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let (ours, theirs) = transport::pair();
         let served = png.clone();
         std::thread::spawn(move || serve_stream(theirs, move |_, p| params::png_result(1206, 2622, served.as_slice(), p)));
         let mut client = Client::from_stream(ours);
@@ -926,7 +1213,7 @@ mod tests {
     #[test]
     #[ignore = "benchmark"]
     fn call_overhead() {
-        let path = crate::test_socket(&format!("simee-api-ovh-{}.sock", std::process::id()));
+        let path = transport::test_endpoint(&format!("simee-api-ovh-{}.sock", std::process::id()));
         serve_in_background(path.clone()).expect("bind");
         let mut client = Client::connect(&path).expect("connect");
         let mut s = methods::Session::default();

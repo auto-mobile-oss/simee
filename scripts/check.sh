@@ -9,8 +9,9 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's docs-scripts job requires every
-# one); rustfmt; clippy for this host; clippy for the other platform's target when its std is
+# one); rustfmt; clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
+# and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
 # which type-checks code this host never compiles; the workspace tests (nextest if installed);
 # the desktop workspace when desktop/ changed (or with --all). A change that touches only docs
 # runs the linters and nothing else.
@@ -76,6 +77,14 @@ for tool in shellcheck shfmt lychee typos actionlint yamllint; do
     skipped+=("$bin")
   fi
 done
+# The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
+step "xcode-env test" bash scripts/test-xcode-env.sh
+# The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
+step "desktop-app test" bash scripts/test-desktop-app.sh
+# The LGPL ffmpeg verifier and the mirror's pin check, against fake binaries.
+step "ffmpeg-verify test" bash scripts/test-ffmpeg-verify-lgpl.sh
+# The bench summary that flags starved runs, on synthetic result lines.
+step "bench-summary test" bash scripts/test-android-bench-summary.sh
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0
   printf 'check: WARNING: %d linter(s) CI runs were skipped here: %s\n' "${#skipped[@]}" "${skipped[*]}" >&2
@@ -106,6 +115,7 @@ installed_target() { rustup target list --installed 2>/dev/null | command grep -
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
 step clippy cargo clippy --all-targets --quiet -- -D warnings
+step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
 step "macOS test list" python3 scripts/ci-scope.py check
 if [[ $mode != quick ]]; then
   case "$(uname -s)" in
@@ -114,9 +124,26 @@ if [[ $mode != quick ]]; then
     *) other= ;;
   esac
   if [[ -n $other ]] && installed_target "$other"; then
-    step "clippy ($other)" cargo clippy --target "$other" --all-targets --quiet -- -D warnings
+    # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
+    # from macOS has no cross compiler, and macOS from Linux has no Apple SDK (`cc` rejects
+    # `-arch`). Both are checked without those default features; CI's Linux and macOS jobs lint them.
+    printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
+    step "clippy ($other)" cargo clippy --target "$other" --no-default-features --all-targets --quiet -- -D warnings
   elif [[ -n $other ]]; then
     printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($other)" "$other"
+  fi
+  # The Windows target (CI's `windows` job): dead code behind `#[cfg(unix)]` tests only shows there (#770).
+  if [[ $(uname -s) != MINGW* && $(uname -s) != MSYS* ]]; then
+    win=x86_64-pc-windows-msvc
+    if ! installed_target "$win"; then
+      printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($win)" "$win"
+    elif ! cargo xwin --version >/dev/null 2>&1; then
+      printf 'check: %-34sskipped: cargo install cargo-xwin\n' "clippy ($win)"
+    else
+      # No default features: aws-lc's C has no cross toolchain here (CI's `windows` job builds it, #714).
+      printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($win)"
+      step "clippy ($win)" cargo xwin clippy --workspace --no-default-features --all-targets --target "$win" --quiet -- -D warnings
+    fi
   fi
 fi
 if cargo nextest --version >/dev/null 2>&1; then
@@ -132,6 +159,7 @@ fi
 # it on every pull request, which catches a shared crate's change breaking it.
 if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop clippy" bash -c 'cd desktop && cargo clippy --all-targets --quiet -- -D warnings'
+  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
 fi
 echo "check: all passed in $(($(date +%s) - total))s"

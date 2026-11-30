@@ -15,8 +15,8 @@ use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::duo::Screen;
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::Phase;
-use sim_core::hid::Direction;
-use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, KEY_LEFT_SHIFT, KeyStroke, Orientation};
+use sim_core::hid::{Button, CROWN_UNITS_PER_TICK, KEY_LEFT_SHIFT, KeyStroke};
+use sim_core::hid::{Direction, Orientation};
 use sim_core::pacing::{Pacer, Pacing};
 pub use sim_coresim::Context;
 use sim_coresim::{Appearance, Device, Display, Frame, FrameWatch, Hid, Surface};
@@ -32,10 +32,14 @@ pub struct Live {
     capture: Option<JoinHandle<()>>,
     /// Set when input goes out, so the capture thread looks for its response at once.
     kicked: Arc<AtomicBool>,
+    /// Set while the window is hidden: the capture thread drops its frame watch and parks.
+    hidden: Arc<AtomicBool>,
     pub dark: bool,
-    orientation: Orientation,
     /// Where the touch in progress goes, so a switch of screen mid-drag lifts the old one.
     route: std::sync::Mutex<TouchRoute>,
+    /// An iPhone Duo's rotate thread ([`crate::device::spawn_rotator`]), started at its first
+    /// Rotate; dropped (its queue closed, never waited for) with this connection.
+    rotator: Option<crate::device::Rotator>,
 }
 
 impl Live {
@@ -46,7 +50,8 @@ impl Live {
         let shared = Arc::new(Shared::default());
         shared.set_waker(waker);
         let kicked = Arc::new(AtomicBool::new(false));
-        let capture = spawn_capture(udid.to_owned(), native, shared.clone(), kicked.clone())?;
+        let hidden = Arc::new(AtomicBool::new(false));
+        let capture = spawn_capture(udid.to_owned(), native, shared.clone(), kicked.clone(), hidden.clone())?;
         Ok(Self {
             udid: udid.to_owned(),
             device,
@@ -54,14 +59,22 @@ impl Live {
             shared,
             capture: Some(capture),
             kicked,
+            hidden,
             dark: false,
-            orientation: Orientation::Portrait,
             route: std::sync::Mutex::default(),
+            rotator: None,
         })
     }
 
     fn screen(&self) -> Option<Size> {
-        self.shared.size().map(|(w, h)| Size::new(f64::from(w), f64::from(h)))
+        self.shared.panel_size().map(|(w, h)| Size::new(f64::from(w), f64::from(h)))
+    }
+
+    /// The window went off screen or came back (#205). Hidden, the capture thread drops its frame
+    /// watch and parks: no safety poll, no surface lookup, no present. Shown again, it looks at the
+    /// surface at once and presents the frame there now.
+    pub fn set_visible(&self, visible: bool) {
+        show(&self.hidden, self.capture.as_ref().map(JoinHandle::thread), visible);
     }
 
     /// Input went out: wake the capture thread to look for the response.
@@ -72,8 +85,9 @@ impl Live {
         }
     }
 
-    /// Sends a touch at a point given in device pixels, on the screen shown (an iPhone Duo's inner
-    /// screen while it is unfolded, the CarPlay display while it shows, through its HID service).
+    /// Sends a touch at a point given in the panel's pixels (as stored: the window undoes the turn
+    /// it shows, `crate::live_point_of`), on the screen shown (an iPhone Duo's inner screen while
+    /// it is unfolded, the CarPlay display while it shows, through its HID service).
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
         let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
         let at = screen.normalize(Point::new(f64::from(x), f64::from(y)));
@@ -111,12 +125,42 @@ impl Live {
         self.kick();
     }
 
-    /// Rotates the device 90° clockwise from the orientation this window last set.
+    /// Rotates the device 90° clockwise from the orientation it's in, whoever set it (#800), and
+    /// turns the screen at once to the turn the API will read there (the capture thread's next
+    /// read agrees). An iPhone Duo turns through the API's `rotate` (#880): SpringBoard takes its
+    /// inner screen's orientation only from a display-tool sweep to where the hinge already is,
+    /// which runs for a moment in the device, so it goes on this device's rotate thread, never
+    /// blocking this one, the latest press only (a held ⌘→ sends two sweeps, not twenty). Any
+    /// other device takes the orientation event directly: one message, milliseconds, what the
+    /// API's `rotate` sends it too.
     pub fn rotate(&mut self) {
-        let next = self.orientation.clockwise();
-        match self.device.set_orientation(next) {
-            Ok(()) => self.orientation = next,
-            Err(e) => eprintln!("rotate: {e}"),
+        let now = Instant::now();
+        let info = self.device.info();
+        let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
+        let (shown, raw) = self.shared.view();
+        let raw = raw.unwrap_or_default();
+        if sim_core::duo::folds(&info.device_type_id) && !carplay {
+            // Never blocks: the sweep runs on the rotate thread, which sends only the latest press.
+            let (press, next, changed) = crate::device::press_duo(&self.shared, &info.device_type_id, info.form_factor, raw, now);
+            if changed {
+                self.shared.wake();
+            }
+            let (udid, shared) = (self.udid.clone(), self.shared.clone());
+            if !crate::device::push_press(&mut self.rotator, || api_rotator(udid, shared), press, next) {
+                self.shared.abandon_turn(press);
+                eprintln!("rotate: no rotate thread");
+            }
+        } else {
+            let next = self.shared.rotate_from(|| self.device.orientation().ok().flatten(), now).clockwise();
+            let turn = crate::device::turn_at(&info.device_type_id, info.form_factor, raw, next, shown);
+            match self.device.set_orientation(next) {
+                Ok(()) => {
+                    if self.shared.turned_to(next, turn, carplay, now, crate::device::TURN_SETTLE) {
+                        self.shared.wake();
+                    }
+                }
+                Err(e) => eprintln!("rotate: {e}"),
+            }
         }
         self.kick();
     }
@@ -172,9 +216,23 @@ impl Live {
     }
 }
 
+/// An iPhone Duo's rotate thread ([`crate::device::spawn_rotator`]) over the API's `rotate`, on
+/// a session it opens on that thread.
+fn api_rotator(udid: String, shared: Arc<Shared>) -> Option<crate::device::Rotator> {
+    crate::device::spawn_rotator(shared, move || {
+        let mut session = sim_api::Session::default();
+        move |next: Orientation| {
+            let params = serde_json::json!({"device": udid, "orientation": next.as_str()});
+            sim_api::call_method(&mut session, "rotate", &params).map(drop)
+        }
+    })
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        // Closes the rotate queue without waiting for a sweep in progress (#912 review).
+        self.rotator = None;
         self.hid = None;
         if let Some(t) = self.capture.take() {
             t.thread().unpark();
@@ -199,15 +257,27 @@ impl Drop for Live {
 /// contents' hash (read in place, never copied) is compared at the 250 ms check, and if they change
 /// under a still seed the hash tells its frames from then on ([`Change`]). Either way the view
 /// samples the surface itself: no pixel is copied to show it.
-fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicked: Arc<AtomicBool>) -> Result<JoinHandle<()>, String> {
+///
+/// While the window is hidden (`hidden`, [`Live::set_visible`]) the thread drops its frame watch
+/// and parks with no timeout ([`hold`]); shown again, it watches the screen presented again and
+/// looks at its surface and presents its frame at once ([`look_again`]).
+fn spawn_capture(
+    udid: String,
+    native: NativeSurface,
+    shared: Arc<Shared>,
+    kicked: Arc<AtomicBool>,
+    hidden: Arc<AtomicBool>,
+) -> Result<JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name("simee-capture".into())
         .spawn(move || {
-            let opened = Context::new().and_then(|c| c.device(&udid)).and_then(|d| d.builtin_displays().map(|(m, i)| (d, m, i)));
+            let opened = open().and_then(|c| c.device(&udid)).and_then(|d| d.builtin_displays().map(|(m, i)| (d, m, i)));
             let (device, main, inner) = match opened {
                 Ok(d) => d,
                 Err(e) => return eprintln!("capture: {e}"),
             };
+            // Only an iPhone or iPad turns; a watch, TV or headset keeps its panel's orientation.
+            let turns = device.info().form_factor.is_none_or(sim_core::rotation::turns);
             let announced = Arc::new(AtomicBool::new(false));
             let watch_frames = |display: &Display| {
                 let (announced, this) = (announced.clone(), std::thread::current());
@@ -230,7 +300,21 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
             let mut last_seed = None;
             let mut frame_id = 0u64;
             let mut next_check = Instant::now();
+            let mut watched_blank = false;
             while !shared.stop.load(Ordering::Relaxed) {
+                if hidden.load(Ordering::Acquire) {
+                    drop((watch, inner_watch));
+                    hold(&hidden, &shared.stop, std::thread::park);
+                    if shared.stop.load(Ordering::Relaxed) {
+                        shared.showing_carplay.store(false, Ordering::Relaxed);
+                        return native.clear();
+                    }
+                    watch = watch_frames(carplay.as_ref().unwrap_or(&main));
+                    inner_watch = if carplay.is_some() { None } else { inner.as_ref().and_then(|d| watch_frames(d).ok()) };
+                    pacer = pacer_for(&watch, Instant::now());
+                    look_again(&mut next_check, &mut last_seed);
+                    continue;
+                }
                 if kicked.swap(false, Ordering::Relaxed) {
                     pacer.kick(Instant::now());
                 }
@@ -268,21 +352,38 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
                             }
                             (None, None) => &main,
                         };
-                        if let Some(surface) = display.surface_handle()
+                        // The screen's turn, whoever turned the device (#800), by the API's own
+                        // rule (#912): its interface orientation, an iPhone Duo's inner screen's
+                        // stored quarter counted. Read here, off the UI thread, once per look; the
+                        // window redraws only when it changed.
+                        // A new surface (a fold swapping screens) publishes its size with its turn,
+                        // in one store, then wakes the window once (#912 review): no redraw or
+                        // touch sees one screen's turn with the other's size. A surface that can't
+                        // be wrapped keeps the old one shown, and its turn.
+                        let on_carplay = carplay.is_some();
+                        let surface = display.surface_handle();
+                        let mut turn = match &surface {
+                            Some(s) if !on_carplay && turns => Some(sim_api::upright_turn(&device, display, s.size())),
+                            _ => None,
+                        };
+                        let mut raw = None;
+                        if let Some(surface) = surface
                             && current.as_ref().is_none_or(|(s, _)| s.as_raw() != surface.as_raw())
                         {
                             match crate::surface::wrap(&surface) {
                                 Ok(buffer) => {
-                                    let (w, h) = surface.size();
-                                    let packed = (w << 16) | (h & 0xffff);
-                                    if shared.size.swap(packed, Ordering::Relaxed) != packed {
-                                        shared.wake();
-                                    }
+                                    raw = Some(surface.size());
                                     current = Some((surface, buffer));
                                     last_seed = None;
                                 }
-                                Err(e) => eprintln!("capture: {e}"),
+                                Err(e) => {
+                                    turn = None;
+                                    eprintln!("capture: {e}");
+                                }
                             }
+                        }
+                        if shared.follow_screen(turn, raw, on_carplay) {
+                            shared.wake();
                         }
                     });
                 }
@@ -303,6 +404,13 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
                     if matches!((before, change), (Change::Unverified(_), Change::Contents(_))) {
                         eprintln!("capture: the CarPlay surface's seed doesn't follow its frames; comparing its contents");
                     }
+                    // While the window asks (a foldable's posture change in 3D), each frame's verdict
+                    // goes before it does, and once at the ask: blank or lit (sim_core::screen_hold).
+                    shared.note_blank(&mut watched_blank, first || fresh, || match (&carplay, &inner) {
+                        (Some(_), _) => true,
+                        (None, Some(inner)) if shown == Screen::Inner => sim_coresim::autoreleasepool(|| inner.lit()),
+                        _ => sim_coresim::autoreleasepool(|| main.lit()),
+                    });
                     if first || fresh {
                         changed = fresh;
                         frame_id += 1;
@@ -310,6 +418,9 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
                             eprintln!("present: {e}");
                         }
                         shared.frames.fetch_add(1, Ordering::Relaxed);
+                        if let Ok(mut m) = shared.monitor.lock() {
+                            m.record(sim_core::frames::now_ns());
+                        }
                     }
                 }
                 let trusted = pacer.trusts_announcements();
@@ -324,6 +435,30 @@ fn spawn_capture(udid: String, native: NativeSurface, shared: Arc<Shared>, kicke
             native.clear();
         })
         .map_err(|e| e.to_string())
+}
+
+/// Marks the window hidden or shown and wakes the capture thread to act on it: drop its frame
+/// watch and park, or look at its screen again.
+fn show(hidden: &AtomicBool, capture: Option<&std::thread::Thread>, visible: bool) {
+    if hidden.swap(!visible, Ordering::AcqRel) == visible {
+        capture.inspect(|t| t.unpark());
+    }
+}
+
+/// Parks the capture thread, with no timeout, while its window is hidden and it isn't stopping.
+/// A wake for anything else (input's kick) parks it again.
+fn hold(hidden: &AtomicBool, stop: &AtomicBool, mut park: impl FnMut()) {
+    while hidden.load(Ordering::Acquire) && !stop.load(Ordering::Relaxed) {
+        park();
+    }
+}
+
+/// The window shows again: the next look checks the surface at once (it may have been swapped,
+/// by a rotation, while hidden) and presents its frame whatever its seed, so a frame that landed as
+/// the window hid shows.
+fn look_again(next_check: &mut Instant, last_seed: &mut Option<u32>) {
+    *next_check = Instant::now();
+    *last_seed = None;
 }
 
 /// A pacer for a screen whose frame callback is `watch`: trusting its announcements when it
@@ -491,6 +626,18 @@ impl TouchRoute {
     }
 }
 
+/// Connects to the device set the window is scoped to (`SIMEE_SET`; the default set without one):
+/// a set that can't be used is an error, never the default set (#554).
+fn open() -> sim_coresim::Result<Context> {
+    let scope = crate::scope::Scope::from_env().map_err(sim_coresim::Error::Invalid)?;
+    Context::open(scope.ios_set.as_deref())
+}
+
+/// [`open`] with its error as the window's status text.
+pub fn open_context() -> Result<Context, String> {
+    open().map_err(|e| e.to_string())
+}
+
 /// Lists devices for the picker. Errors become an empty list plus a message.
 pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
     let mut devices: Vec<DeviceInfo> = ctx.devices().map_err(|e| e.to_string())?.iter().map(Device::info).filter(|d| d.available).collect();
@@ -501,7 +648,7 @@ pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
 /// Boots a device and waits until its home screen draws (booting blocks for seconds): the window
 /// runs it as the device's job ([`crate::jobs`]).
 pub fn boot(udid: &str) -> Result<(), String> {
-    let result = Context::new().and_then(|c| c.device(udid)).and_then(|d| {
+    let result = open().and_then(|c| c.device(udid)).and_then(|d| {
         if d.state() != DeviceState::Booted {
             d.boot()?;
         }
@@ -626,6 +773,150 @@ mod tests {
         assert!(rate.allow(start + Duration::from_millis(8), true), "a verification reads");
         assert!(!rate.allow(start + Duration::from_millis(12), false), "and restarts the interval");
         assert!(rate.allow(start + Duration::from_millis(8) + HashRate::EVERY, false));
+    }
+
+    /// A stand-in for the capture thread: the same hold, show and look-again steps around a fake
+    /// surface whose seed the test moves. It counts surface lookups (the 250 ms check), loop turns
+    /// (the safety poll) and the seed of each frame it presents.
+    struct FakeCapture {
+        hidden: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+        seed: Arc<std::sync::atomic::AtomicU32>,
+        lookups: Arc<std::sync::atomic::AtomicU32>,
+        turns: Arc<std::sync::atomic::AtomicU32>,
+        presented: Arc<std::sync::Mutex<Vec<u32>>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl FakeCapture {
+        fn start() -> Self {
+            let mut fake = Self {
+                hidden: Arc::default(),
+                stop: Arc::default(),
+                seed: Arc::new(1.into()),
+                lookups: Arc::default(),
+                turns: Arc::default(),
+                presented: Arc::default(),
+                thread: None,
+            };
+            let (hidden, stop, seed) = (fake.hidden.clone(), fake.stop.clone(), fake.seed.clone());
+            let (lookups, turns, presented) = (fake.lookups.clone(), fake.turns.clone(), fake.presented.clone());
+            fake.thread = Some(std::thread::spawn(move || {
+                let mut next_check = Instant::now();
+                let mut last_seed: Option<u32> = None;
+                while !stop.load(Ordering::Relaxed) {
+                    if hidden.load(Ordering::Acquire) {
+                        hold(&hidden, &stop, std::thread::park);
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        look_again(&mut next_check, &mut last_seed);
+                        continue;
+                    }
+                    turns.fetch_add(1, Ordering::Relaxed);
+                    if Instant::now() >= next_check {
+                        next_check = Instant::now() + Duration::from_millis(250);
+                        lookups.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let now = seed.load(Ordering::Relaxed);
+                    if last_seed != Some(now) {
+                        last_seed = Some(now);
+                        presented.lock().unwrap().push(now);
+                    }
+                    std::thread::park_timeout(Duration::from_millis(10));
+                }
+            }));
+            fake
+        }
+
+        fn show(&self, visible: bool) {
+            show(&self.hidden, self.thread.as_ref().map(JoinHandle::thread), visible);
+        }
+
+        fn counts(&self) -> (u32, u32) {
+            (self.lookups.load(Ordering::Relaxed), self.turns.load(Ordering::Relaxed))
+        }
+
+        fn last_presented(&self) -> Option<u32> {
+            self.presented.lock().unwrap().last().copied()
+        }
+
+        /// Waits up to a second for `done`.
+        fn wait(&self, done: impl Fn(&Self) -> bool) -> bool {
+            let until = Instant::now() + Duration::from_secs(1);
+            while Instant::now() < until {
+                if done(self) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            done(self)
+        }
+    }
+
+    impl Drop for FakeCapture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                t.thread().unpark();
+                t.join().ok();
+            }
+        }
+    }
+
+    /// A hidden window's capture thread parks (#205): no safety poll, no surface lookup and no
+    /// present, however long it stays hidden, and input kicks don't start it again.
+    #[test]
+    fn a_hidden_window_does_no_capture_work() {
+        let fake = FakeCapture::start();
+        assert!(fake.wait(|f| f.last_presented() == Some(1)), "the first frame shows");
+        fake.show(false);
+        // The loop sees the hide at its next turn (one 10 ms wait at most).
+        std::thread::sleep(Duration::from_millis(50));
+        let parked = fake.counts();
+        fake.seed.store(2, Ordering::Relaxed);
+        for _ in 0..5 {
+            // A kick (input to the hidden window) wakes the thread, which parks again.
+            fake.thread.as_ref().unwrap().thread().unpark();
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        assert_eq!(fake.counts(), parked, "no lookups or polls while hidden");
+        assert_eq!(fake.last_presented(), Some(1), "nothing presented while hidden");
+    }
+
+    /// Shown again, the thread looks at the surface at once and presents the frame there now: one
+    /// that landed as the window hid shows, even when the seed is the one it last saw.
+    #[test]
+    fn a_window_shown_again_presents_the_current_frame_at_once() {
+        let fake = FakeCapture::start();
+        assert!(fake.wait(|f| f.last_presented() == Some(1)));
+        fake.show(false);
+        fake.seed.store(2, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(50));
+        let (lookups, _) = fake.counts();
+        fake.show(true);
+        assert!(fake.wait(|f| f.last_presented() == Some(2)), "the frame that landed while hidden shows");
+        assert!(fake.counts().0 > lookups, "the surface is looked up again at once, not after 250 ms");
+        // The same seed as before the hide is still presented again: the view's frame is current.
+        let shown = fake.presented.lock().unwrap().len();
+        fake.show(false);
+        std::thread::sleep(Duration::from_millis(50));
+        fake.show(true);
+        assert!(fake.wait(|f| f.presented.lock().unwrap().len() > shown), "presented again on show");
+    }
+
+    /// Neighbouring behaviour: telling a shown window it shows, or a hidden one it hides, changes
+    /// nothing, and a stopping thread leaves its hold.
+    #[test]
+    fn repeated_visibility_is_a_no_op_and_stop_ends_the_hold() {
+        let fake = FakeCapture::start();
+        assert!(fake.wait(|f| f.last_presented() == Some(1)));
+        fake.show(true);
+        let (_, turns) = fake.counts();
+        assert!(fake.wait(|f| f.counts().1 > turns), "a shown window keeps polling");
+        fake.show(false);
+        fake.show(false);
+        drop(fake); // joins: the hold ends on stop
     }
 
     /// A drag that spans the switch to CarPlay (or back) lifts the old target's touch, and the rest

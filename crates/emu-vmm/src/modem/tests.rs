@@ -914,7 +914,7 @@ fn setup_data_call_conversation() {
     assert_eq!(rdp, (1, 5, "fast.t-mobile.com".to_string(), "10.0.2.15".to_string(), 24, "10.0.2.2".to_string(), "10.0.2.3".to_string()));
     // The context is defined and active.
     let cgdcont = r.cmd("AT+CGDCONT?", "CGDCONT");
-    assert_eq!(cgdcont, "+CGDCONT: 1,\"IPV4V6\",\"fast.t-mobile.com\",,0,0\r");
+    assert_eq!(cgdcont, "+CGDCONT: 1,\"IPV4V6\",\"fast.t-mobile.com\",\"10.0.2.15/24\",0,0\r");
     let out = String::from_utf8(r.modem.input(b"AT+CGACT?\r")).expect("ascii");
     assert_eq!(out, "+CGACT: 1,1\rOK\r");
 
@@ -978,4 +978,50 @@ fn partial_input_is_buffered() {
     let resps = r.read(&out);
     assert!(find(&resps, "CMGS").is_some());
     assert_eq!(r.modem.sent_sms()[0].text, "hellohello");
+}
+
+#[test]
+fn reference_ril_setup_data_call_dials_its_context() {
+    // libreference-ril's requestSetupDataCall (the API 31-35 images' rild): define the context,
+    // reset QoS and events, then `ATD*99***1#` to start data. A failed dial fails the call and
+    // keeps its cid busy in the RIL, so after eleven retries every setup answers
+    // ACTIVE_PDP_CONTEXT_MAX_NUMBER_REACHED and the guest never gets data (#1062).
+    let mut r = Rig::up();
+    r.modem.set_reference_ril(true);
+    for cmd in ["AT+CGDCONT=1,\"IP\",\"internet\",,0,0", "AT+CGQREQ=1", "AT+CGQMIN=1", "AT+CGEREP=1,0", "AT+CGACT=1,0"] {
+        assert_eq!(r.modem.input(format!("{cmd}\r").as_bytes()), b"OK\r", "{cmd}");
+    }
+    assert_eq!(String::from_utf8(r.modem.input(b"ATD*99***1#\r")).expect("ascii"), "OK\r");
+    // The context is active and no voice call was placed.
+    assert_eq!(String::from_utf8(r.modem.input(b"AT+CGACT?\r")).expect("ascii"), "+CGACT: 1,1\rOK\r");
+    assert!(r.calls().is_empty());
+    // requestOrSendDataCallList: the RIL takes the address from `+CGDCONT?`'s fourth field and
+    // sets it on eth0 (an empty one left eth0 at 255.255.255.255/32), then reads `+CGCONTRDP`.
+    let out = String::from_utf8(r.modem.input(b"AT+CGDCONT?\r")).expect("ascii");
+    assert_eq!(out, "+CGDCONT: 1,\"IP\",\"internet\",\"10.0.2.15/24\",0,0\rOK\r");
+    let rdp = parse_cgcontrdp(&r.cmd("AT+CGCONTRDP=1", "CGCONTRDP")).expect("parses");
+    assert_eq!((rdp.0, rdp.3.as_str()), (1, "10.0.2.15"));
+
+    // A context that was never defined, or no packet service, is an error the RIL reports.
+    assert_eq!(r.cmd("ATD*99***2#", "CME ERROR"), "50");
+    r.send("AT+CFUN=0");
+    assert_eq!(r.cmd("ATD*99***1#", "CME ERROR"), "30");
+    // Circuit-switched data stays unsupported.
+    r.send("AT+CFUN=1");
+    assert_eq!(r.cmd("ATD5551234", "CME ERROR"), "4");
+}
+
+#[test]
+fn every_defined_context_carries_its_address() {
+    // The reference RIL defines `AT+CGDCONT=<cid>` but always dials `*99***1#`, then reads the
+    // address of the cid it defined: a context that isn't the active one still needs it, as the
+    // stock modem gives (an empty field put eth0 back at 255.255.255.255/32).
+    let mut r = Rig::up();
+    r.modem.set_reference_ril(true);
+    for cmd in ["AT+CGDCONT=1,\"IP\",\"internet\",,0,0", "AT+CGDCONT=2,\"IP\",\"ims\",,0,0"] {
+        assert_eq!(r.modem.input(format!("{cmd}\r").as_bytes()), b"OK\r", "{cmd}");
+    }
+    assert_eq!(String::from_utf8(r.modem.input(b"ATD*99***1#\r")).expect("ascii"), "OK\r");
+    let out = String::from_utf8(r.modem.input(b"AT+CGDCONT?\r")).expect("ascii");
+    assert_eq!(out, "+CGDCONT: 1,\"IP\",\"internet\",\"10.0.2.15/24\",0,0\r+CGDCONT: 2,\"IP\",\"ims\",\"10.0.2.15/24\",0,0\rOK\r");
 }

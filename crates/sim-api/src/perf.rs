@@ -1,0 +1,904 @@
+//! `perf_*`: the performance store (`sim_core::perf`, #664) as methods: series by device, metric
+//! and time range, the records that overlap them, and the retention. The store is
+//! `$SIMEE_PERF_DIR` or `~/.simee/perf`. A device is named by its id in the store (a UDID or an
+//! AVD name), not resolved against the running devices: history outlives a device.
+//!
+//! Times are Unix milliseconds everywhere: `from`, `to`, each point's `t`, a record's `t0`, `t1`.
+//!
+//! `perf_check`, `perf_baseline` and `perf_baselines` (#670) hold a window to a budget
+//! (`sim_core::perf::budget`) and to saved baselines (`sim_core::perf::baseline`); a check that
+//! fails is kept as a `budget_breach` record over its window.
+
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use sim_core::form_factor::FormFactor;
+use sim_core::perf::baseline::{self, Baseline, MetricBaseline};
+use sim_core::perf::budget::{self, Against, Document, FailOn, Series};
+use sim_core::perf::record::{Filter, Manifest, Records};
+use sim_core::perf::stats;
+use sim_core::perf::store::{Store, Window};
+use sim_core::perf::tier::{self, Retention};
+use sim_core::perf::{unit, valid_metric};
+use sim_core::platform::Platform;
+
+use crate::params::{err, need_str, str_param, strings};
+
+pub const METHODS: &[&str] = &[
+    "perf_series",
+    "perf_metrics",
+    "perf_records",
+    "perf_record",
+    "perf_record_open",
+    "perf_record_delete",
+    "perf_retention",
+    "perf_check",
+    "perf_baseline",
+    "perf_baselines",
+];
+
+/// Points a series has when no `step_s` is given.
+const DEFAULT_POINTS: i64 = 600;
+
+/// The window a series covers when neither `from` nor `last_s` is given, in seconds.
+const DEFAULT_LAST_S: i64 = 900;
+
+/// At most this many points a metric for a check or a baseline: a day of raw samples, so every
+/// window raw retention keeps is read sample by sample (exact statistics).
+const CHECK_POINTS: i64 = 86_400;
+
+pub fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The host's store: `$SIMEE_PERF_DIR`, else `~/.simee/perf`.
+pub(crate) fn host_store() -> Result<Store, String> {
+    Store::default_root(|k| std::env::var(k).ok())
+        .map(Store::new)
+        .ok_or_else(|| "no performance store: set SIMEE_PERF_DIR or HOME to an absolute path".to_owned())
+}
+
+/// Runs `method` on the host's store.
+pub fn call(method: &str, p: &Value) -> Result<Value, String> {
+    call_in(&host_store()?, method, p, now_ms(), &mut open_with_host)
+}
+
+/// The artifact's name in a `ui_updates` record's directory.
+pub(crate) const UI_UPDATES_FILE: &str = "ui_updates.json";
+
+/// Keeps one `ui_updates` window (`result`, in the shared shape of docs/api.md's `ui_updates`) as a
+/// record of kind `ui_updates` in `store`, for every platform's source: `device` is its id in the
+/// store, `app` is the result's `app`, `[t0, t1]` the window in Unix ms and `tool` what measured it
+/// (`simee` for its own agents, `xctrace`). The result itself is the artifact (`ui_updates.json`,
+/// with `record` its own id), and the manifest's `summary` holds its totals.
+///
+/// Sets `result["record"]` to the record's id. The measurement answers whatever the store does:
+/// when there is no store, or it refuses the record (`records_gb`), `record` is null and a line of
+/// `limits` says why.
+pub(crate) fn keep_ui_updates(
+    store: Result<Store, String>,
+    device: &str,
+    platform: Platform,
+    tool: &str,
+    (t0, t1): (i64, i64),
+    result: &mut Value,
+) {
+    let kept = store.and_then(|store| {
+        let id = Records::new_id("ui_updates", t0);
+        result["record"] = json!(id);
+        let bytes = serde_json::to_vec_pretty(result).map_err(err)?;
+        let top: Vec<Value> = result["nodes"]
+            .as_array()
+            .map(|nodes| nodes.iter().take(3).map(|n| json!({"name": n["name"], "updates": n["updates"]})).collect())
+            .unwrap_or_default();
+        let manifest = Manifest {
+            id,
+            kind: "ui_updates".into(),
+            device: device.to_owned(),
+            platform,
+            app: result["app"].as_str().map(str::to_owned),
+            t0,
+            t1: t1.max(t0),
+            tool: tool.to_owned(),
+            tool_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            format: "json".into(),
+            bytes: 0,
+            path: UI_UPDATES_FILE.into(),
+            open_with: None,
+            summary: json!({
+                "framework": result["framework"], "source": result["source"], "duration_ms": result["duration_ms"],
+                "updates": result["updates"], "skips": result["skips"], "frames": result["frames"], "exact": result["exact"],
+                "top": top,
+            }),
+        };
+        store.commit_artifact(manifest, &bytes).map(|m| m.id).map_err(err)
+    });
+    match kept {
+        Ok(id) => result["record"] = json!(id),
+        Err(why) => {
+            result["record"] = Value::Null;
+            let line = json!(format!("record: this window wasn't kept in the performance store: {why}"));
+            match result["limits"].as_array_mut() {
+                Some(limits) => limits.push(line),
+                None => result["limits"] = json!([line]),
+            }
+        }
+    }
+}
+
+fn opt_i64(p: &Value, key: &str) -> Result<Option<i64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).map(Some).ok_or(format!("`{key}` is a number")),
+    }
+}
+
+fn opt_f64(p: &Value, key: &str) -> Result<Option<f64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_f64().map(Some).ok_or(format!("`{key}` is a number")),
+    }
+}
+
+/// `[from, to]`: `to` (default `now`), and `from`, or `last_s` (default 900) seconds before `to`.
+fn window(p: &Value, now: i64) -> Result<(i64, i64), String> {
+    let to = opt_i64(p, "to")?.unwrap_or(now);
+    let from = match (opt_i64(p, "from")?, opt_i64(p, "last_s")?) {
+        (Some(f), _) => f,
+        (None, last) => to - last.unwrap_or(DEFAULT_LAST_S).max(1) * 1000,
+    };
+    if from > to {
+        return Err(format!("`from` ({from}) is after `to` ({to})"));
+    }
+    Ok((from, to))
+}
+
+/// Each of `metrics`' points over `[from, to]`, sample by sample while raw retention keeps them.
+fn read_series(store: &Store, device: &str, metrics: &[String], (from, to): (i64, i64), now: i64) -> Result<Series, String> {
+    let step_ms = tier::default_step_ms(to - from, CHECK_POINTS);
+    let mut out = Series::new();
+    for m in metrics {
+        let s = store.query(device, m, Window { from, to, step_ms }, now, &[]).map_err(err)?;
+        out.insert(m.clone(), (s.points, s.raw));
+    }
+    Ok(out)
+}
+
+/// The device's platform: `platform`, else iOS for a simulator UDID and Android for an AVD name.
+fn platform(p: &Value, device: &str) -> Result<Platform, String> {
+    match str_param(p, "platform") {
+        Some(s) => Platform::parse(s).ok_or_else(|| format!("`{s}` isn't a platform (ios, android)")),
+        None if sim_core::device::is_udid(device) => Ok(Platform::Ios),
+        None => Ok(Platform::Android),
+    }
+}
+
+/// `budget`: a document (an object, or a list of rules), a `.toml` or `.json` file's path, or a
+/// document's text.
+fn budget_doc(v: &Value) -> Result<Document, String> {
+    match v {
+        Value::String(s) => {
+            let lower = s.trim().to_ascii_lowercase();
+            if !s.contains('\n') && (lower.ends_with(".toml") || lower.ends_with(".json")) {
+                let text = std::fs::read_to_string(s.trim()).map_err(|e| format!("can't read the budget {s}: {e}"))?;
+                Document::parse(&text).map_err(|e| format!("{s}: {e}"))
+            } else {
+                Document::parse(s)
+            }
+        }
+        other => Document::from_value(other),
+    }
+}
+
+/// `perf_baseline`'s `ttl_d` (default [`baseline::DEFAULT_TTL_D`]) and `weight` (in (0, 1]).
+pub(crate) fn baseline_options(p: &Value) -> Result<(u32, Option<f64>), String> {
+    let ttl_d = match opt_i64(p, "ttl_d")? {
+        None => baseline::DEFAULT_TTL_D,
+        Some(d) => u32::try_from(d).ok().filter(|d| *d >= 1).ok_or("`ttl_d` is 1 or more")?,
+    };
+    match opt_f64(p, "weight")? {
+        Some(w) if !(w > 0.0 && w <= 1.0) => Err(format!("`weight` is in (0, 1], not {w}")),
+        w => Ok((ttl_d, w)),
+    }
+}
+
+/// A baseline as `perf_baselines` lists it: everything but each metric's statistics.
+fn baseline_summary(b: &Baseline, now: i64) -> Value {
+    json!({"name": b.name, "device": b.device, "app": b.app, "from": b.from, "to": b.to, "created": b.created,
+        "updated": b.updated, "expires": b.expires, "expired": b.expired(now), "runs": b.runs,
+        "metrics": b.metrics.keys().collect::<Vec<_>>()})
+}
+
+/// Keeps a failed check as a `budget_breach` record over its window: the report as `check.json`.
+fn record_breach(
+    store: &Store,
+    device: &str,
+    platform: Platform,
+    app: Option<&str>,
+    (t0, t1): (i64, i64),
+    report: &Value,
+) -> Result<Manifest, String> {
+    let id = Records::new_id("budget_breach", t0);
+    let dir = store.records().create_dir(device, &id).map_err(err)?;
+    let body = serde_json::to_vec_pretty(report).map_err(err)?;
+    let breached: Vec<&Value> = report["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| matches!(o["verdict"].as_str(), Some("fail" | "warn")))
+        .map(|o| &o["rule"])
+        .collect();
+    let manifest = Manifest {
+        id,
+        kind: "budget_breach".into(),
+        device: device.to_owned(),
+        platform,
+        app: app.map(str::to_owned),
+        t0,
+        t1,
+        tool: "simee perf_check".into(),
+        tool_version: Some(env!("CARGO_PKG_VERSION").into()),
+        format: "json".into(),
+        bytes: 0,
+        path: "check.json".into(),
+        open_with: None,
+        summary: json!({"verdict": report["verdict"], "fail_on": report["fail_on"], "breached": breached,
+            "baseline": report["baseline"]["name"], "counts": report["counts"]}),
+    };
+    // Private like the rest of the store (0600).
+    let written = sim_core::perf::private_file().write(true).create_new(true).open(dir.join("check.json")).and_then(|mut f| {
+        use std::io::Write as _;
+        f.write_all(&body)
+    });
+    let committed = written.map_err(err).and_then(|()| store.commit_record(manifest).map_err(err));
+    if committed.is_err() {
+        // Nothing was committed, so the store doesn't list this directory: it goes.
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    committed
+}
+
+/// A manifest with its directory and artifact path, as the methods return it.
+fn record_json(store: &Store, m: &Manifest) -> Value {
+    let mut v = serde_json::to_value(m).unwrap_or(Value::Null);
+    if let (Ok(dir), Ok(artifact)) = (store.records().dir(&m.device, &m.id), store.records().artifact(m)) {
+        v["dir"] = json!(dir);
+        v["artifact"] = json!(artifact);
+    }
+    v
+}
+
+fn need_record(store: &Store, p: &Value) -> Result<Manifest, String> {
+    let id = need_str(p, "id")?;
+    store.records().get(id).map_err(err)?.ok_or_else(|| format!("no performance record `{id}` (perf_records lists them)"))
+}
+
+/// The commands that open `artifact` (a record's, `open_with` naming the tool) on the host `os`,
+/// and a note for the caller when the tool can't take the file itself.
+pub(crate) fn open_commands(open_with: Option<&str>, artifact: &Path, os: &str) -> (Vec<Vec<String>>, Option<&'static str>) {
+    let path = artifact.display().to_string();
+    let dir = artifact.parent().map_or(path.clone(), |d| d.display().to_string());
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    const PERFETTO: &str = "https://ui.perfetto.dev";
+    const PERFETTO_NOTE: &str = "the Perfetto UI can't be handed a local file: drop the revealed trace onto it";
+    match (os, open_with) {
+        ("macos", Some("perfetto")) => (vec![s(&["open", PERFETTO]), s(&["open", "-R", &path])], Some(PERFETTO_NOTE)),
+        ("macos", Some("instruments")) => (vec![s(&["open", "-a", "Instruments", &path])], None),
+        ("macos", Some("xcode")) => (vec![s(&["open", "-a", "Xcode", &path])], None),
+        ("macos", Some("android-studio")) => (vec![s(&["open", "-a", "Android Studio", &path])], None),
+        ("macos", _) => (vec![s(&["open", &path])], None),
+        ("windows", Some("perfetto")) => (vec![s(&["cmd", "/c", "start", "", PERFETTO]), s(&["explorer", &dir])], Some(PERFETTO_NOTE)),
+        ("windows", _) => (vec![s(&["cmd", "/c", "start", "", &path])], None),
+        (_, Some("perfetto")) => (vec![s(&["xdg-open", PERFETTO]), s(&["xdg-open", &dir])], Some(PERFETTO_NOTE)),
+        _ => (vec![s(&["xdg-open", &path])], None),
+    }
+}
+
+fn open_with_host(command: &[String]) -> Result<(), String> {
+    let (program, args) = command.split_first().ok_or("nothing to run")?;
+    let status = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("couldn't run {program}: {e}"))?;
+    if status.success() { Ok(()) } else { Err(format!("`{}` exited with {status}", command.join(" "))) }
+}
+
+/// Runs `method` on `store` at `now` (Unix ms); `run` runs a command that opens a record.
+pub(crate) fn call_in(
+    store: &Store,
+    method: &str,
+    p: &Value,
+    now: i64,
+    run: &mut dyn FnMut(&[String]) -> Result<(), String>,
+) -> Result<Value, String> {
+    match method {
+        "perf_series" => {
+            let device = need_str(p, "device")?;
+            let metrics = strings(p, "metrics");
+            if metrics.is_empty() {
+                return Err("missing `metrics`: the metric names to read (perf_metrics lists a device's)".into());
+            }
+            if let Some(bad) = metrics.iter().find(|m| !valid_metric(m)) {
+                return Err(format!("`{bad}` isn't a metric name"));
+            }
+            let (from, to) = window(p, now)?;
+            let step_ms = match opt_i64(p, "step_s")? {
+                Some(s) if s < 1 => return Err("`step_s` is 1 or more".into()),
+                Some(s) => s * 1000,
+                None => tier::default_step_ms(to - from, DEFAULT_POINTS),
+            };
+            let mut series = Vec::new();
+            for m in &metrics {
+                let s = store.query(device, m, Window { from, to, step_ms }, now, &[]).map_err(err)?;
+                // One shape for every tier: a raw sample is a point of count 1.
+                let points: Vec<Value> = s.points.iter().map(|a| json!(a)).collect();
+                series.push(json!({"metric": m, "unit": unit(m), "tier": s.tier, "step_ms": s.step_ms, "raw": s.raw, "points": points}));
+            }
+            let filter = Filter { device: Some(device), from: Some(from), to: Some(to), ..Filter::default() };
+            let records: Vec<Value> = store.records().list(&filter).map_err(err)?.iter().map(|m| record_json(store, m)).collect();
+            Ok(json!({"device": device, "from": from, "to": to, "series": series, "records": records}))
+        }
+        "perf_metrics" => {
+            let devices = match str_param(p, "device") {
+                Some(d) => vec![d.to_owned()],
+                None => store.devices().map_err(err)?,
+            };
+            let all = store.records().all().map_err(err)?;
+            let mut out = Vec::new();
+            for d in devices {
+                let metrics: Vec<Value> = store
+                    .metrics(&d)
+                    .map_err(err)?
+                    .into_iter()
+                    .map(|(m, tiers)| json!({"metric": m, "unit": unit(&m), "tiers": tiers}))
+                    .collect();
+                let records = all.iter().filter(|r| r.device == d).count();
+                out.push(json!({"device": d, "metrics": metrics, "records": records}));
+            }
+            Ok(json!({"root": store.root(), "devices": out, "retention": store.retention()}))
+        }
+        "perf_records" => {
+            let filter = Filter {
+                device: str_param(p, "device"),
+                kind: str_param(p, "kind"),
+                app: str_param(p, "app"),
+                from: opt_i64(p, "from")?,
+                to: opt_i64(p, "to")?,
+            };
+            let records: Vec<Value> = store.records().list(&filter).map_err(err)?.iter().map(|m| record_json(store, m)).collect();
+            Ok(json!({"records": records}))
+        }
+        "perf_record" => Ok(record_json(store, &need_record(store, p)?)),
+        "perf_record_open" => {
+            let m = need_record(store, p)?;
+            let artifact = store.records().artifact(&m).map_err(err)?;
+            if !artifact.exists() {
+                return Err(format!("record {}'s artifact {} is gone", m.id, artifact.display()));
+            }
+            let (commands, note) = open_commands(m.open_with.as_deref(), &artifact, std::env::consts::OS);
+            for c in &commands {
+                run(c)?;
+            }
+            Ok(json!({"id": m.id, "artifact": artifact, "open_with": m.open_with, "commands": commands, "note": note}))
+        }
+        "perf_record_delete" => {
+            let id = need_str(p, "id")?;
+            match store.records().delete(id).map_err(err)? {
+                Some(m) => Ok(json!({"deleted": m.id, "bytes": m.bytes})),
+                None => Err(format!("no performance record `{id}` (perf_records lists them)")),
+            }
+        }
+        "perf_retention" => {
+            let old = store.retention();
+            let int = |key: &str, was: u32| -> Result<u32, String> {
+                opt_i64(p, key)?.map_or(Ok(was), |v| u32::try_from(v).map_err(|_| format!("`{key}` is 1 or more")))
+            };
+            let new = Retention {
+                raw_h: int("raw_h", old.raw_h)?,
+                mid_d: int("mid_d", old.mid_d)?,
+                long_d: int("long_d", old.long_d)?,
+                records_gb: p.get("records_gb").and_then(Value::as_f64).unwrap_or(old.records_gb),
+            };
+            if new == old {
+                return Ok(json!({"root": store.root(), "retention": old, "changed": false}));
+            }
+            store.set_retention(&new).map_err(err)?;
+            let pruned = store.prune(now).map_err(err)?;
+            Ok(json!({"root": store.root(), "retention": new, "changed": true, "pruned": pruned}))
+        }
+        "perf_check" => {
+            let device = need_str(p, "device")?;
+            let app = str_param(p, "app");
+            let platform = platform(p, device)?;
+            let form_factor = match str_param(p, "form_factor") {
+                Some(f) => Some(FormFactor::parse(f).ok_or_else(|| format!("`{f}` isn't a form factor"))?),
+                None => None,
+            };
+            let fail_on = match str_param(p, "fail_on") {
+                Some(f) => FailOn::parse(f).ok_or_else(|| format!("`fail_on` is error, warning or never, not `{f}`"))?,
+                None => FailOn::default(),
+            };
+            let span = window(p, now)?;
+            let saved = match str_param(p, "baseline") {
+                Some(name) => Some(store.baselines().load(device, name).map_err(err)?.ok_or_else(|| {
+                    format!("`{device}` has no baseline `{name}` (perf_baselines lists them; perf_baseline records one)")
+                })?),
+                None => None,
+            };
+            let rules = match (p.get("budget").filter(|b| !b.is_null()), &saved) {
+                (Some(b), _) => budget_doc(b)?.rules_for(app, form_factor)?,
+                (None, Some(b)) => {
+                    let tolerance = opt_f64(p, "tolerance")?.unwrap_or(budget::DEFAULT_TOLERANCE);
+                    if !(0.0..1.0).contains(&tolerance) {
+                        return Err(format!("`tolerance` is a fraction in [0, 1), not {tolerance}"));
+                    }
+                    let rules = budget::regression_rules(b, tolerance);
+                    if rules.is_empty() {
+                        return Err(format!(
+                            "baseline `{}` has no metric a regression check knows the better direction of: pass a `budget`",
+                            b.name
+                        ));
+                    }
+                    rules
+                }
+                (None, None) => {
+                    return Err("missing `budget` or `baseline`: the rules to check, or a saved baseline to compare with".into());
+                }
+            };
+            let mut metrics: Vec<String> = rules.iter().map(|r| r.metric.clone()).collect();
+            metrics.sort();
+            metrics.dedup();
+            let series = read_series(store, device, &metrics, span, now)?;
+            let report = budget::check(&rules, &series, Against { baseline: saved.as_ref(), platform, now }, fail_on);
+            let mut v = serde_json::to_value(&report).map_err(err)?;
+            v["device"] = json!(device);
+            v["app"] = json!(app);
+            v["platform"] = json!(platform);
+            v["form_factor"] = json!(form_factor.map(FormFactor::as_str));
+            v["from"] = json!(span.0);
+            v["to"] = json!(span.1);
+            v["baseline"] = saved.as_ref().map_or(Value::Null, |b| baseline_summary(b, now));
+            v["record"] = Value::Null;
+            if report.verdict == budget::Verdict::Fail {
+                match record_breach(store, device, platform, app, span, &v) {
+                    Ok(m) => v["record"] = record_json(store, &m),
+                    Err(e) => v["record_error"] = json!(format!("the breach wasn't recorded: {e}")),
+                }
+            }
+            Ok(v)
+        }
+        "perf_baseline" => {
+            let device = need_str(p, "device")?;
+            let name = need_str(p, "name")?;
+            if !baseline::valid_name(name) {
+                return Err(format!("`{name}` isn't a baseline name: 1 to 64 letters, digits, `.`, `_` and `-`"));
+            }
+            let app = str_param(p, "app");
+            let span = window(p, now)?;
+            let (ttl_d, weight) = baseline_options(p)?;
+            let mut metrics = strings(p, "metrics");
+            if let Some(bad) = metrics.iter().find(|m| !valid_metric(m)) {
+                return Err(format!("`{bad}` isn't a metric name"));
+            }
+            if metrics.is_empty() {
+                metrics = store.metrics(device).map_err(err)?.into_keys().collect();
+            }
+            let series = read_series(store, device, &metrics, span, now)?;
+            let mut run = Baseline::new(name, device, app, span, now, ttl_d);
+            for (m, (points, raw)) in &series {
+                if let Some(mb) = MetricBaseline::of(&stats::Window::new(points, *raw), budget::metric_unit(m)) {
+                    run.metrics.insert(m.clone(), mb);
+                }
+            }
+            if run.metrics.is_empty() {
+                return Err(format!(
+                    "no samples of {} on `{device}` between {} and {}: nothing to make a baseline of (perf_metrics lists what was recorded)",
+                    if metrics.is_empty() { "any metric".to_owned() } else { metrics.join(", ") },
+                    span.0,
+                    span.1
+                ));
+            }
+            let old = store.baselines().load(device, name).map_err(err)?;
+            let (saved, merged) = match (&old, weight) {
+                (Some(o), Some(w)) if !o.expired(now) => (o.merge(run, w), true),
+                _ => (run, false),
+            };
+            store.baselines().save(&saved).map_err(err)?;
+            let mut v = serde_json::to_value(&saved).map_err(err)?;
+            v["expired"] = json!(false);
+            v["merged"] = json!(merged);
+            v["replaced"] = json!(old.is_some() && !merged);
+            Ok(v)
+        }
+        "perf_baselines" => {
+            let device = str_param(p, "device");
+            match (device, str_param(p, "name")) {
+                (Some(d), Some(name)) => {
+                    let b = store.baselines().load(d, name).map_err(err)?.ok_or_else(|| format!("`{d}` has no baseline `{name}`"))?;
+                    let mut v = serde_json::to_value(&b).map_err(err)?;
+                    v["expired"] = json!(b.expired(now));
+                    Ok(v)
+                }
+                (None, Some(_)) => Err("`name` needs `device`: a baseline belongs to one device".into()),
+                (d, None) => {
+                    let all = store.baselines().list(d).map_err(err)?;
+                    Ok(json!({"baselines": all.iter().map(|b| baseline_summary(b, now)).collect::<Vec<_>>()}))
+                }
+            }
+        }
+        _ => Err(format!("unknown method `{method}`")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim_core::perf::record::Manifest;
+    use sim_core::platform::Platform;
+
+    /// On the hour (2025-11-24 16:00 UTC).
+    const T0: i64 = 1_764_000_000_000;
+
+    struct Temp(Store);
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.root());
+        }
+    }
+
+    /// A store whose clock reads two hours after `T0`, after every sample the tests push.
+    fn store(name: &str) -> Temp {
+        let dir = std::env::temp_dir().join(format!("simee-api-perf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Temp(Store::with_clock(dir, std::sync::Arc::new(|| T0 + 2 * 3_600_000)))
+    }
+
+    #[test]
+    fn reading_history_never_unparks_a_device() {
+        for m in METHODS {
+            assert_eq!(sim_core::park::before(m), sim_core::park::Before::Nothing, "{m}: add it to park::NEVER");
+        }
+    }
+
+    fn record(s: &Store, t0: i64, t1: i64, open_with: Option<&str>) -> Manifest {
+        let id = sim_core::perf::record::Records::new_id("trace", t0);
+        let dir = s.records().dir("pixel", &id).expect("dir");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("t.perfetto-trace"), b"trace").expect("artifact");
+        s.records()
+            .commit(Manifest {
+                id,
+                kind: "trace".into(),
+                device: "pixel".into(),
+                platform: Platform::Android,
+                app: Some("com.example".into()),
+                t0,
+                t1,
+                tool: "perfetto".into(),
+                tool_version: None,
+                format: "perfetto-trace".into(),
+                bytes: 0,
+                path: "t.perfetto-trace".into(),
+                open_with: open_with.map(Into::into),
+                summary: json!({}),
+            })
+            .expect("commit")
+    }
+
+    fn call(s: &Store, method: &str, p: Value, now: i64) -> Result<Value, String> {
+        call_in(s, method, &p, now, &mut |_| Ok(()))
+    }
+
+    #[test]
+    fn series_come_with_the_records_that_overlap_them() {
+        let t = store("series");
+        let s = &t.0;
+        let mut w = s.writer("pixel").expect("writer");
+        for i in 0..3700 {
+            w.push("cpu.pct", T0 + i * 1000, (i % 10) as f64).expect("push");
+            w.push("frames.fps", T0 + i * 1000, 60.0).expect("push");
+        }
+        w.flush().expect("flush");
+        drop(w);
+        let inside = record(s, T0 + 60_000, T0 + 70_000, Some("perfetto"));
+        let _outside = record(s, T0 + 7_200_000, T0 + 7_300_000, None);
+        let now = T0 + 3_700_000;
+        let v = call(
+            s,
+            "perf_series",
+            json!({"device": "pixel", "metrics": ["cpu.pct", "frames.fps"], "from": T0, "to": T0 + 119_999, "step_s": 1}),
+            now,
+        )
+        .expect("series");
+        let cpu = &v["series"][0];
+        assert_eq!((cpu["tier"].as_str(), cpu["raw"].as_bool(), cpu["unit"].as_str()), (Some("raw"), Some(true), Some("% of a core")));
+        assert_eq!(cpu["points"].as_array().map(Vec::len), Some(120));
+        assert_eq!(cpu["points"][3], json!({"t": T0 + 3000, "min": 3.0, "max": 3.0, "mean": 3.0, "p95": 3.0, "count": 1}));
+        assert_eq!(v["records"].as_array().map(|r| r.iter().map(|m| m["id"].clone()).collect::<Vec<_>>()), Some(vec![json!(inside.id)]));
+        assert!(v["records"][0]["artifact"].as_str().is_some_and(|a| a.ends_with("t.perfetto-trace")));
+        // The last hour at the default step (6 s): raw samples rolled up.
+        let v = call(s, "perf_series", json!({"device": "pixel", "metrics": ["cpu.pct"], "last_s": 3600}), now).expect("last hour");
+        assert_eq!((v["series"][0]["tier"].as_str(), v["series"][0]["step_ms"].as_i64()), (Some("raw"), Some(6000)));
+        assert_eq!(v["series"][0]["points"][1]["count"], 6);
+        // A 1 min step: the closed hour's 60 rollups, and the open hour's 100 s rolled up from raw.
+        let v = call(s, "perf_series", json!({"device": "pixel", "metrics": ["cpu.pct"], "from": T0, "to": now, "step_s": 60}), now)
+            .expect("1m");
+        assert_eq!((v["series"][0]["tier"].as_str(), v["series"][0]["points"].as_array().map(Vec::len)), (Some("long"), Some(62)));
+        for (p, want) in [
+            (json!({"device": "pixel"}), "missing `metrics`"),
+            (json!({"metrics": ["cpu.pct"]}), "missing"),
+            (json!({"device": "pixel", "metrics": ["CPU"]}), "isn't a metric name"),
+            (json!({"device": "pixel", "metrics": ["cpu.pct"], "from": 10, "to": 5}), "is after"),
+            (json!({"device": "pixel", "metrics": ["cpu.pct"], "step_s": 0}), "1 or more"),
+            (json!({"device": "../x", "metrics": ["cpu.pct"]}), "isn't a device id"),
+        ] {
+            let e = call(s, "perf_series", p.clone(), now).expect_err("refused");
+            assert!(e.contains(want), "{p}: {e}");
+        }
+        let m = call(s, "perf_metrics", json!({}), now).expect("metrics");
+        assert_eq!(m["devices"][0]["device"], "pixel");
+        assert_eq!(m["devices"][0]["records"], 2);
+        let tiers: Vec<&str> =
+            m["devices"][0]["metrics"][0]["tiers"].as_array().expect("tiers").iter().filter_map(|t| t["tier"].as_str()).collect();
+        assert_eq!(tiers, ["raw", "mid", "long"]);
+        assert_eq!(m["retention"]["raw_h"], 24);
+    }
+
+    #[test]
+    fn records_are_listed_opened_and_deleted() {
+        let t = store("records");
+        let s = &t.0;
+        let a = record(s, 1_000, 2_000, Some("perfetto"));
+        let b = record(s, 5_000, 6_000, None);
+        let all = call(s, "perf_records", json!({}), 0).expect("all");
+        assert_eq!(all["records"].as_array().map(Vec::len), Some(2));
+        let later = call(s, "perf_records", json!({"device": "pixel", "from": 3_000}), 0).expect("later");
+        assert_eq!(later["records"][0]["id"], json!(b.id));
+        assert_eq!(call(s, "perf_records", json!({"kind": "hang"}), 0).expect("hang")["records"], json!([]));
+        assert_eq!(call(s, "perf_record", json!({"id": a.id}), 0).expect("one")["summary"], json!({}));
+        let mut ran = Vec::new();
+        let opened = call_in(s, "perf_record_open", &json!({"id": a.id}), 0, &mut |c| {
+            ran.push(c.to_vec());
+            Ok(())
+        })
+        .expect("open");
+        assert_eq!(opened["commands"].as_array().map(Vec::len), Some(ran.len()));
+        assert!(ran.iter().flatten().any(|arg| arg.contains("ui.perfetto.dev")), "{ran:?}");
+        let failed = call_in(s, "perf_record_open", &json!({"id": b.id}), 0, &mut |_| Err("no opener".into()));
+        assert_eq!(failed, Err("no opener".into()));
+        let gone = call(s, "perf_record_delete", json!({"id": a.id}), 0).expect("delete");
+        assert_eq!(gone["deleted"], json!(a.id));
+        for m in ["perf_record", "perf_record_open", "perf_record_delete"] {
+            let e = call(s, m, json!({"id": a.id}), 0).expect_err(m);
+            assert!(e.contains("no performance record"), "{m}: {e}");
+        }
+    }
+
+    #[test]
+    fn retention_reads_sets_and_prunes() {
+        let t = store("retention");
+        let s = &t.0;
+        let v = call(s, "perf_retention", json!({}), 0).expect("read");
+        assert_eq!((v["changed"].as_bool(), v["retention"]["long_d"].as_u64()), (Some(false), Some(90)));
+        let old = record(s, 0, 10, None);
+        let day = 86_400_000;
+        let v = call(s, "perf_retention", json!({"long_d": 2, "records_gb": 1.5}), 3 * day).expect("set");
+        assert_eq!(
+            (v["changed"].as_bool(), v["retention"]["long_d"].as_u64(), v["retention"]["records_gb"].as_f64()),
+            (Some(true), Some(2), Some(1.5))
+        );
+        assert_eq!(v["pruned"]["records"], 1, "{v}");
+        assert!(s.records().get(&old.id).expect("get").is_none());
+        assert_eq!(s.retention().long_d, 2);
+        assert!(call(s, "perf_retention", json!({"raw_h": 0}), 0).is_err());
+        assert!(call(s, "perf_retention", json!({"raw_h": -1}), 0).is_err());
+    }
+
+    /// A minute of 1 Hz frame samples from `t0`: a smooth app (60 fps, 12 ms p95), or with the toggle
+    /// that adds main-thread work on (about 43 fps, 30 ms, a long frame every 6 s).
+    fn push_minute(w: &mut sim_core::perf::store::Writer, t0: i64, toggle: bool) {
+        for i in 0..60 {
+            let t = t0 + i * 1000;
+            let wobble = (i % 7) as f64 / 6.0;
+            w.push("frames.fps", t, if toggle { 40.0 + 6.0 * wobble } else { 59.0 + wobble }).expect("push");
+            w.push("frames.interval_p95_ms", t, if toggle { 28.0 + 4.0 * wobble } else { 11.0 + 2.0 * wobble }).expect("push");
+            w.push("frames.long", t, if toggle && i % 6 == 0 { 1.0 } else { 0.0 }).expect("push");
+        }
+    }
+
+    /// A store holding `pixel`'s smooth minute at `T0` and its toggled minute at `T0 + 120 s`.
+    fn toggled(name: &str) -> Temp {
+        let t = store(name);
+        let mut w = t.0.writer("pixel").expect("writer");
+        push_minute(&mut w, T0, false);
+        push_minute(&mut w, T0 + 120_000, true);
+        w.flush().expect("flush");
+        drop(w);
+        t
+    }
+
+    const NOW: i64 = T0 + 3_600_000;
+    const OFF: (i64, i64) = (T0, T0 + 59_999);
+    const ON: (i64, i64) = (T0 + 120_000, T0 + 179_999);
+
+    const BUDGET: &str = "rules = [\"frames.fps p50 >= 55 error\", \"frames.long per_min <= 3 warning\", \"frames.interval_p95_ms <= 18\"]";
+
+    #[test]
+    fn a_check_passes_the_smooth_window_and_records_the_failing_one() {
+        let t = toggled("check");
+        let s = &t.0;
+        let off = call(s, "perf_check", json!({"device": "pixel", "budget": BUDGET, "from": OFF.0, "to": OFF.1}), NOW).expect("off");
+        assert_eq!((off["verdict"].as_str(), off["passed"].as_bool()), (Some("pass"), Some(true)), "{off:#}");
+        assert_eq!(off["counts"]["pass"], 3);
+        assert_eq!((off["platform"].as_str(), off["record"].is_null()), (Some("android"), true));
+        assert_eq!(off["results"][0]["samples"], 60);
+        assert_eq!(off["results"][0]["exact"], true, "a minute is read sample by sample");
+
+        let on = call(s, "perf_check", json!({"device": "pixel", "budget": BUDGET, "from": ON.0, "to": ON.1}), NOW).expect("on");
+        assert_eq!((on["verdict"].as_str(), on["passed"].as_bool()), (Some("fail"), Some(false)), "{on:#}");
+        let verdicts: Vec<&str> = on["results"].as_array().expect("results").iter().filter_map(|o| o["verdict"].as_str()).collect();
+        assert_eq!(verdicts, ["fail", "warn", "fail"]);
+        assert_eq!(on["results"][1]["value"], 10.0, "10 long frames in the minute");
+        // The failure is a budget_breach record over the window, with the report beside it.
+        let id = on["record"]["id"].as_str().expect("a breach record");
+        let m = s.records().get(id).expect("get").expect("listed");
+        assert_eq!((m.kind.as_str(), m.t0, m.t1, m.format.as_str()), ("budget_breach", ON.0, ON.1, "json"));
+        assert_eq!(
+            m.summary["breached"],
+            json!(["frames.fps p50 >= 55 error", "frames.long per_min <= 3 warning", "frames.interval_p95_ms <= 18"])
+        );
+        let kept: Value = serde_json::from_slice(&std::fs::read(s.records().artifact(&m).expect("path")).expect("read")).expect("json");
+        assert_eq!(kept["verdict"], "fail");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(s.records().artifact(&m).expect("path")).expect("meta").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "the report is private like the rest of the store");
+        }
+        // perf_series over the window leads to it: the chart links the breach.
+        let series =
+            call(s, "perf_series", json!({"device": "pixel", "metrics": ["frames.fps"], "from": ON.0, "to": ON.1}), NOW).expect("series");
+        assert_eq!(series["records"][0]["id"], json!(id));
+        let off_series =
+            call(s, "perf_series", json!({"device": "pixel", "metrics": ["frames.fps"], "from": OFF.0, "to": OFF.1}), NOW).expect("series");
+        assert_eq!(off_series["records"], json!([]));
+
+        // fail_on: never reports and passes; warning fails on the warning alone.
+        let warn_only = json!({"device": "pixel", "budget": ["frames.long per_min <= 3 warning"], "from": ON.0, "to": ON.1});
+        assert_eq!(call(s, "perf_check", warn_only.clone(), NOW).expect("error")["verdict"], "pass");
+        let mut p = warn_only.clone();
+        p["fail_on"] = json!("warning");
+        assert_eq!(call(s, "perf_check", p, NOW).expect("warning")["verdict"], "fail");
+        let mut p = json!({"device": "pixel", "budget": BUDGET, "from": ON.0, "to": ON.1, "fail_on": "never"});
+        let never = call(s, "perf_check", p.take(), NOW).expect("never");
+        assert_eq!((never["verdict"].as_str(), never["counts"]["fail"].as_u64()), (Some("pass"), Some(2)));
+        assert!(never["record"].is_null());
+    }
+
+    #[test]
+    fn a_budget_comes_inline_or_from_a_file_and_names_its_app() {
+        let t = toggled("budget-file");
+        let s = &t.0;
+        let path = s.root().join("perf-budget.toml");
+        std::fs::write(&path, format!("app = \"com.example\"\n{BUDGET}\n")).expect("budget file");
+        let p = json!({"device": "pixel", "app": "com.example", "budget": path, "from": OFF.0, "to": OFF.1});
+        let v = call(s, "perf_check", p, NOW).expect("file");
+        assert_eq!((v["verdict"].as_str(), v["app"].as_str()), (Some("pass"), Some("com.example")));
+        let json_budget = json!({"budgets": [{"app": "com.example", "rules": [{"metric": "frames.fps", "op": ">=", "limit": 55}]}]});
+        let v =
+            call(s, "perf_check", json!({"device": "pixel", "app": "com.example", "budget": json_budget, "from": ON.0, "to": ON.1}), NOW)
+                .expect("object");
+        assert_eq!(v["verdict"], "fail");
+        // An iOS device is told by its UDID; a metric nothing recorded is not evaluated, with why.
+        let udid = "8B529975-BB5F-4ED5-8309-0FF04764BAE6";
+        let v = call(s, "perf_check", json!({"device": udid, "budget": BUDGET, "last_s": 60}), NOW).expect("ios");
+        assert_eq!((v["platform"].as_str(), v["verdict"].as_str()), (Some("ios"), Some("not_evaluated")));
+        assert!(v["results"][0]["reason"].as_str().is_some_and(|r| r.contains("no `frames.fps` samples")), "{v:#}");
+        assert!(v["record"].is_null(), "nothing evaluated is no breach");
+        for (p, want) in [
+            (json!({"device": "pixel"}), "missing `budget` or `baseline`"),
+            (json!({"budget": BUDGET}), "missing"),
+            (json!({"device": "pixel", "budget": BUDGET, "fail_on": "sometimes"}), "`fail_on` is error, warning or never"),
+            (json!({"device": "pixel", "budget": BUDGET, "from": 10, "to": 5}), "is after"),
+            (json!({"device": "pixel", "budget": "rules = [\"frames.fps p50 => 55\"]"}), "isn't a comparison"),
+            (json!({"device": "pixel", "budget": "/nope/perf-budget.toml"}), "can't read the budget"),
+            (json!({"device": "pixel", "budget": path, "app": "com.other"}), "no budget applies"),
+            (json!({"device": "pixel", "baseline": "main"}), "has no baseline `main`"),
+            (json!({"device": "pixel", "budget": BUDGET, "platform": "symbian"}), "isn't a platform"),
+            (json!({"device": "pixel", "budget": BUDGET, "form_factor": "toaster"}), "isn't a form factor"),
+        ] {
+            let e = call(s, "perf_check", p.clone(), NOW).expect_err("refused");
+            assert!(e.contains(want), "{p}: {e}");
+        }
+    }
+
+    #[test]
+    fn baselines_are_recorded_listed_merged_and_compared_with() {
+        let t = toggled("baseline");
+        let s = &t.0;
+        let b = call(s, "perf_baseline", json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1, "ttl_d": 2}), NOW)
+            .expect("baseline");
+        assert_eq!((b["runs"].as_u64(), b["merged"].as_bool(), b["replaced"].as_bool()), (Some(1), Some(false), Some(false)));
+        let metrics: Vec<&str> = b["metrics"].as_object().expect("metrics").keys().map(String::as_str).collect();
+        assert_eq!(metrics, ["frames.fps", "frames.interval_p95_ms", "frames.long"], "every metric recorded");
+        assert_eq!(b["metrics"]["frames.fps"]["samples"], 60);
+        assert!(b["metrics"]["frames.fps"]["spread"]["p50"].is_number(), "{b:#}");
+
+        // A baseline alone makes regression rules: the same window passes, the toggled one fails.
+        let check = |from: i64, to: i64, now: i64| {
+            call(s, "perf_check", json!({"device": "pixel", "baseline": "main", "from": from, "to": to}), now).expect("check")
+        };
+        let same = check(OFF.0, OFF.1, NOW);
+        assert_eq!(same["verdict"], "pass", "{same:#}");
+        assert_eq!(same["results"][0]["rule"], "frames.fps p50 >= 0.9x baseline error");
+        assert_eq!(same["baseline"]["name"], "main");
+        let worse = check(ON.0, ON.1, NOW);
+        assert_eq!(worse["verdict"], "fail", "{worse:#}");
+        assert!(worse["results"][0]["delta_pct"].as_f64().is_some_and(|d| d < -20.0));
+        // A budget and a baseline: the budget's rules, with the baseline's deltas.
+        let both = call(s, "perf_check", json!({"device": "pixel", "budget": BUDGET, "baseline": "main", "from": ON.0, "to": ON.1}), NOW)
+            .expect("both");
+        assert!(both["results"][0]["delta"].as_f64().is_some_and(|d| d < -10.0), "{both:#}");
+
+        // Listing, and one baseline's statistics.
+        let list = call(s, "perf_baselines", json!({}), NOW).expect("list");
+        assert_eq!(list["baselines"][0]["name"], "main");
+        assert_eq!(list["baselines"][0]["expired"], false);
+        assert!(list["baselines"][0].get("stats").is_none());
+        let one = call(s, "perf_baselines", json!({"device": "pixel", "name": "main"}), NOW).expect("one");
+        assert!(one["metrics"]["frames.fps"]["stats"]["p50"].as_f64().is_some_and(|v| v > 58.0));
+
+        // Folding in the toggled run at weight 0.5 averages the two and widens the noise.
+        let merged = call(s, "perf_baseline", json!({"device": "pixel", "name": "main", "from": ON.0, "to": ON.1, "weight": 0.5}), NOW)
+            .expect("merge");
+        assert_eq!((merged["runs"].as_u64(), merged["merged"].as_bool()), (Some(2), Some(true)));
+        let p50 = merged["metrics"]["frames.fps"]["stats"]["p50"].as_f64().expect("p50");
+        assert!((50.0..54.0).contains(&p50), "{p50}");
+        assert!(merged["metrics"]["frames.fps"]["spread"]["p50"].as_f64().is_some_and(|e| e > 5.0));
+        // Without a weight a recording replaces it.
+        let replaced = call(s, "perf_baseline", json!({"device": "pixel", "name": "main", "from": OFF.0, "to": OFF.1, "ttl_d": 2}), NOW)
+            .expect("replace");
+        assert_eq!((replaced["runs"].as_u64(), replaced["replaced"].as_bool()), (Some(1), Some(true)));
+
+        // Two days on, the baseline has expired: its rules aren't evaluated, and nothing is recorded.
+        let later = NOW + 2 * 86_400_000;
+        let stale = check(ON.0, ON.1, later);
+        assert_eq!(stale["verdict"], "not_evaluated", "{stale:#}");
+        assert!(stale["results"][0]["reason"].as_str().is_some_and(|r| r.contains("expired")));
+        assert_eq!(stale["baseline"]["expired"], true);
+
+        for (p, want) in [
+            (json!({"device": "pixel", "name": "../x"}), "isn't a baseline name"),
+            (json!({"device": "pixel", "name": "x", "from": T0 - 600_000, "to": T0 - 1}), "no samples"),
+            (json!({"device": "pixel", "name": "x", "weight": 0}), "`weight` is in (0, 1]"),
+            (json!({"device": "pixel", "name": "x", "ttl_d": 0}), "`ttl_d` is 1 or more"),
+            (json!({"device": "pixel", "name": "x", "metrics": ["CPU"]}), "isn't a metric name"),
+        ] {
+            let e = call(s, "perf_baseline", p.clone(), NOW).expect_err("refused");
+            assert!(e.contains(want), "{p}: {e}");
+        }
+        assert!(call(s, "perf_baselines", json!({"name": "main"}), NOW).expect_err("no device").contains("needs `device`"));
+        assert!(call(s, "perf_baselines", json!({"device": "pixel", "name": "x"}), NOW).expect_err("none").contains("no baseline"));
+        let e = call(s, "perf_check", json!({"device": "pixel", "baseline": "main", "tolerance": 1.5}), NOW).expect_err("tolerance");
+        assert!(e.contains("`tolerance` is a fraction"), "{e}");
+    }
+
+    #[test]
+    fn each_tool_opens_its_record() {
+        let path = Path::new("/r/pixel/x/t.trace");
+        let (c, note) = open_commands(Some("instruments"), path, "macos");
+        assert_eq!((c, note), (vec![vec!["open".to_owned(), "-a".into(), "Instruments".into(), "/r/pixel/x/t.trace".into()]], None));
+        let (c, note) = open_commands(Some("perfetto"), path, "linux");
+        assert_eq!(c[1], ["xdg-open", "/r/pixel/x"]);
+        assert!(note.is_some());
+        assert_eq!(open_commands(None, path, "linux").0, [["xdg-open", "/r/pixel/x/t.trace"]]);
+        assert_eq!(open_commands(None, path, "windows").0[0][0], "cmd");
+    }
+}

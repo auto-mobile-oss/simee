@@ -136,7 +136,23 @@ fn stores_and_reads_come_back_typed() {
     assert_eq!((one.as_array().map(Vec::len), one[0]["store"]["kind"].clone()), (Some(1), json!("datastore")));
     let err = api(&mut s, "prefs_read", &json!({"device": "pixel", "bundle_id": app, "store": 3})).expect_err("not a string");
     assert_eq!(err, "`store` must be a string, not 3");
-    assert_eq!(api(&mut s, "prefs_read", &json!({"device": "pixel"})).expect_err("no app"), "missing string parameter `bundle_id`");
+    let err = api(&mut s, "prefs_read", &json!({"device": "pixel"})).expect_err("no app");
+    assert!(err.starts_with("missing string parameter `bundle_id` (on Android, `bundle_id` is the package name"), "{err}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn android_prefs_take_package_as_bundle_ids_alias() {
+    let (mut s, _fake, app, root) = session("package");
+    // The schema advertises `package` on every prefs method; it reaches the app as `bundle_id` does (#802).
+    let by_package = ok(&mut s, "prefs_read", json!({"device": "pixel", "package": app}));
+    assert_eq!(by_package, ok(&mut s, "prefs_read", json!({"device": "pixel", "bundle_id": app})));
+    let stores = ok(&mut s, "prefs_stores", json!({"device": "pixel", "package": app}));
+    assert_eq!(stores.as_array().map(Vec::len), Some(2));
+    let both = json!({"device": "pixel", "package": app, "bundle_id": app});
+    assert_eq!(api(&mut s, "prefs_read", &both).expect_err("both"), "give `bundle_id` or `package` (its Android alias), not both");
+    let err = api(&mut s, "prefs_read", &json!({"device": "pixel", "app": app})).expect_err("app isn't a parameter");
+    assert!(err.starts_with("missing string parameter `bundle_id` (") && err.ends_with("; `app` isn't a parameter here)"), "{err}");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -480,6 +496,37 @@ fn an_idle_feed_stops_on_its_own_and_its_backend_stops_sending() {
     assert_eq!(fake.watchers(), 1);
 }
 
+/// `stop: true` ends the cursor's feed at once (its backend stops sending), answers `ended`,
+/// starts nothing, and a stale cursor never stops the newer feed.
+#[test]
+fn a_stopped_feed_ends_now_and_its_backend_stops_sending() {
+    let (mut s, fake, app, root) = session("stop");
+    let all = json!({"device": "pixel", "bundle_id": app});
+    let first = ok(&mut s, "prefs_watch", all.clone())["cursor"].as_str().expect("cursor").to_owned();
+    assert_eq!(fake.watchers(), 1);
+    let stopped = ok(&mut s, "prefs_watch", with(all.clone(), json!({"cursor": first, "stop": true})));
+    assert_eq!((stopped["ended"].clone(), stopped["events"].clone()), (json!(true), json!([])));
+    let store = Store::new(StoreKind::SharedPreferences, &app, &format!("{app}_preferences"));
+    let mut backend = fake.clone();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut n = 0;
+    while fake.watchers() > 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        n += 1;
+        backend.write("pixel", &store, "launches", &PrefValue::Int(n)).expect("write");
+    }
+    assert_eq!(fake.watchers(), 0, "the backend stopped sending, well before the idle stop");
+    // A new feed starts; the old cursor can't stop it.
+    let second = ok(&mut s, "prefs_watch", all.clone())["cursor"].as_str().expect("cursor").to_owned();
+    assert_ne!(second.split(':').next(), first.split(':').next());
+    ok(&mut s, "prefs_watch", with(all.clone(), json!({"cursor": first, "stop": true})));
+    assert_eq!(ok(&mut s, "prefs_watch", with(all.clone(), json!({"cursor": second})))["ended"], Value::Null, "still running");
+    let err = api(&mut s, "prefs_watch", &with(all.clone(), json!({"stop": true}))).expect_err("no cursor");
+    assert!(err.contains("`stop` needs the `cursor`"), "{err}");
+    ok(&mut s, "prefs_watch", with(all, json!({"cursor": second, "stop": true})));
+    std::fs::remove_dir_all(root).ok();
+}
+
 #[test]
 fn changes_between_two_reads_are_by_key() {
     let store = Store::new(StoreKind::SharedPreferences, "a", "a");
@@ -531,14 +578,35 @@ fn devices_without_a_backend_yet_say_so_after_checking_parameters() {
 }
 
 #[test]
-fn defaults_read_and_write_are_unchanged() {
+fn defaults_read_and_write_work_as_before_with_a_deprecation_warning() {
     let row = |m: &str| METHODS.iter().find(|(name, ..)| *name == m).copied().unwrap_or_else(|| panic!("{m}"));
-    // Unchanged but for the device set every iOS method takes (#409).
-    assert_eq!(row("defaults_read"), ("defaults_read", "device, domain, set?", "Read a preferences domain"));
+    // The same parameters (and the device set every iOS method takes, #409); the description says it's going (#177).
+    assert_eq!(
+        row("defaults_read"),
+        ("defaults_read", "device, domain, set?", "Deprecated, removed next release: use `prefs_read`. Read a preferences domain")
+    );
     assert_eq!(
         row("defaults_write"),
-        ("defaults_write", "device, domain, key, value, type?, set?", "Write a preference (type: string|int|float|bool)")
+        (
+            "defaults_write",
+            "device, domain, key, value, type?, set?",
+            "Deprecated, removed next release: use `prefs_write`. Write a preference (type: string|int|float|bool)"
+        )
     );
+    for (m, new) in [("defaults_read", "prefs_read"), ("defaults_write", "prefs_write")] {
+        let warning = crate::deprecation(m).expect("deprecated");
+        assert!(warning.contains("deprecated") && warning.contains(new), "{warning}");
+    }
+    assert_eq!(crate::deprecation("prefs_read"), None);
+    // The wire reply carries it beside the result, and only for these methods.
+    let mut out = Vec::new();
+    let mut wire = methods::Session::default();
+    crate::handle_line_into(&mut wire, r#"{"id":1,"method":"defaults_read","params":{}}"#, &mut out);
+    let reply: serde_json::Value = serde_json::from_slice(&out).expect("json");
+    assert_eq!(reply["warning"], crate::deprecation("defaults_read").expect("warning"));
+    out.clear();
+    crate::handle_line_into(&mut wire, r#"{"id":2,"method":"help","params":{}}"#, &mut out);
+    assert!(serde_json::from_slice::<serde_json::Value>(&out).expect("json").get("warning").is_none());
     for m in ["defaults_read", "defaults_write"] {
         assert_eq!(methods::platforms(m), [Platform::Ios], "{m}");
     }

@@ -30,7 +30,14 @@ pub struct FakeEmulator {
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
     /// While true, `network loss` fails with `KO` (an emu that has the command but errs).
     pub loss_fails: Arc<std::sync::atomic::AtomicBool>,
+    /// When set, `memory` reports a balloon waiting for its driver (no statistics) until this
+    /// file exists, as a guest that hasn't loaded `virtio_balloon`; None: the driver runs.
+    pub balloon_driver: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
+
+/// What the fake's `frames stats` answers: a scrolling list's last 5 s, with two long frames.
+pub const FAKE_FRAME_STATS: &str = "fps=59.80 frames=299 window_s=5.000 p50_ms=16.67 p95_ms=17.20 p99_ms=34.10 long=2 \
+                                    idle_s=0.000 idle=0 vsync_hz=60 total=12000 since_s=200.000";
 
 /// Starts a fake emulator for AVD `avd` and advertises it in `android`'s running dir, so the AVD
 /// lists as booted. `screenshot <path>` writes a 2x1 PNG; `car get`/`car list` answer with
@@ -51,6 +58,27 @@ pub fn fake_old_emulator(android: &Android, avd: &str) -> FakeEmulator {
     fake(android, avd, false, true)
 }
 
+/// A process whose command line reads as a stock qemu for `avd`
+/// (`/bin/sh -c <loop> qemu-system-aarch64-headless -avd <avd>`): it lives until the test process
+/// that started it has gone, checking once a second, so it needs no stopping. Returns once the
+/// host reads that command line: right after `exec` the kernel can still show an empty one, and
+/// a lookup in that window finds no qemu and so no running device.
+fn stock_stand_in(avd: &str) -> u32 {
+    let pid = std::process::Command::new("/bin/sh")
+        .args(["-c", "while kill -0 $PPID 2>/dev/null; do sleep 1; done", "qemu-system-aarch64-headless", "-avd", avd])
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .expect("stand-in qemu")
+        .id();
+    // Bounded only to catch a real hang.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !emu_avd::process_runs_avd(i32::try_from(pid).expect("pid"), avd) {
+        assert!(std::time::Instant::now() < deadline, "the stand-in qemu (PID {pid}) never showed `-avd {avd}` in its command line");
+        std::thread::yield_now();
+    }
+    pid
+}
+
 fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulator {
     let console = Arc::new(Mutex::new(Vec::new()));
     let fold_status: Arc<Mutex<Option<String>>> = Arc::default();
@@ -65,6 +93,10 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let shared_network = network.clone();
     let loss_fails: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     let loss_broken = loss_fails.clone();
+    // The battery, radio, calls and sensors (`power`, `gsm`, `sensor`), shared as the emulator's are.
+    let hardware: Arc<Mutex<Hardware>> = Arc::default();
+    let balloon_driver: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::default();
+    let driver = balloon_driver.clone();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -84,7 +116,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
             // A thread per connection, so concurrent clients are served concurrently.
             let (log, status, turned) = (log.clone(), status.clone(), turned.clone());
             let (links, fails, network) = (links.clone(), fails.clone(), network.clone());
-            let loss_broken = loss_broken.clone();
+            let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -102,6 +134,10 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                         }
                         ["ping"] => "I am alive!\r\nOK".to_owned(),
                         ["frames"] => "3\r\nOK".to_owned(),
+                        // A scrolling list's last 5 s, with two long frames; a stock console refuses it.
+                        ["frames", "stats", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
+                        ["frames", "stats", ..] if no_loss => "3\r\nOK".to_owned(),
+                        ["frames", "stats", ..] => FAKE_FRAME_STATS.to_owned() + "\r\nOK",
                         ["rotation"] if stock => "KO: unknown command, try 'help'".to_owned(),
                         ["rotation"] => format!("rotation: {}\r\nOK", turned.lock().expect("rotation")),
                         ["fold", "status"] if stock => "KO: Usage: \"fold\"".to_owned(),
@@ -156,6 +192,13 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                             Ok(()) => "OK".to_owned(),
                             Err(why) => format!("KO: invalid <loss> argument: {why}; use <percent> or <up>:<down>"),
                         },
+                        ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
+                        ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
+                        ["memory", "resident"] => sim_core::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
+                        ["memory", ..] => {
+                            let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
+                            hardware.lock().expect("hardware").memory(&line, waiting)
+                        }
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");
@@ -189,9 +232,177 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let running = android.running_dir.clone().expect("running dir");
     std::fs::create_dir_all(&running).expect("running");
     let emulator = if stock { "" } else { "emulator=simee\n" };
-    let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{emulator}", port + 1);
-    std::fs::write(running.join(format!("pid_{}.ini", std::process::id())), ad).expect("advertise");
-    FakeEmulator { console, display, fold_status, rotation, cameras, camera_link_fails, network: shared_network, loss_fails }
+    // Stock writes `avd.dir`; simee trusts a stock advertisement only for that AVD directory.
+    let dir = if stock { format!("avd.dir={}\n", android.env.content_dir(avd).expect("avd dir").display()) } else { String::new() };
+    let ad = format!("port.serial={port}\nport.adb={}\navd.name={avd}\n{dir}{emulator}", port + 1);
+    // simee trusts a stock advertisement only once its PID is a qemu started with `-avd <avd>`
+    // (#927), so the stock fake advertises a stand-in whose command line is one.
+    let pid = if stock { stock_stand_in(avd) } else { std::process::id() };
+    std::fs::write(running.join(format!("pid_{pid}.ini")), ad).expect("advertise");
+    FakeEmulator {
+        console,
+        display,
+        fold_status,
+        rotation,
+        cameras,
+        camera_link_fails,
+        network: shared_network,
+        loss_fails,
+        balloon_driver,
+    }
+}
+
+/// What the fake's `power`, `gsm` and `sensor` commands keep, answered as emu's console answers.
+struct Hardware {
+    ac: bool,
+    status: &'static str,
+    capacity: u32,
+    voice: String,
+    data: String,
+    /// (inbound, number, state) per call.
+    calls: Vec<(bool, String, &'static str)>,
+    acceleration: String,
+    /// The balloon's target in MiB (`memory target`), which the fake's guest follows at once.
+    balloon_mib: u64,
+}
+
+/// The fake guest's memory, as its balloon statistics report it.
+pub const FAKE_GUEST_TOTAL: u64 = 2 << 30;
+/// The fake emu's resident guest RAM, which `memory resident` reports.
+pub const FAKE_GUEST_RESIDENT: u64 = 1500 << 20;
+/// The fake emu's resident memory, before the balloon gives any back.
+pub const FAKE_HOST_RSS: u64 = 1536 << 20;
+
+impl Default for Hardware {
+    fn default() -> Hardware {
+        Hardware {
+            ac: true,
+            status: "Charging",
+            capacity: 50,
+            voice: "home".into(),
+            data: "home".into(),
+            calls: Vec::new(),
+            acceleration: "0:9.80665:0".into(),
+            balloon_mib: 0,
+        }
+    }
+}
+
+impl Hardware {
+    /// emu's `memory` and `memory target <MiB>`, on a 2 GiB guest with a running balloon and
+    /// free page reporting: what the balloon holds comes out of the guest's free memory and the
+    /// host's resident set. `waiting`: no driver has the balloon yet (no statistics, nothing held).
+    fn memory(&mut self, line: &str, waiting: bool) -> String {
+        use sim_core::memory::{Balloon, Report, target_refusal};
+        match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["memory"] => {}
+            ["memory", "target", mib] => match mib.parse::<u64>() {
+                Ok(mib) => match target_refusal(mib, FAKE_GUEST_TOTAL, Some(FAKE_GUEST_TOTAL)) {
+                    Some(why) => return format!("KO: {why}"),
+                    None => self.balloon_mib = mib,
+                },
+                Err(_) => return "KO: usage: memory | memory target <MiB>".into(),
+            },
+            _ => return "KO: usage: memory | memory target <MiB>".into(),
+        }
+        let held = self.balloon_mib << 20;
+        let report = Report {
+            host_rss_bytes: Some(FAKE_HOST_RSS - held.min(FAKE_HOST_RSS)),
+            guest_ram_resident_bytes: Some(FAKE_GUEST_RESIDENT),
+            balloon: Balloon::Active,
+            reporting: true,
+            balloon_bytes: held,
+            target_bytes: held,
+            reported_bytes: 512 << 20,
+            released_bytes: (512 << 20) + held,
+            guest_total_bytes: Some(FAKE_GUEST_TOTAL),
+            guest_free_bytes: Some((1 << 30) - held.min(1 << 30)),
+            guest_available_bytes: Some((1280 << 20) - held.min(1280 << 20)),
+            guest_caches_bytes: Some(256 << 20),
+        };
+        if waiting {
+            let report = Report { balloon: Balloon::Waiting, target_bytes: held, ..Report::without_balloon(Some(FAKE_HOST_RSS)) };
+            return format!("{}\r\nOK", report.to_line());
+        }
+        format!("{}\r\nOK", report.to_line())
+    }
+
+    fn answer(&mut self, line: &str) -> String {
+        let ok = "OK".to_owned();
+        match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["power", "display"] => format!(
+                "AC: {}\r\nstatus: {}\r\nhealth: Good\r\npresent: true\r\ncapacity: {}\r\nOK",
+                if self.ac { "online" } else { "offline" },
+                self.status,
+                self.capacity
+            ),
+            ["power", "ac", v] => {
+                self.ac = *v == "on";
+                ok
+            }
+            ["power", "status", v] => {
+                self.status = match *v {
+                    "charging" => "Charging",
+                    "discharging" => "Discharging",
+                    "not-charging" => "Not charging",
+                    "full" => "Full",
+                    _ => "Unknown",
+                };
+                ok
+            }
+            ["power", "capacity", v] => match v.parse::<u32>() {
+                Ok(n) if n <= 100 => {
+                    self.capacity = n;
+                    ok
+                }
+                _ => "KO: Usage: \"capacity <percentage>\"".to_owned(),
+            },
+            ["gsm", "status"] => format!("gsm voice state: {}\r\ngsm data state:  {}\r\nOK", self.voice, self.data),
+            ["gsm", "voice", v] => {
+                self.voice = (*v).to_owned();
+                ok
+            }
+            ["gsm", "data", v] => {
+                self.data = (*v).to_owned();
+                ok
+            }
+            ["gsm", "list"] => {
+                let mut s: String = self
+                    .calls
+                    .iter()
+                    .map(|(inbound, n, st)| format!("{} {n:<10} : {st}\r\n", if *inbound { "inbound from" } else { "outbound to " }))
+                    .collect();
+                s.push_str("OK");
+                s
+            }
+            ["gsm", "call", n] => {
+                self.calls.push((true, (*n).to_owned(), "incoming"));
+                ok
+            }
+            ["gsm", op @ ("accept" | "busy" | "hold" | "cancel"), n] => match self.calls.iter().position(|c| c.1 == *n) {
+                None => format!("KO: no current call to/from number '{n}'"),
+                Some(i) if matches!(*op, "cancel" | "busy") => {
+                    self.calls.remove(i);
+                    ok
+                }
+                Some(i) => {
+                    self.calls[i].2 = if *op == "accept" { "active" } else { "held" };
+                    ok
+                }
+            },
+            ["sensor", "status"] => "acceleration: enabled.\r\nlight: enabled.\r\nOK".to_owned(),
+            ["sensor", "get", "acceleration"] => format!("acceleration = {}\r\nOK", self.acceleration),
+            ["sensor", "get", "light"] => "light = 400\r\nOK".to_owned(),
+            ["sensor", "set", "acceleration", v] => {
+                self.acceleration = (*v).to_owned();
+                ok
+            }
+            ["sensor", "get" | "set", name, ..] if sim_core::goldfish::sensor_handle(name).is_none() => {
+                format!("KO: unknown sensor '{name}'")
+            }
+            _ => ok,
+        }
+    }
 }
 
 /// `lines` once it holds `n` entries (or after 5 s, whatever it holds).
@@ -228,12 +439,54 @@ pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
 /// an FCM receiver that a root `am broadcast` reaches (`noroot` beside the script: no `su`), and
 /// `am broadcast -a` succeeds except for the protected `BOOT_COMPLETED`. `forward` keeps the adb
 /// server's forwards (every device's) in `forwards` beside the script, host ports from 41001, and
-/// the TCP tables say 8080 listens.
+/// the TCP tables say 8080 listens (`ports_bound` makes adb unable to bind a host port range, as
+/// a farm's emulators do). `reverse` keeps each device's reverses in `reverses`, and the
+/// Wear OS pairing's commands (`sim_android::wear`) answer from `wear.<what>.<serial>` files
+/// ([`FakeAdb::wear`]): a phone and a watch with Play services, `logcat -T 1` that prints the
+/// companion's states only after its activity starts. `logcat -v threadtime` streams each device's
+/// own log ([`FakeAdb::logcat`]).
 pub fn fake_adb(android: &Android) -> FakeAdb {
     let dir = android.env.sdk_root.as_ref().expect("sdk root").join("platform-tools");
     std::fs::create_dir_all(&dir).expect("platform-tools");
     write_script(&dir.join("adb"), FAKE_ADB);
     FakeAdb { log: dir.join("adb.log") }
+}
+
+/// A fake adb in a fresh SDK under `/tmp` (one per call), for tests of calls that go through adb
+/// alone. Dropping it removes the SDK.
+pub struct AdbRig {
+    pub root: std::path::PathBuf,
+    pub fake: FakeAdb,
+    pub android: Android,
+}
+
+impl AdbRig {
+    pub fn new(tag: &str) -> AdbRig {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-rig-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let android = Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        let fake = fake_adb(&android);
+        AdbRig { root, fake, android }
+    }
+
+    /// adb bound to the device `serial`.
+    pub fn adb(&self, serial: &str) -> crate::apps::Adb {
+        crate::apps::Adb {
+            adb: self.root.join("sdk/platform-tools/adb"),
+            serial: serial.into(),
+            bundletool: None,
+            pid_wait: Duration::ZERO,
+            deadlines: crate::apps::Deadlines::default(),
+        }
+    }
+}
+
+impl Drop for AdbRig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
 }
 
 /// Writes `body` as an executable `/bin/sh` script at `path`, ready to run: written under a
@@ -291,10 +544,90 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name("forward.busy"), n.to_string()).expect("busy flag");
     }
 
+    /// Makes adb unable to bind host ports `first` to `last`, as when emulators hold their console
+    /// and adb sockets there (a farm: 5554 to 5682). Adds to what was set before.
+    pub fn ports_bound(&self, first: u16, last: u16) {
+        use std::io::Write;
+        let mut f =
+            std::fs::OpenOptions::new().create(true).append(true).open(self.log.with_file_name("forward.bound")).expect("bound flag");
+        writeln!(f, "{first} {last}").expect("bound range");
+    }
+
     /// The forwards adb holds now, as `adb forward --list` prints them (`<serial> tcp:<host>
     /// tcp:<device>`).
     pub fn forwards(&self) -> Vec<String> {
         std::fs::read_to_string(self.log.with_file_name("forwards")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// The reverses the devices hold now, `<serial> tcp:<device> tcp:<host>` per line (a reverse
+    /// belongs to one device; `adb reverse --list` shows a device its own).
+    pub fn reverses(&self) -> Vec<String> {
+        std::fs::read_to_string(self.log.with_file_name("reverses")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// Makes `adb reverse tcp:<a> tcp:<b>` fail from now on, as it does when the device's adbd
+    /// closes the stream.
+    pub fn reverse_fails(&self) {
+        std::fs::write(self.log.with_file_name("reverse.fail"), b"").expect("reverse flag");
+    }
+
+    /// What a Wear OS pairing reads from `serial` (`sim_android::wear`): `what` is `status` (the
+    /// text `get-pairing-status` prints after its `Broadcasting:` line), `setting` and `prop` (the
+    /// watch's companion choice), `abis`, `primer` (the line `logcat -T 1` prints first, after a buffer divider),
+    /// `logcat` (the lines the pairing logs once the companion's activity starts), `refresh.fail` (the refresh broadcast fails, as when adb times out), `logcat.exit` (the log
+    /// ends after them instead of staying open), `noactivity`
+    /// (the companion has no `EmulatorActivity`: any text), or `pkg.<package>` (what `dumpsys
+    /// package` greps: `versionCode=` and `versionName=` lines; a package without one isn't
+    /// installed, and Play services without one is version 240000000).
+    pub fn wear(&self, what: &str, serial: &str, text: &str) {
+        std::fs::write(self.log.with_file_name(format!("wear.{what}.{serial}")), text).expect("wear flag");
+    }
+
+    /// [`FakeAdb::wear`]`("status", ..)` as Play services prints it: the guest's own node (none
+    /// when `local` is `None`: Play services isn't ready) and its peers `(node, connected,
+    /// enabled)`.
+    pub fn wear_status(&self, serial: &str, local: Option<&str>, peers: &[(&str, bool, bool)]) {
+        let text = match local {
+            None => "Broadcast completed: result=0\n".to_owned(),
+            Some(local) => {
+                let mut data = format!("Local:[{local}]");
+                for (node, connected, enabled) in peers {
+                    data.push_str(&format!("\nPeer:[{node},{connected},{enabled}]"));
+                }
+                format!("Broadcast completed: result=1, data=\"{data}\"\n")
+            }
+        };
+        self.wear("status", serial, &text);
+    }
+
+    /// The companion's `[EMULATOR_PAIRING:<state>]` lines for each of `states`, in logcat's
+    /// `threadtime` format, for [`FakeAdb::wear`]`("logcat", ..)`.
+    pub fn wear_logcat(&self, serial: &str, states: &[&str]) {
+        let lines: String = states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("08-17 11:35:0{}.797   439  2734 I EmulatorActivity:[EMULATOR_PAIRING:{s}]\n", i % 10))
+            .collect();
+        self.wear("logcat", serial, &lines);
+    }
+
+    /// Adds `lines` to the log `adb logcat -v threadtime` streams from `serial` (what a running
+    /// stream follows, and a new one starts with).
+    pub fn logcat(&self, serial: &str, lines: &[&str]) {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.log.with_file_name(format!("logcat.{serial}")))
+            .expect("logcat file");
+        for line in lines {
+            writeln!(f, "{line}").expect("logcat line");
+        }
+    }
+
+    /// The pid of the last `adb logcat -v threadtime` started for `serial`, `None` before one.
+    pub fn logcat_pid(&self, serial: &str) -> Option<u32> {
+        std::fs::read_to_string(self.log.with_file_name(format!("logcat.pid.{serial}"))).ok()?.trim().parse().ok()
     }
 
     /// Makes the guest's `package-restrictions.xml` never change after a profile's disables, so
@@ -315,9 +648,73 @@ impl FakeAdb {
     pub fn image(&self, kind: &str) {
         std::fs::write(self.log.with_file_name(kind), b"").expect("image flag");
     }
+
+    /// Writes `bytes` as the file `name` beside the script: `hprof.sample` is what `am dumpheap`
+    /// writes on the fake device (nothing without it).
+    pub fn put(&self, name: &str, bytes: &[u8]) {
+        std::fs::write(self.log.with_file_name(name), bytes).expect("fake file");
+    }
+
+    /// Makes the guest have no root shell (`su`), as a google_play image.
+    pub fn no_root(&self) {
+        self.image("noroot");
+    }
+
+    /// Whether a CA simee added is in the fake guest's system store now.
+    pub fn ca_trusted(&self) -> bool {
+        std::fs::read_to_string(self.log.with_file_name("ca.added")).is_ok_and(|t| !t.trim().is_empty())
+    }
+
+    /// What a guest reboot does to the CA stores: simee's tmpfs goes and the boot id changes;
+    /// the user store and simee's added list (in `/data`) stay.
+    pub fn drop_ca_tmpfs(&self) {
+        let _ = std::fs::remove_dir_all(self.log.with_file_name("ca.ovl"));
+        let n: u32 =
+            std::fs::read_to_string(self.log.with_file_name("boot_id.n")).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(1) + 1;
+        std::fs::write(self.log.with_file_name("boot_id.n"), n.to_string()).expect("boot count");
+        std::fs::write(self.log.with_file_name("boot_id"), format!("5a1c0f3e-0000-4000-8000-{n:012}\n")).expect("boot id");
+    }
+
+    /// What a build from before the added list left: the tmpfs holds the CAs, nothing lists them.
+    pub fn forget_ca_added(&self) {
+        let _ = std::fs::remove_file(self.log.with_file_name("ca.added"));
+    }
+
+    /// Whether the simee CA was left in the fake guest's Download folder (the manual path).
+    pub fn ca_offered(&self) -> bool {
+        self.log.with_file_name("ca.offered").exists()
+    }
+
+    /// Puts the file `name` holding `bytes` in the fake guest's store: `ca.img` (the image's
+    /// system store), `ca.user` (the user store) or `ca.off` (system CAs turned off).
+    pub fn ca_file(&self, store: &str, name: &str, bytes: &[u8]) {
+        let dir = self.log.with_file_name(store);
+        std::fs::create_dir_all(&dir).expect("store");
+        std::fs::write(dir.join(name), bytes).expect("ca file");
+    }
+
+    /// The file names in the fake guest's store `store` (as [`FakeAdb::ca_file`] names them, or
+    /// `ca.ovl`: simee's tmpfs), sorted.
+    pub fn ca_names(&self, store: &str) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.log.with_file_name(store))
+            .map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// The fake guest's global HTTP proxy, if set.
+    pub fn http_proxy(&self) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name("http_proxy")).ok().map(|s| s.trim().to_owned()).filter(|s| s != ":0")
+    }
 }
 
 const FAKE_ADB: &str = r#"echo "$*" >> "$(dirname "$0")/adb.log"
+# The PEM block in a CA install script (inside its `printf "%s" "..."`).
+ca_pem() {
+  sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p' |
+    sed 's/^.*-----BEGIN CERTIFICATE-----/-----BEGIN CERTIFICATE-----/; s/-----END CERTIFICATE-----.*$/-----END CERTIFICATE-----/'
+}
 serial=""
 [ "$1" = "-s" ] && serial="$2" && shift 2
 # What an API 36 guest's toybox `ps -A -o PID,PPID,%CPU,RSS,ETIME,NAME,CMDLINE` prints (trimmed).
@@ -436,7 +833,14 @@ net_sockets() {
 '@net:udp' \
 '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops' \
 '  100: 00000000:14E9 00000000:0000 07 00000000:00000000 00:00000000 00000000  1021        0 18005 2 0000000000000000 0' \
-'@net:udp6' '@net:fd' '/proc/612/fd:' 'lrwx------ 1 system system 64 2026-11-28 10:00 300 -> socket:[18003]' '' \
+'@net:udp6'
+  # `ss -tine`'s part, only when the listing asked for it (the shell command has `echo @net:ss;`).
+  if [ "$ss" = 1 ]; then
+    printf '%s\n' '@net:ss' \
+'ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10086 ino:18002 sk:1a cgroup:/ <->' \
+'	 cubic rto:204 rtt:3.1/1.5 mss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1900 bytes_received:51200 segs_out:20 segs_in:60'
+  fi
+  printf '%s\n' '@net:fd' '/proc/612/fd:' 'lrwx------ 1 system system 64 2026-11-28 10:00 300 -> socket:[18003]' '' \
 '/proc/4321/fd:' 'lrwx------ 1 u0_a86 u0_a86 64 2026-11-28 10:00 57 -> socket:[18002]' \
 'lrwx------ 1 u0_a86 u0_a86 64 2026-11-28 10:00 58 -> socket:[18004]'
   net_owners
@@ -445,6 +849,55 @@ net_traffic() {
   printf '%s\n' '@net:bpf' 'BPF map status:' '  mAppUidStatsMap: OK' '  mStatsMapA: OK' 'TrafficController:' '  mAppUidStatsMap:' '    uid rxBytes rxPackets txBytes txPackets' \
 '    1000 4096 10 2048 8' '    10086 123456 100 23456 50' '  mStatsMapA:'
   net_owners
+}
+# One app's memory (`sim_android::mem`): a trimmed `smaps` of an app's process as root (with `noroot`
+# beside the script there is no `su`), `smaps_rollup`, and `dumpsys meminfo` as the documentation
+# prints it (pid 4400, `com.example.app:remote`, is not debuggable: no `--unreachable` scan, no heap dump).
+smaps_sample() {
+  printf '%s\n' \
+'12c00000-12e00000 rw-p 00000000 00:00 0                                  [anon:dalvik-main space (region space)]' \
+'Size:               2048 kB' 'Rss:                1900 kB' 'Pss:                1900 kB' 'Shared_Clean:          0 kB' 'Shared_Dirty:          0 kB' \
+'Private_Clean:         0 kB' 'Private_Dirty:      1900 kB' 'Swap:                  0 kB' \
+'7a00000000-7a00100000 rw-p 00000000 00:00 0                              [anon:scudo:primary]' \
+'Size:               1024 kB' 'Rss:                 800 kB' 'Pss:                 800 kB' 'Shared_Dirty:          0 kB' \
+'Private_Clean:         0 kB' 'Private_Dirty:       800 kB' 'Swap:                 12 kB' \
+'7b00000000-7b00200000 r-xp 00000000 fd:05 1234                           /system/lib64/libc.so' \
+'Size:               2048 kB' 'Rss:                 600 kB' 'Pss:                 100 kB' 'Shared_Dirty:          0 kB' \
+'Private_Clean:       100 kB' 'Private_Dirty:         0 kB' 'Swap:                  0 kB' \
+'7c00000000-7c00004000 r--p 00000000 fd:06 99                             /data/app/~~x/com.example.app-y/base.apk' \
+'Size:                 16 kB' 'Rss:                  16 kB' 'Pss:                  16 kB' 'Shared_Dirty:          0 kB' \
+'Private_Clean:        16 kB' 'Private_Dirty:         0 kB' 'Swap:                  0 kB'
+}
+rollup_sample() {
+  printf '%s\n' '7a00000000-7c00004000 ---p 00000000 00:00 0                          [rollup]' 'Rss:                3316 kB' 'Pss:                 2816 kB' 'Pss_Anon:            2700 kB' 'Pss_File:             116 kB' 'Pss_Shmem:              0 kB' 'SwapPss:               12 kB'
+}
+proc_memory() {
+  p=${1#f=/proc/}; p=${p%%;*}
+  if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+  case "$p" in 4321|4400|612) ;; *) echo "cat: /proc/$p/smaps: No such file or directory" >&2; exit 1;; esac
+  smaps_sample; echo @rollup; rollup_sample
+}
+# `dumpsys -t <s> meminfo [-d|--unreachable] <pid>`: the pid is the last word.
+dumpsys_meminfo() {
+  for pid; do :; done
+  case "$*" in
+    *--unreachable*)
+      case "$pid" in
+        4321) printf '%s\n' ' Unreachable memory' '  512 bytes in 2 unreachable allocations' "  ABI: 'arm64'" '' '  320 bytes unreachable at 71d37787d0' '   first 20 bytes of contents:' '   71d37787d0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ................' '' '  192 bytes unreachable at 71b37b2f50' '';;
+        4400) printf '%s\n' 'Failed to get unreachable memory' 'If you are trying to get unreachable memory from a system app';;
+        *) echo "No process found for: $pid";;
+      esac;;
+    *)
+      case "$pid" in 4321|4400) ;; *) echo "No process found for: $pid"; return 0;; esac
+      printf 'Applications Memory Usage (in Kilobytes):\nUptime: 4000 Realtime: 4000\n\n** MEMINFO in pid %s [com.example.app] **\n' "$pid"
+      printf '%s\n' '                   Pss  Private  Private  Swapped     Heap     Heap     Heap' '                 Total    Dirty    Clean    Dirty     Size    Alloc     Free' '                ---   ---   ---   ---   ---   ---   ---' \
+'  Native Heap    10468    10408        0        0    20480    14462     6017' \
+'  Dalvik Heap    34340    33816        0        0    62436    53883     8553' \
+'     .so mmap     1943      504      188        0' \
+'        TOTAL    46751    44728      188        0    82916    68345    14570'
+      case "$*" in *" -d "*) printf '%s\n' '' ' Dalvik Details' '        .Heap     6568     6568        0        0' '         .LOS    24771    24404        0        0';; esac
+      printf '%s\n' '' ' Objects' '               Views:       90         ViewRootImpl:        1' '         AppContexts:        4           Activities:        1';;
+  esac
 }
 # One /proc/<pid>/stat line: pid, comm, ppid, utime and stime ticks.
 stat() { echo "$1 ($2) S $3 1 1 0 -1 4194560 100 0 0 0 $4 $5 0 0 20 0 1 0 100 0 0"; }
@@ -474,6 +927,14 @@ forward)
       norebind=""
       [ "$1" = "--no-rebind" ] && norebind=1 && shift
       if [ -n "$norebind" ] && grep -q " $1 " "$f"; then echo "adb: error: cannot rebind existing socket" >&2; exit 1; fi
+      # `forward.bound`: `<first> <last>` host port ranges something else (an emulator's console and
+      # adb sockets) holds: adb can't bind them.
+      if [ -f "$d/forward.bound" ]; then
+        h=${1#tcp:}
+        while read -r lo hi; do
+          if [ "$h" -ge "$lo" ] && [ "$h" -le "$hi" ]; then echo "adb: error: cannot bind listener: Address already in use" >&2; exit 1; fi
+        done < "$d/forward.bound"
+      fi
       busy="$(cat "$d/forward.busy" 2>/dev/null || echo 0)"
       if [ "$busy" -gt 0 ]; then
         echo $((busy - 1)) > "$d/forward.busy"
@@ -481,6 +942,55 @@ forward)
       fi
       grep -v " $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
   esac;;
+# `reverse <remote> <local>`, `reverse --remove <remote>`, `reverse --list` on a table of
+# `<serial> <remote> <local>` lines, `reverses` beside the script: a reverse belongs to one device,
+# and `--list` shows a device its own as `UsbFfs <remote> <local>`. While `reverse.fail` is beside
+# the script a new reverse fails as adb's does when the device closes the stream.
+reverse)
+  shift
+  f="$d/reverses"
+  touch "$f"
+  case "$1" in
+    --list) grep "^$serial " "$f" | while read -r _ a b; do echo "UsbFfs $a $b"; done;;
+    --remove)
+      grep -q "^$serial $2 " "$f" || { echo "adb: error: listener '$2' not found" >&2; exit 1; }
+      grep -v "^$serial $2 " "$f" > "$f.$$"; mv "$f.$$" "$f";;
+    *)
+      if [ -e "$d/reverse.fail" ]; then echo "adb: error: closed" >&2; exit 1; fi
+      grep -v "^$serial $1 " "$f" > "$f.$$"; echo "$serial $1 $2" >> "$f.$$"; mv "$f.$$" "$f";;
+  esac;;
+# sim_android::wear's `logcat -T 1`: prints a buffer divider and a primer line at once (as `-T 1`
+# prints the last line), then, once the companion's activity has been started (`wear.logcat.go.<serial>`, which
+# only a start after this reader began creates: a start before it would have lost the lines), the
+# lines in `wear.logcat.<serial>`, then stays open (or ends, with `wear.logcat.exit.<serial>`).
+# `logcat -v threadtime ...` (`Adb::logcat_stream`, the API's `logs {stream}`): the device's own
+# log, `logcat.<serial>` beside the script (FakeAdb::logcat), printed from its start and then followed
+# as lines are added; the process's pid goes to `logcat.pid.<serial>`.
+logcat)
+  case "$*" in
+    *"-v threadtime"*)
+      f="$d/logcat.$serial"
+      touch "$f"
+      echo $$ > "$d/logcat.pid.$serial"
+      exec tail -n +1 -f "$f";;
+  esac
+  touch "$d/wear.logcat.listening.$serial"
+  echo "--------- beginning of main"
+  cat "$d/wear.primer.$serial" 2>/dev/null || echo "11-28 10:00:00.000     1     1 I primer: the last line"
+  i=0
+  while [ ! -e "$d/wear.logcat.go.$serial" ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i + 1)); done
+  cat "$d/wear.logcat.$serial" 2>/dev/null
+  # `wear.logcat.exit.<serial>`: the reader ends here, as one does when the device goes away.
+  [ -e "$d/wear.logcat.exit.$serial" ] && exit 0
+  exec sleep 30;;
+# `pull <device path> <host path>`: from the "device" directory beside the script (see `am dumpheap`).
+pull)
+  if [ -e "$d/device$2" ]; then
+    cp "$d/device$2" "$3"
+    # `slowpull`: the file is there and the transfer hangs (adb is killed at its deadline).
+    [ -e "$d/slowpull" ] && sleep 10
+    echo "$2: 1 file pulled, 0 skipped."
+  else echo "adb: error: failed to stat remote object '$2': No such file or directory" >&2; exit 1; fi;;
 install)
   case "$*" in
     *broken.apk*) echo "Performing Streamed Install" >&2; echo "adb: failed to install broken.apk: Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/vmdl1.tmp/base.apk]" >&2; exit 1;;
@@ -489,6 +999,31 @@ install)
   echo "Success";;
 shell)
   case "$2" in
+    # sim_android::wear: Play services' pairing broadcasts, the watch's companion choice, the
+    # package versions and the companion's activity, answered per serial from `wear.<what>.<serial>`
+    # files beside the script (FakeAdb::wear). Text here is spelled out, not shared with the code.
+    "am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation get-pairing-status")
+      echo "Broadcasting: Intent { act=com.google.android.gms.wearable.EMULATOR flg=0x400000 (has extras) }"
+      if [ -e "$d/wear.status.$serial" ]; then cat "$d/wear.status.$serial"
+      else echo "Broadcast completed: result=1, data=\"Local:[node-$serial]\""; fi;;
+    "am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation refresh-emulator-connection")
+      if [ -e "$d/wear.refresh.fail.$serial" ]; then echo "error: closed" >&2; exit 1; fi
+      printf 'Broadcasting: Intent { act=com.google.android.gms.wearable.EMULATOR flg=0x400000 (has extras) }\nBroadcast completed: result=1, data="Emulator connection refresh succeeded."\n';;
+    "settings get secure cw.oem_companion_package") cat "$d/wear.setting.$serial" 2>/dev/null || echo null;;
+    "getprop ro.oem.companion_package") cat "$d/wear.prop.$serial" 2>/dev/null || echo;;
+    "getprop ro.product.cpu.abilist") cat "$d/wear.abis.$serial" 2>/dev/null || echo arm64-v8a;;
+    "dumpsys package "*" | grep -e versionCode -e versionName")
+      pkg=${2#dumpsys package }; pkg=${pkg%% *}
+      if [ -e "$d/wear.pkg.$pkg.$serial" ]; then cat "$d/wear.pkg.$pkg.$serial"
+      elif [ "$pkg" = com.google.android.gms ]; then printf '    versionCode=240000000 minSdk=26 targetSdk=34\n    versionName=24.00.00 (190400-1)\n'
+      else exit 1; fi;;
+    "pm clear "*) echo Success;;
+    "am start -n "*"/.EmulatorActivity --es emulator-name "*)
+      comp=${2#am start -n }; comp=${comp%%/*}
+      echo "Starting: Intent { cmp=$comp/.EmulatorActivity (has extras) }"
+      if [ -e "$d/wear.noactivity.$serial" ]; then
+        printf 'Error type 3\nError: Activity class {%s/%s.EmulatorActivity} does not exist.\n' "$comp" "$comp"
+      elif [ -e "$d/wear.logcat.listening.$serial" ]; then touch "$d/wear.logcat.go.$serial"; fi;;
     "pm uninstall com.missing.app") echo "Failure [DELETE_FAILED_INTERNAL_ERROR]";;
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
@@ -532,6 +1067,8 @@ shell)
     "am broadcast -a com.android.systemui.demo "*) printf 'Broadcasting: Intent { act=com.android.systemui.demo flg=0x400000 (has extras) }\nBroadcast completed: result=0\n';;
     "dumpsys activity activities | grep "*) echo '  topResumedActivity=ActivityRecord{6d5b2c1 u0 com.example.app/.MainActivity t12}';;
     "am send-trim-memory com.example.app RUNNING_CRITICAL") ;;
+    # The foreground app's frame report (#665's Tier B).
+    "dumpsys gfxinfo com.example.app") printf 'Total frames rendered: 120\nJanky frames: 6 (5.00%%)\n95th percentile: 19ms\n';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.app") echo 'com.example.app/.MainActivity';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.crash") echo 'com.example.crash/.Gone';;
     "cmd package query-activities --brief --components -a android.intent.action.MAIN -c android.intent.category.LAUNCHER com.example.svc") echo 'com.example.svc/.Main';;
@@ -559,6 +1096,39 @@ shell)
     "kill -"*" 520"|"kill -"*" 530") echo "/system/bin/sh: kill: ${2##* }: Operation not permitted" >&2; exit 1;;
     "su 0 kill -9 520"|"su 0 kill -9 530") ;;
     "su 0 kill -15 530") echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127;;
+    # sim_android::mem: smaps as root, dumpsys meminfo, `am dumpheap` (to a "device" directory beside
+    # the script, `hprof.sample` as its content) and its removal.
+    "f=/proc/"*) proc_memory "$2";;
+    "getprop ro.debuggable") if [ -e "$d/noroot" ]; then echo 0; else echo 1; fi;;
+    "getprop ro.build.type") if [ -e "$d/noroot" ]; then echo user; else echo userdebug; fi;;
+    "dumpsys -t "*" meminfo "*) set -- $2; shift 2; dumpsys_meminfo "$@";;
+    "am dumpheap "*)
+      set -- $2; shift 2
+      [ "$1" = -g ] && shift
+      # What Android 10 and later print for a refusal (BasicShellCommandHandler): a blank line, the
+      # header and the exception; ART's own failure is `HEAP DUMP FAILED`. Both exit -1 (255).
+      if [ "$1" = 4400 ]; then
+        printf '\nException occurred while executing '"'dumpheap'"':\njava.lang.SecurityException: Process not debuggable: com.example.app:remote\n\tat com.android.server.am.ActivityManagerService.dumpHeap(ActivityManagerService.java:15432)\n\tat com.android.server.am.ActivityManagerShellCommand.runDumpHeap(ActivityManagerShellCommand.java:1118)\n' >&2
+        exit 255
+      fi
+      if [ "$1" = 4500 ]; then echo "HEAP DUMP FAILED on process com.google.android.gms.persistent." >&2; exit 255; fi
+      mkdir -p "$d/device$(dirname "$2")"
+      if [ -e "$d/hprof.sample" ] && [ -e "$d/slowdump" ]; then
+        # Android 9 and older: the command returns at once and the file is written afterwards.
+        half=$(( $(wc -c < "$d/hprof.sample") / 2 ))
+        head -c "$half" "$d/hprof.sample" > "$d/device$2"
+        ( sleep 0.4; cp "$d/hprof.sample" "$d/device$2" ) >/dev/null 2>&1 &
+        exit 0
+      fi
+      [ -e "$d/hprof.sample" ] && cp "$d/hprof.sample" "$d/device$2"
+      printf 'File: %s\nWaiting for dump to finish...\n' "$2";;
+    # `am dumpheap`'s file, as mem polls it: its size and the nine bytes ending at it, run on the "device"
+    # directory by the host's sh with the path moved into it, and `wc -c <` for the size (`stat -c` is GNU's; this script has a `stat` of its own).
+    "s=\$(stat -c %s /data/local/tmp/simee-"*)
+      f=${2#*stat -c %s }; f=${f%%)*}
+      if [ -e "$d/device$f" ]; then eval "$(printf '%s' "$2" | sed "s#/data/local/tmp#$d/device/data/local/tmp#g; s#stat -c %s#wc -c <#")"
+      else echo "stat: '$f': No such file or directory" >&2; exit 1; fi;;
+    "rm -f /data/local/tmp/simee-"*) rm -f "$d/device${2#rm -f }";;
     # The audio methods: VolumeCtrl through `cmd media_session` (API 30 on) or the `media` tool.
     "cmd media_session volume "*)
       if [ -e "$here/old-media" ]; then echo "No shell command implementation."; exit 255; fi
@@ -589,6 +1159,64 @@ shell)
       echo '   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0'
       [ -e "$d/gearhead.server" ] && echo '   1: 00000000:149D 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10170        0 2 1 0'
       true;;
+    # sim_android::inspect and certs: the global HTTP proxy is `http_proxy` beside the script.
+    # The CA stores are directories beside it: `ca.img` the image's system store, `ca.ovl` simee's
+    # tmpfs over it (with `ca.added` listing what simee added), `ca.user` the user store and
+    # `ca.off` the system CAs turned off in Settings (`noroot`: no su, as a google_play image).
+    "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
+    "settings delete global http_proxy") rm -f "$d/http_proxy";;
+    "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
+    "cat /proc/sys/kernel/random/boot_id") cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001;;
+    "echo @simee-ca:install "*|"echo @simee-ca:remove "*)
+      cmd="$2"; mark=${cmd%%;*}; mark=${mark#echo @simee-ca:}
+      echo "@simee-ca:$mark"
+      op=${mark%% *}; rest=${mark#* }; scope=${rest%% *}; name=${rest#* }
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
+        case "$op $scope" in
+          "install system")
+            bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+            [ "$(cat "$d/ca.added.boot" 2>/dev/null)" = "$bid" ] || rm -f "$d/ca.added"
+            if [ ! -d "$d/ca.ovl" ]; then mkdir -p "$d/ca.ovl"; cp "$d/ca.img/"* "$d/ca.ovl/" 2>/dev/null; rm -f "$d/ca.added"; fi
+            printf '%s\n' "$cmd" | ca_pem > "$d/ca.ovl/$name"
+            grep -qx "$name" "$d/ca.added" 2>/dev/null || echo "$name" >> "$d/ca.added"
+            echo "$bid" > "$d/ca.added.boot";;
+          "remove system")
+            bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+            if [ -f "$d/ca.added" ] && [ "$(cat "$d/ca.added.boot" 2>/dev/null)" != "$bid" ]; then
+              rm -f "$d/ca.added" "$d/ca.added.boot"
+            else
+              [ -d "$d/ca.ovl" ] && rm -f "$d/ca.ovl/$name"
+              if [ -f "$d/ca.added" ]; then grep -vx "$name" "$d/ca.added" > "$d/ca.added.n"; mv "$d/ca.added.n" "$d/ca.added"; fi
+              [ -s "$d/ca.added" ] || rm -rf "$d/ca.ovl" "$d/ca.added" "$d/ca.added.boot"
+            fi;;
+          "install user") mkdir -p "$d/ca.user"; printf '%s\n' "$cmd" | ca_pem > "$d/ca.user/$name";;
+          "remove user") rm -f "$d/ca.user/$name";;
+        esac
+        echo @simee-ca:ok
+      fi;;
+    "echo @simee-ca:list;"*)
+      echo @simee-ca:list
+      bid=$(cat "$d/boot_id" 2>/dev/null || echo 5a1c0f3e-0000-4000-8000-000000000001)
+      echo "@simee-ca:boot $bid"
+      if [ -f "$d/ca.added" ] && [ "$(cat "$d/ca.added.boot" 2>/dev/null)" != "$bid" ]; then
+        echo @simee-ca:stale; rm -f "$d/ca.added" "$d/ca.added.boot"
+      fi
+      if [ -d "$d/ca.ovl" ]; then s="$d/ca.ovl"; echo "@simee-ca:store 1 /system/etc/security/cacerts"
+      else s="$d/ca.img"; echo "@simee-ca:store 0 /apex/com.android.conscrypt/cacerts"; fi
+      for f in "$s"/*; do [ -f "$f" ] && echo "@simee-ca:file system ${f##*/}" && base64 < "$f"; done
+      [ -d "$d/ca.ovl" ] && [ -f "$d/ca.added" ] && sed 's/^/@simee-ca:added /' "$d/ca.added"
+      if [ -e "$d/noroot" ]; then echo @simee-ca:noroot; else
+        for f in "$d/ca.user"/*; do [ -f "$f" ] && echo "@simee-ca:file user ${f##*/}" && base64 < "$f"; done
+        for f in "$d/ca.off"/*; do [ -f "$f" ] && echo "@simee-ca:disabled ${f##*/}"; done
+      fi
+      echo @simee-ca:ok;;
+    # The manual path (no root): the certificate left in Download is `ca.offered`.
+    "printf '%s' '-----BEGIN CERTIFICATE-----"*"> /sdcard/Download/simee-inspection-ca.crt && echo @simee-ca:ok")
+      touch "$d/ca.offered"; echo @simee-ca:ok;;
+    "rm -f /sdcard/Download/simee-inspection-ca.crt") rm -f "$d/ca.offered";;
+    "ls /system/etc/security/cacerts/"*)
+      n=${2#ls /system/etc/security/cacerts/}; n=${n%% *}
+      if [ -d "$d/ca.ovl" ]; then [ -e "$d/ca.ovl/$n" ] && echo "$n"; else [ -e "$d/ca.img/$n" ] && echo "$n"; fi; true;;
     "settings get global airplane_mode_on") cat "$(dirname "$0")/airplane" 2>/dev/null || echo 0;;
     "settings put global airplane_mode_on "*) echo "${2##* }" > "$(dirname "$0")/airplane";;
     # After the airplane-mode arm above: case takes the first match.
@@ -608,7 +1236,9 @@ shell)
     "cmd connectivity airplane-mode enable") echo 1 > "$(dirname "$0")/airplane";;
     "cmd connectivity airplane-mode disable") echo 0 > "$(dirname "$0")/airplane";;
     # sim_android::net's socket listing, as root (google_apis has su), and its traffic counters.
-    *"echo @net:fd;"*) net_sockets;;
+    *"echo @net:fd;"*)
+      case "$2" in *"echo @net:ss;"*) ss=1;; *) ss=0;; esac
+      net_sockets;;
     # sim_android::net's listening ports: the same tables (8080 listens on IPv6).
     "echo @net:tcp; cat /proc/net/tcp; "*) net_sockets;;
     *"mAppUidStatsMap"*) net_traffic;;
@@ -625,3 +1255,94 @@ shell)
 *) echo "fake adb: unhandled: $*" >&2; exit 2;;
 esac
 "#;
+
+/// A fake adb for `ui_updates`' Compose trace source (`crate::compose_trace`), which answers from
+/// files beside the script: `pidof` from `pid` (no file: not running), the `getprop`s from
+/// `debuggable` and `sdk`, `dumpsys package` from `dumpsys`, each `am broadcast` from the file
+/// named for its action's last word (`START`, `ENABLE_TRACING`, ...; "result=0", as from a missing
+/// receiver, without one), `exec-out ... perfetto` with the file `trace`, `exec-out tail` with
+/// `in-process`, and the n-th `stat` with the file `stat-<n>`. Calls are logged to `adb.log`.
+pub const FAKE_COMPOSE_ADB: &str = r#"d="$(dirname "$0")"
+echo "$*" >> "$d/adb.log"
+[ "$1" = "-s" ] && shift 2
+answer() { if [ -e "$d/$1" ]; then cat "$d/$1"; else echo "Broadcast completed: result=0"; fi; }
+case "$1 $2" in
+  "shell pidof -s "*) [ -e "$d/pid" ] && cat "$d/pid" || exit 1;;
+  "shell getprop ro.debuggable") cat "$d/debuggable";;
+  "shell getprop ro.build.version.sdk") cat "$d/sdk";;
+  "shell getprop ro.product.cpu.abi") echo arm64-v8a;;
+  "shell dumpsys package "*) cat "$d/dumpsys";;
+  "shell am broadcast -a "*) [ -e "$d/slow" ] && sleep "$(cat "$d/slow")"; a=${2#shell am broadcast -a }; a=${2#am broadcast -a }; a=${a%% *}; answer "${a##*.}";;
+  "exec-out echo "*perfetto*) [ -e "$d/trace" ] && cat "$d/trace";;
+  "exec-out tail -c "*) [ -e "$d/in-process" ] && cat "$d/in-process";;
+  "shell stat -c "*) echo x >> "$d/stats"; n=$(wc -l < "$d/stats" | tr -d ' '); [ -e "$d/stat-$n" ] && cat "$d/stat-$n";;
+  "shell cat /data/local/tmp/simee-compose-trace-"*) [ -e "$d/perfetto.log" ] && cat "$d/perfetto.log";;
+  "shell rm -rf "*|"shell mkdir -p "*) ;;
+  "push "*) [ -e "$d/push-fails" ] && { echo "adb: error: failed to copy" >&2; exit 1; }; echo "1 file pushed";;
+  *) echo "fake adb: unhandled: $*" >&2; exit 2;;
+esac
+"#;
+
+const COMPOSE_START: &str =
+    "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nend\n";
+const COMPOSE_STOP: &str = "simee-compose-inspector 1\nstatus ok\nruntime Landroidx/compose/runtime/ComposerImpl;\nenv full\nlambdas by_class\nwindow_ns 2000000000\nevents 7\ncallback_ns 9000\ndropped 0\nlambda_unresolved 0\nnode fn 5 2 12 Lcom/example/MainKt; Counter (ILandroidx/compose/runtime/Composer;I)V Main.kt\nend\n";
+
+/// The script behind [`compose_guest`]: `ps`, the probe, `push`, and an app whose "agent" writes
+/// the files beside the script that `start` and `stop` name.
+const COMPOSE_GUEST: &str = r#"here="$(dirname "$0")"
+echo "$*" >> "$here/adb.log"
+[ "$1" = "-s" ] && shift 2
+flag() { [ -e "$here/$1" ]; }
+case "$1 $2" in
+  "push "*) echo "1 file pushed"; exit 0;;
+  "shell ps -A -o PID,USER,NAME")
+printf '  PID USER NAME\n    1 root init\n 4321 u0_a190 com.example.app\n 4400 u0_a190 com.example.app:remote\n 4500 u0_a191 com.example.application\n  800 system com.android.settings\n'; exit 0;;
+  "shell echo abi "*)
+echo "abi $(cat "$here/abi" 2>/dev/null || echo arm64-v8a)"
+if flag user; then echo "debuggable 0"; else echo "debuggable 1"; fi
+if flag closed; then echo "threads 4321 0"; echo "threads 4400 0"; else echo "threads 4321 1"; echo "threads 4400 1"; fi
+flag norunas || echo "runas /data/user/0/com.example.app"
+echo "data dataDir=/data/user/0/com.example.app"
+if flag pushed; then echo "pushed /data/local/tmp/$(cat "$here/pushed")"; else echo "pushed /data/local/tmp/simee-compose-inspector-*.so"; fi
+exit 0;;
+  "shell "*"attach-agent"*"=start,"*)
+if flag nocompose; then
+  printf 'simee-compose-inspector 1\nstatus error no Compose runtime found\nend\n' > "$here/start-4321"
+else
+  cp "$here/start.txt" "$here/start-4321"
+fi
+flag silent || cp "$here/start-4321" "$here/start-4400"
+flag unplaced || echo placed
+exit 0;;
+  "shell "*"attach-agent"*"=stop,"*)
+cp "$here/stop.txt" "$here/stop-4321"
+case "$2" in *"for p in 4321 4400;"*) cp "$here/stop.txt" "$here/stop-4400";; esac
+echo "Total frames rendered: 120"; echo "Total frames rendered: 3"; exit 0;;
+  "shell "*"cat start-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/start-$p" 2>/dev/null;; esac; done; exit 0;;
+  "shell "*"cat stop-"*) for p in 4321 4400; do case "$2" in *" $p"*) echo "== $p"; cat "$here/stop-$p" 2>/dev/null;; esac; done; exit 0;;
+  "shell rm -f /data/local/tmp/"*) exit 0;;
+  "shell "*"rm -f "*) exit 0;;
+esac
+echo "fake guest: unhandled: $*" >&2
+exit 2
+"#;
+
+/// Makes the `adb` in `platform_tools` a guest for the Compose inspector: an app
+/// `com.example.app` with a second process, whose "agent" answers `start` with [`COMPOSE_START`]
+/// and `stop` with a report of one composable, `Counter`, with 5 starts and 2 skips in each
+/// process. `flags` change what the guest is: `closed` (no process allows an agent),
+/// `norunas` (the app isn't debuggable), `user` (not a userdebug image), `pushed` (the agent is
+/// already in /data/local/tmp), `nocompose` (start answers an error), `silent` (the second
+/// process never answers), `unplaced` (the copy into the app fails). Calls are logged to
+/// `adb.log` beside it, as [`fake_adb`]'s are.
+pub fn compose_guest(platform_tools: &std::path::Path, flags: &[&str]) {
+    std::fs::create_dir_all(platform_tools).expect("platform-tools");
+    write_script(&platform_tools.join("adb"), COMPOSE_GUEST);
+    std::fs::write(platform_tools.join("start.txt"), COMPOSE_START).expect("start");
+    std::fs::write(platform_tools.join("stop.txt"), COMPOSE_STOP).expect("stop");
+    for flag in flags {
+        let body =
+            if *flag == "pushed" { crate::compose_inspector::agent_name(crate::compose_inspector::Abi::Arm64) } else { String::new() };
+        std::fs::write(platform_tools.join(flag), body).expect("flag");
+    }
+}

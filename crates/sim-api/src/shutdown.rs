@@ -110,7 +110,7 @@ fn name(sig: i32) -> &'static str {
 /// Watches SIGINT and SIGTERM from now on. The first marks the process shutting down and runs
 /// `first` (the server's shutdown, which exits or ends the server) on a thread of its own, so
 /// the watch goes on; a second exits at once, with [`exit_code`] of it, after removing the
-/// sockets [`remove_on_exit`] names. Call it once per process.
+/// sockets `remove_on_exit` names. Call it once per process.
 #[cfg(unix)]
 pub fn watch(first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
     let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM])?;
@@ -132,11 +132,12 @@ pub fn watch(first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Windows has no signals, and its console events aren't watched yet: `serve` and `mcp` shut
-/// down by the process being stopped.
+/// Windows has no signals, and its console events aren't watched yet (#245): nothing is watched,
+/// and `serve` and `mcp` shut down by the process being stopped (Ctrl-C ends it at once, with no
+/// drain). It succeeds so that `simee mcp` starts there, as it must to be used at all.
 #[cfg(not(unix))]
 pub fn watch(_first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "watching for a shutdown signal isn't implemented on Windows yet"))
+    Ok(())
 }
 
 /// Exits the process a signal stopped, with [`exit_code`] of it, removing its sockets first
@@ -397,10 +398,14 @@ mod tests {
         let server = Server::start(&dir, false);
         server.expect_line("ready");
         assert!(socket.exists(), "it serves on {}", socket.display());
-        let streams = crate::call(&socket, "streams", json!({})).expect("streams");
-        assert_eq!(streams.as_array().map(Vec::len), Some(1), "one stream runs: {streams}");
+        // The boot is the first call: the child says `in-flight` when any call is counted, and an
+        // earlier call stays counted a moment after its reply arrives, so a call made first could
+        // be what it saw, the signal could come before the boot was read, and the exit would
+        // reset its connection with the request unread (#839).
         let reply = boot_in_flight(&socket);
         server.expect_line("in-flight");
+        let streams = crate::call(&socket, "streams", json!({})).expect("streams");
+        assert_eq!(streams.as_array().map(Vec::len), Some(1), "one stream runs: {streams}");
         server.signal(sig);
         let (status, err) = server.exit();
         assert_eq!(status.code(), Some(code), "{status}; stderr:\n{err}");

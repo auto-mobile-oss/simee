@@ -20,11 +20,18 @@ path = "src/main.rs"
 workspace = true
 
 [features]
+# TLS and HTTPS inspection are on by default (#714): one crypto stack, rustls on aws-lc-rs, which
+# builds C (cmake or NASM on some targets). `--no-default-features` builds without both; the
+# Linux cross-clippy from macOS does, having no cross C compiler (`scripts/check.sh`).
+default = ["tls", "inspect"]
 # `simee mcp --http` over TLS (`--tls-cert`, `--tls-key`, `--tls-self-signed`); see docs/mcp.md.
 tls = ["sim-mcp/tls"]
-# `stream_start` on Linux: OpenH264, built from its C++ source (needs a C++ compiler; `nasm` makes
-# it several times faster on x86_64). Off by default; macOS streams with VideoToolbox without it.
+# `stream_start` and H.264 `video:` camera sources on Linux: OpenH264, built from its C++ source
+# (needs a C++ compiler; `nasm` makes it several times faster on x86_64). Off by default; macOS
+# uses VideoToolbox and AVFoundation without it.
 openh264 = ["sim-api/openh264"]
+# HTTPS inspection (`network_inspect`, #182): the shaping proxy decrypts with a per-host simee CA.
+inspect = ["sim-api/inspect"]
 
 [dependencies]
 anyhow.workspace = true
@@ -37,6 +44,10 @@ sim-core.workspace = true
 sim-host.workspace = true
 sim-mcp.workspace = true
 toml_edit.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+# The pipe's access list, read back in `tests/transport.rs`.
+sim-winpipe.workspace = true
 
 [dev-dependencies]
 emu-avd.workspace = true

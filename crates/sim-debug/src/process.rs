@@ -20,7 +20,7 @@ pub struct Process {
     pub elapsed: String,
     pub name: String,
     /// The executable it runs, as the kernel resolved it (`proc_pidpath`). `ps`'s `comm` printed
-    /// argv[0] here, which for about 5% of a device's processes was a bare name (`launchd_sim`),
+    /// argv\[0\] here, which for about 5% of a device's processes was a bare name (`launchd_sim`),
     /// the `/var` form of a `/private/var` path, or an in-device path (`/usr/libexec/pkd`).
     pub path: String,
 }
@@ -93,7 +93,7 @@ impl ProcArgs {
     /// too short to hold `argc`.
     ///
     /// The kernel pads the path with NULs to a multiple of 8 bytes from its start (`exec_extract_
-    /// strings`), so exactly that padding is skipped: an empty argv[0] stays an argument rather
+    /// strings`), so exactly that padding is skipped: an empty argv\[0\] stays an argument rather
     /// than being taken for padding.
     pub fn parse(buf: &[u8]) -> Option<ProcArgs> {
         let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?).max(0) as usize;

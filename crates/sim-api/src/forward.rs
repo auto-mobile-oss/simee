@@ -6,7 +6,7 @@
 //! handshake within [`HANDSHAKE_TIMEOUT`]. Anything else (an older or newer build, a server that
 //! doesn't know `identity`, a suspended or wedged one) and the command runs in the caller.
 
-use sim_core::net::UnixStream;
+use crate::transport::{self, Stream};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -26,8 +26,9 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(1);
 ///   emulator booted from the CLI would be the server's child, in its process group (Ctrl-C on
 ///   `simee serve` would kill them all), never waited for (a crashed one stays a zombie that
 ///   reads as running), and started from the server's build of `emu`.
-/// - `network_shape`, `network_state`, `network_flows`, `network_clear`: the shaping proxy is a
-///   thread of the process that started it, and the others read or stop that process's proxy.
+/// - `network_shape`, `network_state`, `network_flows`, `network_har`, `network_inspect`, `network_clear`: the
+///   shaping proxy (which inspection decrypts in) is a thread of the process that started it, and
+///   the others read or stop that process's proxy.
 /// - `audio_capture_start`, `audio_capture_stop`, `audio_mute`, `audio_state`: a capture or a mute
 ///   is a helper process the caller starts and owns; the others read or stop the caller's.
 /// - `boot_many`: boots like `boot` (its threads and settle waits belong to the caller).
@@ -41,6 +42,8 @@ pub const IN_CALLER: &[&str] = &[
     "network_shape",
     "network_state",
     "network_flows",
+    "network_har",
+    "network_inspect",
     "network_clear",
     "audio_capture_start",
     "audio_capture_stop",
@@ -78,11 +81,12 @@ fn in_environment(key: &str) -> bool {
     ENVIRONMENT.contains(&key) || ENVIRONMENT_PREFIXES.iter().any(|p| key.starts_with(p))
 }
 
-/// The first `name` on `path` that is an executable file.
+/// The first `name` on `path` that is an executable file (`name.exe` on Windows).
 fn on_path(path: &std::ffi::OsStr, name: &str) -> Option<std::path::PathBuf> {
     use sim_core::hostfs::PermissionsExt;
+    let file = sim_core::exe::file_name(name, sim_core::exe::Os::HOST);
     std::env::split_paths(path)
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(&file))
         .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
@@ -201,7 +205,36 @@ fn environment() -> String {
 /// rebuild of its executable afterwards is seen as a different build).
 pub fn identity() -> &'static Value {
     static IDENTITY: OnceLock<Value> = OnceLock::new();
-    IDENTITY.get_or_init(|| json!({"build": build(), "exe": executable(), "env": environment()}))
+    IDENTITY.get_or_init(|| json!({"build": build(), "exe": executable(), "env": environment(), "app": APP.get()}))
+}
+
+/// What the desktop window names itself ([`set_app`]).
+pub const DESKTOP_APP: &str = "simee-desktop";
+
+static APP: OnceLock<&'static str> = OnceLock::new();
+
+/// Names the program that serves the API, before it serves ([`identity`] says it): the desktop
+/// calls this with [`DESKTOP_APP`]. Ignored once the identity is fixed.
+pub fn set_app(name: &'static str) {
+    let _ = APP.set(name);
+}
+
+/// Whether this process is the desktop window.
+pub(crate) fn is_desktop() -> bool {
+    APP.get() == Some(&DESKTOP_APP)
+}
+
+/// The sockets this process serves the API on.
+static OWN_SOCKETS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that this process serves on `path` ([`serves_on`]).
+pub(crate) fn note_own_socket(path: &Path) {
+    OWN_SOCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(path.to_owned());
+}
+
+/// Whether this process serves the API on `path`: a call to it would come back to this process.
+pub(crate) fn serves_on(path: &Path) -> bool {
+    OWN_SOCKETS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|p| p == path)
 }
 
 impl Client {
@@ -210,41 +243,67 @@ impl Client {
     /// before the handshake), or when connecting and answering take longer than `timeout` (a
     /// suspended or wedged server: the kernel accepts the connection, nobody reads it).
     pub fn handshake(path: &Path, timeout: Duration) -> Result<Client, String> {
-        let start = Instant::now();
+        Client::handshake_as(path, timeout, false)
+    }
+
+    /// [`Client::handshake`] for another simee program of this build (the desktop window, `simee
+    /// serve`) that holds something this process can't: its executable and environment differ by
+    /// nature, so it must be this build (the same methods) with this environment (the same SDK,
+    /// AVD home and developer directory: its devices are ours), a simee server, and, on a Unix
+    /// socket, ours (owned by this user).
+    pub fn handshake_peer(path: &Path, timeout: Duration) -> Result<Client, String> {
+        Client::handshake_as(path, timeout, true)
+    }
+
+    fn handshake_as(path: &Path, timeout: Duration, peer: bool) -> Result<Client, String> {
         let ours = identity();
         if ours["exe"].is_null() {
             return Err("this process's executable is unknown".into());
         }
-        // Connecting to a unix socket can block (a full backlog on Linux): connect on a thread and
-        // stop waiting at the deadline. A thread still blocked then ends with the process.
+        // Connecting can block (a full backlog on Linux, a busy pipe on Windows) and a pipe has no
+        // read deadline: do it all on a thread and stop waiting at the deadline. A thread still
+        // blocked then ends with the process, or, on a socket, when its own timeouts fire.
         let (tx, rx) = std::sync::mpsc::channel();
         let target = path.to_owned();
         std::thread::Builder::new()
             .name("simee-connect".into())
-            .spawn(move || drop(tx.send(UnixStream::connect(target))))
+            .spawn(move || drop(tx.send(connect_and_identify(&target, timeout, peer))))
             .map_err(|e| e.to_string())?;
-        let stream = rx.recv_timeout(timeout).map_err(|_| "connecting timed out".to_owned())?.map_err(|e| e.to_string())?;
-        let left = timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
-        stream.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
-        stream.set_write_timeout(Some(left)).map_err(|e| e.to_string())?;
-        let mut client = Client::from_stream(stream);
-        let theirs = client.call("identity", &Value::Null)?;
-        if theirs != *ours {
-            return Err(format!("the server is another build or environment: {theirs}"));
-        }
-        let stream = client.stream.get_ref();
-        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
-        stream.set_write_timeout(None).map_err(|e| e.to_string())?;
-        Ok(client)
+        rx.recv_timeout(timeout).map_err(|_| "connecting timed out".to_owned())?
     }
+}
+
+/// [`Client::handshake`]'s exchange, within `timeout` where the transport has deadlines.
+fn connect_and_identify(path: &Path, timeout: Duration, peer: bool) -> Result<Client, String> {
+    let start = Instant::now();
+    #[cfg(unix)]
+    if peer {
+        use std::os::unix::fs::MetadataExt as _;
+        let owner = std::fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.uid();
+        if owner != rustix::process::geteuid().as_raw() {
+            return Err(format!("{} isn't owned by this user", path.display()));
+        }
+    }
+    transport::check_socket_path(path).map_err(|e| e.to_string())?;
+    let stream = Stream::connect(path).map_err(|e| crate::no_server_error(path, &e).unwrap_or_else(|| e.to_string()))?;
+    let left = timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(1));
+    transport::set_timeouts(&stream, Some(left)).map_err(|e| e.to_string())?;
+    let mut client = Client::from_stream(stream);
+    let theirs = client.call("identity", &Value::Null)?;
+    let same = if peer {
+        theirs["build"] == identity()["build"] && theirs["env"] == identity()["env"] && !theirs["exe"].is_null()
+    } else {
+        theirs == *identity()
+    };
+    if !same {
+        return Err(format!("the server is another build or environment: {theirs}"));
+    }
+    transport::set_timeouts(client.stream.get_ref(), None).map_err(|e| e.to_string())?;
+    Ok(client)
 }
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
-    use std::path::PathBuf;
-
     use super::*;
 
     #[test]
@@ -259,6 +318,8 @@ mod tests {
                 "network_shape",
                 "network_state",
                 "network_flows",
+                "network_har",
+                "network_inspect",
                 "network_clear",
                 "audio_capture_start",
                 "audio_capture_stop",
@@ -381,9 +442,19 @@ mod tests {
         assert_eq!(macho_uuid_of(&copy), Some(uuid));
         std::fs::remove_file(copy).ok();
     }
+}
+
+/// The handshake over the API's transport: a socket on unix, a named pipe on Windows.
+#[cfg(test)]
+mod handshake_tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::transport::Listener;
 
     fn socket(tag: &str) -> PathBuf {
-        let path = crate::test_socket(&format!("simee-hs-{tag}-{}.sock", std::process::id()));
+        let path = crate::transport::test_endpoint(&format!("simee-hs-{tag}-{}.sock", std::process::id()));
         std::fs::remove_file(&path).ok();
         path
     }
@@ -391,7 +462,7 @@ mod tests {
     /// A server that answers every request with `answer(method)`.
     fn answering(tag: &str, answer: fn(&str) -> String) -> PathBuf {
         let path = socket(tag);
-        let listener = UnixListener::bind(&path).expect("bind");
+        let listener = Listener::bind(&path).expect("bind");
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 std::thread::spawn(move || {
@@ -437,13 +508,13 @@ mod tests {
         // Accepts and never replies (wedged), and never accepts (suspended: the kernel's backlog
         // completes the connection).
         let wedged = socket("wedged");
-        let listener = UnixListener::bind(&wedged).expect("bind");
+        let listener = Listener::bind(&wedged).expect("bind");
         std::thread::spawn(move || {
             let held: Vec<_> = listener.incoming().flatten().collect();
             drop(held);
         });
         let suspended = socket("suspended");
-        let _backlog = UnixListener::bind(&suspended).expect("bind");
+        let _backlog = Listener::bind(&suspended).expect("bind");
         for path in [&wedged, &suspended] {
             let start = Instant::now();
             assert!(Client::handshake(path, Duration::from_millis(300)).is_err());

@@ -31,6 +31,7 @@ on:
       - "crates/emu-hvf/**"
       - "crates/emu-kvm/**"
       - "crates/emu-sdk/**"
+      - "crates/emu-sparse/**"
       - "crates/emu-vmm/**"
       - "crates/sim-android/**"
       - "crates/sim-api/**"
@@ -69,8 +70,9 @@ on:
       - "!crates/emu-gfxstream/src/macho.rs"
       - "!crates/emu-hvf/src/ffi.rs"
       - "!crates/emu-hvf/src/hv.rs"
+      - "!crates/emu-sparse/src/macos.rs"
+      - "!crates/emu-vmm/src/hv/**"
       - "!crates/emu-vmm/src/machine.rs"
-      - "!crates/emu-vmm/src/vcpu.rs"
       - "!crates/sim-api/native/displaytool.entitlements"
       - "!crates/sim-api/native/displaytool.m"
       - "!crates/sim-api/src/duo.rs"
@@ -86,7 +88,8 @@ on:
 
 concurrency:
   group: software-mode-${{ github.ref }}
-  cancel-in-progress: true
+  # A run on main finishes; a newer push waits as the one pending run (ci.yml says why).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -130,7 +133,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: software-mode
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # QEMU's build dependencies also bring the libraries it runs on; the renderer needs X11's,
       # the stock emulator also PulseAudio's, ALSA's, GL's and NSS's.

@@ -149,6 +149,11 @@ fn descriptions_say_what_a_method_does_where_and_in_what_units() {
     // What it does to the device, from the catalog.
     assert!(find("devices").contains("Read-only"));
     assert!(find("erase").contains("Destructive"));
+    // Retention deletes what a shorter one drops, and every record at `records_gb: 0`: not "a value set".
+    for m in ["perf_retention", "perf_record_delete"] {
+        assert!(find(m).contains("Destructive") && find(m).contains("Needs the user's confirmation"), "{m}");
+    }
+    assert!(!find("perf_retention").contains("Sets a value"));
     assert!(find("exec").contains("Caution"));
     assert!(find("logs").contains("next_cursor") && !find("tap").contains("cursor"));
     assert!(find(VIEW_TOOL).contains("Platforms: Android, iOS.") && find(VIEW_TOOL).contains("Toolsets: core, observe."));
@@ -270,7 +275,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         (
             "devices",
             json!([{"udid": "a", "name": "n", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
-            "platform": "ios", "form_factor": "phone", "sub_platform": null}]),
+            "platform": "ios", "form_factor": "phone", "sub_platform": null, "runner": null}]),
         ),
         ("logs", json!(["a line"])),
         ("defaults_read", json!("{ key = 1; }")),
@@ -288,7 +293,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         (
             "create",
             json!({"udid": "u", "name": "n", "state": "Shutdown", "runtime_id": "r", "device_type_id": "t", "available": true,
-            "platform": "ios", "form_factor": "phone", "sub_platform": null, "admission": admission()}),
+            "platform": "ios", "form_factor": "phone", "sub_platform": null, "runner": null, "admission": admission()}),
         ),
         ("admission_check", admission()),
         ("screen", json!({"width": 2, "height": 1})),
@@ -325,6 +330,18 @@ fn screenshot_does_not_take_a_host_path() {
     assert!(!shot["description"].as_str().expect("description").contains("path"));
     assert!(shot["inputSchema"]["properties"]["device"].is_object());
     assert_eq!(shot["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
+    // Agent-sized screenshots (#200): the parameters are typed, and the description recommends them.
+    let props = &shot["inputSchema"]["properties"];
+    assert_eq!(
+        (
+            props["scale"]["type"].clone(),
+            props["max_size"]["type"].clone(),
+            props["format"]["type"].clone(),
+            props["quality"]["type"].clone()
+        ),
+        (json!("number"), json!("integer"), json!("string"), json!("integer"))
+    );
+    assert!(shot["description"].as_str().expect("description").contains("max_size 1024 and format jpeg"));
     let fake = Fake::default();
     let err = run_plain(&fake, "screenshot", &json!({"device": "d", "path": "/home/me/.zshrc"})).expect_err("refused");
     assert!(err.contains("`path` isn't available through MCP"), "{err}");
@@ -354,6 +371,36 @@ fn wait_idle_returns_its_still_screen_as_an_image_and_takes_no_host_path() {
     let plain = result("wait_idle", Ok(json!({"waited_ms": 300, "frames": 4})), Era::Modern);
     assert_eq!(plain["structuredContent"], json!({"waited_ms": 300, "frames": 4}), "without screenshot, just the wait");
     assert_eq!(misfit(&output_schema("wait_idle", Era::Modern), &out["structuredContent"], "wait_idle"), None);
+}
+
+#[test]
+fn the_docs_list_every_destructive_tool() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if !root.join("crates/sim-mcp/Cargo.toml").is_file() {
+        eprintln!("skipped: not in the simee workspace, so docs/mcp.md isn't here");
+        return;
+    }
+    let docs = std::fs::read_to_string(root.join("docs/mcp.md")).expect("docs/mcp.md");
+    // The annotations bullet, up to where it turns to what a call's arguments change.
+    let start = docs.find("- Annotations follow").expect("docs/mcp.md's annotations bullet");
+    let end = start + docs[start..].find("A call's arguments").expect("the bullet's sentence on arguments");
+    let listed = &docs[start..end];
+    let tools = all();
+    let missing: Vec<&str> = tools
+        .iter()
+        .filter(|t| t["annotations"]["destructiveHint"] == json!(true))
+        .filter_map(|t| t["name"].as_str())
+        .filter(|name| !listed.contains(&format!("`{name}`")))
+        .collect();
+    assert!(missing.is_empty(), "docs/mcp.md's destructive list doesn't name {missing:?} (destructiveHint is true): add them");
+    // And the other way: a tool the list names must still be destructive.
+    let stale: Vec<&str> = tools
+        .iter()
+        .filter(|t| t["annotations"]["destructiveHint"] != json!(true))
+        .filter_map(|t| t["name"].as_str())
+        .filter(|name| listed.contains(&format!("`{name}`")))
+        .collect();
+    assert!(stale.is_empty(), "docs/mcp.md's destructive list names {stale:?}, whose destructiveHint isn't true: drop them");
 }
 
 #[test]
@@ -493,6 +540,14 @@ fn results_are_content_and_structure() {
     let shot = result("screenshot", Ok(json!({"width": 2, "height": 1, "png": "iVBOR"})), Era::Modern);
     assert_eq!(shot["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
     assert_eq!(shot["structuredContent"], json!({"width": 2, "height": 1}));
+    // A scaled JPEG (#200) is an image/jpeg block; the structure keeps the screen's size and adds
+    // the image's, which fits the output schema.
+    let jpeg = json!({"width": 1206, "height": 2622, "jpeg": "/9j/", "format": "jpeg", "image_width": 471, "image_height": 1024});
+    let shot = result("screenshot", Ok(jpeg), Era::Modern);
+    assert_eq!(shot["content"][0], json!({"type": "image", "data": "/9j/", "mimeType": "image/jpeg"}));
+    let meta = json!({"width": 1206, "height": 2622, "format": "jpeg", "image_width": 471, "image_height": 1024});
+    assert_eq!(shot["structuredContent"], meta);
+    assert_eq!(misfit(&output_schema("screenshot", Era::Modern), &meta, "screenshot"), None);
     // A contrast check's PNGs become image blocks and leave the text a few lines of findings.
     let check = result(
         "contrast_check",

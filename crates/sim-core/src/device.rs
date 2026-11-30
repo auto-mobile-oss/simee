@@ -44,6 +44,26 @@ impl DeviceState {
     }
 }
 
+/// Which emulator runs a booted Android device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runner {
+    /// The SDK's own emulator.
+    Stock,
+    /// simee's `emu`.
+    Simee,
+}
+
+impl Runner {
+    /// `stock` or `simee`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stock => "stock",
+            Self::Simee => "simee",
+        }
+    }
+}
+
 /// One device: an Apple simulator device or an Android virtual device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -59,6 +79,10 @@ pub struct DeviceInfo {
     pub form_factor: Option<FormFactor>,
     /// iPadOS, watchOS, Wear OS, ...; `None` when the device type isn't recognized.
     pub sub_platform: Option<SubPlatform>,
+    /// The emulator running an Android device (stock or simee's); `None` for a device that isn't
+    /// running and for iOS.
+    #[serde(default)]
+    pub runner: Option<Runner>,
 }
 
 impl DeviceInfo {
@@ -166,11 +190,128 @@ pub fn select(devices: &[DeviceInfo], query: &str) -> Selection {
     }
 }
 
+/// Whether `query` is an adb emulator serial, `emulator-<console port>` (case-insensitive, port
+/// digits only).
+pub fn is_emulator_serial(query: &str) -> bool {
+    query
+        .get(..9)
+        .zip(query.get(9..))
+        .is_some_and(|(head, port)| head.eq_ignore_ascii_case("emulator-") && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Resolves an adb serial against the running emulators, given as `(AVD name, serial)` pairs.
+/// `None` when `query` isn't a serial; `Some(Ok(avd))` when a running instance has that console
+/// port; `Some(Err)` for a serial no instance has, listing the running ones.
+pub fn resolve_serial(running: &[(String, String)], query: &str) -> Option<Result<String, String>> {
+    if !is_emulator_serial(query) {
+        return None;
+    }
+    if let Some((avd, _)) = running.iter().find(|(_, serial)| serial.eq_ignore_ascii_case(query)) {
+        return Some(Ok(avd.clone()));
+    }
+    let list = if running.is_empty() {
+        "no emulator is running".to_owned()
+    } else {
+        let all: Vec<String> = running.iter().map(|(avd, serial)| format!("{serial} ({avd})")).collect();
+        format!("running: {}", all.join(", "))
+    };
+    Some(Err(format!("no running emulator has the adb serial `{query}`; {list}")))
+}
+
 /// Whether `query` has a simulator UDID's shape (8-4-4-4-12 hex digits): it selects that device
 /// before any name (see [`select`]), so callers can key per-device state by it without a lookup.
 pub fn is_udid(query: &str) -> bool {
     let groups: Vec<&str> = query.split('-').collect();
     groups.len() == 5 && groups.iter().zip([8, 4, 4, 4, 12]).all(|(g, len)| g.len() == len && g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The longest device name `rename` accepts, in characters.
+pub const NAME_MAX: usize = 100;
+
+/// Words a device reference means by themselves, never a device's name: `booted` is the running
+/// device ([`select`], `methods::resolve`).
+pub const RESERVED_NAMES: &[&str] = &["booted"];
+
+/// Whether `c` is a control character (Unicode Cc) or draws as nothing or reorders text: a format
+/// character (Cf: a zero-width space, a bidi override), a line or paragraph separator (Zl, Zp) or
+/// a variation selector. A name with one looks like another that doesn't.
+pub fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{600}'..='\u{605}'
+                | '\u{61c}'
+                | '\u{6dd}'
+                | '\u{70f}'
+                | '\u{890}'..='\u{891}'
+                | '\u{8e2}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{110bd}'
+                | '\u{110cd}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+}
+
+/// The name `rename` gives a device: `name` trimmed, once it is checked. Refused when it is empty,
+/// longer than [`NAME_MAX`], holds a control, format or separator character ([`invisible`]), is a
+/// [`RESERVED_NAMES`] word, has a simulator UDID's shape ([`is_udid`]), is the id of any device in
+/// `ids` other than `this` (ignoring case: lookup tries ids before names, so such a name would
+/// steer later calls to the wrong device; pass the ids of both platforms), or another of `peers`
+/// (the devices of the same platform and set, as `(udid, name)`; the renamed device's own entry,
+/// `this`, never conflicts) already has it, ignoring case: the error names that device.
+pub fn checked_name<'a>(
+    name: &str,
+    this: &str,
+    peers: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("the name is empty".into());
+    }
+    if name.chars().count() > NAME_MAX {
+        return Err(format!("the name is longer than {NAME_MAX} characters"));
+    }
+    if name.chars().any(invisible) {
+        return Err(
+            "the name has a control, format or invisible character (a newline, tab, escape, zero-width space or bidi override)".into()
+        );
+    }
+    if let Some(word) = RESERVED_NAMES.iter().find(|w| w.eq_ignore_ascii_case(name)) {
+        return Err(format!("`{word}` is reserved: it names the running device in a device reference"));
+    }
+    if is_udid(name) {
+        return Err("the name has a simulator UDID's shape, which a device reference reads as that UDID".into());
+    }
+    let id_clash = |id: &str| format!("`{id}` is a device's id, and a device reference tries ids before names");
+    if let Some(id) = ids.into_iter().find(|id| !id.eq_ignore_ascii_case(this) && id.eq_ignore_ascii_case(name)) {
+        return Err(id_clash(id));
+    }
+    let lower = name.to_lowercase();
+    for (udid, other) in peers {
+        if udid.eq_ignore_ascii_case(this) {
+            continue;
+        }
+        if udid.eq_ignore_ascii_case(name) {
+            return Err(id_clash(udid));
+        }
+        if other.to_lowercase() == lower {
+            return Err(format!("a device is already named `{other}` ({udid}); names are unique per platform, ignoring case"));
+        }
+    }
+    Ok(name.to_owned())
 }
 
 /// The environment variable that names the iOS device set a call uses when it names none (#409).
@@ -213,6 +354,71 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_adb_serial_resolves_to_its_running_avd() {
+        let running = vec![("lane-1".to_owned(), "emulator-5730".to_owned()), ("Pixel_9".to_owned(), "emulator-5554".to_owned())];
+        assert_eq!(resolve_serial(&running, "emulator-5730"), Some(Ok("lane-1".into())));
+        assert_eq!(resolve_serial(&running, "Emulator-5554"), Some(Ok("Pixel_9".into())));
+        let e = resolve_serial(&running, "emulator-5556").expect("a serial").expect_err("unknown");
+        assert!(e.contains("emulator-5730 (lane-1)") && e.contains("emulator-5554 (Pixel_9)"), "{e}");
+        let none = resolve_serial(&[], "emulator-5556").expect("a serial").expect_err("none running");
+        assert!(none.contains("no emulator is running"), "{none}");
+    }
+
+    #[test]
+    fn only_emulator_dash_digits_is_a_serial() {
+        assert!(is_emulator_serial("emulator-5554"));
+        for no in ["emulator-", "emulator-55a4", "emulator5554", "booted", "lane-smoke-1", "emulator-5554 ", "ünicode-5554", ""] {
+            assert!(!is_emulator_serial(no), "{no:?}");
+            assert_eq!(resolve_serial(&[], no), None, "{no:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_name_is_trimmed_and_checked() {
+        let peers = [("A", "Pixel 9"), ("B", "iPhone")];
+        assert_eq!(checked_name("  Work  ", "A", peers, []), Ok("Work".into()));
+        assert_eq!(checked_name("pixel 9", "A", peers, []), Ok("pixel 9".into()), "its own name, in another case");
+        let dup = checked_name("PIXEL 9", "B", peers, []).expect_err("duplicate");
+        assert!(dup.contains("Pixel 9") && dup.contains('A'), "{dup}");
+        for bad in ["", "   ", "a\nb", "a\tb", "\u{1b}[0m"] {
+            assert!(checked_name(bad, "A", peers, []).is_err(), "{bad:?}");
+        }
+        assert!(checked_name(&"x".repeat(NAME_MAX), "A", peers, []).is_ok());
+        assert!(checked_name(&"x".repeat(NAME_MAX + 1), "A", peers, []).is_err());
+    }
+
+    #[test]
+    fn invisible_and_bidi_characters_are_refused() {
+        let peers = [("A", "Pixel 9")];
+        for bad in
+            ["Pixel\u{200b} 9", "a\u{202e}b", "a\u{2028}b", "a\u{2029}b", "a\u{feff}", "a\u{ad}b", "a\u{200d}b", "a\u{fe0f}", "a\u{e0041}"]
+        {
+            let e = checked_name(bad, "B", peers, []).expect_err(bad);
+            assert!(e.contains("invisible"), "{bad:?}: {e}");
+        }
+        assert_eq!(checked_name("Pixel 9 \u{e9}", "B", peers, []), Ok("Pixel 9 \u{e9}".into()), "letters and accents are names");
+    }
+
+    #[test]
+    fn a_name_is_never_another_devices_id_or_a_reserved_word() {
+        let peers = [("phone", "Work Phone"), ("tablet", "Tablet"), ("8B529975-BB5F-4ED5-8309-0FF04764BAE6", "iPhone")];
+        let e = checked_name("PHONE", "tablet", peers, []).expect_err("a peer's id");
+        assert!(e.contains("device's id"), "{e}");
+        let e = checked_name("8b529975-bb5f-4ed5-8309-0ff04764bae6", "tablet", peers, []).expect_err("a peer's udid");
+        assert!(e.contains("UDID") || e.contains("device's id"), "{e}");
+        let e = checked_name("pixel_9", "tablet", peers, ["pixel_9"]).expect_err("an id elsewhere");
+        assert!(e.contains("`pixel_9` is a device's id"), "{e}");
+        let e = checked_name("00000000-0000-0000-0000-000000000000", "tablet", peers, []).expect_err("udid shape");
+        assert!(e.contains("UDID"), "{e}");
+        for word in ["booted", "Booted", " BOOTED "] {
+            let e = checked_name(word, "tablet", peers, []).expect_err(word);
+            assert!(e.contains("reserved"), "{e}");
+        }
+        assert_eq!(checked_name("tablet", "tablet", peers, ["tablet"]), Ok("tablet".into()), "its own id is its default name");
+        assert_eq!(checked_name("Work Phone 2", "tablet", peers, ["pixel_9"]), Ok("Work Phone 2".into()));
+    }
+
     use super::*;
 
     #[test]
@@ -275,7 +481,21 @@ mod tests {
             platform: Platform::Ios,
             form_factor: None,
             sub_platform: None,
+            runner: None,
         }
+    }
+
+    #[test]
+    fn runner_serializes_by_name() {
+        assert_eq!((Runner::Stock.as_str(), Runner::Simee.as_str()), ("stock", "simee"));
+        let mut d = dev("A", "Pixel", DeviceState::Booted);
+        d.runner = Some(Runner::Simee);
+        let json = serde_json::to_value(&d).expect("json");
+        assert_eq!(json["runner"].as_str(), Some("simee"));
+        assert_eq!(serde_json::from_value::<DeviceInfo>(json).expect("parse"), d);
+        let mut old = serde_json::to_value(dev("B", "x", DeviceState::Shutdown)).expect("json");
+        old.as_object_mut().expect("object").remove("runner");
+        assert_eq!(serde_json::from_value::<DeviceInfo>(old).expect("parse").runner, None);
     }
 
     #[test]

@@ -15,7 +15,6 @@ use std::f32::consts::{PI, TAU};
 /// A column-major 4x4 matrix.
 pub type Mat4 = [[f32; 4]; 4];
 
-#[cfg(test)]
 pub const IDENTITY: Mat4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 /// `a * b`: `b` applies first.
@@ -117,7 +116,9 @@ pub enum Preset {
     /// Straight at the back.
     Back,
     /// Straight at the screen, framed so it shows at 1:1 where the flat view draws it: the
-    /// "2D" view (#253).
+    /// "2D" view (#253). The 3D view's stage leaves the body room around the screen, so it
+    /// is 1:1 there at any size; where the body can't fit its slot (a body spun across it),
+    /// it backs off just until it does.
     Face,
 }
 
@@ -226,11 +227,11 @@ impl Camera {
         let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
         let aspect = w / h;
         let t = (FOVY / 2.0).tan();
+        let rotation = self.rotation(back);
         // How far back from the box's centre every corner is inside FILL of the slot.
         let fit = {
             let ty = t * FILL;
             let tx = ty * aspect;
-            let rotation = self.rotation(back);
             (0..8).fold(1.0f32, |d, i| {
                 let corner = [0, 1, 2].map(|k| if i >> k & 1 == 1 { f.half[k] } else { -f.half[k] });
                 let [x, y, z] = turn(&rotation, corner);
@@ -240,7 +241,11 @@ impl Camera {
         // The distance at which the screen's height covers the flat screen's pixels.
         let exact = f.screen_h.max(0.01) * h / (2.0 * t * f.flat[2].max(1.0));
         let blend = self.one_to_one.clamp(0.0, 1.0);
-        let base = (fit.ln() * (1.0 - blend) + exact.ln() * blend).exp();
+        // Face on at 1:1 the body bleeds past the screen's edge by its bezel. The 3D view's stage
+        // leaves room for it (`super::screen_rect`), so this backs off only where that room is
+        // short (a slot laid out without it, a body spun across it), and only as far as keeps
+        // the whole body inside the slot.
+        let base = (fit.ln() * (1.0 - blend) + exact.ln() * blend).exp().max(edge(f, &rotation, blend, (w, h)));
         // Pans and the flat screen's offset from the slot's centre, as world mm at the target.
         let per_height = 2.0 * base * t;
         let px = (self.pan[0] + blend * f.flat[0] / h) * per_height;
@@ -255,6 +260,30 @@ impl Camera {
         let eye = add(target, self.world([0.0, 0.0, d], back));
         (mul(&perspective(FOVY, aspect, near, far), &view), eye)
     }
+}
+
+/// The least distance back from the framing's aim point (the box's centre blended toward the
+/// screen by `blend`, before any pan) at which every corner of the box, turned into view by
+/// `rotation`, is inside a slot of `w` by `h` px. The flat screen's offset from the slot's centre
+/// counts: the pan it adds grows with the distance. Each corner bounds the distance from below
+/// at each of the slot's four edges (in view a corner is `x + a d` across with `(d - z) tan` of
+/// room, linear in `d`). Measured from where the camera looks, not from the box's centre, it backs
+/// off exactly when the body would cross an edge, never earlier.
+fn edge(f: &Framing, rotation: &Mat4, blend: f32, (w, h): (f32, f32)) -> f32 {
+    let ty = (FOVY / 2.0).tan();
+    let tx = ty * w / h;
+    let aim = lerp3(f.center, f.screen, blend);
+    // The flat screen's offset as view units per unit of distance: `px` and `py` in `solve`.
+    let (ax, ay) = (blend * f.flat[0] / h * 2.0 * ty, blend * f.flat[1] / h * 2.0 * ty);
+    (0..8).fold(0.0f32, |d, i| {
+        let corner = [0, 1, 2].map(|k| f.center[k] - aim[k] + if i >> k & 1 == 1 { f.half[k] } else { -f.half[k] });
+        let [x, y, z] = turn(rotation, corner);
+        // Across the corner is at `x + ax d`, up at `y - ay d`: each edge is `s + a d <= (d - z) t`.
+        [(x, ax, tx), (-x, -ax, tx), (-y, ay, ty), (y, -ay, ty)].into_iter().fold(d, |d, (s, a, t)| {
+            let room = t - a;
+            if room > 1e-6 { d.max((s + z * t) / room) } else { d }
+        })
+    })
 }
 
 /// The least distance back from `target` along `toward_eye` (a unit vector) that keeps the eye
@@ -495,11 +524,23 @@ mod tests {
 
     #[test]
     fn face_on_stays_one_to_one_at_any_window_size_and_blends_into_the_fit() {
-        for (size, flat) in [((800, 600), [0.0, 0.0, 500.0]), ((2400, 1800), [-12.0, 0.0, 1700.0])] {
+        // The body (150 mm) bleeds 5 mm past its 140 mm screen top and bottom: at 1:1 it fits an
+        // 1800 px slot while the screen is at most 1680 px (140/150 of it) high.
+        for (size, flat) in [((800, 600), [0.0, 0.0, 500.0]), ((2400, 1800), [-12.0, 0.0, 1500.0]), ((2400, 1800), [0.0, 0.0, 1679.0])] {
             let (vp, _) = Camera::preset(Preset::Face).solve(&phone(flat), size, false);
             let h = pixel(&vp, [0.0, -70.0, 4.0], size)[1] - pixel(&vp, [0.0, 70.0, 4.0], size)[1];
             assert!((h - flat[2]).abs() < 0.05, "{size:?}: {h}");
         }
+        // Past that it backs off exactly to the edge: the body's top and bottom on the slot's.
+        let size = (2400, 1800);
+        let (vp, _) = Camera::preset(Preset::Face).solve(&phone([0.0, 0.0, 1700.0]), size, false);
+        let (top, bottom) = (pixel(&vp, [0.0, 75.0, 4.0], size)[1], pixel(&vp, [0.0, -75.0, 4.0], size)[1]);
+        assert!(top.abs() < 0.05 && (bottom - 1800.0).abs() < 0.05, "{top} {bottom}");
+        // Off centre the aim point counts: a flat screen 40 px below the centre backs off as soon
+        // as the body's bottom reaches the slot's, 40 px sooner than a centred one.
+        let (vp, _) = Camera::preset(Preset::Face).solve(&phone([0.0, 40.0, 1650.0]), size, false);
+        let bottom = pixel(&vp, [0.0, -75.0, 4.0], size)[1];
+        assert!((bottom - 1800.0).abs() < 0.05, "{bottom}");
         // Halfway from the fitted front view to face-on, the screen's height is between the two.
         let size = (1600, 1200);
         let f = phone(FLAT);

@@ -37,13 +37,11 @@ impl Effect {
     /// One sentence for a description an agent reads.
     pub fn sentence(self) -> &'static str {
         match self {
-            Effect::Read => "Read-only: changes nothing on the device or the host.",
-            Effect::Set => "Sets a value on the device; repeating it changes nothing more.",
+            Effect::Read => "Read-only: changes nothing.",
+            Effect::Set => "Sets a value; repeating it changes nothing more.",
             Effect::Act => "Acts on the device each time it is called.",
             Effect::Danger => "Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.",
-            Effect::Destroy => {
-                "Destructive: deletes, stops or overwrites something; deleted or overwritten data is not recovered, and a stopped device or app can be started again."
-            }
+            Effect::Destroy => "Destructive: deletes, stops or overwrites something; deleted data is not recovered.",
         }
     }
 }
@@ -55,17 +53,61 @@ pub fn effect(method: &str) -> Option<Effect> {
     Some(match method {
         "prefs_stores" | "prefs_read" | "prefs_watch" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
+        // A device's trusted CAs (#685): installing one changes what the device trusts, as
+        // `network_inspect` does; removing one takes trust away.
+        "certs" => Read,
+        "cert_install" => Danger,
+        "cert_remove" => Destroy,
         // Read a corpse of the app: nothing on the device changes.
-        "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" => Read,
+        // `mem_heap` on Android freezes the app for a moment while ART writes the dump and keeps it as a
+        // record of simee's own (the perf store's, retention-capped): it observes the app and changes
+        // nothing on the device, as `mem_leaks`' scan, which stops its threads for a moment, doesn't.
+        "mem_leaks" | "mem_heap" | "mem_vmmap" | "mem_history" | "mem_meminfo" => Read,
+        // Observes an app over a window and keeps it as a record of simee's own, as `mem_heap` does.
+        // The inspector's agent is a debugger attached to the app for the window (its breakpoints
+        // cleared at the end, its file left in the app's code cache for the next one); the trace
+        // source is the system's own `perfetto`. On iOS it reads the trace of a library inserted at
+        // `launch {ui_trace}`, or records with `xctrace`. None changes what the app or the device does.
+        "ui_updates" => Read,
         // A stream sends the screen to a URL (and, with input, takes a viewer's touches); status
         // only renews a lease; stop ends it.
         "stream_start" => Danger,
         "stream_status" | "streams" => Read,
         "stream_stop" => Destroy,
+        // The performance store: reads, opening a record on the host, and deleting. Retention reads
+        // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
+        // deletes every record), so it is a deletion like `perf_record_delete`.
+        "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
+        "perf_record_open" => Act,
+        "perf_retention" | "perf_record_delete" => Destroy,
+        // The farm (#207): its status reads; the ceiling, given one, is set for every process.
+        "farm_status" => Read,
+        "farm_ceiling" => Set,
+        // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
+        // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
+        // baseline overwrites one of the same name.
+        "perf_check" | "perf_baselines" => Read,
+        // The host's SDK, AVD homes and goldens, listed (#859).
+        "tooling_inventory" => Read,
+        // Reads the manifest cache and fetches manifests older than a day: no archive, no change to the SDK (#860).
+        "tooling_check" => Read,
+        // The approval policy and pins (#863): each reads with no parameters and sets with them.
+        "tooling_policy" | "tooling_pin" => Set,
+        // Downloads into the SDK's download area and unpacks beside the install: nothing in use changes (#862).
+        "tooling_stage" => Act,
+        // They replace installed packages (the old copy is kept for a week, then deleted).
+        "tooling_apply" | "tooling_rollback" => Danger,
+        "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
-        | "screenshot" | "wait_idle" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections" | "traffic" | "containers"
-        | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state" | "network_flows" | "network_env"
-        | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links" | "link_status" => Read,
+        | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
+        | "traffic" | "containers" | "ls" | "read" | "du" | "crash_reports" | "info" | "defaults_read" | "network_state"
+        | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources" | "camera_links" | "links"
+        | "link_status" => Read,
+        // Replaces whatever host file is at the caller's path (like `export`); with bodies or reveal
+        // it writes secrets too (`call_effect`).
+        "network_har" => Danger,
+        // A device parked (or unparked) again changes nothing more (#653).
+        "park" | "unpark" => Set,
         // Saved with the device and applied live: linking the same source again changes nothing.
         "camera_link" | "camera_unlink" => Set,
         // Linking the same devices again returns the link they make. CoreSimulator's unpair may shut
@@ -75,26 +117,66 @@ pub fn effect(method: &str) -> Option<Effect> {
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "ca_debug" | "network_clear" | "audio_volume" | "audio_route"
         | "audio_mute" | "fold" | "carplay" | "profile" | "privacy" | "car_stop" => Set,
-        "create" | "boot" | "boot_many" | "clone" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url" | "install"
-        | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr" | "touchpad" | "stylus"
-        | "pointer" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
+        // The console's battery, radio and sensors (#160): each reads back what it set.
+        "battery" | "cellular" | "sensor" => Set,
+        // Reads; with a target, sizes the balloon and reads back what it holds.
+        "memory" => Set,
+        // A call rings and an SMS is stored each time; a shake swings the accelerometer and puts it back.
+        "phone_call" | "sms" | "shake" => Act,
+        "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url"
+        | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr" | "touchpad"
+        | "stylus" | "pointer" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
         // Runs programs, starts apps with an environment, replaces a network profile (inject "boot"
         // reboots the device), delivers a payload, writes a recording or a bundle to a path, drives
         // the console, signals a process. `notify` is here for Android, where it is an `am broadcast`
         // with arbitrary typed extras, sent as the shell user (who holds many development
         // permissions) to any exported receiver of any app: closer to `push` than to a tap.
-        "exec" | "launch" | "push" | "notify" | "network_shape" | "console" | "audio_capture_start" | "kill" | "export" => Danger,
+        // `network_inspect` changes what the device trusts (a root CA) and reads its HTTPS.
+        "exec"
+        | "launch"
+        | "push"
+        | "notify"
+        | "network_shape"
+        | "network_inspect"
+        | "console"
+        | "audio_capture_start"
+        | "kill"
+        | "export" => Danger,
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
         | "defaults_write" => Destroy,
         _ => return None,
     })
 }
 
+/// The effect of one call, which its arguments can move from its method's [`effect`]. Raised: a
+/// `network_flows` with `reveal: true` returns decrypted bodies and credential headers as sent
+/// (bearer tokens, cookies), and a `network_har` with `bodies` or `reveal` writes them to a file
+/// ([`crate::reveals_secrets`]), so each is `Danger`; a read-only client can't make it and any
+/// other confirms it. Lowered: a `farm_ceiling` with no `ceiling` only reads.
+pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
+    if crate::inspect::reveals_secrets(method, params) {
+        return Some(Effect::Danger);
+    }
+    // With no ceiling given, `farm_ceiling` only reads it.
+    if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
+    // With nothing to change, the tooling policy and pins only read.
+    if method == "tooling_policy" && !crate::tooling::policy_sets(params) {
+        return Some(Effect::Read);
+    }
+    if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
+        return Some(Effect::Read);
+    }
+    effect(method)
+}
+
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
-/// which may fetch it from anywhere, and `stream_start` sends the screen to a media server that
-/// relays it to any viewer. Everything else stays on this machine.
+/// which may fetch it from anywhere, `stream_start` sends the screen to a media server that
+/// relays it to any viewer, `tooling_check` fetches Google's SDK manifests and `tooling_stage` its
+/// archives. Everything else stays on this machine.
 pub fn open_world(method: &str) -> bool {
-    matches!(method, "open_url" | "stream_start")
+    matches!(method, "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_apply")
 }
 
 /// What a method is for: the MCP server's toolsets, which a client picks from.
@@ -126,10 +208,12 @@ pub enum Group {
     Camera,
     /// The host and the server itself.
     Host,
+    /// Performance history: series, records and their retention.
+    Perf,
 }
 
 impl Group {
-    pub const ALL: [Group; 13] = [
+    pub const ALL: [Group; 14] = [
         Group::Lifecycle,
         Group::Apps,
         Group::Input,
@@ -143,6 +227,7 @@ impl Group {
         Group::Stream,
         Group::Camera,
         Group::Host,
+        Group::Perf,
     ];
 
     /// The name a client picks it by.
@@ -161,6 +246,7 @@ impl Group {
             Group::Stream => "stream",
             Group::Camera => "camera",
             Group::Host => "host",
+            Group::Perf => "perf",
         }
     }
 
@@ -173,27 +259,31 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" | "tooling_check"
+        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "export" | "import" | "shutdown" | "erase" | "info" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
-        "screen" | "screenshot" | "wait_idle" | "contrast_check" | "logs" => Observe,
+        "screen" | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs" | "ui_updates" => Observe,
         "tap" | "swipe" | "touch" | "button" | "type" | "key" | "rotate" | "fold" | "xr" | "touchpad" | "stylus" | "rotary"
-        | "watch_gesture" | "remote_swipe" | "pointer" | "biometric" => Input,
+        | "watch_gesture" | "remote_swipe" | "pointer" | "biometric" | "sensor" | "shake" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
-        | "car_stop" => Settings,
+        | "car_stop" | "battery" | "phone_call" | "sms" => Settings,
         "ca_debug" | "ca_debug_state" | "exec" | "processes" | "kill" | "connections" | "traffic" | "mem_leaks" | "mem_heap"
-        | "mem_vmmap" | "mem_history" | "crash_reports" | "console" => Debug,
+        | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
-        "network_shape" | "network_state" | "network_flows" | "network_clear" | "network_env" => Network,
+        "network_shape" | "network_state" | "network_flows" | "network_har" | "network_inspect" | "network_clear" | "network_env"
+        | "cellular" => Network,
+        "certs" | "cert_install" | "cert_remove" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
+        m if crate::perf::is_method(m) => Perf,
         _ => return None,
     })
 }
@@ -230,6 +320,18 @@ mod tests {
     use super::*;
     use crate::METHODS;
 
+    /// The tooling policy and pins read with nothing to change and set otherwise (#863).
+    #[test]
+    fn tooling_policy_and_pin_read_until_they_set() {
+        use serde_json::json;
+        assert_eq!(call_effect("tooling_policy", &json!({})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_policy", &json!({"download": null})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_policy", &json!({"apply": "never"})), Some(Effect::Set));
+        assert_eq!(call_effect("tooling_policy", &json!({"snapshot_lock": true})), Some(Effect::Set));
+        assert_eq!(call_effect("tooling_pin", &json!({})), Some(Effect::Read));
+        assert_eq!(call_effect("tooling_pin", &json!({"item": "platform-tools", "unpin": true})), Some(Effect::Set));
+    }
+
     #[test]
     fn every_method_has_an_effect_and_a_group() {
         let unclassified: Vec<&str> = METHODS.iter().map(|(m, ..)| *m).filter(|m| effect(m).is_none()).collect();
@@ -242,6 +344,13 @@ mod tests {
         for g in Group::ALL {
             assert_eq!(Group::from_name(g.name()), Some(g));
             assert!(METHODS.iter().any(|(m, ..)| group(m) == Some(g)), "{g:?} is empty");
+        }
+        // A rename changes state, as a clone does: never read-only, never in the core toolset.
+        assert_eq!((effect("rename"), effect("clone")), (Some(Effect::Act), Some(Effect::Act)));
+        assert!(group("rename") == Some(Group::Lifecycle) && !CORE.contains(&"rename"));
+        // A farm's tools, kept out of `core`'s tools/list (#653).
+        for m in ["park", "unpark"] {
+            assert!(group(m) == Some(Group::Lifecycle) && !CORE.contains(&m) && effect(m) == Some(Effect::Set), "{m}");
         }
         assert_eq!(effect("a_new_method"), None);
     }
@@ -267,6 +376,7 @@ mod tests {
             "launch",
             "push",
             "network_shape",
+            "network_inspect",
             "console",
             "audio_capture_start",
             "export",
@@ -281,5 +391,7 @@ mod tests {
         }
         assert!(!effect("tap").expect("tap").idempotent() && effect("appearance").expect("appearance").idempotent());
         assert!(open_world("open_url") && open_world("stream_start") && !open_world("tap") && !open_world("stream_status"));
+        assert!(open_world("tooling_check") && !open_world("tooling_inventory"));
+        assert!(open_world("tooling_stage") && open_world("tooling_apply") && !open_world("tooling_rollback"));
     }
 }

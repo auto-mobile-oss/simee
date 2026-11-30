@@ -3,9 +3,10 @@
 //! Linux, `%APPDATA%\simee\` on Windows; `SIMEE_DESKTOP_SETTINGS` names another file).
 //!
 //! It holds the panes' widths and visibility, the device list's organization (collapsed groups,
-//! hidden devices and tools, order, favorites), the last selected device and debug tab, the
-//! window's frame, each popped-out device window's frame ([`crate::popout`]) and the screenshot
-//! folder. It is read once at start; changes are written a
+//! hidden devices and tools, order, favorites), the last selected device, the window's frame,
+//! each popped-out device window's frame ([`crate::popout`]), the sidebar's pane in the main window
+//! and in each pop-out ([`crate::sidebar`]), the Tools pane's section order, collapsed and hidden
+//! sections and pinned tools ([`crate::registry`]) and the screenshot folder. It is read once at start; changes are written a
 //! moment after they stop ([`DEBOUNCE`]), and once more as the window closes. Every write goes
 //! to a temporary file beside it that is then renamed over it, so a crash never leaves half a
 //! file.
@@ -64,10 +65,23 @@ pub struct Settings {
     pub sidebar: Pane,
     /// The platform panel on the right (iOS: debug tabs; Android: the guest log).
     pub inspector: Pane,
-    /// Device-list groups shown collapsed (a platform or runtime id).
+    /// Device-list groups shown collapsed, by group id (`booted`, `not-running`, `platform:ios`,
+    /// `runtime:<runtime id>`; [`crate::list`]).
     pub collapsed_groups: Vec<String>,
-    /// Devices left out of the list, by UDID or AVD name.
+    /// Devices left out of the list, by UDID or AVD name: they are under "Hidden".
     pub hidden_devices: Vec<String>,
+    /// Platform and runtime groups ([`Settings::collapsed_groups`]'s ids) left out of the list
+    /// with every device in them, those scanned later included.
+    pub hidden_groups: Vec<String>,
+    /// Whether the list's "Hidden" section shows its devices; it starts closed.
+    pub hidden_open: bool,
+    /// The device list's sort, by [`crate::list::SortKey::id`] (`recent`, `name`, `os`,
+    /// `platform`); empty is the default, most recently focused. An id this build doesn't offer
+    /// (a resource key saved while resource mode was on) sorts as the default and is kept.
+    pub device_sort: String,
+    /// When each device was last focused (selected), as a count that only grows: the larger,
+    /// the more recent ([`crate::list::note_focus`]). By UDID or AVD name.
+    pub device_focus: BTreeMap<String, u64>,
     /// Toolbar controls left out, by key (`rotate-button`).
     pub hidden_tools: Vec<String>,
     /// The device list's order, by UDID; devices not named follow in scan order.
@@ -75,7 +89,9 @@ pub struct Settings {
     /// Devices pinned to the top of the list.
     pub favorites: Vec<String>,
     pub last_device: Option<String>,
-    /// The debug panel's tab (`device`, `network`, `storage`, `processes`, `logs`).
+    /// The debug panel's section from before the sidebar's panes (#662): read once to choose
+    /// [`Settings::pane`] ([`crate::sidebar::migrate`]) and left as it is, so an older build finds
+    /// its own.
     pub last_tab: Option<String>,
     pub window: Option<WindowFrame>,
     /// Where each device's pop-out window was last ([`crate::popout`]), by UDID or AVD name:
@@ -83,8 +99,32 @@ pub struct Settings {
     pub popouts: BTreeMap<String, WindowFrame>,
     /// Where ⌘S saves; the Desktop when unset.
     pub screenshot_dir: Option<PathBuf>,
-    /// The resource panel's visibility and sort ([`crate::resources`]).
+    /// The console ports the window's Android boots pick from, `5700-5798` (#658); stock's
+    /// 5554-5682 when unset. `SIMEE_EMU_PORTS` wins over it.
+    pub emu_ports: Option<String>,
+    /// The resource view's sort and whether the resource panel shows in the sidebar's place
+    /// ([`crate::resources`]); Resources is not a pane (#701), and migration leaves it as it was.
     pub resources: crate::resources::Prefs,
+    /// The main window's sidebar pane (#662, [`crate::sidebar`]); none in a file from before the
+    /// panes, which [`crate::sidebar::migrate`] chooses one for.
+    #[serde(deserialize_with = "crate::sidebar::lenient_pane")]
+    pub pane: Option<crate::sidebar::PaneId>,
+    /// Each pop-out's sidebar, by the device's UDID or AVD name.
+    pub popout_panes: BTreeMap<String, crate::sidebar::Popout>,
+    /// The main window's stage split from #603's and #652's builds: read to choose
+    /// [`Settings::pane`], never written.
+    #[serde(rename = "split", skip_serializing)]
+    pub legacy_split: crate::sidebar::LegacySplit,
+    /// Each pop-out's split from those builds, the same way.
+    #[serde(rename = "popout_splits", skip_serializing)]
+    pub legacy_popout_splits: BTreeMap<String, crate::sidebar::LegacySplit>,
+    /// The main window's framerate HUD (#667) is on ([`crate::hud`]).
+    pub frame_rate: bool,
+    /// Each pop-out's framerate HUD, by the device's UDID or AVD name (absent: off).
+    pub popout_frame_rate: BTreeMap<String, bool>,
+    /// The Tools pane's organization, the same on iOS and Android (#279): the order of its
+    /// sections, which are collapsed or hidden, and the pinned tools ([`crate::registry::Prefs`]).
+    pub tool_layout: crate::registry::Prefs,
 }
 
 impl Default for Settings {
@@ -95,6 +135,10 @@ impl Default for Settings {
             inspector: Pane::default(),
             collapsed_groups: Vec::new(),
             hidden_devices: Vec::new(),
+            hidden_groups: Vec::new(),
+            hidden_open: false,
+            device_sort: String::new(),
+            device_focus: BTreeMap::new(),
             hidden_tools: Vec::new(),
             device_order: Vec::new(),
             favorites: Vec::new(),
@@ -103,8 +147,34 @@ impl Default for Settings {
             window: None,
             popouts: BTreeMap::new(),
             screenshot_dir: None,
+            emu_ports: None,
             resources: crate::resources::Prefs::default(),
+            pane: None,
+            popout_panes: BTreeMap::new(),
+            legacy_split: crate::sidebar::LegacySplit::default(),
+            legacy_popout_splits: BTreeMap::new(),
+            frame_rate: false,
+            popout_frame_rate: BTreeMap::new(),
+            tool_layout: crate::registry::Prefs::default(),
         }
+    }
+}
+
+impl Settings {
+    /// Makes the `emu_ports` setting the process's console-port range (`sim_android::set_ports_override`).
+    /// A setting that isn't a range is reported and ignored, so boots keep the default range.
+    pub fn apply_emu_ports(&self) -> Result<(), String> {
+        let Some(text) = &self.emu_ports else { return Ok(()) };
+        let range = sim_android::parse_ports(text).map_err(|e| format!("the emu_ports setting is ignored: {e}"))?;
+        sim_android::set_ports_override(range);
+        Ok(())
+    }
+
+    /// Forgets the pop-out frames and sidebars of devices `exists` says are gone.
+    pub fn prune_popouts(&mut self, exists: impl Fn(&str) -> bool) {
+        self.popouts.retain(|u, _| exists(u));
+        self.popout_panes.retain(|u, _| exists(u));
+        self.popout_frame_rate.retain(|u, _| exists(u));
     }
 }
 
@@ -388,7 +458,46 @@ mod tests {
             window: Some(WindowFrame { x: -1200, y: 40, width: 1300.0, height: 900.0 }),
             popouts: BTreeMap::from([("A".into(), WindowFrame { x: 1600, y: 80, width: 430.0, height: 900.0 })]),
             screenshot_dir: Some(PathBuf::from("/tmp/shots")),
+            emu_ports: Some("5700-5798".into()),
+            pane: Some(crate::sidebar::PaneId::Network),
+            popout_panes: BTreeMap::from([("A".into(), crate::sidebar::Popout { open: true, pane: crate::sidebar::PaneId::Logs })]),
+            frame_rate: true,
+            popout_frame_rate: BTreeMap::from([("A".into(), true), ("B".into(), false)]),
+            tool_layout: crate::registry::Prefs {
+                order: vec!["audio".into(), "state".into()],
+                collapsed: vec!["files".into()],
+                hidden: vec!["location".into()],
+                favorites: vec!["screenshot".into(), "location:tokyo".into()],
+            },
             ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn the_framerate_hud_is_kept_per_window_and_off_in_an_older_file() {
+        let dir = TempDir::new();
+        write(&dir.file(), &sample()).unwrap();
+        let store = Store::open(dir.file());
+        assert!(store.current.frame_rate);
+        assert_eq!(store.current.popout_frame_rate.get("A"), Some(&true));
+        assert_eq!(store.current.popout_frame_rate.get("B"), Some(&false));
+        // A file from before the HUD has it off everywhere.
+        std::fs::write(dir.file(), r#"{"version": 1, "last_device": "A"}"#).unwrap();
+        let old = Store::open(dir.file()).current;
+        assert!(!old.frame_rate && old.popout_frame_rate.is_empty());
+        // A gone device's pop-out setting goes with its frame.
+        let mut s = sample();
+        s.prune_popouts(|u| u == "B");
+        assert_eq!(s.popout_frame_rate.keys().collect::<Vec<_>>(), ["B"]);
+    }
+
+    #[test]
+    fn the_emu_ports_setting_is_a_range_or_is_refused_with_a_message() {
+        let with = |t: &str| Settings { emu_ports: Some(t.into()), ..Settings::default() };
+        assert_eq!(Settings::default().apply_emu_ports(), Ok(()), "unset is the default range");
+        for bad in ["5701-5798", "lane", "5798-5700"] {
+            let e = with(bad).apply_emu_ports().expect_err(bad);
+            assert!(e.starts_with("the emu_ports setting is ignored") && e.contains("5700-5798"), "{bad}: {e}");
         }
     }
 

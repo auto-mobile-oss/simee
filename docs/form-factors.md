@@ -61,7 +61,7 @@ What a new device of each kind gets unless told otherwise. Real devices report t
 | Apple Watch | 416×496 | @2x | rounded | — | touch, Digital Crown, buttons |
 | Apple TV | 1920×1080 | @1x | rectangle | — | Siri Remote, keyboard |
 | Apple Vision Pro | 2732×2048 | @2x | rectangle | — | gaze, pinch, keyboard |
-| CarPlay | 800×480 | @2x | rectangle | — | touch, head unit |
+| CarPlay | 800×480 (iOS 27: 720×480) | @2x | rectangle | — | touch, head unit |
 
 The Android phone keeps simee's deliberately small default: smaller screens boot markedly faster.
 New Wear, TV, Automotive and XR AVDs follow the SDK's own device definitions (`wearos_large_round`,
@@ -101,7 +101,7 @@ Foldable postures follow the stock emulator's hinge ranges: closed below 30°, h
 | iPhone | `simee create P "iPhone 17" "iOS 26.5"` | touch, `button home\|lock\|side\|action`, `type`, `rotate [--orientation …]` |
 | iPad | `simee create T "iPad Pro 11-inch (M4)" "iOS 26.5" --form-factor tablet` | as iPhone, plus `swipe --edge bottom\|top`, `pointer X Y [click\|down\|up]` or `pointer X Y --to X2 Y2`, and `stylus X Y [tap\|down\|move\|up]` or `stylus X Y --to X2 Y2` (the Apple Pencil) |
 | iPhone Duo | `simee create D "iPhone Duo" "iOS 27.1" --form-factor foldable` | as iPhone, plus `fold <fold\|unfold\|half-opened\|angle>` and `--display outer\|inner` on `screen`, `screenshot`, `tap`, `swipe` and `touch` ([iPhone Duo](ios-versions.md#iphone-duo)) |
-| CarPlay | an iPhone on an iOS 26 runtime, booted: `simee carplay P on` | `tap\|swipe\|screenshot … --display carplay`; `carplay P off` |
+| CarPlay | a booted iPhone: `simee carplay P on` | `tap\|swipe\|screenshot … --display carplay`; `carplay P off` |
 | Apple Watch | `simee create W "Apple Watch Series 10 (46mm)" "watchOS 26.0" --form-factor watch` | touch, `rotary <ticks> [--delta <crown units>]`, `button home` (the crown's press) `\|side\|action`, `watch-gesture double-tap\|wrist-flick` |
 | Apple TV | `simee create TV "Apple TV 4K (3rd generation)" "tvOS 26.0" --form-factor tv` | `button select\|menu\|back\|home\|play-pause\|up\|down\|left\|right` (the Siri Remote), `remote-swipe up\|down\|left\|right` (its touch surface) |
 | Vision Pro | `simee create V "Apple Vision Pro" "visionOS 26.0" --form-factor vision` | touch (unverified), `button home` |
@@ -214,7 +214,7 @@ also compared on a running stock emulator (phone, tablet and Wear; `docs/referen
 | Android hardware keyboard | `hw.keyboard=yes` (`qwerty2`) | the same |
 | Taskbar, split screen, freeform windows | the guest's own (large-screen launcher; split screen from the taskbar or recents; freeform behind the developer option) | the guest's own, unchanged. Checked on API 36: the 2560×1600 screen is `sw800dp xlrg land`; split screen (WMShell `splitscreen moveToSideStage`) put Settings and Clock side by side at 1270 and 1270 px; with `enable_freeform_support` a freeform Clock window opened at 776×1380 |
 | Desktop window | — | a landscape tablet's screen is shown shorter so the window stays within 1440 points (other form factors keep the full-height screen) |
-| iPad rotation, keyboard | Simulator.app's Rotate, hardware keyboard | `rotate [--orientation]`, `type`, `key`, `hardware_keyboard`. Checked on an iPad Pro 11-inch (M4), iOS 26.5: Safari turned to landscape and back, taps landed in the turned UI, and typing filled its address bar. Screenshots stay in the panel's portrait orientation, as `simctl io screenshot`'s do |
+| iPad rotation, keyboard | Simulator.app's Rotate, hardware keyboard | `rotate [--orientation]`, `type`, `key`, `hardware_keyboard`. Checked on an iPad Pro 11-inch (M4), iOS 26.5: Safari turned to landscape and back, taps landed in the turned UI, and typing filled its address bar. Screenshots come back upright in the device's orientation, as `simctl io screenshot`'s do, and taps take the same upright pixels (#913, #943) |
 | iPad multitasking gestures | Simulator.app's edge swipes (home, Dock, App Switcher) | `swipe --edge bottom` (fast: home; slow or `--settle`: the app switcher), `--edge top` (Control Center, Notification Center); see [Apple inputs](#apple-inputs-and-carplay) |
 | iPad pointer, Apple Pencil | Simulator.app can send the host pointer to the device (I/O › Input); it has no Pencil input | `pointer` (hover, click, drag, both buttons) and `stylus` (Pencil taps and strokes, no pressure, tilt or hover); see [Apple inputs](#apple-inputs-and-carplay) |
 
@@ -289,10 +289,14 @@ without one fails that input with `Unavailable`, never a crash.
   touch), sets the iPhone's TVOut screen to that mode with CarPlay properties (found through the
   framebuffer server's screen adapter; an already-on plain display is turned off first, or the
   guest keeps it as AirPlay), and creates the CarPlay HID service. Touches then go to HID target 1
-  and screenshots come from the external framebuffer (`display: "carplay"`). Only iPhones on iOS
-  26 runtimes and earlier: iOS 27 renders the CarPlay screen black (Apple: "iOS Simulator is not
-  supported for CarPlay"). `create --form-factor auto` on iOS says to do this instead, since
-  CarPlay isn't a device type.
+  and screenshots come from the external framebuffer (`display: "carplay"`). iOS 27 runtimes
+  work around an Apple bug, on by default: their TVOut takes 720×480, not 800×480, and their
+  CarPlayApp crashes on every connect calling `-[CARSession appearancePreference]`, which their
+  CarKit lacks. There `carplay on` attaches at 720×480 and injects a shim into CarPlayApp (the
+  device launchd's `DYLD_INSERT_LIBRARIES`, then a CarPlayApp restart) that adds the method only
+  if the class lacks it; `carplay off` takes it out ([ios-versions.md](ios-versions.md#carplay-per-xcode-release),
+  #831). `create --form-factor auto` on iOS says to do this instead, since CarPlay isn't a device
+  type.
 
 ## Checked against real images
 
@@ -321,7 +325,8 @@ What is modelled and labelled but not (or not verifiably) working end to end:
 
 | Kind | Gap |
 | --- | --- |
-| CarPlay | Implemented as above but never run: no Mac was available. Whether `simctl io enumerate` then labels the screen "CarPlay" (what auto-mobile's CarPlay observe looks for, auto-mobile #18729) is unconfirmed. Only touch: the knob, back, home and Siri head-unit inputs aren't sent (auto-mobile #19059 is finding out whether SimulatorKit takes them). The desktop doesn't show the CarPlay screen. |
+| CarPlay | Renders on iOS 26.5 (kaeawc/simee#831; 2026-11-30, Xcode 27.2, iOS 26.5 23F77, iPhone 17): `carplay on` calls `-[SimDevice enableCarPlay:error:]` on the booted device, which starts `com.apple.CarPlayApp`, then sets the TVOut screen's CarPlay mode; the dashboard and wallpaper show at 800×480 and the guest tags the screen as a car display (CADisplay tag 0x20). Both halves are needed: without `enableCarPlay:` the screen is tagged Car but CarPlayApp never starts and the capture is black; without the StarkConfig the screen comes up as AirPlay (tag 0x6) and black. `enableCarPlay:` refuses a shut-down device, and calling it while the device is still booting starts CarPlayApp but leaves the screen black. A tap on the dashboard's Settings icon didn't open it (one try) on iOS 26.5. On iOS 27.2 (24B8117) it renders at 720×480 through a workaround for an Apple bug: the guest refuses 800×480 (`Unsupported Mode: 800x480@60hz`) and CarPlayApp crashes on `-[CARSession appearancePreference]` until simee's shim adds it (#831; there a tap on Settings opened it). `simctl io enumerate` labels the TVOut screen `TVOut` and the separate wireless screen `CarPlay`, so a tool that looks for a screen labelled CarPlay (auto-mobile's CarPlay observe, auto-mobile #18729) would find the wireless screen, not the car display. Only touch: the knob, back, home and Siri head-unit inputs aren't sent (auto-mobile #19059 is finding out whether SimulatorKit takes them). The desktop doesn't show the CarPlay screen. |
+| Wear OS pairing | `simee link <phone> <watch>` (`adb-forward`, #445) is tested with a fake adb and fake guests only: the bridge, the companion handshake, the consent screen, the rebuild after an adb server restart and the tombstone at a stopped phone's next boot haven't run on a real phone and Wear OS image pair (Google Play images, API 30+ phone). |
 | Android Automotive | simee serves the vehicle HAL channel (`qemud:car`, driven by `vehicle` / console `car`) and the virtio-snd card the car audio HAL needs, but no car image has been booted on them yet (checked offline against 34-ext9: [android.md](android.md#automotive)); EVS, the cluster display and the rotary controller aren't modelled ([android.md](android.md#automotive)). |
 | Android TV | `android-tv` 36 boots on simee with the virtio-snd card, as stock gives it (its ranchu audio HAL plays the UI sounds through ALSA card 0, like the phone images; [android.md](android.md#automotive)); the rest of this row is unchecked on a running TV image. Checked offline against `android-tv` 34 r3 (`emu -avd TV34 -dry-run` plus its unpacked ramdisk and vendor partition): the first-stage fstab addresses the board's slots (system at `a003600`, userdata `vdc`, metadata at `a003c00`), its first-stage modules are simee's devices, the vendor partition is the generic goldfish one (no HDMI-CEC or TV-input HAL), the `.idc` files match simee's input names, and every `button` key maps to its Android key in the `qwerty.kl` the guest uses. Its AVDs say `hw.screen=no-touch` like stock's, and simee then attaches no touch device, as stock doesn't; `tap`, `swipe` and console `touch` say so. |
 | Android foldable | Folded, a Pixel Fold's outer screen is the inner display forced to 1080×2092 and drawn at 949×1840 on the host (stock: a second 1080×2092 display, as on the device), so host frames of it are scaled by 0.88 and the image's own two-display layout (`display_layout_configuration.xml`, `REAR_DISPLAY_MODE`) isn't used. A dual-screen gets no device states (stock gives other foldables a lid-switch state machine and `wm folded-area` with a lid event; simee forces the size instead), and nothing masks its hinge. Jetpack WindowManager's `FoldingFeature` is configured as stock configures it (the overlays and settings above) but no app has read it on simee yet. The stock emulator itself wasn't run beside it: its behaviour is from its binary's strings, the image's files and avdmanager's output. |

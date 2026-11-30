@@ -47,11 +47,22 @@ pub struct Deadlines {
     pub start: Duration,
     /// Everything else (`cmd package`, `pidof`, `pm list`, `am force-stop`): answers at once.
     pub query: Duration,
+    /// How long `am dumpheap`'s file may sit unchanged before it counts as written (`mem`).
+    pub dump_poll: Duration,
+    /// How long each process gets to answer the Compose inspector's `start` or `stop`. The agent runs
+    /// on the app's main thread, so a busy app answers late.
+    pub answer: Duration,
 }
 
 impl Default for Deadlines {
     fn default() -> Self {
-        Deadlines { install: Duration::from_secs(300), start: Duration::from_secs(30), query: Duration::from_secs(10) }
+        Deadlines {
+            install: Duration::from_secs(300),
+            start: Duration::from_secs(30),
+            query: Duration::from_secs(10),
+            dump_poll: Duration::from_millis(500),
+            answer: Duration::from_secs(5),
+        }
     }
 }
 
@@ -182,7 +193,7 @@ impl Adb {
 
     /// The process named `package`, if one runs. toybox's `pidof` exits 1 when none does, and adb
     /// passes that on: a failure with no output is "no process (yet)", not an error.
-    fn pid(&self, package: &str) -> Result<Option<u32>, String> {
+    pub(crate) fn pid(&self, package: &str) -> Result<Option<u32>, String> {
         let command = format!("pidof -s {package}");
         match self.run(&["shell", &command], self.deadlines.query)? {
             (true, text) => Ok(parse_pid(&text)),
@@ -354,12 +365,7 @@ pub(crate) fn capture(
 /// `name` if it is a package name: dot-separated segments of letters, digits and underscores,
 /// each starting with a letter, at least two (Android's rule), so it is safe in a shell line.
 pub fn package_name(name: &str) -> Result<&str, String> {
-    let segment = |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if name.split('.').count() >= 2 && name.split('.').all(segment) {
-        Ok(name)
-    } else {
-        Err(format!("`{name}` isn't a package name (like com.example.app)"))
-    }
+    sim_core::wear::package_name(name)
 }
 
 /// `url` if it starts with a scheme (`https:`, `myapp:`).
@@ -409,7 +415,7 @@ pub(crate) fn launcher_component(out: &str, package: &str) -> Option<String> {
 }
 
 /// What `am start` reports as an error (it exits 0 either way): the first `Error` line.
-fn am_error(out: &str) -> Option<String> {
+pub(crate) fn am_error(out: &str) -> Option<String> {
     out.lines().map(str::trim).find(|l| l.starts_with("Error") && !l.starts_with("Error type")).map(str::to_owned)
 }
 
@@ -426,9 +432,9 @@ pub(crate) fn parse_packages(out: &str) -> Vec<String> {
     names
 }
 
-/// `name` in the PATH's directories.
+/// `name` in the PATH's directories (`bundletool.bat` and the like on Windows).
 fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
+    sim_core::exe::find(name)
 }
 
 /// Run against `testing`'s fake adb and emulator, which are unix only.
@@ -568,12 +574,15 @@ mod tests {
 
     #[test]
     fn a_process_that_never_shows_up_is_no_pid() {
-        // toybox `pidof` exits 1 when nothing matches: launch keeps looking, then says null.
+        // toybox `pidof` exits 1 when nothing matches: launch gives up at its deadline and says
+        // null rather than failing. How many polls fit before the deadline depends on the host's
+        // load, so only "at least one" is asserted; that it keeps polling is
+        // `a_process_that_shows_up_late_is_found`'s job (its pid appears on the third probe).
         let mut f = fixture("nopid");
         f.adb.pid_wait = Duration::from_millis(250);
         assert_eq!(f.adb.launch("com.example.svc", false).map(|l| l.pid), Ok(None));
         let probes = f.calls.calls().iter().filter(|c| *c == "shell pidof -s com.example.svc").count();
-        assert!(probes > 1, "it polled: {:?}", f.calls.calls());
+        assert!(probes >= 1, "it looked for the process: {:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
     }
 

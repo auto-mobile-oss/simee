@@ -6,9 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A pull request's newer push cancels its older run. A run on main finishes, so every merge
+# that gets a run is checked: a group holds one running and one pending run, and a newer push
+# replaces the pending one, so main never queues more than one run behind the one running.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -24,6 +27,13 @@ jobs:
   # What a pull request can reach (scripts/ci-scope.py): macOS runners are the scarce ones, so a
   # change that touches only docs, Linux-only code or other workflows skips the macOS jobs, and
   # one that can't reach the desktop or the emu release build skips that half of `emu-desktop`.
+  # `streaming` is the WebRTC publisher, its encoder and MediaMTX's config and fetch scripts: the
+  # `mediamtx` job and the Chromium playback tests (a browser to download and a minute of video)
+  # run only for a change that can reach them. `kvm` and `arm64` are the two KVM jobs' crates:
+  # `kvm-x86` builds simee-emu-kvm's tests, and `kvm-arm64-smoke` covers the crates whose Linux
+  # build depends on the architecture (the x86_64 `linux` job covers the rest on every change).
+  # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
+  # of its list (the `linux` job still tests the whole workspace).
   # Pushes to main and manual runs run everything.
   changes:
     runs-on: ubuntu-latest
@@ -32,7 +42,11 @@ jobs:
       lint: ${{ steps.scope.outputs.lint }}
       desktop: ${{ steps.scope.outputs.desktop }}
       emu: ${{ steps.scope.outputs.emu }}
+      streaming: ${{ steps.scope.outputs.streaming }}
+      kvm: ${{ steps.scope.outputs.kvm }}
+      arm64: ${{ steps.scope.outputs.arm64 }}
       macos: ${{ steps.scope.outputs.macos }}
+      tests: ${{ steps.scope.outputs.tests }}
     steps:
       # A pull request's checkout is its merge commit; its first parent is the base branch. A
       # rename lists both paths (--no-renames), and each path is judged in both trees (--base):
@@ -52,7 +66,7 @@ jobs:
           fi
           if ! scope > scope.txt; then
             echo "::warning::ci-scope.py failed: running every job"
-            printf '%s\n' lint=true desktop=true emu=true macos=true > scope.txt
+            printf '%s\n' lint=true desktop=true emu=true streaming=true kvm=true arm64=true macos=true tests=all > scope.txt
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
 
@@ -98,6 +112,9 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: pipx install yamllint==1.38.0
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
+      - run: bash scripts/test-xcode-env.sh
+      - run: bash scripts/test-desktop-app.sh
+      - run: bash scripts/test-ffmpeg-verify-lgpl.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -119,35 +136,61 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with:
           components: llvm-tools-preview
+      # Every rust-cache entry is saved by main, and only by a job that finished: no
+      # `cache-on-failure`, which also saves from a cancelled job, and a newer push cancels main's
+      # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
+      # stays half built until the key next changes, and every run until then compiles the rest.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: linux
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
-      # The Linux H.264 encoder, `simee-encode`'s `openh264` feature: off by default because it
-      # builds OpenH264's C++ (g++ is on the runner) and `scripts/check.sh` lints the Linux target
-      # from macOS with no C++ cross toolchain, so nothing above compiles it (nor simee-api's and simee's
-      # Linux stream path behind the same feature). nasm gives it the
-      # x86_64 assembly (2.4x faster; the build warns without it).
+      # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
+      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
+      # `tls` and `inspect` are default features of `simee` (#714), so every workspace build has
+      # them; the off-by-default features, all on at once: one lint over the workspace's package
+      # selection (only what a feature reaches is checked again) and one test run of the crates
+      # they change. One selection, not one per feature: each `-p` selection resolves its
+      # dependencies' features its own way, so each compiled its own copy of the crates it
+      # shares with the others (57 s of this job). The coverage run below has every feature
+      # off, so it runs the tests that exist only without one.
+      # - `openh264`: the Linux H.264 encoder (`simee-encode`), simee-api's and simee's Linux
+      #   stream path, and `simee-camera`'s H.264 `video:` decoder, which `simee-emu-vmm`,
+      #   `simee-emu` and `simee-api` forward. Off by default because it builds OpenH264's C++
+      #   (g++ is on the runner) and `scripts/check.sh` lints the Linux target from macOS with no
+      #   C++ cross toolchain. nasm gives it the x86_64 assembly (2.4x faster; the build warns
+      #   without it).
+      # - `tls`: the MCP server's HTTPS transport (`simee-mcp`, #481). On by default (#714).
+      # - `inspect`: HTTPS inspection (`simee-netshape`, `simee-api`, #182). On by default
+      #   (#714); both build aws-lc's C, which the `--no-default-features` cross-clippy skips.
       - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
-      - run: cargo clippy --locked -p simee-encode -p simee-api -p simee --all-targets --features openh264 --profile ci -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee-emu/openh264 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov,cargo-nextest
-      - run: cargo nextest run --locked -p simee-encode -p simee-api -p simee --features openh264 --cargo-profile ci --hide-progress-bar
-      # The MCP server's HTTPS transport, `simee-mcp`'s `tls` feature: off by default, so nothing
-      # else here compiles or tests it (#481).
-      - run: cargo clippy --locked -p simee-mcp --all-targets --features tls --profile ci -- -D warnings
-      - run: cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar
+      # Rustdoc on macOS too: the macOS-only code's docs aren't built on Linux (#637).
+      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
+      # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
+      # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
+      # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
+      # (.config/nextest.toml's `compute` group).
+      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264 --cargo-profile ci --hide-progress-bar --test-threads 8
+      # The crates again with `simee` out of the selection, so `tls` and `inspect` are off: the
+      # tests of a build without them (`--no-default-features`, what the cross-clippy checks).
+      - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
       # The tests run once, instrumented. Per-file coverage goes to the job summary, and the job
       # fails when line coverage drops under the floor: raise it as coverage grows, never lower it
       # to get green.
-      - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar
+      - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
       # x86_64 runners expose /dev/kvm (root:kvm 0660): open it to the runner user, then run
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
       - uses: ./.github/actions/enable-kvm
       - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
+      # A child killed while its profile runtime writes at exit leaves a truncated .profraw, and
+      # one unreadable profile fails the whole merge after every test passed (#758): drop and name
+      # those first. The floor below still applies to what's left.
+      - run: scripts/test-coverage-prune.sh
+      - run: scripts/coverage-prune.sh target/llvm-cov-target
       - run: |
           {
             echo '### Coverage (Linux)'
@@ -170,8 +213,10 @@ jobs:
   # SIMEE_REQUIRE_MEDIAMTX makes a skipped MediaMTX test a failure, so a broken download or a
   # missing DTLS backend can't go green by skipping.
   mediamtx:
+    needs: changes
+    if: needs.changes.outputs.streaming == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       SIMEE_REQUIRE_MEDIAMTX: "1"
     steps:
@@ -192,11 +237,37 @@ jobs:
           "$bin" --version
           echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
       - run: cargo test --locked --profile ci -p simee-rtc --features rust-crypto
+      # The Chromium WHEP playback tests (#268, crates/sim-whep-tests): a synthetic device published
+      # through the MediaMTX above and played by a headless Chromium, the pinned Chrome for Testing
+      # build checked against its SHA-256 like MediaMTX (scripts/chrome-fetch.sh; its ~200 MB
+      # archive comes from the cache the `chrome` action keeps, MediaMTX's 12 MB doesn't need one).
+      # The encoder is OpenH264, built from C++ (nasm for the x86 assembly), as in the `linux` job.
+      # nextest runs them one at a time with a per-test timeout (.config/nextest.toml), so a hung
+      # browser costs minutes, not the job's whole budget. The JSON they measure (stage timings,
+      # inbound-rtp series) is uploaded. SIMEE_REQUIRE_CHROME turns a skipped test into a failure,
+      # as SIMEE_REQUIRE_MEDIAMTX does.
+      - uses: ./.github/actions/chrome
+      - run: sudo apt-get install -y --no-install-recommends nasm || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm)
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest
+      - run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --features openh264 --hide-progress-bar
+        env:
+          SIMEE_REQUIRE_CHROME: "1"
+          SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whep-linux
+          path: ${{ runner.temp }}/whep
+          if-no-files-found: warn
 
   # What the KVM fast paths save, on real KVM (x86_64; GitHub's arm64 runners have no /dev/kvm,
   # see #54): a virtio-style doorbell store that exits to userspace against one completed in the
   # kernel by an ioeventfd. The numbers go to the job summary.
   kvm-x86:
+    needs: changes
+    if: needs.changes.outputs.kvm == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -204,25 +275,59 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: kvm-x86
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # No rust-cache: one crate and its 13 dependencies build in 3 s, which is what restoring
+      # an entry took.
       - uses: ./.github/actions/enable-kvm
       - run: |
           cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tee bench.txt
           { echo '### KVM notify cost (x86_64 runner)'; echo '```text'; grep notify_cost: bench.txt; nproc; grep -m1 'model name' /proc/cpuinfo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
+  # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
+  # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
+  # checks that the backend works, not how fast it is.
+  kvm-arm64-smoke:
+    needs: changes
+    if: needs.changes.outputs.arm64 == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - uses: ./.github/actions/rust-toolchain
+      - run: rustup target add aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: kvm-arm64-smoke
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci -- -D warnings
+      - run: scripts/kvm-smoke.sh
+      - if: always()
+        run: |
+          log=~/.cache/simee/kvm-smoke/last.log
+          [ -f "$log" ] || exit 0
+          { echo '### KVM smoke (arm64 KVM in an emulated EL2 machine)'; echo '```text'; grep -E 'kvm-smoke|boot_kernel' "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   # The simulator service and Hypervisor.framework only exist on macOS, so the iOS and Android
   # backends are linted there (the whole workspace: cfg(macos) code only compiles there) and the
   # crates with macOS-specific code are tested there (.config/macos-tests.txt; the `linux` job
-  # tests every crate). Unit tests don't need the hypervisor.
+  # tests every crate). Unit tests don't need the hypervisor. A pull request runs the tests of
+  # the listed crates it can reach (`tests`: the crates it changes and those that build from
+  # them); the lints are always the whole workspace's. The lints come last, and on a pull
+  # request they run in whichever of the two macOS jobs gets to them first (the last steps here).
   lint-test:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
     runs-on: macos-26
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the `macos-lint-claim` action lists the run's artifacts
+    outputs:
+      lints: ${{ steps.lints.outcome }}
+    env:
+      TESTS: ${{ format(' {0} ', needs.changes.outputs.tests) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -234,16 +339,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
-      # simee-mcp's off-by-default `tls` feature (#481); macOS is where the TLS code runs for users.
-      - run: cargo clippy --locked -p simee-mcp --all-targets --features tls --profile ci -- -D warnings
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --locked -p simee-mcp --features tls --cargo-profile ci --hide-progress-bar
       - name: Wait for the simulator service
         timeout-minutes: 5
         run: time xcrun simctl list devices > /dev/null
@@ -260,21 +360,69 @@ jobs:
           SIMEE_REQUIRE_MEDIAMTX: "1"
         run: |
           packages=()
-          while read -r name; do packages+=(-p "$name"); done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' .config/macos-tests.txt)
+          while read -r name; do
+            # The browser tests have their own step, for streaming changes only.
+            if [[ $name != simee-whep-tests && ($TESTS == ' all ' || $TESTS == *" $name "*) ]]; then
+              packages+=(-p "$name")
+            fi
+          done < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' .config/macos-tests.txt)
           echo "${packages[@]}"
+          if ((${#packages[@]} == 0)); then
+            echo "This change reaches no crate of .config/macos-tests.txt: no tests to run here."
+            exit 0
+          fi
           cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${packages[@]}"
+      # The Chromium WHEP playback tests (simee-whep-tests, #268) on VideoToolbox and CryptoKit:
+      # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
+      # that can reach streaming (ci-scope.py's `streaming`) and on main. Not part of the list
+      # above so another crate's flaky test can't stop them, nor they it.
+      - if: needs.changes.outputs.streaming == 'true'
+        uses: ./.github/actions/chrome
+      - if: needs.changes.outputs.streaming == 'true'
+        run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --hide-progress-bar
+        env:
+          SIMEE_REQUIRE_MEDIAMTX: "1"
+          SIMEE_REQUIRE_CHROME: "1"
+          SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
+      - if: ${{ !cancelled() && needs.changes.outputs.streaming == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whep-macos
+          path: ${{ runner.temp }}/whep
+          if-no-files-found: warn
+      # The lints and the feature builds (the `macos-lint` action), about three minutes. On a pull
+      # request `emu-desktop` ends with the same steps and the first of the two jobs to get there
+      # runs them (the `macos-lint-claim` action): which job is the longer one depends on how long
+      # each waited for a runner and on the desktop's cache, and this evens them out. A push to
+      # main always runs them here, because this job saves the `macos` cache entry and the entry
+      # holds only what its job built. `ci-ok` fails when neither job ran them.
+      - id: claim
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: ./.github/actions/macos-lint-claim
+      - id: lints
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || steps.claim.outputs.claimed == 'true') }}
+        uses: ./.github/actions/macos-lint
+        with:
+          tests: ${{ needs.changes.outputs.tests }}
 
   # The macOS builds beside lint-test, on one runner so a pull request takes two of the
   # account's macOS slots: the Android emulator's release binary (booting a guest needs nested
   # Hypervisor.framework, which hosted runners lack, so that stays a local check, docs/android.md)
   # and the desktop workspace. Each half runs only when the change can reach it, with its own
   # cache (release artifacts share nothing with the `ci` profile, and the desktop is its own
-  # workspace).
+  # workspace). On a pull request it ends with `lint-test`'s lints and feature builds when it gets
+  # to them before `lint-test` does (see that job's last steps). They read the `macos` cache entry
+  # `lint-test` saves on main, and save nothing.
   emu-desktop:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-26
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read # the `macos-lint-claim` action lists the run's artifacts
+    outputs:
+      lints: ${{ steps.lints.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -284,7 +432,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos-release
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.changes.outputs.emu == 'true'
         run: cargo build --locked --release -p simee-emu
@@ -298,12 +445,26 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: needs.changes.outputs.desktop == 'true'
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - if: needs.changes.outputs.desktop == 'true'
+        run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
+      - if: needs.changes.outputs.desktop == 'true'
         run: cd desktop && cargo test --locked --profile ci
+      - id: claim
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.lint == 'true' }}
+        uses: ./.github/actions/macos-lint-claim
+      - if: ${{ !cancelled() && steps.claim.outputs.claimed == 'true' }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos
+          save-if: false
+      - id: lints
+        if: ${{ !cancelled() && steps.claim.outputs.claimed == 'true' }}
+        uses: ./.github/actions/macos-lint
+        with:
+          tests: ${{ needs.changes.outputs.tests }}
 
   # The window and its headless view tests also run on Linux: the iOS side compiles to a stub
   # there (desktop/src/device.rs), so labels, scenes and input mapping are checked without a Mac.
@@ -323,9 +484,9 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop-linux
-          cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
+      - run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
       - run: cd desktop && cargo test --locked --profile ci
 
   # One check that sums up the run, for the merge loop and branch protection: green when every
@@ -333,7 +494,7 @@ jobs:
   # cancelled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
-    needs: [changes, fmt, docs-scripts, linux, mediamtx, kvm-x86, lint-test, emu-desktop, desktop-linux]
+    needs: [changes, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, lint-test, emu-desktop, desktop-linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -344,3 +505,17 @@ jobs:
           for r in $RESULTS; do
             case $r in success | skipped) ;; *) exit 1 ;; esac
           done
+      # The macOS lints run in one of the two macOS jobs (`lint-test`'s last steps): a claim that
+      # went wrong must not pass as a run without them.
+      - if: needs.lint-test.result == 'success'
+        env:
+          LINTS: ${{ needs.lint-test.outputs.lints }} ${{ needs.emu-desktop.outputs.lints }}
+        run: |
+          echo "$LINTS"
+          case " $LINTS " in
+            *" success "*) ;;
+            *)
+              echo "::error::the macOS lints ran in neither macOS job; re-run all jobs"
+              exit 1
+              ;;
+          esac

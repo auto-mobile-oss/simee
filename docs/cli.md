@@ -1,7 +1,7 @@
 # CLI
 
 Every command is a method in the [socket API](api.md); the CLI formats its output. `<device>` is a
-UDID (an Android device's is its AVD name), an exact name, or `booted`.
+UDID (an Android device's is its AVD name), an exact name, an Android adb serial (`emulator-5554`, the running AVD on that console port) or `booted`.
 
 ```bash
 cargo build
@@ -27,7 +27,7 @@ simee create "TV" "Apple TV 4K (3rd generation)" "tvOS 26.0" --form-factor tv
 simee create "Vision" "Apple Vision Pro" "visionOS 26.0" --form-factor vision
 simee boot <device>                          # waits until the device finishes booting
 simee rotate Phone --orientation landscape-left   # or 90° clockwise without --orientation
-simee carplay Phone on                       # CarPlay display on a booted iPhone (iOS 26 runtimes)
+simee carplay Phone on                       # CarPlay display on a booted iPhone
 simee tap Phone 400 240 --display carplay    # ...then touch and screenshot it
 simee rotary Watch 3                         # the Digital Crown (--delta for raw crown units)
 simee watch-gesture Watch double-tap         # or wrist-flick
@@ -39,6 +39,9 @@ simee pointer iPad 500 520                   # the iPad's pointer: hover there (
 simee pointer iPad 500 520 click             # or click; --to X2 Y2 drags
 simee stylus iPad 400 1300 --to 1400 1700    # an Apple Pencil stroke (or X Y [tap|down|move|up])
 simee fold Duo unfold                        # an iPhone Duo (iOS 27.1 on): the inner screen; `fold`, a posture, 0-180
+simee launch Phone com.example.app --ui-trace # with the SwiftUI tracer inserted, then:
+simee ui-updates Phone com.example.app       # its view body evaluations over 5 s (--source instruments, --duration, --top)
+simee fold Duo closed --motion hand          # a replay of SpringBoard's hand recording (--band); --duration, --profile, --orientation
 simee tap Duo 1132 557                       # the screen in use; --display outer|inner names one
 ```
 
@@ -81,6 +84,8 @@ simee device-types                           # Android's too: phone, tablet, pix
 simee boot Pixel                             # starts emu; waits for sys.boot_completed
 simee settle Pixel                           # then until the guest's processes are quiet
 simee profile Pixel slim                     # packages a farm doesn't need, off for good (--undo)
+simee frames Pixel --watch                   # fps, long frames and p95 each second, counted by emu
+simee ui-updates Pixel com.example.app       # which composables re-ran over 5 s (--source trace, --duration, --top)
 adb -s emulator-5554 shell                    # it is an ordinary emulator to every tool
 simee fold Fold fold                         # the outer screen; `unfold`, a posture or an angle
 simee rotary Wear 3                          # the rotary input (watches only)
@@ -92,6 +97,10 @@ simee camera link Pixel --back qr:hello      # live on a running device, else at
 simee camera link Pixel --front obs          # part of a camera's name: "OBS Virtual Camera"
 simee camera links                           # every link and its state (source missing, ...)
 simee camera unlink Pixel                    # both cameras back to the AVD's own (--back, --front)
+simee link Pixel Wear                        # pair a Wear OS watch with its phone (both running, phone first)
+simee links                                  # every link, its state and what a person has to do (`needs`)
+simee link-status Wear                       # probe the pair; a lost bridge is rebuilt first
+simee unlink Wear                            # take the bridge down and remove the pair from both AVDs
 simee boot Pixel --camera-back pattern:testcard --camera-front image:face.png
 simee shutdown Pixel
 ```
@@ -112,6 +121,8 @@ hinge). An image can't boot another family's form factor, and the error says whi
 
 ```bash
 simee screenshot <device> out.png            # full-resolution PNG
+simee screenshot <device> out.jpg --scale 0.5  # half size; a .jpg path is JPEG (--format that disagrees with
+                                              # the extension is written as asked, with a note on stderr)
 simee tap <device> 600 1300                  # pixels from the top-left of the screen
 simee swipe <device> 600 2000 600 900 --duration 300 [--settle]
 simee button <device> home|lock              # iOS: side|siri|apple-pay|action; Android: back|recents|
@@ -125,7 +136,7 @@ simee location <device> 37.33 -122.03
 simee shutdown|delete <device>
 ```
 
-`<device>` is a UDID (an Android device's is its AVD name), an exact name, or `booted`.
+`<device>` is a UDID (an Android device's is its AVD name), an exact name, an Android adb serial (`emulator-5554`, the running AVD on that console port) or `booted`.
 iOS-only commands: `install|uninstall|launch|terminate|apps`, `open-url`, `appearance`, `privacy`,
 `carplay`, `watch-gesture`, `remote-swipe`, `pointer`
 (and `swipe --edge`); Android-only:
@@ -157,11 +168,11 @@ command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
 
 ## Socket API
 
-Everything above is a method in `sim-api`'s table, served as JSON lines on a unix socket; the CLI
+Everything above is a method in `sim-api`'s table, served as JSON lines on a unix socket (a named pipe on Windows: [docs/api.md](api.md#transport)); the CLI
 and the desktop window call the same table.
 
 ```bash
-simee serve                                   # $SIMEE_SOCKET or $TMPDIR/simee.sock
+simee serve                                   # $SIMEE_SOCKET or $TMPDIR/simee.sock (Windows: \\.\pipe\simee-<sid>)
 simee call help                               # every method, with the platforms it supports
 simee call devices '{"platform":"android"}'
 simee call fold '{"device":"Fold","posture":"half-opened"}'

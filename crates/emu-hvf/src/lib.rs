@@ -1,11 +1,12 @@
 //! Safe wrappers over Apple's Hypervisor.framework on arm64.
 //!
-//! This is the only crate in the workspace that contains `unsafe`. It exposes:
-//! - [`Vm`]: the process-wide virtual machine and its in-kernel GICv3,
+//! One of the few crates allowed `unsafe` (AGENTS.md lists them). It exposes:
+//! - `Vm`: the process-wide virtual machine and its in-kernel GICv3,
 //! - [`GuestRam`]: host memory mapped into the guest, with bounds-checked accessors,
-//! - [`Vcpu`]: a virtual CPU, pinned to the thread that created it,
-//! - [`VcpuHandle`]: a sendable token used to kick a vCPU out of the guest,
-//! - [`host`]: host file syscalls std doesn't wrap (hole punching),
+//! - `Vcpu`: a virtual CPU, pinned to the thread that created it,
+//! - `VcpuHandle`: a sendable token used to kick a vCPU out of the guest,
+//! - [`host`]: host thread and process calls std doesn't wrap (QoS classes, process liveness, and
+//!   `exit_now`: `_exit` with no static destructors),
 //! - [`SharedMap`]: a file mapped shared, which the display server's frame ring lives in.
 //!
 //! Guest RAM, [`host`] and [`SharedMap`] build on every host (mmap on unix, `VirtualAlloc` and

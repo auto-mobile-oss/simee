@@ -28,7 +28,7 @@ mod engine;
 mod host;
 // Pure frame and shaping logic: built everywhere (and tested), used by the unix-only engine.
 #[cfg_attr(not(unix), allow(dead_code))]
-mod packet;
+pub(crate) mod packet;
 /// `net-segment`: the second NIC's frames between linked emu processes (#539).
 #[cfg_attr(not(unix), allow(dead_code))]
 pub mod segment;
@@ -36,6 +36,8 @@ pub mod segment;
 mod shape;
 #[cfg(all(test, unix))]
 pub(crate) mod tests;
+/// Wi-Fi: the access point and DHCP server in front of a second NAT (#836).
+pub mod wifi;
 
 #[cfg(unix)]
 use std::collections::VecDeque;
@@ -115,7 +117,7 @@ const RESERVED_FDS: u64 = 128;
 impl Limits {
     /// The caps for a process allowed `fds` descriptors: at most 1024 TCP (256 connecting),
     /// 512 UDP and 64 ICMP flows, fewer when the limit leaves less than that after
-    /// [`RESERVED_FDS`].
+    /// `RESERVED_FDS`.
     pub fn for_fds(fds: u64) -> Limits {
         let budget = usize::try_from(fds.saturating_sub(RESERVED_FDS)).unwrap_or(usize::MAX);
         let udp = (budget / 4).min(512);
@@ -126,12 +128,23 @@ impl Limits {
 
     /// The caps for this process's current `RLIMIT_NOFILE` (emu raises it at start).
     pub fn from_rlimit() -> Limits {
+        Limits::shared(1)
+    }
+
+    /// Each of `ways` NATs' caps (eth0's and Wi-Fi's), so together they leave the rest of emu
+    /// what one would.
+    pub fn shared(ways: u64) -> Limits {
         #[cfg(unix)]
         let fds = rustix::process::getrlimit(rustix::process::Resource::Nofile).current.unwrap_or(u64::MAX);
         // No descriptor limit to read: sockets there are handles, capped by memory.
         #[cfg(not(unix))]
         let fds = u64::MAX;
-        Limits::for_fds(fds)
+        Limits::for_fds_shared(fds, ways)
+    }
+
+    /// [`Limits::for_fds`] for one of `ways` NATs sharing `fds`.
+    pub fn for_fds_shared(fds: u64, ways: u64) -> Limits {
+        Limits::for_fds(RESERVED_FDS + fds.saturating_sub(RESERVED_FDS) / ways.max(1))
     }
 }
 

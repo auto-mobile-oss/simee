@@ -11,9 +11,10 @@ for both is to match the stock tools exactly and then exceed them.
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only
   the features used; crates reference them with `{ workspace = true }`.
 - `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
-  `crates/emu-hvf` (Hypervisor.framework and guest RAM), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer),
+  `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/linux.rs` (one OpenH264
-  `SetOption` call: a runtime bitrate change), `desktop/src/surface.rs` (the zero-copy
+  `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (one `clock_gettime(CLOCK_UPTIME_RAW)` call on macOS), `crates/emu-sparse`'s `src/macos.rs` (one
+  `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
   bridge) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture) and `v4l2.rs` (Linux V4L2
   ioctls). Every `unsafe` block carries a `// SAFETY:` comment
   (`clippy::undocumented_unsafe_blocks` is denied or warned there). Everything else forbids it.
@@ -61,7 +62,7 @@ for both is to match the stock tools exactly and then exceed them.
   std's own types on unix, documented stand-ins on Windows. What can't work there yet answers
   `ErrorKind::Unsupported` and says what is missing, and a test that needs a Unix socket,
   `/bin/sh` or a hypervisor is gated `#[cfg(unix)]`, never dropped. Check a change from any host
-  with `cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+  with `cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 - Doctests are disabled; don't rely on them for coverage.
 - `desktop/` and `website/` are separate workspaces (Rune is a large git dependency). Bump the Rune
   `rev` and every `[patch.crates-io]` entry together in both, and commit both `Cargo.lock` files.
@@ -114,7 +115,9 @@ the desktop when it changed; a few seconds warm). `scripts/install-hooks.sh` mak
 pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's Linux job
 fails under its `--fail-under-lines` floor; raise the floor with coverage, never lower it). On a non-macOS host, also lint the macOS
 code (no linking needed): `rustup target add aarch64-apple-darwin` once, then
-`cargo clippy --target aarch64-apple-darwin --all-targets -- -D warnings`.
+`cargo clippy --target aarch64-apple-darwin --no-default-features --all-targets -- -D warnings`
+(`--no-default-features`: aws-lc's C, behind inspection and TLS, needs an Apple SDK a Linux host
+lacks; `scripts/check.sh` and `cargo xtask check` pass it for both cross targets and say so).
 
 Unit tests never need a device or the hypervisor. Against a real device (see
 docs/development.md):
@@ -137,7 +140,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-core` — `platform.rs` (Android vs iOS, Apple and Android sub-platforms),
   `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with
   screen, density, shape, fold and inputs, inference from Apple device types and Android AVD
-  configs), device/runtime models (labelled with platform and form factor) and selection,
+  configs), `device_icons.rs` (each kind's outline icon, drawn by the website and the desktop's
+  create-device window), device/runtime models (labelled with platform and form factor) and selection,
   privacy service names, geometry,
   gesture planning, HID usages and buttons (per form factor: the Siri Remote, crown steps, watch
   gestures, orientations and the Purple orientation message), `carplay.rs` (StarkConfig, runtime
@@ -145,12 +149,28 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (Android XR commands and the `xr_service` messages), `vhal.rs` (the vehicle HAL's
   `EmulatorMessage` codec, property names and values), `network.rs` (the stock console's
   `network speed|delay` presets, parsing and `network status` report), `framebuffer.rs` (which
-  framebuffer port is an Apple device's main display), BGRA→RGBA conversion,
+  framebuffer port is an Apple device's main display), `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101), `hinge.rs` (a foldable's drawn hinge: motion
+  profiles, postures, the `fold` throttle and when to ask a device its angle; #154), BGRA→RGBA conversion,
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colours and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
-  `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
-  std's on unix, stand-ins on Windows), `entropy.rs` (OS random bytes: tokens, ids, the guest's
-  rng; Windows has no `/dev/urandom`). No FFI.
+  `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path) and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
+  `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer; the raw reading is injected, callers pass `sim_hostclock::mono_ns`), `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
+  std's on unix, stand-ins on Windows), `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
+  rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
+  `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state),
+  `recording/` (recordings on disk, #1035: the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`; every manifest write goes through `update` under `manifest.lock`; with `perf/`, the modules that do file I/O), `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
+  retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
+  `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
+  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change; #1037), `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap), `agtrace.rs` (AttributeGraph trace
+  files: SwiftUI view body evaluations per view, passes and time), `xctrace.rs` (xctrace's record
+  and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's), `compose_inspector.rs` (the Compose
+  inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
+  `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames), `perfetto.rs` (a Perfetto trace's
+  ftrace print events and track events, read from the protobuf with no schema and no
+  `trace_processor_shell`), `compose_trace.rs` (Compose's own trace sections as recomposition
+  passes, per-frame work and per-composable counts, and the capture's config;
+  docs/research/compose-trace.md), `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859), `tooling_policy.rs` (the tooling approval policy: ask/auto/never per class, the lock file, drift and pins, and the decision that `auto` needs a lock naming the exact revision; #863), `webm.rs` (the recording's WebM reader: EBML header, Info, Tracks, Cues, per-frame presentation times over `Read + Seek`, `check`'s first/last-frame and duration gate, `time_of`'s offset arithmetic; truncated or malformed input is an error or `truncated`, never a panic; #1046), `tooling_apply.rs` (what stage, apply and rollback decide before touching a file: disk-space estimate, the policy's answer as a gate, whether a running device uses the target; #862), `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version), `overlay.rs` (the desktop's dev overlays as geometry and colour: grid steps, the screen model's keep-out, ruler readings and edge snapping, hex/RGB/HSL and WCAG labels). `androidmem/` (an app's `smaps`, `dumpsys meminfo` and `--unreachable` reports) and
+  `hprof.rs` (a heap dump's class histogram), `timeline.rs` (a recording's shared cursor: seek, anchors for rows sharing a time, follow, play and step). No FFI.
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
   or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri
@@ -183,20 +203,37 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   use), `linux_source.rs`, `build.rs` (a cargo warning when the feature builds OpenH264 on x86 without
   `nasm`, 2.4x slower); `examples/linux_bench.rs` (scripts/bench/encode-linux.sh). CI's `linux` job
   lints and tests the crate with `--features openh264`; `scripts/check.sh` doesn't.
+- `crates/sim-whep-tests` — not published; Chromium WHEP playback tests (#268): `display.rs` (a synthetic
+  device: an emulator's display socket serving a screen the test controls), `publish.rs` (that display through
+  `AndroidSource`, the host's encoder and the WHIP publisher, stages timed, a stall switch), `chrome.rs` and
+  `cdp.rs` (headless Chromium on a temporary profile, a blocking DevTools client), `viewer.rs` with `player.js`
+  (a WHEP player page and its snapshots), `timeline.rs` (stage percentiles, freeze detection, colour
+  comparison), and the MediaMTX harness of `simee-rtc`'s tests by path. Linux needs `--features openh264`;
+  tests print SKIP without Chromium or MediaMTX unless `SIMEE_REQUIRE_CHROME` / `SIMEE_REQUIRE_MEDIAMTX` is set.
+  Docs: `docs/streaming.md` "Chromium playback tests".
 - `crates/sim-android` — the Android backend's client: AVDs as labelled devices, system images as
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
-  client (`console.rs`) and the display socket client (`display.rs`). No FFI.
+  client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
+  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `mem.rs` (one app's smaps,
+  meminfo, unreachable scan and `am dumpheap` over adb),
+  `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
+  built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
+  processes for one window of recomposition and skip counts; docs/research/compose-inspector.md),
+  `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers
+  started and stopped by broadcast, `perfetto` over `adb exec-out`). No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
   `SharedMap` (a file mapped shared: the display server's frame ring). `GuestRam`, `SharedMap` and
-  `host` (hole punching) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
+  `host` (thread QoS, process liveness) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
 - `crates/emu-kvm` — Linux KVM on `kvm-ioctls`: `open` (checks `/dev/kvm` and says how to get
   access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its
   decoded exits, `Kicks` (signals that force vCPU threads out of `KVM_RUN`). Linux only;
   `x86_tests.rs` drives real-mode guests on a host with `/dev/kvm` (CI's Linux job).
-- `crates/emu-vmm` — `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `vcpu.rs` (exits, PSCI,
-  wakers), `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio transport, queue, blk,
-  rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics on the renderer's
-  protocol), input incl. XR's dual-mode mouse, console, snd), `pipe/` (adb bridge, qemud
+- `crates/emu-vmm` — `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `hv/` (the hypervisor
+  seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and
+  wakers), `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch,
+  syndrome decoding), `wake.rs`, `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio
+  transport, queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics
+  on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd), `pipe/` (adb bridge, qemud
   services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`), `modem/`,
   `disk.rs`, `boot.rs`, `display.rs` (`FrameStore`), `vhost_user.rs` (serves a device to QEMU
   over vhost-user, for software mode on Linux; `examples/vhost_user_vsock.rs`), `vfio_user.rs`
@@ -204,7 +241,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   carrier), `acpi.rs` (the SSDT that describes the pipe to x86 guests), `soft.rs` (software mode:
   QEMU's command line for stock's x86 board, the device set it serves, QEMU's supervision);
   `examples/soft_devices.rs`
-  serves the whole software-mode device set. Everything but `machine.rs`, `vcpu.rs` and
+  serves the whole software-mode device set. Everything but `machine.rs`, `hv/` and
   `virtio/gpu.rs` builds and tests on Linux: put device logic there, not behind the hypervisor.
 - `crates/emu-container` — the container backend's host side, safe Rust (Android's userspace in a
   container on the host's kernel, #210): `probe.rs` (binderfs, memfd, cgroups v2, user namespaces,
@@ -219,19 +256,29 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/emu-avd` — `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd`
   (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing.
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
-  on-demand gfxstream renderer.
+  on-demand gfxstream renderer; `local.rs` (an installed package's revision and who installed
+  it); `tracing.rs` (`libtracing_perfetto.so` from Google's Maven on `emu -provision-tracing`: pinned size and SHA-256 per version, #730); `stage.rs` (stage, then apply: `staged/` with `staged.json`,
+  one rollback copy per package in `simee/previous/` kept until the next apply or 7 days,
+  `rollback`, `prune` (also of interrupted runs' leftovers), `history.jsonl`, a per-package
+  `File::lock` held across stage and apply). No hypervisor crate: `sim-api` can link it.
+- `crates/sim-hostclock` — `mono_ns()`, the host's raw monotonic clock as an integer (`CLOCK_UPTIME_RAW` on macOS,
+  `CLOCK_MONOTONIC` elsewhere, comparable across processes). Its own crate so `sim-core` stays FFI-free and
+  nothing links the hypervisor for it.
+- `crates/emu-sparse` — hole punching (`punch_hole`, `is_unsupported`) for `emu-sdk`'s sparse
+  unpack and `emu-vmm`'s disks: rustix's `fallocate` on Linux, `fcntl(F_PUNCHHOLE)` on macOS.
 - `crates/emu-gfxstream` — `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`; `macho.rs` and
   `elf.rs` list what to preload); `examples/renderer_caps.rs` checks a renderer.
 - `crates/emu-ext4` — the native ext4 formatter for first-boot userdata. `crates/emu-fdt` — the
   device tree writer.
+- `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
-  (`methods.rs`), parameter parsing (`params.rs`), the iOS backend's methods (`ios.rs`; on
-  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`), server
-  and client (`lib.rs`). The CLI, the socket and the
+  (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), `tooling_policy` and `tooling_pin` (`tooling/policy.rs`: `<state dir>/tooling.json`, the lock file), `tooling_stage`, `tooling_apply` and `tooling_rollback` (`tooling/change.rs`: stage and switch packages through the policy and the in-use check, `when: idle` waiting inside the call; the files are `emu-sdk`'s `stage.rs`), `tooling_check` (`tooling/check.rs`: installed against the SDK manifests per install channel, `last-check.json` and the daily background check; the comparison is `emu-sdk`'s `update.rs`, and its install marker `local.rs`' `.simee-install.json`), `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834), the iOS backend's methods (`ios.rs`; on
+  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections), server
+  and client (`lib.rs`), `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates), `xctrace.rs` (running xctrace with a deadline), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
-  FFI; its one optional dependency set is the off-by-default `tls` feature: rustls on the ring
-  provider, rcgen, ring; `http/conn.rs` is what a connection reads and writes through, plain or
+  FFI; its one optional dependency set is the `tls` feature, on by default in `simee` (#714): rustls on the
+  aws-lc-rs provider, rcgen, aws-lc-rs; `http/conn.rs` is what a connection reads and writes through, plain or
   TLS, with reads bounded by one deadline, and `http/tls.rs` the certificates and handshake):
   `rpc.rs` (messages, versions, error codes), `server.rs` (which request does what; the current
   revision statelessly, `initialize` for older clients), `tools.rs` (one tool per `METHODS` entry,
@@ -240,7 +287,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   view, an MCP App), `backend.rs` (`Backend`: `sim-api` in production, a fake in tests; worker
   threads). Agent safety (docs/mcp-safety.md): `safety.rs` (confirmations,
   the policy's guarded backend, which devices a call names), `policy.rs`, `audit.rs`, `drain.rs` (stop
-  taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. Docs: `docs/mcp.md`.
+  taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. `tests/conformance.rs` pins the protocol revisions and checks negotiation on both transports (the `MCP conformance` workflow; docs/mcp.md "Conformance"). Docs: `docs/mcp.md`, `docs/mcp-clients.md` (`simee mcp install`).
 - `apps/simee` — CLI: argument parsing and output formatting over `sim-api`'s methods;
   `tests/e2e.rs` runs against a booted iOS device when `SIMEE_E2E_UDID` is set,
   `tests/e2e_android.rs` against a running AVD when `SIMEE_E2E_AVD` is; `tests/mcp.rs` runs
@@ -258,7 +305,12 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (live iOS device, capture thread; macOS), `surface.rs` (zero-copy IOSurface bridge; macOS),
   `android.rs` (live Android device: frames and input over `display.sock`), `mark.rs` (the mark
   drawn live: the activity indicator and each device's state), `controls.rs` (the
-  toolbar each platform and form factor gets), `debug.rs` (debug panel: tabs, API worker thread, views), `icons.rs` (SVG
+  toolbar each platform and form factor gets), `debug.rs` (debug panel: tabs, API worker thread, views),
+  `registry.rs` (the panel's panes, the Tools pane's sections and tools as data, and the saved
+  layout: add a pane, section or tool there), `tools.rs` (the Tools pane: iOS's controls and the
+  method table as `Tool`s, in sections you collapse, move, hide and pin from), `palette.rs` (⌘⇧P:
+  tools, panes, sections and devices by name; destructive tools ask first), `overlays.rs` (dev overlays over the screen, #190: grid, safe area, ruler, magnifier and colour picker; their tools and readout), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
+  previews over `simee-camera`'s hub, thumbnail and file drops), `icons.rs` (SVG
   icons), `keys.rs` (host keys → HID), `view.rs`, `main.rs` (state, actions, poll, tests).
   Headless `--snap` works in debug builds, and in release with the `tooling` feature (Rune's
   headless flags; off in the shipped build, +1.3 MB stripped):
@@ -275,17 +327,18 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `xtask/` — `cargo xtask check [--quick|--all]`: `scripts/check.sh`'s steps as a Rust program that
   runs on every host, Windows included (no bash). `.github/workflows/windows.yml` runs it.
 - `scripts/` — `brand.sh` (redraws `assets/brand/` from `sim_core::mark`), `desktop-app.sh` (the
-  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
+  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
   `docs/ios-versions.md` table), `automobile-harness.sh`, `automobile-farm.sh` (every device through
   one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the
   harnesses join it through `AM_DAEMON_ENV`), `pf-shape.sh` (pf/dummynet, needs sudo);
   Android: `sign-run.sh` (the cargo runner: hypervisor entitlement), `sdk-shim.sh` (SDK overlay
   whose `emulator` is simee), `automobile-harness-android.sh`, `android-bench.sh`, `android-jank.sh` (frame pacing under
   launcher swipes), `net-bench.sh` (idle CPU with the NAT and link only, throughput through the NAT),
+  `ffmpeg-build.sh`, `ffmpeg-mirror.sh`, `ffmpeg-pins.sh` and `ffmpeg-verify-lgpl.sh` (the pinned LGPL-only ffmpeg the `ffmpeg` workflow builds and hosts, #1076; docs/development.md "ffmpeg"),
   `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab,
   modules, input names, vendor HALs), `tcg-bench.py` (an image under plain QEMU TCG with stock's
   disk layout: the software-mode CPU spike, no KVM or GPU needed).
-- `docs/research/` — `network-shaping.md`, `audio-camera.md`; `docs/automobile-tool-matrix.md`.
+- `docs/research/` — `network-shaping.md`, `audio-camera.md`, `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`); `docs/automobile-tool-matrix.md`.
   `docs/architecture.md` (layers, process model, shared logic, the conflict decisions),
   `docs/form-factors.md` (support matrix, profiles, inference, launching each kind, known gaps),
   `docs/ios-versions.md` (each feature on each iOS and tvOS runtime).

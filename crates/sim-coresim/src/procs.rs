@@ -5,7 +5,8 @@
 //! a host-wide `ps` (~38 ms of CPU per listing of ~1200 processes, measured by `poll_cost`).
 //!
 //! A device's process tree ([`tree`], [`task`], [`path`]) and its internet sockets ([`sockets`])
-//! come from the same calls, so `processes`, `connections` and `kill` spawn no `ps` or `lsof`.
+//! come from the same calls, so `processes`, `connections` and `kill` spawn no `ps` or `lsof`. (`connections`
+//! with `bytes` adds one `nettop` spawn for the per-flow byte counts, which libproc doesn't have.)
 //!
 //! Every call is a plain query of the kernel: a process that has exited (or that this user may not
 //! inspect) is `None` or left out, never an error.
@@ -397,6 +398,48 @@ pub fn name(pid: i32) -> Option<String> {
     Some(String::from_utf8_lossy(&buf[..(n as usize).min(buf.len())]).into_owned())
 }
 
+/// What parking reads of one process (#653): its parent, start time and whether it is stopped,
+/// from one `PROC_PIDTBSDINFO` call (no thread walk, unlike [`task`]).
+pub fn park_row(pid: i32) -> Option<sim_core::park::Row> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: `info` is a writable proc_bsdinfo, `size` bytes, what this flavor fills.
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
+    if n != size {
+        return None;
+    }
+    // SAFETY: zeroed and filled by a call that wrote the whole struct; every field is plain data.
+    let info = unsafe { info.assume_init() };
+    Some(sim_core::park::Row {
+        pid,
+        ppid: info.pbi_ppid as i32,
+        start: sim_core::park::Start { s: info.pbi_start_tvsec, us: info.pbi_start_tvusec },
+        // `p_stat`: SSTOP once a stop signal has been delivered (what `ps` shows as T).
+        stopped: info.pbi_status == libc::SSTOP,
+    })
+}
+
+/// The host's process table as parking reads it ([`park_row`] for every pid).
+pub fn park_table() -> Vec<sim_core::park::Row> {
+    all().into_iter().filter_map(park_row).collect()
+}
+
+/// Sends parking's SIGSTOP or SIGCONT to `pid`; ESRCH (it exited) is [`SignalError::Gone`].
+/// Check the process first (`sim_core::park` does, before every signal).
+///
+/// [`SignalError::Gone`]: sim_core::park::SignalError::Gone
+pub fn park_signal(pid: i32, signal: sim_core::park::Signal) -> Result<(), sim_core::park::SignalError> {
+    use sim_core::park::{Signal, SignalError};
+    let number = match signal {
+        Signal::Stop => libc::SIGSTOP,
+        Signal::Cont => libc::SIGCONT,
+    };
+    self::signal(pid, number).map_err(|e| match e.raw_os_error() {
+        Some(libc::ESRCH) => SignalError::Gone,
+        _ => SignalError::Other(e.to_string()),
+    })
+}
+
 /// Sends `signal` to `pid` (`kill(2)`; 0 checks that it may be signalled).
 pub fn signal(pid: i32, signal: i32) -> std::io::Result<()> {
     // SAFETY: kill(2) takes plain integers and has no memory effects on this process.
@@ -717,6 +760,45 @@ mod tests {
         assert_eq!(path(pid), None);
         assert!(!children(me).contains(&pid));
         assert_eq!(signal(pid, 0).map_err(|e| e.raw_os_error()), Err(Some(libc::ESRCH)));
+    }
+
+    #[test]
+    fn a_stopped_child_reads_as_stopped_with_its_start_time() {
+        /// Our own child, continued and killed however the test ends: a failed assertion between
+        /// the SIGSTOP and the SIGCONT never leaves it stopped.
+        struct Child(std::process::Child);
+
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = signal(self.0.id() as i32, libc::SIGCONT);
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        // Our own child only: stopped and continued by pid, then killed.
+        let child = Child(std::process::Command::new("/bin/sleep").arg("30").spawn().expect("spawn sleep"));
+        let pid = child.0.id() as i32;
+        let row = park_row(pid).expect("row");
+        assert_eq!((row.pid, row.ppid, row.stopped), (pid, std::process::id() as i32, false));
+        let task = task(pid).expect("task");
+        assert_eq!((row.start.s, row.start.us), (task.start_s, task.start_us));
+        park_signal(pid, sim_core::park::Signal::Stop).expect("SIGSTOP");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !park_row(pid).expect("row").stopped && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(park_row(pid).expect("row").stopped, "SSTOP after SIGSTOP");
+        assert!(park_table().iter().any(|r| r.pid == pid && r.stopped));
+        park_signal(pid, sim_core::park::Signal::Cont).expect("SIGCONT");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while park_row(pid).expect("row").stopped && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!park_row(pid).expect("row").stopped, "running after SIGCONT");
+        drop(child);
+        // A pid no process has (above the kernel's PID_MAX): ESRCH.
+        assert_eq!(park_signal(i32::MAX, sim_core::park::Signal::Cont), Err(sim_core::park::SignalError::Gone));
     }
 
     #[test]

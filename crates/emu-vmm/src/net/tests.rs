@@ -407,6 +407,17 @@ fn flow_caps_leave_the_rest_of_emu_its_descriptors() {
 }
 
 #[test]
+fn two_nats_share_what_one_would_take() {
+    // eth0's and Wi-Fi's together leave emu its reserve, at the default soft limit and at emu's.
+    for fds in [256, 10240] {
+        let each = Limits::for_fds_shared(fds, 2);
+        assert!(2 * (each.tcp + each.udp + each.ping) as u64 + RESERVED_FDS <= fds, "{fds}: {each:?}");
+    }
+    assert_eq!(Limits::for_fds_shared(10240, 1), Limits::for_fds(10240));
+    assert_eq!(Limits::for_fds_shared(10240, 0), Limits::for_fds(10240), "zero ways is one");
+}
+
+#[test]
 fn a_syn_past_the_tcp_cap_is_reset() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
@@ -980,16 +991,23 @@ fn control_frames_past_a_full_queue_hold_a_bounded_reserve_and_bulk_is_still_ref
         n.transmit(&arp_request(GW));
     }
     settle();
-    // Let the guest drain for a while: replies queued behind the bulk arrive in time.
+    // Drain until the first reply comes out from behind the bulk (about 2 s at 14.4 kbit/s: the
+    // two full frames ahead of it), then a moment more. Draining the whole reserve would take
+    // 13 s at this rate (#795); how many replies the reserve takes is `shape`'s
+    // `control_frames_use_a_bounded_reserve_when_bulk_finds_the_queue_full`.
     let (mut arp, mut bulk) = (0, 0);
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut more = None;
+    while more.is_none_or(|t| Instant::now() < t) && Instant::now() < deadline {
         while let Some(f) = n.receive() {
             if is_arp_reply(&f) {
                 arp += 1;
             } else {
                 bulk += 1;
             }
+        }
+        if arp > 0 && more.is_none() {
+            more = Some(Instant::now() + Duration::from_millis(200));
         }
         std::thread::sleep(Duration::from_millis(5));
     }

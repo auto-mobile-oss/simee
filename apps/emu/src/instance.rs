@@ -4,13 +4,13 @@
 //! touched, so the same AVD keeps working with both. What a boot involves is decided first, with
 //! no side effects, as a [`BootPlan`] (`emu -avd NAME -dry-run` prints it on any host); the
 //! [`Instance`] that creates the disks and runs the plan exists only on Apple silicon.
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 use std::fs::File;
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 use anyhow::{Context, Result, bail};
 use emu_avd::{Avd, BootConfig};
 use emu_vmm::layout::slots;
@@ -19,7 +19,7 @@ use sim_core::platform::{AndroidOs, SubPlatform};
 
 use crate::args::Opts;
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 const CACHE_BYTES: u64 = 66 << 20;
 
 /// Kernel arguments the stock board passes for ranchu images.
@@ -79,7 +79,7 @@ fn follows_rotation(avd: &Avd) -> bool {
 /// Whether the guest may turn its display without emu knowing: a display that turns on an image
 /// whose rotation emu doesn't follow ([`follows_rotation`]). Frames and touches stay in panel
 /// space there, and the console's `rotation` answers `unknown` rather than a turn it never read.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 pub fn rotation_unknown(avd: &Avd) -> bool {
     sim_core::rotation::turns(avd.profile().kind.form_factor) && !follows_rotation(avd)
 }
@@ -98,7 +98,7 @@ fn logcat_filter(avd: &Avd, opts: &Opts) -> String {
     if guest == parsed { user.to_owned() } else { guest.spec() }
 }
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 pub struct Instance {
     avd: Avd,
     /// Console port (the `emulator-<port>` serial); adb listens on port + 1.
@@ -125,6 +125,10 @@ pub struct Instance {
     pub xr: Option<std::sync::Arc<emu_vmm::pipe::xr::Xr>>,
     /// The vehicle HAL channel, for Automotive images only (as stock).
     pub car: Option<std::sync::Arc<emu_vmm::pipe::car::Car>>,
+    /// The virtio-balloon's handle (`-balloon`), shared by the machine and the console's
+    /// `memory`: its size and target and the guest's statistics. Only a hypervisor boot has the
+    /// device; software mode leaves it out.
+    pub balloon: Option<std::sync::Arc<emu_vmm::virtio::balloon::Control>>,
     /// The adb port, bound for the life of the process so a guest reset reboots on it.
     adb: std::sync::Arc<emu_vmm::pipe::adb::AdbListener>,
     _lock: Option<File>,
@@ -136,8 +140,17 @@ pub struct Instance {
     pub logcat: Option<emu_vmm::virtio::console::Spool>,
 }
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 impl Instance {
+    /// Writes out what emu's logs still hold in this process: logcat's queue ([`flush_output`]),
+    /// stdout and stderr (`emu.log` when a launcher redirects them, the kernel's lines with
+    /// `-show-kernel`) and `console.log`. The process exits without flushing them
+    /// (`emu_hvf::host::exit_now`), so this runs first.
+    pub fn flush_logs(&self) {
+        flush_output(self.logcat.as_ref(), false);
+        let _ = (&self.console_log).flush();
+    }
+
     pub fn prepare(avd: &Avd, opts: &Opts) -> Result<Instance> {
         let dir = emu_avd::state_dir(&avd.dir);
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -192,7 +205,12 @@ impl Instance {
                 let claim = claim_port(&lock_dir, p).with_context(|| format!("console port {p} {}", emu_avd::PORT_TAKEN))?;
                 (p, claim)
             }
-            None => pick_port(&lock_dir, PORTS, port_free).context("no free console/adb port pair in 5554..5682")?,
+            None => {
+                let range = emu_avd::emu_ports().map_err(|e| anyhow::anyhow!(e))?;
+                pick_port(&lock_dir, range.clone(), port_free).with_context(|| {
+                    format!("no free console/adb port pair in {}..{} ({} sets the range)", range.start(), range.end(), emu_avd::PORTS_VAR)
+                })?
+            }
         };
         // Opened once per process, not per boot: a guest reset (a panic's reboot) keeps what
         // the boot before it wrote, panic text included.
@@ -200,8 +218,13 @@ impl Instance {
             File::create(dir.join("console.log")).with_context(|| format!("creating {}", dir.join("console.log").display()))?;
         let adb_port = console_port + 1;
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
-        let gpu_lib64 = renderer(avd, opts);
-        if gpu_lib64.is_none() && !gpu_off(opts) {
+        // The KVM backend builds its machine without the renderer so far: there the boot has no
+        // host graphics.
+        let gpu_lib64 = if cfg!(boots) { renderer(avd, opts) } else { None };
+        if cfg!(hv_kvm) && !gpu_off(opts) {
+            eprintln!("emu: no host GPU renderer on this host yet; booting without graphics");
+        }
+        if cfg!(boots) && gpu_lib64.is_none() && !gpu_off(opts) {
             eprintln!(
                 "emu: no gfxstream renderer in the SDK (emulator/lib64 or simee/renderer); booting without graphics \
                  (install it with emu -provision-renderer)"
@@ -212,7 +235,7 @@ impl Instance {
         {
             eprintln!("emu: gfxstream renderer from {}", lib64.display());
         }
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        #[cfg(hv_hvf)]
         if let Some(lib64) = &gpu_lib64
             && let Some(emulator_dir) = lib64.parent()
         {
@@ -269,7 +292,16 @@ impl Instance {
                 eprintln!("{n}");
             }
         }
+        // `-sensors-on-change` relies on the HAL replaying continuous sensors (API 31+).
+        let (sensor_feed, notice) = emu_vmm::pipe::sensors::Feed::for_image(opts.sensors_on_change, avd.api_level());
+        if let Some(n) = notice {
+            eprintln!("{n}");
+        }
         let display = gpu_lib64.as_ref().map(|_| std::sync::Arc::new(emu_vmm::display::FrameStore::default()));
+        // The frame monitor's long frames are judged against the panel the guest paces to.
+        if let Some(d) = &display {
+            d.set_vsync_hz(f64::from(avd.vsync_hz()));
+        }
         let watch = display.clone().filter(|_| follows_rotation(avd));
         let logcat =
             logcat_sink(opts, watch).with_context(|| format!("opening -logcat-output {}", opts.logcat_output.as_deref().unwrap_or("")))?;
@@ -279,7 +311,7 @@ impl Instance {
             display,
             gpu_lib64,
             inputs: Default::default(),
-            sensors: std::sync::Arc::new(emu_vmm::pipe::sensors::Sensors::new(avd.sensor_mask())),
+            sensors: std::sync::Arc::new(emu_vmm::pipe::sensors::Sensors::new(avd.sensor_mask()).with_feed(sensor_feed)),
             clipboard: Default::default(),
             fingerprint: Default::default(),
             gps: Default::default(),
@@ -289,6 +321,7 @@ impl Instance {
             audio_tap: Default::default(),
             xr: is_xr(avd).then(Default::default),
             car: avd.is_car().then(Default::default),
+            balloon: (cfg!(hv) && opts.balloon).then(Default::default),
             adb: std::sync::Arc::new(adb),
             _lock: lock,
             _port_claim: port_claim,
@@ -298,11 +331,17 @@ impl Instance {
     }
 
     pub fn plan(&self, opts: &Opts) -> BootPlan {
-        BootPlan::new(&self.avd, opts, self.gpu_lib64.clone())
+        let mut plan = BootPlan::new(&self.avd, opts, self.gpu_lib64.clone());
+        for (k, v) in &mut plan.boot_props {
+            if k == WIFI_MAC_PREFIX {
+                *v = self.console_port.to_string();
+            }
+        }
+        plan
     }
 
     /// The GPU this boot gets, if any (`emu_vmm::start_renderer` takes it early, `run` again).
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(hv)]
     pub fn gpu_spec(&self, opts: &Opts) -> Option<emu_vmm::GpuSpec> {
         self.gpu_lib64.as_ref().zip(self.display.as_ref()).map(|(lib64, display)| emu_vmm::GpuSpec {
             lib64: lib64.clone(),
@@ -319,7 +358,7 @@ impl Instance {
     }
 
     /// `launched`: when the process started, for `-verbose` launch timings.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(hv)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         let plan = self.plan(opts);
         if let Some(missing) = plan.missing().first() {
@@ -349,6 +388,7 @@ impl Instance {
             disks: plan.disks,
             disk_fsync: opts.disk_fsync,
             rng: true,
+            balloon: self.balloon.clone(),
             adb: Some(self.adb.clone()),
             gpu: self.gpu_spec(opts),
             boot_props: plan.boot_props,
@@ -365,6 +405,7 @@ impl Instance {
             telephony: self.telephony.clone(),
             network: self.network.clone(),
             net_segment: opts.net_segment.clone(),
+            wifi: plan.wifi,
             car: self.car.clone(),
             sound: plan.sound.then_some(emu_vmm::audio::Options {
                 output: !opts.no_audio,
@@ -399,7 +440,7 @@ impl Instance {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(soft)]
 impl Instance {
     /// Software mode's config (#55): the plan on QEMU's TCG with emu's devices
     /// (`emu_vmm::soft`). The renderer runs on SwiftShader: the SDK's lavapipe crashed in a render
@@ -475,13 +516,9 @@ impl Instance {
     }
 }
 
-/// Console ports stock and simee pick from (adb is each one + 1); stock's ceiling.
-#[cfg_attr(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))), allow(dead_code))]
-pub const PORTS: std::ops::RangeInclusive<u16> = 5554..=5682;
-
 /// Claims console port `port` for this process: its lock file, held until the returned file is
 /// dropped or the process exits. None when another simee instance holds it.
-#[cfg_attr(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 pub fn claim_port(dir: &Path, port: u16) -> Option<std::fs::File> {
     std::fs::create_dir_all(dir).ok()?;
     let f = std::fs::File::create(dir.join(format!("{port}.lock"))).ok()?;
@@ -493,7 +530,7 @@ pub fn claim_port(dir: &Path, port: u16) -> Option<std::fs::File> {
 /// probing a pair free and binding it (both picked the same pair, one then failed); the claim is
 /// taken before the probe and kept, so two simee instances never pick one pair. A stock
 /// emulator doesn't take claims, so the bind probe still keeps clear of the ones it holds.
-#[cfg_attr(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 pub fn pick_port(dir: &Path, range: std::ops::RangeInclusive<u16>, free: impl Fn(u16) -> bool) -> Option<(u16, std::fs::File)> {
     range.step_by(2).find_map(|p| {
         let claim = claim_port(dir, p)?;
@@ -501,12 +538,12 @@ pub fn pick_port(dir: &Path, range: std::ops::RangeInclusive<u16>, free: impl Fn
     })
 }
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 fn port_free(p: u16) -> bool {
     std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, p)).is_ok()
 }
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 /// Creates `image` as a sparse, empty ext4 filesystem of `size` bytes.
 fn create_userdata(image: &std::path::Path, size: u64) -> Result<()> {
     let mut uuid = [0u8; 16];
@@ -517,10 +554,10 @@ fn create_userdata(image: &std::path::Path, size: u64) -> Result<()> {
     emu_ext4::format(&file, size, "userdata", uuid).with_context(|| format!("formatting {} as ext4", image.display()))
 }
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 struct Tee<A, B>(A, B);
 
-#[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(boots)]
 impl<A: Write, B: Write> Write for Tee<A, B> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.write_all(buf)?;
@@ -542,13 +579,36 @@ pub const LOGCAT_ROTATE_BYTES: u64 = 4 << 20;
 /// page); beyond that output is dropped and counted rather than stalling the console worker.
 const LOGCAT_SPOOL_DEPTH: usize = 1024;
 
+/// How long an exit waits for logcat's writer to finish its queue ([`flush_output`]): a writer
+/// stuck on a pipe nobody reads doesn't hold the exit up longer.
+pub const LOGCAT_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Before an `_exit`: logcat's queued output written ([`LOGCAT_DRAIN_LIMIT`] at most; a tail it
+/// didn't reach is said on stderr), then stdout and stderr flushed. A writer that didn't catch up
+/// may be stuck inside a write to stdout (`-logcat` into a pipe nobody reads), holding its lock,
+/// so stdout is left as it is then: its own lines end in newlines, which already flushed them.
+/// A `forced` exit (the guest may still be logging) never flushes stdout: the writer can be
+/// stuck in a chunk sent after the drain looked, and a forced exit must not wait on that lock.
+#[cfg_attr(not(boots), allow(dead_code))]
+pub fn flush_output(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool) {
+    use std::io::Write as _;
+    if logcat.is_none_or(|spool| spool.drain(LOGCAT_DRAIN_LIMIT)) {
+        if !forced {
+            let _ = std::io::stdout().flush();
+        }
+    } else {
+        eprintln!("emu: logcat's output was still behind after {} ms; its queued tail is lost", LOGCAT_DRAIN_LIMIT.as_millis());
+    }
+    let _ = std::io::stderr().flush();
+}
+
 /// Where logcat's stream goes for this process: `-logcat-output`'s file (rotated), stdout with
 /// `-logcat` alone, and `watch`, the display that turns as the guest's log says it rotated
 /// ([`rotation_watch`]); nowhere without either. The user's output is behind a spool, which
 /// drops output when its writer falls behind; the watch reads every chunk inline, before the
 /// spool's queue, on the thread that hands it the guest's log (the console worker), so it never
 /// misses a rotation line.
-#[cfg_attr(not(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_arch = "x86_64"))), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 pub fn logcat_sink(
     opts: &Opts,
     watch: Option<std::sync::Arc<emu_vmm::display::FrameStore>>,
@@ -728,6 +788,8 @@ pub struct BootPlan {
     pub x86: bool,
     /// `-net-segment`: the second NIC on a link subnet (#539).
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    /// Wi-Fi (#836): the radio, its access point and the AP's NAT (see [`wifi`]).
+    pub wifi: bool,
 }
 
 impl BootPlan {
@@ -753,7 +815,7 @@ impl BootPlan {
             ramdisk: avd.ramdisk(),
             cmdline,
             bootconfig: BootConfig::new(),
-            boot_props: boot_props(avd),
+            boot_props: boot_props(avd, &opts.props),
             disks: vec![
                 disk(slots::SYSTEM, avd.system_image(), DiskMode::Ephemeral, "system"),
                 disk(slots::CACHE, dir.join("cache.img"), user_mode, "cache"),
@@ -775,8 +837,15 @@ impl BootPlan {
             pipe_gles: pipe_gles(avd),
             x86: avd.is_x86_64(),
             net_segment: opts.net_segment.clone(),
+            wifi: wifi(avd),
         };
-        let bc = bootconfig(avd, opts, plan.renderer.is_some());
+        let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
+        if plan.wifi {
+            // The guest's init.ranchu-net.sh creates its radio when both are set: the radio is
+            // 02:<prefix>:00:00:00, and stock's prefix is the console port (the instance sets it).
+            bc.set("androidboot.qemu.virtiowifi", "1");
+            plan.boot_props.push((WIFI_MAC_PREFIX.to_string(), opts.port.unwrap_or(5554).to_string()));
+        }
         if takes_bootconfig(avd) {
             plan.bootconfig = bc;
         } else {
@@ -844,6 +913,9 @@ impl BootPlan {
         if self.sound {
             out.push("virtio-snd");
         }
+        if self.wifi {
+            out.push("virtio-wifi (mac80211_hwsim; open AP \"AndroidWifi\", DHCP 10.0.2.16)");
+        }
         out.push(if self.x86 { "QEMU's pc board (8250 UART, RTC), CPU in TCG" } else { "goldfish battery, PL011, PL031" });
         out.extend(["qemud:sensors", "qemud:gps", "qemud:fingerprintlisten", "qemud:camera", "qemud:boot-properties", "clipboard"]);
         if self.xr {
@@ -897,6 +969,26 @@ impl std::fmt::Display for BootPlan {
         Ok(())
     }
 }
+
+/// Whether the guest gets Wi-Fi (#836): a virtio mac80211_hwsim radio, an open access point
+/// ("AndroidWifi") and its own NAT, as stock gives images that enable `VirtioWifi` (API 31 and
+/// later; older images' Wi-Fi is `virt_wifi` over the NIC, which simee doesn't offer). Off by
+/// default for now; `EMU_VIRTIO_WIFI=1` turns it on for such images, `0` keeps it off. Not in
+/// software mode, whose board is QEMU's.
+fn wifi(avd: &Avd) -> bool {
+    let wanted = match std::env::var("EMU_VIRTIO_WIFI").as_deref() {
+        Ok("1" | "on" | "yes") => true,
+        Ok("0" | "off" | "no") => false,
+        _ => WIFI_BY_DEFAULT,
+    };
+    wanted && !avd.is_x86_64() && takes_bootconfig(avd) && avd.image_feature("VirtioWifi").unwrap_or(false)
+}
+
+/// Wi-Fi without `EMU_VIRTIO_WIFI`.
+const WIFI_BY_DEFAULT: bool = false;
+
+/// The boot property `qemu-props` sets as `vendor.net.wifi_mac_prefix`.
+const WIFI_MAC_PREFIX: &str = "net.wifi_mac_prefix";
 
 /// The virtio-snd card, as stock adds it: for images that enable `VirtioSndCard` (phone, Wear,
 /// TV, XR from API 34; their ranchu audio HAL plays through ALSA card 0), and always for
@@ -997,19 +1089,19 @@ fn pipe_gles(avd: &Avd) -> bool {
 ///   the load forever under ANGLE's global lock, and every render thread stops behind it (#94).
 ///   Stock renders a headless first boot with ANGLE on SwiftShader too. Later boots (user data
 ///   exists) and API 30 run on Metal.
-/// - when the renderer runs without GL (`without_gl`, [`emu_vmm::runs_without_gl`]): nothing
+/// - when the renderer runs without GL (`without_gl`, `emu_vmm::runs_without_gl`): nothing
 ///   draws with the host's GLES then, but gfxstream still opens ANGLE's display at init and makes
 ///   one context, and on Metal that context waits for ANGLE's built-in shader library to compile:
 ///   about 4.3 s whenever Metal's shader cache misses (a new emu path, a macOS update, an evicted
 ///   cache), and the boot waits for the init (#70). On SwiftShader the display takes about 30 ms
 ///   and compiles nothing.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv_hvf), allow(dead_code))]
 fn host_angle(api: Option<u32>, first_boot: bool, without_gl: bool) -> Option<&'static str> {
     (without_gl || (first_boot && api == Some(29))).then_some("swiftshader")
 }
 
 /// What `-verbose` says when a boot runs on KosmicKrisp ([`host_gpu_icd`]).
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv_hvf), allow(dead_code))]
 const KOSMICKRISP_NOTICE: &str = "emu: API 35 draws its UI with Skia GL on the guest's ANGLE: host Vulkan is KosmicKrisp, \
      which compiles the pipelines MoltenVK refuses (#412; ANDROID_EMU_VK_ICD=moltenvk overrides)";
 
@@ -1028,7 +1120,7 @@ const KOSMICKRISP_NOTICE: &str = "emu: API 35 draws its UI with Skia GL on the g
 /// it (Wear OS 36) stays on MoltenVK until a device check shows KosmicKrisp draws it. See
 /// docs/research/api34-moltenvk.md.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv_hvf), allow(dead_code))]
 fn host_gpu_icd(avd: &Avd, egl: &str, kosmickrisp: bool, asked: Option<&str>) -> emu_gfxstream::Icd {
     let api_35 = avd.api_level() == Some(35);
     let ui_gl_on_angle = api_35 && egl == "angle" && takes_bootconfig(avd) && !AngleImage::of(avd).virtual_queue;
@@ -1038,7 +1130,7 @@ fn host_gpu_icd(avd: &Avd, egl: &str, kosmickrisp: bool, asked: Option<&str>) ->
 /// The driver a host-GPU boot runs: `picked` ([`host_gpu_icd`]), except that KosmicKrisp needs
 /// its probe (`kosmickrisp`, run only then) to pass; otherwise MoltenVK, with the notice saying
 /// why. An unclear probe (a timeout, a crash) isn't cached, so the next boot probes again.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(hv_hvf)]
 fn checked_host_icd(
     picked: emu_gfxstream::Icd,
     kosmickrisp: impl FnOnce() -> crate::vkprobe::Verdict,
@@ -1058,9 +1150,9 @@ fn checked_host_icd(
 }
 
 /// The guest draws with ANGLE on its Vulkan (an image that boots on bootconfig, its GLES ANGLE),
-/// so the renderer can run without GL ([`emu_vmm::GpuSpec::vulkan_only`]). Images without
+/// so the renderer can run without GL (`emu_vmm::GpuSpec::vulkan_only`). Images without
 /// bootconfig have no ANGLE: their GLES is the encoder, on the host's GL.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv_hvf), allow(dead_code))]
 fn guest_on_angle(avd: &Avd) -> bool {
     guest_egl(avd) == "angle" && takes_bootconfig(avd)
 }
@@ -1141,7 +1233,7 @@ const PROP_VALUE_MAX: usize = 91;
 
 /// The guest's GLES driver: `EMU_GUEST_EGL` if set, else [`default_egl`]. Under ANGLE no guest
 /// process uses the host's GL, so the renderer runs without it
-/// ([`emu_vmm::GpuSpec::vulkan_only`]).
+/// (`emu_vmm::GpuSpec::vulkan_only`).
 fn guest_egl(avd: &Avd) -> String {
     std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| default_egl(avd.api_level()).into())
 }
@@ -1214,21 +1306,28 @@ fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
 }
 
 /// Whether the renderer offers a graphics queue family with more than one queue
-/// (`VulkanVirtualQueue`, [`emu_vmm::GpuSpec::virtual_queue`]), which HWUI on Vulkan needs: only
+/// (`VulkanVirtualQueue`, `emu_vmm::GpuSpec::virtual_queue`), which HWUI on Vulkan needs: only
 /// when the guest is on ANGLE (so [`guest_graphics`] gives it `skiavk`) and its image
 /// advertises the feature.
-#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+#[cfg_attr(not(hv), allow(dead_code))]
 fn virtual_queue(egl: &str, image: AngleImage) -> bool {
     egl == "angle" && image.virtual_queue
 }
 
-/// What the stock host hands `qemu-props` at boot.
-fn boot_props(avd: &Avd) -> Vec<(String, String)> {
+/// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
+/// replaces an earlier entry of the same name in place, so the guest sees each name once.
+fn boot_props(avd: &Avd, extra: &[(String, String)]) -> Vec<(String, String)> {
     let mut props = avd.qemu_props();
     if let Ok(tz) = std::fs::read_link("/etc/localtime")
         && let Some(name) = tz.to_str().and_then(|s| s.split("zoneinfo/").nth(1))
     {
         props.push(("qemu.timezone".to_string(), name.to_string()));
+    }
+    for (k, v) in extra {
+        match props.iter_mut().find(|(name, _)| name == k) {
+            Some(entry) => entry.1 = v.clone(),
+            None => props.push((k.clone(), v.clone())),
+        }
     }
     props
 }
@@ -1466,7 +1565,7 @@ mod tests {
         assert_eq!(host_gpu_icd(&v, "emulation", true, None), MoltenVk);
     }
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(hv_hvf)]
     #[test]
     fn kosmickrisp_falls_back_to_moltenvk_unless_its_probe_passes() {
         use emu_gfxstream::Icd::{KosmicKrisp, MoltenVk};
@@ -1573,6 +1672,26 @@ mod tests {
     }
 
     #[test]
+    fn prop_flags_reach_qemu_props_after_the_avds_own() {
+        let s = sdk("props");
+        let avd = s.env.load("phone").expect("load");
+        let default = BootPlan::new(&avd, &Opts::default(), None).boot_props;
+        assert!(!default.iter().any(|(k, _)| k.starts_with("ro.surface_flinger.")), "off unless asked: {default:?}");
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let opts = Opts {
+            props: vec![pair("ro.surface_flinger.set_idle_timer_ms", "500"), pair("qemu.hw.mainkeys", "1"), pair("debug.sf.a", "b")],
+            ..Opts::default()
+        };
+        let props = BootPlan::new(&avd, &opts, None).boot_props;
+        // The AVD's entries keep their places; a -prop of the same name replaces the value there.
+        assert_eq!(props.len(), default.len() + 2, "{props:?}");
+        let at = |k: &str| props.iter().position(|(n, _)| n == k);
+        assert_eq!(at("qemu.hw.mainkeys"), default.iter().position(|(n, _)| n == "qemu.hw.mainkeys"));
+        assert!(props.contains(&pair("qemu.hw.mainkeys", "1")) && !props.contains(&pair("qemu.hw.mainkeys", "0")));
+        assert_eq!(&props[default.len()..], [pair("ro.surface_flinger.set_idle_timer_ms", "500"), pair("debug.sf.a", "b")]);
+    }
+
+    #[test]
     fn a_logcat_filter_too_long_for_the_property_shows_every_tag() {
         let fits = logcat_pipe_cmdline("ActivityManager:I *:S");
         assert!(fits.len() <= PROP_VALUE_MAX && fits.contains("ActivityManager:I,*:S"), "{fits}");
@@ -1610,7 +1729,7 @@ mod tests {
 
     /// A guest reset builds a new machine config; what the boot before it logged (a panic's
     /// text) stays in console.log and the logcat file.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(hv)]
     #[test]
     fn a_reset_keeps_the_logs_of_the_boot_before() {
         let s = sdk("reset-logs");
@@ -1660,6 +1779,21 @@ mod tests {
         drop(picked);
         assert_eq!(pick_port(&dir, 5600..=5682, |_| true).map(|(p, _)| p), Some(5600));
         assert!(pick_port(&dir, 5600..=5602, |_| false).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_configured_range_picks_its_lowest_free_pair_and_a_full_one_refuses() {
+        let dir = std::env::temp_dir().join(format!("emu-range-{}", std::process::id()));
+        let range = emu_avd::parse_ports("5700-5704").expect("range");
+        // A fake probe: the pair at 5700 is in use, so the lowest free even port is 5702.
+        let a = pick_port(&dir, range.clone(), |p| !(5700..=5701).contains(&p)).expect("a port");
+        assert_eq!(a.0, 5702);
+        let b = pick_port(&dir, range.clone(), |p| !(5700..=5701).contains(&p)).expect("a port");
+        assert_eq!(b.0, 5704, "5702 is claimed now");
+        assert!(pick_port(&dir, range.clone(), |p| !(5700..=5701).contains(&p)).is_none(), "the range is full");
+        drop((a, b));
+        assert_eq!(pick_port(&dir, range, |_| true).map(|(p, _)| p), Some(5700));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1803,6 +1937,50 @@ mod tests {
         );
         // A display that never turns is upright, not unknown.
         assert!(!rotation_unknown(&s.env.load("tv").expect("load")));
+    }
+
+    /// An exit writes out logcat's whole queue before `_exit` (#933): every line sent reaches
+    /// `-logcat-output`'s file by the time `flush_output` returns.
+    #[test]
+    fn flushing_before_an_exit_writes_logcats_queued_tail() {
+        let dir = std::env::temp_dir().join(format!("emu-logcat-drain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("logcat.txt");
+        let opts = Opts { logcat_output: Some(path.display().to_string()), ..Opts::default() };
+        let spool = logcat_sink(&opts, None).expect("sink").expect("a writer");
+        let mut want = String::new();
+        for i in 0..(LOGCAT_SPOOL_DEPTH / 2) {
+            let line = format!("11-26 09:58:57.210   642   680 I Tag: line {i}\n");
+            spool.send(line.as_bytes());
+            want.push_str(&line);
+        }
+        flush_output(Some(&spool), false);
+        assert_eq!(spool.dropped(), 0);
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A forced exit never waits on stdout's lock (#933): logcat's writer may hold it, stuck in a
+    /// write to a pipe nobody reads, on a chunk the drain didn't count.
+    #[test]
+    fn a_forced_flush_never_waits_on_stdouts_lock() {
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _held = std::io::stdout().lock();
+            locked.send(()).expect("locked");
+            let _ = released.recv();
+        });
+        is_locked.recv().expect("stdout locked");
+        let (done, is_done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            flush_output(None, true);
+            let _ = done.send(());
+        });
+        let returned = is_done.recv_timeout(std::time::Duration::from_secs(5));
+        drop(release);
+        holder.join().expect("holder");
+        assert!(returned.is_ok(), "the forced flush waited on stdout's lock");
     }
 
     /// The rotation watch reads the guest's log as it's sent, not behind the spool's queue (whose

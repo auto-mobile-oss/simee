@@ -162,21 +162,10 @@ pub enum Tls {
     SelfSigned { dir: Option<PathBuf>, names: Vec<String> },
 }
 
-/// simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on
-/// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere.
+/// simee's state directory: [`sim_api::state_dir`] (`$SIMEE_STATE_DIR`, else
+/// `~/Library/Application Support/simee` on macOS and `$XDG_STATE_HOME/simee` elsewhere).
 pub fn state_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("SIMEE_STATE_DIR").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        return home.map(|h| h.join("Library/Application Support/simee"));
-    }
-    std::env::var_os("XDG_STATE_HOME")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| home.map(|h| h.join(".local/state")))
-        .map(|d| d.join("simee"))
+    sim_api::state_dir()
 }
 
 /// The token file used when given none.
@@ -435,6 +424,12 @@ pub fn ensure_token_file(path: &Path) -> io::Result<()> {
     file.write_all(format!("{}\n", random_hex(32)?).as_bytes())?;
     eprintln!("simee mcp: wrote a new bearer token to {} (give it to clients as `Authorization: Bearer <token>`)", path.display());
     Ok(())
+}
+
+/// The tokens in a token file, checked as the server checks them (a regular file of your own that
+/// only you can read): what `simee mcp install --http` gives a client.
+pub fn read_token_file(path: &Path) -> io::Result<Vec<String>> {
+    read_tokens(path)
 }
 
 /// Opens a token file without following a link (and without waiting on a FIFO).
@@ -1271,6 +1266,75 @@ fn write_response(mut stream: impl Write, status: u16, headers: &[(&str, String)
     stream.flush()
 }
 
+/// What 2026-07-28 asks of a request that names its revision in `_meta`, beyond the body: the
+/// `MCP-Protocol-Version` and `Mcp-Method` headers, and `Mcp-Name` for a call, read or prompt,
+/// each present and equal to the body's value (an `Mcp-Name` in the Base64 sentinel form decoded
+/// first), else -32020; and `_meta`'s client capabilities, else -32602.
+fn check_modern(head: &Head, method: &str, params: &Value) -> Result<(), rpc::RpcError> {
+    let mismatch = |message: String| rpc::RpcError::new(rpc::HEADER_MISMATCH, message);
+    let named = rpc::requested_version(params).unwrap_or_default();
+    match head.header(VERSION_HEADER) {
+        None => return Err(mismatch(format!("the MCP-Protocol-Version header is required (the request's _meta names {named})"))),
+        Some(version) if version != named => {
+            return Err(mismatch(format!("Header mismatch: MCP-Protocol-Version is {version} but the request's _meta names {named}")));
+        }
+        Some(_) => {}
+    }
+    match head.header("mcp-method") {
+        None => return Err(mismatch(format!("the Mcp-Method header is required (`{method}`)"))),
+        Some(header) if header != method => {
+            return Err(mismatch(format!("Header mismatch: Mcp-Method header value '{header}' does not match body value '{method}'")));
+        }
+        Some(_) => {}
+    }
+    let source = match method {
+        "tools/call" | "prompts/get" => params.get("name"),
+        "resources/read" => params.get("uri"),
+        _ => None,
+    };
+    // A body without the value is the server's to refuse (-32602), as on stdio.
+    if let Some(expected) = source.and_then(Value::as_str) {
+        let Some(header) = head.header("mcp-name") else {
+            return Err(mismatch(format!("the Mcp-Name header is required for {method} (`{expected}`)")));
+        };
+        let decoded = decode_header_value(header).ok_or_else(|| mismatch(format!("the Mcp-Name header '{header}' is not valid Base64")))?;
+        if decoded != expected {
+            return Err(mismatch(format!("Header mismatch: Mcp-Name header value '{decoded}' does not match body value '{expected}'")));
+        }
+    }
+    rpc::client_capabilities(params).map(drop)
+}
+
+/// A mirrored header's value: as sent, or decoded from the `=?base64?…?=` sentinel form clients use
+/// for a value that isn't plain ASCII. `None` for a sentinel whose content isn't Base64 of UTF-8.
+fn decode_header_value(value: &str) -> Option<std::borrow::Cow<'_, str>> {
+    use base64::Engine as _;
+    match value.strip_prefix("=?base64?").and_then(|v| v.strip_suffix("?=")) {
+        None => Some(value.into()),
+        Some(encoded) => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+            String::from_utf8(bytes).ok().map(Into::into)
+        }
+    }
+}
+
+/// The status a current-revision request's error response goes out with: 404 for a method the
+/// server doesn't have, 400 for the protocol's own refusals (an unsupported version, a missing
+/// capability), 200 for anything else (a tool's or a resource's error is an answer).
+fn modern_status(response: &str) -> u16 {
+    // Only an error is read again: a result can be megabytes (a screenshot). The server writes keys
+    // sorted, so an error starts with `error` (tests/conformance.rs's 404 case pins this).
+    if !response.starts_with(r#"{"error":"#) {
+        return 200;
+    }
+    let code = serde_json::from_str::<Value>(response).ok().and_then(|v| v["error"]["code"].as_i64());
+    match code {
+        Some(rpc::METHOD_NOT_FOUND) => 404,
+        Some(rpc::HEADER_MISMATCH | rpc::MISSING_CAPABILITY | rpc::UNSUPPORTED_VERSION) => 400,
+        _ => 200,
+    }
+}
+
 fn error_body(code: i64, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": null, "error": {"code": code, "message": message}}).to_string()
 }
@@ -1555,18 +1619,21 @@ impl Exchange<'_> {
         let (method, params) = match &incoming {
             Incoming::Request { method, params, .. } | Incoming::Notification { method, params } => (method.as_str(), params),
         };
-        if let Some(version) = head.header(VERSION_HEADER) {
-            if version != MODERN && !LEGACY.contains(&version) {
-                let body = json!({"jsonrpc": "2.0", "id": null, "error": rpc::unsupported_version(version).to_json()}).to_string();
-                let _ = write_response(self.stream(), 400, &[], body.as_bytes(), true);
-                return false;
-            }
-            if let Some(named) = rpc::requested_version(params).filter(|v| *v != version) {
-                let message = format!("MCP-Protocol-Version is {version} but the request's _meta names {named}");
-                return self.fail(400, INVALID_REQUEST, &message, &[]);
-            }
+        if let Some(version) = head.header(VERSION_HEADER)
+            && version != MODERN
+            && !LEGACY.contains(&version)
+        {
+            let body = json!({"jsonrpc": "2.0", "id": null, "error": rpc::unsupported_version(version).to_json()}).to_string();
+            let _ = write_response(self.stream(), 400, &[], body.as_bytes(), true);
+            return false;
         }
         let is_request = matches!(incoming, Incoming::Request { .. });
+        // A request that names its revision in `_meta` is a current-revision one: its headers
+        // mirror the body and its `_meta` is complete, or it is refused before the server sees it.
+        let modern = is_request && rpc::requested_version(params).is_some();
+        if modern && let Err(error) = check_modern(head, method, params) {
+            return self.fail(400, error.code, &error.message, &[]);
+        }
         let mut created = None;
         let session = match head.header(SESSION_HEADER) {
             Some(id) => match self.shared.session(id, principal) {
@@ -1624,7 +1691,7 @@ impl Exchange<'_> {
                 }
                 server.handle_line(&json!({"jsonrpc": "2.0", "id": key, "method": method, "params": params}).to_string());
                 let headers: Vec<(&str, String)> = created.into_iter().map(|id| ("Mcp-Session-Id", id)).collect();
-                let keep = self.answer(&rx, &server, &key, &headers, running);
+                let keep = self.answer(&rx, &server, &key, &headers, running, modern);
                 self.shared.router.forget(&key);
                 if let Some(s) = &session {
                     let mut cancels = lock(&s.cancels);
@@ -1644,7 +1711,10 @@ impl Exchange<'_> {
     ///
     /// `running` ends before the response is written, so a client that has its answer sees the
     /// session idle and last used by this request: its next request, on any session, comes after.
-    fn answer(&self, rx: &NoteRx, server: &Server, key: &str, headers: &[(&str, String)], running: Option<InFlight>) -> bool {
+    ///
+    /// A current-revision (`modern`) request's error goes out with the status [`modern_status`]
+    /// gives it, and closes the connection as every 4xx does.
+    fn answer(&self, rx: &NoteRx, server: &Server, key: &str, headers: &[(&str, String)], running: Option<InFlight>, modern: bool) -> bool {
         let stream = self.stream();
         let streams = self.head.accepts("text/event-stream");
         let cancel = || {
@@ -1656,7 +1726,10 @@ impl Exchange<'_> {
                 Ok(Out::Response(line)) => {
                     drop(running);
                     return match &sse {
-                        None => write_response(stream, 200, headers, line.as_bytes(), false).is_ok(),
+                        None => {
+                            let status = if modern { modern_status(&line) } else { 200 };
+                            write_response(stream, status, headers, line.as_bytes(), status != 200).is_ok() && status == 200
+                        }
                         Some(sse) => sse.event(&line).and_then(|()| sse.end()).is_ok() && sse.chunked,
                     };
                 }

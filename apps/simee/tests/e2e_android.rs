@@ -57,3 +57,21 @@ fn input_commands_succeed() {
     ok(&["location", &avd, "37.33", "-122.03"]);
     assert!(ok(&["console", &avd, "ping"]).contains("I am alive"));
 }
+
+/// The guest's logcat over the API's `logs` stream, for the device by name: what `adb logcat`
+/// starts with (the device's last lines) comes back as lines, and a second read answers from the
+/// same stream. The stream stops by itself when nobody reads it.
+#[test]
+fn logs_stream_reads_the_guests_logcat() {
+    let Some(avd) = avd() else { return };
+    let mut session = sim_api::Session::default();
+    let mut read = || {
+        let params = serde_json::json!({"device": avd, "stream": true, "last": "1d", "lines": 50});
+        let lines = sim_api::call_method(&mut session, "logs", &params).expect("logs");
+        lines.as_array().expect("a list of lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect::<Vec<_>>()
+    };
+    let first = read();
+    assert!(!first.is_empty() && first.len() <= 50, "{first:?}");
+    assert!(first.iter().any(|l| l.contains(" I ") || l.contains(" W ") || l.contains(" E ")), "threadtime lines: {first:?}");
+    assert!(!read().is_empty());
+}

@@ -1,0 +1,482 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use sim_android::testing::{FakeAdb, FakeEmulator, fake_adb, fake_emulator};
+
+use super::*;
+use crate::methods::{Session, call};
+
+thread_local! {
+    /// The AVD the test on this thread made: each test has its own, so the records of one (kept in the
+    /// perf store, which tests share) are never another's.
+    static AVD: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// A session over a running AVD named for `tag` whose adb is the fake.
+fn session(tag: &str) -> (Session, PathBuf, FakeAdb, FakeEmulator) {
+    let name = format!("phone-{tag}");
+    AVD.with(|a| *a.borrow_mut() = name.clone());
+    let root = PathBuf::from("/tmp").join(format!("sa-mem-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+    std::fs::create_dir_all(&image).expect("image dir");
+    std::fs::write(image.join("system.img"), b"s").expect("system.img");
+    std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+    let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+    android.running_dir = Some(root.join("running"));
+    android.create(&name, "system-images;android-36;google_apis;x86_64", None).expect("create");
+    let adb = fake_adb(&android);
+    let emulator = fake_emulator(&android, &name);
+    (Session::with_android(android), root, adb, emulator)
+}
+
+fn run(s: &mut Session, method: &str, mut p: Value) -> Result<Value, String> {
+    p["device"] = json!(AVD.with(|a| a.borrow().clone()));
+    p["platform"] = json!("android");
+    call(s, method, &p)
+}
+
+/// A dump in the layout `hprof.cc` writes: two `com.example.Leaky` instances (class 8, 8 bytes of fields
+/// each), its 50 bytes of static overhead as ART writes them (a byte array with the class's id, low bit
+/// set) and a byte array of 100.
+fn hprof() -> Vec<u8> {
+    let mut out = b"JAVA PROFILE 1.0.3\0".to_vec();
+    out.extend(4u32.to_be_bytes());
+    out.extend(1_700_000_000_000u64.to_be_bytes());
+    let mut record = |tag: u8, body: &[u8]| {
+        out.push(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+    };
+    let name = b"com.example.Leaky";
+    record(0x01, &[&1u32.to_be_bytes()[..], name].concat());
+    record(0x02, &[&1u32.to_be_bytes()[..], &8u32.to_be_bytes(), &0u32.to_be_bytes(), &1u32.to_be_bytes()].concat());
+    let mut heap = Vec::new();
+    for _ in 0..2 {
+        heap.push(0x21);
+        heap.extend([&16u32.to_be_bytes()[..], &0u32.to_be_bytes(), &8u32.to_be_bytes(), &8u32.to_be_bytes(), &[0u8; 8]].concat());
+    }
+    for (id, n) in [(9u32, 50usize), (32, 100)] {
+        heap.push(0x23);
+        heap.extend([&id.to_be_bytes()[..], &0u32.to_be_bytes(), &(n as u32).to_be_bytes(), &[8u8], &vec![0u8; n]].concat());
+    }
+    record(0x1C, &heap);
+    record(0x2C, &[]);
+    out
+}
+
+fn records_of(name: &str) -> PathBuf {
+    super::store().expect("store").root().join("records").join(name)
+}
+
+fn device() -> String {
+    AVD.with(|a| a.borrow().clone())
+}
+
+#[test]
+fn help_says_which_platforms_have_each_memory_tool() {
+    let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+    let find = |m: &str| help.as_array().and_then(|a| a.iter().find(|x| x["method"] == m)).cloned();
+    for m in ["mem_leaks", "mem_heap", "mem_vmmap"] {
+        assert_eq!(find(m).expect(m)["platforms"], json!(["android", "ios"]), "{m}");
+    }
+    assert_eq!(find("mem_meminfo").expect("mem_meminfo")["platforms"], json!(["android"]));
+    assert_eq!(find("mem_history").expect("mem_history")["platforms"], json!(["ios"]));
+    // Listing and deleting dumps belong to the perf store's `perf_records`; no method of ours takes the names.
+    for m in ["heap_dump", "heap_dumps", "heap_dump_delete"] {
+        assert!(find(m).is_none(), "{m}");
+    }
+}
+
+#[test]
+fn mem_history_says_why_android_has_none() {
+    let (mut s, root, adb, _emulator) = session("history");
+    let err = run(&mut s, "mem_history", json!({"bundle_id": "com.example.app", "address": "0x1"})).expect_err("iOS only");
+    assert!(
+        err.starts_with("`mem_history` isn't available on Android devices (it works on iOS): it asks who allocated one address"),
+        "{err}"
+    );
+    assert!(err.contains("never both") && err.contains("mem_leaks"), "{err}");
+    assert!(adb.calls().is_empty(), "nothing ran on the device");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn options_are_checked_and_defaults_are_the_advertised_ones() {
+    let default = options("mem_heap", &json!({})).expect("defaults");
+    assert_eq!(
+        default,
+        Options { raw: false, timeout: Duration::from_secs(120), gc: true, details: true, limit: 500, timeout_ignored: false }
+    );
+    let given = options("mem_meminfo", &json!({"raw": true, "timeout_s": 5, "details": false})).expect("given");
+    assert_eq!((given.raw, given.timeout, given.details), (true, Duration::from_secs(5), false));
+    assert!(!options("mem_heap", &json!({"gc_first": false})).expect("gc").gc);
+    // What one platform doesn't read is accepted, so a client sends one call to both.
+    assert!(options("mem_leaks", &json!({"timeout_s": 300})).expect("leaks").timeout_ignored);
+    assert!(!options("mem_leaks", &json!({"timeout_s": 120})).expect("leaks").timeout_ignored, "the default is no request");
+    assert!(!options("mem_vmmap", &json!({"timeout_s": 300})).expect("vmmap").timeout_ignored);
+    assert!(options("mem_heap", &json!({"raw": true})).expect("raw").raw);
+    for (method, p, why) in [
+        ("mem_vmmap", json!({"timeout_s": 0}), "from 1 to 3600"),
+        ("mem_vmmap", json!({"timeout_s": 99999}), "from 1 to 3600"),
+        ("mem_vmmap", json!({"timeout_s": "soon"}), "whole number"),
+        ("mem_heap", json!({"limit": 0}), "`limit`"),
+        ("mem_heap", json!({"gc_first": "yes"}), "true or false"),
+    ] {
+        let e = options(method, &p).expect_err(why);
+        assert!(e.contains(why), "{method} {p}: {e}");
+    }
+}
+
+#[test]
+fn mem_vmmap_groups_the_apps_smaps_like_ios_regions() {
+    let (mut s, root, adb, _emulator) = session("vmmap");
+    let r = run(&mut s, "mem_vmmap", json!({"bundle_id": "com.example.app"})).expect("vmmap");
+    assert_eq!(
+        (r["pid"].as_i64(), r["process"].as_str(), r["package"].as_str()),
+        (Some(4321), Some("com.example.app"), Some("com.example.app"))
+    );
+    let regions = r["regions"].as_array().expect("regions");
+    let region = |n: &str| regions.iter().find(|x| x["region"] == n).unwrap_or_else(|| panic!("{n} in {regions:?}")).clone();
+    let art = region("art heap");
+    assert_eq!(
+        (art["virtual_bytes"].as_u64(), art["resident_bytes"].as_u64(), art["dirty_bytes"].as_u64()),
+        (Some(2048 << 10), Some(1900 << 10), Some(1900 << 10))
+    );
+    assert_eq!(
+        (art["swapped_bytes"].as_u64(), art["region_count"].as_u64(), art["pss_bytes"].as_u64()),
+        (Some(0), Some(1), Some(1900 << 10))
+    );
+    assert_eq!(region("native heap")["swapped_bytes"], 12 << 10);
+    assert_eq!(region(".so mmap")["private_clean_bytes"], 100 << 10);
+    assert_eq!(region(".apk mmap")["region_count"], 1);
+    assert_eq!(r["total"]["resident_bytes"], (1900 + 800 + 600 + 16) << 10);
+    assert_eq!(r["total"]["region_count"], 4);
+    assert!(r["total"].get("region").is_none());
+    assert_eq!(r["rollup"]["pss_anon_bytes"], 2700 << 10);
+    assert!(r.get("raw").is_none());
+    assert!(art.get("volatile_bytes").is_none() && r.get("malloc_zones").is_none());
+    let raw = run(&mut s, "mem_vmmap", json!({"pid": 4321, "raw": true})).expect("raw");
+    assert!(raw["raw"].as_str().is_some_and(|t| t.contains("[anon:scudo:primary]")));
+    assert!(adb.calls().iter().any(|c| c.starts_with("shell f=/proc/4321;")));
+    assert!(run(&mut s, "mem_vmmap", json!({"pid": 31337})).is_err_and(|e| e.contains("not a process")));
+    assert!(run(&mut s, "mem_vmmap", json!({"bundle_id": "com.missing.app"})).is_err_and(|e| e.contains("launch it first")));
+    assert!(run(&mut s, "mem_vmmap", json!({})).is_err_and(|e| e.contains("`bundle_id` or `pid`")));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn mem_vmmap_without_root_names_what_would_allow_it() {
+    let (mut s, root, adb, _emulator) = session("vmmap-noroot");
+    adb.image("noroot");
+    let e = run(&mut s, "mem_vmmap", json!({"pid": 4321})).expect_err("no su");
+    assert!(e.contains("ro.debuggable=0") && e.contains("google_apis") && e.contains("mem_meminfo"), "{e}");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn mem_meminfo_answers_categories_and_object_counts() {
+    let (mut s, root, adb, _emulator) = session("meminfo");
+    let r = run(&mut s, "mem_meminfo", json!({"bundle_id": "com.example.app"})).expect("meminfo");
+    assert_eq!(r["total_pss_bytes"], 46751 << 10);
+    let native = r["categories"].as_array().and_then(|c| c.iter().find(|x| x["name"] == "Native Heap")).expect("native");
+    assert_eq!((native["pss_bytes"].as_u64(), native["heap_alloc_bytes"].as_u64()), (Some(10468 << 10), Some(14462 << 10)));
+    assert_eq!(r["dalvik_details"].as_array().map(Vec::len), Some(2), "-d is the default");
+    assert_eq!(
+        (r["objects"]["views"].as_u64(), r["objects"]["view_root_impl"].as_u64(), r["objects"]["activities"].as_u64()),
+        (Some(90), Some(1), Some(1))
+    );
+    assert!(adb.calls().iter().any(|c| c == "shell dumpsys -t 120 meminfo -d 4321"), "{:?}", adb.calls());
+    let plain = run(&mut s, "mem_meminfo", json!({"pid": 4321, "details": false, "raw": true, "timeout_s": 15})).expect("plain");
+    assert!(plain.get("dalvik_details").is_none() && plain["raw"].as_str().is_some_and(|t| t.starts_with("Applications Memory Usage")));
+    assert!(adb.calls().iter().any(|c| c == "shell dumpsys -t 15 meminfo 4321"));
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn mem_leaks_lists_unreachable_allocations_in_ios_groups() {
+    let (mut s, root, adb, _emulator) = session("leaks");
+    let r = run(&mut s, "mem_leaks", json!({"bundle_id": "com.example.app"})).expect("leaks");
+    assert_eq!((r["leak_count"].as_u64(), r["leaked_bytes"].as_u64(), r["stacks"].as_bool()), (Some(2), Some(512), Some(false)));
+    let leaks = r["leaks"].as_array().expect("leaks");
+    assert_eq!(leaks.len(), 2);
+    assert_eq!((leaks[0]["count"].as_u64(), leaks[0]["bytes"].as_u64()), (Some(1), Some(320)));
+    assert_eq!(leaks[0]["instances"], json!([{"address": "0x71d37787d0", "size": 320}]));
+    assert_eq!(leaks[0]["stack"], json!([]));
+    // As on iOS, a group's count is its instances.
+    assert!(leaks.iter().all(|g| g["count"].as_u64() == g["instances"].as_array().map(|i| i.len() as u64)));
+    assert_eq!((r["truncated"].as_bool(), r["listed_count"].as_u64(), r["abi"].as_str()), (Some(false), Some(2), Some("arm64")));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("no allocation stacks") && n.contains("malloc_debug")), "{r}");
+    assert!(r.get("warnings").is_none());
+    assert!(adb.calls().iter().any(|c| c == "shell dumpsys -t 40 meminfo --unreachable 4321"));
+    let e = run(&mut s, "mem_leaks", json!({"pid": 4400})).expect_err("not debuggable");
+    assert!(e.contains("debuggable") && e.contains("profileable"), "{e}");
+    // `timeout_s` is accepted and ignored, and the answer says so.
+    let r = run(&mut s, "mem_leaks", json!({"pid": 4321, "timeout_s": 300})).expect("timeout_s");
+    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("timeout_s") && w.contains("30 s")), "{r}");
+    assert_eq!(r["leak_count"], 2);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn leaks_that_the_report_cut_off_are_marked_truncated_and_similar_ones_stay_apart() {
+    let t = Target { pid: 1, process: "p".into(), package: None };
+    let report = unreachable::parse(
+        " Unreachable memory\n  9000 bytes in 150 unreachable allocations\n  ABI: 'arm64'\n\n  64 bytes unreachable at 1a\n",
+    )
+    .expect("report");
+    let m = leaks(&t, &report);
+    assert_eq!((m["leak_count"].as_u64(), m["listed_count"].as_u64(), m["truncated"].as_bool()), (Some(150), Some(1), Some(true)));
+    assert!(m["note"].as_str().is_some_and(|n| n.contains("1 of the 150") && n.contains("100") && n.contains("AOSP")), "{m:?}");
+    let clean = unreachable::parse(" Unreachable memory\n  0 bytes in 0 unreachable allocations\n  ABI: 'arm64'\n\n").expect("report");
+    let m = leaks(&t, &clean);
+    assert!(m.get("note").is_none() && m["leaks"] == json!([]) && m["truncated"] == false);
+    // A leak the report folded others into (backtraces on): the group is the one allocation, the rest beside it.
+    let folded = unreachable::parse(
+        " Unreachable memory\n  300 bytes in 3 unreachable allocations\n  ABI: 'arm64'\n\n  100 bytes unreachable at 1a\n   and 200 similar unreachable bytes in 2 allocations\n",
+    )
+    .expect("report");
+    let m = leaks(&t, &folded);
+    let g = &m["leaks"][0];
+    assert_eq!(
+        (g["count"].as_u64(), g["bytes"].as_u64(), g["similar_count"].as_u64(), g["similar_bytes"].as_u64()),
+        (Some(1), Some(100), Some(2), Some(200))
+    );
+    assert_eq!((m["listed_count"].as_u64(), m["truncated"].as_bool()), (Some(3), Some(false)));
+}
+
+#[test]
+fn a_heap_dump_is_kept_as_a_record_and_mem_heap_reads_it() {
+    let (mut s, root, adb, _emulator) = session("heap");
+    adb.put("hprof.sample", &hprof());
+    let r = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app", "gc_first": false})).expect("heap");
+    assert_eq!((r["pid"].as_i64(), r["nodes"].as_u64(), r["zones"].as_u64()), (Some(4321), Some(3), Some(1)));
+    // ART's overhead array belongs to its class, so the byte arrays are the real ones.
+    assert_eq!(r["bytes"], 16 + 50 + 100);
+    let classes = r["classes"].as_array().expect("classes");
+    assert_eq!(
+        (classes[0]["class"].as_str(), classes[0]["count"].as_u64(), classes[0]["bytes"].as_u64()),
+        (Some("com.example.Leaky"), Some(2), Some(66))
+    );
+    assert_eq!(classes[0]["avg_bytes"], 33.0);
+    assert!(classes.iter().any(|c| c["class"] == "byte[]" && c["count"] == 1 && c["bytes"] == 100), "{classes:?}");
+    assert!(r.get("note").is_none() && r.get("raw").is_none());
+    // The record: the perf store's manifest fields, with the artifact's full path.
+    let rec = &r["record"];
+    let id = rec["id"].as_str().expect("id").to_owned();
+    assert!(id.starts_with("hprof-"), "{id}");
+    assert_eq!(
+        (rec["kind"].as_str(), rec["platform"].as_str(), rec["device"].as_str(), rec["app"].as_str()),
+        (Some("hprof"), Some("android"), Some(device().as_str()), Some("com.example.app"))
+    );
+    assert_eq!(
+        (rec["tool"].as_str(), rec["format"].as_str(), rec["open_with"].as_str()),
+        (Some("am dumpheap"), Some("hprof"), Some("android-studio"))
+    );
+    assert!(rec["t0"].as_i64().is_some_and(|t| t > 1_700_000_000_000) && rec["t1"].as_i64() >= rec["t0"].as_i64());
+    assert_eq!(
+        (rec["summary"]["pid"].as_i64(), rec["summary"]["process"].as_str(), rec["summary"]["gc_first"].as_bool()),
+        (Some(4321), Some("com.example.app"), Some(false))
+    );
+    assert_eq!((rec["summary"]["hprof_version"].as_str(), rec["summary"]["id_size"].as_u64()), (Some("JAVA PROFILE 1.0.3"), Some(4)));
+    let path = PathBuf::from(rec["path"].as_str().expect("path"));
+    let dir = records_of(&device()).join(&id);
+    assert_eq!(path, dir.join(rec["file"].as_str().expect("file")));
+    assert!(dir.join("manifest.json").is_file() && path.is_file());
+    assert_eq!(std::fs::metadata(&path).expect("hprof").len(), hprof().len() as u64);
+    assert!(rec["bytes"].as_u64().is_some_and(|b| b > hprof().len() as u64), "the directory's size");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&path), mode(&dir.join("manifest.json"))), (0o700, 0o600, 0o600));
+    }
+    assert!(adb.calls().iter().any(|c| c.starts_with("shell am dumpheap 4321 /data/local/tmp/simee-4321-")), "no -g with gc_first false");
+    // Read again with no device call, raw being the manifest.
+    let before = adb.calls().len();
+    let again = run(&mut s, "mem_heap", json!({"record": id, "limit": 1, "raw": true})).expect("kept");
+    assert_eq!(adb.calls().len(), before);
+    assert_eq!(again["classes"].as_array().map(Vec::len), Some(1));
+    assert_eq!((again["class_count"].as_u64(), again["nodes"].as_u64()), (Some(2), Some(3)));
+    assert!(again["note"].as_str().is_some_and(|n| n.contains("1 of 2 classes")), "{again}");
+    assert_eq!(
+        (again["pid"].as_i64(), again["process"].as_str(), again["package"].as_str()),
+        (Some(4321), Some("com.example.app"), Some("com.example.app"))
+    );
+    assert_eq!(again["record"], *rec);
+    assert!(again["raw"].as_str().is_some_and(|t| t.contains(&id) && t.contains("\"kind\": \"hprof\"")));
+    assert!(run(&mut s, "mem_heap", json!({"record": id, "pid": 4321})).is_err_and(|e| e.contains("not both")));
+    // `raw` of a new dump is what `am dumpheap` printed.
+    let raw = run(&mut s, "mem_heap", json!({"pid": 4321, "raw": true})).expect("raw");
+    assert!(raw["raw"].as_str().is_some_and(|t| t.contains("Waiting for dump to finish")), "{raw}");
+    assert!(adb.calls().iter().any(|c| c.starts_with("shell am dumpheap -g 4321 ")), "gc_first is the default");
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_record_that_isnt_there_or_isnt_ours_is_refused() {
+    let (mut s, root, adb, _emulator) = session("heap-record");
+    adb.put("hprof.sample", &hprof());
+    let id = run(&mut s, "mem_heap", json!({"pid": 4321})).expect("heap")["record"]["id"].as_str().expect("id").to_owned();
+    for bad in ["../x", "a b", "a/b"] {
+        assert!(run(&mut s, "mem_heap", json!({"record": bad})).is_err(), "{bad:?}");
+    }
+    assert!(
+        run(&mut s, "mem_heap", json!({"record": "hprof-1-abcdef"})).is_err_and(|e| e.contains("no record") && e.contains("perf_records"))
+    );
+    // The hprof removed by hand (as a prune of the perf store does): the record says so.
+    let path = PathBuf::from(run(&mut s, "mem_heap", json!({"record": id})).expect("kept")["record"]["path"].as_str().expect("path"));
+    std::fs::remove_file(&path).expect("rm");
+    assert!(run(&mut s, "mem_heap", json!({"record": id})).is_err_and(|e| e.contains("is gone")));
+    // A record of another kind or platform is not an Android hprof.
+    let records = super::store().expect("store").records();
+    let foreign = sim_core::perf::record::Records::new_id("memgraph", 5);
+    std::fs::write(records.create_dir(&device(), &foreign).expect("dir").join("x.memgraph"), b"graph").expect("write");
+    let manifest = sim_core::perf::record::Manifest {
+        id: foreign.clone(),
+        kind: "memgraph".into(),
+        device: device(),
+        platform: sim_core::platform::Platform::Ios,
+        app: None,
+        t0: 5,
+        t1: 6,
+        tool: "leaks".into(),
+        tool_version: None,
+        format: "memgraph".into(),
+        bytes: 0,
+        path: "x.memgraph".into(),
+        open_with: None,
+        summary: json!({}),
+    };
+    records.commit(manifest).expect("commit");
+    assert!(
+        run(&mut s, "mem_heap", json!({"record": foreign})).is_err_and(|e| e.contains("memgraph") && e.contains("not an Android hprof"))
+    );
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn refusals_leave_no_record_behind_and_say_what_aosp_says() {
+    let (mut s, root, adb, _emulator) = session("heap-refused");
+    let e = run(&mut s, "mem_heap", json!({"pid": 4400})).expect_err("not debuggable");
+    assert!(e.contains("isn't debuggable") && e.contains("Process not debuggable") && e.contains("userdebug"), "{e}");
+    // The record directory made for it went with it.
+    assert!(std::fs::read_dir(records_of(&device())).map_or(true, |d| d.count() == 0));
+    // A dump that never gets its end record (the app died while ART wrote it).
+    let mut half = hprof();
+    half.truncate(half.len() - 30);
+    adb.put("hprof.sample", &half);
+    let e = run(&mut s, "mem_heap", json!({"pid": 4321, "timeout_s": 1})).expect_err("truncated");
+    assert!(e.contains("didn't finish") && e.contains("no HEAP DUMP END record"), "{e}");
+    assert!(std::fs::read_dir(records_of(&device())).map_or(true, |d| d.count() == 0), "no record directory is left");
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_dump_still_being_written_is_waited_for_and_kept_whole() {
+    let (mut s, root, adb, _emulator) = session("heap-slow");
+    adb.put("hprof.sample", &hprof());
+    adb.put("slowdump", b"");
+    let r = run(&mut s, "mem_heap", json!({"pid": 4321})).expect("heap");
+    assert_eq!(r["nodes"], 3);
+    assert_eq!(r["record"]["summary"]["pid"], 4321);
+    let path = r["record"]["path"].as_str().expect("path");
+    assert_eq!(
+        std::fs::metadata(path).expect("file").len(),
+        hprof().len() as u64,
+        "the whole dump, not the half written when the command returned"
+    );
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn results_fit_their_output_schemas() {
+    let (mut s, root, adb, _emulator) = session("schemas");
+    adb.put("hprof.sample", &hprof());
+    let mut results = Vec::new();
+    for (method, p) in [
+        ("mem_vmmap", json!({"pid": 4321})),
+        ("mem_meminfo", json!({"pid": 4321})),
+        ("mem_leaks", json!({"pid": 4321})),
+        ("mem_heap", json!({"pid": 4321})),
+    ] {
+        results.push((method, run(&mut s, method, p).unwrap_or_else(|e| panic!("{method}: {e}"))));
+    }
+    let id = results[3].1["record"]["id"].as_str().expect("id").to_owned();
+    results.push(("mem_heap", run(&mut s, "mem_heap", json!({"record": id})).expect("kept")));
+    for (method, v) in &results {
+        let schema = crate::output_schema(method).unwrap_or_else(|| panic!("{method} has an output schema"));
+        assert_eq!(crate::methods::tests::misfit(&schema, v, method), None, "{method} returned {v}");
+    }
+    let schema = crate::output_schema("mem_heap").expect("schema");
+    assert!(crate::methods::tests::misfit(&schema, &json!({"pid": 1, "classes": [], "class_count": "x"}), "mem_heap").is_some());
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn the_perf_store_lists_and_deletes_what_mem_heap_keeps() {
+    use sim_core::perf::record::Filter;
+    let (mut s, root, adb, _emulator) = session("heap-perf");
+    adb.put("hprof.sample", &hprof());
+    let r = run(&mut s, "mem_heap", json!({"pid": 4321})).expect("heap");
+    let id = r["record"]["id"].as_str().expect("id").to_owned();
+    // `perf_records` is `Records::list`: the record is in the store's index with the manifest mem_heap answered.
+    let records = super::store().expect("store").records();
+    let listed = records.list(&Filter { kind: Some("hprof"), device: Some(&device()), ..Filter::default() }).expect("list");
+    assert_eq!(listed.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [id.as_str()]);
+    let m = &listed[0];
+    assert_eq!(
+        (m.platform, m.app.as_deref(), m.tool.as_str(), m.format.as_str()),
+        (sim_core::platform::Platform::Android, Some("com.example.app"), "am dumpheap", "hprof")
+    );
+    assert_eq!(records.artifact(m).expect("artifact").display().to_string(), r["record"]["path"].as_str().expect("path"));
+    // Deleting it there removes the hprof, and mem_heap says the record is gone.
+    assert!(records.delete(&id).expect("delete").is_some());
+    assert!(!PathBuf::from(r["record"]["path"].as_str().expect("path")).exists());
+    assert!(run(&mut s, "mem_heap", json!({"record": id})).is_err_and(|e| e.contains("no record")));
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_dump_the_disk_cant_hold_is_refused_with_where_and_what_to_do() {
+    let dir = PathBuf::from("/tmp").join(format!("sa-room-{}", std::process::id()));
+    let e = super::room(&dir, u64::MAX / 2, u64::MAX, 0).expect_err("no room");
+    assert!(e.contains("free where simee keeps records") && e.contains("SIMEE_PERF_DIR") && e.contains(&dir.display().to_string()), "{e}");
+    assert!(super::room(&dir, 1, u64::MAX, 0).is_ok(), "a root that doesn't exist yet is judged by its nearest parent");
+    // The headroom is kept free too.
+    assert!(super::room(&dir, u64::MAX / 4, u64::MAX, u64::MAX / 2).is_err());
+}
+
+#[test]
+fn a_dump_over_the_stores_record_budget_is_refused_before_it_is_pulled() {
+    use sim_core::perf::store::Store;
+    use sim_core::perf::tier::Retention;
+    // A store of its own, so the retention the other tests share isn't touched.
+    let (mut s, root, adb, _emulator) = session("heap-budget");
+    adb.put("hprof.sample", &hprof());
+    let own = Store::new(root.join("perf"));
+    own.set_retention(&Retention { records_gb: 1e-7, ..Retention::default() }).expect("retention");
+    let android = s.android.backend().clone();
+    let d = android.device(&device()).expect("device");
+    let e = super::heap(&android, &d, &json!({"pid": 4321}), &super::options("mem_heap", &json!({})).expect("options"), &own)
+        .expect_err("over budget");
+    assert!(e.contains("records_gb") && e.contains("perf_retention") && e.contains("deleted as it is added"), "{e}");
+    assert!(!adb.calls().iter().any(|c| c.starts_with("pull ")), "nothing was pulled");
+    assert!(std::fs::read_dir(own.root().join("records").join(device())).map_or(true, |d| d.count() == 0), "no record directory is left");
+    // The same dump under the default budget is kept.
+    own.set_retention(&Retention::default()).expect("retention");
+    let kept =
+        super::heap(&android, &d, &json!({"pid": 4321}), &super::options("mem_heap", &json!({})).expect("options"), &own).expect("kept");
+    assert_eq!(kept["record"]["kind"], "hprof");
+    // The budget is the store's `records_gb`, in bytes; a dump of exactly that fits.
+    assert!(super::room(&root, 100, 100, 0).is_ok() && super::room(&root, 101, 100, 0).is_err());
+    std::fs::remove_dir_all(root).ok();
+}

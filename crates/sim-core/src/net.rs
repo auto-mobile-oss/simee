@@ -5,7 +5,8 @@
 //! unstable), so code that must still compile on Windows names these types instead: std's own
 //! where they exist, and elsewhere stand-ins that can't be built. Every constructor there fails
 //! with [`std::io::ErrorKind::Unsupported`], so the first use says so, and the methods are
-//! unreachable because no value exists. A transport for Windows replaces the stand-ins.
+//! unreachable because no value exists. The device API doesn't use them on Windows: it has its own
+//! transport, a named pipe (`sim-api`'s `transport`); the display stream and the camera feeds still do.
 
 #[cfg(unix)]
 pub use std::os::unix::net::{Incoming, SocketAddr, UnixListener, UnixStream};

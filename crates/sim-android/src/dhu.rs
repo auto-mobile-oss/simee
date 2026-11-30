@@ -624,7 +624,8 @@ fn child_alive(pid: u32) -> Option<bool> {
     ours
 }
 
-/// Whether process `pid` is still running.
+/// Whether process `pid` is still running, by signal 0 (the tests' view; `alive` reads the process).
+#[cfg(all(test, unix))]
 fn pid_alive(pid: u32) -> bool {
     child_alive(pid).unwrap_or_else(|| {
         Process::new("kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
@@ -634,13 +635,14 @@ fn pid_alive(pid: u32) -> bool {
 /// Whether `p`'s DHU still runs: a child of this process that hasn't exited, or a live process
 /// with the recorded PID, the recorded start time (where the host reports one) and a command line
 /// that names the DHU. A PID reused by another program, or by a later DHU, is not it.
+///
+/// A process the host can read the command line of is alive: a gone PID and a zombie have none.
+/// So there is no `kill -0` here, which would spawn a process per probe for nothing the two
+/// reads below don't say.
 fn alive(p: &Projection) -> bool {
     use crate::listing::Host;
     if let Some(alive) = child_alive(p.pid) {
         return alive;
-    }
-    if !pid_alive(p.pid) {
-        return false;
     }
     let host = crate::host::Native;
     let pid = p.pid as i32;
@@ -721,7 +723,7 @@ fn recorded(dir: &Path) -> Option<Projection> {
     Projection::parse(&std::fs::read_to_string(state_path(dir)).ok()?)
 }
 
-/// The recorded projection in `dir` (`<avd>/simee`) when its DHU still runs ([`alive`]); a stale
+/// The recorded projection in `dir` (`<avd>/simee`) when its DHU still runs (`alive`); a stale
 /// record is `None`, and the next [`start`] or [`stop`] clears it.
 pub fn running(dir: &Path) -> Option<Projection> {
     recorded(dir).filter(alive)
@@ -779,7 +781,7 @@ fn forward(adb: &Adb) -> Result<u16, String> {
 }
 
 /// Starts the DHU `program` against the phone `adb` is bound to, with state in `dir`. One start
-/// or stop runs at a time per device ([`DeviceLock`]); a stale record is cleared first.
+/// or stop runs at a time per device (`DeviceLock`); a stale record is cleared first.
 pub fn start(program: &Path, adb: &Adb, dir: &Path, options: &Options) -> Result<Projection, String> {
     if cfg!(windows) {
         return Err(WINDOWS.into());
@@ -1359,6 +1361,47 @@ done
             std::fs::remove_dir_all(root).ok();
         }
 
+        /// A DHU this process didn't `start` (another simee process's) is alive while the host
+        /// reads its command line, with no signal-0 probe: once it exits it isn't, even as a zombie
+        /// that signal 0 still finds, and once reaped its PID is nothing.
+        #[test]
+        fn a_dhu_started_elsewhere_is_alive_by_its_command_line_until_it_exits() {
+            let (root, _, program, _, _) = fixture("elsewhere", FAKE_DHU);
+            let mut dhu = Process::new(&program).stdin(Stdio::piped()).spawn().expect("a DHU");
+            let pid = dhu.id();
+            assert_eq!(child_alive(pid), None, "not one of start()'s children");
+            let record = |started| Projection {
+                pid,
+                serial: "emulator-5556".into(),
+                forward_port: 40001,
+                config: Config::default(),
+                headless: false,
+                started,
+            };
+            let args = || crate::listing::Host::args(&crate::host::Native, pid as i32);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !alive(&record(None)) {
+                assert!(Instant::now() < deadline, "a process named desktop-head-unit is it: args {:?}", args());
+                sleep(Duration::from_millis(10));
+            }
+            let started = start_time(pid);
+            assert!(alive(&record(started)), "with its start time too: start {started:?}, args {:?}", args());
+
+            // Killed, not yet reaped: a zombie answers signal 0 but has no command line.
+            dhu.kill().expect("kill");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while alive(&record(started)) {
+                assert!(Instant::now() < deadline, "an exited DHU isn't alive: args {:?}", args());
+                sleep(Duration::from_millis(10));
+            }
+            assert!(pid_alive(pid), "a zombie still answers signal 0, which is why alive doesn't ask it");
+            assert_eq!(args(), None, "a zombie has no command line");
+
+            dhu.wait().expect("reap");
+            assert!(!alive(&record(started)), "a reaped PID is nothing");
+            std::fs::remove_dir_all(root).ok();
+        }
+
         #[test]
         fn a_stale_record_is_cleared_and_a_reused_pid_is_never_signalled() {
             let (root, adb, program, dir, fake) = fixture("stale", FAKE_DHU);
@@ -1400,15 +1443,41 @@ done
 
             // A DHU with the PID but another start time is a later process, not the recorded one.
             let mut later = Process::new(&program).stdin(Stdio::piped()).spawn().expect("a DHU");
+            let pid = later.id();
+            let named = || crate::listing::Host::args(&crate::host::Native, pid as i32).filter(|a| a.contains("desktop-head-unit"));
+            // Its identity (start time and command line) is settled once the command line names the
+            // DHU and both read the same twice: between fork and exec the child still has this
+            // process's arguments, and on macOS the two come from separate kernel calls.
+            let identity = || (start_time(pid), named());
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !crate::listing::Host::args(&crate::host::Native, later.id() as i32).is_some_and(|a| a.contains("desktop-head-unit"))
-                && Instant::now() < deadline
-            {
+            let mut seen = identity();
+            let settled = loop {
                 sleep(Duration::from_millis(10));
-            }
-            if let Some(t) = start_time(later.id()) {
-                assert!(alive(&stale(later.id(), Some(t))), "the same PID and start time is it");
-                std::fs::write(dir.join("dhu.state"), stale(later.id(), Some(t + 1)).render()).expect("state");
+                let now = identity();
+                if now.1.is_some() && now == seen {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
+                seen = now;
+            };
+            if let Some(t) = seen.0 {
+                let record = stale(pid, Some(t));
+                // Waits for it, bounded, and says which of the reads said no.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !alive(&record) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the same PID and start time is it (identity settled: {settled}): child {:?}, signal 0 {}, start {:?} (recorded {t}), args {:?}",
+                        child_alive(pid),
+                        pid_alive(pid),
+                        start_time(pid),
+                        crate::listing::Host::args(&crate::host::Native, pid as i32),
+                    );
+                    sleep(Duration::from_millis(10));
+                }
+                std::fs::write(dir.join("dhu.state"), stale(pid, Some(t + 1)).render()).expect("state");
                 assert_eq!(running(&dir), None);
                 assert!(!stop(&dir, Some(&adb), Duration::from_secs(1)).expect("clears").was_running);
                 assert!(later.try_wait().expect("wait").is_none(), "the later DHU wasn't signalled");
