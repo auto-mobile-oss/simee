@@ -3,8 +3,8 @@
 //!
 //! A plan is the candidates one set of options yields, in the order they run (least destructive
 //! first). Its token is a hash of the options and of what each candidate is and where it is (not
-//! of sizes or ages, which drift), so `dry_run: false` with a token runs only when a fresh plan
-//! from the same options names exactly the candidates that were reviewed; anything else re-plans
+//! of sizes or ages, which drift), so `dry_run: false` with a token runs the candidates that were reviewed (the plan saved
+//! under that token, which must hash to it) and never others; a token nothing matches re-plans
 //! and runs nothing.
 
 use std::fmt::Write;

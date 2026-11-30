@@ -50,8 +50,8 @@ pub enum ToolingCmd {
     /// the candidates (unused system images, old renderer revisions, rollback copies past 7 days,
     /// stale partial downloads and stages, goldens of a missing image; `--compact` adds holes
     /// punched in idle images), what is kept and why, and a plan token. `clean --plan-token T`
-    /// runs that plan only if a fresh plan still matches it, checking each item again right before
-    /// it is touched, and asks first (`--yes` answers). Devices (AVDs) go only by name
+    /// runs that reviewed plan and no other, checking each item again right before it is touched,
+    /// and asks first (`--yes` answers). Devices (AVDs) go only by name
     /// (`--device`), or all at once with `--all-devices --yes-all-devices`. iOS is not built yet.
     Clean(CleanArgs),
 }
