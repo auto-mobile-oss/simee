@@ -460,7 +460,7 @@ jobs:
   # cache (release artifacts share nothing with the `ci` profile, and the desktop is its own
   # workspace). On a pull request it ends with `lint-test`'s lints and feature builds when it gets
   # to them before `lint-test` does (see that job's last steps). They read the `macos` cache entry
-  # `lint-test` saves on main, and save nothing. On the owner's Mac (when `changes` routed it
+  # `lint-test` saves on main, and save nothing. On the owner's Mac (when `mac-route` routed it
   # there) it skips rust-cache and builds in that runner's own target directory, as `lint-test`.
   emu-desktop:
     needs: [changes, mac-route]

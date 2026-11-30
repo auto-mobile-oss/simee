@@ -6,7 +6,7 @@ description: >-
   as a second check against routing mistakes; it is not a control against a pull request, which
   can edit this action. It then points everything the job writes away from the owner's: HOME,
   TMPDIR and simee's state under $RUNNER_TEMP, CARGO_HOME and CARGO_TARGET_DIR in a per-runner
-  directory outside the runner's work dir that keeps dependencies built between jobs, the owner's
+  directory under $RUNNER_WORKSPACE (simee-ci.noindex) that keeps dependencies built between jobs, the owner's
   rustup read-only, and Xcode chosen for this job only (DEVELOPER_DIR, never xcode-select).
   `cleanup` lists any process still running from the job's directories or its target directory,
   without signalling it (the runner stops what its job started), removes the job's home and
