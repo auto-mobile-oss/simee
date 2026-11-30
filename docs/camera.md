@@ -22,7 +22,7 @@ tried again after 0.5 s, doubling to 8 s.
 |---|---|---|
 | Host camera listing (`catalog::host_cameras`) | AVFoundation `AVCaptureDeviceDiscoverySession`: built-in, external, Continuity Camera, Desk View, and every CoreMediaIO camera extension | V4L2: every `/dev/video*` node that can capture, with `VIDIOC_QUERYCAP` and the format, size and interval enumerations |
 | Virtual camera marking | transport type `virt` (what camera extensions report), or a known name, maker or model (OBS, Camo, mmhmm, "virtual", …) | the v4l2loopback driver or bus (`platform:v4l2loopback-*`), the vivid and akvcam test drivers |
-| Capture from a host camera | `AVCaptureSession` with a BGRA video data output, in the format nearest the request, scaled to each request | V4L2 streaming (4 mmap buffers), YUYV, NV12, I420 and Motion JPEG to BGRA ([details](#capture-details)) |
+| Capture from a host camera | `AVCaptureSession` with a BGRA video data output, in the format nearest the request, scaled to each request | V4L2 streaming (4 mmap buffers), YUYV and Motion JPEG to BGRA, NV12 and I420 kept planar ([details](#capture-details)) |
 | Camera permission (`tcc::status`) | `authorizationStatusForMediaType:`, never prompts | none needed (`not-required`) |
 | Synthetic sources (`pattern:`, `qr:`, `text:`, `image:`, `solid:`) | all | all |
 | Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate: Motion JPEG and uncompressed RGB always, H.264 in a build with the `openh264` feature; the same player, upright, looped ([details](#capture-details)) |
@@ -127,8 +127,14 @@ simee camera link <B> --back device:<A>:0,600,1080,1080    # just the code
 
 ## Frames and capture
 
-Frames are BGRA, top row first, tightly packed, behind an `Arc`: a frame fanned out to several
-consumers, and a still repeated every tick, is never copied. A consumer that needs an IOSurface
+Frames are BGRA, top row first, tightly packed, or planar 4:2:0 (`Pixels::Yuv`: NV12 or I420
+with its matrix and range, from an NV12 or I420 webcam), behind an `Arc`: a frame fanned out to
+several consumers, and a still repeated every tick, is never copied. A planar frame is fitted to
+each subscriber's size as planes (nearest neighbour, each chroma sample from under its block's
+top-left pixel), and becomes BGRA only when a consumer calls `CameraFrame::bgra`: once per picture,
+shared by every holder. The Android camera HAL repacks a BT.601 limited-range planar frame into the
+guest's NV21, NV12, YV12 or YU12 without converting (`sim_core::yuv::from_planes`); its RGB32
+preview, the feed (BGRA on the wire) and the desktop's preview convert. A consumer that needs an IOSurface
 copies one in with `sim_coresim::videotoolbox::PixelBufferPool::fill`; this crate doesn't link
 VideoToolbox.
 
@@ -157,10 +163,11 @@ id share one):
 (`ENUM_FMT`/`FRAMESIZES`/`FRAMEINTERVALS`) and sets them with `S_FMT`/`G_FMT` and `S_PARM`. It
 then streams through 4 mmap buffers (`REQBUFS`, `QBUF`/`DQBUF` with `poll`, `STREAMON`/`OFF`).
 
-- YUYV, NV12, I420 (`YU12`; BT.601, limited range) and MJPEG become BGRA only when a subscriber
-  asks for a frame (the driver's colourspace field isn't read, so an HD camera that sends BT.709 shows
-  slightly off colours). Planar rows are read with the stride the driver reports (the Y plane's; I420's
-  chroma rows are half of it). Of formats of equal size and rate, YUYV is preferred, then NV12, I420
+- YUYV and MJPEG become BGRA when a subscriber asks for a frame; NV12 and I420 (`YU12`) are
+  copied into tight planes and stay planar. YUV is taken as BT.601, limited range (the driver's
+  colourspace field isn't read, so an HD camera that sends BT.709 shows slightly off colours).
+  Planar rows are read with the stride the driver reports (the Y plane's; I420's chroma rows are
+  half of it). Of formats of equal size and rate, YUYV is preferred, then NV12, I420
   and MJPEG. MJPEG frames that leave out the standard Huffman tables get them added.
 - Damaged frames are skipped.
 - A camera already in use (EBUSY) gives `Busy`. EACCES gives a permission error naming the `video`
@@ -538,10 +545,11 @@ Left of #335, each in an issue of its own:
   check](#live-check-2026-11-27), 1280x720 at 30 fps); the live check of hot-plug, and confirming
   that the device notifications arrive without a main run loop, are still to do (#681). Linux
   capture has only run against a fake V4L2 device (#683).
-- IOSurface-backed frames (macOS) and YUV frames that skip the BGRA round trip: every frame is BGRA
-  bytes. NV12, I420 and YUYV sources are converted to BGRA once, and the Android HAL converts that
-  back to the guest's NV21/NV12/YV12/YU12 (`sim_core::yuv`). Tracked in #679 (IOSurface) and #680
-  (planar frames).
+- IOSurface-backed frames (macOS): every macOS frame is BGRA bytes (#679). Planar frames (#680)
+  come only from Linux NV12 and I420 webcams; YUYV webcams, Linux H.264 `video:` files (I420 from
+  the decoder, turned upright as BGRA) and macOS cameras are still converted to BGRA at capture.
+  The CPU an NV12 webcam linked to an Android camera saves has only a host measurement against a
+  synthetic webcam (`scripts/bench/camera.sh`'s `hal` arms), not one on a real webcam and device.
 - `device:`: the optional `:warp` (a mild perspective and noise, like a camera pointed at a phone)
   isn't done. Not yet run on devices: the checks (a QR code on A, B's back camera linked to
   `device:<A>`, B's scanner fixture decodes it, Android to Android and iOS to iOS) are to do.

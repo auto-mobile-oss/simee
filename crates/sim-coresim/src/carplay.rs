@@ -39,6 +39,12 @@ const WAIT: Duration = Duration::from_secs(20);
 /// How long the screen stays off before CarPlay reconnects (less and iOS 26.5 may keep the old
 /// display and never render CarPlay).
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+/// How long the guest gets to add the car display after the mode's completion handler answers,
+/// before the caller creates the CarPlay HID service (#1024). The service reads its display from
+/// backboardd's display list (the second `CADisplay`) once, as it attaches: created first (the
+/// handler answers ~10 ms before backboardd adds `PurpleTVOut`), it has no display, and backboardd
+/// sends its touches to the main screen, which ignores them as from an unsupported service.
+const DISPLAY_SETTLE: Duration = Duration::from_secs(1);
 
 type ErrorBlock = Block<dyn Fn(*mut NSError)>;
 
@@ -203,8 +209,8 @@ fn enable_carplay(device: &AnyObject, on: bool) -> Result<()> {
 }
 
 /// Attaches (or detaches) the car display. The HID service for its touches is the caller's
-/// ([`crate::Hid::carplay_service`]), created after this and removed before detaching.
-/// `plan` is `None` to detach.
+/// ([`crate::Hid::carplay_service`]), created after this (which returns once the guest has the
+/// display) and removed before detaching. `plan` is `None` to detach.
 pub(crate) fn set_display(device: &AnyObject, data_path: &str, plan: Option<carplay::Plan>) -> Result<()> {
     let Some(plan) = plan else {
         return detach(device, data_path);
@@ -218,7 +224,9 @@ pub(crate) fn set_display(device: &AnyObject, data_path: &str, plan: Option<carp
             set_power(&screen.obj, false)?;
             std::thread::sleep(RECONNECT_DELAY);
         }
-        set_carplay_mode(&screen.obj, plan)
+        set_carplay_mode(&screen.obj, plan)?;
+        std::thread::sleep(DISPLAY_SETTLE);
+        Ok(())
     })();
     if attached.is_err() {
         // Undo what attach changed: the configuration survives a reboot, so a half attach

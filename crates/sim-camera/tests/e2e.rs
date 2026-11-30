@@ -93,7 +93,7 @@ impl Poster {
             let mut n = from;
             while !flag.load(Ordering::SeqCst) {
                 let tick = Tick { seq: n, pts: Duration::ZERO, wall: SystemTime::now() };
-                let bgra = card.frame(spec, tick).expect("card").bgra;
+                let bgra = card.frame(spec, tick).expect("card").bgra();
                 let rgba: Vec<u8> = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
                 screen.post(SCREEN.0, SCREEN.1, SCREEN, rgba);
                 n += 1;
@@ -164,7 +164,7 @@ struct Got {
 fn next(cam: &mut Camera) -> Got {
     let (header, bgra) = cam.reader.next(GUARD).unwrap_or_else(|e| panic!("{} camera: {e}", cam.name));
     let tick = Tick { seq: header.seq, pts: Duration::from_nanos(header.pts_ns), wall: SystemTime::UNIX_EPOCH };
-    Got { header, frame: CameraFrame { width: header.width, height: header.height, bgra: bgra.into(), tick } }
+    Got { header, frame: CameraFrame::new(header.width, header.height, bgra, tick) }
 }
 
 /// `n` frames of one generation in a row (skipping older generations still in flight), checking
@@ -234,11 +234,11 @@ fn shows(got: &Got, still: Option<&SourceSpec>) -> Shows {
     if let Some(still) = still {
         let spec = FrameSpec::new(got.frame.width, got.frame.height, 30).expect("spec");
         let want = synth::open(still).expect("still").frame(spec, Tick::start()).expect("frame");
-        if want.bgra == got.frame.bgra {
+        if want.bgra() == got.frame.bgra() {
             return Shows::Still;
         }
     }
-    if got.frame.bgra.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]) {
+    if got.frame.bgra().as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]) {
         return Shows::Black;
     }
     if !has_bars(&got.frame) {

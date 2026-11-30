@@ -864,6 +864,33 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
      `sys.boot_completed` (M3 Max, 2026-11-29, host load 17 to 27, no quiet gate, so not a
      `docs/benchmarks.md` row). Console `kill` and the guest's power-off still exit 0, SIGINT
      130, and none left the advertisement or `display.sock` behind.
+- **Teardown on a loaded host (#838): no stop came near 5 s.** Loaded-host smoke numbers, not a
+  `docs/benchmarks.md` row (no quiet gate): an API 35 google_apis phone (a throwaway AVD), the
+  release `emu -verbose`, stopped 5 s after `sys.boot_completed` with `kill -INT <pid>` or
+  `adb -s emulator-<port> emu kill`; M3 Max, 16 CPUs, macOS 26.6, 2026-11-30, with other lanes'
+  devices and builds running. A watcher polling every 2 ms (`kill -0 <pid>`, the
+  `pid_<pid>.ini` advertisement, `<avd>/simee/display.sock`) timed the stop to each one gone,
+  and emu's stderr was timestamped line by line.
+
+  | Host | Stop | Runs | Signal to process gone: min / median / max | 1-min load |
+  |---|---|---|---|---|
+  | quiet | SIGINT | 8 | 0.128 / 0.147 / 0.158 s | 4.5–7.4 |
+  | quiet | console `kill` | 8 | 0.139 / 0.146 / 0.163 s | 5.2–7.2 |
+  | 48 CPU spinners and other lanes | SIGINT | 6 | 0.136 / 0.152 / 0.182 s | 20–36 |
+  | 48 CPU spinners and other lanes | console `kill` | 6 | 0.146 / 0.165 / 0.196 s | 25–36 |
+
+  Where it goes: about 0.1 s from the signal to the machine down (vCPU joins, device release,
+  VM and RAM; no step over 250 ms, so `-verbose` printed none), about 1 ms to flush the logs and
+  remove the advertisement and `display.sock`, then 30–40 ms inside `_exit` (the kernel tearing
+  the process down). The logcat drain (#964) never waited and no run dropped logcat bytes. No
+  run went over 2 s, so there was no slow teardown to `sample`. An earlier 8 timed with a slow
+  shell poll (two Python starts per poll) read 0.34–1.46 s at load 9–38, but each saw the
+  advertisement, the socket and the process go in the same poll, and in the one with stderr
+  timestamps (1.46 s) the machine was down at 0.16 s: that tail is the poll, not emu. The 5 s
+  overrun #33 saw (1 stop in 18, during a farm benchmark) did not reproduce in 36 stops.
+  `-verbose` now also marks the orderly exit's own steps (flushing the logs, removing the
+  advertisement, removing the display socket), so a slow one is printed by name, and a stop
+  that overruns names it.
 - **Plain `fsync` for guest flushes.** `std`'s `sync_data` is `F_FULLFSYNC` on macOS, which
   drains the drive cache. It was 75% of the userdata disk thread's time, and APEX
   decompression on first boot took more than 270 s; with plain `fsync` it takes about 70 s.
