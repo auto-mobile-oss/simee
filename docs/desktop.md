@@ -945,7 +945,10 @@ its device on API lanes of its own, and the other panes say they're the main win
 by device. Its Logs pane on an Android device reads the guest's log on its own lane too
 ([Logs](#logs)). It is flat: the 3D device view stays in the main
 window. It is seamless like the main window: its toolbar floats in the window's top area beside
-the traffic lights, with no bar or line of its own, and its empty parts move the window.
+the traffic lights, with no bar or line of its own, and its empty parts move the window. A
+portrait phone's pop-out drags narrower than its toolbar (it keeps the device's shape down to 320
+points tall): the buttons that don't fit move to a … menu at the toolbar's end, the dimmed 3D
+toggle first and Pop Back In last.
 
 A popped device that stops, shut down from the resource panel, the CLI or a script, or an
 emulator that went away, lets go of its connection at once: the pop-out says the device stopped

@@ -44,7 +44,9 @@ use crate::keys::KeyAction;
 use crate::settings::WindowFrame;
 use crate::{Action, Input, State, android, icons, work};
 
-/// The narrowest pop-out: its toolbar still fits.
+/// The narrowest fitted pop-out, and the narrowest with no shape lock: its toolbar fits whole.
+/// A portrait phone's lock lets it narrower ([`min_size_for`]); its toolbar then overflows into
+/// its … menu ([`Bar`]).
 pub const MIN_W: f32 = 420.0;
 
 /// The widest a fitted pop-out gets, in points: a 13-inch laptop's display holds it whole.
@@ -343,6 +345,10 @@ pub struct Window {
     /// lanes of its own), and the sidebar as the hub last heard it.
     pub panel: crate::sidebar::Popout,
     pub menu: bool,
+    /// The toolbar's overflow menu (…) is open ([`Bar`]).
+    pub toolbar_menu: bool,
+    /// The width the toolbar's buttons and title last had, past its leading padding ([`Bar::of`]).
+    bar_room: Option<f32>,
     /// A tool that asks first, waiting on its answer ([`crate::palette::sheet`]).
     pub confirm: Option<crate::tools::Tool>,
     pub debug: crate::debug::Debug,
@@ -1003,6 +1009,169 @@ fn button(key: &str, glyph: &'static Icon, label: &str, action: Action, t: Theme
         .child(icon(glyph, 15.0).color(t.text))
 }
 
+/// One of the pop-out toolbar's buttons after its title: on the bar while there's room, else in
+/// its overflow menu (…, [`Bar`]).
+struct Tool {
+    key: String,
+    glyph: &'static Icon,
+    label: String,
+    press: Press,
+}
+
+/// What a toolbar button does.
+#[derive(Clone)]
+enum Press {
+    Action(Action),
+    /// Shows or hides the window's sidebar.
+    Sidebar,
+    /// Nothing: dimmed, with the reason.
+    Dimmed(&'static str),
+}
+
+/// A toolbar button and the gap before it, in points: the icon (15) and its padding (7 each
+/// side), and the toolbar's gap (8). The sidebar toggle (28) is a point narrower.
+const TOOL_W: f32 = 15.0 + 14.0 + 8.0;
+
+/// What the device title keeps of the toolbar before buttons go to the overflow menu: none, as
+/// at a phone's fitted width (the window's own title names the device too).
+const TITLE_MIN: f32 = 0.0;
+
+/// The pop-out toolbar's buttons (#850): a portrait phone's pop-out can be dragged narrower than
+/// the toolbar is wide, so the buttons that don't fit after the title go to an overflow menu (…)
+/// at the end instead of past the window's edge. Pop back in and the sidebar toggle stay longest,
+/// then the device's own buttons in order; the dimmed 3D toggle leaves first.
+struct Bar {
+    shown: Vec<Tool>,
+    more: Vec<Tool>,
+}
+
+impl Bar {
+    /// `room` is the width past the toolbar's leading padding (`None` before its first layout).
+    fn of(w: &Window, room: Option<f32>) -> Bar {
+        let Some(d) = &w.device else { return Bar { shown: Vec::new(), more: Vec::new() } };
+        let mut tools = Vec::new();
+        if !d.stopped() {
+            for c in controls(&d.info) {
+                tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), press: Press::Action(c.action) });
+            }
+            // The 3D toggle is there, dimmed with the reason, so the view stays discoverable: the
+            // scene's compositor draws only in the main window.
+            tools.push(Tool {
+                key: "view3d-button".into(),
+                glyph: &crate::view::CUBE,
+                label: crate::view::VIEW3D_LABEL.into(),
+                press: Press::Dimmed(FLAT),
+            });
+        }
+        tools.push(Tool {
+            key: "popin-button".into(),
+            glyph: &icons::RECENTS,
+            label: "Pop back in (⌘⇧O)".into(),
+            press: Press::Action(Action::PopIn(d.info.udid.clone())),
+        });
+        // The window's own sidebar (#662).
+        let title = if w.panel.open { "Hide Sidebar" } else { "Show Sidebar" };
+        tools.push(Tool { key: "popout-sidebar-toggle".into(), glyph: &icons::SIDEBAR_RIGHT, label: title.into(), press: Press::Sidebar });
+        let n = tools.len();
+        // The sidebar toggle is a point narrower than [`TOOL_W`].
+        let fit = room.map_or(n, |r| ((r - TITLE_MIN + 1.0) / TOOL_W).floor().max(0.0) as usize);
+        if fit >= n {
+            return Bar { shown: tools, more: Vec::new() };
+        }
+        // The … takes one place. What stays, most needed first.
+        let rank = |i: usize| match tools[i].press {
+            Press::Action(Action::PopIn(_)) => 0,
+            Press::Sidebar => 1,
+            Press::Dimmed(_) => n + 2,
+            Press::Action(_) => 2 + i,
+        };
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| rank(i));
+        let keep: Vec<bool> = (0..n).map(|i| order.iter().take(fit.saturating_sub(1)).any(|&j| j == i)).collect();
+        let (mut shown, mut more) = (Vec::new(), Vec::new());
+        for (tool, keep) in tools.into_iter().zip(keep) {
+            if keep { shown.push(tool) } else { more.push(tool) }
+        }
+        Bar { shown, more }
+    }
+
+    /// The toolbar's buttons after the title.
+    fn buttons(&self, w: &Window, t: Theme) -> Vec<El> {
+        let mut out: Vec<El> = self
+            .shown
+            .iter()
+            .map(|c| match &c.press {
+                Press::Action(a) => button(&c.key, c.glyph, &c.label, a.clone(), t),
+                Press::Dimmed(why) => crate::view::toggle_button(&c.key, c.glyph, &c.label, false, Some(why), t),
+                Press::Sidebar => crate::panes::glyph_toggle(&c.key, c.glyph, &c.label, "⌘⌥I", w.panel.open, t)
+                    .on_press(|w: &mut Window| w.panel.open = !w.panel.open),
+            })
+            .collect();
+        if !self.more.is_empty() {
+            let names: Vec<&str> = self.more.iter().map(|c| c.label.as_str()).collect();
+            let label = format!("More: {}", names.join(", "));
+            out.push(
+                crate::view::toggle_button("popout-more", &crate::view::MORE, &label, w.toolbar_menu, None, t)
+                    .on_press(|w: &mut Window| w.toolbar_menu = !w.toolbar_menu),
+            );
+        }
+        out
+    }
+
+    /// The overflow menu, while it's open: under its button, over the window. A pick, a press
+    /// outside it or Escape closes it.
+    fn menu(&self, w: &Window, t: Theme) -> Option<El> {
+        if !w.toolbar_menu || self.more.is_empty() {
+            return None;
+        }
+        let mut menu = col()
+            .key("popout-toolbar-menu")
+            .role("menu")
+            .label("More")
+            .anchored("popout-more", rune::Side::Bottom, rune::Align::End, 4.0)
+            .modal(true, |w: &mut Window| w.toolbar_menu = false)
+            .min_w(180.0)
+            .padding(4.0)
+            .gap(2.0)
+            .radius(radius::MD)
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .shadow(6.0, 18.0, rune::Color::BLACK.alpha(0.45));
+        for c in &self.more {
+            let item = row()
+                .key(format!("{}-more", c.key))
+                .role("menuitem")
+                .label(c.label.clone())
+                .h(28.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(radius::SM);
+            let item = match c.press.clone() {
+                Press::Dimmed(why) => item
+                    .help(why.to_owned())
+                    .disabled(true)
+                    .child(icon(c.glyph, 15.0).color(t.text_secondary.alpha(0.5)))
+                    .child(text(c.label.clone()).font(type_::LABEL).color(t.text_secondary)),
+                press => item
+                    .hover(t.hover)
+                    .on_press(move |w: &mut Window| {
+                        w.toolbar_menu = false;
+                        match &press {
+                            Press::Action(a) => w.actions.push(a.clone()),
+                            Press::Sidebar => w.panel.open = !w.panel.open,
+                            Press::Dimmed(_) => {}
+                        }
+                    })
+                    .child(icon(c.glyph, 15.0).color(t.text))
+                    .child(text(c.label.clone()).font(type_::LABEL).color(t.text)),
+            };
+            menu = menu.child(item);
+        }
+        Some(menu)
+    }
+}
+
 /// A pop-out (#607): seamless like the main window. Its toolbar floats in the window's top area
 /// beside the traffic lights, on the window's own background with no rule under it, and its
 /// empty parts move the window; the screen is centred below it.
@@ -1013,34 +1182,25 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         return root.center().child(text("Back in the main window").key("popout-empty").font(type_::BODY).color(t.text_secondary));
     };
     let title = format!("{} · {}", d.info.name, d.info.label());
+    // The buttons' room is what the layout gave the bar, read back in the same commit (the first
+    // frame too), less its leading padding: the last button may take the trailing inset, as it
+    // does at a phone's fitted width ([`MIN_W`]).
+    let pad = cx.titlebar_inset().max(0.0) + crate::panes::TOGGLE_INSET;
+    let tools = Bar::of(w, cx.layout_with("popout-controls", |r| r[2].floor()).map(|r| r - pad));
     let mut bar = crate::panes::drag_band(
         row()
             .key("popout-controls")
             .w_full()
             .h(crate::panes::TITLE_H)
             .min_h(crate::panes::TITLE_H)
-            .pl(cx.titlebar_inset().max(0.0) + crate::panes::TOGGLE_INSET)
+            .pl(pad)
             .pr(crate::panes::TOGGLE_INSET)
             .gap(8.0)
-            .center_y(),
+            .center_y()
+            .on_layout(move |w: &mut Window, r: [f32; 4]| w.bar_room = Some(r[2].floor() - pad)),
     );
-    bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(t.text).grow(1.0).truncate());
-    if !d.stopped() {
-        for c in controls(&d.info) {
-            bar = bar.child(button(c.key, c.icon, c.label, c.action, t));
-        }
-
-        // The 3D toggle is there, dimmed with the reason, so the view stays discoverable: the
-        // scene's compositor draws only in the main window.
-        bar = bar.child(crate::view::toggle_button("view3d-button", &crate::view::CUBE, crate::view::VIEW3D_LABEL, false, Some(FLAT), t));
-    }
-    bar = bar.child(button("popin-button", &icons::RECENTS, "Pop back in (⌘⇧O)", Action::PopIn(d.info.udid.clone()), t));
-    // The window's own sidebar (#662).
-    let title = if w.panel.open { "Hide Sidebar" } else { "Show Sidebar" };
-    bar = bar.child(
-        crate::panes::glyph_toggle("popout-sidebar-toggle", &icons::SIDEBAR_RIGHT, title, "⌘⌥I", w.panel.open, t)
-            .on_press(|w: &mut Window| w.panel.open = !w.panel.open),
-    );
+    bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(t.text).grow(1.0).min_w(0.0).truncate());
+    bar = bar.children(tools.buttons(w, t));
     let body = if d.stopped() {
         col().key("popout-stopped").w_full().grow(1.0).center().child(text("The device stopped").font(type_::BODY).color(t.text_secondary))
     } else {
@@ -1066,6 +1226,7 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     root.child(bar)
         .child(main)
         .children(crate::sidebar::tab_menu::<Window>(&crate::sidebar::PaneId::ALL, w.panel.pane, tabs_w, w.menu && w.panel.open, t))
+        .children(tools.menu(w, t))
         .children(w.confirm.as_ref().map(|tool| crate::palette::sheet::<Window>(tool, true, t)))
 }
 
@@ -1289,6 +1450,12 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     }
     for line in w.outbox.take() {
         w.status = Some(line);
+        changed = true;
+    }
+    // The overflow menu's flag goes once nothing overflows (a wider window, a stopped device), so
+    // it doesn't reopen on its own when the toolbar next overflows.
+    if w.toolbar_menu && Bar::of(w, w.bar_room).more.is_empty() {
+        w.toolbar_menu = false;
         changed = true;
     }
     let open = w.panel.open;
@@ -1750,6 +1917,96 @@ mod tests {
         win.update(|w, _| w.panel.open = false);
         win.frame(1.0 / 60.0);
         assert_eq!(win.state.aspect, Some(fit(turned)));
+    }
+
+    /// Frames of `win` until what a resize removed has faded out.
+    fn settle_window(win: &mut Runtime<Window>) {
+        for _ in 0..5 {
+            win.frame(0.5);
+        }
+    }
+
+    /// #850: a portrait phone's pop-out drags narrower than its toolbar is wide, so the buttons
+    /// that don't fit go to an overflow menu (…) at the end instead of past the window's edge;
+    /// pop back in stays longest, the dimmed 3D toggle leaves first, and a pick
+    /// from the menu does what its button does. At the fitted width the toolbar shows whole.
+    #[test]
+    fn a_narrow_pop_out_overflows_its_toolbar_into_a_menu() {
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.set_titlebar_inset(crate::panes::CHROME.titlebar_inset());
+        let keys = |win: &Runtime<Window>| -> Vec<(String, [f32; 4])> {
+            win.elements()
+                .into_iter()
+                .filter(|e| e.role == "button" && e.rect[1] < crate::panes::TITLE_H)
+                .filter_map(|e| e.key.map(|k| (k, e.rect)))
+                .collect()
+        };
+        let fitted = fit(win.state.device.as_ref().map(Popped::screen_size).unwrap());
+        win.set_viewport(fitted, 2.0);
+        settle_window(&mut win);
+        let whole = keys(&win);
+        assert!(!whole.iter().any(|(k, _)| k == "popout-more"), "fits whole at its fitted width: {whole:?}");
+        assert!(whole.iter().any(|(k, _)| k == "view3d-button") && whole.iter().any(|(k, _)| k == "home-button"));
+        // The narrowest the shape lock lets it go.
+        let min = min_size_for(win.state.aspect);
+        assert!(min.0 < MIN_W, "a portrait phone drags narrower than the old floor: {min:?}");
+        win.set_viewport(min, 2.0);
+        settle_window(&mut win);
+        let narrow = keys(&win);
+        let names: Vec<&str> = narrow.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names.last(), Some(&"popout-more"), "the overflow menu ends it: {names:?}");
+        assert!(names.contains(&"popin-button"), "pop back in stays longest: {names:?}");
+        assert!(!names.contains(&"view3d-button"), "the dimmed 3D toggle leaves first: {names:?}");
+        for (k, r) in &narrow {
+            assert!(r[0] >= 0.0 && r[0] + r[2] <= min.0, "{k} inside the window ({}): {r:?}", min.0);
+        }
+        // The menu holds the rest, the 3D toggle dimmed with its reason.
+        let (x, y) = win.find("popout-more").unwrap();
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        assert!(win.state.toolbar_menu && win.find("popout-toolbar-menu").is_some());
+        let cube = win.elements().into_iter().find(|e| e.key.as_deref() == Some("view3d-button-more")).expect("the 3D toggle in the menu");
+        assert_eq!(cube.help.as_deref(), Some(FLAT));
+        assert!(win.find("popout-sidebar-toggle-more").is_some(), "the sidebar toggle, at the narrowest");
+        let item = win
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "menuitem")
+            .find_map(|e| e.key.filter(|k| k != "view3d-button-more"))
+            .expect("a device button in the menu");
+        let control = controls(&win.state.device.as_ref().unwrap().info)
+            .into_iter()
+            .find(|c| format!("{}-more", c.key) == item)
+            .expect("one of the device's buttons");
+        // Not performed, so what it queued shows.
+        win.poll = None;
+        let (x, y) = win.find(&item).unwrap();
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        assert_eq!(std::mem::take(&mut win.state.actions), vec![control.action], "{item} queues what its button does");
+        win.poll = Some(poll_window);
+        assert!(!win.state.toolbar_menu && win.find("popout-toolbar-menu").is_none(), "a pick closes it");
+        // The sidebar toggle's pick opens the sidebar.
+        let press = |win: &mut Runtime<Window>, key: &str| {
+            let (x, y) = win.find(key).unwrap_or_else(|| panic!("{key}"));
+            win.pointer_down(x, y);
+            win.pointer_up(x, y);
+            win.frame(1.0 / 60.0);
+        };
+        let open = win.state.panel.open;
+        press(&mut win, "popout-more");
+        press(&mut win, "popout-sidebar-toggle-more");
+        assert_eq!(win.state.panel.open, !open);
+        win.state.panel.open = open;
+        // Wider again: whole, and the menu's flag doesn't linger.
+        win.state.toolbar_menu = true;
+        win.set_viewport(fitted, 2.0);
+        settle_window(&mut win);
+        assert!(!win.state.toolbar_menu && win.find("popout-more").is_none());
     }
 
     /// #850: the minimum agrees with the shape lock, so a portrait phone's pop-out drags down to
