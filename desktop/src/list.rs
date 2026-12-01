@@ -632,6 +632,8 @@ pub fn activate(s: &mut State, udid: &str, select_only: bool) {
     if !select_only && s.popouts.is_open(udid) && s.devices.iter().any(|d| d.udid == udid && d.state == DeviceState::Shutdown) {
         s.status = Some(format!("{} stopped in its own window: close it to boot it here", s.device_name(udid)));
     }
+    // A device's own view replaces a page of the fleet group (`SIMEE_LAYOUT=placed`, #1348).
+    s.layouts.page = None;
     s.actions.push(Action::Select(udid.to_owned()));
     if boots {
         s.actions.push(Action::Boot(udid.to_owned()));
