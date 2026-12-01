@@ -1107,8 +1107,9 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         // address-space graphics: with `emulation` GLES rides the virtio-gpu pipe stream,
         // whose blocking reads serialize all processes on one queue (API 34+ boots took
         // 14–28 s with ANRs, against 5–8 s on ANGLE). Below API 34 the images' ANGLE aborts
-        // SurfaceFlinger, so they get the GLES encoder (`emulation`), as stock runs them; their
-        // boot times aren't measured yet. EMU_GUEST_EGL overrides either default.
+        // SurfaceFlinger, and API 34's own ANGLE (except google-xr's) draws a black screen, so they
+        // get the GLES encoder (`emulation`), as stock runs them ([`default_egl`]).
+        // EMU_GUEST_EGL overrides either default.
         for (k, v) in guest_graphics(&guest_egl(avd), AngleImage::of(avd)) {
             bc.set(k, v);
         }
@@ -1186,7 +1187,9 @@ const KOSMICKRISP_NOTICE: &str = "emu: API 35 draws its UI with Skia GL on the g
 /// lost. KosmicKrisp compiles them. API 34 has the same stack, but on KosmicKrisp its screen
 /// stays blank (guest `screencap` all white, host frame all black, #495), while MoltenVK still
 /// draws most of it, so API 34 (phones, TV, Automotive, google-xr) stays on MoltenVK;
-/// `ANDROID_EMU_VK_ICD=kosmickrisp` runs it on KosmicKrisp. API 36 and newer draw their UI with
+/// `ANDROID_EMU_VK_ICD=kosmickrisp` runs it on KosmicKrisp. API 34 images without `GuestAngle`
+/// default to the GLES encoder now ([`default_egl`], #1290), so this applies to them only with
+/// `EMU_GUEST_EGL=angle`. API 36 and newer draw their UI with
 /// Skia on Vulkan and API 30 to 33 with the GLES encoder; they stay on MoltenVK. The selection
 /// is by API level as well as by the missing `VulkanVirtualQueue` tag: an API 36 image without
 /// it (Wear OS 36) stays on MoltenVK until a device check shows KosmicKrisp draws it. See
@@ -1307,15 +1310,25 @@ const PROP_VALUE_MAX: usize = 91;
 /// process uses the host's GL, so the renderer runs without it
 /// (`emu_vmm::GpuSpec::vulkan_only`).
 fn guest_egl(avd: &Avd) -> String {
-    std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| default_egl(avd.api_level()).into())
+    std::env::var("EMU_GUEST_EGL").unwrap_or_else(|_| default_egl(avd.api_level(), AngleImage::of(avd)).into())
 }
 
-/// ANGLE on the guest's Vulkan, except on images below API 34: their ANGLE finds no EGL config
-/// for SurfaceFlinger on the renderer's Vulkan (API 33 aborts "no suitable EGLConfig found" and
-/// restarts forever), so they get the GLES encoder (`emulation`) and a renderer with GL, as stock
-/// runs them.
-fn default_egl(api: Option<u32>) -> &'static str {
-    if api.is_some_and(|api| api < 34) { "emulation" } else { "angle" }
+/// ANGLE on the guest's Vulkan, except where the image's ANGLE can't draw its UI there; those
+/// get the GLES encoder (`emulation`) and a renderer with GL, as stock runs them:
+/// - images below API 34: their ANGLE finds no EGL config for SurfaceFlinger on the renderer's
+///   Vulkan (API 33 aborts "no suitable EGLConfig found" and restarts forever);
+/// - API 34 images that don't ask for ANGLE (`GuestAngle`; the phone, TV and Automotive images,
+///   not google-xr 34): their ANGLE (2.1.24303, a 2024 build) feeds a float vertex format to a
+///   `uvec2` shader input, so on MoltenVK every such pipeline fails to compile, and on
+///   KosmicKrisp and lavapipe, which compile it, the input reads garbage: the screen stays
+///   black, launcher and SurfaceFlinger's own screenshots included (#1290, #412, #495). On the
+///   encoder the phone draws its launcher (boot 15.8 s against 9 to 10 s on ANGLE, no ANR).
+fn default_egl(api: Option<u32>, image: AngleImage) -> &'static str {
+    match api {
+        Some(..34) => "emulation",
+        Some(34) if !image.guest_angle => "emulation",
+        _ => "angle",
+    }
 }
 
 /// What an image's `advancedFeatures.ini` says about drawing its UI when its GLES is ANGLE.
@@ -1357,8 +1370,9 @@ const ANGLE_UI_KEYS: [&str; 4] = [
 /// - with `GuestAngle` alone, HWUI stays Skia GL (`skiagl`) and RenderEngine is the image's;
 /// - with either, ANGLE hides its non-conformant `exposeN*` extensions.
 ///
-/// Images with neither (API 34 and 35 phones, Automotive) keep their own choice: emu runs them
-/// on ANGLE where stock wouldn't, and stock gives them no `GuestAngle` keys to copy. The GLES
+/// Images with neither keep their own choice: API 35 phones and Automotive run on ANGLE where
+/// stock wouldn't, and stock gives them no `GuestAngle` keys to copy (API 34 images without
+/// `GuestAngle` take the GLES encoder by default, #1290). The GLES
 /// encoder (`EMU_GUEST_EGL=emulation`) gets none, as stock without `GuestAngle`.
 fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
     let mut out = vec![("androidboot.hardwareegl", egl.to_string())];
@@ -1603,11 +1617,11 @@ mod tests {
         add_image(&s, "w", 36, "AndroidbootProps2 = on\nVulkanVirtualQueue = on\n");
         let icd = |name: &str, kosmickrisp: bool, asked: Option<&str>| {
             let avd = s.env.load(name).expect("load");
-            host_gpu_icd(&avd, default_egl(avd.api_level()), kosmickrisp, asked)
+            host_gpu_icd(&avd, default_egl(avd.api_level(), AngleImage::of(&avd)), kosmickrisp, asked)
         };
-        // API 30 to 33: the GLES encoder. API 34 and 35: Skia GL on the guest's ANGLE, whose
-        // pipelines MoltenVK can't compile (#412); KosmicKrisp draws API 35 but leaves API 34's
-        // screen blank (#495), so API 34 stays on MoltenVK. API 36: Skia on Vulkan (skiavk).
+        // API 30 to 34 (an API 34 image without `GuestAngle`, #1290): the GLES encoder. API 35:
+        // Skia GL on the guest's ANGLE, whose pipelines MoltenVK can't compile (#412), so it takes
+        // KosmicKrisp. API 36: Skia on Vulkan (skiavk).
         let want = [("r", 30, MoltenVk), ("t", 33, MoltenVk), ("u", 34, MoltenVk), ("v", 35, KosmicKrisp), ("w", 36, MoltenVk)];
         let wrong: Vec<String> = want
             .iter()
@@ -1659,11 +1673,37 @@ mod tests {
     fn images_below_api_34_get_the_gles_encoder() {
         // API 31–33's ANGLE gives SurfaceFlinger no EGL config on the renderer's Vulkan.
         for api in [31, 32, 33] {
-            assert_eq!(default_egl(Some(api)), "emulation", "API {api}");
+            assert_eq!(default_egl(Some(api), AngleImage::default()), "emulation", "API {api}");
         }
-        for api in [Some(34), Some(36), None] {
-            assert_eq!(default_egl(api), "angle", "{api:?}");
+        for api in [Some(35), Some(36), None] {
+            assert_eq!(default_egl(api, AngleImage::default()), "angle", "{api:?}");
         }
+    }
+
+    #[test]
+    fn api_34_draws_on_angle_only_where_the_image_asks_for_it() {
+        // The API 34 phone's own ANGLE draws a black screen on the renderer's Vulkan (#1290).
+        assert_eq!(default_egl(Some(34), AngleImage::default()), "emulation");
+        let xr = AngleImage { guest_angle: true, ..AngleImage::default() };
+        assert_eq!(default_egl(Some(34), xr), "angle", "google-xr 34 (GuestAngle) draws on ANGLE");
+        // From the images' own advancedFeatures.ini, at the API level a real one states.
+        let s = sdk("egl34");
+        for (dir, api) in [
+            ("android-36/google_apis", 36),
+            ("android-34/android-tv", 34),
+            ("android-34-ext9/android-automotive", 34),
+            ("android-34/google-xr", 34),
+        ] {
+            let props = s.root.join("sdk/system-images").join(dir).join("arm64-v8a/source.properties");
+            std::fs::write(props, format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
+        }
+        for (name, want) in [("phone", "angle"), ("tv", "emulation"), ("car", "emulation"), ("headset", "angle")] {
+            let avd = s.env.load(name).expect("load");
+            assert_eq!(default_egl(avd.api_level(), AngleImage::of(&avd)), want, "{name}");
+        }
+        add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
+        let u = s.env.load("u").expect("load");
+        assert_eq!(default_egl(u.api_level(), AngleImage::of(&u)), "emulation", "the API 34 phone");
     }
 
     #[test]

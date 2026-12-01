@@ -1066,10 +1066,11 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   backend (35 hard-codes `skiaglthreaded`), and on google-xr 34, which enables `GuestAngle` but
   not `VulkanVirtualQueue`, stock gives `hwui.renderer=skiagl` and the `exposeN*` overrides and
   leaves RenderEngine alone. emu now passes the same per image, so on API 36 and newer apps and
-  SurfaceFlinger draw with Skia on Vulkan and only apps' own GLES goes through ANGLE; API 34 and
-  35 phones and Automotive (neither feature) keep Skia GL on ANGLE, and there the bug remains:
-  on an API 34 phone Gboard's keyboard and the Settings search page behind it still came out
-  blank (one boot). In the recorded A/B on an API
+  SurfaceFlinger draw with Skia on Vulkan and only apps' own GLES goes through ANGLE; API 35
+  phones and Automotive (neither feature) keep Skia GL on ANGLE, and there the bug remains. API
+  34 images without `GuestAngle` now take the GLES encoder, as stock does, since their own ANGLE
+  draws a black screen on this host (#1290, docs/research/api34-moltenvk.md); before that, on an
+  API 34 phone, Gboard's keyboard and the Settings search page behind it came out blank (one boot). In the recorded A/B on an API
   36 phone (consecutive boots at host load 5), the build before stayed blank on 2 of 2 boots and
   this one drew Gboard on 2 of 2 (`Pipeline=Skia (Vulkan)`), guest `screencap` and host
   screenshot alike. Launcher frame pacing didn't move: `scripts/android-jank.sh` on that
@@ -1135,7 +1136,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   once, sometimes: the first launch from a new path without provisioning there, and, not yet seen, likely the first after a macOS update
   (the cache's subdirectories look keyed by compiler and GPU: `32024`, `16777235_419`).
   KosmicKrisp wasn't measured.
-  A renderer without GL (guests on ANGLE, API 34 and newer) doesn't need that library at all:
+  A renderer without GL (guests on ANGLE: google-xr 34, and API 35 and newer) doesn't need that library at all:
   nothing draws with the host's GLES, yet gfxstream opens ANGLE's display at init anyway
   and makes one context there (`EglOsEglDisplay`), and on Metal that context's
   `ProvokingVertexHelper` waits for ANGLE's whole built-in shader library. So emu runs the host
