@@ -150,7 +150,7 @@ fn descriptions_say_what_a_method_does_where_and_in_what_units() {
     assert!(find("devices").contains("Read-only"));
     assert!(find("erase").contains("Destructive"));
     // Retention deletes what a shorter one drops, and every record at `records_gb: 0`: not "a value set".
-    for m in ["perf_retention", "perf_record_delete"] {
+    for m in ["perf_retention", "perf_record_delete", "mem_artifact_delete"] {
         assert!(find(m).contains("Destructive") && find(m).contains("Needs the user's confirmation"), "{m}");
     }
     assert!(!find("perf_retention").contains("Sets a value"));

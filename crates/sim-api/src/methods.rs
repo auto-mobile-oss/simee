@@ -389,6 +389,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_record", "id", "One performance record's manifest"),
     ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
     ("perf_record_delete", "id", "Delete a performance record"),
+    // Memory artifacts (#686, mem_artifacts.rs): the dumps and reports the memory tools keep, records of the same store.
+    (
+        "mem_artifacts",
+        "device?, bundle_id?, kind?",
+        "List the heap dumps and reports the memory tools kept (an Android hprof, an iOS memgraph, a report's text), newest first: \
+         each with its device, app, kind, tool, time (Unix ms), size and host path, and the total against the budget \
+         (`SIMEE_MEM_ARTIFACTS_GB`, 4: the oldest go first). kind is hprof, memgraph or mem_report",
+    ),
+    (
+        "mem_artifact",
+        "id, content?, max_bytes?",
+        "One kept memory artifact: its manifest and host path, and with content (the default) its text (a report, at most \
+         max_bytes, 1 MiB by default) or its bytes as `base64` (a dump within max_bytes), else a note to read `path`",
+    ),
+    ("mem_artifact_delete", "id", "Delete a kept memory artifact and its file"),
     (
         "perf_retention",
         "raw_h?, mid_d?, long_d?, records_gb?",
@@ -716,26 +731,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // Android over adb (#415).
     (
         "mem_leaks",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?",
         "Leaked memory of a running app (iOS: the host's `leaks`; Android: libmemunreachable's scan, debuggable or \
          shell-profileable apps, at most the 100 largest leaks, timeout_s ignored): totals, and the leaks grouped by type and allocation stack, \
          most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for \
-         stacks). raw adds the report as printed",
+         stacks). raw adds the report as printed; save keeps the report as a memory artifact (mem_artifacts), on iOS with the \
+         leaks' .memgraph for Xcode",
     ),
     (
         "mem_heap",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20), path_to?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20), path_to?",
         "A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average \
          size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof \
          (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered \
-         as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators), and with path_to (an object id as 0x…) the shortest path from a GC root to it; raw adds what `am dumpheap` printed",
+         as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators), and with path_to (an object id as 0x…) the shortest path from a GC root to it; raw adds what `am dumpheap` printed. Either way the hprof (always kept) or, on iOS with save, the report is listed by mem_artifacts",
     ),
     (
         "mem_vmmap",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?",
         "A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, \
          needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty \
-         bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed",
+         bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed; save keeps it as a memory artifact",
     ),
     (
         "mem_history",
@@ -746,10 +762,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "mem_meminfo",
-        "device, bundle_id | pid, raw?, details?(true), timeout_s?(120)",
+        "device, bundle_id | pid, raw?, details?(true), timeout_s?(120), save?",
         "A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and \
          clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object \
-         counts. raw adds the report as printed",
+         counts. raw adds the report as printed; save keeps it as a memory artifact",
     ),
     // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
     (

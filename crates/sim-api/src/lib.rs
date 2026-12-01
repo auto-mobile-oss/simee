@@ -49,6 +49,7 @@ mod ios;
 mod ios;
 mod launchd_env;
 mod links;
+mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
