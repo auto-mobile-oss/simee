@@ -617,7 +617,9 @@ fn run_ffmpeg(argv: &[String], work: &Path, stop: fn() -> bool, progress: impl F
     }
     let reason = last_line(&stderr_log);
     let suffix = if reason.is_empty() { String::new() } else { format!(": {reason}") };
-    if killed.load(Ordering::Acquire) {
+    // Also an ffmpeg a SIGTERM to the whole process tree (a service stop, a host shutdown) ended
+    // before the watcher's next look: it's the shutdown's, not the recording's.
+    if killed.load(Ordering::Acquire) || stop() {
         return Err(Stop::Interrupted(format!("ffmpeg_stopped_by_shutdown{suffix}")));
     }
     Err(Stop::Failed(match exit_signal(&status) {

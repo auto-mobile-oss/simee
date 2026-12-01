@@ -523,6 +523,17 @@ fn a_shutdown_kills_ffmpegs_group_and_requeues_the_recording() {
 }
 
 #[test]
+fn an_ffmpeg_that_died_in_a_shutdown_before_the_watcher_looked_is_requeued() {
+    let mut rig = Rig::new();
+    rig.env.stop = || true;
+    let id = rig.recording("dev", VideoState::Segments);
+    // It exits non-zero at once, as ffmpeg does on the SIGTERM a service stop sends it directly.
+    rig.flag("fail");
+    assert!(matches!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Interrupted(_)));
+    assert!(is_pending(&rig.manifest("dev", &id)));
+}
+
+#[test]
 fn a_recording_interrupted_too_often_is_failed() {
     let (rig, id) = shutdown_rig();
     for _ in 1..MAX_INTERRUPTS {
