@@ -68,14 +68,14 @@ impl Claim {
 
     /// [`push`](Self::push), its wait cut short when `cancel` is set (checked every
     /// [`CANCEL_SLICE`]): a call that ends mid-wait doesn't hold the claim through it. Returns
-    /// None when cancelled (nothing queued).
+    /// None when canceled (nothing queued).
     pub fn push_cancellable(&mut self, rate: u32, frames: &[Frame], cancel: &AtomicBool) -> Option<usize> {
-        let mut cancelled = false;
+        let mut canceled = false;
         let n = self.push_at_or(rate, frames, Instant::now(), |wait| {
-            cancelled = !sleep_unless(wait, cancel);
+            canceled = !sleep_unless(wait, cancel);
             !cancelled
         });
-        (!cancelled).then_some(n)
+        (!canceled).then_some(n)
     }
 
     fn push_at(&mut self, rate: u32, frames: &[Frame], now: Instant, sleep: impl FnOnce(Duration)) -> usize {
@@ -179,10 +179,10 @@ mod tests {
         assert_eq!(c.queued(), 8000);
         let (_, ring) = inject.current().expect("feed");
         assert_eq!((ring.rate(), ring.pop()), (16_000, Some([0.5, 0.5])));
-        // A cancelled wait queues nothing and returns at once.
+        // A canceled wait queues nothing and returns at once.
         let cancel = AtomicBool::new(true);
         let t = Instant::now();
-        assert_eq!(c.push_cancellable(16_000, &chunk, &cancel), None, "cancelled");
+        assert_eq!(c.push_cancellable(16_000, &chunk, &cancel), None, "canceled");
         assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
         assert_eq!(c.queued(), 7999, "as before, less the one popped");
         // Another rate restarts the clock.

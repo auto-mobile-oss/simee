@@ -928,7 +928,7 @@ fn unix_micros() -> u64 {
 }
 
 /// `streamAudio`'s writer: each buffer the guest plays, as an `AudioPacket` in `format`, until
-/// the call is cancelled or the connection ends.
+/// the call is canceled or the connection ends.
 fn stream_audio(conn: Arc<Conn>, tap: &Arc<Tap>, id: u32, format: AudioFormat, cancel: Arc<AtomicBool>, done: Arc<AtomicBool>) {
     if !tap.has_card() {
         conn.finish(id, status::UNAVAILABLE, "this device has no sound card", false);

@@ -2063,7 +2063,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// `create {companion, kind?}`: the device, created as `create` makes it, then linked to
 /// `companion` (docs/design/device-links.md, "A companion on `create` and `boot`"). The companion
 /// is resolved before anything is created; a link that fails deletes the new device again, as a
-/// cancelled `create` does, and the error says so. The result is the device with its `link`.
+/// canceled `create` does, and the error says so. The result is the device with its `link`.
 fn create_with_companion(s: &mut Session, p: &Value, companion: &str) -> Result<Value, String> {
     let other = crate::links::companion(s, companion, p)?;
     let mut plain = p.clone();
