@@ -4521,9 +4521,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The methods whose docs/api.md row is checked against METHODS.
-    const CHECKED_ROWS: [&str; 2] = ["carplay", "type"];
-
     /// docs/api.md's table row for a method says what METHODS says: params and description. The
     /// long detail goes in a section under the table (as `type`'s does), not in the row, so the
     /// two can't drift apart (#1180: `carplay` did twice).
@@ -4535,7 +4532,7 @@ pub(crate) mod tests {
             return;
         };
         let mut differ = Vec::new();
-        for (method, params, doc) in METHODS.iter().filter(|(m, ..)| CHECKED_ROWS.contains(m)) {
+        for (method, params, doc) in METHODS.iter() {
             let labels: Vec<&str> = platforms(method).iter().map(|p| p.label()).collect();
             let row = format!("| `{method}` | {} | {} | {} |", labels.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
             if !api.lines().any(|l| l == row) {
