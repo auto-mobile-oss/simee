@@ -1353,8 +1353,10 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `recording` read files and run in the caller. A take ends at `record_stop`, its lease or its
   owner's exit; the owner lets go of the device with its last take. An owner that is killed
   releases the lock with the process: its takes read `partial` (`warning: crashed`) after the
-  next read, and the next starter becomes the owner. A Windows process can't own a recording yet
-  (the owner's named pipe isn't built): `record_start` there says so.
+  next read, and the next starter becomes the owner. A Windows process records and holds the
+  lock but serves no one (the owner's named pipe isn't built): another process's call to it says so.
+  A start is never run in a process that has let go of the lock, and a stale `owner.json` is not
+  an owner (its process must exist).
   `recording_delete` refuses any recording whose manifest is still `recording` or `finalizing`.
   Another process's lines (events, flows) reach the owner through an internal `record_feed
   {device, track, mono_ns, line, dropped?}` (not a method: not in `help`, not an MCP tool) from

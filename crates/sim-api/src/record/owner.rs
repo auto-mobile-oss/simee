@@ -6,8 +6,9 @@
 //! keeps the lock, the info file and the socket path for as long as it lives) or finds the owner's
 //! [`Info`] (the caller is a [`Role::Client`]). The OS releases a dead owner's lock, so [`find`]
 //! ignores an `owner.json` nobody holds the lock behind. The socket speaks the API's JSON lines
-//! ([`crate::Client`] on one end, `serve_stream` on the other); the Windows form (a named pipe)
-//! isn't built, and a Windows caller is told so ([`unsupported`]).
+//! ([`crate::Client`] on one end, `serve_stream` on the other). The Windows form (a named pipe)
+//! isn't built: a Windows process still takes the lock and records, but serves no one, and a call
+//! to another process's owner says so ([`call`]).
 
 use std::fs::File;
 use std::io;
@@ -23,7 +24,6 @@ use sim_core::recording::RecordingStore;
 
 const LOCK: &str = "owner.lock";
 const INFO: &str = "owner.json";
-#[cfg(unix)]
 const SOCKET: &str = "owner.sock";
 
 /// What an owner writes about itself, in `owner.json`.
@@ -36,7 +36,6 @@ pub(super) struct Info {
 }
 
 /// What [`acquire`] made of the caller.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(super) enum Role {
     Owner(Guard),
     Client(Info),
@@ -66,16 +65,6 @@ impl Drop for Guard {
     }
 }
 
-/// Why a Windows process can't own a recording: what is missing.
-#[cfg(not(unix))]
-pub(super) fn unsupported() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        "unsupported: recording needs a recorder owner process, which serves its device's other processes on a Unix socket; \
-         the Windows form (a named pipe with the owner-only access list) isn't built yet",
-    )
-}
-
 fn read_info(dir: &Path) -> Option<Info> {
     serde_json::from_slice(&std::fs::read(dir.join(INFO)).ok()?).ok()
 }
@@ -95,47 +84,52 @@ fn socket_path(dir: &Path) -> io::Result<PathBuf> {
     crate::transport::check_socket_path(&short).map(|()| short)
 }
 
+/// Where a Windows owner would be served (nothing is yet): named for its directory, as on unix.
+#[cfg(not(unix))]
+fn socket_path(dir: &Path) -> io::Result<PathBuf> {
+    Ok(dir.join(SOCKET))
+}
+
 /// Takes `device`'s owner lock, or finds the process that holds it.
 pub(super) fn acquire(store: &RecordingStore, device: &str) -> io::Result<Role> {
-    #[cfg(not(unix))]
-    {
-        let _ = (store, device);
-        Err(unsupported())
-    }
-    #[cfg(unix)]
-    {
-        let dir = store.device_dir(device)?;
-        sim_core::perf::private_dir(store.root())?;
-        sim_core::perf::private_dir(&dir)?;
-        let lock = private_file().write(true).create(true).truncate(false).open(dir.join(LOCK))?;
-        let socket = socket_path(&dir)?;
-        // A probe or a recovery holds the lock for a moment: ask again before deciding it is an owner's.
-        for _ in 0..100 {
-            match lock.try_lock() {
+    let dir = store.device_dir(device)?;
+    sim_core::perf::private_dir(store.root())?;
+    sim_core::perf::private_dir(&dir)?;
+    let lock = private_file().write(true).create(true).truncate(false).open(dir.join(LOCK))?;
+    let socket = socket_path(&dir)?;
+    // A probe or a recovery holds the lock for a moment: ask again before deciding it is an owner's.
+    for _ in 0..100 {
+        match lock.try_lock() {
+            Ok(()) => {
+                // A file here is a dead owner's: gone before the new one's is written.
+                let _ = std::fs::remove_file(dir.join(INFO));
+                let info =
+                    Info { pid: std::process::id(), started_unix_ms: super::wall_ns() / 1_000_000, socket, build: crate::forward::build() };
+                let bytes = serde_json::to_vec(&info).map_err(io::Error::other)?;
+                let tmp = dir.join(format!(".{INFO}.tmp"));
+                std::fs::write(&tmp, bytes)?;
+                std::fs::rename(&tmp, dir.join(INFO))?;
+                return Ok(Role::Owner(Guard { info, dir, _lock: lock }));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => match lock.try_lock_shared() {
+                // Only a shared holder (`find`'s probe) was in the way: nobody owns the device.
                 Ok(()) => {
-                    let info = Info {
-                        pid: std::process::id(),
-                        started_unix_ms: super::wall_ns() / 1_000_000,
-                        socket,
-                        build: crate::forward::build(),
-                    };
-                    let bytes = serde_json::to_vec(&info).map_err(io::Error::other)?;
-                    let tmp = dir.join(format!(".{INFO}.tmp"));
-                    std::fs::write(&tmp, bytes)?;
-                    std::fs::rename(&tmp, dir.join(INFO))?;
-                    return Ok(Role::Owner(Guard { info, dir, _lock: lock }));
+                    let _ = lock.unlock();
                 }
+                // An exclusive holder owns it. Its file may be the dead owner's before it writes its own:
+                // one whose process is gone is not an answer.
                 Err(std::fs::TryLockError::WouldBlock) => {
-                    if let Some(info) = read_info(&dir) {
+                    if let Some(info) = read_info(&dir).filter(|i| crate::inspect::alive(i.pid)) {
                         return Ok(Role::Client(info));
                     }
                 }
                 Err(std::fs::TryLockError::Error(e)) => return Err(e),
-            }
-            std::thread::sleep(Duration::from_millis(10));
+            },
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
-        Err(io::Error::new(io::ErrorKind::TimedOut, format!("a process holds {LOCK} for {device} but wrote no {INFO}")))
+        std::thread::sleep(Duration::from_millis(10));
     }
+    Err(io::Error::new(io::ErrorKind::TimedOut, format!("a process holds {LOCK} for {device} but wrote no {INFO}")))
 }
 
 /// The live owner of `device`: its `owner.json`, when some process holds the lock behind it. A
@@ -152,6 +146,20 @@ pub(super) fn find(store: &RecordingStore, device: &str) -> Option<Info> {
 
 /// Sends `method` to the owner on `info`'s socket; its result, or its error as it said it.
 pub(super) fn call(info: &Info, method: &str, params: &Value) -> Result<Value, String> {
+    #[cfg(not(unix))]
+    {
+        let _ = (method, params);
+        Err(format!(
+            "unsupported: the recorder owner (pid {}) is another process, and the Windows form of owner.sock (a named pipe with the owner-only access list) isn't built yet",
+            info.pid
+        ))
+    }
+    #[cfg(unix)]
+    call_unix(info, method, params)
+}
+
+#[cfg(unix)]
+fn call_unix(info: &Info, method: &str, params: &Value) -> Result<Value, String> {
     let mut last = String::new();
     // The owner may still be binding; a dead one's socket refuses at once.
     for _ in 0..25 {
@@ -211,9 +219,11 @@ pub(super) fn serve(path: &Path, handler: Arc<Handler>) -> io::Result<Server> {
     Ok(Server { stop })
 }
 
+/// Serves no one: the Windows form isn't built. This process records, and the device's other
+/// processes are told so when they call it ([`call`]).
 #[cfg(not(unix))]
 pub(super) fn serve(_: &Path, _: Arc<Handler>) -> io::Result<Server> {
-    Err(unsupported())
+    Ok(Server { stop: Arc::new(AtomicBool::new(false)) })
 }
 
 /// Who owns a device, asked often (every event a call makes) and so remembered for a moment.

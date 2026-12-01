@@ -26,7 +26,7 @@ mod read_tests;
 mod segments;
 pub(crate) mod status;
 mod take;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 mod worker;
 
@@ -193,7 +193,7 @@ pub(crate) struct Options {
 }
 
 impl Options {
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn preset(&self) -> Preset {
         self.preset
     }
@@ -360,9 +360,15 @@ impl Recorders {
         if !OWNER_ROUTED.contains(&method) {
             return self.call_local(method, p, lookup);
         }
-        let Some(device) = self.device_of(method, p, lookup) else { return self.call_local(method, p, lookup) };
-        if self.owned().contains_key(&device) {
-            return self.in_owner(&device, method, p, lookup);
+        let Some(device) = self.device_of(method, p, lookup) else {
+            // A start that can't name its device doesn't run where no lock is held: it says why.
+            return match method {
+                "record_start" => Err(lookup(p, false).err().unwrap_or_else(|| "record_start names no device".to_owned())),
+                _ => self.call_local(method, p, lookup),
+            };
+        };
+        if let Some(result) = self.in_owner(&device, method, p, lookup) {
+            return result;
         }
         if let Some(info) = owner::find(&self.store, &device) {
             return owner::call(&info, method, p);
@@ -374,7 +380,11 @@ impl Recorders {
             Role::Client(info) => owner::call(&info, method, p),
             Role::Owner(guard) => {
                 self.own(&device, guard)?;
-                self.in_owner(&device, method, p, lookup)
+                // Ours now, unless the call that ends the last take got in before it: then ask again.
+                match self.in_owner(&device, method, p, lookup) {
+                    Some(result) => result,
+                    None => self.call(method, p, lookup),
+                }
             }
         }
     }
@@ -384,8 +394,8 @@ impl Recorders {
     /// and never look a device up).
     fn device_of(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<String> {
         match opt_id(p) {
-            Ok(Some(id)) => self.store.locate(id).ok().flatten(),
-            Ok(None) if !matches!(method, "record_stop" | "recording_delete") => lookup(p, false).ok().map(|t| t.udid),
+            Ok(Some(id)) if method != "record_start" => self.store.locate(id).ok().flatten(),
+            Ok(_) if !matches!(method, "record_stop" | "recording_delete") => lookup(p, false).ok().map(|t| t.udid),
             _ => None,
         }
     }
@@ -400,9 +410,12 @@ impl Recorders {
                 FEED => rec.feed_in(p),
                 m if OWNER_ROUTED.contains(&m) => {
                     let mut find = |p: &Value, screen: bool| lookup(p, screen);
-                    match rec.device_of(m, p, &mut find) {
-                        Some(device) if rec.owned().contains_key(&device) => rec.in_owner(&device, m, p, &mut find),
-                        _ => rec.call_local(m, p, &mut find),
+                    let owned = rec.device_of(m, p, &mut find).and_then(|device| rec.in_owner(&device, m, p, &mut find));
+                    match owned {
+                        Some(result) => result,
+                        // Not ours any more: a start asks again who owns the device, the rest read files.
+                        None if m == "record_start" => rec.call(m, p, &mut find),
+                        None => rec.call_local(m, p, &mut find),
                     }
                 }
                 other => Err(format!("`{other}` isn't served on owner.sock")),
@@ -414,18 +427,17 @@ impl Recorders {
         Ok(())
     }
 
-    /// `method` on a device this process owns: the owner lock stays while it runs, and goes with
-    /// the last take.
-    fn in_owner(&self, device: &str, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
-        if let Some(o) = self.owned().get_mut(device) {
-            o.busy += 1;
-        }
+    /// `method` on a device this process owns, or `None` when it doesn't (any more). The claim is
+    /// made under the registry's lock, so the owner lock stays while the call runs, and goes with
+    /// the last take: a start never runs in a process that has let go of it.
+    fn in_owner(&self, device: &str, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<Result<Value, String>> {
+        self.owned().get_mut(device)?.busy += 1;
         let result = self.call_local(method, p, lookup);
         if let Some(o) = self.owned().get_mut(device) {
             o.busy -= 1;
         }
         self.release_if_idle(device);
-        result
+        Some(result)
     }
 
     /// Lets go of `device`'s owner lock and socket when no take of this process records it and no
@@ -488,8 +500,11 @@ impl Recorders {
             let what = what.to_owned();
             move |e: std::io::Error| format!("{what}: {e}")
         };
-        let recording =
-            self.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock.clone()).map_err(io("recording"))?;
+        // The live lock first: a reader that finds the manifest finds the take held, never dead.
+        let (recording, live) = self
+            .store
+            .create_with(device, Origin { kind: OriginKind::Manual, reason: None }, clock.clone(), take::hold_live)
+            .map_err(io("recording"))?;
         let (id, dir) = (recording.manifest.id.clone(), recording.dir.clone());
         let discard = |why: String| {
             let _ = self.store.delete(&target.udid, &id);
@@ -499,7 +514,6 @@ impl Recorders {
         if keep != recording.manifest.keep {
             self.store.update(&target.udid, &id, |m| m.keep = keep).map_err(|e| discard(format!("manifest: {e}")))?;
         }
-        let live = take::hold_live(&dir).map_err(|e| discard(format!("{}: {e}", take::LIVE_LOCK)))?;
         let events =
             sim_core::recording::track::DiskSink::open(&dir.join("events.jsonl")).map_err(|e| discard(format!("events.jsonl: {e}")))?;
         let subscriber = SubscriberConfig { keyframe_interval: Duration::from_secs(1), bitrate_floor: BITRATE_FLOOR, queue: TAKE_QUEUE };
@@ -677,7 +691,13 @@ impl Recorders {
         if let Some(d) = device.filter(|d| !valid_device(d)) {
             return Err(format!("`{d}` isn't a device id"));
         }
-        let all = self.store.list(device).map_err(|e| e.to_string())?;
+        let mut all = self.store.list(device).map_err(|e| e.to_string())?;
+        // One that says it is live but that no process holds is a crash's: it reads as `partial`, as `recording` does.
+        for m in &mut all {
+            if m.state.is_live() && self.take(&m.id).is_none() && !has_live_owner(&self.store, &m.device.id, &m.id) {
+                *m = self.recover_one(&m.device.id, &m.id)?;
+            }
+        }
         let limit = match opt_int(p, "limit")? {
             None => all.len().max(1),
             Some(0) => return Err("`limit` is at least 1".into()),

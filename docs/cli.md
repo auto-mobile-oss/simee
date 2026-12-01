@@ -188,7 +188,7 @@ simee recording rm <id>                        # delete (a running one is refuse
 A recording is a directory under `~/.simee/perf/recordings/<device>/<id>/` (`$SIMEE_PERF_DIR`):
 H.264 segments in `video/`, markers in `events.jsonl`, a `manifest.json` ([api.md](api.md#recordings-record_-recordings-recording-recording_delete)).
 The foreground `start` is the device's recorder owner when no other process records it: it
-ends with the command, so Ctrl-C (or the process dying) is what stops it, and its lease is none.
+ends with the command, so Ctrl-C (or the process dying) is what stops it. Its lease is 30 s, renewed every 10 s while the command lives, so a killed command leaves a take (one in another process that owns the device) recording for 30 s at most. Without an owner on the device it is the owner itself.
 On Ctrl-C it stops the take and, when recordings wait for the transcode and no worker holds
 `recordings/transcode.lock`, starts a detached low-priority worker and returns without waiting.
 `--detach` hands the take to a `simee serve` of this build and refuses when none answers; the

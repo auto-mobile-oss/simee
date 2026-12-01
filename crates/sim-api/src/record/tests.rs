@@ -1,4 +1,4 @@
-//! The record methods on fake media (everywhere unix) and, in a Linux build with `openh264`, on
+//! The record methods on fake media (everywhere) and, in a Linux build with `openh264`, on
 //! the real encoder and the synthetic device display of `simee-whep-tests`.
 
 #![allow(clippy::unwrap_used)]
@@ -446,6 +446,16 @@ fn a_child_recorder_for_the_crash_test() {
     std::thread::sleep(Duration::from_secs(120));
 }
 
+/// A child process that is killed and reaped when this drops, so a failed assert leaves none behind.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_deleted() {
@@ -456,6 +466,7 @@ fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_delete
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
+        .map(Child)
         .expect("child");
     let id_file = rig.root.0.join("id.txt");
     wait_until("the child to record", || id_file.exists());
@@ -466,9 +477,11 @@ fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_delete
     assert!(rig.call("recording_delete", json!({"id": id})).is_err());
     let info = owner::find(&rig.rec.store, "pixel").expect("the child owns the device");
     assert_ne!(info.pid, std::process::id());
-    std::thread::sleep(ms(2200));
-    child.kill().expect("SIGKILL");
-    child.wait().expect("reaped");
+    // Killed once a segment is sealed: the files have something to read back.
+    let index_file = rig.dir("pixel", &id).join("video").join("index.jsonl");
+    wait_until("the child to seal a segment", || std::fs::read_to_string(&index_file).is_ok_and(|t| !t.trim().is_empty()));
+    child.0.kill().expect("SIGKILL");
+    child.0.wait().expect("reaped");
     assert!(owner::find(&rig.rec.store, "pixel").is_none(), "the OS released the dead owner's lock: its owner.json is ignored");
     // Dead: the next read marks it partial, and it can be stopped (a no-op) and deleted.
     let dead = rig.call("record_status", json!({"id": id})).unwrap();
@@ -489,7 +502,7 @@ fn starting_a_recording_recovers_the_ones_a_dead_process_left() {
     // A recording no process holds: the lock file is free and the manifest still says recording.
     rig.rec.take(&id).expect("running").request_stop();
     let dir = rig.dir("pixel", &id);
-    wait_until("the take to end", || rig.rec.take(&id).is_none_or(|t| t.progress().ended));
+    wait_until("the take to let go of its live lock", || !take::has_live_owner(&dir));
     let other = rig.other();
     rig.store_update(&id, |m| m.state = State::Recording);
     drop(rig.rec.takes().remove(&id));
@@ -497,6 +510,39 @@ fn starting_a_recording_recovers_the_ones_a_dead_process_left() {
     let recovered = serde_json::from_value::<Manifest>(other.call("recording", &json!({"id": id}), &mut devices).unwrap()).unwrap();
     assert_eq!(recovered.state, State::Partial, "{recovered:?} {dir:?}");
     other.call("record_stop", &json!({"id": id_of(&started)}), &mut devices).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn recordings_marks_a_crashed_take_partial_and_leaves_a_held_one_alone() {
+    let rig = Rig::new();
+    let held = id_of(&rig.start(json!({})));
+    let dead = id_of(&rig.start(json!({"video": {"fps": 30}})));
+    // `dead`: its manifest says recording and nothing holds its live lock.
+    let take = rig.rec.take(&dead).expect("running");
+    take.request_stop();
+    take.join();
+    drop(rig.rec.takes().remove(&dead));
+    wait_until("the take to let go of its live lock", || !take::has_live_owner(&rig.dir("pixel", &dead)));
+    rig.store_update(&dead, |m| m.state = State::Recording);
+    let listed = rig.other().call("recordings", &json!({}), &mut devices).unwrap();
+    let state_of = |id: &str| listed["recordings"].as_array().unwrap().iter().find(|m| m["id"] == id).map(|m| m["state"].clone());
+    assert_eq!(state_of(&dead), Some(json!("partial")), "{listed}");
+    assert_eq!(state_of(&held), Some(json!("recording")), "{listed}");
+    assert_eq!(rig.manifest(&dead).state, State::Partial, "the manifest says so too");
+    rig.rec.stop_all();
+}
+
+#[test]
+fn a_final_segment_that_fails_to_seal_ends_the_take_partial_with_the_error() {
+    let rig = Rig::new();
+    let id = id_of(&rig.start(json!({})));
+    let take = rig.rec.take(&id).expect("running");
+    wait_until("a unit", || take.progress().units > 0);
+    take.fail_seal.store(true, Ordering::SeqCst);
+    let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+    assert_eq!(m.state, State::Partial, "{:?}", m.warnings);
+    assert!(m.warnings.iter().any(|w| w.starts_with("error:") && w.contains("injected seal failure")), "{:?}", m.warnings);
 }
 
 #[test]
@@ -1074,6 +1120,49 @@ mod owners {
         assert_eq!(b.takes().len(), 1);
         assert_eq!(owner::find(&a.rec.store, "pixel").map(|i| i.pid), Some(std::process::id()));
         b.call("record_stop", &json!({"id": id_of(&third)}), &mut devices).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_holding_the_lock_beside_a_dead_owners_file_never_makes_the_dead_owner_a_client() {
+        let rig = Rig::new();
+        let dir = rig.root.0.join("recordings/pixel");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = owner::Info { pid: 2_000_000_000, started_unix_ms: 1, socket: dir.join("owner.sock"), build: "old".into() };
+        std::fs::write(dir.join("owner.json"), serde_json::to_vec(&stale).unwrap()).unwrap();
+        // What `find` does for a moment, held while the starter asks.
+        let probe = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join("owner.lock")).unwrap();
+        probe.try_lock_shared().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(ms(150));
+            drop(probe);
+        });
+        match owner::acquire(&rig.rec.store, "pixel").unwrap() {
+            owner::Role::Owner(guard) => assert_eq!(guard.info().pid, std::process::id()),
+            owner::Role::Client(info) => panic!("a dead owner's file was taken for an owner: {info:?}"),
+        }
+        release.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_that_reaches_a_process_that_let_go_of_the_device_takes_the_lock_again_first() {
+        let rig = Rig::new();
+        let Role::Owner(guard) = owner::acquire(&rig.rec.store, "pixel").unwrap() else { panic!("the first asker owns") };
+        let socket = guard.info().socket.clone();
+        rig.rec.own("pixel", guard).unwrap();
+        // A client that connected while this process owned the device.
+        let mut client = crate::Client::connect(&socket).expect("connects");
+        // The last take ended and the lock went, as `release_if_idle` does, with the server still answering.
+        let released = rig.rec.owned().remove("pixel").expect("owned");
+        std::mem::forget(released._server);
+        drop(released._guard);
+        assert!(owner::find(&rig.rec.store, "pixel").is_none());
+        assert!(rig.rec.in_owner("pixel", "record_start", &json!({}), &mut devices).is_none(), "not ours: nothing runs");
+        let started = client.call("record_start", &json!({})).expect("the socket's start asks again who owns the device");
+        let live = owner::find(&rig.rec.store, "pixel").expect("the take runs under an owner lock");
+        assert_eq!(live.pid, std::process::id());
+        rig.call("record_stop", json!({"id": id_of(&started)})).unwrap();
     }
 
     #[cfg(unix)]

@@ -137,6 +137,20 @@ impl RecordingStore {
     /// Makes a recording: a fresh `rec-<UTC yyyymmddThhmmss>-<4 hex>` directory (0700) named from
     /// the clock's wall origin, its lock, and the first manifest in state `recording`.
     pub fn create(&self, device: Device, origin: Origin, clock: Clock) -> io::Result<Recording> {
+        self.create_with(device, origin, clock, |_| Ok(())).map(|(recording, ())| recording)
+    }
+
+    /// [`Self::create`], running `claim` on the new directory before its manifest exists, and
+    /// returning what it made. A recorder takes its `live.lock` there: a reader that finds the
+    /// manifest finds the lock held, never a take that looks dead. When `claim` fails the directory
+    /// is removed.
+    pub fn create_with<T>(
+        &self,
+        device: Device,
+        origin: Origin,
+        clock: Clock,
+        claim: impl FnOnce(&Path) -> io::Result<T>,
+    ) -> io::Result<(Recording, T)> {
         let device_dir = self.device_dir(&device.id)?;
         private_dir(&device_dir)?;
         let stamp: String = datetime_ms(i64::try_from(clock.origin_unix_ns / 1_000_000).unwrap_or(i64::MAX))
@@ -155,11 +169,18 @@ impl RecordingStore {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
-            private_dir(&dir)?;
-            let manifest = Manifest::new(id, device, origin, clock);
-            let _lock = open_lock(&dir, true)?;
-            write_manifest(&dir, &manifest)?;
-            return Ok(Recording { manifest, dir });
+            let made = (|| {
+                private_dir(&dir)?;
+                let claimed = claim(&dir)?;
+                let manifest = Manifest::new(id, device, origin, clock);
+                let _lock = open_lock(&dir, true)?;
+                write_manifest(&dir, &manifest)?;
+                Ok((Recording { manifest, dir: dir.clone() }, claimed))
+            })();
+            if made.is_err() {
+                let _ = fs::remove_dir_all(&dir);
+            }
+            return made;
         }
         Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free recording id after 8 tries"))
     }
@@ -607,6 +628,27 @@ mod tests {
         assert_eq!(store.delete("dev-a", &a.manifest.id).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(store.update("dev-a", &a.manifest.id, |_| ()).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(store.list(None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_claim_runs_before_the_manifest_exists_and_a_failed_one_leaves_nothing() {
+        let t = Tmp::new("claim");
+        let store = t.store();
+        let (r, seen) = store
+            .create_with(device("pixel"), Origin { kind: OriginKind::Manual, reason: None }, clock(1), |dir| {
+                Ok((dir.is_dir(), dir.join("manifest.json").exists()))
+            })
+            .unwrap();
+        assert_eq!(seen, (true, false), "the directory is there and the manifest is not");
+        assert!(r.dir.join("manifest.json").exists());
+        let err = store
+            .create_with(device("pixel"), Origin { kind: OriginKind::Manual, reason: None }, clock(2), |_| -> io::Result<()> {
+                Err(io::Error::other("no lock"))
+            })
+            .unwrap_err();
+        assert_eq!(err.to_string(), "no lock");
+        assert_eq!(store.list(Some("pixel")).unwrap().len(), 1, "only the first");
+        assert_eq!(store.entries(Some("pixel")).unwrap().len(), 1, "and no directory of the failed one");
     }
 
     #[test]

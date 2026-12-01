@@ -129,7 +129,7 @@ impl Segmenter {
         last_t_ns + gap
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub fn held(&self) -> usize {
         self.pending.len()
     }

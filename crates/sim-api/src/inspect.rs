@@ -600,7 +600,7 @@ pub(crate) fn restore_record(key: &str, prior: Option<&Record>) {
 }
 
 /// Whether process `pid` exists (signal 0). Where that can't be asked, it is taken to.
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // Another user's process answers EPERM: it exists.

@@ -626,7 +626,7 @@ impl Streams {
     }
 
     /// These streams on `hubs` instead of their own: the registry recorders share.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn with_hubs(mut self, hubs: Arc<Hubs>) -> Streams {
         self.hubs = hubs;
         self
