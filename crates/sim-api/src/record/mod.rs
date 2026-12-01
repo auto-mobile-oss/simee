@@ -22,6 +22,8 @@ mod export;
 mod export_tests;
 mod feed;
 mod frame;
+#[cfg(any(feature = "inspect", test))]
+pub(crate) mod network;
 mod owner;
 mod read;
 #[cfg(test)]
@@ -289,6 +291,10 @@ struct Owned {
     /// Calls running on the device: it isn't released under them.
     busy: usize,
 }
+
+/// The tracks other processes (and this one's taps) feed to a recording: input and device events,
+/// and the capture proxy's flows.
+const FED_TRACKS: [&str; 2] = ["events", "network"];
 
 /// What became of a line [`Recorders::feed`] was given.
 #[derive(Debug, PartialEq, Eq)]
@@ -853,11 +859,18 @@ impl Recorders {
         Fed::Queued
     }
 
+    #[cfg(any(feature = "inspect", test))]
+    /// Whether anything records `device`: this process's recorders, or an owner in another
+    /// process. Cheap (an owner lookup is cached), so a tap asks before it builds a line.
+    pub(crate) fn records(&self, device: &str) -> bool {
+        self.owned().contains_key(device) || self.owners.route(&self.store, device, Instant::now()).is_some()
+    }
+
     /// Appends a line to this process's recordings of `device`; how many it reached. `dropped`
     /// lines were lost on the way: each recording says `gap:<track>`.
     fn feed_local(&self, device: &str, track: &str, mono_ns: u64, body: &Value, dropped: u64) -> Result<usize, String> {
-        if track != "events" {
-            return Err(format!("track `{track}` isn't fed to recordings: `events` is"));
+        if !FED_TRACKS.contains(&track) {
+            return Err(format!("track `{track}` isn't fed to recordings: `events` and `network` are"));
         }
         let takes: Vec<Arc<Take>> = self.takes().values().filter(|t| t.device == device).cloned().collect();
         for take in &takes {

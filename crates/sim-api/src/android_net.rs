@@ -207,6 +207,7 @@ fn inspect_on(android: &Android, d: &Device, p: &Value) -> Result<Value, String>
                 return Ok(px.port);
             }
             let px = sim_netshape::proxy::Proxy::start(path).map_err(|e| e.to_string())?;
+            px.set_observer(Some(crate::record::network::tap(&d.info.udid)));
             let port = px.port;
             m.insert(key.clone(), px);
             Ok(port)
