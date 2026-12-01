@@ -17,10 +17,10 @@
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
 
-pub(crate) mod events;
 mod attach;
 #[cfg(test)]
 mod attach_tests;
+pub(crate) mod events;
 mod export;
 #[cfg(test)]
 mod export_plan_tests;
@@ -111,8 +111,8 @@ pub(crate) fn stop_all() {
     }
 }
 
-pub use events::{as_source, note_input};
 pub(crate) use attach::auto_attach;
+pub use events::{as_source, note_input};
 pub(crate) use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
 
 /// Hands a line this process saw (an event, a flow) to whoever records `device`: this process's
