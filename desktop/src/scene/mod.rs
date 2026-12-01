@@ -19,7 +19,7 @@
 //!
 //! The user moves the camera (#155, [`View`]): a drag beside the drawn screen orbits, ⇧-drag or a
 //! two-finger trackpad drag pans, a mouse wheel, ⌘-scroll or a pinch zooms. A drag that starts on
-//! the drawn screen is the device's ([`pick`]: the pointer's ray cast at the drawn screen, #1220) unless ⌥ is held;
+//! the drawn screen is the device's ([`pick`](mod@pick): the pointer's ray cast at the drawn screen, #1220) unless ⌥ is held;
 //! the pointer is an open hand wherever a drag moves the camera. Keys and the toolbar reach the
 //! saved views ([`Command`]), each an eased [`Motion`] of one [`Camera`] value; the device's own
 //! [`Turn`] (flipped, spun) moves the same way. Nothing runs while nothing moves: `poll` asks for
@@ -424,7 +424,7 @@ pub fn shows_back(s: &State) -> bool {
 /// The slot laid over the stage while the 3D view is on: it covers the flat screen (still laid
 /// out where it always is, so Rune draws it into the backdrop copy) and takes the pointer, so a
 /// click on the 3D view doesn't land on the flat screen beneath; a drag that starts on the drawn
-/// screen is the device's, mapped through the projection ([`pick`], #1220); any other drag,
+/// screen is the device's, mapped through the projection ([`pick`](mod@pick), #1220); any other drag,
 /// scrolls, pinches and rotations on it move the camera ([`View`]).
 /// It tells the compositor where that screen is in the same frame: the stage's padding (`inset`,
 /// points), the screen's aspect ratio and the body's [`bleed`], from which the view lays out the
@@ -1337,7 +1337,7 @@ pub fn hinge_controls(s: &State) -> Option<El> {
 
 /// Where the body UV `uv` of the screen face falls in the upright frame, with the body rolled
 /// `quarters` clockwise: what the shader's `turned` does; the pointer takes its inverse
-/// ([`pick`]) to the frame's pixel.
+/// ([`pick`](mod@pick)) to the frame's pixel.
 pub fn frame_uv([u, v]: [f32; 2], quarters: u32) -> [f32; 2] {
     match quarters % 4 {
         0 => [u, v],
