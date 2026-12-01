@@ -227,7 +227,7 @@ impl Live {
     }
 
     pub fn shutdown(&self) -> Result<(), String> {
-        self.device.shutdown().map_err(|e| e.to_string())
+        sim_api::shutdown_device(&self.device)
     }
 }
 

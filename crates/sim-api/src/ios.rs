@@ -683,7 +683,7 @@ fn boot_inject(device: &Device) -> Result<(), String> {
     }
     let env = shaper_env(device)?;
     if device.state() == DeviceState::Booted {
-        device.shutdown().map_err(err)?;
+        shutdown_device(device)?;
         let deadline = std::time::Instant::now() + Duration::from_secs(120);
         while device.state() != DeviceState::Shutdown && std::time::Instant::now() < deadline {
             sleep(Duration::from_millis(200));
@@ -1839,7 +1839,7 @@ fn carplay_off(device: &Device, shim: bool) -> Result<(), String> {
 /// Before a shutdown: detaches CarPlay from a device whose CarPlayApp is still running, so the
 /// shutdown doesn't stop it through launchd and leave a SIGTERM-timeout crash report (#1180; iOS
 /// 27's CarPlayApp ignores SIGTERM). Best effort: a device that can't be asked is shut down anyway.
-fn carplay_before_shutdown(device: &Device) {
+pub(crate) fn carplay_before_shutdown(device: &Device) {
     let info = device.info();
     if !carplay_needs_shim(&info, false).unwrap_or(false) || sim_core::carplay::device_plan(&info).is_err() {
         return;
@@ -1852,14 +1852,28 @@ fn carplay_before_shutdown(device: &Device) {
     }
 }
 
+/// Shuts a device down the way `shutdown` does: CarPlay first ([`carplay_before_shutdown`]), so no
+/// path leaves the SIGTERM-timeout crash report (#1180). The desktop's shut down button, a reboot
+/// for `network_shape` and deleting a parked device go through this too.
+pub fn shutdown_device(device: &Device) -> Result<(), String> {
+    carplay_before_shutdown(device);
+    device.shutdown().map_err(err)
+}
+
 /// `carplay on`'s check, on a runtime with the shim, that CarPlayApp is running once the display is
 /// attached ([`crate::carplay_shim::ensure_running`]): the restart an `on` over an attached CarPlay
 /// relies on isn't left to launchd's keep-alive alone (#1180).
 fn carplay_app_ready(device: &Device) -> Result<(), String> {
-    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+    let (udid, data) = (device.info().udid, device.data_path());
+    let launchctl = |args: &[String], env: &[(String, String)]| {
         device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
     };
-    crate::launchd_env::locked(&device.info().udid, Path::new(&device.data_path()), || crate::carplay_shim::ensure_running(&mut launchctl))
+    // The device's launchd environment lock is held for each launchctl call, not across the waits
+    // (up to 12 s, a kickstart, 12 s more): `network_shape`'s inject, `carplay off` and the
+    // shutdown hook take it too.
+    let mut locked =
+        |args: &[String], env: &[(String, String)]| crate::launchd_env::locked(&udid, Path::new(&data), || launchctl(args, env));
+    crate::carplay_shim::ensure_running(&mut locked)
 }
 
 /// Plays samples on a built-in screen: the main digitizer, or the screen `screen_id` names (an
@@ -3209,10 +3223,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let links_file = crate::links::records::LINKS_FILE;
             let kept = if method == "erase" { std::fs::read_to_string(links_dir.join(links_file)).ok() } else { None };
             end_hinge(&d.info().udid);
-            if method == "shutdown" {
-                carplay_before_shutdown(&d);
-            }
-            let done = ok(if method == "shutdown" { d.shutdown() } else { d.erase() });
+            let done = if method == "shutdown" { shutdown_device(&d).map(|()| Value::Null) } else { ok(d.erase()) };
             if let Some(text) = kept {
                 sim_android::StateLock::take(&links_dir, links_file)
                     .and_then(|_lock| sim_android::write_state_file(&links_dir, links_file, Some(&text)))

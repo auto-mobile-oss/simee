@@ -90,8 +90,13 @@ things in the runtime:
 - A device shutdown with CarPlay still attached used to write the SIGTERM-timeout report too
   (reproduced on 27.2). `shutdown` now runs `carplay off`'s steps first on an iOS 27 iPhone whose
   CarPlayApp is running (best effort: a device that can't be asked is shut down anyway); the same
-  shutdown through simee leaves no report. A shutdown through `simctl` or Simulator.app doesn't
-  (#1180).
+  shutdown through simee leaves no report, and takes the shim out of launchd's environment, so the
+  next boot starts without CarPlay set up. The same step runs before `network_shape`
+  `inject:"boot"`'s reboot, a parked device's delete and the desktop's Shut Down. A shutdown
+  through `simctl` or Simulator.app doesn't: it keeps the CarPlay setup and still writes the
+  report (#1180). `carplay on` polls CarPlayApp holding the device's launchd environment lock only
+  for each `launchctl` call, so a concurrent `carplay off` or `network_shape` isn't blocked for
+  the wait.
 - iOS 26.5 needs none of this: its CarPlayApp exits on SIGTERM. `carplay off` leaves it running
   (no kill, no shim), and a device shutdown with CarPlay attached, and after `off`, wrote no
   CarPlay report (checked 2026-12-01; a `kickstart -k` of it wasn't tried).

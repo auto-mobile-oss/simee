@@ -36,6 +36,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A Wear OS or Bluetooth pairing takes many seconds (docs/design/device-links.md).
     "link",
     "shutdown",
+    // `on` waits up to 12 s for CarPlayApp, kickstarts it and waits 12 s again, after the attach itself.
+    "carplay",
     "export",
     "import",
     "mem_leaks",
