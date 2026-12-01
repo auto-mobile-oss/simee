@@ -3289,7 +3289,7 @@ pub(crate) mod tests {
 
     /// A host with `total_gib` of memory, 59% free, 16 CPUs at load 2, and its verdict (thermal
     /// `serious` holds it).
-    fn fake_host(total_gib: u64, thermal: Option<sim_host::ThermalState>) -> HostState {
+    pub(crate) fn fake_host(total_gib: u64, thermal: Option<sim_host::ThermalState>) -> HostState {
         use sim_host::{Level, MemReading, Reading, Thresholds, decide};
         let reading = Reading {
             load1: Some(2.0),

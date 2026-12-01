@@ -1364,7 +1364,7 @@ mod tests {
             info.audio
                 .offer(emu_vmm::audio::tap::PcmFormat { rate: 8_000, channels: 1, format: emu_vmm::audio::Format::S16 }, &[1, 0, 2, 0]);
             while info.audio.status().captured_frames < 2 {
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             assert_eq!(run(&info, &start), "KO: already capturing; stop it first");
             run(&info, "audio capture stop");
@@ -1828,11 +1828,21 @@ mod tests {
             let info = info.clone();
             std::thread::spawn(move || run(&info, "xr pointer 100 100 click"))
         };
-        std::thread::sleep(XR_CLICK_HOLD / 4);
+        // The move is sent once the press is in the mouse's queue: the click holds the pointer
+        // lock from before the press to after the release, so the move waits for it however
+        // long a loaded host takes to schedule either thread.
+        let mouse_device = devices.mouse.expect("mouse");
+        let mut mouse = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while mouse.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the click never pressed");
+            mouse.extend(mouse_device.take_queued());
+            std::thread::yield_now();
+        }
         assert_eq!(run(&info, "xr pointer 500 500 move"), "OK");
         assert_eq!(click.join().expect("click"), "OK");
         let left = |down| InputEvent::new(EV_KEY, emu_vmm::virtio::input::BTN_LEFT, down);
-        let mouse = devices.mouse.expect("mouse").take_queued();
+        mouse.extend(mouse_device.take_queued());
         assert_eq!(mouse.len(), 3, "press, release, move");
         assert!(mouse[0].contains(&left(1)) && mouse[1].contains(&left(0)));
         assert!(!mouse[2].iter().any(|e| e.typ == EV_KEY), "the move comes last");

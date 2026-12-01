@@ -540,10 +540,12 @@ garbage line
         std::fs::remove_dir_all(&f.root).ok();
     }
 
-    /// Whether `pid` is gone (or a zombie, which has stopped), within 30 s; one that isn't is
-    /// stopped here, so a failing test leaves nothing running.
+    /// Whether `pid` is gone (or a zombie, which has stopped), within 12 s: under nextest's 30 s
+    /// kill time even where a test waits on two of them, so a failure is an assertion that says
+    /// which program lived, not a timeout that leaves it running. One that isn't gone is stopped
+    /// here, so a failing test leaves nothing running.
     fn gone(pid: i32) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().expect("ps");
             let stat = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
