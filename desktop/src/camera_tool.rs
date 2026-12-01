@@ -16,7 +16,7 @@
 //!   device on the stage. Linking and unlinking are `camera_link` and `camera_unlink`, each naming
 //!   the device; the answer carries the device's links, which replace what the pane shows.
 //! - A source is linked by pressing its caption (to the camera the "Link to" switch names), by
-//!   dragging its thumbnail onto the device (its back camera; the main window only), or, for a
+//!   dragging its thumbnail onto the device (the selected target; the main window only), or, for a
 //!   file, by dropping an image or a movie on the device. Rune's drag-and-drop carries files
 //!   between apps and has no in-window payload, so the thumbnail drag is a pointer drag whose
 //!   release is tested against the device's rect ([`dropped_on`]), as the bezel's edge drag is.
@@ -733,7 +733,7 @@ pub fn dropped_on(screen: [f32; 4], at: (f32, f32), travel: f32, cancelled: bool
 }
 
 /// A thumbnail's drag (`id`, shown as `name`): it follows the pointer, the device lights up when
-/// the pointer is over it, and releasing there links the source to the device's back camera.
+/// the pointer is over it, and releasing there links the source to the selected target.
 fn on_thumb_drag<S: Host>(s: &mut S, id: &str, name: &str, d: &Drag, tx: &mut Tx) {
     let screen = s.screen();
     let Some(at) = s.camera().pointer(id, d) else { return };
@@ -751,8 +751,9 @@ fn on_thumb_drag<S: Host>(s: &mut S, id: &str, name: &str, d: &Drag, tx: &mut Tx
         Phase::Up => {
             camera.dragging = None;
             camera.over_device = false;
+            let target = camera.target;
             if dropped_on(screen, at, travel, d.cancelled()) {
-                s.queue(Action::Debug(DebugAction::Camera(Op::Link { facing: Facing::Back, source: id.to_owned() })));
+                s.queue(Action::Debug(DebugAction::Camera(Op::Link { facing: target, source: id.to_owned() })));
                 tx.request_poll();
             }
         }
@@ -800,15 +801,16 @@ pub fn file_source(path: &std::path::Path) -> Option<String> {
     Some(format!("{kind}:{}", path.to_str()?))
 }
 
-/// Makes the device's screen a drop target for an image or a movie file, linking it to the back
-/// camera, and draws it outlined while a drag is over it. A thumbnail dragged over it lights it
+/// Makes the device's screen a drop target for an image or a movie file, linking it to the
+/// selected target, and draws it outlined while a drag is over it. A thumbnail dragged over it lights it
 /// the same way ([`Model::over_device`]).
 pub fn on_device(device: El, m: &Model, dark: bool) -> El {
     let device = device
         .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx| {
             s.debug.camera.over_device = false;
+            let facing = s.debug.camera.target;
             let Some(source) = files.iter().find_map(|f| file_source(f)) else { return };
-            s.actions.push(Action::Debug(DebugAction::Camera(Op::Link { facing: Facing::Back, source })));
+            s.actions.push(Action::Debug(DebugAction::Camera(Op::Link { facing, source })));
             tx.request_poll();
         })
         .accepts_files(|p| file_source(p).is_some())
@@ -910,6 +912,24 @@ fn preview(s: &Env, id: Option<&str>, w: f32, h: f32, t: Theme) -> El {
     b
 }
 
+/// What a drop links, for the selected target (`Both` links the two).
+fn drop_target(target: Facing) -> &'static str {
+    match target {
+        Facing::Back => "its back camera",
+        Facing::Front => "its front camera",
+        Facing::Both => "both cameras",
+    }
+}
+
+/// The drag hint: which camera a drop links.
+fn drag_hint(target: Facing) -> &'static str {
+    match target {
+        Facing::Back => "Drag a source onto the device to link its back camera, or drop an image or a movie file there.",
+        Facing::Front => "Drag a source onto the device to link its front camera, or drop an image or a movie file there.",
+        Facing::Both => "Drag a source onto the device to link both cameras, or drop an image or a movie file there.",
+    }
+}
+
 /// The permission banner: what blocks the previews and the button that fixes it.
 fn permission_banner<S: Host>(s: &Env, t: Theme) -> Option<El> {
     let p = &s.m.permission;
@@ -922,7 +942,7 @@ fn permission_banner<S: Host>(s: &Env, t: Theme) -> Option<El> {
             .gap(6.0)
             .center_y()
             .child(icon(&icons::ALERT, 15.0).color(problem_color(s.dark)))
-            .child(text(p.title()).key("camera-permission-title").font(type_::LABEL).color(t.text).wrap()),
+            .child(text(p.title()).key("camera-permission-title").font(type_::LABEL).color(t.text).grow(1.0).min_w(0.0).wrap()),
     );
     if let Some(fix) = &p.fix {
         c = c.child(text(fix.clone()).key("camera-permission-fix").font(type_::LABEL).color(t.text_secondary).wrap());
@@ -1020,7 +1040,7 @@ fn tile<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
     let (layout_id, drag_id, drag_name) = (id.clone(), id.clone(), name.clone());
     let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t)
         .key(thumb_key(&src.id))
-        .help(if S::DRAG { format!("{name}: drag onto the device to link its back camera") } else { name.clone() })
+        .help(if S::DRAG { format!("{name}: drag onto the device to link {}", drop_target(m.target)) } else { name.clone() })
         .on_layout(move |s: &mut S, r: [f32; 4]| s.camera().laid_out(&layout_id, r))
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_thumb_drag(s, &drag_id, &drag_name, d, tx));
     let mut caption = row()
@@ -1123,9 +1143,9 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
     c = c.child(heading(&format!("SOURCES ({})", m.sources.len()), t)).child(target_switch::<S>(s, t));
     c = c.child(
         text(if S::DRAG {
-            "Drag a source onto the device to link its back camera, or drop an image or a movie file there."
+            drag_hint(m.target).to_owned()
         } else {
-            "Press a source's name to link it, or drop an image or a movie file on the device."
+            "Press a source's name to link it, or drop an image or a movie file on the device.".to_owned()
         })
         .key("camera-hint")
         .font(type_::LABEL)
@@ -1774,6 +1794,47 @@ mod tests {
         assert!(rt.find("camera-permission-fix").is_some());
         for button in ["camera-allow", "camera-open-settings", "camera-reset"] {
             assert!(rt.find(button).is_none(), "{button}");
+        }
+    }
+
+    /// The banner's title wraps inside the pane at its minimum width, so its status word is
+    /// never cut off (#1435).
+    #[test]
+    fn the_banner_title_fits_the_pane_at_its_minimum_width() {
+        let mut rt = runtime(|s| {
+            scene(s);
+            s.prefs.current.inspector.width = crate::panes::Side::Inspector.range().min;
+            s.debug.camera.set_sources(&json!({"permission": {"status": "not-determined", "fix": "start simee elsewhere", "action": "none",
+                "responsible": {"name": "Claude Code", "bundle_id": "com.anthropic.claude-code", "path": "/x/claude.app", "is_self": false}},
+                "sources": []}));
+        });
+        rt.frame(1.0 / 60.0);
+        let all = rt.elements();
+        let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is on screen")).clone();
+        let (banner, title) = (get("camera-permission"), get("camera-permission-title"));
+        assert!(title.text.as_deref().is_some_and(|t| t.ends_with("not determined")));
+        let (b, t) = (banner.rect, title.rect);
+        assert!(t[0] + t[2] <= b[0] + b[2] + 0.5, "the title ends inside the banner: {t:?} in {b:?}");
+        assert!(t[3] > type_::LABEL.size * 1.5, "the long title takes more than one line: {t:?}");
+    }
+
+    /// The drag hint, the thumbnail's tooltip and a drop all name the selected target (#1435).
+    #[test]
+    fn the_drag_hint_follows_the_selected_facing() {
+        for scene in [scene as fn(&mut State), android_scene] {
+            for facing in Facing::ALL {
+                let words = drop_target(facing);
+                assert!(drag_hint(facing).contains(words), "{facing:?}");
+                let mut rt = runtime(scene);
+                press(&mut rt, &format!("camera-target-{}", facing.id()));
+                let all = rt.elements();
+                let text = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text.clone());
+                let hint = text("camera-hint").expect("the hint is on screen");
+                assert!(hint.contains(words), "{facing:?}: {hint}");
+                let tile = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("camera-thumb:"))).expect("a thumbnail");
+                let tip = tile.help.clone().unwrap_or_default();
+                assert!(tip.ends_with(&format!("link {words}")), "{facing:?}: {tip}");
+            }
         }
     }
 
