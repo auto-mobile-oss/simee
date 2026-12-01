@@ -12,7 +12,8 @@ pub fn check_installed(sysdir: &str, installed: &[String]) -> Result<(), String>
         return Ok(());
     }
     let parts: Vec<&str> = id.split(';').collect();
-    let (api, tag) = (parts.get(1).copied().unwrap_or_default(), parts.get(2).copied().unwrap_or_default());
+    let (api, tag, abi) =
+        (parts.get(1).copied().unwrap_or_default(), parts.get(2).copied().unwrap_or_default(), parts.get(3).copied().unwrap_or_default());
     let level = api.strip_prefix("android-").unwrap_or(api);
     let part = |i: &str, n: usize| i.split(';').nth(n).unwrap_or_default().to_owned();
     let same: Vec<&String> = installed.iter().filter(|i| part(i, 1) == api && part(i, 2) == tag).collect();
@@ -24,8 +25,12 @@ pub fn check_installed(sysdir: &str, installed: &[String]) -> Result<(), String>
         format!("Installed images {scope}: {}", list.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
     };
     let all = if installed.is_empty() { " No system images are installed.".to_owned() } else { String::new() };
+    // The ABI too: provision defaults it (arm64-v8a, or x86_64 in software mode), so a hint
+    // without it can install a different image than the one asked for.
+    let hint =
+        if abi.is_empty() { format!("emu -provision {level} -tag {tag}") } else { format!("emu -provision {level} -tag {tag} -abi {abi}") };
     Err(format!(
-        "system image `{id}` isn't installed. {shown}.{all} Install one with `emu -provision {level} -tag {tag}` \
+        "system image `{id}` isn't installed. {shown}.{all} Install one with `{hint}` \
          (`emu -list-images` lists what can be installed); nothing was created."
     ))
 }
@@ -58,7 +63,7 @@ mod tests {
             "for API 36 google_apis: system-images;android-36;google_apis;arm64-v8a, system-images;android-36;google_apis;x86_64."
         ));
         assert!(!err.contains("android-34") && !err.contains("playstore"), "{err}");
-        assert!(err.contains("`emu -provision 36 -tag google_apis`") && err.contains("`emu -list-images`"), "{err}");
+        assert!(err.contains("`emu -provision 36 -tag google_apis -abi riscv`") && err.contains("`emu -list-images`"), "{err}");
     }
 
     #[test]
