@@ -60,6 +60,7 @@ mod icons;
 mod ios;
 mod jobs;
 mod keys;
+mod layouts;
 mod list;
 mod mark;
 mod mocks;
@@ -317,6 +318,10 @@ pub struct State {
     pub palette: palette::Palette,
     /// The Tools pane's Customize popover and a section drag in progress ([`registry`]).
     pub tool_ui: registry::Ui,
+    /// The window's layout: today's panes unless `SIMEE_LAYOUT` picks a prototype ([`layouts`]).
+    pub layout: layouts::Layout,
+    /// What the prototype layouts keep.
+    pub layouts: layouts::Ui,
 }
 
 /// An Android screen switched away from, with what the window showed it with.
@@ -681,6 +686,8 @@ fn init() -> State {
         device_menu: device_menu::DeviceMenu::default(),
         palette: palette::Palette::default(),
         tool_ui: registry::Ui::default(),
+        layout: layouts::Layout::from_env(),
+        layouts: layouts::Ui::default(),
     }
 }
 
@@ -2162,7 +2169,7 @@ fn main() {
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
-        scenes: Box::leak([SCENES, &sidebar::SCENES[..]].concat().into_boxed_slice()),
+        scenes: Box::leak([SCENES, &sidebar::SCENES[..], &layouts::SCENES[..]].concat().into_boxed_slice()),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
