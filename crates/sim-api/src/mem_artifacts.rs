@@ -26,9 +26,13 @@ use crate::params::{err, need_str, opt_bool, str_param};
 /// The methods this module answers (the perf store's host methods: they need no device).
 pub(crate) const METHODS: &[&str] = &["mem_artifacts", "mem_artifact", "mem_artifact_delete"];
 
-/// The budget for all devices' memory artifacts.
-pub(crate) fn budget() -> Result<u64, String> {
-    ma::budget(std::env::var("SIMEE_MEM_ARTIFACTS_GB").ok().as_deref())
+/// The budget for all devices' memory artifacts. A malformed `SIMEE_MEM_ARTIFACTS_GB` falls back
+/// to the default with a warning on stderr: a saved report must never turn into a failed call.
+pub(crate) fn budget() -> u64 {
+    ma::budget(std::env::var("SIMEE_MEM_ARTIFACTS_GB").ok().as_deref()).unwrap_or_else(|e| {
+        eprintln!("simee: {e}; using the default budget");
+        ma::DEFAULT_BUDGET_BYTES
+    })
 }
 
 /// Deletes the oldest memory artifacts beyond `budget` bytes, never `keep`. Returns the ids deleted.
@@ -80,6 +84,7 @@ pub(crate) fn keep_report(store: &Store, r: &Report<'_>) -> Result<Value, String
 
 /// Where `leaks --outputGraph` writes a `.memgraph` of `device` to be kept: a new record's
 /// directory (0700) and the file's name in it. [`keep_memgraph`] commits it, [`discard`] removes it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // iOS only
 pub(crate) fn memgraph_slot(store: &Store, device: &str) -> Result<(String, std::path::PathBuf), String> {
     let id = Records::new_id("memgraph", wall_ms());
     let dir = store.records().create_dir(device, &id).map_err(|e| format!("can't make a record for the memgraph: {e}"))?;
@@ -87,6 +92,7 @@ pub(crate) fn memgraph_slot(store: &Store, device: &str) -> Result<(String, std:
 }
 
 /// Removes a slot's directory when its memgraph wasn't written or kept.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // iOS only
 pub(crate) fn discard(store: &Store, device: &str, id: &str) {
     if let Ok(dir) = store.records().dir(device, id) {
         let _ = std::fs::remove_dir_all(dir);
@@ -94,6 +100,7 @@ pub(crate) fn discard(store: &Store, device: &str, id: &str) {
 }
 
 /// Keeps the `.memgraph` [`memgraph_slot`] named, once the tool has written it (made 0600).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // iOS only
 pub(crate) fn keep_memgraph(store: &Store, id: &str, r: &Report<'_>) -> Result<Value, String> {
     let t0 = wall_ms();
     let file = format!("{id}.memgraph");
@@ -125,7 +132,7 @@ pub(crate) fn keep_memgraph(store: &Store, id: &str, r: &Report<'_>) -> Result<V
 
 /// The view of the just-added `m`, after the budget is enforced.
 pub(crate) fn finish(store: &Store, m: &Manifest) -> Result<Value, String> {
-    let evicted = enforce(store, budget()?, Some(&m.id))?;
+    let evicted = enforce(store, budget(), Some(&m.id))?;
     let path = store.records().artifact(m).map_err(err)?;
     let mut v = ma::view(m, &path);
     v["evicted"] = json!(evicted);
@@ -159,7 +166,7 @@ pub(crate) fn call_in(store: &Store, method: &str, p: &Value) -> Result<Value, S
             let artifacts: Vec<Value> =
                 listed.iter().map(|m| records.artifact(m).map(|path| ma::view(m, &path)).map_err(err)).collect::<Result<_, _>>()?;
             let total: u64 = all.iter().filter(|m| ma::is_memory(m)).map(|m| m.bytes).sum();
-            Ok(json!({"artifacts": artifacts, "total_bytes": total, "budget_bytes": budget()?}))
+            Ok(json!({"artifacts": artifacts, "total_bytes": total, "budget_bytes": budget()}))
         }
         "mem_artifact" => {
             let m = need_artifact(store, p)?;
