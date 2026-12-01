@@ -35,6 +35,11 @@ pub struct Flow {
     /// predates it).
     #[serde(default)]
     pub seq: u64,
+    /// Which proxy instance logged it: a number fixed when the proxy starts and different for
+    /// every start, so a reader can tell a restart (numbers begin again) from a log that only
+    /// aged (0 from a proxy that predates it).
+    #[serde(default)]
+    pub proxy_id: u64,
     pub method: String,
     pub host: String,
     pub port: u16,
@@ -115,6 +120,7 @@ impl Flow {
             started: ms / 1000,
             started_ms: ms,
             seq: 0,
+            proxy_id: 0,
             method: method.to_owned(),
             host: host.to_owned(),
             port,
@@ -221,6 +227,8 @@ pub(crate) struct Shared {
     log: Mutex<Log>,
     stop: AtomicBool,
     connections: AtomicU64,
+    /// This instance's [`Flow::proxy_id`].
+    id: u64,
     flow_seq: AtomicU64,
     /// Body and header bytes held: the log's and those in flight.
     pub(crate) budget: Arc<crate::capture::Budget>,
@@ -299,6 +307,7 @@ impl Shared {
     /// has purged the log.
     pub(crate) fn record_at(&self, mut flow: Flow, generation: Option<u64>) {
         flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        flow.proxy_id = self.id;
         if let Ok(mut log) = self.log.lock() {
             if generation.is_some_and(|g| g != self.generation()) {
                 return;
@@ -436,6 +445,21 @@ impl Shared {
     }
 }
 
+/// A number for one proxy start: the wall clock in nanoseconds, bumped past the last id this
+/// process gave, so two starts never share one and it is never 0.
+fn instance_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64).max(1);
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last + 1);
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
 /// A running proxy. Dropping it stops accepting new connections.
 pub struct Proxy {
     pub port: u16,
@@ -456,6 +480,7 @@ impl Proxy {
             log: Mutex::new(Log::default()),
             stop: AtomicBool::new(false),
             connections: AtomicU64::new(0),
+            id: instance_id(),
             flow_seq: AtomicU64::new(0),
             budget: crate::capture::Budget::new(MAX_HELD),
             #[cfg(feature = "inspect")]
@@ -1594,6 +1619,25 @@ mod tests {
         let text = serde_json::to_string(&new).expect("json");
         assert!(text.contains(r#""request_headers":[["accept","*/*"]]"#), "{text}");
         assert_eq!(serde_json::from_str::<Flow>(&text).expect("round trip"), new);
+    }
+
+    /// Every flow carries the id of the proxy that logged it: one per start, kept as the log
+    /// ages, so a reader tells a restart (new id, numbers from 1) from a log that only aged.
+    #[test]
+    fn flows_carry_their_proxy_instance_id() {
+        let dir = std::env::temp_dir().join(format!("sim-netshape-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (a, b) = (Proxy::start(dir.join("a.conf")).expect("proxy"), Proxy::start(dir.join("b.conf")).expect("proxy"));
+        for p in [&a, &b] {
+            for _ in 0..(MAX_FLOWS + 5) {
+                p.shared.record(Flow::connection("GET", "a.test", 443));
+            }
+        }
+        let ids = |p: &Proxy| p.flows_since(0, false).iter().map(|f| f.proxy_id).collect::<std::collections::HashSet<_>>();
+        let (ia, ib) = (ids(&a), ids(&b));
+        assert!(ia.len() == 1 && ib.len() == 1 && ia != ib, "{ia:?} {ib:?}");
+        assert!(!ia.contains(&0) && !ib.contains(&0));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     /// The log keeps 500 flows and at most its body budget, dropping the oldest bodies first.

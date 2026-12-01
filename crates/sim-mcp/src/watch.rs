@@ -192,7 +192,7 @@ impl Schedule {
                     emit("notifications/resources/list_changed", json!({}));
                 }
                 for name in &item.names {
-                    let params = if reset { json!({"uri": name, "_meta": {"reset": true}}) } else { json!({"uri": name}) };
+                    let params = if reset { json!({"uri": name, "_meta": {"simee/reset": true}}) } else { json!({"uri": name}) };
                     emit("notifications/resources/updated", params);
                 }
             }
@@ -423,19 +423,19 @@ mod tests {
     #[test]
     fn a_proxy_restart_is_announced_once_with_a_reset_and_an_aged_out_cursor_is_not() {
         let fake = Fake::with_devices();
-        fake.answer("network_flows", Ok(json!([{"seq": 5, "started_ms": 50}])));
+        fake.answer("network_flows", Ok(json!([{"seq": 5, "proxy_id": 7}])));
         let mut run = Stepped::new(Pace::default(), spec(&[NETWORK], false));
         run.run(&fake, 1000, |_| {});
-        // The proxy restarted and has logged 9 flows: numbers past the cursor, but flow 5 started later.
-        fake.answer("network_flows", Ok(json!([{"seq": 1, "started_ms": 900}, {"seq": 9, "started_ms": 990}])));
-        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5, "started_ms": 950}])));
+        // The proxy restarted and has logged 9 flows: numbers past the cursor, but from another proxy instance.
+        fake.answer("network_flows", Ok(json!([{"seq": 1, "proxy_id": 8}, {"seq": 9, "proxy_id": 8}])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5, "proxy_id": 8}])));
         run.run(&fake, 2000, |_| {});
         let resets = |run: &Stepped| {
-            run.sent.iter().filter(|(_, m, p)| m == "notifications/resources/updated" && p["_meta"]["reset"] == true).count()
+            run.sent.iter().filter(|(_, m, p)| m == "notifications/resources/updated" && p["_meta"]["simee/reset"] == true).count()
         };
         assert_eq!(resets(&run), 1, "{:?}", run.sent);
         // Heavy traffic: the cursor's flow 9 aged out of a log now holding 40 and 60.
-        fake.answer("network_flows", Ok(json!([{"seq": 40, "started_ms": 1400}, {"seq": 60, "started_ms": 1600}])));
+        fake.answer("network_flows", Ok(json!([{"seq": 40, "proxy_id": 8}, {"seq": 60, "proxy_id": 8}])));
         fake.answer_with_param("network_flows", "seq", Ok(json!([])));
         run.run(&fake, 3000, |_| {});
         assert_eq!(run.updates(NETWORK), [2000, 3000], "still announced as new requests");

@@ -484,7 +484,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "network_flows",
-        r#"[{started: number, started_ms: number, seq: number, method: string, host: string, port: number, outcome: string,
+        r#"[{started: number, started_ms: number, seq: number, proxy_id: number, method: string, host: string, port: number, outcome: string,
             bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
             protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
             response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
