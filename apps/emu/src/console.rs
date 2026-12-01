@@ -1363,8 +1363,10 @@ mod tests {
             assert_eq!(run(&info, &start), "OK");
             info.audio
                 .offer(emu_vmm::audio::tap::PcmFormat { rate: 8_000, channels: 1, format: emu_vmm::audio::Format::S16 }, &[1, 0, 2, 0]);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while info.audio.status().captured_frames < 2 {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                assert!(std::time::Instant::now() < deadline, "the capture never took the frames");
+                std::thread::yield_now();
             }
             assert_eq!(run(&info, &start), "KO: already capturing; stop it first");
             run(&info, "audio capture stop");
@@ -1837,7 +1839,7 @@ mod tests {
         while mouse.is_empty() {
             assert!(std::time::Instant::now() < deadline, "the click never pressed");
             mouse.extend(mouse_device.take_queued());
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(run(&info, "xr pointer 500 500 move"), "OK");
         assert_eq!(click.join().expect("click"), "OK");
