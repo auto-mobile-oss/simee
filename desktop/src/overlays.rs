@@ -1256,7 +1256,7 @@ mod tests {
         rt.pointer_down(x + w * 0.5, y + h * 0.5);
         rt.pointer_up(x + w * 0.5, y + h * 0.5);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.overlays.picks.len(), 1, "a click picks a colour");
+        assert_eq!(rt.state.overlays.picks.len(), 1, "a click picks a color");
         assert!(rt.state.inputs.is_empty());
         // Off, the device takes the touch again.
         apply_to(&mut rt, Command::Loupe);

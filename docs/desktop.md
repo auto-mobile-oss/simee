@@ -654,11 +654,11 @@ only the tools differ. From the top: **Run a tool…** (the [command palette](#c
   `biometric`, whose variants are the Biometrics buttons) isn't listed again as a chip.
 - **Running tools read pressed (#1354).** A tool that stays on shows it: switches for the
   toggles, and the Dev overlays buttons (Grid, Grid pt/px, Safe area, Ruler, Magnifier) and
-  their pinned chips filled in the accent colour while on; a second press turns them off. The
+  their pinned chips filled in the accent color while on; a second press turns them off. The
   Dev overlays state (`Overlays::on`) is the one answer the buttons, the stage's label and the
   drawing read. Zoom and Clear are steps, so they never read on. The overlays draw in the 3D
   view too: its screen texture is the flat screen element with the layers over it, and the
-  ruler, magnifier and colour pick take the pointer through the same projection as a touch (#1220).
+  ruler, magnifier and color pick take the pointer through the same projection as a touch (#1220).
 - **Collapse, move, hide.** A header's press collapses or expands its section. Drag a header to
   move it (the sections fold to their headers while it moves), or press ⌥↑ and ⌥↓ on a focused
   header. **Customize** (the sliders button) lists every section of the device with a switch to
