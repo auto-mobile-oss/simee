@@ -273,7 +273,7 @@ impl Safety {
         // In the call's set: a name or alias is another device (another UDID) in each set.
         let set = call_set(args);
         let resolved: Vec<(String, Result<Resolved, String>)> = if wants_state {
-            device_queries(tool, args).into_iter().map(|q| (q.clone(), resolve_in(backend, &q, set))).collect()
+            device_queries(tool, args).into_iter().map(|q| (q.clone(), resolve_in(backend, &q, set, call_platform(args)))).collect()
         } else {
             Vec::new()
         };
@@ -499,14 +499,23 @@ fn call_set(params: &Value) -> Option<&Value> {
     params.get("set").filter(|s| !s.is_null())
 }
 
+/// The platform a call picks its device from (`ios` or `android`), where it says one: the same
+/// name can be an iOS device and an AVD, and the API resolves `device` among the platform's own.
+fn call_platform(params: &Value) -> Option<&Value> {
+    params.get("platform").filter(|p| !p.is_null())
+}
+
 /// The device `query` names (a UDID, a name, `booted`) in the device set `set`, by the API's own
 /// lookup (a device has a different UDID in each set); `None` is the default lookup.
 ///
 /// Passive (`sim_api::PASSIVE`): it runs before a confirmation is asked and for every call a
 /// device-limited client makes, so it never unparks a parked device (#653); `info` answers from
 /// the host either way.
-fn resolve_in(backend: &dyn Backend, query: &str, set: Option<&Value>) -> Result<Resolved, String> {
+fn resolve_in(backend: &dyn Backend, query: &str, set: Option<&Value>, platform: Option<&Value>) -> Result<Resolved, String> {
     let mut params = json!({"device": query, sim_api::PASSIVE: true});
+    if let Some(platform) = platform {
+        params["platform"] = platform.clone();
+    }
     if let Some(set) = set {
         params["set"] = set.clone();
     }
@@ -586,7 +595,8 @@ fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result
     if !companions && !matches!(method, "link" | "unlink" | "link_status") {
         return Ok(Vec::new());
     }
-    let id = params.get("link").and_then(Value::as_str);
+    // `boot` has no `link` (sim-api reads none): its companions are those of `device`, whatever `link` says.
+    let id = params.get("link").and_then(Value::as_str).filter(|_| !companions);
     let device = params.get("device").and_then(Value::as_str).filter(|_| method != "link");
     let device = if companions { device.or(Some("booted")) } else { device };
     if id.is_none() && device.is_none() {
@@ -612,7 +622,7 @@ fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result
         }
         (None, Some(query)) => {
             // In the call's set, where the links were read: a device has another UDID in each set.
-            let udid = resolve_in(backend, query, set)?.udid;
+            let udid = resolve_in(backend, query, set, call_platform(params))?.udid;
             rows.iter().filter(|r| member_ids(r).contains(&udid)).collect()
         }
         (None, None) => Vec::new(),
@@ -948,8 +958,8 @@ impl Guard {
 impl Guard {
     /// Whether this client may touch the device `query` names in the call's device set `set`, as
     /// the error that says why not.
-    fn permit(&self, method: &str, query: &str, set: Option<&Value>) -> Result<(), String> {
-        let device = resolve_in(&*self.inner, query, set).map_err(|e| unresolved_refusal(method, &e))?;
+    fn permit(&self, method: &str, query: &str, set: Option<&Value>, platform: Option<&Value>) -> Result<(), String> {
+        let device = resolve_in(&*self.inner, query, set, platform).map_err(|e| unresolved_refusal(method, &e))?;
         if self.safety.may_touch(&self.client, &self.policy, &device) {
             Ok(())
         } else {
@@ -964,6 +974,14 @@ impl Guard {
     fn authorize(&self, method: &str, params: &Value) -> Result<(), String> {
         if self.policy.read_only && !tools::read_only_call(method, params) {
             return Err(read_only_refusal(method));
+        }
+        // A guarded client names only arguments the tool has: one it doesn't (a `link` on `boot`)
+        // is read by nobody, or by a different layer than the policy was checked against.
+        if let Some(extra) = tools::unknown_arguments(method, params) {
+            return Err(format!(
+                "{REFUSED}`{method}` takes no argument `{extra}`; a client under a policy may send only the arguments a tool lists \
+                 (docs/mcp-safety.md)"
+            ));
         }
         if self.policy.devices.is_none() {
             return Ok(());
@@ -990,7 +1008,7 @@ impl Guard {
         }
         let set = call_set(params);
         for query in queries {
-            self.permit(method, &query, set)?;
+            self.permit(method, &query, set, call_platform(params))?;
         }
         // A link is named by its id, and an unlink by device removes every link of it: each member
         // of each is judged.
@@ -1011,7 +1029,7 @@ impl Guard {
             let streams = self.inner.call("streams", &json!({}))?;
             let owner = streams.as_array().into_iter().flatten().find(|s| s["stream_id"] == id).and_then(|s| s["device"].as_str());
             if let Some(device) = owner {
-                self.permit(method, device, set)?;
+                self.permit(method, device, set, None)?;
             }
         }
         // A recording is named by its id too, and judged by the device it records, which its manifest
@@ -1025,7 +1043,7 @@ impl Guard {
         {
             let manifest = self.inner.call("recording", &json!({"id": id}))?;
             let device = manifest["device"]["id"].as_str().unwrap_or("");
-            self.permit(method, device, set)?;
+            self.permit(method, device, set, None)?;
         }
         Ok(())
     }

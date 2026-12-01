@@ -412,6 +412,12 @@ pub fn input_schema(method: &str) -> Option<Value> {
         }
         properties.insert("package".into(), json!({"type": "string"}));
     }
+    // `device` is looked up across both platforms; `platform` picks one when a name is both an iOS
+    // device and an AVD (docs/api.md). `create`'s `device` is a hardware profile, not a lookup.
+    if method != "create" && properties.contains_key("device") && !properties.contains_key("platform") {
+        // No description: it is on every device tool, and every agent reads the list each turn.
+        properties.insert("platform".into(), json!({"type": "string", "enum": ["ios", "android"]}));
+    }
     let mut schema = json!({"type": "object", "properties": properties});
     if !required.is_empty() {
         schema["required"] = Value::Array(required);
@@ -515,6 +521,19 @@ mod tests {
     }
 
     #[test]
+    fn a_method_that_looks_a_device_up_takes_the_platform_to_look_it_up_in() {
+        for method in ["boot", "shutdown", "tap", "info", "launch"] {
+            assert_eq!(schema(method)["properties"]["platform"]["enum"], json!(["ios", "android"]), "{method}");
+        }
+        // `create`'s `device` is a hardware profile, and a method that names no device has no use for it.
+        assert!(schema("create")["properties"]["platform"]["enum"].is_array(), "create's own `platform` stays");
+        assert!(schema("create")["properties"]["device"].is_object());
+        assert!(schema("boot_many")["properties"].get("device").is_none());
+        // Where a method lists `platform` itself, its own description and choices are kept.
+        assert_eq!(schema("devices")["properties"]["platform"]["enum"], json!(["android", "ios"]));
+    }
+
+    #[test]
     fn android_app_methods_advertise_package_as_bundle_ids_alias() {
         for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning"] {
             let s = schema(method);
@@ -610,8 +629,8 @@ mod tests {
         assert_eq!(schema("console")["required"], json!(["device"]));
         assert!(schema("console")["properties"]["commands"].is_object());
         // `audio_route`'s `uid | "default"` is the uid alone, and required: the quoted word is a value, not a name
-        // (beside `device`, `scope` and the device set).
-        assert_eq!(schema("audio_route")["properties"].as_object().map(|p| p.len()), Some(4));
+        // (beside `device`, `platform`, `scope` and the device set).
+        assert_eq!(schema("audio_route")["properties"].as_object().map(|p| p.len()), Some(5));
         assert_eq!(schema("audio_route")["required"], json!(["device", "scope", "uid"]));
         let rotary = schema("rotary");
         assert_eq!(rotary["required"], json!(["device"]));

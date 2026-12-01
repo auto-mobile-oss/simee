@@ -134,6 +134,43 @@ fn a_policy_refuses_boot_companions_when_a_linked_device_is_not_listed() {
 }
 
 #[test]
+fn boot_companions_come_from_the_device_whatever_link_says() {
+    // `PAIR-A` (ci-1, ci-2) is allowed; ci-2's other link, PAIR-B, holds `prod-1`, which is not.
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-CI-1", "U-CI-2"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(Linked), "agent");
+    let steered = json!({"device": "ci-2", "companions": true, "link": "PAIR-A"});
+    // The members are the device's, as sim-api boots them: `link` doesn't pick PAIR-A.
+    let members: Vec<String> = linked_members(&Linked, "boot", &steered).expect("members").into_iter().map(|m| m.0.udid).collect();
+    assert_eq!(members.len(), 4, "both of ci-2's links: {members:?}");
+    assert!(members.contains(&"U-PROD".to_owned()), "{members:?}");
+    // And a client under a policy may not send a `link` to `boot` at all.
+    let refused = guarded.call("boot", &steered).expect_err("refused");
+    assert!(refused.starts_with(REFUSED) && refused.contains("no argument `link`"), "{refused}");
+    // Without it, the unlisted companion refuses the call.
+    let refused = guarded.call("boot", &json!({"device": "ci-2", "companions": true})).expect_err("prod-1 is unlisted");
+    assert!(refused.contains("U-PROD"), "{refused}");
+}
+
+#[test]
+fn a_guarded_client_may_send_only_the_arguments_a_tool_lists() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-CI-1"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(Linked), "agent");
+    for (tool, args, extra) in
+        [("boot", json!({"device": "ci-1", "bogus": 1}), "bogus"), ("shutdown", json!({"device": "ci-1", "link": "PAIR-A"}), "link")]
+    {
+        let refused = guarded.call(tool, &args).expect_err("refused");
+        assert!(refused.starts_with(REFUSED) && refused.contains(&format!("no argument `{extra}`")), "{tool}: {refused}");
+    }
+    // The ones every call may carry and the tool's own pass on to the backend.
+    assert_eq!(guarded.call("boot", &json!({"device": "ci-1", "set": "/s", "confirm": true})), Err("unexpected boot".into()));
+    // A read-only client is held to the same.
+    let read_only =
+        Arc::new(Safety::new(Policy::parse(r#"{"default": {"read_only": true}}"#).expect("policy"), None)).guard(Arc::new(Linked), "agent");
+    let refused = read_only.call("links", &json!({"bogus": 1})).expect_err("refused");
+    assert!(refused.contains("no argument `bogus`"), "{refused}");
+}
+
+#[test]
 fn every_confirming_tool_is_a_tool_that_changes_something() {
     for tool in CONFIRM {
         assert!(tools::exists(tool), "{tool}");
@@ -550,4 +587,49 @@ fn installing_or_removing_a_ca_is_confirmed() {
         let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", tool, &json!({"device": "phone"})) else { panic!("{tool} must be refused") };
         assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
     }
+}
+
+/// An iOS device and an AVD both named `x`, as `info` answers by `platform`; the iOS device is
+/// linked to a watch the AVD has no counterpart of.
+struct SameName;
+
+impl Backend for SameName {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        match method {
+            "links" => Ok(json!([{"id": "PAIR", "members": [
+                {"device": "IOS-X", "name": "x", "running": false},
+                {"device": "IOS-WATCH", "name": "watch", "running": false},
+            ]}])),
+            "info" => {
+                let udid = if params["platform"] == "ios" { "IOS-X" } else { "AVD-X" };
+                Ok(json!({"device": {"udid": udid, "name": "x", "state": "Shutdown"}}))
+            }
+            other => Err(format!("unexpected {other}")),
+        }
+    }
+}
+
+#[test]
+fn a_policy_judges_the_device_the_platform_picks_when_an_ios_device_and_an_avd_share_a_name() {
+    let guard = |devices: &str| {
+        let policy = Policy::parse(&format!(r#"{{"default": {{"devices": [{devices}]}}}}"#)).expect("policy");
+        Arc::new(Safety::new(policy, None)).guard(Arc::new(SameName), "agent")
+    };
+    // `platform` reaches the check: the same `device` is IOS-X or AVD-X by it.
+    let only_avd = guard(r#""AVD-X""#);
+    let refused = only_avd.call("boot", &json!({"device": "x", "platform": "ios"})).expect_err("the iOS device isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("IOS-X"), "{refused}");
+    assert_eq!(only_avd.call("boot", &json!({"device": "x", "platform": "android"})), Err("unexpected boot".into()), "the AVD is");
+    // The companions are the picked device's links: the iOS device's watch is unlisted, the AVD has none.
+    let both = guard(r#""AVD-X", "IOS-X""#);
+    let refused = both.call("boot", &json!({"device": "x", "platform": "ios", "companions": true})).expect_err("the watch isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("IOS-WATCH"), "{refused}");
+    assert_eq!(
+        both.call("boot", &json!({"device": "x", "platform": "android", "companions": true})),
+        Err("unexpected boot".into()),
+        "the AVD's links are read, and it has none"
+    );
+    // A device tool's schema lists `platform`, so a guarded client may send it.
+    assert_eq!(tools::unknown_arguments("boot", &json!({"device": "x", "platform": "ios"})), None);
+    assert_eq!(tools::unknown_arguments("shutdown", &json!({"device": "x", "platform": "ios"})), None);
 }

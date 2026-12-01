@@ -152,7 +152,13 @@ How `devices` is applied:
   `link_status` with `link`) is named by its id and judged by both its members, read from `links`;
   an id that isn't there can't be checked, so it is refused. `unlink` and `link_status` by `device`
   are judged by every link of that device too, and `links` leaves out a link with a member the
-  client may not see.
+  client may not see. `boot` with `companions` is judged by every device linked to its `device`, as
+  sim-api boots them; a `link` argument doesn't choose which link (and `boot` refuses it, below).
+- A client under a policy (a device list or `--read-only`) may send a tool only the arguments it
+  lists, plus `set`, `confirm`, and paging's `limit` and `cursor`; any other is refused, since it
+  could steer the check without steering the call. `platform` is one of them: a device tool takes
+  it to pick between an iOS device and an AVD of the same name, and the check resolves `device`
+  (and the links of a `boot` with `companions`) with the same `platform` the call carries.
 - The check is in the backend every tool, resource and subscription reads through, so
   `simee://devices/...` resources and change notifications hide a device the same way `devices` does.
 - A long list a client pages through (`processes`, `logs`, `connections`, `devices_usage`) is
