@@ -351,18 +351,22 @@ state at that moment:
 | --- | --- | --- |
 | `screen`, `screenshot` | 1 s (`SIMEE_MCP_SCREEN_FPS`, above 0 and up to 30 frames a second) | The device's frame differs; an unchanged frame isn't shrunk or sent |
 | `logs` | 1 s, through the device's log stream (the first read starts it; later reads spawn no `log show`) | A new newest line: lines aging out of the window say nothing, and a burst is one notification |
-| `network` | 1 s | A request was logged (the newest `seq` moves, or the request you last saw is gone or started at another time: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
+| `network` | 1 s | A request was logged (the newest `seq` moves, or a request's `proxy_id` is not the one you last saw: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
 | Everything else (`info`, `apps`, `prefs`, the catalogues) | 2 s | The bytes differ |
 
 **Proxy restarts.** `network` is read by request number, and the numbers begin again when the
-proxy restarts. A restart that logged anything sends `notifications/resources/updated` with
-`"_meta": {"reset": true}` in its params (`_meta` is where every revision this server speaks
-allows a notification to carry metadata): the client drops what it holds of the feed and reads it
-again from the start. An ordinary new request has no `_meta`. A cursor whose request merely aged
-out of the proxy's bounded log is not a restart (the oldest request left is numbered past it and
-started no earlier): it is an ordinary update.
+proxy restarts. Each flow `network_flows` lists carries a `proxy_id`, one value per proxy start,
+and the feed's cursor keeps the `seq` and `proxy_id` of the newest request it saw. A restart that
+logged anything (a flow from another `proxy_id`, however many it logged and however much of the
+log it rolled) sends `notifications/resources/updated` with
+`"_meta": {"simee/reset": true}` in its params (`_meta` is where every revision this server speaks
+allows a notification to carry metadata, and its keys are prefixed): the client drops what it
+holds of the feed and reads it again from the start. An ordinary new request has no `_meta`. A
+cursor whose request merely aged out of the proxy's bounded log, or a long request that ended
+after a later one began, is not a restart (the `proxy_id` is the same): it is an ordinary update.
+A proxy that predates `proxy_id` is judged by the numbers alone.
 
 What is already there when a subscription starts is its baseline: nothing is sent for it. A
 subscription added to a connection that has others keeps their baselines. A resource that can't

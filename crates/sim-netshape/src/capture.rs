@@ -660,6 +660,7 @@ impl Exchange {
             started: self.started_ms / 1000,
             started_ms: self.started_ms,
             seq: 0,
+            proxy_id: 0,
             method: self.method,
             host: authority,
             port,
