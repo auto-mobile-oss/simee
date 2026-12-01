@@ -3,6 +3,7 @@
 
 pub mod adb_server;
 pub mod agtrace;
+pub mod android_image;
 pub mod androidmem;
 pub mod apple_cleanup;
 pub mod apple_tooling;
