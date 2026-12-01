@@ -13,6 +13,12 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
   links `simee` and `emu` on a hosted Intel runner (`lint-intel`), and releases carry an
   `x86_64-apple-darwin` archive. `emu` on an Intel Mac lists, creates and provisions AVDs, and
   says it can't boot one yet; it has no hypervisor backend there.
+- Recordings carry a perf window and attachments (#1045): `perf/samples.jsonl` gets `frames.fps` and
+  `frames.long` at 1 Hz while a take runs, then the perf store's points for any gap and for
+  `cpu.pct` and `mem.footprint` at stop. `recording_attach` (`simee recording attach`) copies or
+  hard-links a perf record's artifact or a file into `attachments/` with its range on the recording
+  clock, and records the perf store commits during a recording of the same device (Perfetto and
+  xctrace traces, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached on their own.
 - Environment effects in the desktop's 3D view (#1378): `environment` (API and MCP) sets, per device,
   a lit setting (the starter is `daylight`, with `time_of_day`, `weather`, `intensity`, `heading`,
   `coating`, `brightness` and `render_quality`) that the glass over the live screen reflects with

@@ -143,7 +143,14 @@ pub fn install_series_sink(store: Arc<dyn SeriesSink>) -> bool {
 /// can't be read (a stock emulator, one shutting down) is skipped; the next pass tries again.
 pub fn record_series(s: &mut crate::Session, unix_ms: u64, window_s: f64) -> usize {
     let Some(sink) = sink().get().cloned() else { return 0 };
-    record_into(s, unix_ms, window_s, host_load(), &*sink)
+    record_into(s, unix_ms, window_s, host_load(), None, &*sink)
+}
+
+/// One pass over `only`'s devices (the booted ones among them) into `sink`, which is the
+/// caller's own: the recordings' perf window (#1045) reads the devices it records, once a second,
+/// and never the installed sink or the other devices.
+pub(crate) fn record_devices(s: &mut crate::Session, unix_ms: u64, window_s: f64, only: &[String], sink: &dyn SeriesSink) -> usize {
+    record_into(s, unix_ms, window_s, None, Some(only), sink)
 }
 
 /// The host's 1-minute load over its CPUs, now: what each device's pass records as
@@ -166,18 +173,29 @@ impl SeriesSink for WithLoad<'_> {
 }
 
 /// A pass at `unix_ms` over the last `window_s` seconds; `load` is the host's load over CPUs,
-/// recorded with each device's samples.
-fn record_into(s: &mut crate::Session, unix_ms: u64, window_s: f64, load: Option<f64>, sink: &dyn SeriesSink) -> usize {
+/// recorded with each device's samples; `only` limits it to those devices.
+fn record_into(
+    s: &mut crate::Session,
+    unix_ms: u64,
+    window_s: f64,
+    load: Option<f64>,
+    only: Option<&[String]>,
+    sink: &dyn SeriesSink,
+) -> usize {
     let sink = &WithLoad(load, sink);
     let mut written = 0;
     let backend = s.android.backend().clone();
-    for info in backend.devices().into_iter().filter(|d| d.state == sim_core::device::DeviceState::Booted) {
+    for info in backend
+        .devices()
+        .into_iter()
+        .filter(|d| d.state == sim_core::device::DeviceState::Booted && only.is_none_or(|o| o.contains(&d.udid)))
+    {
         if let Ok(r) = backend.device(&info.udid).and_then(|d| d.frame_rollup(window_s)) {
             sink.append(&info.udid, unix_ms, &r.samples());
             written += 1;
         }
     }
-    written + crate::ios::record_frames(&mut s.ios, unix_ms, window_s, sink)
+    written + crate::ios::record_frames(&mut s.ios, unix_ms, window_s, only, sink)
 }
 
 /// The iOS frame monitors this process runs, one per device (macOS only).
@@ -434,7 +452,7 @@ mod tests {
         assert_eq!(record_series(&mut s, 1, 1.0), 0);
         assert!(!fake.console.lock().expect("log").iter().any(|c| c.starts_with("frames stats")));
         let sink = Recorded::default();
-        assert_eq!(record_into(&mut s, 1_700_000_000_000, 1.0, Some(2.5), &sink), 1);
+        assert_eq!(record_into(&mut s, 1_700_000_000_000, 1.0, Some(2.5), None, &sink), 1);
         let got = lock(&sink.0);
         let (device, at, samples) = &got[0];
         assert_eq!((device.as_str(), *at), ("phone", 1_700_000_000_000));
@@ -446,7 +464,7 @@ mod tests {
         assert_eq!(samples[0].1, 59.8);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 1"), "a 1 s window per 1 s pass");
         drop(got);
-        assert!(record_into(&mut s, 1_700_000_010_000, 10.0, None, &sink) >= 1);
+        assert!(record_into(&mut s, 1_700_000_010_000, 10.0, None, None, &sink) >= 1);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 10"), "a pass reads its whole interval");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -459,8 +477,8 @@ mod tests {
         // A pass during a build (2.5 runnable tasks a CPU), then one on a calm host, a second apart.
         let t0 = 1_700_000_000_000u64;
         // `phone` has no simulators, so each pass writes the one Android series.
-        assert_eq!(record_into(&mut s, t0, 1.0, Some(2.5), &sink), 1);
-        assert_eq!(record_into(&mut s, t0 + 1000, 1.0, Some(0.2), &sink), 1);
+        assert_eq!(record_into(&mut s, t0, 1.0, Some(2.5), None, &sink), 1);
+        assert_eq!(record_into(&mut s, t0 + 1000, 1.0, Some(0.2), None, &sink), 1);
         drop(sink);
         let store = sim_core::perf::store::Store::new(&store_dir);
         let (t0, now) = (t0 as i64, t0 as i64 + 3_600_000);

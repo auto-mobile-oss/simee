@@ -148,7 +148,7 @@ How `devices` is applied:
 - A call names a device in more places than `device`. `camera_link`'s `source` and `boot`'s
   `camera_back` and `camera_front` can be `device:<name or UDID>[:x,y,w,h]`, which shows another
   device's screen on the camera: that device is checked too, however the source id is spelt. A
-  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
+  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_attach`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
   A capture (`audio_capture_stop`) is named by an id (a counter on iOS, `android-<avd>` on
   Android), so a client with a device list may stop only the captures it started. A link (`link`, `unlink`,
   `link_status` with `link`) is named by its id and judged by both its members, read from `links`;

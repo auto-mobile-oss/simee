@@ -1584,12 +1584,18 @@ impl crate::contrast::Target for ContrastTarget<'_> {
 /// frame monitor started if it isn't running (on a thread of its own, with a backoff after a
 /// failure, so the pass never waits on one), and the last `window_s` seconds of the running ones
 /// written.
-pub(crate) fn record_frames(s: &mut Session, unix_ms: u64, window_s: f64, sink: &dyn sim_core::frames::SeriesSink) -> usize {
+pub(crate) fn record_frames(
+    s: &mut Session,
+    unix_ms: u64,
+    window_s: f64,
+    only: Option<&[String]>,
+    sink: &dyn sim_core::frames::SeriesSink,
+) -> usize {
     let Ok(devices) = s.ctx().and_then(|c| c.devices().map_err(err)) else { return 0 };
     let booted: Vec<String> = devices.iter().map(Device::info).filter(|d| d.state == DeviceState::Booted).map(|d| d.udid).collect();
     crate::frames::ios::forget_except(&booted);
     let mut written = 0;
-    for udid in booted {
+    for udid in booted.into_iter().filter(|u| only.is_none_or(|o| o.contains(u))) {
         match crate::frames::ios::running(&udid, window_s) {
             Some(r) => {
                 sink.append(&udid, unix_ms, &r.samples());
@@ -4371,6 +4377,7 @@ mod tests {
         "recording",
         "recording_events",
         "recording_frame",
+        "recording_attach",
         "recording_export",
         "recording_delete",
         "audio_capture_stop",

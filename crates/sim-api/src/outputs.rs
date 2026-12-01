@@ -412,6 +412,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, t_ns: number, requested_t_ns: number, source: \"segments\"|\"webm\"}",
     ),
     (
+        "recording_attach",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string}, attachments: [object]}",
+    ),
+    (
         "recording_export",
         "{id: string, format: \"har\"|\"perfetto\", path: string, bytes: number, redacted: boolean, warnings: [string], entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
     ),

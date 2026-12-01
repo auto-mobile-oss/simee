@@ -199,3 +199,33 @@ fn a_memgraph_slot_is_kept_once_the_tool_wrote_it_and_gone_when_not() {
     assert!(!path2.parent().expect("dir").exists());
     std::fs::remove_dir_all(s.root()).ok();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_kept_memgraph_is_attached_to_the_devices_live_recording() {
+    use sim_core::recording::{Clock as RecordingClock, Device, Origin, OriginKind, RecordingStore, State};
+    let s = store("graph-attach");
+    let recordings = RecordingStore::new(s.root().join("recordings"));
+    let clock = RecordingClock::start("CLOCK_MONOTONIC", sim_hostclock::mono_ns(), wall_ms().unsigned_abs() * 1_000_000);
+    let device = Device {
+        id: "d1".into(),
+        name: "d1".into(),
+        platform: Some(Platform::Ios),
+        form_factor: None,
+        sub_platform: None,
+        runtime: None,
+        screen: None,
+        extra: Default::default(),
+    };
+    let made = recordings.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock).expect("create");
+    let rid = made.manifest.id.clone();
+    recordings.update("d1", &rid, |m| m.state = State::Recording).expect("recording");
+    let _live = crate::record::hold_live_for_test(&recordings.dir("d1", &rid).expect("dir")).expect("live");
+    let (id, path) = memgraph_slot(&s, "d1").expect("slot");
+    std::fs::write(&path, b"graph").expect("write");
+    keep_memgraph(&s, &id, &report("d1", Some("com.x"), "")).expect("keep");
+    let m = recordings.open("d1", &rid).expect("open").manifest;
+    assert_eq!(m.attachments.len(), 1, "{:?}", m.attachments);
+    assert_eq!((m.attachments[0].kind.as_str(), m.attachments[0].record_id.as_deref()), ("memgraph", Some(id.as_str())));
+    std::fs::remove_dir_all(s.root()).ok();
+}

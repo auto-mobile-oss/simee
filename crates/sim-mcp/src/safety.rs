@@ -1127,6 +1127,7 @@ impl Guard {
                     | "recording"
                     | "recording_events"
                     | "recording_frame"
+                    | "recording_attach"
                     | "recording_export"
                     | "recording_delete"
             )

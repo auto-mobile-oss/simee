@@ -77,7 +77,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // A recording writes files under the state directory and encodes the screen (#1040); stopping
         // it twice changes nothing more; `recording` with `keep` sets a flag (`call_effect`).
         "record_start" | "record_mark" => Act,
-        "record_stop" => Set,
+        "record_stop" | "recording_attach" => Set,
         // The ring (#1049) holds the screen in memory; arming it twice changes nothing. A save
         // writes a new recording, as a start does.
         "record_ring" => Set,
