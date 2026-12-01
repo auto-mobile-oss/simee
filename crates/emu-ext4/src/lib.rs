@@ -1,4 +1,4 @@
-//! Native ext4 formatter.
+//! Native ext4 formatter, and a reader for one file out of an ext4 image ([`read`]).
 //!
 //! Writes an empty ext4 filesystem (root directory, `lost+found`, an internal jbd2 journal) the
 //! way `mke2fs -t ext4 -b 4096` lays one out, so simee needs no external `mkfs.ext4`. Only
@@ -17,6 +17,8 @@
 //! (all zeroes = all free), so the kernel never starts its lazy inode-table zeroing thread,
 //! which would otherwise write hundreds of megabytes of zeroes into the image. No
 //! `resize_inode` (the image is never grown online) and no `64bit` (up to 16 TiB).
+
+pub mod read;
 
 use hostfs::FileExt;
 use std::fs::File;

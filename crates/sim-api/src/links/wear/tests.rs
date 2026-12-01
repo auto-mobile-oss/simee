@@ -481,3 +481,55 @@ fn an_account_free_pairs_status_has_no_companion_check_and_is_rebuilt_after_a_re
     assert!(!h.wear_calls.iter().any(|c| c.starts_with("prepare") && c != "prepare pixel"));
     assert_eq!(h.wear_calls.iter().filter(|c| c.starts_with("prepare")).count(), 1, "no re-root on a rebuild");
 }
+
+fn play_phone(companion_installed: bool, debug_boot: Result<(), String>) -> sim_core::wear_direct::PlayFacts {
+    sim_core::wear_direct::PlayFacts { companion_installed, gms: true, wearable_module: true, serving: false, debug_boot }
+}
+
+#[test]
+fn a_play_phone_without_the_companion_is_set_up_in_one_debug_boot_and_paired_account_free() {
+    let mut h = avds();
+    h.play_facts.insert("pixel".into(), play_phone(false, Ok(())));
+    let out = pair(&mut h, "pixel", "wear").expect("pair");
+    assert_eq!(out["link"]["state"], "active", "{out}");
+    assert!(out["note"].as_str().is_some_and(|n| n.contains("one debug boot")), "{out}");
+    // The setup comes before the bridge: its reboots take the phone's forwards down.
+    assert_eq!(h.wear_calls, ["debug-boot pixel", "play-prepare pixel", "bridge pixel wear 49152", "verify pixel wear"]);
+    let copy = h.copy(Platform::Android, "pixel");
+    assert!(copy[0].params.direct && copy[0].params.companion.is_none());
+    // A second watch on the same phone needs no second debug boot, and says nothing of one.
+    let again = pair(&mut h, "pixel", "wear2").expect("second watch");
+    assert!(again.get("note").is_none(), "{again}");
+    assert_eq!(h.wear_calls.iter().filter(|c| c.starts_with("debug-boot")).count(), 1, "{:?}", h.wear_calls);
+}
+
+#[test]
+fn a_play_phone_with_the_companion_pairs_through_it_as_before() {
+    let mut h = avds();
+    h.play_facts.insert("pixel".into(), play_phone(true, Ok(())));
+    let out = pair(&mut h, "pixel", "wear").expect("pair");
+    assert!(out.get("note").is_none());
+    assert_eq!(h.wear_calls, ["bridge pixel wear 49152", "handshake pixel wear"]);
+}
+
+#[test]
+fn a_play_phone_that_cannot_be_debug_booted_is_refused_before_anything_changes() {
+    let mut h = avds();
+    let why = "-debug-boot needs the userdebug google_apis image ... Get it with: emu -provision 36 -tag google_apis -abi arm64-v8a";
+    h.play_facts.insert("pixel".into(), play_phone(false, Err(why.into())));
+    let err = pair(&mut h, "pixel", "wear").expect_err("no image");
+    assert!(err.contains("no companion app") && err.contains("emu -provision 36 -tag google_apis"), "{err}");
+    assert!(h.wear_calls.is_empty(), "{:?}", h.wear_calls);
+    assert!(h.copy(Platform::Android, "pixel").is_empty());
+}
+
+#[test]
+fn a_failed_play_setup_links_nothing() {
+    let mut h = avds();
+    h.play_facts.insert("pixel".into(), play_phone(false, Ok(())));
+    h.prepare_fail = Some("setting emulator-5554 up during its debug boot: `adb root` didn't give root".into());
+    let err = pair(&mut h, "pixel", "wear").expect_err("setup fails");
+    assert!(err.contains("without a companion failed") && err.contains("adb root"), "{err}");
+    assert!(h.wear_calls.iter().all(|c| !c.starts_with("bridge")), "{:?}", h.wear_calls);
+    assert!(h.copy(Platform::Android, "pixel").is_empty());
+}

@@ -630,6 +630,11 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(format!("wear.{what}.{serial}")), text).expect("wear flag");
     }
 
+    /// Removes `wear.<what>.<serial>`: a guest state that a reboot ends (`root`, `gms.listen`).
+    pub fn wear_clear(&self, what: &str, serial: &str) {
+        let _ = std::fs::remove_file(self.log.with_file_name(format!("wear.{what}.{serial}")));
+    }
+
     /// Whether `wear.<what>.<serial>` exists: a switch a test set, or a state the fake's guest made
     /// (`flag`, `row`, `gms.listen`).
     pub fn wear_has(&self, what: &str, serial: &str) -> bool {
@@ -1044,6 +1049,13 @@ pull)
     [ -e "$d/slowpull" ] && sleep 10
     echo "$2: 1 file pulled, 0 skipped."
   else echo "adb: error: failed to stat remote object '$2': No such file or directory" >&2; exit 1; fi;;
+# sim_android::wear_debug on a debug-booted Play phone: `root` restarts adbd as root (`wear.root`
+# beside the script; `wear.noroot` refuses, as a user build does), `push` copies nothing.
+root)
+  if [ -e "$d/wear.noroot.$serial" ]; then echo "adbd cannot run as root in production builds"; exit 0; fi
+  touch "$d/wear.root.$serial"; echo "restarting adbd as root";;
+wait-for-device) ;;
+push) touch "$d/wear.pushed.$serial"; echo "$2: 1 file pushed, 0 skipped.";;
 install)
   case "$*" in
     *broken.apk*) echo "Performing Streamed Install" >&2; echo "adb: failed to install broken.apk: Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/vmdl1.tmp/base.apk]" >&2; exit 1;;
@@ -1058,7 +1070,8 @@ shell)
     "am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation get-pairing-status")
       echo "Broadcasting: Intent { act=com.google.android.gms.wearable.EMULATOR flg=0x400000 (has extras) }"
       # Wakes Play services: with the flag set the table exists, and with the row too it listens.
-      if [ -e "$d/wear.flag.$serial" ]; then
+      # `wear.needsrestart`: Wear reads the flag only when Play services starts (a force-stop first).
+      if [ -e "$d/wear.flag.$serial" ] && [ ! -e "$d/wear.needsrestart.$serial" ]; then
         rm -f "$d/wear.nodb.$serial"
         [ -e "$d/wear.row.$serial" ] && touch "$d/wear.gms.listen.$serial"
       fi
@@ -1087,11 +1100,21 @@ shell)
     "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
     "dumpsys package com.google.android.gms | grep -c WearableService")
       if [ -e "$d/wear.nomodule.$serial" ]; then echo 0; exit 1; fi; echo 3;;
+    "id -u") if [ -e "$d/wear.root.$serial" ]; then echo 0; else echo 2000; fi;;
+    "chmod 755 /data/local/tmp/simee-sqlite3"|"rm -f /data/local/tmp/simee-sqlite3; sync") ;;
+    "sh -c 'am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE "*|"sh -c 'if [ -f "*"then /data/local/tmp/simee-sqlite3 "*)
+      # Without root (adbd restarted by `root`), a Play phone can do neither.
+      if [ ! -e "$d/wear.root.$serial" ]; then echo "Permission denied"; exit 1; fi
+      case "$2" in
+        *FLAG_OVERRIDE*) touch "$d/wear.flag.$serial"; echo "Broadcast completed: result=0";;
+        *"count(*)"*) if [ -e "$d/wear.row.$serial" ]; then echo 1; else echo 0; fi;;
+        *"insert into"*) touch "$d/wear.row.$serial";;
+      esac;;
     "su 0 sh -c 'am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE "*)
       case "$2" in *"values false"*) rm -f "$d/wear.flag.$serial";; *) touch "$d/wear.flag.$serial";; esac
       printf 'Broadcasting: Intent { act=com.google.android.gms.phenotype.FLAG_OVERRIDE }\nBroadcast completed: result=0\n';;
-    "am force-stop com.google.android.gms") rm -f "$d/wear.gms.listen.$serial";;
-    "su 0 sh -c 'sqlite3 "*)
+    "am force-stop com.google.android.gms") rm -f "$d/wear.gms.listen.$serial" "$d/wear.needsrestart.$serial";;
+    "su 0 sh -c 'if [ -f "*"then sqlite3 "*)
       if [ -e "$d/wear.nodb.$serial" ]; then echo "Error: unable to open database file"; exit 0; fi
       case "$2" in
         *"count(*)"*) if [ -e "$d/wear.row.$serial" ]; then echo 1; else echo 0; fi;;

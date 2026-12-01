@@ -1,0 +1,518 @@
+//! `emu -debug-boot`: one boot of a user-build image (a Play Store image) in which `adb root`
+//! works, for setup a shell can't do (#424). Nothing in the image or the AVD changes; the next
+//! boot without the flag is an ordinary user-build boot again.
+//!
+//! It is the mechanism Android's own `boot-debug.img` uses. A second ramdisk archive is appended
+//! after the image's `ramdisk.img`, holding:
+//! - `force_debuggable`, which tells first-stage init to load the two files below;
+//! - `adb_debug.prop` ([`ADB_DEBUG_PROP`]): `ro.debuggable=1`, so `adb root` is allowed;
+//! - `userdebug_plat_sepolicy.cil`: the platform SELinux policy of a userdebug build, which has
+//!   the `su` domain a root adbd runs its shell in. A user image has no copy, so it is taken from
+//!   the `google_apis` (userdebug) image of the same API level and ABI ([`userdebug_image`],
+//!   [`plat_sepolicy`]).
+//!
+//! init honours `force_debuggable` only on an unlocked device, so the boot also tells the guest
+//! `androidboot.verifiedbootstate=orange` ([`BOOTCONFIG`]). simee's normal boots, like the stock
+//! emulator's, set no verified-boot state at all. SELinux stays enforcing.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use crate::{Error, Result, parse_ini};
+
+/// What the debug boot adds to the guest's bootconfig.
+pub const BOOTCONFIG: [(&str, &str); 1] = [("androidboot.verifiedbootstate", "orange")];
+
+/// AOSP's `adb_debug.prop`, which init loads with the highest priority when it honours
+/// `force_debuggable`.
+pub const ADB_DEBUG_PROP: &str = "ro.adb.secure=0\nro.debuggable=1\nro.force.debuggable=1\n";
+
+/// Where the platform policy lives in a system partition: system-as-root images first.
+const PLAT_SEPOLICY: [&str; 2] = ["/system/etc/selinux/plat_sepolicy.cil", "/etc/selinux/plat_sepolicy.cil"];
+
+/// Image tags whose builds are userdebug, in the order they're looked for.
+const USERDEBUG_TAGS: [&str; 2] = ["google_apis", "default"];
+
+/// The legacy LZ4 frame the kernel unpacks ramdisks from (`lz4 -l`), as the image's own ramdisk.
+const LZ4_LEGACY_MAGIC: u32 = 0x184C_2102;
+/// The legacy frame's chunk: 8 MiB of input each.
+const LZ4_LEGACY_CHUNK: usize = 8 << 20;
+
+fn build_props(sysdir: &Path) -> BTreeMap<String, String> {
+    std::fs::read_to_string(sysdir.join("build.prop")).map(|t| parse_ini(&t)).unwrap_or_default()
+}
+
+/// The image the userdebug policy comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub sysdir: PathBuf,
+    /// Its `ro.build.id`, and the booted image's, which may differ (a Play image and its
+    /// `google_apis` sibling are often a build apart).
+    pub build_id: String,
+    pub target_build_id: String,
+}
+
+/// The userdebug image matching the user image in `sysdir`: the same API level
+/// (`ro.build.version.sdk`) and ABI, from `system-images/<api>/<tag>/<abi>` beside it, tag
+/// `google_apis` first. An error says why there is none, and how to get it.
+pub fn userdebug_image(sysdir: &Path) -> Result<Source> {
+    let target = build_props(sysdir);
+    let get = |p: &BTreeMap<String, String>, k: &str| p.get(k).cloned().unwrap_or_default();
+    let build_type = get(&target, "ro.build.type");
+    if build_type.is_empty() {
+        return Err(Error::Config(format!("-debug-boot: {} has no build.prop with ro.build.type", sysdir.display())));
+    }
+    if build_type != "user" {
+        return Err(Error::Config(format!(
+            "-debug-boot: {} is already a {build_type} build: `adb root` works on it without -debug-boot",
+            sysdir.display()
+        )));
+    }
+    let sdk = get(&target, "ro.build.version.sdk");
+    let abi = sysdir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let api_dir = sysdir.parent().and_then(Path::parent);
+    let mut seen = Vec::new();
+    for tag in USERDEBUG_TAGS {
+        let Some(dir) = api_dir.map(|d| d.join(tag).join(&abi)) else { continue };
+        if dir == sysdir || !dir.join("system.img").is_file() {
+            continue;
+        }
+        let props = build_props(&dir);
+        let (ty, their_sdk) = (get(&props, "ro.build.type"), get(&props, "ro.build.version.sdk"));
+        if ty == "userdebug" && their_sdk == sdk {
+            return Ok(Source { sysdir: dir, build_id: get(&props, "ro.build.id"), target_build_id: get(&target, "ro.build.id") });
+        }
+        seen.push(format!("{} ({ty} build, SDK {their_sdk})", dir.display()));
+    }
+    let api = api_dir.and_then(Path::file_name).map(|n| n.to_string_lossy().trim_start_matches("android-").to_owned()).unwrap_or_default();
+    let found = if seen.is_empty() { String::new() } else { format!("; found only {}", seen.join(", ")) };
+    Err(Error::Config(format!(
+        "-debug-boot needs the userdebug google_apis image of the same API level (SDK {sdk}, {abi}) for its SELinux policy, \
+         and there is none beside {}{found}. Get it with: emu -provision {api} -tag google_apis -abi {abi}",
+        sysdir.display()
+    )))
+}
+
+/// The name, byte offset and length of each partition in a GPT disk's first sectors (`head`
+/// holds at least the header and its table), or None when it isn't GPT.
+pub fn gpt_partitions(head: &[u8]) -> Option<Vec<(String, u64, u64)>> {
+    let h = head.get(512..512 + 92)?;
+    if &h[..8] != b"EFI PART" {
+        return None;
+    }
+    let lba = u64::from_le_bytes(h[72..80].try_into().ok()?);
+    let (count, size) = (u32::from_le_bytes(h[80..84].try_into().ok()?) as usize, u32::from_le_bytes(h[84..88].try_into().ok()?) as usize);
+    if size < 128 || count > 1024 {
+        return None;
+    }
+    let table = head.get(usize::try_from(lba.checked_mul(512)?).ok()?..)?;
+    let mut out = Vec::new();
+    for e in table.chunks_exact(size).take(count) {
+        if e[..16].iter().all(|&b| b == 0) {
+            continue;
+        }
+        let (first, last) = (u64::from_le_bytes(e[32..40].try_into().ok()?), u64::from_le_bytes(e[40..48].try_into().ok()?));
+        let name: Vec<u16> = e[56..128].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
+        out.push((String::from_utf16_lossy(&name), first * 512, (last.checked_sub(first)? + 1) * 512));
+    }
+    Some(out)
+}
+
+/// A logical partition's name and its extents, (byte offset within super, length) each.
+pub type LogicalPartition = (String, Vec<(u64, u64)>);
+
+/// The logical partitions in a super partition's metadata, read from `meta`: the super
+/// partition's first bytes, through its primary metadata slot (`LP_PARTITION_RESERVED_BYTES`
+/// 4096, then the geometry and its backup, 4096 each, then slot 0). Each partition has its
+/// linear extents as (byte offset within super, length).
+pub fn lp_partitions(meta: &[u8]) -> std::result::Result<Vec<LogicalPartition>, String> {
+    let u32_at = |b: &[u8], at: usize| b.get(at..at + 4).map(|s| u32::from_le_bytes(s.try_into().expect("4 bytes")));
+    let u64_at = |b: &[u8], at: usize| b.get(at..at + 8).map(|s| u64::from_le_bytes(s.try_into().expect("8 bytes")));
+    let geo = meta.get(4096..8192).ok_or("too short for the super partition's geometry")?;
+    if u32_at(geo, 0) != Some(0x616C_4467) {
+        return Err("no logical partition geometry (magic 0x616c4467)".into());
+    }
+    let header = meta.get(4096 * 3..).ok_or("too short for the metadata")?;
+    if u32_at(header, 0) != Some(0x414C_5030) {
+        return Err("no logical partition metadata header (magic 0x414c5030)".into());
+    }
+    let header_size = u32_at(header, 8).ok_or("short header")? as usize;
+    let body = header.get(header_size..).ok_or("short metadata")?;
+    // Four table descriptors (offset, entries, entry size) after the two checksums.
+    let table = |n: usize| -> Option<(usize, usize, usize)> {
+        let at = 80 + n * 12;
+        Some((u32_at(header, at)? as usize, u32_at(header, at + 4)? as usize, u32_at(header, at + 8)? as usize))
+    };
+    let ((po, pn, pe), (eo, en, ee)) = (table(0).ok_or("short header")?, table(1).ok_or("short header")?);
+    if pe < 52 || ee < 24 {
+        return Err("metadata tables are too small".into());
+    }
+    let extent = |i: usize| -> Option<(u64, u32, u64, u32)> {
+        let e = body.get(eo + i * ee..eo + (i + 1) * ee)?;
+        Some((u64_at(e, 0)?, u32_at(e, 8)?, u64_at(e, 12)?, u32_at(e, 20)?))
+    };
+    let mut out = Vec::new();
+    for i in 0..pn {
+        let p = body.get(po + i * pe..po + (i + 1) * pe).ok_or("partition table runs past the metadata")?;
+        let name = String::from_utf8_lossy(&p[..36]).trim_end_matches('\0').to_owned();
+        let (first, count) = (u32_at(p, 40).unwrap_or(0) as usize, u32_at(p, 44).unwrap_or(0) as usize);
+        let mut runs = Vec::new();
+        for x in first..first + count {
+            if x >= en {
+                return Err(format!("{name}: extent {x} is past the table's {en}"));
+            }
+            let (sectors, kind, data, source) = extent(x).ok_or("extent table runs past the metadata")?;
+            // Linear on the super device itself; a zero extent or another device isn't readable here.
+            if kind != 0 || source != 0 {
+                return Err(format!("{name}: extent {x} is not a linear extent on super"));
+            }
+            runs.push((data * 512, sectors * 512));
+        }
+        out.push((name, runs));
+    }
+    Ok(out)
+}
+
+/// Where the `system` filesystem is in a system image: (byte offset, length). The image is a
+/// GPT disk holding a `super` partition (dynamic partitions), a GPT disk with a `system`
+/// partition, or the filesystem itself.
+pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> {
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    let read = |off: u64, n: usize| -> std::result::Result<Vec<u8>, String> {
+        let mut b = vec![0u8; n.min(len.saturating_sub(off) as usize)];
+        read_exact_at(file, &mut b, off).map_err(|e| e.to_string())?;
+        Ok(b)
+    };
+    let head = read(0, 64 << 10)?;
+    let Some(parts) = gpt_partitions(&head) else {
+        return Ok((0, len));
+    };
+    let named = |want: &str| parts.iter().find(|(n, _, _)| n == want || n.strip_suffix("_a") == Some(want)).cloned();
+    if let Some((_, off, size)) = named("system") {
+        return Ok((off, size));
+    }
+    let (_, super_off, _) = named("super").ok_or_else(|| {
+        format!("no super or system partition (partitions: {})", parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "))
+    })?;
+    // The geometry says how big a metadata slot is; read through the primary one.
+    let geo = read(super_off + 4096, 4096)?;
+    let max = geo.get(40..44).map_or(65536, |s| u32::from_le_bytes(s.try_into().expect("4 bytes"))) as usize;
+    let meta = read(super_off, 4096 * 3 + max.min(1 << 20))?;
+    let logical = lp_partitions(&meta)?;
+    let (_, runs) = logical.iter().find(|(n, _)| n == "system" || n == "system_a").ok_or_else(|| {
+        format!("no system partition in super (has {})", logical.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "))
+    })?;
+    match runs.as_slice() {
+        [(off, size)] => Ok((super_off + off, *size)),
+        _ => Err(format!("the system partition is in {} pieces; one is read", runs.len())),
+    }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, buf: &mut [u8], off: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, buf, off)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut off: u64) -> std::io::Result<()> {
+    use std::os::windows::fs::FileExt as _;
+    while !buf.is_empty() {
+        match file.seek_read(buf, off) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => (buf, off) = (&mut buf[n..], off + n as u64),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// The platform SELinux policy (`plat_sepolicy.cil`) in the system image `system_img`.
+pub fn plat_sepolicy(system_img: &Path) -> Result<Vec<u8>> {
+    system_file(system_img, &PLAT_SEPOLICY)
+}
+
+/// The userdebug image's `sqlite3` (Play images have none), which the account-free Wear setup
+/// runs on a Play phone during its debug boot. It links only against libraries every image of
+/// that API level has.
+pub const SQLITE3: &str = "/system/bin/sqlite3";
+
+/// The first of `paths` that the `system` partition of `system_img` has.
+pub fn system_file(system_img: &Path, paths: &[&str]) -> Result<Vec<u8>> {
+    let what = |e: String| Error::Config(format!("reading {} from {}: {e}", paths.join(" or "), system_img.display()));
+    let file = File::open(system_img).map_err(|e| Error::Io(system_img.to_path_buf(), e))?;
+    let (off, len) = system_partition(&file).map_err(what)?;
+    let fs = emu_ext4::read::Reader::open(&file, off, len).map_err(|e| what(format!("the system partition: {e}")))?;
+    let mut last = String::from("no paths");
+    for path in paths {
+        match fs.read(path) {
+            Ok(data) => return Ok(data),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(what(last))
+}
+
+/// One `newc` cpio entry: a regular file of mode 0644 owned by root.
+fn cpio_entry(out: &mut Vec<u8>, ino: u32, name: &str, mode: u32, data: &[u8]) {
+    let fields = [ino, mode, 0, 0, 1, 0, data.len() as u32, 0, 0, 0, 0, name.len() as u32 + 1, 0];
+    out.extend_from_slice(b"070701");
+    for f in fields {
+        out.extend_from_slice(format!("{f:08X}").as_bytes());
+    }
+    out.extend_from_slice(name.as_bytes());
+    out.push(0);
+    out.resize(out.len().next_multiple_of(4), 0);
+    out.extend_from_slice(data);
+    out.resize(out.len().next_multiple_of(4), 0);
+}
+
+/// The uncompressed archive of the debug ramdisk's three files, then the trailer.
+pub fn debug_cpio(cil: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(cil.len() + 1024);
+    cpio_entry(&mut out, 1, "force_debuggable", 0o100644, &[]);
+    cpio_entry(&mut out, 2, "adb_debug.prop", 0o100644, ADB_DEBUG_PROP.as_bytes());
+    cpio_entry(&mut out, 3, "userdebug_plat_sepolicy.cil", 0o100644, cil);
+    cpio_entry(&mut out, 0, "TRAILER!!!", 0, &[]);
+    out
+}
+
+/// `data` in the legacy LZ4 frame the image's own `ramdisk.img` uses, so the kernel unpacks it
+/// as the next archive after the image's.
+pub fn lz4_legacy(data: &[u8]) -> Vec<u8> {
+    let mut out = LZ4_LEGACY_MAGIC.to_le_bytes().to_vec();
+    for chunk in data.chunks(LZ4_LEGACY_CHUNK) {
+        let mut block = vec![0u8; lz4_flex::block::get_maximum_output_size(chunk.len())];
+        // The buffer is the bound for this input, so compressing into it can't run out of room.
+        let n = lz4_flex::block::compress_into(chunk, &mut block).expect("a buffer of the maximum output size");
+        out.extend_from_slice(&(n as u32).to_le_bytes());
+        out.extend_from_slice(&block[..n]);
+    }
+    out
+}
+
+/// What a debug boot appends after the image's ramdisk: `source`'s policy, archived and framed.
+pub fn archive(source: &Source) -> Result<Vec<u8>> {
+    Ok(lz4_legacy(&debug_cpio(&plat_sepolicy(&source.sysdir.join("system.img"))?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("emu-avd-debug-boot-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("scratch");
+        d
+    }
+
+    fn image(sdk: &Path, tag: &str, build_type: &str, api: u32, id: &str) -> PathBuf {
+        let dir = sdk.join("system-images/android-36").join(tag).join("arm64-v8a");
+        std::fs::create_dir_all(&dir).expect("image dir");
+        std::fs::write(dir.join("build.prop"), format!("ro.build.type={build_type}\nro.build.version.sdk={api}\nro.build.id={id}\n"))
+            .expect("props");
+        std::fs::write(dir.join("system.img"), b"").expect("system");
+        dir
+    }
+
+    #[test]
+    fn a_play_image_takes_its_google_apis_sibling() {
+        let sdk = scratch("match");
+        let play = image(&sdk, "google_apis_playstore", "user", 36, "BE2A.250530.026.D1");
+        let apis = image(&sdk, "google_apis", "userdebug", 36, "BE2A.250530.026.F3");
+        let got = userdebug_image(&play).expect("match");
+        assert_eq!(got, Source { sysdir: apis, build_id: "BE2A.250530.026.F3".into(), target_build_id: "BE2A.250530.026.D1".into() });
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn the_default_aosp_image_is_the_fallback() {
+        let sdk = scratch("default");
+        let play = image(&sdk, "google_apis_playstore", "user", 36, "A");
+        let aosp = image(&sdk, "default", "userdebug", 36, "B");
+        assert_eq!(userdebug_image(&play).expect("match").sysdir, aosp);
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn no_matching_image_is_refused_with_how_to_get_one() {
+        let sdk = scratch("none");
+        let play = image(&sdk, "google_apis_playstore", "user", 36, "A");
+        let err = userdebug_image(&play).expect_err("nothing beside it").to_string();
+        assert!(err.contains("emu -provision 36 -tag google_apis -abi arm64-v8a"), "{err}");
+        // A sibling of another API level, or a user build, doesn't match; the error says what it saw.
+        image(&sdk, "google_apis", "userdebug", 35, "B");
+        let err = userdebug_image(&play).expect_err("other API").to_string();
+        assert!(err.contains("found only") && err.contains("SDK 35"), "{err}");
+        image(&sdk, "google_apis", "user", 36, "B");
+        assert!(userdebug_image(&play).expect_err("user build").to_string().contains("user build"));
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn a_userdebug_image_needs_no_debug_boot_and_an_unknown_one_is_refused() {
+        let sdk = scratch("already");
+        let apis = image(&sdk, "google_apis", "userdebug", 36, "B");
+        assert!(userdebug_image(&apis).expect_err("already").to_string().contains("works on it without -debug-boot"));
+        let bare = sdk.join("bare");
+        std::fs::create_dir_all(&bare).expect("bare");
+        assert!(userdebug_image(&bare).expect_err("no build.prop").to_string().contains("no build.prop"));
+        let _ = std::fs::remove_dir_all(sdk);
+    }
+
+    #[test]
+    fn the_archive_holds_the_three_files_init_looks_for_in_newc_order() {
+        let cpio = debug_cpio(b"(type su)\n");
+        let mut names = Vec::new();
+        let mut at = 0;
+        while at < cpio.len() {
+            assert_eq!(&cpio[at..at + 6], b"070701", "entry at {at}");
+            let field =
+                |n: usize| u32::from_str_radix(std::str::from_utf8(&cpio[at + 6 + n * 8..at + 14 + n * 8]).expect("hex"), 16).expect("hex");
+            let (size, name_len) = (field(6) as usize, field(11) as usize);
+            let name = std::str::from_utf8(&cpio[at + 110..at + 110 + name_len - 1]).expect("name").to_owned();
+            let data_at = (at + 110 + name_len).next_multiple_of(4);
+            let data = &cpio[data_at..data_at + size];
+            match name.as_str() {
+                "adb_debug.prop" => assert!(std::str::from_utf8(data).expect("prop").contains("ro.debuggable=1\n")),
+                "userdebug_plat_sepolicy.cil" => assert_eq!(data, b"(type su)\n"),
+                _ => assert!(data.is_empty()),
+            }
+            names.push(name);
+            at = (data_at + size).next_multiple_of(4);
+        }
+        assert_eq!(names, ["force_debuggable", "adb_debug.prop", "userdebug_plat_sepolicy.cil", "TRAILER!!!"]);
+        assert_eq!(cpio.len() % 4, 0);
+    }
+
+    #[test]
+    fn the_legacy_lz4_frame_round_trips_in_8_mib_chunks() {
+        let data: Vec<u8> = (0..(9 << 20)).map(|i: u32| (i % 251) as u8 ^ (i >> 13) as u8).collect();
+        let framed = lz4_legacy(&data);
+        assert_eq!(&framed[..4], &[0x02, 0x21, 0x4C, 0x18]);
+        let (mut at, mut out) = (4, Vec::new());
+        while at < framed.len() {
+            let n = u32::from_le_bytes(framed[at..at + 4].try_into().expect("size")) as usize;
+            let mut chunk = vec![0u8; LZ4_LEGACY_CHUNK];
+            let len = lz4_flex::block::decompress_into(&framed[at + 4..at + 4 + n], &mut chunk).expect("block");
+            out.extend_from_slice(&chunk[..len]);
+            at += 4 + n;
+        }
+        assert_eq!(out, data);
+    }
+
+    /// A GPT disk image of `sectors` with partitions (name, first LBA, sector count).
+    fn gpt(sectors: u64, parts: &[(&str, u64, u64)]) -> Vec<u8> {
+        let mut d = vec![0u8; (sectors * 512) as usize];
+        d[512..520].copy_from_slice(b"EFI PART");
+        d[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
+        d[512 + 80..512 + 84].copy_from_slice(&128u32.to_le_bytes());
+        d[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
+        for (i, (name, first, count)) in parts.iter().enumerate() {
+            let e = 1024 + i * 128;
+            d[e] = 1; // a non-zero type GUID
+            d[e + 32..e + 40].copy_from_slice(&first.to_le_bytes());
+            d[e + 40..e + 48].copy_from_slice(&(first + count - 1).to_le_bytes());
+            for (k, c) in name.encode_utf16().enumerate() {
+                d[e + 56 + k * 2..e + 58 + k * 2].copy_from_slice(&c.to_le_bytes());
+            }
+        }
+        d
+    }
+
+    /// Super's metadata with `parts` (name, [(sector, sectors)]), as `lpmake` lays it out.
+    fn lp(parts: &[(&str, &[(u64, u64)])]) -> Vec<u8> {
+        let mut m = vec![0u8; 4096 * 3 + 4096];
+        m[4096..4100].copy_from_slice(&0x616C_4467u32.to_le_bytes());
+        m[4096 + 40..4096 + 44].copy_from_slice(&4096u32.to_le_bytes());
+        let h = 4096 * 3;
+        m[h..h + 4].copy_from_slice(&0x414C_5030u32.to_le_bytes());
+        m[h + 4..h + 6].copy_from_slice(&10u16.to_le_bytes());
+        m[h + 8..h + 12].copy_from_slice(&128u32.to_le_bytes());
+        let extents: usize = parts.iter().map(|p| p.1.len()).sum();
+        let put = |m: &mut Vec<u8>, at: usize, v: u32| m[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        // Partitions at 0 (52 bytes each), extents after them (24 bytes each).
+        put(&mut m, h + 80, 0);
+        put(&mut m, h + 84, parts.len() as u32);
+        put(&mut m, h + 88, 52);
+        put(&mut m, h + 92, (parts.len() * 52) as u32);
+        put(&mut m, h + 96, extents as u32);
+        put(&mut m, h + 100, 24);
+        let body = h + 128;
+        let mut x = 0;
+        for (i, (name, runs)) in parts.iter().enumerate() {
+            let p = body + i * 52;
+            m[p..p + name.len()].copy_from_slice(name.as_bytes());
+            put(&mut m, p + 40, x as u32);
+            put(&mut m, p + 44, runs.len() as u32);
+            for (sector, count) in runs.iter() {
+                let e = body + parts.len() * 52 + x * 24;
+                m[e..e + 8].copy_from_slice(&count.to_le_bytes());
+                m[e + 12..e + 20].copy_from_slice(&sector.to_le_bytes());
+                x += 1;
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn gpt_and_super_metadata_name_their_partitions() {
+        let disk = gpt(64, &[("vbmeta", 34, 2), ("super", 40, 24)]);
+        assert_eq!(gpt_partitions(&disk), Some(vec![("vbmeta".into(), 34 * 512, 1024), ("super".into(), 40 * 512, 24 * 512)]));
+        assert_eq!(gpt_partitions(&vec![0u8; 4096]), None, "not GPT");
+        let meta = lp(&[("system", &[(2048, 100)]), ("vendor", &[(4096, 8), (8192, 8)])]);
+        let parts = lp_partitions(&meta).expect("metadata");
+        assert_eq!(
+            parts,
+            vec![("system".into(), vec![(2048 * 512, 100 * 512)]), ("vendor".into(), vec![(4096 * 512, 4096), (8192 * 512, 4096)])]
+        );
+        assert!(lp_partitions(&meta[..4096]).is_err(), "truncated");
+        let mut bad = meta.clone();
+        bad[4096 * 3] ^= 1;
+        assert!(lp_partitions(&bad).expect_err("bad magic").contains("header"));
+    }
+
+    #[test]
+    fn the_system_policy_is_read_out_of_super_in_a_gpt_disk() {
+        let dir = scratch("disk");
+        // An ext4 filesystem (the formatter's: a root with lost+found) placed as super's system.
+        let fs_path = dir.join("fs.img");
+        let fs = File::options().read(true).write(true).create(true).truncate(true).open(&fs_path).expect("fs");
+        emu_ext4::format(&fs, emu_ext4::MIN_SIZE, "system", [1; 16]).expect("format");
+        let fs_bytes = std::fs::read(&fs_path).expect("fs bytes");
+        let (super_lba, sys_sector) = (2048u64, 2048u64);
+        let sectors = super_lba + sys_sector + fs_bytes.len() as u64 / 512;
+        let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);
+        let meta = lp(&[("system", &[(sys_sector, fs_bytes.len() as u64 / 512)])]);
+        let s = (super_lba * 512) as usize;
+        disk[s..s + meta.len()].copy_from_slice(&meta);
+        let at = s + (sys_sector * 512) as usize;
+        disk[at..at + fs_bytes.len()].copy_from_slice(&fs_bytes);
+        let img = dir.join("system.img");
+        std::fs::write(&img, &disk).expect("disk");
+        let file = File::open(&img).expect("open");
+        assert_eq!(system_partition(&file), Ok((at as u64, fs_bytes.len() as u64)));
+        let reader = emu_ext4::read::Reader::open(&file, at as u64, fs_bytes.len() as u64).expect("ext4");
+        assert_eq!(reader.list("/").expect("root"), vec!["lost+found"]);
+        // No policy in it: the error names the file.
+        let err = plat_sepolicy(&img).expect_err("no cil").to_string();
+        assert!(err.contains("plat_sepolicy.cil") && err.contains("system.img"), "{err}");
+        // A bare filesystem image is read whole.
+        assert_eq!(system_partition(&fs), Ok((0, fs_bytes.len() as u64)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The SDK's android-36 google_apis image, when this host has it: the real policy.
+    #[test]
+    #[ignore = "needs the SDK's system-images/android-36/google_apis/arm64-v8a"]
+    fn the_sdk_google_apis_image_has_a_userdebug_policy() {
+        let sdk = crate::Env::from_env().sdk_or_default();
+        let cil = plat_sepolicy(&sdk.join("system-images/android-36/google_apis/arm64-v8a/system.img")).expect("policy");
+        let text = String::from_utf8_lossy(&cil);
+        assert!(text.contains("(type su)"), "a userdebug policy has the su domain ({} bytes)", cil.len());
+        let sqlite = system_file(&sdk.join("system-images/android-36/google_apis/arm64-v8a/system.img"), &[SQLITE3]).expect("sqlite3");
+        assert_eq!(&sqlite[..4], b"\x7fELF");
+    }
+}

@@ -137,6 +137,27 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
         }
         _ => (false, Vec::new()),
     };
+    // A Play phone without the watch's companion app can't pair through it (installing it needs a
+    // Google sign-in): one debug boot sets it up account-free instead (sim_android::wear_debug).
+    let play = if pf.play_store { host.wear_play_facts(phone, watch).ok().filter(|f| !f.companion_installed) } else { None };
+    let play_direct = match &play {
+        Some(f) => {
+            let why = account_free::play_preflight(&phone.name, f);
+            if !why.is_empty() {
+                return Err(format!(
+                    "{} and {} can't be paired: {} has no companion app for {} and can't be set up without one: {}",
+                    phone.name,
+                    watch.name,
+                    phone.name,
+                    watch.name,
+                    why.join("; ")
+                ));
+            }
+            true
+        }
+        None => false,
+    };
+    let direct = direct || play_direct;
     // The Play Store is what the companion path asks of the phone: the account-free one doesn't.
     let phone_facts = if direct { WearFacts { play_store: true, ..pf.clone() } } else { pf.clone() };
     let problems = wear::preflight(&member(phone, &phone_facts), &member(watch, &wf));
@@ -164,9 +185,24 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
     let taken = link::bridge_ports(&all, existing.as_ref().map_or("", |r| r.id.as_str()));
     let others = link::phone_bridge_ports(&all, &phone.id, existing.as_ref().map_or("", |r| r.id.as_str()));
     let saved = existing.as_ref().and_then(|r| r.params.phone_port).filter(|p| !taken.contains(p));
-    // Whether this call wrote the phone's server row: then nothing else owns it yet.
+    let mut note = None;
+    // Whether this call wrote the phone's server row: then nothing else owns it yet. Only the
+    // `su` path counts: a Play phone's row is written during its debug boot, and its later user
+    // build can't remove it.
     let mut row_added = false;
-    if direct {
+    if play_direct {
+        // Before the bridge: the setup reboots the phone, which takes its forwards down.
+        let done = host
+            .wear_play_prepare(phone)
+            .map_err(|e| format!("making {} serve {} without a companion failed: {e}", phone.name, watch.name))?;
+        if done.rebooted {
+            note = Some(format!(
+                "{} was set up to serve watches without a companion: one debug boot (`emu -debug-boot`, adb root) and a normal \
+                 boot; later boots are normal user-build boots",
+                phone.name
+            ));
+        }
+    } else if direct {
         // Once per phone, and a no-op when it is done: before the bridge, so a phone that can't
         // serve leaves nothing to take down.
         row_added = host
@@ -258,7 +294,11 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
         }
         return Err(e);
     }
-    Ok(json!({"link": records::link_json_with(host, &record, None, progress.as_ref())?}))
+    let mut out = json!({"link": records::link_json_with(host, &record, None, progress.as_ref())?});
+    if let Some(note) = note {
+        out["note"] = json!(note);
+    }
+    Ok(out)
 }
 
 fn member_of(d: &Dev, role: Role) -> RecordMember {

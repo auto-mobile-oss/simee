@@ -58,8 +58,13 @@ simee list --platform android                          # the same AVDs through s
 Flags: `-avd`/`@name`, `-port`, `-cores`, `-memory`, `-read-only` (all disk writes kept in
 memory, several instances per AVD), `-wipe-data`, `-show-kernel`, `-verbose` (prints vCPU exit
 counts at shutdown), `-no-boot-anim`, `-prop NAME=VALUE` (to the guest's `qemu-props`, as stock;
-recent images set most names as `vendor.NAME`, so it can't change the image's own properties). The rest of the SDK emulator's flags are accepted and
-ignored for now.
+recent images set most names as `vendor.NAME`, so it can't change the image's own properties),
+`-debug-boot` (one boot of a user-build Play Store image in which `adb root` works: a debug
+ramdisk with the userdebug SELinux policy of the `google_apis` image of the same API level, and
+`androidboot.verifiedbootstate=orange`; refused, with the `emu -provision` line, when that image
+isn't installed; what it changes is measured in
+[device-links.md](design/device-links.md#play-store-phones-424)). The rest of the SDK emulator's
+flags are accepted and ignored for now.
 
 ## Linux hosts with KVM
 

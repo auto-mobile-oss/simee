@@ -318,6 +318,23 @@ impl RecordHost for Hosts<'_> {
     fn wear_direct_remove(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Removed, String> {
         sim_android::wear_direct::remove(&self.adb(phone)?, false)
     }
+    fn wear_play_facts(&mut self, phone: &Dev, watch: &Dev) -> Result<sim_core::wear_direct::PlayFacts, String> {
+        let (phone_adb, watch_adb) = (self.adb(phone)?, self.adb(watch)?);
+        let companion = watch_adb.companion()?.package;
+        let android = self.0.android.backend();
+        let sysdir = android.device(&phone.id)?.avd.map(|a| a.sysdir);
+        let pace = sim_android::wear_direct::Pace { wait: std::time::Duration::from_secs(5), ..Default::default() };
+        sim_android::wear_debug::play_facts(&phone_adb, &companion, sysdir.as_deref(), pace)
+    }
+    fn wear_play_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_debug::PlayPrepared, String> {
+        let android = self.0.android.backend();
+        let device = android.device(&phone.id)?;
+        let avd = device.avd.as_ref().ok_or_else(|| format!("{}: its AVD can't be read", phone.name))?;
+        let sqlite = sim_android::wear_debug::sqlite_for(&avd.sysdir, &emu_avd::state_dir(&avd.dir))?;
+        let mut reboots = sim_android::wear_debug::AvdReboots::new(android, &device)?;
+        let pace = sim_android::wear_direct::Pace { wait: std::time::Duration::from_secs(120), ..Default::default() };
+        sim_android::wear_debug::prepare_play(&device.adb(android)?, &sqlite, &mut reboots, pace)
+    }
     fn wear_unbridge(
         &mut self,
         phone: Option<&Dev>,
@@ -1233,6 +1250,12 @@ mod tests {
         }
         fn wear_direct_remove(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Removed, String> {
             self.rec.wear_direct_remove(phone)
+        }
+        fn wear_play_facts(&mut self, phone: &Dev, watch: &Dev) -> Result<sim_core::wear_direct::PlayFacts, String> {
+            self.rec.wear_play_facts(phone, watch)
+        }
+        fn wear_play_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_debug::PlayPrepared, String> {
+            self.rec.wear_play_prepare(phone)
         }
         fn wear_unbridge(
             &mut self,

@@ -12,6 +12,11 @@
 //!
 //! Every command runs as root through `su 0` (which `google_apis` images have): the command is
 //! one `sh -c` argument, quoted here, and nothing a caller supplies reaches it.
+//!
+//! A Play Store image is a user build with no `su` and no `sqlite3`. It is set up during one
+//! `emu -debug-boot` (#424, `emu_avd::debug_boot`), where `adb root` works: the same commands
+//! then run with [`Root::Adbd`], and `sqlite3` is the userdebug image's, pushed to
+//! [`PUSHED_SQLITE`]. [`PlayFacts`] and [`play_preflight`] decide whether a Play phone can.
 
 use crate::wear::{GMS_PACKAGE, PairingStatus, Peer};
 
@@ -32,8 +37,39 @@ pub const SERVICE: &str = "com.google.android.gms/com.google.android.gms.wearabl
 
 /// `script` as one command a guest shell runs as root.
 pub fn as_root(script: &str) -> String {
-    format!("su 0 sh -c '{}'", script.replace('\'', r"'\''"))
+    Root::Su.wrap(script)
 }
+
+/// How a phone's commands get root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Root {
+    /// Through `su 0`: a `google_apis` (userdebug) image.
+    Su,
+    /// adbd itself runs as root (`adb root` during `emu -debug-boot`): a Play Store image.
+    Adbd,
+}
+
+impl Root {
+    /// `script` as one `sh -c` argument, run as root: the same quoting either way.
+    pub fn wrap(self, script: &str) -> String {
+        let quoted = script.replace('\'', r"'\''");
+        match self {
+            Root::Su => format!("su 0 sh -c '{quoted}'"),
+            Root::Adbd => format!("sh -c '{quoted}'"),
+        }
+    }
+
+    /// The command that prints `0` when root works.
+    pub fn check_command(self) -> &'static str {
+        match self {
+            Root::Su => ROOT_COMMAND,
+            Root::Adbd => "id -u",
+        }
+    }
+}
+
+/// Where the userdebug image's `sqlite3` is pushed on a Play phone for its debug boot.
+pub const PUSHED_SQLITE: &str = "/data/local/tmp/simee-sqlite3";
 
 /// Whether root works: prints the uid, which is `0`.
 pub const ROOT_COMMAND: &str = "su 0 id -u";
@@ -45,7 +81,12 @@ pub const MODULE_COMMAND: &str = "dumpsys package com.google.android.gms | grep 
 /// The `am broadcast` that sets (or, with `false`, resets) the flag's override in Play services'
 /// `phenotype.db`. Setting it twice is the same override.
 pub fn flag_command(value: bool) -> String {
-    as_root(&format!(
+    flag_command_as(Root::Su, value)
+}
+
+/// [`flag_command`] with root reached by `root`.
+pub fn flag_command_as(root: Root, value: bool) -> String {
+    root.wrap(&format!(
         "am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE --es package {FLAG_PACKAGE} --es user '*' \
          --esa flags {FLAG} --esa values {value} --esa types boolean {GMS_PACKAGE}"
     ))
@@ -78,7 +119,17 @@ pub fn delete_sql() -> String {
 
 /// Runs `sql` against the connection table as root.
 pub fn sqlite_command(sql: &str) -> String {
-    as_root(&format!("sqlite3 {CONNECTION_DB} \"{sql}\""))
+    sqlite_command_as(Root::Su, "sqlite3", sql)
+}
+
+/// What [`sqlite_command_as`] prints when Play services hasn't made the table's database yet.
+pub const NO_DATABASE: &str = "no connection database yet";
+
+/// [`sqlite_command`] with root reached by `root`, through the `sqlite3` at `sqlite` (a path, or
+/// a name the guest's PATH finds). It runs only on a database that exists: `sqlite3` would create
+/// a missing one, owned by root, which Play services then can't open (it crashes starting Wear).
+pub fn sqlite_command_as(root: Root, sqlite: &str, sql: &str) -> String {
+    root.wrap(&format!("if [ -f {CONNECTION_DB} ]; then {sqlite} {CONNECTION_DB} \"{sql}\"; else echo {NO_DATABASE}; fi"))
 }
 
 /// The server row's count in what [`count_sql`] printed; `None` when it printed no number.
@@ -255,6 +306,36 @@ pub fn preflight(phone: &str, f: &Facts) -> Vec<String> {
     out
 }
 
+/// What a Play Store phone has for the account-free pairing through one debug boot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayFacts {
+    /// The watch's companion app is installed on the phone: pairing goes through it instead.
+    pub companion_installed: bool,
+    /// Play services is installed, and has the Wearable service.
+    pub gms: bool,
+    pub wearable_module: bool,
+    /// Play services already listens on 5601: an earlier debug boot set it up, none is needed.
+    pub serving: bool,
+    /// Whether simee's emu can debug-boot it (`emu_avd::debug_boot::userdebug_image`): why not.
+    pub debug_boot: Result<(), String>,
+}
+
+/// Every reason a Play phone can't be set up account-free, each with the fix; empty when it can.
+pub fn play_preflight(phone: &str, f: &PlayFacts) -> Vec<String> {
+    let mut out = Vec::new();
+    if !f.gms {
+        out.push(format!("{phone} has no Google Play services"));
+    } else if !f.wearable_module {
+        out.push(format!("Google Play services on {phone} has no Wearable module: update it"));
+    }
+    if !f.serving
+        && let Err(why) = &f.debug_boot
+    {
+        out.push(format!("{phone} can't be debug-booted for its one setup boot: {why}"));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +359,37 @@ mod tests {
     }
 
     #[test]
+    fn a_play_phone_needs_play_services_and_a_debug_boot_unless_it_serves_already() {
+        let ok = PlayFacts { companion_installed: false, gms: true, wearable_module: true, serving: false, debug_boot: Ok(()) };
+        assert!(play_preflight("Pixel", &ok).is_empty());
+        let no_image = PlayFacts { debug_boot: Err("no google_apis image: emu -provision 36 -tag google_apis".into()), ..ok.clone() };
+        let why = play_preflight("Pixel", &no_image);
+        assert!(why.len() == 1 && why[0].contains("debug-booted") && why[0].contains("emu -provision"), "{why:?}");
+        assert!(play_preflight("Pixel", &PlayFacts { serving: true, ..no_image }).is_empty(), "set up once already");
+        assert!(play_preflight("P", &PlayFacts { wearable_module: false, ..ok.clone() })[0].contains("Wearable module"));
+        assert!(play_preflight("P", &PlayFacts { gms: false, ..ok })[0].contains("no Google Play services"));
+    }
+
+    #[test]
+    fn adbd_root_runs_the_same_commands_without_su() {
+        assert_eq!(Root::Adbd.wrap("echo 'a'"), "sh -c 'echo '\\''a'\\'''");
+        assert_eq!(Root::Su.wrap("id"), "su 0 sh -c 'id'");
+        assert_eq!(Root::Adbd.check_command(), "id -u");
+        assert_eq!(Root::Su.check_command(), ROOT_COMMAND);
+        let flag = flag_command_as(Root::Adbd, true);
+        assert!(flag.starts_with("sh -c 'am broadcast") && flag.contains("--esa values true"), "{flag}");
+        assert_eq!(flag_command(true), flag_command_as(Root::Su, true));
+        let sql = sqlite_command_as(Root::Adbd, PUSHED_SQLITE, &count_sql());
+        assert!(
+            sql.starts_with("sh -c 'if [ -f ")
+                && sql.contains("then /data/local/tmp/simee-sqlite3 /data/data/com.google.android.gms/databases/connectionconfig.db"),
+            "{sql}"
+        );
+        assert_eq!(parse_count(NO_DATABASE), None, "a missing database is no count");
+        assert_eq!(sqlite_command(&count_sql()), sqlite_command_as(Root::Su, "sqlite3", &count_sql()));
+    }
+
+    #[test]
     fn the_flag_broadcast_names_the_package_flag_and_value() {
         let c = flag_command(true);
         assert!(c.starts_with("su 0 sh -c 'am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE"), "{c}");
@@ -294,7 +406,9 @@ mod tests {
         assert!(sql.contains("select 'emulator','',2,2,1 where not exists"));
         assert!(sql.contains("connectionType=2 and role=2"));
         let c = sqlite_command(&sql);
-        assert!(c.starts_with("su 0 sh -c 'sqlite3 /data/data/com.google.android.gms/databases/connectionconfig.db \""));
+        let db = "/data/data/com.google.android.gms/databases/connectionconfig.db";
+        assert!(c.starts_with(&format!("su 0 sh -c 'if [ -f {db} ]; then sqlite3 {db} \"")), "{c}");
+        assert!(c.ends_with("; else echo no connection database yet; fi'"), "never creates the database: {c}");
         assert!(!c.contains("'emulator'") || c.contains(r"'\''emulator'\''"), "single quotes are escaped for the outer shell: {c}");
     }
 

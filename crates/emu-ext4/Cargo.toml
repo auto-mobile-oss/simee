@@ -1,6 +1,6 @@
 [package]
 name = "simee-emu-ext4"
-description = "Native ext4 formatter: writes an empty, sparse ext4 filesystem (no mkfs.ext4 needed)."
+description = "Native ext4 formatter: writes an empty, sparse ext4 filesystem (no mkfs.ext4 needed), and reads files out of one."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

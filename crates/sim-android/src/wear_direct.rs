@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use sim_core::wear::{self, COMPANION_PORT, PairingStatus};
-use sim_core::wear_direct::{self as direct, Facts};
+use sim_core::wear_direct::{self as direct, Facts, Root};
 
 use crate::apps::Adb;
 use crate::clock::{self, Scope};
@@ -53,8 +53,8 @@ impl Adb {
 
     /// The number of server rows in the phone's connection table; an error when it can't be read
     /// (Play services hasn't made the table yet).
-    fn server_rows(&self) -> Result<u32, String> {
-        let command = direct::sqlite_command(&direct::count_sql());
+    fn server_rows(&self, tools: Tools) -> Result<u32, String> {
+        let command = direct::sqlite_command_as(tools.root, tools.sqlite, &direct::count_sql());
         let (_, text) = self.run(&["shell", &command], self.deadlines.query)?;
         direct::parse_count(&text).ok_or_else(|| format!("the connection table can't be read: {}", text.trim()))
     }
@@ -68,6 +68,22 @@ impl Adb {
     pub fn wearable_status(&self) -> Result<PairingStatus, String> {
         Ok(self.wearable_dump()?.status())
     }
+}
+
+/// How [`prepare_as`] reaches root and `sqlite3` on the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tools<'a> {
+    pub root: Root,
+    /// A path, or a name the guest's PATH finds.
+    pub sqlite: &'a str,
+}
+
+impl Tools<'static> {
+    /// A google_apis (userdebug) phone: `su 0`, and its own `sqlite3`.
+    pub const SU: Tools<'static> = Tools { root: Root::Su, sqlite: "sqlite3" };
+    /// A Play phone during its debug boot (`crate::wear_debug`): adbd as root, and the userdebug
+    /// image's `sqlite3` pushed beside it.
+    pub const DEBUG_BOOT: Tools<'static> = Tools { root: Root::Adbd, sqlite: direct::PUSHED_SQLITE };
 }
 
 /// What [`prepare`] did.
@@ -106,18 +122,27 @@ fn listens(phone: &Adb) -> bool {
 /// caller has run the preflight. Idempotent: with the row in place and the port open it only
 /// repeats the flag's override.
 pub fn prepare(phone: &Adb, pace: Pace) -> Result<Prepared, String> {
+    prepare_as(phone, pace, Tools::SU)
+}
+
+/// [`prepare`] with root and `sqlite3` reached through `tools`.
+pub fn prepare_as(phone: &Adb, pace: Pace, tools: Tools) -> Result<Prepared, String> {
     let query = phone.deadlines.query;
     let mut done = Prepared::default();
-    phone.shell(&direct::flag_command(true), query).map_err(|e| format!("setting the Wear flag on {}: {e}", phone.serial))?;
-    // The table is Play services' own: until Wear has run once it may not exist. A phone that
-    // hasn't got it is restarted once, so Play services starts with the flag in force and makes
-    // it; the wait for it takes half of `pace.wait`, so a table that never comes leaves the other
-    // half for nothing and the error names the table.
+    phone
+        .shell(&direct::flag_command_as(tools.root, true), query)
+        .map_err(|e| format!("setting the Wear flag on {}: {e}", phone.serial))?;
+    // The table is Play services' own: until Wear has run once it may not exist, and Wear reads
+    // the flag only when Play services starts. A phone that hasn't got it is restarted once, so
+    // Play services starts with the flag in force and makes it; the wait for it takes half of
+    // `pace.wait`, so a table that never comes leaves the other half for nothing and the error
+    // names the table.
     let mut rows = 0;
-    if phone.server_rows().map(|n| rows = n).is_err() {
+    if phone.server_rows(tools).map(|n| rows = n).is_err() {
         phone.shell(&direct::stop_gms_command(), query)?;
+        done.restarted = true;
         let half = Pace { wait: pace.wait / 2, ..pace };
-        wait_for(phone, half, "make its connection table", || phone.server_rows().map(|n| rows = n).is_ok())?;
+        wait_for(phone, half, "make its connection table", || phone.server_rows(tools).map(|n| rows = n).is_ok())?;
     }
     if rows > 0 && listens(phone) {
         done.already = true;
@@ -127,7 +152,7 @@ pub fn prepare(phone: &Adb, pace: Pace) -> Result<Prepared, String> {
     phone.shell(&direct::stop_gms_command(), query)?;
     done.restarted = true;
     if rows == 0 {
-        let out = phone.shell(&direct::sqlite_command(&direct::insert_sql()), query)?;
+        let out = phone.shell(&direct::sqlite_command_as(tools.root, tools.sqlite, &direct::insert_sql()), query)?;
         if !out.trim().is_empty() {
             return Err(format!("writing the server row on {}: {}", phone.serial, out.trim()));
         }
@@ -173,7 +198,7 @@ pub fn remove(phone: &Adb, reset_flag: bool) -> Result<Removed, String> {
     let query = phone.deadlines.query;
     let mut done = Removed::default();
     // A table that can't be read has no row of ours to remove.
-    if phone.server_rows().is_ok_and(|n| n > 0) {
+    if phone.server_rows(Tools::SU).is_ok_and(|n| n > 0) {
         phone.shell(&direct::stop_gms_command(), query)?;
         let out = phone.shell(&direct::sqlite_command(&direct::delete_sql()), query)?;
         if !out.trim().is_empty() {
@@ -293,6 +318,20 @@ mod tests {
         let at = |needle: &str| calls.iter().position(|c| c.contains(needle)).unwrap_or_else(|| panic!("no {needle} in {calls:?}"));
         assert!(at("FLAG_OVERRIDE") < at("count(*)") && at("count(*)") < at("force-stop"), "{calls:?}");
         assert!(calls.iter().all(|c| !c.contains("insert into")));
+    }
+
+    #[test]
+    fn a_play_services_that_reads_the_flag_only_at_start_is_restarted_for_the_table() {
+        let (rig, phone) = rig("direct-restart");
+        rig.fake.wear("nodb", PHONE, "");
+        rig.fake.wear("needsrestart", PHONE, "");
+        let done = prepare(&phone, Pace { wait: Duration::from_millis(300), poll: Duration::from_millis(5) }).expect("prepare");
+        assert!(done.row_added && done.restarted);
+        let calls = shell_calls(&rig, 0);
+        let first_stop = calls.iter().position(|c| c.contains("force-stop")).expect("a stop");
+        let first_count = calls.iter().position(|c| c.contains("count(*)")).expect("a count");
+        assert!(first_count < first_stop, "it looked for the table before restarting: {calls:?}");
+        assert!(calls.iter().filter(|c| c.contains("force-stop")).count() >= 2, "once for the flag, once for the row: {calls:?}");
     }
 
     #[test]

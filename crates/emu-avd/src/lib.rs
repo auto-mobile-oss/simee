@@ -11,6 +11,7 @@ pub mod clone;
 #[cfg(not(unix))]
 #[path = "clone_copy.rs"]
 pub mod clone;
+pub mod debug_boot;
 pub mod golden;
 pub mod gpu;
 mod ini;

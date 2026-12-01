@@ -233,7 +233,8 @@ screen on the phone may stay manual. Two mechanisms:
      `google_apis` images do; no `adb root` restart, which would drop the adb server's
      forwards), the guest has `sqlite3`, and Play services has the Wearable service. Otherwise
      `link` takes the companion path, and its error adds why the account-free one isn't
-     available ("without a companion: ..."). A phone with the Play Store never takes it.
+     available ("without a companion: ..."). A phone with the Play Store takes it only through
+     one debug boot ("Play Store phones" below).
    - Once per phone, each step looking first so a second run changes nothing: the override
      broadcast (always the same value), then, unless the row is there and the phone listens,
      `am force-stop` of Play services, the row inserted `where not exists` one, and Play services
@@ -255,10 +256,73 @@ screen on the phone may stay manual. Two mechanisms:
      it. Clearing a companion's data is skipped: there is none.
    - Risks: the flag name and the table's schema are private to GMS, so a GMS update, or a
      server-side flag sync, can undo or break this, and the WearableService dump's `IsConnected`
-     and `PeerNodeId` lines are read as #424 saw them on GMS 25.26.35. Play images can't be
-     rooted, so they never take this path. Companion-only features (notification bridging, the
+     and `PeerNodeId` lines are read as #424 saw them on GMS 25.26.35. Companion-only features (notification bridging, the
      companion's settings and the Play Store's install of apps on the watch) are likely absent.
      Not yet run on a device: see "Device checks" below.
+   #### Play Store phones (#424)
+
+   A Play image is a user build: no `su`, no `sqlite3`, `adb root` refused, and the Phenotype
+   override broadcast needs a signature permission a shell lacks. When the phone has the Play
+   Store but not the watch's companion app (installing it needs a Google sign-in), `link` sets
+   the phone up in **one debug boot** (`sim_android::wear_debug`) and then pairs account-free as
+   above. A phone with the companion installed pairs through it as before.
+
+   - `emu -debug-boot` (`emu_avd::debug_boot`): for that boot only, emu appends a second ramdisk
+     archive (legacy LZ4, after the image's own) with `force_debuggable`, AOSP's `adb_debug.prop`
+     (`ro.debuggable=1`, `ro.adb.secure=0`) and `userdebug_plat_sepolicy.cil`, and tells the guest
+     `androidboot.verifiedbootstate=orange` (init honours the debug ramdisk only on an unlocked
+     device). The policy is the `plat_sepolicy.cil` of the `google_apis` (userdebug) image of the
+     same API level and ABI, read out of its `system.img` (GPT, the super partition's metadata,
+     then ext4: `emu_ext4::read`) with no mount and no host tools. No such image: `emu` refuses
+     and names `emu -provision <api> -tag google_apis -abi <abi>`. Nothing in the AVD or the image
+     changes; the next boot without the flag is a normal user-build boot.
+   - The sequence: nothing when the phone already listens on 5601 (set up before); else the
+     console's `kill`, emu with `-debug-boot` on the same console port, `adb root`, the userdebug
+     image's `/system/bin/sqlite3` pushed to `/data/local/tmp/simee-sqlite3`, the same steps as
+     above run through adbd's root instead of `su 0` (`Root::Adbd`), the pushed binary removed, a
+     `sync` (Play services' databases commit without one), and a normal boot on the same port. The
+     normal boot happens even when a step fails. Then the bridge and `verify` as above, and the
+     link JSON carries a `note` saying the phone was debug-booted once.
+   - The guest's `sqlite3` runs only on a database file that exists: run on a missing one it
+     creates it owned by root, and Play services then crashes starting Wear
+     (`SQLiteCantOpenDatabaseException`, seen on GMS 26.45.31). Wear reads the flag when Play
+     services starts, so the setup restarts Play services when the table doesn't appear within 10 s.
+   - `unlink` can't remove the row on a Play phone (no root after the setup boot): the phone keeps
+     serving, which is harmless; resetting it would take another debug boot.
+   - A watch keeps the network id of the first phone it connected to. Linked to a phone whose data
+     was wiped since (a new identity), it refuses it (`Wear_Transport: networkid mismatch` in the
+     watch's logcat) and `verify` times out; wipe the watch's data too.
+   - On a device (2026-11-30, android-36 Play phone with GMS 26.45.31, android-37.0
+     `android-wear-signed` watch, both freshly wiped): `simee link` took 64 s (debug boot, setup,
+     normal boot, bridge, verify) and returned `active`, `"pairing": "account-free"`, with the
+     note. After `simee shutdown` and `simee boot` of the phone (a normal boot: no
+     `verifiedbootstate`, `ro.debuggable=0`, `adb root` refused), `link-status` rebuilt the
+     bridge and every check passed; both WearableService dumps list the other side connected.
+
+   What the debug boot changes, measured on one android-36 `google_apis_playstore` AVD
+   (BE2A.250530.026.D1, GMS 25.08.34, later self-updated to 26.45.31) on 2026-11-30: stock
+   emulator 37.2.13, simee's normal boot before any debug boot, during it, and normal boots after.
+
+   | | Stock emulator | simee, before | `-debug-boot` | simee, after |
+   |---|---|---|---|---|
+   | `ro.boot.verifiedbootstate` | unset | unset | `orange` | unset |
+   | `ro.boot.vbmeta.device_state`, `ro.boot.flash.locked` | unset | unset | unset | unset |
+   | `ro.debuggable` / `ro.build.type` | 0 / user | 0 / user | 1 / user | 0 / user |
+   | `adb root` | refused | refused | uid 0, `u:r:su:s0`, SELinux enforcing | refused |
+   | Key attestation, new EC key | Software KeyMint, `Verified`, `deviceLocked=false` | same | same: the emulator's KeyMint ignores the boot state | same |
+   | Keys made earlier sign and verify | n/a | yes | yes | yes |
+   | PIN set before (CE storage) | n/a | set | verifies, unlocks | verifies, unlocks |
+   | GMS check-in | completes | completes | completes (last success during this boot) | completes |
+   | Play Store, About, Play Protect certification (no sign-in) | not certified | not certified | not certified | not certified |
+
+   Data written during the debug boot (files on `/data` and `/sdcard`, keystore keys, settings)
+   reads back after it; `/data` stays decryptable and `ro.boot.veritymode` is `enforcing`
+   throughout. Persistent properties are unchanged (a root shell lists more of them only because
+   it may read them). So on this emulator the debug boot changes the boot's debuggability and
+   nothing a user or an app checking attestation sees afterwards; the stock emulator already
+   reports the same unlocked, software-attested state. The Play Integrity verdict itself wasn't
+   checked (it needs a test app and a signed-in Play Store).
+
 2. **`bt-netsim`** (later): a real Bluetooth link, not needed for Wear OS pairing but required for
    AAOS below. emu's controller answers the stack but has no peers (`crates/emu-vmm/src/bt/mod.rs`:
    "Neither radio has peers yet"). The next step in [research/bluetooth.md](../research/bluetooth.md)
@@ -557,6 +621,8 @@ Device checks after merge, each with the result expected:
   connectionConfigurations'`) when it was the last pair. Check the dump's `IsConnected` and
   `PeerNodeId` spelling and the `dumpsys package` check for the Wearable module on the GMS in
   use: both are read from #424's notes, not from a guest's output here.
+- Wear OS, Play Store phone (#424): pairing and a normal reboot verified on a device (see "Play
+  Store phones"); a Data Layer round trip, as for the account-free check above, is still owed.
 - Network: two Android AVDs and one iPhone simulator in one `network` link with a listener on one
   AVD: the other AVD connects to 10.0.2.2:<port> and the iPhone to 127.0.0.1:<port>.
 - Farm: `boot_many` over two watch pairs with `admission: "wait"`: each group starts whole.
