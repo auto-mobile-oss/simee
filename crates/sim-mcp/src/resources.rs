@@ -229,7 +229,8 @@ pub fn templates(toolsets: &Toolsets) -> Value {
          "description": "The requests the device's inspection or shaping proxy has logged, newest last, without bodies and with credential \
                          headers redacted (the `network_flows` method, as it answers by default; iOS and Android). A subscription \
                          says when a request was logged, once a second at most: read `network_flows` with `since` (the last `seq` you \
-                         saw) for what is new, and with `seq` for one request's bodies."},
+                         saw) for what is new, and with `seq` for one request's bodies. When the proxy restarts its numbers start again: \
+                         after an update that finds fewer or older requests than you hold, read `network_flows` from 0."},
         {"uriTemplate": "simee://devices/{device}/apps", "name": "apps", "title": "Installed apps", "mimeType": "application/json",
          "description": "The device's installed bundle ids (the `apps` method; iOS)."},
         {"uriTemplate": "simee://devices/{device}/processes", "name": "processes", "title": "Device processes", "mimeType": "application/json",
@@ -401,32 +402,58 @@ fn hash_of(text: &str) -> u64 {
     h.finish()
 }
 
-/// A device's network feed past `cursor`, the newest `seq` already seen: `Some((new cursor,
+/// Where a network feed has read to: the newest request's `seq` and its `started_ms`. Flow numbers
+/// restart with the proxy, so the number alone can't say whether a request is the one seen before;
+/// with its start time it is that request's identity (`started_ms` is 0 from a proxy that predates
+/// it, and then only the number is compared).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursor {
+    pub seq: u64,
+    pub started_ms: u64,
+}
+
+impl Cursor {
+    fn of(flow: &Value) -> Option<Cursor> {
+        Some(Cursor { seq: flow["seq"].as_u64()?, started_ms: flow["started_ms"].as_u64().unwrap_or(0) })
+    }
+
+    /// Whether `flow` (the proxy's flow numbered `self.seq`) is the request this cursor saw.
+    fn is(&self, flow: &Value) -> bool {
+        let started = flow["started_ms"].as_u64().unwrap_or(0);
+        self.started_ms == 0 || started == 0 || started == self.started_ms
+    }
+}
+
+fn newest(flows: &Value) -> Option<Cursor> {
+    flows.as_array()?.iter().filter_map(Cursor::of).max_by_key(|c| c.seq)
+}
+
+/// A device's network feed past `cursor`, the newest request already seen: `Some((new cursor,
 /// whether a newer request was logged))`, or `None` when the flows can't be read (no proxy:
 /// inspection is off). With no cursor the whole log is read once, to learn where it ends, and
 /// nothing counts as new; with one, only the flows after it are asked for. Flow numbers restart
-/// at 0 with the proxy: an empty answer is checked by asking for `seq: cursor`, and a missing
-/// flow means a restart, so the cursor resets to the log's own end and the feed counts as changed
-/// when it holds anything.
-pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<u64>) -> Option<(u64, bool)> {
+/// at 1 with the proxy: an empty answer is checked by asking for `seq: cursor`, and a flow that
+/// is missing or started at another time means a restart, so the cursor resets to the log's own
+/// end and the feed counts as changed when it holds anything. A cursor of 0 has seen nothing, so
+/// it has nothing to check.
+pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<Cursor>) -> Option<(Cursor, bool)> {
     let mut params = json!({"device": device});
     if let Some(seen) = cursor {
-        params["since"] = json!(seen);
+        params["since"] = json!(seen.seq);
     }
-    let flows = passive_call(backend, "network_flows", params).ok()?;
-    let newest = flows.as_array().and_then(|rows| rows.iter().filter_map(|f| f["seq"].as_u64()).max());
-    if let (Some(seen), None) = (cursor, newest) {
-        let known = passive_call(backend, "network_flows", json!({"device": device, "seq": seen})).ok()?;
-        if known.as_array().is_some_and(Vec::is_empty) {
-            let all = passive_call(backend, "network_flows", json!({"device": device})).ok()?;
-            let end = all.as_array().and_then(|rows| rows.iter().filter_map(|f| f["seq"].as_u64()).max());
-            return Some((end.unwrap_or(0), end.is_some()));
+    let latest = newest(&passive_call(backend, "network_flows", params).ok()?);
+    match (cursor, latest) {
+        (Some(seen), Some(n)) if n.seq > seen.seq => Some((n, true)),
+        (Some(seen), None) if seen.seq > 0 => {
+            let known = passive_call(backend, "network_flows", json!({"device": device, "seq": seen.seq})).ok()?;
+            if known.as_array().and_then(|rows| rows.first()).is_some_and(|flow| seen.is(flow)) {
+                return Some((seen, false));
+            }
+            let end = newest(&passive_call(backend, "network_flows", json!({"device": device})).ok()?);
+            Some((end.unwrap_or_default(), end.is_some()))
         }
-    }
-    match (cursor, newest) {
-        (Some(seen), Some(n)) if n > seen => Some((n, true)),
         (Some(seen), _) => Some((seen, false)),
-        (None, n) => Some((n.unwrap_or(0), false)),
+        (None, n) => Some((n.unwrap_or_default(), false)),
     }
 }
 
@@ -815,17 +842,18 @@ mod tests {
 
     #[test]
     fn a_network_poll_reports_only_flows_past_its_cursor() {
+        let at = |seq, started_ms| Cursor { seq, started_ms };
         let fake = Fake::with_devices();
-        fake.answer("network_flows", Ok(json!([{"seq": 3}, {"seq": 5}])));
-        assert_eq!(network_poll(&fake, "phone", None), Some((5, false)));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
-        assert_eq!(network_poll(&fake, "phone", Some(3)), Some((5, true)));
+        fake.answer("network_flows", Ok(json!([{"seq": 3, "started_ms": 30}, {"seq": 5, "started_ms": 50}])));
+        assert_eq!(network_poll(&fake, "phone", None), Some((at(5, 50), false)));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 50))), Some((at(5, 50), false)));
+        assert_eq!(network_poll(&fake, "phone", Some(at(3, 30))), Some((at(5, 50), true)));
         fake.answer("network_flows", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", None), Some((0, false)));
-        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5}])));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
+        assert_eq!(network_poll(&fake, "phone", None), Some((Cursor::default(), false)));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5, "started_ms": 50}])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 50))), Some((at(5, 50), false)));
         fake.answer("network_flows", Err("no shaping proxy for this device".into()));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), None);
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 50))), None);
         let asked = fake.called("network_flows");
         assert_eq!(asked[1]["since"], 5);
         assert!(asked[0].get("since").is_none());
@@ -833,19 +861,43 @@ mod tests {
 
     #[test]
     fn a_network_poll_treats_a_cursor_whose_flow_is_gone_as_a_proxy_restart() {
+        let at = |seq, started_ms| Cursor { seq, started_ms };
         let fake = Fake::with_devices();
         // The proxy restarted and logged 2 flows: numbers are back at 1, 2, below the cursor 5,
         // so nothing is "after" it, and flow 5 doesn't exist.
-        fake.answer("network_flows", Ok(json!([{"seq": 1}, {"seq": 2}])));
+        fake.answer("network_flows", Ok(json!([{"seq": 1, "started_ms": 100}, {"seq": 2, "started_ms": 200}])));
         fake.answer_with_param("network_flows", "since", Ok(json!([])));
         fake.answer_with_param("network_flows", "seq", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((2, true)));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 50))), Some((at(2, 200), true)));
         // A restart with nothing logged yet resets the cursor and reports no change.
         fake.answer("network_flows", Ok(json!([])));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((0, false)));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 50))), Some((Cursor::default(), false)));
         // Flow 5 still exists and nothing came after it: the cursor stays.
-        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5}])));
-        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5, "started_ms": 50}])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(5, 50))), Some((at(5, 50), false)));
+    }
+
+    #[test]
+    fn a_network_poll_sees_a_restart_that_has_logged_as_many_flows_as_the_cursor() {
+        let at = |seq, started_ms| Cursor { seq, started_ms };
+        let fake = Fake::with_devices();
+        // Cursor 1; the proxy restarted and its first request is numbered 1 again: nothing is
+        // past the cursor and flow 1 exists, but it started at another time.
+        fake.answer("network_flows", Ok(json!([{"seq": 1, "started_ms": 900}])));
+        fake.answer_with_param("network_flows", "since", Ok(json!([])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 1, "started_ms": 900}])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(1, 100))), Some((at(1, 900), true)));
+        // A proxy that gives no start times is judged by the number alone.
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 1}])));
+        assert_eq!(network_poll(&fake, "phone", Some(at(1, 0))), Some((at(1, 0), false)));
+    }
+
+    #[test]
+    fn a_network_poll_with_nothing_seen_asks_nothing_more_when_the_log_is_empty() {
+        let fake = Fake::with_devices();
+        fake.answer("network_flows", Ok(json!([])));
+        assert_eq!(network_poll(&fake, "phone", Some(Cursor::default())), Some((Cursor::default(), false)));
+        assert_eq!(fake.called("network_flows").len(), 1);
     }
 
     #[test]

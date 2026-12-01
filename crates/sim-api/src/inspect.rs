@@ -140,7 +140,7 @@ pub(crate) fn flows(key: &str, p: &Value, missing: &str) -> Result<Value, String
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
         let flows: Vec<sim_netshape::proxy::Flow> = match seq {
-            Some(n) => px.flow(n).into_iter().collect(),
+            Some(n) => px.flow_view(n, reveal).into_iter().collect(),
             None => px.flows_since(since, bodies),
         };
         let flows: Vec<_> = if reveal { flows } else { flows.iter().map(sim_netshape::proxy::Flow::redacted).collect() };

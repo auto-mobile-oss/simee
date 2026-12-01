@@ -521,7 +521,14 @@ impl Proxy {
 
     /// One flow by its sequence number, with its bodies.
     pub fn flow(&self, seq: u64) -> Option<Flow> {
-        self.shared.log.lock().ok().and_then(|l| l.flows.iter().find(|f| f.seq == seq).cloned())
+        self.flow_view(seq, true)
+    }
+
+    /// One flow by its sequence number, with its bodies only when `bodies`: without them they are
+    /// never copied.
+    pub fn flow_view(&self, seq: u64, bodies: bool) -> Option<Flow> {
+        let log = self.shared.log.lock().ok()?;
+        log.flows.iter().find(|f| f.seq == seq).map(|f| if bodies { f.clone() } else { f.without_bodies() })
     }
 
     /// Starts (`Some`) or stops (`None`) inspection: from then on `CONNECT` tunnels are decrypted
