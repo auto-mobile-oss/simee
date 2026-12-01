@@ -35,16 +35,7 @@ cargo update --workspace --offline
 (cd website && cargo metadata --offline --format-version 1 >/dev/null)
 
 # "## [Unreleased]" keeps its heading; its entries move under the new version.
-python3 - "$new" "$(date +%Y-%m-%d)" <<'EOF'
-import pathlib, sys
-version, day = sys.argv[1], sys.argv[2]
-p = pathlib.Path("CHANGELOG.md")
-s = p.read_text()
-head = "## [Unreleased]\n"
-if head not in s:
-    sys.exit("CHANGELOG.md has no '## [Unreleased]' section")
-p.write_text(s.replace(head, f"{head}\n## [{version}] - {day}\n", 1))
-EOF
+python3 scripts/release-changelog.py "$new" "$(date +%Y-%m-%d)"
 
 git commit -qam "release: v$new"
 git push -q -u origin "$branch"
