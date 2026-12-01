@@ -19,6 +19,7 @@ use sim_core::form_factor::FormFactor;
 use sim_core::link::{self, LinkKind, LinkState, Params, Record, RecordMember, Role};
 use sim_core::platform::Platform;
 use sim_core::wear::{self, COMPANION_PORT, LEGACY_COMPANION, Observed, PairingProgress, PairingStatus};
+use sim_core::wear_direct as account_free;
 
 use super::records::{self, Dev, RecordHost};
 
@@ -70,7 +71,7 @@ pub(crate) fn state(
     };
     let seen = if phone.running && watch.running {
         match r.params.phone_port {
-            Some(port) => match host.wear_observe(phone, watch, port) {
+            Some(port) => match host.wear_observe(phone, watch, port, r.params.direct) {
                 Ok(seen) => seen,
                 Err(e) => return (LinkState::Pending, format!("the pairing can't be read yet: {e}"), None),
             },
@@ -127,9 +128,23 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
         return Err(format!("pairing needs both devices running: boot {} first (the phone first)", down.join(" and ")));
     }
     let (pf, wf) = (host.wear_facts(phone)?, host.wear_facts(watch)?);
-    let problems = wear::preflight(&member(phone, &pf), &member(watch, &wf));
+    // A phone without the Play Store has no companion to pair through: the account-free path
+    // (sim_core::wear_direct) when the phone can do it, else the companion's, saying why not.
+    let (direct, why_not) = match host.wear_direct_facts(phone) {
+        Ok(f) if !pf.play_store => {
+            let why = account_free::preflight(&phone.name, &f);
+            (why.is_empty(), why)
+        }
+        _ => (false, Vec::new()),
+    };
+    // The Play Store is what the companion path asks of the phone: the account-free one doesn't.
+    let phone_facts = if direct { WearFacts { play_store: true, ..pf.clone() } } else { pf.clone() };
+    let problems = wear::preflight(&member(phone, &phone_facts), &member(watch, &wf));
     if !problems.is_empty() {
-        let list: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        let mut list: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        if !why_not.is_empty() {
+            list.push(format!("without a companion: {}", why_not.join("; ")));
+        }
         return Err(format!("{} and {} can't be paired: {}", phone.name, watch.name, list.join("; ")));
     }
     let ids: Vec<(Platform, &str)> = devs.iter().map(|d| (d.platform, d.id.as_str())).collect();
@@ -149,6 +164,12 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
     let taken = link::bridge_ports(&all, existing.as_ref().map_or("", |r| r.id.as_str()));
     let others = link::phone_bridge_ports(&all, &phone.id, existing.as_ref().map_or("", |r| r.id.as_str()));
     let saved = existing.as_ref().and_then(|r| r.params.phone_port).filter(|p| !taken.contains(p));
+    if direct {
+        // Once per phone, and a no-op when it is done: before the bridge, so a phone that can't
+        // serve leaves nothing to take down.
+        host.wear_direct_prepare(phone)
+            .map_err(|e| format!("making {} serve {} without a companion failed: {e}", phone.name, watch.name))?;
+    }
     let port = host.wear_bridge(phone, watch, saved, &taken)?;
     let fresh = existing.is_none();
 
@@ -166,7 +187,21 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
     let members = [(member_of(phone, Role::Phone), Some(phone.clone())), (member_of(watch, Role::Watch), Some(watch.clone()))];
     let paired = existing.is_some() && state(host, &record, &members, None).0 == LinkState::Active;
     let mut progress = None;
-    if !paired {
+    if !paired && direct {
+        match host.wear_direct_verify(phone, watch) {
+            Ok(node) => {
+                record.params.node = Some(node);
+                record.params.companion = None;
+                record.params.direct = true;
+            }
+            Err(e) => {
+                if fresh {
+                    undo(host, phone, watch, port, &others);
+                }
+                return Err(format!("pairing {} with {} without a companion failed: {e}", watch.name, phone.name));
+            }
+        }
+    } else if !paired {
         let shake: Result<Handshake, String> = host.wear_handshake(phone, watch, WAIT);
         let shake = match shake {
             Ok(h) => h,
@@ -238,6 +273,14 @@ pub(crate) fn unlink(host: &mut dyn RecordHost, r: &Record, members: &[(RecordMe
             Err(e) => errors.push(format!("taking down the bridge: {e}")),
         }
     }
+    if r.params.direct
+        && let Some(phone) = running(phone)
+    {
+        match release_phone(host, phone, r) {
+            Ok(_) => {}
+            Err(e) => errors.push(format!("taking {}'s serving away: {e}", phone.name)),
+        }
+    }
     let mut removed = 0;
     let mut remove = |host: &mut dyn RecordHost, d: &Dev, keep_tombstone: bool| {
         let tomb = r.tombstone();
@@ -260,6 +303,23 @@ pub(crate) fn unlink(host: &mut dyn RecordHost, r: &Record, members: &[(RecordMe
         }
     }
     (removed > 0 || members.iter().all(|(_, d)| d.is_none()), errors)
+}
+
+/// Takes `phone`'s account-free serving (the server row) away when `r`, being removed, was the
+/// last such pair on it: whether it did. The flag stays: it only lets Play services run Wear.
+fn release_phone(host: &mut dyn RecordHost, phone: &Dev, r: &Record) -> Result<bool, String> {
+    let all = records::all_records(host)?;
+    let others = all.iter().any(|o| {
+        o.id != r.id
+            && !o.is_tombstone()
+            && o.params.direct
+            && o.member_with_role(Role::Phone)
+                .is_some_and(|m| m.platform == Platform::Android.as_str() && m.device.eq_ignore_ascii_case(&phone.id))
+    });
+    if others {
+        return Ok(false);
+    }
+    Ok(host.wear_direct_remove(phone)?.row_removed)
 }
 
 /// `link_status` of a pair: the generic checks of each member, then the bridge and the pairing,
@@ -290,7 +350,7 @@ pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, Str
         && watch.running
     {
         match r.params.phone_port {
-            Some(port) => match host.wear_observe(phone, watch, port) {
+            Some(port) => match host.wear_observe(phone, watch, port, r.params.direct) {
                 Ok(seen) => {
                     let (fwd, rev) = (seen.forward, seen.reverse);
                     checks.push(check(
@@ -351,7 +411,7 @@ fn rebuild_owed(host: &mut dyn RecordHost, r: &Record) -> Result<Option<Members>
         return Ok(None);
     }
     if let Some(port) = r.params.phone_port {
-        let seen = host.wear_observe(phone, watch, port)?;
+        let seen = host.wear_observe(phone, watch, port, r.params.direct)?;
         if seen.forward && seen.reverse {
             return Ok(None);
         }
@@ -422,6 +482,9 @@ fn apply_tombstone(host: &mut dyn RecordHost, dev: &Dev, tomb: &Record) -> Resul
         let done = host.wear_unbridge(phone, watch, port, companion, &others)?;
         if !done.problems.is_empty() {
             return Err(done.problems.join("; "));
+        }
+        if is_phone && tomb.params.direct {
+            release_phone(host, dev, tomb).map_err(|e| format!("taking {}'s serving away: {e}", dev.name))?;
         }
     }
     host.update(dev, &mut |links: &mut Vec<Record>| links.retain(|l| l.id != tomb.id))?;

@@ -90,6 +90,7 @@ pub mod tooling_policy;
 pub mod vhal;
 pub mod vision;
 pub mod wear;
+pub mod wear_direct;
 pub mod webm;
 pub mod whep;
 pub mod window;

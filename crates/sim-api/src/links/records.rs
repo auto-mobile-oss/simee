@@ -16,7 +16,9 @@ use sim_core::link::{self, Forward, LinkKind, LinkState, Member, Record, RecordM
 use sim_core::platform::Platform;
 
 use sim_android::wear::{Handshake, Unbridged};
+use sim_android::wear_direct::{Prepared as DirectPrepared, Removed as DirectRemoved};
 use sim_core::wear::PairingProgress;
+use sim_core::wear_direct::Facts as DirectFacts;
 
 use super::wear::{self, WearFacts, WearSeen};
 use crate::params::{opt_bool, str_param};
@@ -84,8 +86,26 @@ pub(crate) trait RecordHost {
     fn wear_handshake(&mut self, _: &Dev, _: &Dev, _: std::time::Duration) -> Result<Handshake, String> {
         Err(NO_WEAR.into())
     }
-    /// What the guests say of a pair bridged on host port `port`.
-    fn wear_observe(&mut self, _: &Dev, _: &Dev, _: u16) -> Result<WearSeen, String> {
+    /// What the guests say of a pair bridged on host port `port`; `direct` for an account-free pair
+    /// (no companion to look for, the phone's status from its Wearable dump).
+    fn wear_observe(&mut self, _: &Dev, _: &Dev, _: u16, _: bool) -> Result<WearSeen, String> {
+        Err(NO_WEAR.into())
+    }
+    /// What the account-free pairing needs of the running phone (`sim_android::wear_direct`).
+    fn wear_direct_facts(&mut self, _: &Dev) -> Result<DirectFacts, String> {
+        Err(NO_WEAR.into())
+    }
+    /// Makes the phone's Play services serve watches itself: idempotent.
+    fn wear_direct_prepare(&mut self, _: &Dev) -> Result<DirectPrepared, String> {
+        Err(NO_WEAR.into())
+    }
+    /// Waits for the bridged watch and the phone to be connected in both Wearable dumps: the
+    /// watch's node.
+    fn wear_direct_verify(&mut self, _: &Dev, _: &Dev) -> Result<String, String> {
+        Err(NO_WEAR.into())
+    }
+    /// Takes the phone's serving away (the last account-free pair is gone).
+    fn wear_direct_remove(&mut self, _: &Dev) -> Result<DirectRemoved, String> {
         Err(NO_WEAR.into())
     }
     /// Takes a bridge down on the devices given (`sim_android::wear::unbridge`).
@@ -301,6 +321,9 @@ pub(crate) fn link_json_with(
     if r.mechanism == link::ADB_FORWARD {
         out["needs"] = json!(needs);
         out["phone_port"] = json!(r.params.phone_port);
+        if r.params.direct {
+            out["pairing"] = json!("account-free");
+        }
     }
     Ok(out)
 }
@@ -863,6 +886,14 @@ pub(crate) mod fake {
         pub nodes: BTreeMap<String, String>,
         /// Wear OS: every bridge, handshake and unbridge asked for, in order.
         pub wear_calls: Vec<String>,
+        /// Wear OS, account-free: a phone's facts; phones not here are rooted, with sqlite3 and the Wearable module.
+        pub direct_facts: BTreeMap<String, DirectFacts>,
+        /// Wear OS, account-free: the phones whose Play services serve watches now (the row is in).
+        pub serving: Vec<String>,
+        /// Wear OS, account-free: what the next verify fails with.
+        pub direct_fail: Option<String>,
+        /// Wear OS, account-free: what the next prepare fails with.
+        pub prepare_fail: Option<String>,
     }
 
     pub(crate) fn key(platform: Platform, id: &str) -> String {
@@ -1006,7 +1037,43 @@ pub(crate) mod fake {
             }
             Ok(Handshake { companion: sim_core::wear::PIXEL_COMPANION.into(), node, progress, end })
         }
-        fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<WearSeen, String> {
+        fn wear_direct_facts(&mut self, dev: &Dev) -> Result<DirectFacts, String> {
+            Ok(self.direct_facts.get(&dev.id).cloned().unwrap_or(DirectFacts {
+                play_store: false,
+                gms: true,
+                root: true,
+                sqlite: true,
+                wearable_module: true,
+            }))
+        }
+        fn wear_direct_prepare(&mut self, phone: &Dev) -> Result<DirectPrepared, String> {
+            if let Some(e) = &self.prepare_fail {
+                return Err(e.clone());
+            }
+            let already = self.serving.contains(&phone.id);
+            if !already {
+                self.serving.push(phone.id.clone());
+            }
+            self.wear_calls.push(format!("prepare {}", phone.id));
+            Ok(DirectPrepared { already, row_added: !already, restarted: !already })
+        }
+        fn wear_direct_verify(&mut self, phone: &Dev, watch: &Dev) -> Result<String, String> {
+            self.wear_calls.push(format!("verify {} {}", phone.id, watch.id));
+            if let Some(e) = &self.direct_fail {
+                return Err(e.clone());
+            }
+            let node = format!("{}-node", watch.id);
+            self.nodes.insert(watch.id.clone(), node.clone());
+            self.connected.push((phone.id.clone(), node.clone()));
+            Ok(node)
+        }
+        fn wear_direct_remove(&mut self, phone: &Dev) -> Result<DirectRemoved, String> {
+            self.wear_calls.push(format!("remove {}", phone.id));
+            let was = self.serving.contains(&phone.id);
+            self.serving.retain(|p| *p != phone.id);
+            Ok(DirectRemoved { row_removed: was, flag_reset: false })
+        }
+        fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16, direct: bool) -> Result<WearSeen, String> {
             let peers = self
                 .connected
                 .iter()
@@ -1016,7 +1083,7 @@ pub(crate) mod fake {
             Ok(WearSeen {
                 forward: self.forwards.contains(&(phone.id.clone(), port, COMPANION_PORT)),
                 reverse: self.reverses.contains(&(watch.id.clone(), port)),
-                companion_installed: Some(true),
+                companion_installed: (!direct).then_some(true),
                 watch_node: self.nodes.get(&watch.id).cloned(),
                 status: Some(sim_core::wear::PairingStatus { local: Some("phone-node".into()), peers }),
             })

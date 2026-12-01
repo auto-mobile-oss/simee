@@ -277,19 +277,46 @@ impl RecordHost for Hosts<'_> {
         let (phone_adb, watch_adb) = (self.adb(phone)?, self.adb(watch)?);
         sim_android::wear::handshake(&phone_adb, &phone.name, &watch_adb, &watch.name, wait, |_| {})
     }
-    fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<wear::WearSeen, String> {
+    fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16, direct: bool) -> Result<wear::WearSeen, String> {
         let (phone, watch) = (self.adb(phone)?, self.adb(watch)?);
         let forward = phone.forwards()?.contains(&(port, sim_core::wear::COMPANION_PORT));
         let reverse = watch.reverse_tunnels()?.iter().any(|t| t.listen == sim_core::wear::COMPANION_PORT && t.target == port);
-        let companion_installed = watch.companion().and_then(|c| phone.package_version(&c.package)).ok().map(|v| v.installed());
         let watch_status = watch.pairing_status().ok();
-        Ok(wear::WearSeen {
-            forward,
-            reverse,
-            companion_installed,
-            watch_node: watch_status.and_then(|s| s.local),
-            status: phone.pairing_status().ok(),
-        })
+        // An account-free pair has no companion, and its phone says what it is connected to in the
+        // Wearable service's dump.
+        let (companion_installed, status) = if direct {
+            (None, phone.wearable_status().ok())
+        } else {
+            (watch.companion().and_then(|c| phone.package_version(&c.package)).ok().map(|v| v.installed()), phone.pairing_status().ok())
+        };
+        Ok(wear::WearSeen { forward, reverse, companion_installed, watch_node: watch_status.and_then(|s| s.local), status })
+    }
+    fn wear_direct_facts(&mut self, dev: &Dev) -> Result<sim_core::wear_direct::Facts, String> {
+        self.adb(dev)?.direct_facts()
+    }
+    fn wear_direct_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Prepared, String> {
+        sim_android::wear_direct::prepare(&self.adb(phone)?, sim_android::wear_direct::Pace::default())
+    }
+    fn wear_direct_verify(&mut self, phone: &Dev, watch: &Dev) -> Result<String, String> {
+        let (phone_adb, watch_adb) = (self.adb(phone)?, self.adb(watch)?);
+        let node = watch_adb.pairing_status()?.local.ok_or_else(|| {
+            format!(
+                "the watch {} has no Data Layer node yet: Google Play services isn't ready (wait for the device to finish booting)",
+                watch.name
+            )
+        })?;
+        sim_android::wear_direct::verify(
+            &phone_adb,
+            &phone.name,
+            &watch_adb,
+            &watch.name,
+            &node,
+            sim_android::wear_direct::Pace::default(),
+        )?;
+        Ok(node)
+    }
+    fn wear_direct_remove(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Removed, String> {
+        sim_android::wear_direct::remove(&self.adb(phone)?, false)
     }
     fn wear_unbridge(
         &mut self,
@@ -1192,8 +1219,20 @@ mod tests {
         fn wear_handshake(&mut self, phone: &Dev, watch: &Dev, wait: std::time::Duration) -> Result<sim_android::wear::Handshake, String> {
             self.rec.wear_handshake(phone, watch, wait)
         }
-        fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<wear::WearSeen, String> {
-            self.rec.wear_observe(phone, watch, port)
+        fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16, direct: bool) -> Result<wear::WearSeen, String> {
+            self.rec.wear_observe(phone, watch, port, direct)
+        }
+        fn wear_direct_facts(&mut self, dev: &Dev) -> Result<sim_core::wear_direct::Facts, String> {
+            self.rec.wear_direct_facts(dev)
+        }
+        fn wear_direct_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Prepared, String> {
+            self.rec.wear_direct_prepare(phone)
+        }
+        fn wear_direct_verify(&mut self, phone: &Dev, watch: &Dev) -> Result<String, String> {
+            self.rec.wear_direct_verify(phone, watch)
+        }
+        fn wear_direct_remove(&mut self, phone: &Dev) -> Result<sim_android::wear_direct::Removed, String> {
+            self.rec.wear_direct_remove(phone)
         }
         fn wear_unbridge(
             &mut self,

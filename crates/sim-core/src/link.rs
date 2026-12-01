@@ -174,6 +174,11 @@ pub struct Params {
     /// `adb-forward`: the companion app package the pairing went through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub companion: Option<String>,
+    /// `adb-forward`: paired account-free (`wear_direct`): the phone's Play services serves the
+    /// watch itself, so there is no companion app, and the phone holds a flag and a connection
+    /// row that unlinking the last such pair takes away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct: bool,
     /// A tombstone: the link was removed while this member was shut down, and the member's guest
     /// still holds its half of the bridge. The member's next boot takes that down and drops the
     /// record. A tombstone is never a link.
