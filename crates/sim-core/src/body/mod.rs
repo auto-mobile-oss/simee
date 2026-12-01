@@ -45,6 +45,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use arrange::{Bounds, GAP as PAIR_GAP, beside, union};
+pub use car::PAIR_UNIT;
 pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
 
@@ -597,14 +598,10 @@ pub fn for_android_image(device_name: &str, profile: &Profile, hinge: Option<&Hi
 /// 720x480), else a head unit round a display of that size at CarPlay's nominal density, so the
 /// screen is drawn at its own aspect ratio, never stretched to another size.
 pub fn for_carplay(px: (u32, u32)) -> Option<Arc<Body>> {
-    all()
-        .iter()
-        .find(|b| b.platform == Platform::Ios && b.form_factor == FormFactor::Auto && b.shows(px))
-        .cloned()
-        .or_else(|| {
-            let profile = crate::form_factor::Kind::new(Platform::Ios, FormFactor::Auto).ok()?.profile();
-            for_profile(&profile.with_screen(px.0, px.1, Density::Scale(2)))
-        })
+    all().iter().find(|b| b.platform == Platform::Ios && b.form_factor == FormFactor::Auto && b.shows(px)).cloned().or_else(|| {
+        let profile = crate::form_factor::Kind::new(Platform::Ios, FormFactor::Auto).ok()?.profile();
+        for_profile(&profile.with_screen(px.0, px.1, Density::Scale(2)))
+    })
 }
 
 /// A generic body for a profile's screen (its density, shape and fold), cached by its key; the

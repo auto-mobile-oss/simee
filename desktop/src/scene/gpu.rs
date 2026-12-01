@@ -1709,7 +1709,7 @@ mod tests {
     /// stage lays out for the phone in `slot` (the margin made for both bodies).
     fn pair(slot: (u32, u32)) -> (Job, [f32; 3]) {
         use sim_core::rotation::Rotation;
-        let head_unit = sim_core::body::get(super::super::CARPLAY_BODY).unwrap();
+        let head_unit = sim_core::body::get(super::super::PAIR_BODY).unwrap();
         let px = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
         let placement = super::super::place(&head_unit, px, Rotation::Deg0).unwrap();
         let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32, Detail::High);
@@ -1826,7 +1826,7 @@ mod tests {
 
     #[test]
     fn a_pair_fills_the_slot_with_small_margins_and_a_phone_you_can_read() {
-        // Face on, the box both bodies fill spans the slot: neither side leaves more than a tenth
+        // Face on, the box both bodies fill spans the slot: neither side leaves more than about a tenth
         // empty (the margins are per side, not the farther reach twice), and the phone's screen is
         // as wide as the stage lets it be, not a tenth of the slot.
         for slot in [DEFAULT_SLOT, (1700, 1500), WIDE_SLOT] {
@@ -1839,7 +1839,9 @@ mod tests {
             });
             let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
             let what = format!("in {slot:?}: the pair spans {lo}..{hi}");
-            assert!(lo / slot.0 as f32 <= 0.12 && (slot.0 as f32 - hi) / slot.0 as f32 <= 0.12, "{what}");
+            // The unit alone has no dash, so in the widest slot the pair is a little narrower than it
+            // was with one: a seventh empty at most.
+            assert!(lo / slot.0 as f32 <= 0.12 && (slot.0 as f32 - hi) / slot.0 as f32 <= 0.14, "{what}");
             let phone = projected(&solved.view_proj, job.screen_box(&camera::mul(&solved.turn, &job.root())), slot);
             let wide = phone[1] - phone[0];
             // Height-limited slots show a bigger phone; the default slot's is at least this wide.

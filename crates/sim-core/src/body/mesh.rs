@@ -343,7 +343,8 @@ pub fn cached_mesh(body: &Body) -> Arc<Mesh> {
 
 /// [`cached_mesh`] at a level of [`Detail`]: one mesh per device type and level.
 pub fn cached_mesh_at(body: &Body, detail: Detail) -> Arc<Mesh> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, Detail), Arc<Mesh>>>> = OnceLock::new();
+    type Cache = Mutex<HashMap<(String, Detail), Arc<Mesh>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut map = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     Arc::clone(map.entry((body.id.clone(), detail)).or_insert_with(|| Arc::new(mesh_at(body, detail))))
 }

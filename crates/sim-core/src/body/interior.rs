@@ -138,7 +138,13 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
     b.block(Role::Gauge, [cx, cy, zf - 0.2], [cluster[0], cluster[1], 2.0], 0.02 * u, 0.4);
     // The hood over it: a brow and two cheeks standing forward of the leather.
     let hood = 0.07 * u;
-    b.block(Role::Leather, [cx, cy + cluster[1] / 2.0 + 0.04 * u, zf + hood / 2.0 - 2.0], [cluster[0] + 0.1 * u, 0.04 * u, hood + 4.0], 0.015 * u, 1.0);
+    b.block(
+        Role::Leather,
+        [cx, cy + cluster[1] / 2.0 + 0.04 * u, zf + hood / 2.0 - 2.0],
+        [cluster[0] + 0.1 * u, 0.04 * u, hood + 4.0],
+        0.015 * u,
+        1.0,
+    );
     for s in [-1.0, 1.0] {
         b.block(
             Role::Leather,
@@ -243,7 +249,13 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
     );
     b.block(Role::Wood, [0.0, console_top + 0.4, console_front - 0.13 * u], [console_width * 0.55, 1.2, 0.07 * u], 0.01 * u, 0.3);
     for s in [-1.0, 1.0] {
-        b.block(Role::Light, [s * (console_width / 2.0 + 0.2), console_top - 0.035 * u, console_front - 0.2 * u], [1.6, 2.2, 0.28 * u], 0.7, 0.3);
+        b.block(
+            Role::Light,
+            [s * (console_width / 2.0 + 0.2), console_top - 0.035 * u, console_front - 0.2 * u],
+            [1.6, 2.2, 0.28 * u],
+            0.7,
+            0.3,
+        );
         b.ring(Role::Metal, [s * 0.1 * u, console_top + 0.5, console_front - 0.28 * u], 0.032 * u, 1.2, std::f32::consts::FRAC_PI_2, false);
         b.disc(Role::Trim, [s * 0.1 * u, console_top + 0.2, console_front - 0.28 * u], 0.064 * u, 0.6, 0.1);
     }

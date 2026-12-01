@@ -79,8 +79,8 @@ pub const ON: &str = "3D view on: drag beside the device to orbit, ⇧-drag to p
 /// drawn while the display shows ([`body_for`]). Without that row the view stays flat.
 pub const CARPLAY_BODY: &str = "CarPlay-800x480";
 /// The id of the head unit that stands beside an iPhone in the `carplay-pair` scene (#506): the
-/// same row as [`CARPLAY_BODY`].
-pub const PAIR_BODY: &str = CARPLAY_BODY;
+/// [`CARPLAY_BODY`]'s unit without its cabin, which would make the phone a speck beside it.
+pub const PAIR_BODY: &str = body::PAIR_UNIT;
 /// What ⌘3 says for a device with no body: the form factors that have one ([`body::has_body`]).
 pub static NO_BODY: LazyLock<String> = LazyLock::new(|| no_body(body::has_body));
 
@@ -1411,7 +1411,7 @@ mod tests {
         let still = |p| View::new(p);
         assert_eq!(
             Toggle::from_env(None, None, true),
-            (Toggle { on: false, supported: true, preset: Preset::ThreeQuarter, view: still(Preset::ThreeQuarter) }, None)
+            (Toggle { on: false, supported: true, preset: Preset::ThreeQuarter, view: still(Preset::ThreeQuarter), detail: None }, None)
         );
         assert!(Toggle::from_env(Some("3d"), None, true).0.on);
         assert!(Toggle::from_env(Some("3D"), Some("side"), true).0.on);
