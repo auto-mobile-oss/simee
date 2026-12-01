@@ -49,6 +49,7 @@ mod ios;
 mod ios;
 mod launchd_env;
 mod links;
+mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
@@ -61,6 +62,7 @@ mod perf;
 pub mod prefs;
 mod progress;
 mod record;
+pub mod scene;
 mod schema;
 pub mod settle;
 mod shrink;
@@ -98,6 +100,7 @@ pub use ios::{shutdown_device, upright_turn};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::StoreSink;
+pub use record::{as_source, note_input};
 pub use sim_camera::device::DeviceKind;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host

@@ -68,6 +68,7 @@ mod new_device;
 mod overlays;
 mod palette;
 mod panes;
+mod placement;
 mod popout;
 mod registry;
 mod requests;
@@ -276,6 +277,8 @@ pub struct State {
     pub bezel: bezel::Bezel,
     /// The 3D device view's switch.
     pub view3d: scene::Toggle,
+    /// The API's scene this window follows (#156).
+    pub scene_follow: scene::follow::Follow,
     /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
     /// ([`scene::Hinge`], #154).
     pub hinge: scene::Hinge,
@@ -671,6 +674,7 @@ fn init() -> State {
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
         view3d,
+        scene_follow: scene::follow::Follow::default(),
         hinge: scene::Hinge::default(),
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
@@ -1665,6 +1669,14 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // The 3D view's camera and turn: a frame for every step of a running change and one to land
     // it, then nothing.
+    // The API owns the scene (#156): a window that serves it follows its state and writes its
+    // own gestures back.
+    if s.socket.is_some() {
+        let device = s.selected.clone();
+        if s.scene_follow.poll(&mut s.view3d.view, device.as_deref(), t) {
+            changed = true;
+        }
+    }
     if s.view3d.view.step(t) {
         changed = true;
         if s.view3d.view.moving() {
@@ -2213,7 +2225,7 @@ fn main() {
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
-        scenes: Box::leak([SCENES, &sidebar::SCENES[..], &layouts::SCENES[..]].concat().into_boxed_slice()),
+        scenes: Box::leak([SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..]].concat().into_boxed_slice()),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),

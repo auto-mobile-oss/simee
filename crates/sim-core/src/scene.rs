@@ -1,0 +1,368 @@
+//! The 3D device view's scene state (#156), as the API holds it: the camera's pose and each
+//! device's turn. Pure data and arithmetic, no I/O and no renderer: `sim-api` keeps one [`Scene`]
+//! per process and edits it with [`Scene::apply`], and the desktop draws whatever it says.
+//!
+//! Angles in the pose are degrees and spins are whole quarter turns, so a client never meets
+//! radians. The limits are the camera's own: an edit past one lands on it.
+
+use std::collections::BTreeMap;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+use serde_json::{Value, json};
+
+/// How far the camera may tilt above or below the body, degrees.
+pub const PITCH_LIMIT_DEG: f32 = 80.0;
+/// Zoom, stops (powers of two) either side of the framing.
+pub const ZOOM_LIMIT: f32 = 2.0;
+/// How far a pan may take the body off the framing's centre: slot heights at zoom 0, vertically
+/// (half the slot: the body's centre stays on screen) and horizontally (a wide slot allows more).
+pub const PAN_LIMIT: [f32; 2] = [1.0, 0.5];
+/// The longest a change may take, milliseconds.
+pub const MAX_DURATION_MS: u32 = 10_000;
+/// Devices the scene remembers a turn for: a turned device is kept, an upright one is not.
+pub const MAX_TURNS: usize = 256;
+
+/// The saved views, by name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    /// A little to the right of and above the screen: the default.
+    #[default]
+    ThreeQuarter,
+    Front,
+    /// Edge on from the right and a little behind.
+    Side,
+    Back,
+    /// Straight at the screen, framed to show at 1:1 where the flat view draws it.
+    Face,
+}
+
+impl View {
+    pub const ALL: [View; 5] = [View::ThreeQuarter, View::Front, View::Side, View::Back, View::Face];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            View::ThreeQuarter => "three_quarter",
+            View::Front => "front",
+            View::Side => "side",
+            View::Back => "back",
+            View::Face => "face",
+        }
+    }
+
+    /// A view by its name (`-` and `_` alike, any case).
+    pub fn parse(s: &str) -> Option<View> {
+        let s = s.trim().to_ascii_lowercase().replace('-', "_");
+        View::ALL.into_iter().find(|v| v.name() == s)
+    }
+}
+
+/// A camera pose (the desktop's `Camera`, in degrees).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPose {
+    /// About the vertical: positive moves the camera to the right. Unbounded.
+    pub yaw: f32,
+    /// Above (positive) or below, within [`PITCH_LIMIT_DEG`].
+    pub pitch: f32,
+    /// Stops in (positive) or out from the framing, within [`ZOOM_LIMIT`].
+    pub zoom: f32,
+    /// Where the body sits off the framing's centre (x right, y down), within [`PAN_LIMIT`].
+    pub pan: [f32; 2],
+    /// 0 frames the whole body; 1 shows the screen at 1:1 as the flat view does.
+    pub one_to_one: f32,
+}
+
+impl CameraPose {
+    pub fn preset(v: View) -> CameraPose {
+        let (yaw, pitch, one_to_one) = match v {
+            View::ThreeQuarter => (28.0, 14.0, 0.0),
+            View::Front => (0.0, 0.0, 0.0),
+            View::Side => (105.0, 8.0, 0.0),
+            View::Back => (180.0, 0.0, 0.0),
+            View::Face => (0.0, 0.0, 1.0),
+        };
+        CameraPose { yaw, pitch, zoom: 0.0, pan: [0.0; 2], one_to_one }
+    }
+
+    /// The pose with every part within its limit.
+    pub fn clamped(self) -> CameraPose {
+        CameraPose {
+            yaw: self.yaw,
+            pitch: self.pitch.clamp(-PITCH_LIMIT_DEG, PITCH_LIMIT_DEG),
+            zoom: self.zoom.clamp(-ZOOM_LIMIT, ZOOM_LIMIT),
+            pan: [self.pan[0].clamp(-PAN_LIMIT[0], PAN_LIMIT[0]), self.pan[1].clamp(-PAN_LIMIT[1], PAN_LIMIT[1])],
+            one_to_one: self.one_to_one.clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn to_json(self) -> Value {
+        json!({"yaw": self.yaw, "pitch": self.pitch, "zoom": self.zoom, "pan_x": self.pan[0], "pan_y": self.pan[1],
+               "one_to_one": self.one_to_one})
+    }
+}
+
+impl Default for CameraPose {
+    fn default() -> CameraPose {
+        CameraPose::preset(View::default())
+    }
+}
+
+/// A device's own transform in the scene: turned over (the back faces front) and rolled about the
+/// view axis in quarter turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Turn {
+    pub flipped: bool,
+    /// Quarter turns clockwise as seen from the front, 0 to 3.
+    pub spin: u8,
+}
+
+impl Turn {
+    pub fn is_upright(self) -> bool {
+        self == Turn::default()
+    }
+
+    /// The flip as the renderer's angle (radians, π shows the back): the equivalent of this turn
+    /// nearest `from`, so a view already at some angle goes the short way, never a whole turn back.
+    pub fn flip_angle_near(self, from: f32) -> f32 {
+        near(if self.flipped { PI } else { 0.0 }, from)
+    }
+
+    /// The spin as the renderer's angle (radians, counter-clockwise: a clockwise quarter is
+    /// negative), the equivalent nearest `from`.
+    pub fn spin_angle_near(self, from: f32) -> f32 {
+        near(-f32::from(self.spin) * FRAC_PI_2, from)
+    }
+
+    /// The turn a renderer's angles stand for (to the nearest quarter and half turn).
+    pub fn from_angles(flip: f32, spin: f32) -> Turn {
+        Turn { flipped: (flip / PI).round().rem_euclid(2.0) == 1.0, spin: (-(spin / FRAC_PI_2).round()).rem_euclid(4.0) as u8 }
+    }
+}
+
+/// `angle` plus whole turns, as close to `from` as it gets.
+fn near(angle: f32, from: f32) -> f32 {
+    angle + ((from - angle) / TAU).round() * TAU
+}
+
+/// What a client changes: every part is optional, and a part not given stays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Edit {
+    /// Back to the default scene first: the 3/4 camera, every device upright.
+    pub reset: bool,
+    /// A saved view, set before the parts below.
+    pub view: Option<View>,
+    pub yaw: Option<f32>,
+    pub pitch: Option<f32>,
+    pub zoom: Option<f32>,
+    pub pan_x: Option<f32>,
+    pub pan_y: Option<f32>,
+    pub one_to_one: Option<f32>,
+    /// The device `flip` and `spin` are for.
+    pub device: Option<String>,
+    pub flip: Option<bool>,
+    /// Absolute quarter turns clockwise (any whole number: 5 is 1).
+    pub spin: Option<i64>,
+    /// How long followers take to get there; none for their own default.
+    pub duration_ms: Option<u32>,
+}
+
+impl Edit {
+    fn camera_parts(&self) -> [Option<f32>; 6] {
+        [self.yaw, self.pitch, self.zoom, self.pan_x, self.pan_y, self.one_to_one]
+    }
+}
+
+/// The scene: the camera, the devices' turns and a revision that rises with every change, so a
+/// follower knows when to look again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scene {
+    pub camera: CameraPose,
+    /// By device id; a device not here is upright.
+    pub turns: BTreeMap<String, Turn>,
+    /// How long the last change should take to show, milliseconds.
+    pub duration_ms: Option<u32>,
+    pub revision: u64,
+}
+
+impl Scene {
+    pub fn turn(&self, device: &str) -> Turn {
+        self.turns.get(device).copied().unwrap_or_default()
+    }
+
+    /// Applies `e`. Nothing changes when it is refused. The revision rises once if anything
+    /// moved.
+    pub fn apply(&mut self, e: &Edit) -> Result<(), String> {
+        if e.camera_parts().iter().flatten().any(|v| !v.is_finite()) {
+            return Err("camera values must be finite numbers".into());
+        }
+        if (e.flip.is_some() || e.spin.is_some()) && e.device.as_deref().is_none_or(|d| d.trim().is_empty()) {
+            return Err("`flip` and `spin` are for one device: say which one".into());
+        }
+        if e.duration_ms.is_some_and(|d| d > MAX_DURATION_MS) {
+            return Err(format!("duration_ms is at most {MAX_DURATION_MS}"));
+        }
+        let mut next = if e.reset { Scene { revision: self.revision, ..Scene::default() } } else { self.clone() };
+        let mut pose = e.view.map_or(next.camera, CameraPose::preset);
+        pose.yaw = e.yaw.unwrap_or(pose.yaw);
+        pose.pitch = e.pitch.unwrap_or(pose.pitch);
+        pose.zoom = e.zoom.unwrap_or(pose.zoom);
+        pose.pan = [e.pan_x.unwrap_or(pose.pan[0]), e.pan_y.unwrap_or(pose.pan[1])];
+        pose.one_to_one = e.one_to_one.unwrap_or(pose.one_to_one);
+        next.camera = pose.clamped();
+        if let Some(device) = e.device.as_deref().filter(|_| e.flip.is_some() || e.spin.is_some()) {
+            let mut turn = next.turn(device);
+            turn.flipped = e.flip.unwrap_or(turn.flipped);
+            turn.spin = e.spin.map_or(turn.spin, |q| q.rem_euclid(4) as u8);
+            if turn.is_upright() {
+                next.turns.remove(device);
+            } else if next.turns.contains_key(device) || next.turns.len() < MAX_TURNS {
+                next.turns.insert(device.to_owned(), turn);
+            } else {
+                return Err(format!("the scene keeps turns for at most {MAX_TURNS} devices"));
+            }
+        }
+        if next.camera != self.camera || next.turns != self.turns {
+            next.duration_ms = e.duration_ms;
+            next.revision = self.revision + 1;
+            *self = next;
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> Value {
+        let turns: serde_json::Map<String, Value> =
+            self.turns.iter().map(|(d, t)| (d.clone(), json!({"flip": t.flipped, "spin": t.spin}))).collect();
+        json!({"revision": self.revision, "camera": self.camera.to_json(), "devices": turns, "duration_ms": self.duration_ms,
+               "views": View::ALL.map(View::name)})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit() -> Edit {
+        Edit::default()
+    }
+
+    #[test]
+    fn views_parse_by_name() {
+        assert_eq!(View::parse(" Three-Quarter "), Some(View::ThreeQuarter));
+        assert_eq!(View::parse("back"), Some(View::Back));
+        assert_eq!(View::parse("top"), None);
+        assert!(View::ALL.iter().all(|v| View::parse(v.name()) == Some(*v)));
+    }
+
+    #[test]
+    fn a_view_sets_the_pose_and_parts_override_it() {
+        let mut s = Scene::default();
+        s.apply(&Edit { view: Some(View::Side), yaw: Some(90.0), ..edit() }).expect("apply");
+        assert_eq!(s.camera, CameraPose { yaw: 90.0, ..CameraPose::preset(View::Side) });
+        assert_eq!(s.revision, 1);
+    }
+
+    #[test]
+    fn parts_not_given_stay() {
+        let mut s = Scene::default();
+        s.apply(&Edit { zoom: Some(1.0), pan_y: Some(0.25), ..edit() }).expect("apply");
+        s.apply(&Edit { yaw: Some(-10.0), ..edit() }).expect("apply");
+        assert_eq!((s.camera.zoom, s.camera.pan, s.camera.yaw), (1.0, [0.0, 0.25], -10.0));
+        assert_eq!(s.camera.pitch, CameraPose::default().pitch);
+    }
+
+    #[test]
+    fn limits_hold() {
+        let mut s = Scene::default();
+        s.apply(&Edit { pitch: Some(120.0), zoom: Some(-9.0), pan_x: Some(5.0), pan_y: Some(-5.0), one_to_one: Some(3.0), ..edit() })
+            .expect("apply");
+        assert_eq!(s.camera.pitch, PITCH_LIMIT_DEG);
+        assert_eq!((s.camera.zoom, s.camera.pan, s.camera.one_to_one), (-ZOOM_LIMIT, [PAN_LIMIT[0], -PAN_LIMIT[1]], 1.0));
+    }
+
+    #[test]
+    fn refused_edits_change_nothing() {
+        let mut s = Scene::default();
+        s.apply(&Edit { zoom: Some(1.0), ..edit() }).expect("apply");
+        let before = s.clone();
+        assert!(s.apply(&Edit { yaw: Some(f32::NAN), zoom: Some(0.0), ..edit() }).is_err());
+        assert!(s.apply(&Edit { flip: Some(true), ..edit() }).expect_err("no device").contains("say which"));
+        assert!(s.apply(&Edit { device: Some(" ".into()), spin: Some(1), ..edit() }).is_err());
+        assert!(s.apply(&Edit { duration_ms: Some(MAX_DURATION_MS + 1), ..edit() }).is_err());
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn a_change_that_changes_nothing_keeps_the_revision() {
+        let mut s = Scene::default();
+        s.apply(&Edit { view: Some(View::ThreeQuarter), ..edit() }).expect("apply");
+        s.apply(&Edit { device: Some("A".into()), spin: Some(4), flip: Some(false), ..edit() }).expect("apply");
+        assert_eq!(s.revision, 0);
+        assert!(s.turns.is_empty());
+    }
+
+    #[test]
+    fn a_device_turns_by_itself() {
+        let mut s = Scene::default();
+        s.apply(&Edit { device: Some("A".into()), spin: Some(-1), ..edit() }).expect("apply");
+        s.apply(&Edit { device: Some("A".into()), flip: Some(true), ..edit() }).expect("apply");
+        s.apply(&Edit { device: Some("B".into()), spin: Some(6), ..edit() }).expect("apply");
+        assert_eq!(s.turn("A"), Turn { flipped: true, spin: 3 }, "spin is absolute and keeps across a flip");
+        assert_eq!(s.turn("B"), Turn { flipped: false, spin: 2 });
+        assert!(s.turn("C").is_upright());
+        s.apply(&Edit { device: Some("A".into()), flip: Some(false), spin: Some(0), ..edit() }).expect("apply");
+        assert_eq!(s.turns.keys().collect::<Vec<_>>(), ["B"], "an upright device is forgotten");
+    }
+
+    #[test]
+    fn reset_returns_the_default_scene_and_keeps_counting() {
+        let mut s = Scene::default();
+        s.apply(&Edit { view: Some(View::Back), device: Some("A".into()), flip: Some(true), ..edit() }).expect("apply");
+        s.apply(&Edit { reset: true, ..edit() }).expect("apply");
+        assert_eq!((s.camera, s.turns.len(), s.revision), (CameraPose::default(), 0, 2));
+        s.apply(&Edit { reset: true, yaw: Some(5.0), ..edit() }).expect("apply");
+        assert_eq!(s.camera.yaw, 5.0, "a reset with parts applies them on the default");
+    }
+
+    #[test]
+    fn the_duration_belongs_to_its_change() {
+        let mut s = Scene::default();
+        s.apply(&Edit { yaw: Some(1.0), duration_ms: Some(800), ..edit() }).expect("apply");
+        assert_eq!(s.duration_ms, Some(800));
+        s.apply(&Edit { yaw: Some(2.0), ..edit() }).expect("apply");
+        assert_eq!(s.duration_ms, None);
+    }
+
+    #[test]
+    fn the_turns_are_bounded() {
+        let mut s = Scene::default();
+        for i in 0..MAX_TURNS {
+            s.apply(&Edit { device: Some(format!("d{i}")), flip: Some(true), ..edit() }).expect("apply");
+        }
+        assert!(s.apply(&Edit { device: Some("extra".into()), flip: Some(true), ..edit() }).is_err());
+        s.apply(&Edit { device: Some("d0".into()), spin: Some(1), ..edit() }).expect("a known device still turns");
+    }
+
+    #[test]
+    fn angles_go_the_short_way_and_round_trip() {
+        for flipped in [false, true] {
+            for spin in 0..4u8 {
+                let t = Turn { flipped, spin };
+                for from in [0.0, 7.0, -13.0, 40.0] {
+                    let (f, r) = (t.flip_angle_near(from), t.spin_angle_near(from));
+                    assert!((f - from).abs() <= PI + 1e-3 && (r - from).abs() <= PI + 1e-3, "{t:?} from {from}");
+                    assert_eq!(Turn::from_angles(f, r), t);
+                }
+            }
+        }
+        assert!((Turn { flipped: false, spin: 1 }.spin_angle_near(0.0) + FRAC_PI_2).abs() < 1e-6, "clockwise is negative");
+    }
+
+    #[test]
+    fn json_names_everything_a_client_can_set() {
+        let mut s = Scene::default();
+        s.apply(&Edit { device: Some("A".into()), spin: Some(1), ..edit() }).expect("apply");
+        let j = s.to_json();
+        assert_eq!(j["devices"]["A"], json!({"flip": false, "spin": 1}));
+        assert_eq!(j["camera"]["yaw"], 28.0);
+        assert_eq!(j["views"][0], "three_quarter");
+    }
+}

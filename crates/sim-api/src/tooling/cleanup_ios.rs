@@ -68,7 +68,7 @@ fn plan_for(v: &AppleView, rules: &Rules, o: &Options, inv: &Value) -> (Vec<Cand
         let mut keep = |why: String| kept.push(json!({"kind": kind, "id": id, "path": path, "why": why}));
         match kind {
             "sim_device" => {
-                if let Some(why) = rules_of::device_kept(item) {
+                if let Some(why) = rules_of::device_kept(item).or_else(|| protection(rules, id)) {
                     keep(why);
                     continue;
                 }

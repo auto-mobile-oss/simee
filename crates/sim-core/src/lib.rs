@@ -40,6 +40,7 @@ pub mod fuzzy;
 pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
+pub mod grpc;
 pub mod hid;
 pub mod hinge;
 pub mod hinge_relay;
@@ -55,6 +56,9 @@ pub mod link;
 pub mod logcat;
 pub mod logline;
 pub mod mark;
+// Not on wasm: it builds on the perf store's records.
+#[cfg(not(target_family = "wasm"))]
+pub mod mem_artifacts;
 pub mod memory;
 pub mod net;
 pub mod network;
@@ -81,6 +85,7 @@ pub mod redact;
 pub mod reuse;
 pub mod rotation;
 pub mod runtime_label;
+pub mod scene;
 pub mod screen_hold;
 pub mod screenshot;
 pub mod segment;

@@ -57,7 +57,7 @@ impl Backend for ApiBackend {
         SESSION.with(|slot| {
             let mut slot = slot.borrow_mut();
             let session = slot.get_or_insert_with(|| (self.make)());
-            sim_api::call_method(session, method, params)
+            sim_api::as_source("mcp", || sim_api::call_method(session, method, params))
         })
     }
 }
