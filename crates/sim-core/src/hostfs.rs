@@ -24,6 +24,10 @@ pub const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 /// Starts `command`'s child in its own console process group on Windows, so a Ctrl+Break can be
 /// sent to it alone. Does nothing on unix, where `kill -INT <pid>` reaches one process.
+///
+/// Unlike unix, the child also stops answering Ctrl+C: `CREATE_NEW_PROCESS_GROUP` disables it for
+/// the new group (Ctrl+Break still works), so a user's Ctrl+C in the parent's console doesn't
+/// reach an emulator started this way; the parent stops it.
 pub fn own_console_group(command: &mut std::process::Command) -> &mut std::process::Command {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(command, CREATE_NEW_PROCESS_GROUP);

@@ -439,7 +439,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "stream_id",
         "A stream's state (starting, running, ended and why), its stages in the order reached (requested, first_encoded_frame, \
          whip_connected, ended; ms since requested) and stats (encoded, sent, keyframes, bytes, fps, bitrate_bps, the publisher's \
-         bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors); renews its lease",
+         bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors) and whep_url (as stream_start returns it, absent for a WHIP URL without a `/whip` segment); renews its lease",
     ),
     ("stream_stop", "stream_id", "Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted"),
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
