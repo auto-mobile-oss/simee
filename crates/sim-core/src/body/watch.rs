@@ -619,7 +619,10 @@ mod tests {
     /// come from IEEE arithmetic and `sqrt` and are the same everywhere. The shared mesh tests
     /// cover the triangles.
     fn fingerprint(b: &Body) -> u64 {
-        format!("{b:?}").bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
+        format!("{b:?}")
+            .replace(", rings: []", "")
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325, |h: u64, x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
     }
 
     /// Every watch body's fields. #500 pinned these (with their meshes) as the code moved out of
