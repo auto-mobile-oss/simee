@@ -334,8 +334,20 @@ fn a_step_that_fails_says_how_and_what_it_printed() {
 fn sleeper(trap_term: bool) -> std::process::Child {
     use sim_core::hostfs::CommandExt;
     let mut cmd = std::process::Command::new("/bin/sh");
-    cmd.arg("-c").arg(if trap_term { "trap '' TERM; while :; do sleep 1; done" } else { "sleep 60" });
-    cmd.process_group(0).stdin(std::process::Stdio::null()).spawn().expect("spawn")
+    // The trapping shell says `ready` once its trap is set, so a test never races it under load.
+    cmd.arg("-c").arg(if trap_term { "trap '' TERM; echo ready; while :; do sleep 1; done" } else { "sleep 60" });
+    let mut child = cmd
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(if trap_term { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+        .spawn()
+        .expect("spawn");
+    if let Some(out) = child.stdout.take() {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(out), &mut line).expect("ready");
+        assert_eq!(line.trim(), "ready");
+    }
+    child
 }
 
 #[cfg(unix)]
@@ -343,8 +355,6 @@ fn sleeper(trap_term: bool) -> std::process::Child {
 fn a_hard_exit_signals_the_steps_group_even_when_it_ignores_sigterm() {
     let mut child = sleeper(true);
     let group = i32::try_from(child.id()).expect("pid");
-    // Let the shell install its trap.
-    std::thread::sleep(Duration::from_millis(300));
     assert!(group_alive(group));
     signal_group(group, Duration::from_millis(200));
     let status = child.wait().expect("wait");
