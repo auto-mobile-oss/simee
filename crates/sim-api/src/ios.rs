@@ -1775,15 +1775,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             })?;
             Ok(match restored {
                 None => Value::Null,
-                Some(lost) if lost.is_empty() => {
-                    json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64, "note": "the old pasteboard was put back after settle_ms; an app that reads it later would paste the old text"})
-                }
-                Some(lost) => json!({
-                    "clipboard_restored": true,
-                    "settle_ms": settle.as_millis() as u64,
-                    "not_restored": lost,
-                    "note": "only the old pasteboard's text was put back: the items in not_restored held no text (an image) and are gone",
-                }),
+                Some(r) => restore_report(&r, settle),
             })
         }
         "key" => {
@@ -1793,6 +1785,27 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         }
         other => Err(format!("`{other}` isn't an input method")),
     }
+}
+
+/// `type`'s answer when `restore_clipboard` was asked for: the pasteboard's text is back (a call
+/// that couldn't read or restore it is an error), `not_restored` names the types that weren't (an image, alone or
+/// in a mixed item), and `reason` says why `pbinfo` couldn't tell what else it held (#1174).
+fn restore_report(restore: &sim_core::pasteboard::Restore, settle: Duration) -> Value {
+    let mut out = json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64});
+    let Some(note) = restore.note() else {
+        out["note"] = json!("the old pasteboard was put back after settle_ms; an app that reads it later would paste the old text");
+        return out;
+    };
+    out["note"] = json!(note);
+    if restore.reason.is_some() && restore.lost.is_empty() {
+        out["not_restored"] = json!(["unknown"]);
+    } else if !restore.lost.is_empty() {
+        out["not_restored"] = json!(restore.lost);
+    }
+    if let Some(reason) = &restore.reason {
+        out["reason"] = json!(reason);
+    }
+    out
 }
 
 /// The CarPlay screen's size: the car display simee attaches on this plan's runtime.
@@ -3930,6 +3943,21 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[test]
+    fn type_reports_what_a_restore_could_not_put_back() {
+        use sim_core::pasteboard::Restore;
+        let settle = Duration::from_millis(500);
+        let whole = super::restore_report(&Restore::default(), settle);
+        assert_eq!(whole["clipboard_restored"], true);
+        assert!(whole.get("not_restored").is_none() && whole.get("reason").is_none());
+        let mixed = super::restore_report(&Restore { lost: vec!["public.png".into()], reason: None }, settle);
+        assert_eq!(mixed["not_restored"], serde_json::json!(["public.png"]));
+        let failed = super::restore_report(&Restore { lost: vec![], reason: Some("simctl pbinfo: boom".into()) }, settle);
+        assert_eq!(failed["not_restored"], serde_json::json!(["unknown"]));
+        assert_eq!(failed["reason"], "simctl pbinfo: boom");
+        assert_eq!(failed["clipboard_restored"], true);
+    }
 
     /// The head turned in one worker is still the head when the idle worker is let go and made
     /// again in the same boot (its count of state changes starts over), and a new boot recenters.
