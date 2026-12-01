@@ -1212,22 +1212,60 @@ fn call_socket_within(
     peer: bool,
     timeout: std::time::Duration,
 ) -> Option<Result<Value, String>> {
-    let mut client = if peer {
+    let client = if peer {
         crate::Client::handshake_peer(socket, crate::HANDSHAKE_TIMEOUT)
     } else {
         crate::Client::handshake(socket, crate::HANDSHAKE_TIMEOUT)
     }
     .ok()?;
-    // A server that took the call but never answers (wedged, or waiting on something this process
-    // holds) is an error, not a hang.
-    if let Err(e) = crate::transport::set_timeouts(client.stream.get_ref(), Some(timeout)) {
-        return Some(Err(e.to_string()));
-    }
     let start = std::time::Instant::now();
-    Some(client.call(method, params).map_err(|e| match start.elapsed() >= timeout {
-        true => format!("the simee server on {} didn't answer {method} within {:?} ({e})", socket.display(), timeout),
+    Some(call_bounded(client, method, params, timeout).map_err(|e| match start.elapsed() >= timeout {
+        true => no_answer(socket, method, timeout, &e),
         false => e,
     }))
+}
+
+/// Why a call handed to the server on `socket` failed when it didn't answer within `timeout`.
+/// Nothing here was touched yet, but the call went out: that server may still finish it.
+fn no_answer(socket: &Path, method: &str, timeout: std::time::Duration, e: &str) -> String {
+    format!(
+        "the simee server on {} didn't answer {method} within {timeout:?} ({e}): nothing was changed here, but that server \
+         may still finish the call, so its change may yet take effect; check `camera_links` before trying again",
+        socket.display()
+    )
+}
+
+/// Calls `method` on `client`, waiting at most `timeout` for the answer: a server that took the
+/// call but never answers (wedged, or waiting on something this process holds) is an error, not a
+/// hang. A socket has read and write deadlines.
+#[cfg(unix)]
+fn call_bounded(mut client: crate::Client, method: &str, params: &Value, timeout: std::time::Duration) -> Result<Value, String> {
+    crate::transport::set_timeouts(client.stream.get_ref(), Some(timeout)).map_err(|e| e.to_string())?;
+    client.call(method, params)
+}
+
+/// A pipe has no deadline ([`crate::transport::set_timeouts`] does nothing there), so the call
+/// runs on a thread this one stops waiting for at `timeout`. That thread ends when the server
+/// answers or the pipe breaks, or with the process.
+#[cfg(not(unix))]
+fn call_bounded(mut client: crate::Client, method: &str, params: &Value, timeout: std::time::Duration) -> Result<Value, String> {
+    let (method, params) = (method.to_owned(), params.clone());
+    within(timeout, move || client.call(&method, &params))?
+}
+
+/// Runs `f` on a thread of its own: its result, or an error when it isn't done within `timeout`
+/// (the thread runs on to its end, unwaited) or the thread couldn't start.
+#[cfg_attr(unix, allow(dead_code))]
+fn within<T: Send + 'static>(timeout: std::time::Duration, f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("simee-forward".into())
+        .spawn(move || drop(tx.send(f())))
+        .map_err(|e| format!("starting the call's thread: {e}"))?;
+    rx.recv_timeout(timeout).map_err(|e| match e {
+        std::sync::mpsc::RecvTimeoutError::Timeout => "timed out".to_owned(),
+        std::sync::mpsc::RecvTimeoutError::Disconnected => "the call's thread ended without an answer".to_owned(),
+    })
 }
 
 /// How long a call handed to another simee server may take: its camera link or unlink waits for
@@ -1560,9 +1598,14 @@ fn ios_link(
 /// across the call would have each wait on the other for ever (#1393). This process then reads the
 /// saved links and the device's environment under the lock, after the other has written its
 /// part, so it never writes back what that call just changed.
+///
+/// Between that hand-off and the lock, the other process can link one of `facings` (the desktop's
+/// `camera_link` takes and releases the lock in that window): unlinking it here would leave its
+/// feed running with no saved link. So the cameras another process serves are checked again under
+/// the lock, and when one is new, the lock is let go and the hand-off made again, up to
+/// [`UNLINK_TRIES`] times before the unlink is refused (#1408).
 fn ios_unlink(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p: &Value) -> Result<Value, String> {
     let t = ios.target(query)?;
-    let unlinked: Vec<String> = saved_cameras(&t.data_dir).into_iter().map(|(f, _)| f).filter(|f| facings.contains(&f.as_str())).collect();
     if t.booted && !env.serving {
         // The server holds the feeds: it stops them. With none, there is no feed to stop.
         let mut p = p.clone();
@@ -1571,17 +1614,39 @@ fn ios_unlink(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, query: &str, fa
             return r;
         }
     }
-    if t.booted && env.serving {
-        let foreign: Vec<&str> = facings
-            .iter()
-            .copied()
-            .filter(|f| env.feeds.source(&ios_key(&t.udid, f)).is_none() && served_elsewhere(&t.data_dir, f))
-            .collect();
-        if !foreign.is_empty() {
-            stop_foreign_feeds(env, &t, &foreign, p)?;
+    // The cameras of `facings` another process serves (none outside a server, or on a device that
+    // isn't running: no feed is served then).
+    let foreign = || -> Vec<&str> {
+        if !(t.booted && env.serving) {
+            return Vec::new();
         }
-    }
-    let _one_at_a_time = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
+        facings.iter().copied().filter(|f| env.feeds.source(&ios_key(&t.udid, f)).is_none() && served_elsewhere(&t.data_dir, f)).collect()
+    };
+    let mut unlinked: Vec<String> = Vec::new();
+    let mut tries = 0;
+    let _one_at_a_time = loop {
+        // Read before each hand-off: the other process removes the cameras it unlinks.
+        for (f, _) in saved_cameras(&t.data_dir) {
+            if facings.contains(&f.as_str()) && !unlinked.contains(&f) {
+                unlinked.push(f);
+            }
+        }
+        let handed = foreign();
+        if !handed.is_empty() {
+            stop_foreign_feeds(env, &t, &handed, p)?;
+        }
+        let held = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
+        let linked_since = foreign();
+        if linked_since.is_empty() {
+            break held;
+        }
+        drop(held);
+        tries += 1;
+        if tries == UNLINK_TRIES {
+            return Err(relinked_meanwhile(&linked_since));
+        }
+    };
+    unlinked.sort_by_key(|f| CAMERA_FACINGS.iter().position(|c| c == f));
     let mut links = saved_cameras(&t.data_dir);
     links.retain(|(f, _)| !facings.contains(&f.as_str()));
     if t.booted {
@@ -1625,6 +1690,23 @@ fn stop_foreign_feeds(env: &Env, t: &IosTarget, foreign: &[&str], p: &Value) -> 
 #[cfg(not(unix))]
 fn stop_foreign_feeds(_env: &Env, _t: &IosTarget, _foreign: &[&str], _p: &Value) -> Result<(), String> {
     Ok(())
+}
+
+/// How many times [`ios_unlink`] hands cameras to another process before it gives up: each try
+/// that finds a camera newly linked there under the device's lock lets the lock go and tries again.
+const UNLINK_TRIES: usize = 3;
+
+/// The refusal when another process kept linking `facings` while an unlink handed them over.
+fn relinked_meanwhile(facings: &[&str]) -> String {
+    let cameras = match facings {
+        [f] => format!("the {f} camera was"),
+        _ => "both cameras were".to_owned(),
+    };
+    format!(
+        "{cameras} linked again by another process each of the {UNLINK_TRIES} times this unlink handed it over, so this \
+         process unlinked nothing (what that process unlinked stays unlinked); try again once it stops linking ({})",
+        other_serves()
+    )
 }
 
 /// `boot`'s camera flags on a simulator: each camera's source, checked and saved like
@@ -2789,11 +2871,12 @@ mod tests {
     #[test]
     fn an_unlink_asks_the_desktop_to_stop_its_feed() {
         let ios = Ios::new("desk-unlink", true);
-        let _desktop = desktop_feed(&ios);
+        let desktop = Stoppable::serving(&ios, "back");
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let log = asked.clone();
         let env = ios.env(true, false, true).with_peer(move |method, p| {
             log.lock().expect("asked").push(format!("{method} {}", p["device"]));
+            desktop.stop();
             Some(Ok(json!({})))
         });
         super::ios_unlink(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["back"], &json!({"facing": "back"})).expect("unlink");
@@ -2916,7 +2999,7 @@ mod tests {
         });
         let timeout = std::time::Duration::from_millis(300);
         let e = super::call_socket_within(&path, "camera_unlink", &json!({}), true, timeout).expect("connected").expect_err("no answer");
-        assert!(e.contains("didn't answer camera_unlink within"), "{e}");
+        assert!(e.contains("didn't answer camera_unlink within") && e.contains("may yet take effect"), "{e}");
         std::fs::remove_file(&path).ok();
     }
 
@@ -2962,6 +3045,40 @@ mod tests {
         std::os::unix::net::UnixListener::bind(socket).expect("bind")
     }
 
+    /// Another process's feed, which its `camera_unlink` stops as a real one does: a fake peer
+    /// that answers `ok` and leaves the feed running would be a camera linked there again.
+    #[derive(Clone, Default)]
+    struct Stoppable(Arc<Mutex<Option<(std::os::unix::net::UnixListener, PathBuf)>>>);
+
+    impl Stoppable {
+        fn serving(ios: &Ios, facing: &str) -> Stoppable {
+            let s = Stoppable::default();
+            s.serve(ios, facing);
+            s
+        }
+
+        fn serve(&self, ios: &Ios, facing: &str) {
+            *self.0.lock().expect("feed") = Some((foreign_feed(ios, facing), PathBuf::from(ios.socket_of(facing))));
+        }
+
+        fn stop(&self) {
+            if let Some((listener, path)) = self.0.lock().expect("feed").take() {
+                drop(listener);
+                std::fs::remove_file(path).ok();
+            }
+        }
+
+        /// Stops the feed and serves it again: an unlink there, then a link.
+        fn relink(&self) {
+            let mut feed = self.0.lock().expect("feed");
+            if let Some((listener, path)) = feed.take() {
+                drop(listener);
+                std::fs::remove_file(&path).ok();
+                *feed = Some((std::os::unix::net::UnixListener::bind(&path).expect("bind"), path));
+            }
+        }
+    }
+
     /// Writes `ios`'s saved links as a server that served them before would have.
     fn save(ios: &Ios, ini: &str) {
         let dir = ios.sim.target.lock().expect("target").data_dir.join("simee");
@@ -2974,14 +3091,17 @@ mod tests {
         let ios = Ios::new("desk-split", true);
         let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
         let log = asked.clone();
+        let desktop = Stoppable::default();
+        let theirs = desktop.clone();
         let env = ios.env(true, false, true).with_peer(move |_, p| {
             log.lock().expect("asked").push(p.clone());
+            theirs.stop();
             Some(Ok(json!({})))
         });
         // This process serves the front camera; the desktop serves the back.
         super::ios_link(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["front"], "qr:f", &Value::Null).expect("front");
         save(&ios, "back=qr:b\nfront=qr:f\n");
-        let _desktop = foreign_feed(&ios, "back");
+        desktop.serve(&ios, "back");
         ios.take_log();
         let r = super::ios_unlink(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["back", "front"], &json!({"facing": "both"}))
             .expect("unlink");
@@ -3140,6 +3260,175 @@ mod tests {
         assert_eq!(mine.source(&super::ios_key(UDID, "front")), None, "this process stopped its front feed");
         assert_eq!(ios.saved(), "");
         assert_eq!(ios.launchd("SIMEE_CAMERA_SOCKET"), None, "the shim is out");
+    }
+
+    /// A server's environment with `feeds` and the shim at `shim`.
+    fn serving_env(feeds: &Arc<Feeds>, shim: &Path) -> Env {
+        let shim = shim.to_owned();
+        Env::fake(feeds.clone(), move || Ok(shim.clone()), true, |_, _| None)
+    }
+
+    #[test]
+    fn a_camera_the_other_server_links_during_the_hand_off_is_handed_over_too() {
+        // #1408: the unlink hands the back camera to the other server; before this process takes
+        // the device's lock, that server links the front camera (its link takes and releases the
+        // lock in that window). Unlinking it here would leave its feed running with no saved link:
+        // the unlink sees it under the lock, lets the lock go and hands the front over too.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ios = Ios::new("relink-race", true);
+        let api = short_socket("relink-race");
+        std::fs::remove_file(&api).ok();
+        let (mine, theirs) = (listening_feeds(), listening_feeds());
+        let shim = ios.shim.clone();
+        super::ios_link(&ios.f.host, &mut ios.sim.clone(), &serving_env(&theirs, &shim), UDID, &["back"], "qr:b", &Value::Null)
+            .expect("back, there");
+        other_server(&ios, &api, theirs.clone());
+
+        let handoffs = Arc::new(AtomicUsize::new(0));
+        let (done, finished) = std::sync::mpsc::channel();
+        let (host, sim, feeds, peer, count) = (ios.f.host.clone(), ios.sim.clone(), mine.clone(), api.clone(), handoffs.clone());
+        let (link_host, link_sim, link_feeds, link_shim) = (ios.f.host.clone(), ios.sim.clone(), theirs.clone(), shim.clone());
+        std::thread::spawn(move || {
+            let link_env = serving_env(&link_feeds, &link_shim);
+            let env = Env::fake(feeds, move || Ok(shim.clone()), true, |_, _| None).with_peer(move |method, p| {
+                let r = super::call_peer(std::slice::from_ref(&peer), method, p);
+                if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                    // The desktop's link lands between the hand-off and this process's lock.
+                    super::ios_link(&link_host, &mut link_sim.clone(), &link_env, UDID, &["front"], "qr:f", &Value::Null)
+                        .expect("front, there, meanwhile");
+                }
+                r
+            });
+            let r = super::ios_unlink(&host, &mut sim.clone(), &env, UDID, &["back", "front"], &json!({"facing": "both"}));
+            done.send(r).ok();
+        });
+        let r = finished.recv_timeout(std::time::Duration::from_secs(20)).expect("the unlink finishes");
+        std::fs::remove_file(&api).ok();
+        let r = r.expect("unlink");
+        assert_eq!(handoffs.load(Ordering::SeqCst), 2, "the front camera was handed over on a second try");
+        assert_eq!(r["unlinked"], json!(["back", "front"]));
+        assert_eq!(theirs.source(&super::ios_key(UDID, "back")), None);
+        assert_eq!(theirs.source(&super::ios_key(UDID, "front")), None, "no feed of the other server runs on unlinked");
+        assert_eq!(ios.saved(), "");
+        assert_eq!(ios.launchd("SIMEE_CAMERA_SOCKET_FRONT"), None);
+        assert_eq!(ios.launchd("SIMEE_CAMERA_SOCKET"), None, "the shim is out");
+    }
+
+    #[test]
+    fn an_unlink_another_process_keeps_relinking_is_refused_after_a_few_tries() {
+        let ios = Ios::new("relink-forever", true);
+        save(&ios, "front=qr:f\n");
+        let desktop = Stoppable::serving(&ios, "front");
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = tries.clone();
+        let env = ios.env(true, false, true).with_peer(move |_, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            desktop.relink();
+            Some(Ok(json!({})))
+        });
+        let e =
+            super::ios_unlink(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["front"], &json!({"facing": "front"})).expect_err("refused");
+        assert!(e.contains("the front camera was linked again by another process each of the 3 times"), "{e}");
+        assert!(e.contains("this process unlinked nothing"), "{e}");
+        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), super::UNLINK_TRIES);
+        assert_eq!(ios.saved(), "front=qr:f\n", "nothing was unlinked here");
+        assert!(ios.take_calls().is_empty(), "the shim is untouched");
+    }
+
+    #[test]
+    fn a_call_on_its_own_thread_answers_or_stops_waiting_at_its_deadline() {
+        // What bounds a forwarded call on Windows, whose pipes have no deadline.
+        use std::time::{Duration, Instant};
+        assert_eq!(super::within(Duration::from_secs(5), || 7), Ok(7));
+        let start = Instant::now();
+        let e = super::within(Duration::from_millis(100), || std::thread::sleep(Duration::from_secs(5))).expect_err("no answer");
+        assert_eq!(e, "timed out");
+        assert!(start.elapsed() < Duration::from_secs(2), "it stops waiting at the deadline: {:?}", start.elapsed());
+    }
+
+    /// Set in the child process of [`an_unlink_across_two_real_processes_finishes`]: the device's
+    /// data directory and the API socket it serves on, `|`-separated.
+    const LOCK_CHILD: &str = "CAMERA_TWO_PROCESS_TEST_CHILD";
+
+    /// The child: another simee server in a process of its own, serving the back camera's feed and
+    /// an API whose `camera_unlink` takes the device's lock (across processes, the `flock` alone),
+    /// stops that feed and saves it unlinked.
+    fn lock_child(spec: &str) {
+        use std::io::{BufRead, Write};
+        let (data_dir, api) = spec.split_once('|').expect("spec");
+        let data_dir = PathBuf::from(data_dir);
+        // An orphan never outlives the test for long.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            std::process::exit(0)
+        });
+        let feed_path = super::socket_path(&data_dir, "back").expect("socket");
+        let feed = Mutex::new(Some(std::os::unix::net::UnixListener::bind(&feed_path).expect("feed")));
+        let listener = std::os::unix::net::UnixListener::bind(api).expect("api");
+        println!("lock-child-ready");
+        std::io::stdout().flush().ok();
+        for stream in listener.incoming().flatten() {
+            let mut out = stream.try_clone().expect("clone");
+            for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+                let req: Value = serde_json::from_str(&line).expect("request");
+                let result = match req["method"].as_str() {
+                    Some("identity") => crate::forward::identity().clone(),
+                    _ => {
+                        let _held = crate::launchd_env::hold(UDID, &data_dir).expect("the lock");
+                        drop(feed.lock().expect("feed").take());
+                        std::fs::remove_file(&feed_path).ok();
+                        sim_android::update_cameras(&data_dir, |saved| saved.retain(|(f, _)| f != "back")).expect("save");
+                        json!({})
+                    }
+                };
+                writeln!(out, "{}", json!({"id": req["id"], "ok": true, "result": result})).expect("reply");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unlink_across_two_real_processes_finishes() {
+        // #1393 across processes, where only the device's file lock keeps two servers apart: the
+        // other server is a child process whose unlink takes that lock. Holding it across the
+        // hand-off would have each process wait on the other until the forward timed out.
+        if let Ok(spec) = std::env::var(LOCK_CHILD) {
+            return lock_child(&spec);
+        }
+        use std::io::BufRead;
+        let ios = Ios::new("two-procs", true);
+        let data_dir = ios.sim.target.lock().expect("target").data_dir.clone();
+        save(&ios, "back=qr:b\n");
+        let api = short_socket("two-procs");
+        std::fs::remove_file(&api).ok();
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "camera::tests::an_unlink_across_two_real_processes_finishes", "--nocapture", "--test-threads=1"])
+            .env(LOCK_CHILD, format!("{}|{}", data_dir.display(), api.display()))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("child");
+        let ready = std::io::BufReader::new(child.stdout.take().expect("stdout"))
+            .lines()
+            .map_while(Result::ok)
+            .any(|l| l.contains("lock-child-ready"));
+        assert!(ready, "the child serves");
+        assert!(super::served_elsewhere(&data_dir, "back"), "the back camera's feed is the child's");
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let (host, sim, feeds, peer, shim) = (ios.f.host.clone(), ios.sim.clone(), ios.feeds.clone(), api.clone(), ios.shim.clone());
+        std::thread::spawn(move || {
+            let env = Env::fake(feeds, move || Ok(shim.clone()), true, |_, _| None)
+                .with_peer(move |method, p| super::call_peer(std::slice::from_ref(&peer), method, p));
+            done.send(super::ios_unlink(&host, &mut sim.clone(), &env, UDID, &["back"], &json!({"facing": "back"}))).ok();
+        });
+        let r = finished.recv_timeout(std::time::Duration::from_secs(20));
+        child.kill().ok();
+        child.wait().ok();
+        std::fs::remove_file(&api).ok();
+        let r = r.expect("the unlink finishes: neither process waits on the file lock the other holds").expect("unlink");
+        assert_eq!(r["unlinked"], json!(["back"]));
+        assert!(!super::served_elsewhere(&data_dir, "back"), "the child stopped its feed");
+        assert_eq!(ios.saved(), "");
     }
 
     #[test]
