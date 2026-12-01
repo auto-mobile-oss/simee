@@ -55,7 +55,7 @@ and move to a version at release.
 MD
 check "only the heading line is split, the intro is untouched" "$(is diff -u "$expected" "$work/CHANGELOG.md")"
 
-printf '# Changelog\n\nSee `## [Unreleased]` below.\n' >"$work/none.md"
+printf '# Changelog\n\nSee "## [Unreleased]" below.\n' >"$work/none.md"
 python3 "$here/release-changelog.py" 0.3.0 2026-12-01 "$work/none.md" 2>/dev/null
 check "a mention with no heading line is refused" "$(is test "$?" -ne 0)"
 
