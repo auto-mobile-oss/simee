@@ -389,6 +389,8 @@ pub struct MachineConfig {
     pub sound: Option<crate::audio::Options>,
     /// The tap on the card's playback (console `audio capture`).
     pub sound_tap: Arc<crate::audio::tap::Tap>,
+    /// Audio injected into the card's capture (gRPC `injectAudio`).
+    pub sound_inject: Arc<crate::audio::inject::Inject>,
     /// Touchscreen size; enables the virtio-input touchscreen, keyboard and rotary devices.
     pub input: Option<(u32, u32)>,
     /// With `input`: a multi-touch screen (false for `hw.screen=no-touch`, TV's).
@@ -695,7 +697,8 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         }
     }
     if let Some(opts) = cfg.sound {
-        slots[slots::SOUND as usize] = Some(Box::new(virtio::snd::Snd::with_tap(opts, cfg.sound_tap.clone())));
+        slots[slots::SOUND as usize] =
+            Some(Box::new(virtio::snd::Snd::with_tap(opts, cfg.sound_tap.clone()).with_inject(cfg.sound_inject.clone())));
     }
     #[cfg(target_os = "macos")]
     let (dma_renderer, gpu_renderer) =

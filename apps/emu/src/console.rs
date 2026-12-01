@@ -1052,8 +1052,9 @@ pub struct Advertisement {
 const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Advertisement {
-    pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16) -> Option<Advertisement> {
-        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, ADVERTISEMENT_REFRESH)
+    /// `extra`: more `key=value` lines (the gRPC service's `grpc.port` and `grpc.token`).
+    pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16, extra: &str) -> Option<Advertisement> {
+        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, extra, ADVERTISEMENT_REFRESH)
     }
 
     /// [`Advertisement::write`] into `dir`, restored every `every` while it lives.
@@ -1062,6 +1063,7 @@ impl Advertisement {
         avd_name: &str,
         avd_dir: &std::path::Path,
         console_port: u16,
+        extra: &str,
         every: std::time::Duration,
     ) -> Option<Advertisement> {
         std::fs::create_dir_all(dir).ok()?;
@@ -1069,7 +1071,7 @@ impl Advertisement {
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
         let body = format!(
-            "port.serial={console_port}\nport.adb={}\navd.name={avd_name}\navd.id={avd_name}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n",
+            "port.serial={console_port}\nport.adb={}\navd.name={avd_name}\navd.id={avd_name}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{extra}",
             console_port + 1,
             avd_dir.display(),
             cmdline.join("\" \"")
@@ -2060,7 +2062,7 @@ mod tests {
     fn the_advertisement_is_kept_while_emu_runs() {
         let dir = running_dir("keep");
         let every = Duration::from_millis(20);
-        let ad = Advertisement::write_in(&dir, "Kept_AVD", std::path::Path::new("/avds/Kept_AVD.avd"), 5702, every).expect("ad");
+        let ad = Advertisement::write_in(&dir, "Kept_AVD", std::path::Path::new("/avds/Kept_AVD.avd"), 5702, "", every).expect("ad");
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let found = emu_avd::running_instances_in(&dir);
         assert!(found.iter().any(|r| r.avd_name == "Kept_AVD" && r.console_port == 5702 && r.simee), "{found:?}");
@@ -2086,7 +2088,7 @@ mod tests {
     fn the_production_period_restores_the_advertisement_quickly() {
         assert!(ADVERTISEMENT_REFRESH <= Duration::from_millis(250), "{ADVERTISEMENT_REFRESH:?}");
         let dir = running_dir("period");
-        let ad = Advertisement::write_in(&dir, "Period_AVD", std::path::Path::new("/avds/Period_AVD.avd"), 5706, ADVERTISEMENT_REFRESH)
+        let ad = Advertisement::write_in(&dir, "Period_AVD", std::path::Path::new("/avds/Period_AVD.avd"), 5706, "", ADVERTISEMENT_REFRESH)
             .expect("ad");
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         // Past the thread's first wait, as a stock start would be.
@@ -2109,7 +2111,7 @@ mod tests {
     #[test]
     fn dropping_the_advertisement_mid_wait_returns_at_once() {
         let dir = running_dir("drop");
-        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, Duration::from_secs(3600))
+        let ad = Advertisement::write_in(&dir, "Drop_AVD", std::path::Path::new("/avds/Drop_AVD.avd"), 5704, "", Duration::from_secs(3600))
             .expect("ad");
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         assert!(ad.keeper.is_some(), "the refresh thread runs");

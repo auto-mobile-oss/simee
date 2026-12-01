@@ -15,6 +15,9 @@ mod display_server;
 #[cfg_attr(not(hv), allow(dead_code))]
 mod fold;
 mod golden;
+// Builds and tests everywhere; only a boot on the hypervisor serves it.
+#[cfg_attr(not(hv), allow(dead_code))]
+mod grpc;
 #[cfg(windows)]
 mod host_windows;
 mod instance;
@@ -611,7 +614,22 @@ fn boot(
         },
     )?;
     let _advert_guard = AdvertGuard(&held);
-    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
+    // The stock gRPC service's audio methods (#1336), advertised beside the console port.
+    let services = grpc::Services { tap: inst.audio_tap.clone(), inject: inst.audio_inject.clone() };
+    let grpc_lines = match grpc::start(opts.grpc, services) {
+        Ok(server) => {
+            if opts.verbose {
+                eprintln!("emu: gRPC on 127.0.0.1:{}", server.port);
+            }
+            server.advertisement()
+        }
+        Err(e) => {
+            eprintln!("emu: gRPC not started: {e}");
+            String::new()
+        }
+    };
+    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) =
+        console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, &grpc_lines);
     // Live display + input for the desktop app (<avd>/simee/display.sock).
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
@@ -786,6 +804,7 @@ mod tests {
             "Guard_AVD",
             std::path::Path::new("/avds/Guard_AVD.avd"),
             5706,
+            "",
             Duration::from_secs(3600),
         );
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
@@ -815,6 +834,7 @@ mod tests {
             "Forced_AVD",
             std::path::Path::new("/avds/Forced_AVD.avd"),
             5708,
+            "",
             Duration::from_secs(3600),
         );
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
