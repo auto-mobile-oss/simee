@@ -4,7 +4,7 @@
 //! oldest line and reports the drops with the next one, which the owner writes as `gap:<track>`.
 
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sim_core::recording::feed::{Fed, FeedQueue};
 
@@ -28,6 +28,8 @@ pub(super) type Send = dyn Fn(Fed<Line>) -> Result<(), String> + std::marker::Se
 pub(super) struct Feeder {
     state: Mutex<State>,
     wake: Condvar,
+    /// Notified when a send ends.
+    sent: Condvar,
     send: Arc<Send>,
     idle: Duration,
 }
@@ -35,11 +37,19 @@ pub(super) struct Feeder {
 struct State {
     queue: FeedQueue<Line>,
     running: bool,
+    /// A line taken and not yet sent.
+    sending: bool,
 }
 
 impl Feeder {
     pub fn new(cap: usize, send: Arc<Send>) -> Arc<Feeder> {
-        Arc::new(Feeder { state: Mutex::new(State { queue: FeedQueue::new(cap), running: false }), wake: Condvar::new(), send, idle: IDLE })
+        Arc::new(Feeder {
+            state: Mutex::new(State { queue: FeedQueue::new(cap), running: false, sending: false }),
+            wake: Condvar::new(),
+            sent: Condvar::new(),
+            send,
+            idle: IDLE,
+        })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -61,6 +71,17 @@ impl Feeder {
         dropped
     }
 
+    /// Waits until every line queued so far has been sent, or `deadline` passes; then drops what
+    /// is left and says how many lines were lost (queued, or dropped and not yet reported).
+    pub fn drain(&self, deadline: Instant) -> u64 {
+        let mut state = self.state();
+        while !state.queue.is_empty() || state.sending {
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { break };
+            state = self.sent.wait_timeout(state, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        state.queue.abandon()
+    }
+
     /// Lines waiting.
     #[cfg(test)]
     pub fn len(&self) -> usize {
@@ -73,6 +94,7 @@ impl Feeder {
                 let mut state = self.state();
                 loop {
                     if let Some(fed) = state.queue.pop() {
+                        state.sending = true;
                         break fed;
                     }
                     let (next, timeout) = self.wake.wait_timeout(state, self.idle).unwrap_or_else(|p| p.into_inner());
@@ -84,10 +106,15 @@ impl Feeder {
                 }
             };
             let carried = fed.dropped;
-            if (self.send)(fed).is_err() {
+            let failed = (self.send)(fed).is_err();
+            let mut state = self.state();
+            if failed {
                 // The line is lost, and so are the drops it was to report.
-                self.state().queue.lose(carried + 1);
+                state.queue.lose(carried + 1);
             }
+            state.sending = false;
+            drop(state);
+            self.sent.notify_all();
         }
     }
 }
@@ -132,6 +159,35 @@ mod tests {
         gate_tx.send(()).unwrap();
         let got: Vec<(u64, u64)> = (0..5).map(|_| sent_rx.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
         assert_eq!(got, [(0, 0), (7, 6), (8, 0), (9, 0), (10, 0)], "lines 1 to 6 were dropped, and line 7 reports six");
+    }
+
+    #[test]
+    fn draining_waits_for_the_queue_and_the_line_in_flight_and_counts_what_the_deadline_cuts_off() {
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let count = sent.clone();
+        let feeder = Feeder::new(
+            8,
+            Arc::new(move |_: Fed<Line>| {
+                gate_rx.lock().unwrap().recv().unwrap();
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }),
+        );
+        for n in 0..3 {
+            feeder.push(line(n));
+        }
+        for _ in 0..3 {
+            gate_tx.send(()).unwrap();
+        }
+        assert_eq!(feeder.drain(Instant::now() + Duration::from_secs(10)), 0);
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 3, "all three were sent before drain returned");
+        // Nothing opens the gate now: the deadline passes with one line in flight and one queued.
+        feeder.push(line(3));
+        feeder.push(line(4));
+        assert_eq!(feeder.drain(Instant::now() + Duration::from_millis(50)), 1, "the queued line is counted, the one in flight is not");
+        gate_tx.send(()).unwrap();
     }
 
     #[test]

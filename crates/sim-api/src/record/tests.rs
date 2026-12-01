@@ -1528,7 +1528,6 @@ mod flows {
         px.record_flow(flow(&take, i128::from(before), 250, "https://api.test/v1?api_key=s3cr3t-key"));
         let after = take.now_ns();
         px.record_flow(flow(&take, i128::from(after) + 1_000_000_000, 40, "https://api.test/v2"));
-        wait_until("both flows to be written", || rows(&rig, &id).len() == 2);
         rig.call("record_stop", json!({"id": id})).unwrap();
         let got = rows(&rig, &id);
         assert_eq!(got.len(), 2);
@@ -1573,7 +1572,6 @@ mod flows {
         // Queued in order: when the spanning flow is written, the one before it has been seen.
         px.record_flow(flow(&take, -before, to_ms(before / 2), "https://api.test/before"));
         px.record_flow(flow(&take, -before, to_ms(before + 1_000_000_000), "https://api.test/spans"));
-        wait_until("the spanning flow", || !rows(&rig, &id).is_empty());
         rig.call("record_stop", json!({"id": id})).unwrap();
         let got = rows(&rig, &id);
         assert_eq!(got.len(), 1, "{got:?}");
@@ -1605,7 +1603,6 @@ mod flows {
         let mut late = flow(&take, i128::from(take.now_ns()), 5, "https://a.test/");
         late.inspect = None;
         px.record_flow(late);
-        wait_until("the late flow", || rows(&rig, &id).len() == 1);
         rig.call("record_stop", json!({"id": id})).unwrap();
         assert_eq!(rows(&rig, &id).len(), 1);
         assert_eq!(rig.manifest(&id).tracks.network.unwrap().kind.as_deref(), Some("proxy"), "no flow was decrypted");
