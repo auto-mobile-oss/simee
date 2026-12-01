@@ -20,9 +20,8 @@ const SUN_SIGMA: f32 = 0.0023;
 const VIEWER_BLOCK: f32 = 0.92;
 const TAU: f32 = 6.2831853;
 
-fn hash21(p: vec2f) -> f32 {
-    return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453);
-}
+// `hash21` is scene.wgsl's: this file is appended to it (gpu.rs `SCENE_WGSL`), so it must not
+// define a name scene.wgsl already does.
 
 // The sky above, the ground below, and the blur a rough glass gives them.
 fn env_sky(d: vec3f, rough: f32) -> vec3f {

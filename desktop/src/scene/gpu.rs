@@ -7,6 +7,10 @@
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
 //! (a device frame, input, a resize), so a still scene costs nothing.
 
+/// The scene shader: scene.wgsl with environment.wgsl appended (#1378). One module, so the two
+/// files share one namespace: a test checks no name is defined twice.
+pub(crate) const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl"));
+
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -725,7 +729,7 @@ impl Gpu {
         super::set_software(device.adapter_info().device_type == wgpu::DeviceType::Cpu);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(SCENE_WGSL.into()),
         });
         let frame_layout = textured_layout(device, FRAME_BYTES);
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1313,6 +1317,27 @@ mod tests {
         assert_eq!(item.bounds(&root), first);
         let turned = camera::mul(&camera::rot_z(0.5), &root);
         assert_ne!(item.bounds(&turned), first, "a turn is another box");
+    }
+
+    /// #1443: scene.wgsl and environment.wgsl are one shader module, so a function both define
+    /// (two PRs each adding `hash21`) fails every 3D render at pipeline creation. No module-scope
+    /// function, constant or struct is defined twice.
+    #[test]
+    fn the_scene_shader_defines_each_name_once() {
+        let mut seen = std::collections::HashSet::new();
+        for line in SCENE_WGSL.lines() {
+            let line = line.trim_start();
+            for kw in ["fn ", "const ", "struct ", "alias ", "override "] {
+                if let Some(rest) = line.strip_prefix(kw) {
+                    let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    // Locals are indented; only module scope (column 0) counts.
+                    let module_scope = !SCENE_WGSL.lines().any(|l| l.trim_start() == line && l.starts_with(' '));
+                    if !name.is_empty() && module_scope {
+                        assert!(seen.insert((kw, name.clone())), "`{kw}{name}` is defined twice across scene.wgsl and environment.wgsl");
+                    }
+                }
+            }
+        }
     }
 
     /// #886: a screen past the backdrop's left or top edge is cropped into the cache at its own
