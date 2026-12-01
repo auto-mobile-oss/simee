@@ -119,6 +119,8 @@ pub struct Instance {
     /// What `network speed|delay` (and `-netspeed`/`-netdelay`) ask for: the console writes it,
     /// the guest's NAT shapes by it, and it survives a guest reset.
     pub network: std::sync::Arc<std::sync::Mutex<sim_core::network::Conditions>>,
+    /// When each TCP connection the guest opened through the NAT started (`network flows`).
+    pub nat_flows: std::sync::Arc<std::sync::Mutex<sim_core::network::NatFlows>>,
     /// The tap on the sound card's playback, started and stopped by the console's `audio capture`.
     pub audio_tap: std::sync::Arc<emu_vmm::audio::tap::Tap>,
     /// Android XR images: the guest's XR service link.
@@ -318,6 +320,7 @@ impl Instance {
             battery: Default::default(),
             telephony: Default::default(),
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
+            nat_flows: std::sync::Arc::default(),
             audio_tap: Default::default(),
             xr: is_xr(avd).then(Default::default),
             car: avd.is_car().then(Default::default),
@@ -401,6 +404,7 @@ impl Instance {
             battery: self.battery.clone(),
             telephony: self.telephony.clone(),
             network: self.network.clone(),
+            nat_flows: self.nat_flows.clone(),
             net_segment: opts.net_segment.clone(),
             wifi: plan.wifi,
             car: self.car.clone(),
@@ -499,6 +503,7 @@ impl Instance {
             gps: self.gps.clone(),
             telephony: self.telephony.clone(),
             network: self.network.clone(),
+            nat_flows: self.nat_flows.clone(),
             car: self.car.clone(),
             xr: self.xr.clone(),
             input: Some((w, h)),

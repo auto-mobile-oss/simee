@@ -35,6 +35,8 @@ pub struct ConsoleInfo {
     /// What `network speed|delay` asked for (seeded by `-netspeed`/`-netdelay`). Reported by
     /// `network status` and shared with the guest's NAT, which shapes its traffic by it.
     pub network: Arc<std::sync::Mutex<sim_core::network::Conditions>>,
+    /// When each TCP connection through the guest's NAT started (`network flows`).
+    pub nat_flows: Arc<std::sync::Mutex<sim_core::network::NatFlows>>,
     /// The tap on the sound card's playback (`audio capture`).
     pub audio: Arc<emu_vmm::audio::tap::Tap>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
@@ -66,19 +68,26 @@ fn sub_help(description: &str, subcommands: &[(&str, &str)], ko: &str) -> String
 /// `network status|speed <speed>|delay <latency>` (stock syntax and replies; names and
 /// values in [`sim_core::network`]). Stock reads the whole rest of the line as the argument.
 /// simee adds `network loss <percent>|<up>:<down>|none` (stock has no loss command), which the
-/// NAT applies to each direction's IP packets and `network status` reports while set.
+/// NAT applies to each direction's IP packets and `network status` reports while set, and
+/// `network flows`: when each TCP connection the guest opened through the NAT started
+/// ([`sim_core::network::NatFlows`]), for `connections`' opened.
 fn network(info: &ConsoleInfo, words: &[&str]) -> String {
     const SUBCOMMANDS: &[(&str, &str)] = &[
         ("status", "dump network status"),
         ("speed", "change network speed"),
         ("delay", "change network latency"),
         ("loss", "change network packet loss (simee)"),
+        ("flows", "list when each TCP connection through the NAT started (simee)"),
     ];
     const ABOUT: &str = "allows you to manage the settings related to the network data connection of the\r\nemulated device.";
     let mut conditions = info.network.lock().unwrap_or_else(|e| e.into_inner());
     match words {
         [] => sub_help(ABOUT, SUBCOMMANDS, "KO: missing sub-command"),
         ["status", ..] => format!("{}\r\nOK", conditions.status()),
+        ["flows", ..] => {
+            let report = info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).report();
+            if report.is_empty() { "OK".into() } else { format!("{}\r\nOK", report.replace('\n', "\r\n")) }
+        }
         ["speed"] => "KO: missing <speed> argument, see 'help network speed'".into(),
         ["speed", arg @ ..] if conditions.set_speed(&arg.join(" ")) => "OK".into(),
         ["speed", ..] => "KO: invalid <speed> argument, see 'help network speed' for valid values".into(),
@@ -1168,6 +1177,7 @@ mod tests {
             xr: (form_factor == FormFactor::Vision).then(Arc::default),
             car: (form_factor == FormFactor::Auto).then(Arc::default),
             network: Arc::default(),
+            nat_flows: Arc::default(),
             audio: Arc::default(),
             fold,
             balloon: None,
@@ -1479,6 +1489,18 @@ mod tests {
         assert!(missing.contains("\r\navailable sub-commands:\r\n    status           dump network status\r\n"), "{missing}");
         assert!(missing.ends_with("\r\n\r\nKO: missing sub-command"), "{missing}");
         assert!(run(&info, "network warp").ends_with("\r\nKO:  bad sub-command"));
+    }
+
+    /// simee's `network flows`: the NAT's TCP connection starts, a line each, then OK; none is OK.
+    #[test]
+    fn network_flows_lists_the_nats_connection_starts() {
+        let info = console(FormFactor::Phone);
+        assert_eq!(run(&info, "network flows"), "OK");
+        let end = |s: &str| s.parse().expect("an address");
+        info.nat_flows.lock().expect("flows").opened_tcp(end("10.0.2.15:40000"), end("93.184.215.14:443"), 1_796_000_000_000);
+        let reply = run(&info, "network flows");
+        assert_eq!(reply, "tcp 10.0.2.15:40000 93.184.215.14:443 1796000000000\r\nOK");
+        assert_eq!(sim_core::network::NatFlows::parse(&reply)[0].opened_ms, 1_796_000_000_000);
     }
 
     /// simee's `network loss <percent>|<up>:<down>|none`: shown in `network status` while set,

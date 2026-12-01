@@ -28,6 +28,8 @@ pub struct FakeEmulator {
     /// The NAT's conditions, as `network status` reports them: a test can seed them (a loss the
     /// API's integer percent can't ask for).
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
+    /// The NAT's connection starts, as simee's `network flows` reports them: a test seeds them.
+    pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// What `clipboard status` answers (`delivered`, `pending`, `no-guest`); starts `delivered`.
     pub clipboard_status: Arc<Mutex<String>>,
     /// Once this many `clipboard set-hex` commands have been answered, the next ones fail with `KO`
@@ -96,6 +98,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     // `network speed|delay|status`, shared by every console session as the emulator's NAT is.
     let network: Arc<Mutex<sim_core::network::Conditions>> = Arc::default();
     let shared_network = network.clone();
+    let nat_flows: Arc<Mutex<sim_core::network::NatFlows>> = Arc::default();
+    let shared_flows = nat_flows.clone();
     let loss_fails: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     let loss_broken = loss_fails.clone();
     // The battery, radio, calls and sensors (`power`, `gsm`, `sensor`), shared as the emulator's are.
@@ -126,7 +130,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
         for stream in listener.incoming().flatten() {
             // A thread per connection, so concurrent clients are served concurrently.
             let (log, status, turned) = (log.clone(), status.clone(), turned.clone());
-            let (links, fails, network) = (links.clone(), fails.clone(), network.clone());
+            let (links, fails, network, flows) = (links.clone(), fails.clone(), network.clone(), nat_flows.clone());
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
@@ -210,7 +214,11 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                             false => "KO: invalid <delay> argument, see 'help network delay' for valid values".to_owned(),
                         },
                         // simee's own: stock's console has no such sub-command.
-                        ["network", "loss", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "loss" | "flows", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "flows"] => match flows.lock().expect("flows").report() {
+                            r if r.is_empty() => "OK".to_owned(),
+                            r => format!("{}\r\nOK", r.replace('\n', "\r\n")),
+                        },
                         ["network", "loss", ..] if loss_broken.load(std::sync::atomic::Ordering::SeqCst) => {
                             "KO: network loss failed".to_owned()
                         }
@@ -273,6 +281,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
         cameras,
         camera_link_fails,
         network: shared_network,
+        nat_flows: shared_flows,
         loss_fails,
         balloon_driver,
         clipboard_status,
@@ -896,7 +905,7 @@ net_sockets() {
   if [ "$ss" = 1 ]; then
     printf '%s\n' '@net:ss' \
 'ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10086 ino:18002 sk:1a cgroup:/ <->' \
-'	 cubic rto:204 rtt:3.1/1.5 mss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1900 bytes_received:51200 segs_out:20 segs_in:60'
+'	 cubic rto:204 rtt:3.1/1.5 mss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1901 bytes_received:51200 segs_out:20 segs_in:60'
   fi
   printf '%s\n' '@net:fd' '/proc/612/fd:' 'lrwx------ 1 system system 64 2026-11-28 10:00 300 -> socket:[18003]' '' \
 '/proc/4321/fd:' 'lrwx------ 1 u0_a86 u0_a86 64 2026-11-28 10:00 57 -> socket:[18002]' \
