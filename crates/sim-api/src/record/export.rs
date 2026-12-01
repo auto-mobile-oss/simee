@@ -2,9 +2,9 @@
 //! recording written out as a file in another format, never touching the recording.
 //!
 //! [`FORMATS`] is the registry: a format is a name and the function that writes it. `har` is the
-//! recording's network flows as HAR 1.2 ([`sim_core::recording::har`]); the other formats the
-//! design lists (`bundle`, `webm`, `perfetto`, `automobile_plan`) are issues of their own that add
-//! a row.
+//! recording's network flows as HAR 1.2 ([`sim_core::recording::har`]); `perfetto` (#1068) is the
+//! whole timeline as a Perfetto trace ([`sim_core::recording::perfetto_export`]); the other formats
+//! the design lists (`bundle`, `webm`, `automobile_plan`) are issues of their own that add a row.
 //!
 //! Rows leave redacted unless `reveal`, by the rules `recording_events` applies to a flow
 //! (credential headers and secret query values `[redacted]`, [`super::read::redact_flow_row`]).
@@ -12,13 +12,16 @@
 
 use std::path::Path;
 
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sim_core::recording::Manifest;
-use sim_core::recording::events::Flow;
+use sim_core::recording::events::{Event, Flow, LogLine, Sample};
 use sim_core::recording::har;
+use sim_core::recording::perfetto_export::{self, Input, Range, Segment};
 use sim_core::recording::track::TrackReader;
+use sim_core::redact;
 
-use super::read::redact_flow_row;
+use super::read::{inside, redact_flow_row};
 use super::{Recorders, need_id};
 use crate::params::{need_str, opt_bool};
 use crate::stream::opt_int;
@@ -62,7 +65,7 @@ fn max_rows() -> usize {
 }
 
 /// The formats `recording_export` writes, by `format` name.
-const FORMATS: &[(&str, Writer)] = &[("har", write_har)];
+const FORMATS: &[(&str, Writer)] = &[("har", write_har), ("perfetto", write_perfetto)];
 
 fn known() -> String {
     FORMATS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
@@ -178,4 +181,78 @@ pub(super) fn read_rows(file: &Path, max: usize, keep: impl Fn(&Value) -> bool) 
             None => return Ok((rows, false, refused)),
         }
     }
+}
+
+/// Every row of the track at `path` that parses as `T` once `redact` has been applied, and whether
+/// the track had more than [`MAX_ROWS`]. A track the recording never wrote is empty.
+fn typed_rows<T: DeserializeOwned>(path: &Path, redact: impl Fn(&Value) -> Value) -> Result<(Vec<T>, bool), String> {
+    if !path.is_file() {
+        return Ok((Vec::new(), false));
+    }
+    let (rows, cut) = read_rows(path, MAX_ROWS)?;
+    Ok((rows.iter().filter_map(|v| serde_json::from_value(redact(v)).ok()).collect(), cut))
+}
+
+/// `video/index.jsonl`'s sealed segments, a torn last line skipped; none when the video has no
+/// segments (it was transcoded, or there is no video).
+fn segments(dir: &Path) -> Vec<Segment> {
+    let Ok(text) = std::fs::read_to_string(dir.join("video/index.jsonl")) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| {
+            Some(Segment {
+                t_ns: v.get("t_ns")?.as_u64()?,
+                end_ns: v.get("end_ns")?.as_u64()?,
+                bytes: v.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+                idr_t_ns: v
+                    .get("idr_t_ns")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
+    let (dir, redacted) = (job.dir, !job.reveal);
+    let mut warnings = Vec::new();
+    let keep = |v: &Value| v.clone();
+    let (events, cut) = typed_rows::<Event>(&dir.join("events.jsonl"), |v| if redacted { redact::redact_event_row(v) } else { keep(v) })?;
+    if cut {
+        warnings.push(format!("truncated:events: only the first {MAX_ROWS} rows are in the file"));
+    }
+    let mut logs = Vec::new();
+    for track in &job.manifest.tracks.logs {
+        let path = inside(dir, &track.file)?;
+        let (rows, cut) = typed_rows::<LogLine>(&path, |v| if redacted { redact::redact_log_row(v) } else { keep(v) })?;
+        if cut {
+            warnings.push(format!("truncated:logs: only the first {MAX_ROWS} rows are in the file"));
+        }
+        logs.push((track.source.clone(), rows));
+    }
+    let (flows, cut) = typed_rows::<Flow>(&dir.join("network/flows.jsonl"), |v| if redacted { redact_flow_row(v) } else { keep(v) })?;
+    if cut {
+        warnings.push(format!("truncated:network: only the first {MAX_ROWS} rows are in the file"));
+    }
+    let (samples, cut) = typed_rows::<Sample>(&dir.join("perf/samples.jsonl"), keep)?;
+    if cut {
+        warnings.push(format!("truncated:perf: only the first {MAX_ROWS} rows are in the file"));
+    }
+    let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len()});
+    let m = job.manifest;
+    let input = Input {
+        device: if m.device.name.is_empty() { m.device.id.clone() } else { m.device.name.clone() },
+        recording_id: m.id.clone(),
+        clock: Some(m.clock.clone()),
+        events,
+        logs,
+        flows,
+        samples,
+        attachments: m.attachments.clone(),
+        segments: segments(dir),
+    };
+    let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
+    let bytes = crate::inspect::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range))?;
+    Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
 }

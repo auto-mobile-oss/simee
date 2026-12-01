@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 use sim_core::recording::State;
 
-use super::read_tests::{Rig, ms, write_track};
+use super::read_tests::{Rig, event, events_fixture, logs_fixture, ms, write_track};
 
 fn flow(t: i64, end: i64, url: &str, headers: Value) -> Value {
     json!({"t": ms(t), "end": ms(end), "method": "GET", "url": url, "status": 200, "bytes_in": 10, "bytes_out": 2, "headers": headers})
@@ -198,4 +198,83 @@ fn a_flow_that_starts_before_a_late_range_is_kept_without_counting_the_flows_bef
     let range = json!({"range": {"from_ns": ms(8_000), "to_ns": ms(9_000)}});
     let out = capped(2, || export(&rig, &id, &out_path(&rig, "long.har"), range)).unwrap();
     assert_eq!((out["entries"].as_u64(), out["warnings"].clone()), (Some(2), json!([])));
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn a_perfetto_export_holds_no_secret_unless_revealed_and_opens_with_the_reader() {
+    let rig = Rig::new();
+    let id = logs_fixture(&rig);
+    let dir = rig.dir_of(&id);
+    write_track(
+        &dir.join("events.jsonl"),
+        &[
+            event(ms(1), "type", json!({"text": "hunter2"})),
+            event(ms(2), "launch", json!({"bundle_id": "com.app", "token": "tok-9"})),
+            event(ms(3), "key", json!({"usage": 4})),
+        ],
+    );
+    write_track(
+        &dir.join("network/flows.jsonl"),
+        &[json!({"t": ms(1), "end": ms(2), "method": "GET", "url": "https://api.test/v1?api_key=KEY123&page=2", "status": 200,
+            "headers": {"Authorization": "Bearer sekrit", "Accept": "text/html"}})],
+    );
+    write_track(&dir.join("perf/samples.jsonl"), &[json!({"t": ms(1), "m": "cpu.pct", "v": 3.5})]);
+    let out = rig.root.join("out.pftrace");
+    let export = |extra: Value| {
+        let mut p = json!({"id": id, "format": "perfetto", "path": out.to_str().unwrap()});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        rig.call("recording_export", p)
+    };
+    let secrets = ["hunter2", "tok-9", "KEY123", "sekrit"];
+
+    let answer = export(json!({})).unwrap();
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!((answer["redacted"].clone(), answer["bytes"].as_u64()), (json!(true), Some(bytes.len() as u64)));
+    assert!(secrets.iter().all(|s| !contains(&bytes, s)), "a secret is in the redacted trace");
+    // What the trace is for stays: the flow's slice with its URL, the launch's name.
+    assert!(contains(&bytes, "GET https://api.test/v1?api_key=[redacted]&page=2") && contains(&bytes, "launch"));
+    let trace = sim_core::perfetto::read(&bytes).unwrap();
+    let origin = 1_000_000_000;
+    assert!(
+        trace.track_events.iter().any(|e| e.ts == origin + ms(1) as u64 && &*e.name == "GET https://api.test/v1?api_key=[redacted]&page=2")
+    );
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&out).unwrap().permissions()) & 0o777, 0o600);
+
+    // `reveal` writes what was recorded; `redact: false` is refused.
+    let answer = export(json!({"reveal": true})).unwrap();
+    assert_eq!(answer["redacted"], false);
+    let bytes = std::fs::read(&out).unwrap();
+    // Flow headers aren't in the trace (the URL, its query secrets, typed text and arguments are).
+    assert!(["hunter2", "tok-9", "KEY123"].iter().all(|s| contains(&bytes, s)), "revealed: the secrets in the trace are as recorded");
+    assert!(export(json!({"redact": false})).unwrap_err().contains("reveal"));
+}
+
+#[test]
+fn a_range_bounds_the_export_and_bad_calls_say_what_is_wrong() {
+    let rig = Rig::new();
+    let (id, _) = events_fixture(&rig);
+    let out = rig.root.join("r.pftrace");
+    let call = |extra: Value| {
+        let mut p = json!({"id": id, "format": "perfetto", "path": out.to_str().unwrap()});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        rig.call("recording_export", p)
+    };
+    let whole = call(json!({})).unwrap()["bytes"].as_u64().unwrap();
+    let part = call(json!({"range": {"from_ns": ms(10)}})).unwrap()["bytes"].as_u64().unwrap();
+    assert!(part < whole, "{part} < {whole}");
+    assert!(call(json!({"range": {"from_ns": 5, "to_ns": 5}})).unwrap_err().contains("before it starts"));
+    assert!(call(json!({"range": 3})).unwrap_err().contains("range"));
+    assert!(call(json!({"format": "csv"})).unwrap_err().contains("perfetto"));
+    assert!(rig.call("recording_export", json!({"id": id, "format": "perfetto"})).unwrap_err().contains("path"));
+    assert!(call(json!({"path": rig.root.to_str().unwrap()})).unwrap_err().contains("directory"));
+    assert!(rig.call("recording_export", json!({"id": "rec-nope", "format": "perfetto", "path": out.to_str().unwrap()})).is_err());
+    // A failed export leaves no half file next to the target.
+    let tmp = rig.root.join("no/such/dir/x.pftrace");
+    assert!(call(json!({"path": tmp.to_str().unwrap()})).is_err());
+    assert!(!rig.root.join("no").exists());
 }

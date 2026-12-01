@@ -110,7 +110,7 @@ pub fn confirm_sentence(tool: &str) -> String {
             "with `reveal: true` (typed text, tokens and credential headers as recorded; a read-only client can't ask for it)"
         }
         "recording_export" => {
-            "with `reveal: true` (credential headers and secret query values as recorded, written to the file; a read-only client can't ask for it)"
+            "with `reveal: true` (typed text, tokens, credential headers and secret query values as recorded, written to the file; a read-only client can't ask for it)"
         }
         "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
         "tooling_policy" => {
@@ -822,7 +822,7 @@ fn what_it_does(
             text("id")
         ),
         "recording_export" => format!(
-            "write recording `{}` to `{}` (mode 0600) unredacted: credential headers and secret query values as they were recorded",
+            "write recording `{}` to `{}` (mode 0600) unredacted: typed text, tokens, credential headers and secret query values as they were recorded",
             text("id"),
             text("path")
         ),

@@ -368,7 +368,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\", path: string, bytes: number, redacted: boolean, warnings: [string], entries?: number, clipped?: number, skipped?: number}",
+        "{id: string, format: \"har\"|\"perfetto\", path: string, bytes: number, redacted: boolean, warnings: [string], entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (

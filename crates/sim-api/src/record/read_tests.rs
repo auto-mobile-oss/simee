@@ -21,7 +21,7 @@ use super::*;
 
 pub(super) struct Rig {
     pub(super) rec: Arc<Recorders>,
-    root: PathBuf,
+    pub(super) root: PathBuf,
 }
 
 impl Drop for Rig {
@@ -87,12 +87,12 @@ pub(super) fn ms(n: i64) -> i64 {
     n * 1_000_000
 }
 
-fn event(t: i64, kind: &str, args: Value) -> Value {
+pub(super) fn event(t: i64, kind: &str, args: Value) -> Value {
     json!({"t": t, "track": "input", "type": kind, "src": "api", "args": args})
 }
 
 /// 25 events, two to a millisecond, so rows share times.
-fn events_fixture(rig: &Rig) -> (String, Vec<Value>) {
+pub(super) fn events_fixture(rig: &Rig) -> (String, Vec<Value>) {
     let (id, dir) = rig.make();
     let rows: Vec<Value> = (0..25).map(|i| event(ms(i / 2), if i % 5 == 0 { "swipe" } else { "tap" }, json!({"n": i}))).collect();
     write_track(&dir.join("events.jsonl"), &rows);
@@ -208,7 +208,7 @@ fn q_is_a_case_insensitive_substring_and_pages_over_the_matches() {
     assert_eq!(rows_of(&by_arg), [all[12].clone()]);
 }
 
-fn logs_fixture(rig: &Rig) -> String {
+pub(super) fn logs_fixture(rig: &Rig) -> String {
     let (id, dir) = rig.make();
     let line = |t: i64, tag: &str, msg: &str| json!({"t": t, "lvl": "I", "tag": tag, "pid": 7, "msg": msg});
     write_track(&dir.join("logs/logcat.jsonl"), &[line(ms(1), "Net", "connected"), line(ms(2), "Auth", "login password=hunter2 ok")]);
@@ -328,7 +328,7 @@ fn a_torn_last_line_is_skipped_and_a_missing_events_file_is_empty() {
 }
 
 impl Rig {
-    fn dir_of(&self, id: &str) -> PathBuf {
+    pub(super) fn dir_of(&self, id: &str) -> PathBuf {
         self.rec.store.dir("pixel", id).unwrap()
     }
 }
