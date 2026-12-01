@@ -587,6 +587,20 @@ struct GpuParts {
     renderer: Arc<emu_gfxstream::Renderer>,
 }
 
+/// The renderer features software mode turns on, the guest's Vulkan capped at stock's 1.3.0, then
+/// `extra` (`EMU_RENDERER_FEATURES`) last so its entries override, as `machine.rs` does.
+fn software_features(extra: Option<&str>) -> String {
+    let mut features = format!(
+        "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled,{}",
+        emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION
+    );
+    if let Some(extra) = extra.filter(|e| !e.is_empty()) {
+        features.push(',');
+        features.push_str(extra);
+    }
+    features
+}
+
 /// The renderer on software Vulkan, Vulkan only, with blobs it can export (QEMU maps them into the
 /// GPU's shared-memory region), its DMA reaching guest RAM and the address-space area.
 fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> anyhow::Result<GpuParts> {
@@ -611,7 +625,8 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         fences(f);
         ticker.poke();
     });
-    let features = "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled";
+    let features = software_features(std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
+    let features = features.as_str();
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(spec.width, spec.height, rflags, Some(features), spec.verbose, on_fence)?;
     let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
@@ -638,6 +653,15 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_features_cap_vulkan_and_take_overrides_last() {
+        let base = software_features(None);
+        assert!(base.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{base}");
+        assert_eq!(software_features(Some("")), base);
+        let lifted = software_features(Some("GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"));
+        assert!(lifted.starts_with(&base) && lifted.ends_with(",GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"), "{lifted}");
+    }
 
     fn disks() -> Vec<DiskSpec> {
         ["system", "cache", "userdata", "metadata", "vendor"]

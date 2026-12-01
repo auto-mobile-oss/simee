@@ -192,7 +192,8 @@ fn gpu(
         ticker.poke();
     });
     let mut features =
-        String::from("RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled");
+        String::from("RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled,");
+    features.push_str(emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION);
     if let Ok(extra) = std::env::var("EMU_RENDERER_FEATURES") {
         features.push(',');
         features.push_str(&extra);

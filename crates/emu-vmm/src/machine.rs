@@ -164,10 +164,12 @@ fn settle_renderer() {}
 
 /// The renderer features emu turns on (see [`init_renderer`]), with VulkanVirtualQueue when
 /// `virtual_queue` ([`GpuSpec::virtual_queue`]), without the virtio-gpu extensions for a
-/// [`GpuSpec::pipe_gles`] guest, then `extra` overrides.
+/// [`GpuSpec::pipe_gles`] guest, the guest's Vulkan capped at stock's 1.3.0
+/// ([`emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION`]), then `extra` overrides.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn renderer_features(virtual_queue: bool, pipe_gles: bool, extra: Option<&str>) -> String {
-    let mut features = String::from("RefCountPipe:enabled,GlDirectMem:enabled");
+    let mut features = String::from("RefCountPipe:enabled,GlDirectMem:enabled,");
+    features.push_str(emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION);
     if virtual_queue {
         features.push_str(",VulkanVirtualQueue:enabled");
     }
@@ -1123,6 +1125,18 @@ mod tests {
         assert!(has(&one, "RefCountPipe:enabled") && !one.contains("VulkanVirtualQueue"), "{one}");
         // Overrides come last, so they win.
         assert!(renderer_features(true, false, Some("VulkanVirtualQueue:disabled")).ends_with(",VulkanVirtualQueue:disabled"));
+    }
+
+    #[test]
+    fn every_guest_sees_vulkan_1_3_as_on_stock() {
+        // Stock 37.2.13 caps every image's Vulkan at 1.3.0 (#1211); an override still wins.
+        for (queue, pipe) in [(true, false), (false, false), (false, true)] {
+            let f = renderer_features(queue, pipe, None);
+            assert!(f.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{f}");
+        }
+        let lifted = renderer_features(true, false, Some("GuestVulkanMaxApiVersion:1.4.0"));
+        let caps: Vec<&str> = lifted.split(',').filter(|x| x.starts_with("GuestVulkanMaxApiVersion:")).collect();
+        assert_eq!(caps.last(), Some(&"GuestVulkanMaxApiVersion:1.4.0"), "{lifted}");
     }
 
     #[test]
