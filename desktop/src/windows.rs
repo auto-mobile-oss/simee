@@ -100,9 +100,14 @@ pub fn drop_at(windows: &[Window], from: &str, at: (i32, i32)) -> Drop {
 
 /// The pop-outs to reopen at launch, from the saved trees (`stage_splits`) and the keys that were
 /// open when the app quit, in key order: each tree repaired, with a device the main window (or an
-/// earlier pop-out) already shows taken out of it, since a device is in one window at a time. A
-/// window left with nothing to show doesn't reopen.
-pub fn restore_plan(trees: &BTreeMap<String, Tree>, open: impl IntoIterator<Item = String>) -> Vec<(String, Tree)> {
+/// earlier pop-out) already shows taken out of it, since a device is in one window at a time, and
+/// a device no longer `listed` (deleted since) taken out too. A window left with nothing to show
+/// doesn't reopen.
+pub fn restore_plan(
+    trees: &BTreeMap<String, Tree>,
+    open: impl IntoIterator<Item = String>,
+    listed: impl Fn(&str) -> bool,
+) -> Vec<(String, Tree)> {
     let mut shown: Vec<String> = trees.get(MAIN).map(Tree::devices).unwrap_or_default();
     let mut keys: Vec<String> = open.into_iter().filter(|k| popout_number(k).is_some()).collect();
     keys.sort_by_key(|k| popout_number(k));
@@ -116,7 +121,12 @@ pub fn restore_plan(trees: &BTreeMap<String, Tree>, open: impl IntoIterator<Item
                 tree.remove_device(d);
             }
         }
-        if tree.is_empty() {
+        for d in tree.devices() {
+            if !listed(&d) {
+                tree.remove_device(&d);
+            }
+        }
+        if tree.is_empty() || tree.devices().is_empty() {
             continue;
         }
         shown.extend(tree.devices());
@@ -201,11 +211,21 @@ mod tests {
         trees.insert("popout-2".to_owned(), Tree::new(Some("C".into())));
         trees.insert("popout-3".to_owned(), Tree::new(Some("D".into())));
         trees.insert("popout-4".to_owned(), Tree::new(Some("E".into())));
-        let plan = restore_plan(&trees, ["popout-3".into(), "popout-1".into(), "popout-2".into(), "popout-9".into(), MAIN.into()]);
+        let open = || ["popout-3".into(), "popout-1".into(), "popout-2".into(), "popout-9".into(), MAIN.into()];
+        let plan = restore_plan(&trees, open(), |_| true);
         let keys: Vec<&str> = plan.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["popout-1", "popout-3"], "in key order; popout-2's only device is popout-1's; 9 has no tree; 4 wasn't open");
         assert_eq!(plan[0].1.devices(), ["C"], "B is the main window's");
         assert!(plan[0].1.focused().view3d, "C keeps its 3D");
         assert_eq!(plan[1].1.devices(), ["D"]);
+        // A device deleted since: it comes out of its tree, and a window holding only it stays shut.
+        let mut split = Tree::new(Some("F".into()));
+        split.split(1, Edge::Right, Some("G".into()), false);
+        trees.insert("popout-5".to_owned(), split);
+        let plan = restore_plan(&trees, [open().to_vec(), vec!["popout-5".into()]].concat(), |d| d != "D" && d != "G");
+        let keys: Vec<&str> = plan.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["popout-1", "popout-5"], "popout-3 held only the deleted D");
+        assert_eq!(plan[1].1.devices(), ["F"], "the deleted G's pane is gone");
+        assert!(!plan[1].1.is_split());
     }
 }

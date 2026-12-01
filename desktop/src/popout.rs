@@ -454,6 +454,9 @@ pub struct Popped {
     pub backend: Option<sim_android::Android>,
     /// A headless scene's fixed frame rollup, for the framerate HUD.
     pub scene_frames: Option<sim_core::frames::Rollup>,
+    /// The running Android device as the main window read it (its profile and hinge), for a 3D
+    /// pane's body; `None` for iOS and where nothing read it.
+    pub android: Option<sim_android::Device>,
 }
 
 /// A live iOS screen's size upright, as a pop-out's box takes it: the main window's
@@ -712,6 +715,18 @@ impl Window {
             }
             hub.give_back(Returned { device, frame });
         }
+        // What was on its way to this window lapses, so a window reopened under its key inherits
+        // none of it: connections made for it go back to the main window (an Android screen kept
+        // paused), panes sent to it land in the main window, and asks of it and by it are dropped.
+        let key = self.key.clone();
+        let (late, rest): (Vec<Delivery>, Vec<Delivery>) = std::mem::take(&mut hub.deliveries).into_iter().partition(|(k, _)| *k == key);
+        hub.deliveries = rest;
+        hub.released.extend(late.into_iter().map(|(_, p)| p).filter(|p| !p.stopped()));
+        for t in hub.transfers.iter_mut().filter(|t| t.to == key) {
+            t.to = windows::MAIN.to_owned();
+        }
+        hub.recalls.retain(|r| r.from != key);
+        hub.connects.retain(|(k, _)| *k != key);
         // Nothing is left to show or to ask for.
         self.split.tree = Tree::new(None);
         self.had_device = false;
@@ -1065,6 +1080,7 @@ fn take_selected(s: &mut State) -> Option<Popped> {
         shape: s.shape,
         backend: s.android_backend.clone(),
         scene_frames: s.hud_scene,
+        android: s.android.clone().filter(|a| a.info.udid == info.udid),
         info,
     };
     // The main window's next device presents into a surface of its own.
@@ -1672,6 +1688,11 @@ fn connect_for(s: &mut State, key: &str, udid: &str) {
 
 /// A connection the main window made for pop-out `key`, handed over on its next poll.
 pub fn deliver(s: &mut State, key: &str, p: Popped) {
+    // A window that closed (or a new one under its key that doesn't show the device) gets
+    // nothing: the main window keeps it as it does a connection a pop-out let go of.
+    if s.popouts.hub.borrow().holder(&p.info.udid).map(|o| o.key.as_str()) != Some(key) {
+        return crate::split_view::release(s, p);
+    }
     let mut hub = s.popouts.hub.borrow_mut();
     hub.deliveries.push((key.to_owned(), p));
     hub.wake(key);
@@ -1689,7 +1710,9 @@ fn restore_windows(s: &mut State) {
             main.split(main.focus, Edge::Right, Some(sel.clone()), false);
         }
     }
-    let plan = windows::restore_plan(&trees, open);
+    // A device deleted since the app quit doesn't come back as a pane that never connects.
+    let devices = &s.devices;
+    let plan = windows::restore_plan(&trees, open, |d| devices.iter().any(|x| x.udid == d));
     // What doesn't reopen is forgotten.
     let keys: Vec<String> = s.prefs.current.stage_splits.keys().filter(|k| windows::popout_number(k).is_some()).cloned().collect();
     for k in keys.iter().chain(s.prefs.current.popout_windows.keys().cloned().collect::<Vec<_>>().iter()) {
@@ -2324,9 +2347,15 @@ fn pane_body(p: &Pane, c: &Popped) -> Option<(std::sync::Arc<sim_core::body::Bod
         return None;
     }
     let (size, turn) = c.screen_view();
-    let body = crate::scene::body_with(&c.info, None)?;
+    let body = device_body(c)?;
     crate::scene::place(&body, size, turn)?;
     Some((body, size, turn))
+}
+
+/// A connection's device body, as the main window finds its own: an Android device's from its AVD
+/// as read (an unlisted foldable or hinged device's profile and hinge), else its type's.
+fn device_body(c: &Popped) -> Option<std::sync::Arc<sim_core::body::Body>> {
+    crate::scene::body_with(&c.info, c.android.as_ref())
 }
 
 /// The 3D panes a pop-out's compositor draws this frame, each its own scene (#1459).
@@ -4034,6 +4063,7 @@ mod tests {
             shape: Shape::Rounded,
             backend: None,
             scene_frames: None,
+            android: None,
         }
     }
 
@@ -4113,6 +4143,43 @@ mod tests {
     }
 
     // ----- split pop-outs (#1459) ------------------------------------------------------------------
+
+    /// An Android flip (no row of its own) in a pop-out's 3D pane gets the body its AVD's profile
+    /// and hinge make, as the main window draws it, not its form factor's reference body.
+    #[test]
+    fn a_pop_out_3d_pane_draws_an_unlisted_foldable_from_its_avd() {
+        use sim_core::form_factor::FormFactor;
+        let info = crate::android_info("flip", FormFactor::Foldable, "android-35;google_apis", DeviceState::Booted);
+        let config: std::collections::BTreeMap<String, String> = [
+            ("tag.id", "google_apis"),
+            ("hw.lcd.width", "1080"),
+            ("hw.lcd.height", "2640"),
+            ("hw.lcd.density", "420"),
+            ("hw.sensor.hinge", "yes"),
+            ("hw.sensor.hinge.type", "0"),
+            ("hw.sensor.hinge.sub_type", "0"),
+            ("hw.sensor.hinge.ranges", "0-180"),
+            ("hw.sensor.hinge.defaults", "180"),
+            ("hw.displayRegion.0.1.xOffset", "0"),
+            ("hw.displayRegion.0.1.yOffset", "0"),
+            ("hw.displayRegion.0.1.width", "720"),
+            ("hw.displayRegion.0.1.height", "748"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let dir = std::env::temp_dir();
+        let avd = sim_android::Avd { name: "flip".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
+        let device = sim_android::Device { info: info.clone(), avd: Some(avd), running: None };
+        let mut c = popped("pixel_9");
+        c.info = info.clone();
+        let fallback = device_body(&c).expect("the reference body");
+        c.android = Some(device.clone());
+        let body = device_body(&c).expect("its own body");
+        let main = crate::scene::body_with(&info, Some(&device)).expect("the main window's");
+        assert_eq!((body.id.as_str(), body.size), (main.id.as_str(), main.size), "the body the main window draws");
+        assert_ne!(body.size, fallback.size, "not the foldable reference");
+    }
 
     /// The demo with the iPhone, the Pixel and the iPad running.
     fn three_running(s: &mut State) {
@@ -4285,6 +4352,46 @@ mod tests {
         }
     }
 
+    /// Closing a pop-out with traffic still on its way to it: a pane sent to it lands in the main
+    /// window with its device, a connection made for it (or made late) goes back to the main
+    /// window, a recall of it lapses, and a new window under its key inherits none of it.
+    #[test]
+    fn closing_a_pop_out_drains_what_was_on_its_way_to_it() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        both(&mut main, &mut win);
+        // In flight, and the window closes before its next poll.
+        main.update(|s, _| {
+            move_from_main(s, Source::Device("D4".into()), Some("popout-1".into()), None, None);
+            deliver(s, "popout-1", popped("A1"));
+            recall(s, "A1", None);
+        });
+        assert_eq!(main.state.popouts.hub.borrow().deliveries.len(), 1, "a connection on its way");
+        win.update(|w, _| on_close(w, &mut Tx::default()));
+        settle(&mut main);
+        {
+            let hub = main.state.popouts.hub.borrow();
+            assert!(hub.deliveries.is_empty() && hub.transfers.is_empty() && hub.recalls.is_empty() && hub.connects.is_empty());
+        }
+        assert!(main.state.split.tree.shows("D4") && !main.state.popouts.is_open("D4"), "the pane sent to it is in the main window");
+        assert!(!main.state.popouts.is_open("A1"));
+        // A connection finishing after the window closed goes nowhere but the main window.
+        main.update(|s, _| deliver(s, "popout-1", popped("A1")));
+        assert!(main.state.popouts.hub.borrow().deliveries.is_empty(), "nothing for a closed window");
+        // A new window takes the key and shows only its own device.
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let mut again = take_key(&mut main, "popout-1");
+        both(&mut main, &mut again);
+        assert_eq!(pane_devices(&again.state), [Some("pixel_9".into())]);
+        assert_eq!(again.state.udid(), Some("pixel_9"));
+        assert!(
+            again.state.split.side.is_empty(),
+            "no stale connection: {:?}",
+            again.state.split.side.iter().map(|p| &p.info.udid).collect::<Vec<_>>()
+        );
+    }
+
     /// At launch the pop-outs open at quit reopen with their trees; a device the main window shows
     /// stays there, and each window asks the main window for its devices' connections.
     #[test]
@@ -4298,6 +4405,9 @@ mod tests {
         s.prefs.current.stage_splits.insert("popout-3".into(), tree);
         s.prefs.current.stage_splits.insert("popout-7".into(), Tree::new(Some("gone".into())));
         s.prefs.current.popout_windows.insert("popout-3".into(), None);
+        // A window open at quit holding only a device deleted since.
+        s.prefs.current.stage_splits.insert("popout-8".into(), Tree::new(Some("gone".into())));
+        s.prefs.current.popout_windows.insert("popout-8".into(), None);
         restore_windows(&mut s);
         assert_eq!(s.popouts.unopened.len(), 1);
         let w = &s.popouts.unopened[0];
@@ -4306,6 +4416,10 @@ mod tests {
         assert!(w.split.tree.pane(w.split.tree.panes_of("D4")[0]).unwrap().view3d, "each pane's view comes back");
         assert!(s.popouts.is_open("pixel_9") && s.popouts.is_open("D4") && !s.popouts.is_open("A1"));
         assert!(!s.prefs.current.stage_splits.contains_key("popout-7"), "a window that wasn't open is forgotten");
+        assert!(
+            !s.prefs.current.stage_splits.contains_key("popout-8") && !s.prefs.current.popout_windows.contains_key("popout-8"),
+            "a window holding only a deleted device doesn't reopen"
+        );
         let mut win = Runtime::new(s.popouts.unopened.remove(0), view, SPLIT_SIZE, Env::new(true, 2.0));
         win.poll = Some(poll_window);
         win.update(|w, _| setup(w, Arc::new(|| {})));

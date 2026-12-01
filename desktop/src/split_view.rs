@@ -125,6 +125,8 @@ struct Linked {
     screen: android::Screen,
     shape: Shape,
     size: (u32, u32),
+    /// The AVD as read (its profile and hinge), for the pane's 3D body.
+    device: sim_android::Device,
 }
 
 /// The first effect mark of a pane's 3D slot: the pane's id is added.
@@ -367,12 +369,12 @@ fn pane_body(s: &State, p: &Pane) -> Option<(std::sync::Arc<sim_core::body::Body
     }
     let udid = p.device.as_deref()?;
     let info = s.devices.iter().find(|d| d.udid == udid)?;
-    let (size, turn) = match s.split.side.iter().find(|q| q.info.udid == udid) {
-        Some(q) => q.screen_view(),
-        None if s.selected.as_deref() == Some(udid) && s.showing_screen() => s.screen_view(),
+    let ((size, turn), android) = match s.split.side.iter().find(|q| q.info.udid == udid) {
+        Some(q) => (q.screen_view(), q.android.as_ref()),
+        None if s.selected.as_deref() == Some(udid) && s.showing_screen() => (s.screen_view(), None),
         None => return None,
     };
-    let body = crate::scene::body_of(s, info)?;
+    let body = crate::scene::body_with(info, android.or(s.android.as_ref()))?;
     crate::scene::place(&body, size, turn)?;
     Some((body, size, turn))
 }
@@ -446,6 +448,7 @@ fn park(s: &mut State) {
         shape: s.shape,
         backend: s.android_backend.clone(),
         scene_frames: s.hud_scene,
+        android: s.android.clone().filter(|a| a.info.udid == info.udid),
         info,
     };
     // The next device presents into a surface of its own.
@@ -552,6 +555,7 @@ pub fn connect_side(s: &mut State, info: &DeviceInfo) -> Result<Option<Popped>, 
         shape,
         backend: backend.clone(),
         scene_frames: None,
+        android: None,
     };
     match info.platform {
         Platform::Ios => {
@@ -596,7 +600,7 @@ pub fn connect_side(s: &mut State, info: &DeviceInfo) -> Result<Option<Popped>, 
                     let size = device.screen_size().unwrap_or(p_size);
                     let dir = device.avd.as_ref().map(|a| a.dir.clone()).ok_or_else(|| format!("{name} has no AVD folder"))?;
                     let screen = android::Screen::connect(&udid, dir, android::stream_max_width(size), console)?;
-                    Ok(Linked { screen, shape, size })
+                    Ok(Linked { screen, shape, size, device })
                 })();
                 if let Ok(mut o) = out.lock() {
                     *o = Some(linked);
@@ -698,6 +702,7 @@ fn take_connected(s: &mut State, t: f64) -> bool {
                     shape: link.shape,
                     backend: s.android_backend.clone(),
                     scene_frames: None,
+                    android: Some(link.device),
                 };
                 match c.to {
                     Some(key) => crate::popout::deliver(s, &key, p),
@@ -1571,6 +1576,7 @@ pub fn side_device(s: &State, udid: &str, (w, h): (u32, u32), shape: Shape, tint
         shape,
         backend: None,
         scene_frames: None,
+        android: None,
     })
 }
 
