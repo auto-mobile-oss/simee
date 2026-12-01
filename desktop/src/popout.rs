@@ -158,6 +158,8 @@ pub struct Hub {
     panels: Vec<(String, crate::sidebar::Popout)>,
     /// Pop-outs' framerate HUDs as they were turned on or off, by device, for the settings.
     frame_rates: Vec<(String, bool)>,
+    /// Pop-outs' "Keep the last 60 s" as it was changed, by device, for the settings ([`crate::record`]).
+    pub(crate) keep_rings: Vec<(String, bool)>,
     /// Wakes the main window for what's returned.
     main_waker: Option<Waker>,
     /// Pop-outs opened so far, for unique window keys.
@@ -405,6 +407,9 @@ pub struct Window {
     pub frame_rate: bool,
     frame_rate_synced: Option<bool>,
     pub hud: crate::hud::Hud,
+    /// Its record button and ring dot (#1053), and the device's "Keep the last 60 s" as this window knows it.
+    pub rec: crate::record::Rec,
+    keep_ring: bool,
     /// Its app, to check or uncheck View > Frame Rate (macOS's menu bar).
     #[cfg(target_os = "macos")]
     app: Option<rune::AppHandle<Window>>,
@@ -603,6 +608,7 @@ fn move_out(s: &mut State) -> bool {
         panel,
         frame_rate,
         frame_rate_synced: Some(frame_rate),
+        keep_ring: crate::record::keeping(s, &udid),
         ..Window::default()
     };
     w.debug.aim(&udid, device.info.platform == sim_core::platform::Platform::Android);
@@ -753,6 +759,36 @@ fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         }
     }
     changed
+}
+
+/// A pop-out's record button and ring dot (#1053): read from its own device while it is shown.
+fn poll_record(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
+    let device = w.device.as_ref().filter(|d| !d.stopped()).map(|d| d.info.udid.clone());
+    let on = !w.hidden;
+    let changed = w.rec.poll(on, device.as_deref(), w.keep_ring, t, tx);
+    if let Some(note) = w.rec.take_note() {
+        w.status = Some(note);
+        return true;
+    }
+    changed
+}
+
+/// A press or ⌘⌥R in a pop-out: its own device's recorder. The setting goes to the main window's
+/// settings through the hub.
+fn record_op(w: &mut Window, op: crate::record::Op) {
+    let Some(udid) = w.udid().map(str::to_owned) else { return };
+    match op {
+        crate::record::Op::Toggle => w.rec.toggle(&udid),
+        crate::record::Op::Save => w.rec.save(&udid),
+        crate::record::Op::KeepRing => {
+            w.keep_ring = !w.keep_ring;
+            w.hub.borrow_mut().keep_rings.push((udid, w.keep_ring));
+            if let Some(wake) = &w.hub.borrow().main_waker {
+                wake();
+            }
+            w.status = Some(format!("{}: {}", crate::record::KEEP_LABEL, if w.keep_ring { "on" } else { "off" }));
+        }
+    }
 }
 
 /// Every main-window poll: brings handed-back devices home and pops out a pending one once
@@ -953,6 +989,7 @@ fn setup(w: &mut Window, waker: Waker) {
     // headless scene's has nothing to list).
     if let Some(udid) = w.device.as_ref().filter(|d| !d.offline()).map(|d| d.info.udid.clone()) {
         w.debug.start(waker.clone());
+        w.rec.start(waker.clone());
         w.debug.reload(&udid);
     }
     let Some(d) = &mut w.device else { return };
@@ -1028,6 +1065,8 @@ fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let action = if is_toggle(k) {
         Action::PopIn(w.udid().unwrap_or_default().to_owned())
+    } else if crate::record::is_key(k) {
+        Action::Record(crate::record::Op::Toggle)
     } else if crate::keys::map(k) == KeyAction::Screenshot {
         Action::Screenshot
     } else {
@@ -1258,6 +1297,8 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     } else {
         screen(d)
     };
+    // The record bar centers on the stage's width as the last layout gave it.
+    let area_w = cx.layout_with("popout-area", |r| r[2].floor());
     // The device alone in its canvas (#662), with the window's sidebar beside it when open.
     let mut below = col().key("popout-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
         col()
@@ -1267,7 +1308,9 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
             .min_h(0.0)
             .child(body)
             // Its framerate HUD over the stage's corner (#667): inert.
-            .children((w.frame_rate && !d.stopped()).then(|| crate::hud::overlay(&w.hud.readout()))),
+            .children((w.frame_rate && !d.stopped()).then(|| crate::hud::overlay(&w.hud.readout())))
+            // Its record button and ring dot (#1053).
+            .children((!d.stopped()).then(|| crate::record::overlay::<Window>(&crate::record::View::of(&w.rec, w.keep_ring), area_w))),
     );
     if let Some(msg) = &w.status {
         below = below.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
@@ -1455,6 +1498,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
                     w.status = Some(msg);
                 }
             }
+            Action::Record(op) => record_op(w, op),
             action => perform_action(w, action, t, tx),
         }
     }
@@ -1486,6 +1530,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_secs_f64(secs.max(0.05)));
     }
     changed |= poll_hud(w, t, tx);
+    changed |= poll_record(w, t, tx);
     // Its sidebar goes to the settings, by device, through the main window.
     if w.synced != Some(w.panel)
         && let Some(udid) = w.udid().map(str::to_owned)
@@ -2193,6 +2238,41 @@ mod tests {
 
     /// #850: a pop-out reopened at a saved frame off its device's shape is reshaped to it at the
     /// same height; one already on its shape is kept.
+    /// #1053: a pop-out has its own record button and ring dot over its stage, for its own device,
+    /// and its "Keep the last 60 s" goes to the settings through the main window.
+    #[test]
+    fn a_pop_out_has_its_own_record_button_and_keeps_the_ring_setting_by_device() {
+        let cmd_shift_r = KeyEvent { key: Key::Command('r'), mods: Mods { cmd: true, shift: true, ..Mods::default() } };
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        for _ in 0..30 {
+            win.frame(1.0 / 60.0);
+        }
+        assert!(win.find(crate::record::BUTTON_KEY).is_some(), "the button is in the pop-out");
+        assert!(win.find(crate::record::RING_KEY).is_none(), "no ring dot while the device keeps none");
+        win.state.actions.clear();
+        win.key(cmd_shift_r);
+        win.frame(1.0 / 60.0);
+        assert!(win.state.rec.starting() || win.state.rec.status().take.is_none(), "⌘⇧R asked this window's recorder");
+        // The setting goes by device to the main window's settings.
+        win.state.actions.push(Action::Record(crate::record::Op::KeepRing));
+        win.frame(1.0 / 60.0);
+        assert!(win.find(crate::record::RING_KEY).is_some(), "asked for: the dot waits for the ring");
+        settle(&mut main);
+        assert!(crate::record::keeping(&main.state, "A1"), "saved by device");
+        assert!(!crate::record::keeping(&main.state, "B2"));
+        // Out again: on, as it was.
+        let (x, y) = win.find("popin-button").expect("pop back in");
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        settle(&mut main);
+        act(&mut main, Action::PopOut("A1".into()));
+        let again = take_window(&mut main, "A1");
+        assert!(again.state.keep_ring);
+    }
+
     #[test]
     fn a_saved_frame_off_its_shape_reopens_on_it() {
         let shape = Some((MIN_W, 848.0));
