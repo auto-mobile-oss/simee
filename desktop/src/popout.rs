@@ -1653,7 +1653,7 @@ fn perform_input(w: &mut Window, input: Input, t: f64, tx: &mut Tx) {
             d.live.iter().for_each(|l| l.touch(lx, ly, phase));
             d.screen.iter().for_each(|sc| sc.touch(x, y, phase));
         }
-        Input::Key(KeyAction::Ignore) | Input::Hover(..) | Input::Leave | Input::Edge(..) => {}
+        Input::Key(KeyAction::Ignore) | Input::Hover(..) | Input::Leave | Input::Edge(..) | Input::Companion(..) => {}
     }
 }
 

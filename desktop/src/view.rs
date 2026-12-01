@@ -704,6 +704,19 @@ fn device_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
     handled
 }
 
+/// The stage's padding round the screen, points: the band a drag from the bezel starts in.
+fn stage_inset(s: &State) -> f32 {
+    if s.selected_info().and_then(crate::controls::bezel).is_some() { crate::bezel::BAND } else { 0.0 }
+}
+
+/// What the 3D slot is told of the layout, `[inset, aspect, bleed x, bleed y]` (`scene::slot`):
+/// from it the compositor, and the pointer's rays, find where the flat screen lies in the slot.
+pub fn slot_data(s: &State) -> [f32; 4] {
+    let ((w, h), _) = s.screen_view();
+    let [across, up] = crate::scene::bleed(s);
+    [stage_inset(s), w as f32 / h.max(1) as f32, across, up]
+}
+
 /// The live screen. Pointer positions are local to the element, which has exactly the device's
 /// aspect ratio, so they map to device pixels by scaling alone.
 fn screen(s: &State) -> El {
@@ -773,7 +786,7 @@ fn screen(s: &State) -> El {
     let device = crate::camera_tool::on_device(device, &s.debug.camera, s.dark);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();
     let bezel = s.selected_info().and_then(crate::controls::bezel).is_some();
-    let inset = if bezel { crate::bezel::BAND } else { 0.0 };
+    let inset = stage_inset(s);
     // A drag from just outside the screen comes in from its edge (`crate::bezel`).
     let stage = match bezel {
         true => stage.key("device-bezel").on_layout(|s: &mut State, r: [f32; 4]| s.bezel.stage = r).on_drag(

@@ -94,6 +94,21 @@ impl Live {
         let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
         let target = Target::of(carplay, self.shared.screen_id.load(Ordering::Relaxed));
         let routed = self.route.lock().map(|mut r| r.route(target, at, phase)).unwrap_or_default();
+        self.send_touches(hid, routed);
+    }
+
+    /// Sends a touch at a point given in the CarPlay display's own pixels, whichever screen the
+    /// window shows: a head unit drawn beside the iPhone in the 3D view (#506, #1220) is that
+    /// display, and a tap on it is a touch on it.
+    pub fn carplay_touch(&self, x: f32, y: f32, phase: Phase) {
+        let Some(hid) = &self.hid else { return };
+        let size = Size::new(f64::from(sim_core::carplay::WIDTH), f64::from(sim_core::carplay::HEIGHT));
+        let at = size.normalize(Point::new(f64::from(x), f64::from(y)));
+        let routed = self.route.lock().map(|mut r| r.route(Target::CarPlay, at, phase)).unwrap_or_default();
+        self.send_touches(hid, routed);
+    }
+
+    fn send_touches(&self, hid: &Hid, routed: Vec<(Target, Point, Phase)>) {
         for (target, at, phase) in routed {
             let sent = match target {
                 Target::CarPlay => hid.carplay_touch(at, phase),
