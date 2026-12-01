@@ -408,6 +408,24 @@ fn a_cleanup_run_respects_a_clients_device_limit() {
     assert!(matches!(open.check(&TwoSets, "agent", "tooling_cleanup", &bulk), Verdict::Confirm(..)));
 }
 
+/// An iOS cleanup names no device, so a client limited to some devices can't run one; an open
+/// client is told what goes (runtimes and caches), not the SDK's text.
+#[test]
+fn an_ios_cleanup_run_is_refused_for_a_limited_client_and_described_for_others() {
+    let limited = Safety::new(Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy"), None);
+    let run = json!({"platform": "ios", "dry_run": false, "plan_token": "0123456789abcdef"});
+    match limited.check(&TwoSets, "agent", "tooling_cleanup", &run) {
+        Verdict::Refuse(why) => assert!(why.contains("platform: ios"), "{why}"),
+        _ => panic!("an iOS cleanup run must be refused for a limited client"),
+    }
+    let plan = json!({"platform": "ios"});
+    assert!(matches!(limited.check(&TwoSets, "agent", "tooling_cleanup", &plan), Verdict::Go(_)), "a plan only reads");
+    let Verdict::Confirm(c, _) = Safety::default().check(&TwoSets, "agent", "tooling_cleanup", &run) else {
+        panic!("a run must be confirmed")
+    };
+    assert!(c.message.contains("runtimes") && c.message.contains("caches") && !c.message.contains("from the SDK"), "{}", c.message);
+}
+
 /// The performance store's deletions (#727): a record and its artifact, and a retention that drops
 /// history (`records_gb: 0` deletes every record) confirm for every client, with no device named.
 #[test]

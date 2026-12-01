@@ -649,6 +649,9 @@ impl Engine {
             self.wire.rx.push_back(syn);
             return;
         };
+        // The guest's socket exists from this SYN on, whether or not the host's connect succeeds.
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        self.cfg.flows.lock().unwrap_or_else(|p| p.into_inner()).opened_tcp(key.0, key.1, ms);
         match host::connect(to) {
             Ok((stream, true)) => self.accept_tcp(key, stream, syn),
             Ok((stream, false)) => {

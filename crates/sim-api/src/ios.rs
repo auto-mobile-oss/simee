@@ -4291,6 +4291,9 @@ mod tests {
         "tooling_check",
         "tooling_cleanup",
         "admission_check",
+        // The 3D view's scene: state of this process (#156).
+        "scene_get",
+        "scene_set",
         // The farm's ceiling: a file on the host (#207).
         "farm_ceiling",
         // The performance store: files on the host, keyed by device id (#664).

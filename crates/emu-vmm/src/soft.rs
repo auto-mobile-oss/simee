@@ -207,6 +207,8 @@ pub struct Config {
     pub gps: Arc<pipe::gps::Gps>,
     pub telephony: Arc<crate::telephony::Telephony>,
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
+    /// When each TCP connection through the guest's NAT started: the console's `network flows`.
+    pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     pub car: Option<Arc<pipe::car::Car>>,
     pub xr: Option<Arc<pipe::xr::Xr>>,
     /// Touchscreen size; enables the touchscreen, keyboard and rotary devices.
@@ -572,7 +574,7 @@ fn net(cfg: &Config) -> Box<dyn virtio::net::Backend> {
     if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
         return Box::new(virtio::net::LinkOnly);
     }
-    match crate::net::Nat::new(crate::net::Config { network: cfg.network.clone(), ..Default::default() }) {
+    match crate::net::Nat::new(crate::net::Config { network: cfg.network.clone(), flows: cfg.nat_flows.clone(), ..Default::default() }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: net: no NAT ({e}); the network is link only");
@@ -585,6 +587,20 @@ struct GpuParts {
     device: Box<dyn virtio::VirtioDevice>,
     channel: vhost_user::BackendChannel,
     renderer: Arc<emu_gfxstream::Renderer>,
+}
+
+/// The renderer features software mode turns on, the guest's Vulkan capped at stock's 1.3.0, then
+/// `extra` (`EMU_RENDERER_FEATURES`) last so its entries override, as `machine.rs` does.
+fn software_features(extra: Option<&str>) -> String {
+    let mut features = format!(
+        "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled,{}",
+        emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION
+    );
+    if let Some(extra) = extra.filter(|e| !e.is_empty()) {
+        features.push(',');
+        features.push_str(extra);
+    }
+    features
 }
 
 /// The renderer on software Vulkan, Vulkan only, with blobs it can export (QEMU maps them into the
@@ -611,7 +627,8 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         fences(f);
         ticker.poke();
     });
-    let features = "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled";
+    let features = software_features(std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
+    let features = features.as_str();
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(spec.width, spec.height, rflags, Some(features), spec.verbose, on_fence)?;
     let translate: emu_gfxstream::DmaTranslator = Box::new(move |gpa| {
@@ -638,6 +655,15 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_features_cap_vulkan_and_take_overrides_last() {
+        let base = software_features(None);
+        assert!(base.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{base}");
+        assert_eq!(software_features(Some("")), base);
+        let lifted = software_features(Some("GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"));
+        assert!(lifted.starts_with(&base) && lifted.ends_with(",GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"), "{lifted}");
+    }
 
     fn disks() -> Vec<DiskSpec> {
         ["system", "cache", "userdata", "metadata", "vendor"]

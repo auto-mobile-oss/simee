@@ -229,7 +229,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
-| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `tooling_inventory`, `tooling_check`, `tooling_policy`, `tooling_pin`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup` |
+| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `tooling_inventory`, `tooling_check`, `tooling_policy`, `tooling_pin`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup` |
 | `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines` |
 | `record` | `record_start`, `record_stop`, `record_status`, `record_mark`, `recordings`, `recording`, `recording_events`, `recording_frame`, `recording_export`, `recording_delete` |
 | `all` | Every tool |
@@ -258,7 +258,7 @@ reverse):
 
 | Tools | Platforms |
 | --- | --- |
-| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `screenshot`, `contrast_check`, `tap`, `swipe`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
+| `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `form_factors`, `devices`, `runtimes`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `clone`, `shutdown`, `screen`, `screenshot`, `contrast_check`, `tap`, `swipe`, `touch`, `button`, `type`, `key`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `location`, `info`, `rotate`, `rotary`, `stylus`, `processes`, `kill`, `exec`, `settle`, `profile`, `device_types`, `device_view` | Android, iOS |
 | `console`, `xr`, `vehicle`, `touchpad`, `select` | Android |
 | `fold` | Android, iOS (iOS: the iPhone Duo, through SpringBoard's display tool: a sweep with the real device's hand-fold timing and continuous profile by default, or `motion: "hand"` to replay SpringBoard's hand recording; or `continuous: true` with `angle`, through the runtime's hinge relay as Xcode's slider, returning at once) |
 | `battery`, `cellular`, `phone_call`, `sms`, `sensor`, `shake` | Android (the emulator console's `power`, `gsm`, `sms send` and `sensor`, typed and read back; a shake swings the accelerometer and restores it) |
@@ -307,6 +307,8 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://device-types` | iOS device types |
 | `simee://form-factors` | The form-factor matrix, with inputs or why one is unsupported |
 | `simee://camera/sources` | Every source a device camera can link to, and the host's camera permission (`camera_sources`) |
+| `simee://links` | Every device link with its kind, members and state, derived when read (`links`) |
+| `simee://devices/{device}/links` | The links the device is in (`links` with `device`); a subscription says when one goes `active`, `pending` or `broken` |
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |
 | `simee://devices/{device}/screenshot` | The screen now, a PNG at the device's own size (a booted device) |
@@ -327,11 +329,12 @@ them. Each is percent-encoded as one path segment. `simee://device/{device}…` 
 `simee://devices/{device}…`, and a subscription is announced under the spelling the client gave.
 A resource is served only when the server serves the tool it reads through (`processes` is the
 `debug` toolset's, `prefs_read` the `prefs` toolset's, `runtimes`, `device_types` and
-`form_factors` the `lifecycle` toolset's, `camera_sources` the `camera` toolset's): a client of the
+`form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
+toolset's, `camera_sources` the `camera` toolset's): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
 toolset has it. `resources/list` includes each device's resources that apply to it (screens for a booted device,
 logs and processes for a booted iOS one, apps for an iOS one), and `resources/templates/list` all
-eight templates. Preferences are templates only, since every app has some. Android has no log or
+nine templates. Preferences are templates only, since every app has some. Android has no log or
 process resource (its console is the `console` tool) and no preferences yet (they answer as
 not found, like the tools' "not yet available"). A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier

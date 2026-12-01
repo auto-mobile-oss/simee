@@ -85,6 +85,8 @@ options:
                     An AVD's hw.gpu.mode (guest, software, lavapipe, ...) applies when -gpu
                     isn't given; the flag wins.
   -no-audio         the sound card stays silent and no host audio device is opened (-audio none)
+  -grpc <port>      serve the gRPC service (audio only) on <port>; off without it, unless
+                    SIMEE_EMU_GRPC=1 (the first free port from 8554) or =<port>
   -allow-host-audio the guest records from the host's default microphone (otherwise silence)
   -netspeed S       initial network speed: gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo, 5g,
                     full (default), <kbps> or <up>:<down>; `network status` reports it, traffic
@@ -127,7 +129,6 @@ const SOFTWARE_MODE: bool = cfg!(soft);
 /// Flags that take a value and that we don't act on (yet).
 const IGNORED_WITH_VALUE: &[&str] = &[
     "ports",
-    "grpc",
     "packet-streamer-endpoint",
     "feature",
     "virtualscene-poster",
@@ -191,6 +192,8 @@ pub struct Opts {
     pub no_audio: bool,
     /// `-allow-host-audio`: the sound card records from the host's microphone.
     pub allow_host_audio: bool,
+    /// `-grpc PORT`: the gRPC service's port (else the first free one from 8554).
+    pub grpc: Option<u16>,
     /// `-gpu MODE`: `off`/`none` disables host rendering; anything else uses gfxstream.
     pub gpu: Option<String>,
     /// `-gpu metal`: the host renderer (`gpu` is `host`), with the Metal present path on.
@@ -295,6 +298,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "sensors-on-change" => o.sensors_on_change = true,
             "no-audio" => o.no_audio = true,
             "allow-host-audio" => o.allow_host_audio = true,
+            "grpc" => o.grpc = Some(value(flag)?.parse()?),
             // `-audio BACKEND`: QEMU's audio driver; only `none` means anything here.
             "audio" => o.no_audio |= value(flag)? == "none",
             "gpu" => {
@@ -512,7 +516,8 @@ mod tests {
         assert!(d.debug_boot && d.ignored.is_empty());
         assert_eq!(d.port, Some(5570), "-debug-boot takes no value");
         assert_eq!(o.gpu.as_deref(), Some("swiftshader_indirect"));
-        assert!(o.ignored.iter().any(|i| i == "-grpc 8554"));
+        assert_eq!(o.grpc, Some(8554));
+        assert!(!o.ignored.iter().any(|i| i.starts_with("-grpc")), "{:?}", o.ignored);
     }
 
     #[test]

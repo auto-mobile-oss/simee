@@ -17,6 +17,7 @@
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
 
+pub(crate) mod events;
 mod export;
 #[cfg(test)]
 mod export_plan_tests;
@@ -99,6 +100,7 @@ pub(crate) fn stop_all() {
     }
 }
 
+pub use events::{as_source, note_input};
 pub(crate) use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
 
 /// Hands a line this process saw (an event, a flow) to whoever records `device`: this process's
@@ -285,6 +287,8 @@ pub(crate) struct Recorders {
     /// Who owns a device that this process doesn't, for the events it feeds.
     owners: OwnerCache,
     feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
+    /// Whether a recorder exists, remembered for a moment, with its epoch: see `any_recorder`.
+    seen: std::sync::atomic::AtomicU64,
 }
 
 /// A device this process owns.
@@ -360,6 +364,7 @@ impl Recorders {
             owned: Mutex::default(),
             owners: OwnerCache::new(OWNER_TTL),
             feeders: Mutex::default(),
+            seen: Default::default(),
         })
     }
 
@@ -446,6 +451,7 @@ impl Recorders {
         let server =
             owner::serve(&guard.info().socket, handler).map_err(|e| format!("recorder owner: {}: {e}", guard.info().socket.display()))?;
         self.owned().insert(device.to_owned(), Owned { _guard: guard, _server: server, busy: 0 });
+        self.recorder_started();
         Ok(())
     }
 

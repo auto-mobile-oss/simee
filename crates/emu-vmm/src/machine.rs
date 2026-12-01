@@ -164,10 +164,12 @@ fn settle_renderer() {}
 
 /// The renderer features emu turns on (see [`init_renderer`]), with VulkanVirtualQueue when
 /// `virtual_queue` ([`GpuSpec::virtual_queue`]), without the virtio-gpu extensions for a
-/// [`GpuSpec::pipe_gles`] guest, then `extra` overrides.
+/// [`GpuSpec::pipe_gles`] guest, the guest's Vulkan capped at stock's 1.3.0
+/// ([`emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION`]), then `extra` overrides.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn renderer_features(virtual_queue: bool, pipe_gles: bool, extra: Option<&str>) -> String {
-    let mut features = String::from("RefCountPipe:enabled,GlDirectMem:enabled");
+    let mut features = String::from("RefCountPipe:enabled,GlDirectMem:enabled,");
+    features.push_str(emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION);
     if virtual_queue {
         features.push_str(",VulkanVirtualQueue:enabled");
     }
@@ -374,6 +376,8 @@ pub struct MachineConfig {
     pub telephony: Arc<telephony::Telephony>,
     /// The console's network conditions: the guest's NAT shapes its traffic by them, live.
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
+    /// When each TCP connection through the guest's NATs started: the console's `network flows`.
+    pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
     /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
@@ -387,6 +391,8 @@ pub struct MachineConfig {
     pub sound: Option<crate::audio::Options>,
     /// The tap on the card's playback (console `audio capture`).
     pub sound_tap: Arc<crate::audio::tap::Tap>,
+    /// Audio injected into the card's capture (gRPC `injectAudio`).
+    pub sound_inject: Arc<crate::audio::inject::Inject>,
     /// Touchscreen size; enables the virtio-input touchscreen, keyboard and rotary devices.
     pub input: Option<(u32, u32)>,
     /// With `input`: a multi-touch screen (false for `hw.screen=no-touch`, TV's).
@@ -673,14 +679,19 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let net: Box<dyn virtio::net::Backend> = if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
         Box::new(virtio::net::LinkOnly)
     } else {
-        nat(&cfg.network, cfg.wifi, "net", "the network is link only")
+        nat(&cfg.network, &cfg.nat_flows, cfg.wifi, "net", "the network is link only")
     };
     slots[slots::NET as usize] = Some(Box::new(virtio::net::Net::new(net)));
     // Wi-Fi: the radio, its access point and the AP's own NAT, which gets the Wi-Fi network's
     // address (10.0.2.16, from the AP's DHCP) on the same 10.0.2.0/24 as eth0's.
     if cfg.wifi {
-        slots[slots::WIFI as usize] =
-            Some(Box::new(virtio::wifi::Wifi::new(nat(&cfg.network, true, "wifi", "wlan0 associates but reaches nothing"))));
+        slots[slots::WIFI as usize] = Some(Box::new(virtio::wifi::Wifi::new(nat(
+            &cfg.network,
+            &cfg.nat_flows,
+            true,
+            "wifi",
+            "wlan0 associates but reaches nothing",
+        ))));
     }
     // The segment's NIC, a second virtio-net: no NAT, no gateway, only the other members.
     if let Some(spec) = &cfg.net_segment {
@@ -693,7 +704,8 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         }
     }
     if let Some(opts) = cfg.sound {
-        slots[slots::SOUND as usize] = Some(Box::new(virtio::snd::Snd::with_tap(opts, cfg.sound_tap.clone())));
+        slots[slots::SOUND as usize] =
+            Some(Box::new(virtio::snd::Snd::with_tap(opts, cfg.sound_tap.clone()).with_inject(cfg.sound_inject.clone())));
     }
     #[cfg(target_os = "macos")]
     let (dma_renderer, gpu_renderer) =
@@ -1035,10 +1047,16 @@ fn hold_then_blank(display: &dyn crate::display::DisplaySink, hold: Option<(&cra
 }
 
 /// A NAT for one of the guest's networks, sharing the console's conditions; link only if it
-/// can't start. With Wi-Fi there are two, each taking half the flows one would.
-fn nat(network: &Arc<Mutex<sim_core::network::Conditions>>, wifi: bool, what: &str, fallback: &str) -> Box<dyn virtio::net::Backend> {
+/// can't start, recording its connections' starts in `flows`. With Wi-Fi there are two, each taking half the flows one would.
+fn nat(
+    network: &Arc<Mutex<sim_core::network::Conditions>>,
+    flows: &Arc<Mutex<sim_core::network::NatFlows>>,
+    wifi: bool,
+    what: &str,
+    fallback: &str,
+) -> Box<dyn virtio::net::Backend> {
     let limits = crate::net::Limits::shared(if wifi { 2 } else { 1 });
-    match crate::net::Nat::new(crate::net::Config { network: network.clone(), limits, ..Default::default() }) {
+    match crate::net::Nat::new(crate::net::Config { network: network.clone(), flows: flows.clone(), limits, ..Default::default() }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: {what}: no NAT ({e}); {fallback}");
@@ -1123,6 +1141,18 @@ mod tests {
         assert!(has(&one, "RefCountPipe:enabled") && !one.contains("VulkanVirtualQueue"), "{one}");
         // Overrides come last, so they win.
         assert!(renderer_features(true, false, Some("VulkanVirtualQueue:disabled")).ends_with(",VulkanVirtualQueue:disabled"));
+    }
+
+    #[test]
+    fn every_guest_sees_vulkan_1_3_as_on_stock() {
+        // Stock 37.2.13 caps every image's Vulkan at 1.3.0 (#1211); an override still wins.
+        for (queue, pipe) in [(true, false), (false, false), (false, true)] {
+            let f = renderer_features(queue, pipe, None);
+            assert!(f.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{f}");
+        }
+        let lifted = renderer_features(true, false, Some("GuestVulkanMaxApiVersion:1.4.0"));
+        let caps: Vec<&str> = lifted.split(',').filter(|x| x.starts_with("GuestVulkanMaxApiVersion:")).collect();
+        assert_eq!(caps.last(), Some(&"GuestVulkanMaxApiVersion:1.4.0"), "{lifted}");
     }
 
     #[test]

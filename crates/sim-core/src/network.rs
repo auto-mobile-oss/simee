@@ -8,6 +8,9 @@
 //! Packet loss is simee's own: stock's console has no command for it. `network loss
 //! <percent>|<up>:<down>|none` sets it, and `network status` adds a line for each direction
 //! while any is set (with none, the report is stock's byte for byte).
+//!
+//! [`NatFlows`] is simee's too: when each TCP connection through emu's NAT started, which
+//! `network flows` reports.
 
 /// A `network speed` preset: its name, stock's display name, and upload/download in bits/s.
 /// `0` means no limit.
@@ -241,9 +244,115 @@ impl Conditions {
     }
 }
 
+/// When each TCP connection the guest opened through emu's NAT started: the host's clock (unix
+/// milliseconds) when the guest's SYN that started the NAT's flow arrived, by the guest's ends as
+/// it addressed them. Read by simee's `network flows` console command (stock has none), so
+/// `connections` can say when an Android socket was opened: the guest kernel itself keeps no such
+/// time (sockfs leaves inode times 0; tcp_info and `/proc/net/tcp` have none).
+///
+/// A flow isn't removed when it closes, so a guest socket that outlives it (TIME_WAIT, or one
+/// the host side dropped) still has its time; a new SYN with the same ends is a new connection
+/// and replaces it, and past [`NatFlows::CAP`] entries the oldest go.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NatFlows {
+    tcp: std::collections::HashMap<(std::net::SocketAddrV4, std::net::SocketAddrV4), u64>,
+}
+
+/// One line of [`NatFlows::report`]: a TCP connection the guest opened, its ends as the guest
+/// addressed them, and when (unix ms on the host's clock).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NatFlow {
+    pub local: std::net::SocketAddrV4,
+    pub remote: std::net::SocketAddrV4,
+    pub opened_ms: u64,
+}
+
+impl NatFlows {
+    /// The most connections remembered: twice the most two NATs (eth0's and Wi-Fi's) hold open.
+    pub const CAP: usize = 4096;
+
+    /// The guest at `local` sent the SYN that started a flow to `remote` at `opened_ms`.
+    pub fn opened_tcp(&mut self, local: std::net::SocketAddrV4, remote: std::net::SocketAddrV4, opened_ms: u64) {
+        self.tcp.insert((local, remote), opened_ms);
+        if self.tcp.len() > Self::CAP {
+            // Down to three quarters at once, so the sort runs once per CAP / 4 new flows.
+            let mut times: Vec<u64> = self.tcp.values().copied().collect();
+            times.sort_unstable();
+            let cut = times[self.tcp.len() - Self::CAP * 3 / 4];
+            self.tcp.retain(|_, t| *t >= cut);
+        }
+    }
+
+    /// The flows, oldest first, as `network flows` prints them: `tcp <local> <remote> <opened_ms>`
+    /// a line.
+    pub fn report(&self) -> String {
+        let mut rows: Vec<(&(std::net::SocketAddrV4, std::net::SocketAddrV4), &u64)> = self.tcp.iter().collect();
+        rows.sort_by_key(|(ends, t)| (**t, **ends));
+        rows.iter().map(|((l, r), t)| format!("tcp {l} {r} {t}")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The flows in a [`NatFlows::report`]; lines that aren't one (the console's `OK`) are skipped.
+    pub fn parse(report: &str) -> Vec<NatFlow> {
+        report
+            .lines()
+            .filter_map(|line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+                ["tcp", local, remote, ms] => {
+                    Some(NatFlow { local: local.parse().ok()?, remote: remote.parse().ok()?, opened_ms: ms.parse().ok()? })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn end(s: &str) -> std::net::SocketAddrV4 {
+        s.parse().expect("an address")
+    }
+
+    #[test]
+    fn nat_flows_report_oldest_first_and_parse_back() {
+        let mut f = NatFlows::default();
+        assert_eq!(f.report(), "");
+        f.opened_tcp(end("10.0.2.15:43210"), end("142.250.1.1:443"), 1_796_000_000_500);
+        f.opened_tcp(end("10.0.2.15:43000"), end("10.0.2.2:8080"), 1_796_000_000_100);
+        let report = f.report();
+        assert_eq!(report, "tcp 10.0.2.15:43000 10.0.2.2:8080 1796000000100\ntcp 10.0.2.15:43210 142.250.1.1:443 1796000000500");
+        // The console's reply, with its CRs and OK.
+        let parsed = NatFlows::parse(&format!("{}\r\nOK", report.replace('\n', "\r\n")));
+        assert_eq!(
+            parsed,
+            [
+                NatFlow { local: end("10.0.2.15:43000"), remote: end("10.0.2.2:8080"), opened_ms: 1_796_000_000_100 },
+                NatFlow { local: end("10.0.2.15:43210"), remote: end("142.250.1.1:443"), opened_ms: 1_796_000_000_500 },
+            ]
+        );
+        assert_eq!(NatFlows::parse("KO: bad sub-command\ntcp nonsense 1 2\nudp 1.2.3.4:1 5.6.7.8:2 3"), []);
+    }
+
+    #[test]
+    fn a_new_syn_with_the_same_ends_replaces_the_old_connection() {
+        let mut f = NatFlows::default();
+        f.opened_tcp(end("10.0.2.15:5000"), end("1.1.1.1:443"), 10);
+        f.opened_tcp(end("10.0.2.15:5000"), end("1.1.1.1:443"), 20);
+        assert_eq!(f.report(), "tcp 10.0.2.15:5000 1.1.1.1:443 20");
+    }
+
+    #[test]
+    fn past_the_cap_the_oldest_flows_go() {
+        let mut f = NatFlows::default();
+        for i in 0..=NatFlows::CAP {
+            let port = u16::try_from(1000 + i).expect("a port");
+            f.opened_tcp(std::net::SocketAddrV4::new(std::net::Ipv4Addr::new(10, 0, 2, 15), port), end("1.1.1.1:443"), i as u64);
+        }
+        let kept = NatFlows::parse(&f.report());
+        assert_eq!(kept.len(), NatFlows::CAP * 3 / 4);
+        assert_eq!(kept.last().map(|k| k.opened_ms), Some(NatFlows::CAP as u64), "the newest stays");
+        assert_eq!(kept.first().map(|k| k.opened_ms), Some((NatFlows::CAP / 4 + 1) as u64));
+    }
 
     fn speed(arg: &str) -> Option<(f64, f64)> {
         let mut c = Conditions::default();
