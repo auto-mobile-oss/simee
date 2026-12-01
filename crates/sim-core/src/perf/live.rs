@@ -58,21 +58,27 @@ impl Head {
         self.series.values().filter_map(|q| q.back().map(|&(t, _)| t)).max()
     }
 
-    /// The raw samples in `(to - window_ms, to]`, as a check's series.
-    fn window(&self, to: i64, window_ms: i64) -> super::budget::Series {
-        self.series
-            .iter()
-            .map(|(m, q)| {
-                let pts: Vec<Agg> = q.iter().filter(|&&(t, _)| t > to - window_ms && t <= to).map(|&(t, v)| Agg::sample(t, v)).collect();
-                (m.clone(), (pts, true))
-            })
-            .collect()
+    /// The raw samples in `(to - window_ms, to]` of the metrics `rules` name, as a check's series.
+    /// Each queue is time-ordered, so the window's ends are found by binary search.
+    fn window(&self, rules: &[Rule], to: i64, window_ms: i64) -> super::budget::Series {
+        let mut out = super::budget::Series::new();
+        for rule in rules {
+            if out.contains_key(&rule.metric) {
+                continue;
+            }
+            let Some(q) = self.series.get(&rule.metric) else { continue };
+            let lo = q.partition_point(|&(t, _)| t <= to - window_ms);
+            let hi = q.partition_point(|&(t, _)| t <= to);
+            let pts: Vec<Agg> = q.range(lo..hi).map(|&(t, v)| Agg::sample(t, v)).collect();
+            out.insert(rule.metric.clone(), (pts, true));
+        }
+        out
     }
 
     /// The rules held to the newest `window_ms` of the head.
     pub fn report(&self, rules: &[Rule], window_ms: i64, fail_on: FailOn, at: Against<'_>) -> Report {
         let to = self.newest().unwrap_or(at.now);
-        check(rules, &self.window(to, window_ms), at, fail_on)
+        check(rules, &self.window(rules, to, window_ms), at, fail_on)
     }
 
     /// The spans where a rule was breached: the window slid along the head in `step_ms` steps,
@@ -87,7 +93,7 @@ impl Head {
         let mut end = first + window_ms;
         loop {
             let end_t = end.min(newest);
-            let series = self.window(end_t, window_ms);
+            let series = self.window(rules, end_t, window_ms);
             for (i, rule) in rules.iter().enumerate() {
                 let o = evaluate(rule, &series, at);
                 if matches!(o.verdict, Verdict::Warn | Verdict::Fail) {
@@ -185,8 +191,34 @@ mod tests {
         let rules = [parse_rule("frames.fps p50 >= 55").expect("rule")];
         let h = head();
         let live = h.report(&rules, 30_000, FailOn::Error, at());
-        let series = h.window(59_000, 30_000);
+        // Built by hand, not through the head: the 30 s ending at 59 s hold seconds 30..=59,
+        // ten samples of 40 and twenty of 60.
+        let by_hand: Vec<Agg> = (30..60).map(|s| Agg::sample(s * 1000, if s < 40 { 40.0 } else { 60.0 })).collect();
+        let series = super::super::budget::Series::from([("frames.fps".to_owned(), (by_hand, true))]);
         assert_eq!(live, check(&rules, &series, at(), FailOn::Error));
+        assert_eq!(live.results[0].value, Some(60.0));
+        assert!(live.passed);
+        // The 15 s ending at 44 s hold seconds 30..=44: ten of 40, five of 60.
+        let mut mid = h.clone();
+        mid.series.get_mut("frames.fps").expect("fps").retain(|&(t, _)| t <= 44_000);
+        let r = mid.report(&rules, 15_000, FailOn::Error, at());
+        assert_eq!(r.results[0].value, Some(40.0));
+        assert_eq!(r.verdict, Verdict::Fail);
+    }
+
+    #[test]
+    fn a_window_holds_only_the_rules_metrics_and_the_half_open_range() {
+        let rules = [parse_rule("frames.fps p50 >= 55").expect("rule")];
+        let mut h = head();
+        for s in 0..60 {
+            h.push("cpu.total", s * 1000, 1.0);
+        }
+        let w = h.window(&rules, 59_000, 10_000);
+        assert_eq!(w.keys().collect::<Vec<_>>(), ["frames.fps"]);
+        let ts: Vec<i64> = w["frames.fps"].0.iter().map(|a| a.t).collect();
+        assert_eq!(ts.first(), Some(&50_000));
+        assert_eq!(ts.last(), Some(&59_000));
+        assert_eq!(ts.len(), 10);
     }
 
     #[test]
