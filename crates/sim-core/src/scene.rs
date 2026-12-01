@@ -14,13 +14,26 @@ use serde_json::{Value, json};
 pub const PITCH_LIMIT_DEG: f32 = 80.0;
 /// Zoom, stops (powers of two) either side of the framing.
 pub const ZOOM_LIMIT: f32 = 2.0;
-/// How far a pan may take the body off the framing's centre: slot heights at zoom 0, vertically
-/// (half the slot: the body's centre stays on screen) and horizontally (a wide slot allows more).
-pub const PAN_LIMIT: [f32; 2] = [1.0, 0.5];
+/// How far a pan may take the body off the framing's centre vertically: slot heights at zoom 0
+/// (half the slot: the body's centre stays on screen).
+pub const PAN_LIMIT_Y: f32 = 0.5;
+/// The farthest a pan goes horizontally, whatever the slot.
+pub const PAN_X_MAX: f32 = 2.0;
+/// The scene's pan limits (x, y): what any slot can reach.
+pub const PAN_LIMIT: [f32; 2] = [PAN_X_MAX, PAN_LIMIT_Y];
+
+/// How far a pan may go horizontally in a slot of `aspect` (width over height): wider across a
+/// wide slot, up to [`PAN_X_MAX`]. The camera clamps by this, so the scene never clamps it again.
+pub fn pan_x_limit(aspect: f32) -> f32 {
+    (PAN_LIMIT_Y * aspect.max(1.0)).min(PAN_X_MAX)
+}
 /// The longest a change may take, milliseconds.
 pub const MAX_DURATION_MS: u32 = 10_000;
-/// Devices the scene remembers a turn for: a turned device is kept, an upright one is not.
+/// Devices the scene remembers a turn for: a turned device is kept, an upright one is not. A
+/// full table drops the one set longest ago, so a real device always fits.
 pub const MAX_TURNS: usize = 256;
+/// The longest device id a turn is kept for.
+pub const MAX_ID_LEN: usize = 128;
 
 /// The saved views, by name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -178,6 +191,8 @@ pub struct Scene {
     pub camera: CameraPose,
     /// By device id; a device not here is upright.
     pub turns: BTreeMap<String, Turn>,
+    /// The revision each turn was last set at: what a full table drops by.
+    set_at: BTreeMap<String, u64>,
     /// How long the last change should take to show, milliseconds.
     pub duration_ms: Option<u32>,
     pub revision: u64,
@@ -197,6 +212,11 @@ impl Scene {
         if (e.flip.is_some() || e.spin.is_some()) && e.device.as_deref().is_none_or(|d| d.trim().is_empty()) {
             return Err("`flip` and `spin` are for one device: say which one".into());
         }
+        if let Some(d) = e.device.as_deref().filter(|_| e.flip.is_some() || e.spin.is_some())
+            && (d.len() > MAX_ID_LEN || d.chars().any(char::is_control))
+        {
+            return Err(format!("a device id is at most {MAX_ID_LEN} characters, with no control characters"));
+        }
         if e.duration_ms.is_some_and(|d| d > MAX_DURATION_MS) {
             return Err(format!("duration_ms is at most {MAX_DURATION_MS}"));
         }
@@ -214,10 +234,17 @@ impl Scene {
             turn.spin = e.spin.map_or(turn.spin, |q| q.rem_euclid(4) as u8);
             if turn.is_upright() {
                 next.turns.remove(device);
-            } else if next.turns.contains_key(device) || next.turns.len() < MAX_TURNS {
-                next.turns.insert(device.to_owned(), turn);
+                next.set_at.remove(device);
             } else {
-                return Err(format!("the scene keeps turns for at most {MAX_TURNS} devices"));
+                if !next.turns.contains_key(device)
+                    && next.turns.len() >= MAX_TURNS
+                    && let Some(oldest) = next.set_at.iter().min_by_key(|(_, at)| **at).map(|(d, _)| d.clone())
+                {
+                    next.turns.remove(&oldest);
+                    next.set_at.remove(&oldest);
+                }
+                next.turns.insert(device.to_owned(), turn);
+                next.set_at.insert(device.to_owned(), self.revision + 1);
             }
         }
         if next.camera != self.camera || next.turns != self.turns {
@@ -332,13 +359,38 @@ mod tests {
     }
 
     #[test]
-    fn the_turns_are_bounded() {
+    fn the_turns_are_bounded_and_a_real_device_always_fits() {
         let mut s = Scene::default();
-        for i in 0..MAX_TURNS {
-            s.apply(&Edit { device: Some(format!("d{i}")), flip: Some(true), ..edit() }).expect("apply");
+        for i in 0..MAX_TURNS + 50 {
+            s.apply(&Edit { device: Some(format!("made-up-{i}")), flip: Some(true), ..edit() }).expect("apply");
         }
-        assert!(s.apply(&Edit { device: Some("extra".into()), flip: Some(true), ..edit() }).is_err());
-        s.apply(&Edit { device: Some("d0".into()), spin: Some(1), ..edit() }).expect("a known device still turns");
+        assert_eq!(s.turns.len(), MAX_TURNS);
+        s.apply(&Edit { device: Some("real".into()), flip: Some(true), ..edit() }).expect("a full table doesn't refuse a device");
+        assert!(s.turn("real").flipped);
+        assert!(s.turn("made-up-0").is_upright() && s.turn("made-up-305").flipped, "the longest-set went, the latest stayed");
+        s.apply(&Edit { device: Some("made-up-60".into()), spin: Some(1), ..edit() }).expect("set again: now the newest");
+        s.apply(&Edit { device: Some("real2".into()), flip: Some(true), ..edit() }).expect("apply");
+        assert!(s.turn("made-up-60").spin == 1, "a device set again isn't the oldest");
+    }
+
+    #[test]
+    fn a_device_id_is_checked() {
+        let mut s = Scene::default();
+        for bad in ["x".repeat(MAX_ID_LEN + 1), "a\nb".to_owned()] {
+            assert!(s.apply(&Edit { device: Some(bad), flip: Some(true), ..edit() }).is_err());
+        }
+        assert!(s.turns.is_empty());
+    }
+
+    #[test]
+    fn the_pan_limit_is_the_slots_up_to_a_ceiling() {
+        assert_eq!(pan_x_limit(1.0), PAN_LIMIT_Y);
+        assert_eq!(pan_x_limit(0.3), PAN_LIMIT_Y, "a tall slot has no more than the square one");
+        assert_eq!(pan_x_limit(3.0), 1.5);
+        assert_eq!(pan_x_limit(40.0), PAN_X_MAX);
+        let mut s = Scene::default();
+        s.apply(&Edit { pan_x: Some(pan_x_limit(40.0)), ..edit() }).expect("apply");
+        assert_eq!(s.camera.pan[0], pan_x_limit(40.0), "the widest slot's pan survives the scene's clamp");
     }
 
     #[test]

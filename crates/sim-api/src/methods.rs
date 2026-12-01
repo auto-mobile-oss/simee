@@ -234,11 +234,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, udid?, flip?, spin?, duration_ms?, reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, duration_ms?, reset?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
-         zoom ±2 stops, pan_y ±0.5, pan_x ±1). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
+         zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
          `one_to_one` override it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
-         the device `udid` names. `duration_ms` (at most 10000) asks the desktop to take that long to get there; `reset` returns \
+         the device `device` names (`udid` is accepted too). `duration_ms` (at most 10000) asks the desktop to take that long to get there; `reset` returns \
          the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The \
          desktop follows the scene, and its own drags and keys write back to it",
     ),

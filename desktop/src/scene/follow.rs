@@ -4,6 +4,7 @@
 //! (the scene is a value); [`Follow::poll`] is the one place that reads and writes the
 //! process's scene, and only in a window that serves the API.
 
+use sim_api::scene::Refused;
 use sim_core::scene::{CameraPose, Edit, Scene, Turn as Posed};
 
 use super::View;
@@ -76,33 +77,59 @@ pub struct Follow {
     seen: u64,
     /// The device whose turn the view shows.
     device: Option<String>,
+    /// The last write-back the scene refused as invalid.
+    error: Option<String>,
 }
 
 impl Follow {
-    /// One poll at clock `now`: a newer scene moves `view` to it; otherwise what the view did
-    /// itself goes to the scene. True when the view was moved (a frame to draw).
+    /// One poll at clock `now` against the process's scene. True when the view was moved.
     pub fn poll(&mut self, view: &mut View, device: Option<&str>, now: f64) -> bool {
-        let revision = sim_api::scene::revision();
+        let scene = sim_api::scene::snapshot();
+        self.sync(view, device, now, &scene, &mut |at, e| sim_api::scene::publish_if(at, e))
+    }
+
+    /// The poll's step on one `scene` read: a newer scene moves `view` to it; otherwise what the
+    /// view did itself goes back through `publish`, which takes the revision `scene` was read at
+    /// and refuses when a client's change landed since (the next poll follows that change instead
+    /// of overwriting it). True when the view was moved (a frame to draw).
+    pub fn sync(
+        &mut self,
+        view: &mut View,
+        device: Option<&str>,
+        now: f64,
+        scene: &Scene,
+        publish: &mut dyn FnMut(u64, &Edit) -> Result<Scene, Refused>,
+    ) -> bool {
         let switched = self.device.as_deref() != device;
-        if revision != self.seen || switched {
-            let scene = sim_api::scene::snapshot();
+        if scene.revision != self.seen || switched {
             if switched {
                 // Another device: its turn is there at once, no spin from the last one's.
                 self.device = device.map(str::to_owned);
-                let still = Scene { duration_ms: Some(0), ..scene.clone() };
+                let mut still = scene.clone();
+                still.duration_ms = Some(0);
                 apply(view, &still, device, now);
             } else {
-                apply(view, &scene, device, now);
+                apply(view, scene, device, now);
             }
             self.seen = scene.revision;
             return true;
         }
-        if let Some(e) = diff(view, &sim_api::scene::snapshot(), device)
-            && let Ok(scene) = sim_api::scene::publish(&e)
-        {
-            self.seen = scene.revision;
+        if let Some(e) = diff(view, scene, device) {
+            match publish(scene.revision, &e) {
+                Ok(next) => {
+                    self.seen = next.revision;
+                    self.error = None;
+                }
+                Err(Refused::Stale) => {}
+                Err(Refused::Invalid(m)) => self.error = Some(m),
+            }
         }
         false
+    }
+
+    /// Why the last write-back was refused, once.
+    pub fn take_error(&mut self) -> Option<String> {
+        self.error.take()
     }
 }
 
@@ -125,7 +152,8 @@ mod tests {
         assert!((p.pitch - sim_core::scene::PITCH_LIMIT_DEG).abs() < 1e-3, "{}", p.pitch);
         assert_eq!(p.zoom, sim_core::scene::ZOOM_LIMIT);
         let wide = Camera::default().pan_by(1e6, 1e6, [4000.0, 100.0]);
-        assert!(wide.pan[1] <= sim_core::scene::PAN_LIMIT[1] && wide.pan[0] <= sim_core::scene::PAN_LIMIT[0] * 40.0);
+        assert!(wide.pan[1] <= sim_core::scene::PAN_LIMIT[1]);
+        assert_eq!(wide.pan[0], sim_core::scene::pan_x_limit(40.0));
     }
 
     #[test]
@@ -229,5 +257,45 @@ mod tests {
         assert!(follow.poll(&mut v, Some("other"), 2.0));
         assert!(!v.flip.moving(2.0) && !v.spin.moving(2.0));
         assert_eq!(Posed::from_angles(v.flip.target(), v.spin.target()), Posed::default());
+    }
+
+    #[test]
+    fn a_client_change_between_the_read_and_the_write_back_is_followed_not_reverted() {
+        let mut follow = Follow::default();
+        let mut v = View::new(Preset::ThreeQuarter);
+        let read = Scene::default();
+        follow.sync(&mut v, Some("A"), 0.0, &read, &mut |_, _| unreachable!("nothing to say yet"));
+        v.command(Command::View(Preset::Front), 1.0);
+        // A client's scene_set lands after the poll read `read`: the publish sees a newer revision.
+        let newer = edit(Edit { yaw: Some(90.0), duration_ms: Some(0), ..Edit::default() });
+        let mut asked = None;
+        follow.sync(&mut v, Some("A"), 1.0, &read, &mut |at, _| {
+            asked = Some(at);
+            Err(Refused::Stale)
+        });
+        assert_eq!(asked, Some(read.revision), "the write-back names the revision it was made against");
+        assert!(follow.sync(&mut v, Some("A"), 1.1, &newer, &mut |_, _| unreachable!("it follows")), "the client's change is drawn");
+        assert!((v.camera.target().yaw - 90f32.to_radians()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_refused_write_back_is_reported_once() {
+        let mut follow = Follow::default();
+        let mut v = View::new(Preset::ThreeQuarter);
+        let s = Scene::default();
+        follow.sync(&mut v, Some("A"), 0.0, &s, &mut |_, _| unreachable!());
+        v.command(Command::Flip, 0.0);
+        follow.sync(&mut v, Some("A"), 0.1, &s, &mut |_, _| Err(Refused::Invalid("no".into())));
+        assert_eq!(follow.take_error().as_deref(), Some("no"));
+        assert_eq!(follow.take_error(), None);
+    }
+
+    #[test]
+    fn a_wide_slots_pan_is_a_pose_the_scene_keeps() {
+        let mut v = View::new(Preset::Front);
+        v.camera.set(Camera::default().pan_by(1e6, 0.0, [8000.0, 100.0]));
+        let mut s = Scene::default();
+        s.apply(&diff(&v, &s, None).expect("moved")).expect("apply");
+        assert_eq!(diff(&v, &s, None), None, "the scene holds what the camera allows: no write-back forever");
     }
 }

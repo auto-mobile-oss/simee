@@ -3,7 +3,7 @@
 //! client sets); the window draws what it says and writes its own gestures back through
 //! [`publish`]. The state and its rules are `sim_core::scene`.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use serde_json::Value;
 use sim_core::scene::{Edit, Scene, View};
@@ -32,12 +32,58 @@ pub fn revision() -> u64 {
     lock().as_ref().map_or(0, |s| s.revision)
 }
 
-/// Applies a change the window itself made (a drag, a key) so the state stays the API's.
+/// Called after every change to the scene, so a window asleep until its next event wakes to draw it.
+static ON_CHANGE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// Registers what runs after a change (once per process; a later one is ignored).
+pub fn on_change(f: impl Fn() + Send + Sync + 'static) {
+    let _ = ON_CHANGE.set(Box::new(f));
+}
+
+/// Why [`publish_if`] didn't apply a change.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The scene moved on since the revision the caller read: read it again.
+    Stale,
+    Invalid(String),
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Stale => f.write_str("the scene changed meanwhile"),
+            Refused::Invalid(m) => f.write_str(m),
+        }
+    }
+}
+
+fn publish_at(at: Option<u64>, e: &Edit) -> Result<Scene, Refused> {
+    let (scene, changed) = {
+        let mut g = lock();
+        let s = g.get_or_insert_with(Scene::default);
+        if at.is_some_and(|r| r != s.revision) {
+            return Err(Refused::Stale);
+        }
+        let before = s.revision;
+        s.apply(e).map_err(Refused::Invalid)?;
+        (s.clone(), s.revision != before)
+    };
+    if changed && let Some(f) = ON_CHANGE.get() {
+        f();
+    }
+    Ok(scene)
+}
+
+/// Applies a change a client made.
 pub fn publish(e: &Edit) -> Result<Scene, String> {
-    let mut g = lock();
-    let s = g.get_or_insert_with(Scene::default);
-    s.apply(e)?;
-    Ok(s.clone())
+    publish_at(None, e).map_err(|r| r.to_string())
+}
+
+/// Applies a change the window made (a drag, a key) to the scene as it read it at `revision`:
+/// refused as [`Refused::Stale`] when a client's change landed since, which the window then
+/// follows instead of overwriting.
+pub fn publish_if(revision: u64, e: &Edit) -> Result<Scene, Refused> {
+    publish_at(Some(revision), e)
 }
 
 pub fn call(method: &str, p: &Value) -> Result<Value, String> {
@@ -85,7 +131,7 @@ fn edit(p: &Value) -> Result<Edit, String> {
         pan_x: num(p, "pan_x")?,
         pan_y: num(p, "pan_y")?,
         one_to_one: num(p, "one_to_one")?,
-        device: str_param(p, "udid").map(str::to_owned),
+        device: str_param(p, "device").or_else(|| str_param(p, "udid")).map(str::to_owned),
         flip: opt_bool(p, "flip")?,
         spin: whole(p, "spin")?,
         duration_ms,
@@ -110,7 +156,7 @@ mod tests {
     #[test]
     fn set_then_get_round_trips() {
         let _g = fresh();
-        let set = call("scene_set", &json!({"view": "side", "zoom": 1.0, "udid": "A", "flip": true, "spin": 3})).expect("set");
+        let set = call("scene_set", &json!({"view": "side", "zoom": 1.0, "device": "A", "flip": true, "spin": 3})).expect("set");
         assert_eq!(call("scene_get", &json!({})).expect("get"), set);
         assert_eq!(set["camera"]["yaw"], 105.0);
         assert_eq!(set["camera"]["zoom"], 1.0);
@@ -146,8 +192,8 @@ mod tests {
         for (p, want) in [
             (json!({"view": "top"}), "the views are"),
             (json!({"yaw": "left"}), "`yaw` must be a number"),
-            (json!({"spin": 1.5, "udid": "A"}), "`spin` must be a whole number"),
-            (json!({"flip": "yes", "udid": "A"}), "`flip` must be true or false"),
+            (json!({"spin": 1.5, "device": "A"}), "`spin` must be a whole number"),
+            (json!({"flip": "yes", "device": "A"}), "`flip` must be true or false"),
             (json!({"spin": 1}), "say which one"),
             (json!({"duration_ms": -5}), "must not be negative"),
             (json!({"duration_ms": 99999}), "at most"),
@@ -156,5 +202,26 @@ mod tests {
             assert!(e.contains(want), "{p}: {e}");
         }
         assert_eq!(snapshot(), before, "nothing changed");
+    }
+
+    #[test]
+    fn a_write_back_against_an_old_revision_is_refused_and_changes_nothing() {
+        let _g = fresh();
+        let read = revision();
+        call("scene_set", &json!({"yaw": 90})).expect("a client's change lands first");
+        let stale = publish_if(read, &Edit { yaw: Some(10.0), ..Edit::default() });
+        assert_eq!(stale, Err(Refused::Stale));
+        assert_eq!(snapshot().camera.yaw, 90.0);
+        assert!(publish_if(revision(), &Edit { yaw: Some(10.0), ..Edit::default() }).is_ok());
+        assert_eq!(snapshot().camera.yaw, 10.0);
+    }
+
+    #[test]
+    fn device_is_the_parameter_and_udid_still_works() {
+        let _g = fresh();
+        call("scene_set", &json!({"device": "A", "flip": true})).expect("set");
+        call("scene_set", &json!({"udid": "B", "spin": 1})).expect("alias");
+        let got = call("scene_get", &json!({})).expect("get");
+        assert_eq!((got["devices"]["A"]["flip"].clone(), got["devices"]["B"]["spin"].clone()), (json!(true), json!(1)));
     }
 }

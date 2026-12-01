@@ -222,7 +222,7 @@ impl Camera {
     pub fn pan_by(self, dx: f32, dy: f32, [w, h]: [f32; 2]) -> Camera {
         let h = h.max(1.0);
         let k = 1.0 / (h * self.zoom.exp2());
-        let x_limit = PAN_LIMIT * (w / h).max(1.0);
+        let x_limit = sim_core::scene::pan_x_limit(w / h);
         let pan = [(self.pan[0] + dx * k).clamp(-x_limit, x_limit), (self.pan[1] + dy * k).clamp(-PAN_LIMIT, PAN_LIMIT)];
         Camera { pan, ..self }
     }
