@@ -235,6 +235,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
+        steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {

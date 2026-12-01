@@ -229,6 +229,14 @@ name the trusted publisher: repository `kaeawc/simee`, workflow `release.yml`, e
 `crates-io`. crates.io only offers that once a crate exists, so a new crate's first version is
 published with a personal token and gets its trusted publisher added afterwards.
 
+A crate added after the first release has the same problem (#1430): trusted publishing can't
+create it, so a release would fail partway, after publishing the crates before it. `scripts/release.sh`
+runs `scripts/check-new-crates.sh` before it opens the release PR, and the Release workflow's
+`version` job runs it before building: it lists every publishable crate (`publish` not false)
+that the crates.io index doesn't have, and stops. For each one, do the steps below (1, 2, 3 and
+4), then rerun. An unreachable index only warns. A leaf crate nothing published depends on can
+be marked `publish = false` instead.
+
 First publish (no simee crate on crates.io yet; the Release workflow skips with a notice until
 one is):
 
