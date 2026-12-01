@@ -1528,6 +1528,7 @@ mod flows {
         px.record_flow(flow(&take, i128::from(before), 250, "https://api.test/v1?api_key=s3cr3t-key"));
         let after = take.now_ns();
         px.record_flow(flow(&take, i128::from(after) + 1_000_000_000, 40, "https://api.test/v2"));
+        wait_until("both flows to be written", || rows(&rig, &id).len() == 2);
         rig.call("record_stop", json!({"id": id})).unwrap();
         let got = rows(&rig, &id);
         assert_eq!(got.len(), 2);
@@ -1569,8 +1570,10 @@ mod flows {
         // The host's monotonic clock may be young (a fresh Windows boot): spans are cut to fit before the origin.
         let before = i128::from(take.origin_mono_ns) / 2;
         let to_ms = |ns: i128| u64::try_from(ns / 1_000_000).unwrap();
-        px.record_flow(flow(&take, -before, to_ms(before + 1_000_000_000), "https://api.test/spans"));
+        // Queued in order: when the spanning flow is written, the one before it has been seen.
         px.record_flow(flow(&take, -before, to_ms(before / 2), "https://api.test/before"));
+        px.record_flow(flow(&take, -before, to_ms(before + 1_000_000_000), "https://api.test/spans"));
+        wait_until("the spanning flow", || !rows(&rig, &id).is_empty());
         rig.call("record_stop", json!({"id": id})).unwrap();
         let got = rows(&rig, &id);
         assert_eq!(got.len(), 1, "{got:?}");
@@ -1602,6 +1605,7 @@ mod flows {
         let mut late = flow(&take, i128::from(take.now_ns()), 5, "https://a.test/");
         late.inspect = None;
         px.record_flow(late);
+        wait_until("the late flow", || rows(&rig, &id).len() == 1);
         rig.call("record_stop", json!({"id": id})).unwrap();
         assert_eq!(rows(&rig, &id).len(), 1);
         assert_eq!(rig.manifest(&id).tracks.network.unwrap().kind.as_deref(), Some("proxy"), "no flow was decrypted");
@@ -1610,6 +1614,7 @@ mod flows {
         let (px2, _d) = proxy(&other, "iphone");
         let id2 = id_of(&other.start(json!({"device": "pixel"})));
         px2.record_flow(ProxyFlow::connection("CONNECT", "a.test", 443));
+        std::thread::sleep(ms(100));
         other.call("record_stop", json!({"id": id2})).unwrap();
         assert!(rows(&other, &id2).is_empty() && other.manifest(&id2).tracks.network.is_none());
     }
@@ -1640,5 +1645,22 @@ mod flows {
         assert_eq!(fed.unwrap(), json!({"fed": 1}));
         let stopped = b.call("record_stop", &json!({"id": id}), &mut devices).unwrap();
         assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "gap:network"), "{stopped}");
+    }
+
+    #[test]
+    fn a_line_fed_after_the_take_finished_is_dropped_and_leaves_the_manifest_alone() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({})));
+        let take = rig.rec.take(&id).unwrap();
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let done = rig.manifest(&id);
+        assert!(done.tracks.network.is_none() && done.state == State::Complete);
+        let before = std::fs::read_to_string(rig.dir("pixel", &id).join("events.jsonl")).unwrap_or_default();
+        // The window between a feeder copying the take and `finish` closing its files, after it.
+        take.feed("network", take.origin_mono_ns + 1, &json!({"dur_ns": 5, "method": "GET", "url": "u"})).unwrap();
+        take.feed("events", take.origin_mono_ns + 1, &json!({"type": "tap"})).unwrap();
+        assert!(!rig.dir("pixel", &id).join("network/flows.jsonl").exists(), "the track isn't reopened");
+        assert_eq!(std::fs::read_to_string(rig.dir("pixel", &id).join("events.jsonl")).unwrap_or_default(), before);
+        assert_eq!(rig.manifest(&id), done, "the manifest isn't rewritten after Complete");
     }
 }

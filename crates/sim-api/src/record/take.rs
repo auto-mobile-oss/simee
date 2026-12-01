@@ -109,6 +109,8 @@ pub(super) struct Take {
     events: Mutex<DiskSink>,
     /// `network/flows.jsonl`, opened by the first flow fed.
     network: Mutex<Option<(DiskSink, bool)>>,
+    /// Set under the track locks when [`Take::finish`] closes the files: a line fed after it is dropped.
+    finished: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -176,6 +178,7 @@ impl Take {
             progress: Mutex::default(),
             events: Mutex::new(setup.events),
             network: Mutex::default(),
+            finished: AtomicBool::new(false),
             worker: Mutex::default(),
         }
     }
@@ -275,6 +278,9 @@ impl Take {
         let t = i64::try_from(mono_ns.saturating_sub(self.origin_mono_ns)).unwrap_or(i64::MAX);
         let line = splice(&format!("{{\"t\":{t}"), body)?;
         let mut sink = self.events();
+        if self.finished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         sink.append(t, line.as_bytes());
         match sink.error() {
             Some(e) => Err(format!("events.jsonl: {e}")),
@@ -302,6 +308,10 @@ impl Take {
         let (t, end) = (clip(start), clip(end));
         let line = splice(&format!("{{\"t\":{t},\"end\":{end}"), &serde_json::Value::Object(fields))?;
         let mut guard = self.network.lock().unwrap_or_else(|p| p.into_inner());
+        // The recording is complete: no file is reopened and no manifest rewritten.
+        if self.finished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let new = guard.is_none();
         if new {
             let sink = DiskSink::open(&self.dir.join("network/flows.jsonl")).map_err(|e| format!("network/flows.jsonl: {e}"))?;
@@ -315,7 +325,7 @@ impl Take {
         // The manifest is rewritten when the track appears and when it first holds a decrypted flow.
         let changed = new || (inspected && !*seen_inspected);
         *seen_inspected |= inspected;
-        drop(guard);
+        // The guard stays through the manifest write: `finish` can't close the track between them.
         if changed {
             let kind = if inspected { "inspect" } else { "proxy" };
             self.update(|m| {
@@ -546,13 +556,17 @@ impl Take {
         }
         let count = {
             let mut sink = self.events();
+            self.finished.store(true, Ordering::SeqCst);
             sink.flush();
             sink.lines()
         };
-        let flows = self.network.lock().unwrap_or_else(|p| p.into_inner()).as_mut().map(|(sink, _)| {
-            sink.flush();
-            (sink.lines(), sink.error().map(|e| e.to_string()))
-        });
+        let flows = {
+            let mut guard = self.network.lock().unwrap_or_else(|p| p.into_inner());
+            guard.as_mut().map(|(sink, _)| {
+                sink.flush();
+                (sink.lines(), sink.error().map(|e| e.to_string()))
+            })
+        };
         if let Some(why) = flows.as_ref().and_then(|f| f.1.clone()) {
             self.warn(format!("error: network/flows.jsonl: {why}"));
         }

@@ -833,10 +833,22 @@ impl Recorders {
     /// host's monotonic clock, which each recording maps to its own time.
     pub(crate) fn feed(&self, device: &str, track: &str, mono_ns: u64, body: Value) -> Fed {
         if self.owned().contains_key(device) {
+            // A flow comes from a proxy's connection thread, which a disk write must not hold up.
+            if track == "network" {
+                self.queue(device, track, true, mono_ns, body);
+                return Fed::Queued;
+            }
             return Fed::Local(self.feed_local(device, track, mono_ns, &body, 0).unwrap_or(0));
         }
         let Some(_) = self.owners.route(&self.store, device, Instant::now()) else { return Fed::NoRecorder };
-        let key = (device.to_owned(), track.to_owned());
+        self.queue(device, track, false, mono_ns, body);
+        Fed::Queued
+    }
+
+    /// Puts a line in the bounded queue of `device`'s `track` (a thread of its own empties it): sent
+    /// to the owner in another process, or with `local` appended to this process's recordings.
+    fn queue(&self, device: &str, track: &str, local: bool, mono_ns: u64, body: Value) {
+        let key = (device.to_owned(), format!("{track}{}", if local { ":local" } else { "" }));
         let feeder = self
             .feeders
             .lock()
@@ -848,6 +860,9 @@ impl Recorders {
                     feed::QUEUE,
                     Arc::new(move |fed| {
                         let rec = me.upgrade().ok_or("gone")?;
+                        if local {
+                            return rec.feed_local(&device, &track, fed.line.mono_ns, &fed.line.body, fed.dropped).map(drop);
+                        }
                         let info = rec.owners.route(&rec.store, &device, Instant::now()).ok_or("the device has no recorder owner")?;
                         let params = json!({"device": device, "track": track, "mono_ns": fed.line.mono_ns, "line": fed.line.body, "dropped": fed.dropped});
                         owner::call(&info, FEED, &params).map(drop).inspect_err(|_| rec.owners.forget(&device))
@@ -856,7 +871,6 @@ impl Recorders {
             })
             .clone();
         feeder.push(feed::Line { mono_ns, body });
-        Fed::Queued
     }
 
     #[cfg(any(feature = "inspect", test))]

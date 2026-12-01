@@ -195,7 +195,7 @@ impl Flow {
 pub trait FlowObserver: Send + Sync {
     /// Whether anyone wants the next flow.
     fn wanted(&self) -> bool;
-    /// A flow just logged, with its bodies.
+    /// A flow just logged, without its bodies.
     fn flow(&self, flow: &Flow);
 }
 
@@ -324,13 +324,18 @@ impl Shared {
     pub(crate) fn record_at(&self, mut flow: Flow, generation: Option<u64>) {
         flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
         flow.proxy_id = self.id;
-        let observer = self.observer.lock().ok().and_then(|o| o.clone());
-        let mut seen = None;
+        // Asked and copied before the log's lock: the observer may look up an owner. The copy leaves the
+        // bodies out (they would be copied under no lock either, and no observer reads them).
+        let seen = self.observer.lock().ok().and_then(|o| o.clone()).filter(|o| o.wanted()).map(|o| {
+            let bodies = (flow.request_body.take(), flow.response_body.take());
+            let light = flow.clone();
+            (flow.request_body, flow.response_body) = bodies;
+            (o, light)
+        });
         if let Ok(mut log) = self.log.lock() {
             if generation.is_some_and(|g| g != self.generation()) {
                 return;
             }
-            seen = observer.filter(|o| o.wanted()).map(|o| (o, flow.clone()));
             if log.flows.len() >= MAX_FLOWS
                 && let Some(old) = log.flows.pop_front()
             {
