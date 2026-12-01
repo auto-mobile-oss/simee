@@ -801,7 +801,7 @@ pub fn screen(s: &State) -> El {
         .on_key(device_key);
     // The dev overlays (#190): inert layers over the screen, nothing when they're off.
     let device = crate::overlays::layer(device, s);
-    // An image or a movie dropped on the screen links the back camera (`camera_tool`).
+    // An image or a movie dropped on the screen links the selected target (`camera_tool`).
     let device = crate::camera_tool::on_device(device, &s.debug.camera, s.dark);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();
     let bezel = s.selected_info().and_then(crate::controls::bezel).is_some();

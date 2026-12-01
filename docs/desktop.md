@@ -508,7 +508,7 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
   A source's caption links it to the camera the "Link to" switch names (Back, Front or Both); the
   caption also says which cameras of this device use it. A listing that fails shows its error
   with Retry.
-- **Drag and drop:** drag a thumbnail onto the device to link its back camera, or drop an image
+- **Drag and drop:** drag a thumbnail onto the device to link it to the camera the "Link to" switch names (Back by default), or drop an image
   (PNG, JPEG) or, on macOS, a movie (MP4, MOV, M4V) from Finder on the device: the device is
   outlined while the drag is over it. Rune's drag and drop carries files between apps and has no
   payload inside a window, so the thumbnail drag is a pointer drag released over the device's
