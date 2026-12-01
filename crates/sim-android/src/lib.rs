@@ -838,10 +838,23 @@ fn is_checkout_release(emu: &Path, target: &Path) -> bool {
 /// beside `exe` that is not a debug build's, `target/release/emu`, an `emu` beside `exe`, then
 /// `target/debug/emu`, then `emu` on the PATH. `is_file` says which of those exist.
 pub fn choose_emu(explicit: Option<PathBuf>, exe: Option<&Path>, target: &Path, is_file: impl Fn(&Path) -> bool) -> PathBuf {
+    choose_emu_for(sim_core::exe::Os::HOST, explicit, exe, target, is_file)
+}
+
+/// [`choose_emu`] for the program naming of `os`: `emu.exe` on Windows, `emu` elsewhere (#1368).
+/// The bare PATH fallback stays `emu`: the host's process spawn and [`sim_core::exe::find`] add
+/// the extension.
+pub fn choose_emu_for(
+    os: sim_core::exe::Os,
+    explicit: Option<PathBuf>,
+    exe: Option<&Path>,
+    target: &Path,
+    is_file: impl Fn(&Path) -> bool,
+) -> PathBuf {
     if let Some(p) = explicit {
         return p;
     }
-    let name = sim_core::exe::file_name("emu", sim_core::exe::Os::HOST);
+    let name = sim_core::exe::file_name("emu", os);
     let beside = exe.map(|e| e.with_file_name(&name)).filter(|p| is_file(p));
     let beside_is_debug = beside.as_ref().and_then(|p| p.parent()).is_some_and(|d| d.ends_with("debug") || d.ends_with("deps"));
     let release = target.join("release").join(&name);
@@ -2469,6 +2482,30 @@ mod tests {
         );
         // Nothing found: the PATH.
         assert_eq!(choose(None, "/opt/simee/bin/simee", &[]), PathBuf::from("emu"));
+    }
+
+    #[test]
+    fn windows_looks_for_emu_exe() {
+        use sim_core::exe::Os;
+        let target = Path::new("/repo/target");
+        let has = |files: &'static [&'static str]| move |p: &Path| files.iter().any(|f| Path::new(f) == p);
+        let win = |exe: &str, files: &'static [&'static str]| choose_emu_for(Os::Windows, None, Some(Path::new(exe)), target, has(files));
+        // Beside an installed simee.exe.
+        assert_eq!(
+            win("/opt/simee/bin/simee.exe", &["/opt/simee/bin/emu.exe", "/opt/simee/bin/emu"]),
+            PathBuf::from("/opt/simee/bin/emu.exe")
+        );
+        // A bare `emu` beside it isn't a Windows program.
+        assert_eq!(win("/opt/simee/bin/simee.exe", &["/opt/simee/bin/emu"]), PathBuf::from("emu"));
+        // The checkout's builds, release first.
+        let both = &["/repo/target/debug/emu.exe", "/repo/target/release/emu.exe"];
+        assert_eq!(win("/repo/target/debug/simee.exe", both), PathBuf::from("/repo/target/release/emu.exe"));
+        assert_eq!(win("/repo/target/debug/simee.exe", &["/repo/target/debug/emu.exe"]), PathBuf::from("/repo/target/debug/emu.exe"));
+        // Unix naming is unchanged.
+        let unix = choose_emu_for(Os::Unix, None, Some(Path::new("/opt/simee/bin/simee")), target, has(&["/opt/simee/bin/emu"]));
+        assert_eq!(unix, PathBuf::from("/opt/simee/bin/emu"));
+        // Staged as `emulator/emu.exe`.
+        assert_eq!(emulator_path(Path::new("/opt/simee/bin/emu.exe")), Some(PathBuf::from("/opt/simee/bin/emulator/emu.exe")));
     }
 
     #[test]

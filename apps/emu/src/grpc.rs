@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -76,7 +76,9 @@ const INJECT_BUFFER: usize = 64 << 10;
 /// What one connection, and the server, may make the server hold or wait for.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Connections served at once; more are closed as they are accepted.
+    /// Connections served at once. At the cap a new connection takes the place of the oldest one
+    /// that has not authenticated yet; with none to evict it is closed as it is accepted. So a
+    /// peer without the token can't hold every slot against a client that has it.
     pub connections: usize,
     /// Calls open at once on one connection (announced as SETTINGS_MAX_CONCURRENT_STREAMS); more
     /// are refused with RST_STREAM(REFUSED_STREAM).
@@ -140,12 +142,53 @@ pub fn start(port: Option<u16>, services: Services) -> std::io::Result<Server> {
     start_with(port, services, Limits::default())
 }
 
+/// One connection the server holds a slot for.
+struct Held {
+    id: u64,
+    /// To shut the connection down when a newer one takes its slot.
+    sock: TcpStream,
+    /// Set once one of its calls carries the token.
+    authed: Arc<AtomicBool>,
+}
+
+/// The connections being served, oldest first.
+#[derive(Default)]
+struct Slots {
+    held: Mutex<Vec<Held>>,
+    next: AtomicU64,
+}
+
+impl Slots {
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<Held>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A slot for `sock`, evicting the oldest unauthenticated connection when `cap` are held;
+    /// None when all of them are authenticated.
+    fn take(self: &Arc<Self>, sock: &TcpStream, cap: usize) -> Option<Slot> {
+        let mut held = self.held();
+        if held.len() >= cap {
+            let at = held.iter().position(|h| !h.authed.load(Ordering::Acquire))?;
+            // Its thread ends on the closed socket; its own release then finds nothing to remove.
+            let _ = held.remove(at).sock.shutdown(Shutdown::Both);
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let authed = Arc::new(AtomicBool::new(false));
+        held.push(Held { id, sock: sock.try_clone().ok()?, authed: authed.clone() });
+        Some(Slot { slots: self.clone(), id, authed })
+    }
+}
+
 /// A connection slot: given back when the connection's thread ends (or never starts).
-struct Slot(Arc<AtomicUsize>);
+struct Slot {
+    slots: Arc<Slots>,
+    id: u64,
+    authed: Arc<AtomicBool>,
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        self.slots.held().retain(|h| h.id != self.id);
     }
 }
 
@@ -160,20 +203,17 @@ pub fn start_with(port: Option<u16>, services: Services, limits: Limits) -> std:
     let port = listener.local_addr()?.port();
     let token = sim_core::entropy::hex(16)?;
     let auth = format!("Bearer {token}");
-    let live = Arc::new(AtomicUsize::new(0));
+    let slots = Arc::new(Slots::default());
     std::thread::Builder::new().name("grpc".into()).spawn(move || {
         for conn in listener.incoming().flatten() {
-            if live.fetch_add(1, Ordering::AcqRel) >= limits.connections {
-                live.fetch_sub(1, Ordering::AcqRel);
-                // Full: closed at once, before it costs a thread.
+            let Some(slot) = slots.take(&conn, limits.connections) else {
+                // Full of authenticated connections: closed at once, before it costs a thread.
                 drop(conn);
                 continue;
-            }
-            let slot = Slot(live.clone());
+            };
             let (services, auth) = (services.clone(), auth.clone());
             let _ = std::thread::Builder::new().name("grpc-conn".into()).spawn(move || {
-                let _slot = slot;
-                let _ = serve(conn, &services, &auth, &limits);
+                let _ = serve(conn, &services, &auth, &limits, &slot.authed);
             });
         }
     })?;
@@ -402,7 +442,7 @@ fn read_by(input: &mut BufReader<TcpStream>, buf: &mut [u8], deadline: Instant) 
 }
 
 /// Serves one connection until the peer closes it, breaks the protocol or a limit.
-fn serve(stream: TcpStream, services: &Services, auth: &str, limits: &Limits) -> std::io::Result<()> {
+fn serve(stream: TcpStream, services: &Services, auth: &str, limits: &Limits, shared: &AtomicBool) -> std::io::Result<()> {
     let accepted = Instant::now();
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(limits.io))?;
@@ -421,7 +461,7 @@ fn serve(stream: TcpStream, services: &Services, auth: &str, limits: &Limits) ->
         window_stall: limits.window_stall,
     });
     let mut calls: HashMap<u32, Call> = HashMap::new();
-    let reader = Reader { conn: &conn, services, auth, limits, input, handshake: accepted + limits.handshake, authed: false };
+    let reader = Reader { conn: &conn, services, auth, limits, input, handshake: accepted + limits.handshake, authed: false, shared };
     let result = reader.run(&mut calls);
     // Dropping a call cancels it: writers stop and an injection gives its claim back.
     calls.clear();
@@ -439,6 +479,8 @@ struct Reader<'a> {
     /// Until a call authenticates, everything (the preface included) must arrive by this.
     handshake: Instant,
     authed: bool,
+    /// The connection's slot's flag: set with `authed`, for a newer connection to see.
+    shared: &'a AtomicBool,
 }
 
 impl Reader<'_> {
@@ -530,7 +572,14 @@ impl Reader<'_> {
                                     f.initial = i64::from(v);
                                     f.streams.values_mut().for_each(|w| *w += delta);
                                 }
-                                h2::SETTINGS_MAX_FRAME_SIZE => f.max_frame = (v as usize).clamp(MAX_FRAME, 1 << 24),
+                                h2::SETTINGS_MAX_FRAME_SIZE => {
+                                    // RFC 9113 6.5.2: outside 2^14..2^24-1 is a PROTOCOL_ERROR.
+                                    if !(MAX_FRAME..(1 << 24)).contains(&(v as usize)) {
+                                        drop(f);
+                                        return self.goaway(last_stream, h2::PROTOCOL_ERROR);
+                                    }
+                                    f.max_frame = v as usize;
+                                }
                                 _ => {}
                             }
                         }
@@ -679,6 +728,7 @@ impl Reader<'_> {
             return refuse(status::UNAUTHENTICATED, "a valid token is required (grpc.token in the running-instance file)");
         }
         self.authed = true;
+        self.shared.store(true, Ordering::Release);
         let path = header(fields, ":path").unwrap_or("");
         let (cancel, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (method, max) = match path.strip_prefix(SERVICE).and_then(|m| m.strip_prefix('/')) {
@@ -746,7 +796,7 @@ fn on_message(conn: &Arc<Conn>, services: &Services, call: &mut Call, id: u32, m
                 conn.finish(id, status::INVALID_ARGUMENT, "malformed AudioFormat", false);
                 return false;
             };
-            if let Err(e) = format.check() {
+            if let Err(e) = format.check_stream() {
                 conn.finish(id, status::INVALID_ARGUMENT, &e, false);
                 return false;
             }
@@ -759,7 +809,7 @@ fn on_message(conn: &Arc<Conn>, services: &Services, call: &mut Call, id: u32, m
                 return false;
             };
             if let Some(f) = packet.format {
-                if let Err(e) = f.check() {
+                if let Err(e) = f.check_inject() {
                     conn.finish(id, status::INVALID_ARGUMENT, &e, true);
                     return false;
                 }
@@ -1093,6 +1143,11 @@ mod tests {
         let id = c.call("streamAudio", &srv.token, false);
         c.send(id, &AudioFormat { rate: 96_000, ..MONO_S16_16K }.encode(), true);
         assert_eq!(c.read(id, |r| r.ended).status(), Some("3"), "INVALID_ARGUMENT above 48 kHz");
+        // Stock's output rates go down to 1 Hz; only injectAudio keeps the 8 kHz floor.
+        let id = c.call("streamAudio", &srv.token, false);
+        c.send(id, &AudioFormat { rate: 1, ..MONO_S16_16K }.encode(), true);
+        let r = c.read(id, |r| !r.headers.is_empty());
+        assert_eq!(r.status(), None, "accepted: {r:?}");
     }
 
     #[test]
@@ -1208,7 +1263,7 @@ mod tests {
     }
 
     #[test]
-    fn connections_are_capped_and_must_authenticate_in_time() {
+    fn connections_must_authenticate_in_time() {
         let handshake = Duration::from_secs(2);
         let (srv, _) = server_with(Limits { connections: 2, handshake, ..Limits::default() });
         let connect = || {
@@ -1218,12 +1273,12 @@ mod tests {
         };
         let t0 = std::time::Instant::now();
         let (mut a, mut b) = (connect(), connect());
-        // A third is closed as it is accepted, long before the handshake deadline.
+        // A third takes the oldest's place as it is accepted, long before the handshake deadline.
         let mut third = connect();
-        assert!(third.closed(), "refused");
+        assert!(a.closed(), "evicted");
         assert!(t0.elapsed() < handshake / 2, "{:?}", t0.elapsed());
         // The two that never send a preface are closed at the deadline.
-        assert!(a.closed() && b.closed());
+        assert!(b.closed() && third.closed());
         let waited = t0.elapsed();
         assert!(waited >= handshake - Duration::from_millis(100) && waited < handshake * 2, "{waited:?}");
         // Their slots come back: a client that speaks gets the server's SETTINGS.
@@ -1241,6 +1296,60 @@ mod tests {
         }
         assert_eq!(pinger.goaway(), Some(h2::NO_ERROR));
         assert!(t1.elapsed() < handshake * 2, "{:?}", t1.elapsed());
+    }
+
+    #[test]
+    fn unauthenticated_connections_cannot_hold_every_slot() {
+        let (srv, _) = server_with(Limits { connections: 2, ..Limits::default() });
+        let authed = |srv: &Server| {
+            let mut c = Client::connect(srv.port);
+            let id = c.call("getScreenshot", &srv.token, true);
+            assert_eq!(c.read(id, |r| r.ended).status(), Some("12"));
+            c
+        };
+        let mut good = authed(&srv);
+        // Reconnecting without the token only ever replaces the oldest connection without it.
+        let mut first = Client::connect(srv.port);
+        let mut second = Client::connect(srv.port);
+        assert!(first.closed(), "the oldest unauthenticated connection made room");
+        let _third = Client::connect(srv.port);
+        assert!(second.closed(), "and then the next");
+        let id = good.call("getScreenshot", &srv.token, true);
+        assert_eq!(good.read(id, |r| r.ended).status(), Some("12"), "the authenticated one is untouched");
+        // With every slot authenticated, a newcomer is the one refused.
+        let mut other = authed(&srv);
+        let mut late = Client::connect(srv.port);
+        assert!(late.closed(), "refused");
+        let id = other.call("getScreenshot", &srv.token, true);
+        assert_eq!(other.read(id, |r| r.ended).status(), Some("12"));
+        let id = good.call("getScreenshot", &srv.token, true);
+        assert_eq!(good.read(id, |r| r.ended).status(), Some("12"));
+    }
+
+    #[test]
+    fn a_max_frame_size_outside_the_rfc_range_is_a_protocol_error() {
+        let (srv, _) = server();
+        for bad in [0, 16_383, 1 << 24, u32::MAX] {
+            let mut c = Client::connect(srv.port);
+            c.s.write_all(&h2::settings(&[(h2::SETTINGS_MAX_FRAME_SIZE, bad)])).expect("settings");
+            assert_eq!(c.goaway(), Some(h2::PROTOCOL_ERROR), "{bad}");
+        }
+        for ok in [16_384, (1 << 24) - 1] {
+            let mut c = Client::connect(srv.port);
+            c.s.write_all(&h2::settings(&[(h2::SETTINGS_MAX_FRAME_SIZE, ok)])).expect("settings");
+            c.s.write_all(&h2::frame(h2::PING, 0, 0, &[7; 8])).expect("ping");
+            // The PING's reply follows the SETTINGS acks: no GOAWAY first.
+            let mut acked = false;
+            while !acked {
+                let mut head = [0u8; 9];
+                c.s.read_exact(&mut head).expect("frame");
+                let h = h2::Header::parse(&head);
+                let mut p = vec![0u8; h.len];
+                c.s.read_exact(&mut p).expect("payload");
+                assert_ne!(h.kind, h2::GOAWAY, "{ok}");
+                acked = h.kind == h2::PING && h.has(h2::ACK);
+            }
+        }
     }
 
     #[test]
