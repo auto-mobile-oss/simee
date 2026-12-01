@@ -487,6 +487,13 @@ static void SCDeliver(CVPixelBufferRef pixels) {
         formatW = w, formatH = h;
     }
     pthread_mutex_lock(&SCLock);
+    // A frame read across a switch is the old camera's: the reader passed its switch check before
+    // SCRetarget ran. SCRetarget changes SCActive before it takes SCLock to clear SCLatest, so a
+    // frame checked here either lands before that clear or is dropped.
+    if (atomic_load(&SCActive) != SCReading) {
+        pthread_mutex_unlock(&SCLock);
+        return;
+    }
     CVPixelBufferRef old = SCLatest;
     SCLatest = CVPixelBufferRetain(pixels);
     pthread_mutex_unlock(&SCLock);

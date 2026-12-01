@@ -1368,11 +1368,31 @@ fn needs_server(t: &IosTarget) -> String {
     )
 }
 
+/// Whether another process serves camera `facing`'s feed socket of the simulator whose data
+/// directory is `data_dir` (a stale socket file nobody accepts on is nobody's).
+#[cfg(unix)]
+fn served_elsewhere(data_dir: &Path, facing: &str) -> bool {
+    socket_path(data_dir, facing).is_ok_and(|s| sim_camera::feed::is_served(&s))
+}
+
+#[cfg(not(unix))]
+fn served_elsewhere(_data_dir: &Path, _facing: &str) -> bool {
+    false
+}
+
+/// An error with what was put back before it was reported.
+fn with_restored(e: String, restored: &[String]) -> String {
+    if restored.is_empty() { e } else { format!("{e}; {}", restored.join("; ")) }
+}
+
 /// Puts booted `t`'s cameras on `links` (ids [`resolve_source`] gave): serves the linked cameras
-/// in `serve` their sources (another linked camera keeps the feed it has), stops the feeds of
-/// cameras that are off, and injects the shim naming each camera's socket (`none` for one that is
-/// off), or takes it out when no camera is linked. Whether the injection changed (running apps
-/// need a relaunch). A feed started here is stopped again when the injection fails.
+/// in `serve` their sources, serves every other linked camera whose feed nobody serves its saved
+/// source (the shim names its socket: a server restarted under a running device), leaves another
+/// linked camera on the feed it has, stops the feeds of cameras that are off, and injects the shim
+/// naming each camera's socket (`none` for one that is off), or takes it out when no camera is
+/// linked. Whether the injection changed (running apps need a relaunch). When serving or the
+/// injection fails, the feeds started here stop and the feeds switched here go back to their
+/// previous sources, and the error says what was put back.
 fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, links: &[(String, String)], serve: &[&str]) -> Result<bool, String> {
     let on = linked(links);
     for facing in CAMERA_FACINGS.iter().filter(|f| !on.iter().any(|(o, _)| o == *f)) {
@@ -1383,35 +1403,52 @@ fn serve_live(ios: &mut dyn IosHost, env: &Env, t: &IosTarget, links: &[(String,
         return Ok(false);
     }
     let shim = stage_shim(&t.data_dir, &(env.shim)()?)?;
-    let mut started = Vec::new();
-    let stop_started = |started: &[String]| {
-        for key in started {
-            env.feeds.stop(key);
-        }
-    };
-    for (facing, source) in on.iter().filter(|(f, _)| serve.contains(f)) {
-        let served = SourceSpec::parse(source)
+    let relink = |facing: &str, source: &str| {
+        SourceSpec::parse(source)
             .map_err(|e| e.to_string())
-            .and_then(|spec| env.feeds.link(&ios_key(&t.udid, facing), &socket_path(&t.data_dir, facing)?, spec));
-        match served {
-            Ok(true) => started.push(ios_key(&t.udid, facing)),
-            Ok(false) => {}
-            Err(e) => {
-                stop_started(&started);
-                return Err(e);
-            }
+            .and_then(|spec| env.feeds.link(&ios_key(&t.udid, facing), &socket_path(&t.data_dir, facing)?, spec))
+    };
+    // Feeds started here (stopped again on a failure) and feeds switched here with their previous
+    // sources (switched back).
+    let mut started: Vec<&str> = Vec::new();
+    let mut switched: Vec<(&str, String)> = Vec::new();
+    let undo = |started: &[&str], switched: &[(&str, String)]| -> Vec<String> {
+        for facing in started {
+            env.feeds.stop(&ios_key(&t.udid, facing));
+        }
+        switched
+            .iter()
+            .rev()
+            .map(|(facing, previous)| match relink(facing, previous) {
+                Ok(_) => format!("the {facing} camera was put back on {previous}"),
+                Err(e) => format!("the {facing} camera couldn't be put back on {previous}: {e}"),
+            })
+            .collect()
+    };
+    for (facing, source) in &on {
+        let previous = env.feeds.source(&ios_key(&t.udid, facing));
+        if !serve.contains(facing) && (previous.is_some() || served_elsewhere(&t.data_dir, facing)) {
+            continue;
+        }
+        match relink(facing, source) {
+            Ok(true) => started.push(*facing),
+            Ok(false) => switched.extend(previous.filter(|p| p != source).map(|p| (*facing, p))),
+            Err(e) => return Err(with_restored(e, &undo(&started, &switched))),
         }
     }
     let mut sockets = Vec::new();
     for facing in CAMERA_FACINGS {
         let socket = if on.iter().any(|(f, _)| *f == facing) {
-            socket_path(&t.data_dir, facing)?.display().to_string()
+            match socket_path(&t.data_dir, facing) {
+                Ok(s) => s.display().to_string(),
+                Err(e) => return Err(with_restored(e, &undo(&started, &switched))),
+            }
         } else {
             NO_CAMERA.to_owned()
         };
         sockets.push((facing, socket));
     }
-    let changed = inject(ios, &t.udid, &shim, &sockets).inspect_err(|_| stop_started(&started))?;
+    let changed = inject(ios, &t.udid, &shim, &sockets).map_err(|e| with_restored(e, &undo(&started, &switched)))?;
     prune_staged(ios, &t.udid, &t.data_dir, &shim);
     Ok(changed)
 }
@@ -1473,17 +1510,27 @@ fn ios_link(
 
 /// `camera_unlink` on a simulator: stops the feeds of `facings` and takes them out of the shim's
 /// environment (the shim itself when no camera stays linked), then removes their saved links.
+/// A camera whose feed another process serves is unlinked there first (that process stops its
+/// feed, takes the camera out of the shim and saves that), and only then are this process's own
+/// feeds stopped, so a refusal leaves them as they were.
 fn ios_unlink(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, query: &str, facings: &[&str], p: &Value) -> Result<Value, String> {
     let t = ios.target(query)?;
     let _one_at_a_time = crate::launchd_env::hold(&t.udid, &t.data_dir)?;
     let mut links = saved_cameras(&t.data_dir);
+    let unlinked: Vec<String> = links.iter().map(|(f, _)| f.clone()).filter(|f| facings.contains(&f.as_str())).collect();
     links.retain(|(f, _)| !facings.contains(&f.as_str()));
     if t.booted {
         if env.serving {
+            let foreign: Vec<&str> = facings
+                .iter()
+                .copied()
+                .filter(|f| env.feeds.source(&ios_key(&t.udid, f)).is_none() && served_elsewhere(&t.data_dir, f))
+                .collect();
+            if !foreign.is_empty() {
+                stop_foreign_feeds(env, &t, &foreign, p)?;
+            }
             for facing in facings {
-                if !env.feeds.stop(&ios_key(&t.udid, facing)) {
-                    stop_foreign_feed(env, &t, facing, p)?;
-                }
+                env.feeds.stop(&ios_key(&t.udid, facing));
             }
         } else {
             // The server holds the feeds: it stops them. With none, there is no feed to stop.
@@ -1495,29 +1542,28 @@ fn ios_unlink(host: &dyn Host, ios: &mut dyn IosHost, env: &Env, query: &str, fa
         }
         serve_live(ios, env, &t, &links, &[])?;
     }
-    let unlinked: Vec<String> = saved_cameras(&t.data_dir).into_iter().map(|(f, _)| f).filter(|f| facings.contains(&f.as_str())).collect();
     update_cameras(&t.data_dir, |saved| saved.retain(|(f, _)| !facings.contains(&f.as_str())))?;
     let now: Vec<Value> = facings.iter().map(|f| json!({"facing": f, "source": "none"})).collect();
     let applied = if t.booted { "live" } else { "at_boot" };
     Ok(json!({"device": t.udid, "unlinked": unlinked, "now": now, "applied": applied, "links": ios_rows(host, ios, env, &t)}))
 }
 
-/// The feed of `t`'s camera `facing` isn't this process's: when another process serves it (the
-/// desktop, from `simee serve`; `simee serve`, from the desktop), asks it to unlink the camera
-/// (stopping its feed), or refuses saying whose feed it is. A socket nobody serves is left alone.
+/// The feeds of `t`'s cameras `foreign` aren't this process's but another's (the desktop, from
+/// `simee serve`; `simee serve`, from the desktop): asks it to unlink those cameras alone (its
+/// call stops their feeds, takes them out of the shim and saves that), or refuses saying whose
+/// feeds they are.
 #[cfg(unix)]
-fn stop_foreign_feed(env: &Env, t: &IosTarget, facing: &str, p: &Value) -> Result<(), String> {
-    if !socket_path(&t.data_dir, facing).is_ok_and(|s| sim_camera::feed::is_served(&s)) {
-        return Ok(());
-    }
+fn stop_foreign_feeds(env: &Env, t: &IosTarget, foreign: &[&str], p: &Value) -> Result<(), String> {
     let who = other_serves();
     // A call another server forwarded here goes no further: two servers each handing the call to
-    // the other would wait on each other for ever.
+    // the other would wait on each other for ever. It is refused before this process stops a feed.
     if p["forwarded"] == json!(true) {
         return Err(format!("{who} (nothing was unlinked)"));
     }
     let mut p = p.clone();
     p["device"] = json!(t.udid);
+    // Only the cameras it serves: the others are this process's to unlink.
+    p["facing"] = json!(facing_param(foreign));
     p["forwarded"] = json!(true);
     match (env.peer)("camera_unlink", &p) {
         Some(Ok(_)) => Ok(()),
@@ -1527,7 +1573,7 @@ fn stop_foreign_feed(env: &Env, t: &IosTarget, facing: &str, p: &Value) -> Resul
 }
 
 #[cfg(not(unix))]
-fn stop_foreign_feed(_env: &Env, _t: &IosTarget, _facing: &str, _p: &Value) -> Result<(), String> {
+fn stop_foreign_feeds(_env: &Env, _t: &IosTarget, _foreign: &[&str], _p: &Value) -> Result<(), String> {
     Ok(())
 }
 
@@ -2826,6 +2872,116 @@ mod tests {
         let ios = Ios::new("desk-none", true);
         let env = ios.env(true, false, true).with_peer(|_, _| panic!("no feed is served: nobody is asked"));
         super::ios_unlink(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["back"], &Value::Null).expect("unlink");
+    }
+
+    /// A listener on camera `facing`'s feed socket of `ios`: a feed another process serves.
+    fn foreign_feed(ios: &Ios, facing: &str) -> std::os::unix::net::UnixListener {
+        let socket = super::socket_path(&ios.sim.target.lock().expect("target").data_dir, facing).expect("socket");
+        std::os::unix::net::UnixListener::bind(socket).expect("bind")
+    }
+
+    /// Writes `ios`'s saved links as a server that served them before would have.
+    fn save(ios: &Ios, ini: &str) {
+        let dir = ios.sim.target.lock().expect("target").data_dir.join("simee");
+        std::fs::create_dir_all(&dir).expect("simee dir");
+        std::fs::write(dir.join("cameras.ini"), ini).expect("cameras.ini");
+    }
+
+    #[test]
+    fn an_unlink_of_both_cameras_across_two_processes_hands_the_other_its_camera_alone() {
+        let ios = Ios::new("desk-split", true);
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let log = asked.clone();
+        let env = ios.env(true, false, true).with_peer(move |_, p| {
+            log.lock().expect("asked").push(p.clone());
+            Some(Ok(json!({})))
+        });
+        // This process serves the front camera; the desktop serves the back.
+        super::ios_link(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["front"], "qr:f", &Value::Null).expect("front");
+        save(&ios, "back=qr:b\nfront=qr:f\n");
+        let _desktop = foreign_feed(&ios, "back");
+        ios.take_log();
+        let r = super::ios_unlink(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["back", "front"], &json!({"facing": "both"}))
+            .expect("unlink");
+        let asked = asked.lock().expect("asked").clone();
+        assert_eq!(asked, [json!({"facing": "back", "device": UDID, "forwarded": true})], "the desktop unlinks its camera alone");
+        assert_eq!(ios.take_log(), ["stop"], "this process stops its own front feed");
+        assert_eq!(r["unlinked"], json!(["back", "front"]));
+        assert_eq!(ios.saved(), "");
+        assert_eq!(ios.launchd("SIMEE_CAMERA_SOCKET"), None, "the shim is out");
+    }
+
+    #[test]
+    fn an_unlink_the_other_process_refuses_leaves_this_feed_and_the_links() {
+        let ios = Ios::new("desk-split-refuse", true);
+        let env = ios.env(true, false, true).with_peer(|_, _| Some(Err("busy".into())));
+        super::ios_link(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["front"], "qr:f", &Value::Null).expect("front");
+        save(&ios, "back=qr:b\nfront=qr:f\n");
+        let _desktop = foreign_feed(&ios, "back");
+        ios.take_log();
+        ios.take_calls();
+        let e = super::ios_unlink(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["back", "front"], &json!({"facing": "both"}))
+            .expect_err("refused");
+        assert!(e.contains("asking it to unlink failed: busy (nothing was unlinked)"), "{e}");
+        assert!(ios.take_log().is_empty(), "the front feed runs on");
+        assert_eq!(ios.feeds.source(&super::ios_key(UDID, "front")).as_deref(), Some("qr:f"));
+        assert_eq!(ios.saved(), "back=qr:b\nfront=qr:f\n");
+        assert!(ios.take_calls().is_empty(), "the shim is untouched");
+    }
+
+    #[test]
+    fn a_forwarded_unlink_naming_a_camera_another_process_serves_refuses_before_stopping_its_own() {
+        let ios = Ios::new("desk-split-fwd", true);
+        let env = ios.env(true, false, true).with_peer(|_, _| panic!("a forwarded call goes no further"));
+        super::ios_link(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["back"], "qr:b", &Value::Null).expect("back");
+        save(&ios, "back=qr:b\nfront=qr:f\n");
+        let _server = foreign_feed(&ios, "front");
+        ios.take_log();
+        let p = json!({"facing": "both", "forwarded": true});
+        super::ios_unlink(&ios.f.host, &mut ios.sim.clone(), &env, UDID, &["back", "front"], &p).expect_err("refused");
+        assert!(ios.take_log().is_empty(), "the back feed runs on");
+        assert_eq!(ios.saved(), "back=qr:b\nfront=qr:f\n");
+    }
+
+    #[test]
+    fn a_failed_link_of_both_cameras_puts_the_switched_camera_back_and_saves_nothing() {
+        let ios = Ios::new("both-rollback", true);
+        let mut s = ios.session(ios.env(true, false, true));
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "qr:old"})).expect("back");
+        ios.take_log();
+        // The front camera's feed can't start: its socket path is taken by a directory.
+        std::fs::create_dir_all(ios.socket_of("front")).expect("block the front socket");
+        let e = run(&mut s, "camera_link", json!({"device": UDID, "facing": "both", "source": "qr:new"})).expect_err("front fails");
+        assert!(e.contains("the back camera was put back on qr:old"), "{e}");
+        assert_eq!(ios.take_log(), ["relink qr:new", "relink qr:old"], "back switched, front failed, back restored");
+        assert_eq!(ios.feeds.source(&super::ios_key(UDID, "back")).as_deref(), Some("qr:old"));
+        assert_eq!(ios.saved(), "back=qr:old\n", "nothing new was saved");
+    }
+
+    #[test]
+    fn a_link_serves_every_saved_camera_nobody_serves() {
+        // A server restarted under a running device: both links are saved, no feed runs.
+        let ios = Ios::new("orphan", true);
+        save(&ios, "back=qr:a\nfront=qr:b\n");
+        let mut s = ios.session(ios.env(true, false, true));
+        let (back, front) = (ios.socket_of("back"), ios.socket_of("front"));
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "qr:c"})).expect("back");
+        assert_eq!(ios.take_log(), [format!("serve qr:c on {back}"), format!("serve qr:b on {front}")]);
+        assert_eq!(ios.launchd("SIMEE_CAMERA_SOCKET_FRONT"), Some(front.clone()));
+
+        // Unlinking one camera serves the other when nobody does.
+        ios.feeds.stop(&super::ios_key(UDID, "front"));
+        ios.take_log();
+        run(&mut s, "camera_unlink", json!({"device": UDID, "facing": "back"})).expect("unlink back");
+        assert_eq!(ios.take_log(), ["stop".to_owned(), format!("serve qr:b on {front}")]);
+
+        // A camera another process serves is left to it.
+        let ios = Ios::new("orphan-foreign", true);
+        save(&ios, "back=qr:a\nfront=qr:b\n");
+        let _desktop = foreign_feed(&ios, "front");
+        let mut s = ios.session(ios.env(true, false, true));
+        run(&mut s, "camera_link", json!({"device": UDID, "facing": "back", "source": "qr:c"})).expect("back");
+        assert_eq!(ios.take_log(), [format!("serve qr:c on {}", ios.socket_of("back"))]);
     }
 
     #[test]
