@@ -714,7 +714,12 @@ pub fn android_log(lines: &[String], prefix: &str, last: Option<usize>, t: Theme
 
 /// Keys on the focused screen (or the 3D slot over it): the keystroke or shortcut goes to the
 /// device; what maps to nothing is left to the window.
-fn device_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
+fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    // A Vision Pro in Look around walks and turns with the keys (`vision_nav`).
+    if crate::vision_nav::key(s, k) {
+        tx.request_poll();
+        return true;
+    }
     let action = crate::keys::map(k);
     let handled = action != crate::keys::KeyAction::Ignore;
     if handled {
@@ -785,7 +790,8 @@ pub fn screen(s: &State) -> El {
             if crate::overlays::takes_pointer(s) {
                 return;
             }
-            if s.stylus && !p.pressing {
+            // A Vision Pro's gaze follows the pointer (`vision_nav`).
+            if (s.stylus || crate::vision_nav::wants_hover(s)) && !p.pressing {
                 let (w, h) = s.screen_size();
                 s.inputs.push(Input::Hover(p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
             }

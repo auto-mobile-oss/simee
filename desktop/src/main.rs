@@ -86,6 +86,7 @@ mod surface;
 mod tooling_pane;
 mod tools;
 mod view;
+mod vision_nav;
 mod work;
 
 use std::sync::Arc;
@@ -132,6 +133,13 @@ pub enum Action {
     Xr(sim_core::xr::XrCommand),
     /// Android tablets: the pointer becomes a stylus, or a finger again.
     ToggleStylus,
+    /// Vision Pro: the pointer and keys move the head instead of pinching and typing, or pinch
+    /// and type again ([`vision_nav`]).
+    ToggleLookAround,
+    /// Vision Pro: turn or move the head ([`vision_nav::step`]).
+    Head(sim_core::headnav::Step),
+    /// Vision Pro: put the head back where it booted.
+    Recenter,
     /// iPhones on iOS 26 or earlier: the CarPlay display on (the API's `carplay`, then the view
     /// shows it in the iPhone's place) or off (the iPhone's screen again).
     ToggleCarPlay,
@@ -268,6 +276,14 @@ pub struct State {
     focused: bool,
     /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
     pub stylus: bool,
+    /// Vision Pro: Look around is on ([`vision_nav`]).
+    pub look_around: bool,
+    /// Vision Pro: the head's steps waiting for the line to the device.
+    pub head: sim_core::headnav::Pending,
+    /// Vision Pro: the last point of a Look around drag.
+    pub look_drag: Option<(f32, f32)>,
+    /// Vision Pro: where the pointer last rested, waiting to be gazed at.
+    pub gaze: Option<(f32, f32)>,
     /// The stylus's own line to the device while it's on (one console session, samples
     /// coalesced; see [`stylus::Pen`]).
     pen: Option<stylus::Pen>,
@@ -672,6 +688,10 @@ fn init() -> State {
         visible: true,
         focused: true,
         stylus: false,
+        look_around: false,
+        head: sim_core::headnav::Pending::default(),
+        look_drag: None,
+        gaze: None,
         pen: None,
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
@@ -1567,6 +1587,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
             Action::ToggleStylus => toggle_stylus(s),
+            Action::ToggleLookAround => vision_nav::toggle(s),
+            Action::Head(step) => vision_nav::step(s, step),
+            Action::Recenter => vision_nav::recenter(s),
             Action::ToggleView3d | Action::ToggleCarPlay | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
             Action::Debug(a) => {
@@ -1606,8 +1629,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
             }
             input if s.stylus && s.screen.is_some() => stylus_input(s, input),
+            input if vision_nav::input(s, &input) => {}
             input => apply(s, input),
         }
+    }
+    if vision_nav::flush(s) {
+        tx.request_poll();
     }
     let (debug_changed, debug_status) = s.debug.drain();
     if let Some(msg) = debug_status {
@@ -2492,6 +2519,69 @@ mod tests {
     fn recording_vision_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
         VISION_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
         Ok(serde_json::Value::Null)
+    }
+
+    static NAV_CALLS: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
+    fn recording_nav_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        assert_eq!(method, "vision");
+        NAV_CALLS.lock().map_err(|e| e.to_string())?.push(params.clone());
+        Ok(serde_json::Value::Null)
+    }
+
+    /// The calls made so far, once `n` have gone out and the line is idle.
+    fn nav_calls(rt: &Runtime<State>, n: usize) -> Vec<serde_json::Value> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while (NAV_CALLS.lock().expect("calls").len() < n || rt.state.bezel.busy()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        NAV_CALLS.lock().expect("calls").clone()
+    }
+
+    /// Look around (#1135): a drag turns the head and keys walk it, folded into one look and one
+    /// move while the line is busy; Esc stops it, the pointer then gazes, and Recenter recenters.
+    #[test]
+    fn a_vision_pro_looks_around_walks_gazes_and_recenters() {
+        use sim_core::headnav::MOVE_STEP;
+        let mut rt = polled_runtime(vision_pro_scene);
+        rt.state.bezel = bezel::Bezel::with_call(recording_nav_call);
+        let s = &mut rt.state;
+        assert!(vision_nav::input(s, &Input::Hover(1.0, 1.0)), "outside Look around the pointer gazes");
+        s.gaze = None;
+        vision_nav::toggle(s);
+        assert!(s.look_around && s.status.as_deref() == Some(vision_nav::LOOK_HELP));
+        // A click doesn't pinch, and a drag 1/10 of the 1366-pixel screen right turns 9° left.
+        assert!(vision_nav::input(s, &Input::Down(100.0, 100.0)));
+        assert!(vision_nav::input(s, &Input::Move(236.6, 100.0)));
+        assert!(vision_nav::input(s, &Input::Up(236.6, 100.0)));
+        assert!(!vision_nav::input(s, &Input::Hover(5.0, 5.0)), "no gaze in Look around");
+        for _ in 0..2 {
+            assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("w".into()))));
+        }
+        assert!(!vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("x".into()))), "other keys type");
+        assert!(!vision_nav::flush(s));
+        let calls = nav_calls(&rt, 2);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!((calls[0]["action"].as_str(), calls[0]["device"].as_str()), (Some("look"), Some("G7")));
+        assert!((calls[0]["yaw"].as_f64().unwrap_or(0.0) - 9.0).abs() < 1e-3, "{calls:?}");
+        assert_eq!(calls[1]["action"], "move");
+        assert!((calls[1]["dz"].as_f64().unwrap_or(0.0) + 2.0 * f64::from(MOVE_STEP)).abs() < 1e-6, "{calls:?}");
+
+        let s = &mut rt.state;
+        assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Escape)));
+        assert!(!s.look_around);
+        assert!(vision_nav::input(s, &Input::Hover(10.0, 20.0)));
+        assert!(vision_nav::input(s, &Input::Hover(5000.0, 30.0)), "only the latest place is gazed at");
+        assert!(!vision_nav::input(s, &Input::Down(10.0, 20.0)), "a click pinches");
+        vision_nav::flush(s);
+        let calls = nav_calls(&rt, 3);
+        assert_eq!((calls[2]["action"].as_str(), calls[2]["x"].as_f64(), calls[2]["y"].as_f64()), (Some("gaze"), Some(1365.0), Some(30.0)));
+
+        let s = &mut rt.state;
+        s.head.add(sim_core::headnav::NavKey::Forward.step());
+        vision_nav::recenter(s);
+        assert!(s.head.is_empty(), "a recenter drops the steps waiting");
+        assert_eq!(nav_calls(&rt, 4)[3]["action"], "recenter");
     }
 
     #[test]
