@@ -351,7 +351,7 @@ state at that moment:
 | --- | --- | --- |
 | `screen`, `screenshot` | 1 s (`SIMEE_MCP_SCREEN_FPS`, above 0 and up to 30 frames a second) | The device's frame differs; an unchanged frame isn't shrunk or sent |
 | `logs` | 1 s, through the device's log stream (the first read starts it; later reads spawn no `log show`) | A new newest line: lines aging out of the window say nothing, and a burst is one notification |
-| `network` | 1 s | A request was logged (the newest `seq` moves); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
+| `network` | 1 s | A request was logged (the newest `seq` moves, or the request you last saw is gone or started at another time: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
 | Everything else (`info`, `apps`, `prefs`, the catalogues) | 2 s | The bytes differ |
