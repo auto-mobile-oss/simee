@@ -125,6 +125,9 @@ pub struct Settings {
     /// The Tools pane's organization, the same on iOS and Android (#279): the order of its
     /// sections, which are collapsed or hidden, and the pinned tools ([`crate::registry::Prefs`]).
     pub tool_layout: crate::registry::Prefs,
+    /// Each window's stage split into panes (#1457, [`crate::split_view`]), by window (`main`; a
+    /// pop-out's will be by its device, #1459). Absent: one pane, the stage as it always was.
+    pub stage_splits: BTreeMap<String, crate::split::Tree>,
 }
 
 impl Default for Settings {
@@ -156,6 +159,7 @@ impl Default for Settings {
             frame_rate: false,
             popout_frame_rate: BTreeMap::new(),
             tool_layout: crate::registry::Prefs::default(),
+            stage_splits: BTreeMap::new(),
         }
     }
 }

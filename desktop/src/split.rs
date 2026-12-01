@@ -1,0 +1,791 @@
+//! The stage as a split tree (#1457, epic #1461): pure logic, no Rune and no devices.
+//!
+//! The stage is a binary tree. A leaf is a [`Pane`] showing one device (or none yet), in 2D or 3D;
+//! an inner node is a [`Split`] of two subtrees side by side ([`Axis::Row`]) or one above the other
+//! ([`Axis::Column`]), with the share of the room its first child takes. One pane is focused: the
+//! window's keys, inspector and Tools pane follow it ([`crate::split_view`] does that part).
+//!
+//! Everything here is a function of the tree and, for geometry, a rectangle in points: splitting a
+//! pane toward an edge, closing one (its sibling takes the room), a divider's share held so neither
+//! side gets narrower than [`MIN_PANE`], moving focus to the pane beside the focused one, where a
+//! drop lands in a pane ([`zone_at`]) and what a drop of a device or of another pane does there
+//! (#1458). The tree serializes as it is into the settings; [`Tree::repair`] makes a file that was
+//! edited by hand, or written by another build, a tree this one can draw.
+//!
+//! Pop-out windows (#1459) will each own a `Tree` of their own; a pane moving between windows is a
+//! [`Tree::take`] in one and a [`Tree::drop_pane`] in the other. See docs/design/desktop-split-view.md.
+
+use serde::{Deserialize, Serialize};
+
+/// A pane's id: unique in its tree, kept across runs (the settings hold it).
+pub type PaneId = u32;
+
+/// Points between two panes: the divider a drag resizes them by.
+pub const DIVIDER: f32 = 6.0;
+
+/// The narrowest (or shortest) a pane gets by a divider's drag, in points.
+pub const MIN_PANE: f32 = 160.0;
+
+/// The smallest share a split gives either side, whatever the room: a file can't hide a pane.
+pub const MIN_RATIO: f32 = 0.05;
+
+/// How far into a pane its edge zones reach for a drop: this share of its width (or height)...
+pub const EDGE_SHARE: f32 = 0.25;
+/// ...and at most this many points, so a wide pane's middle is still a big target.
+pub const EDGE_MAX: f32 = 140.0;
+
+/// How a split lays its two children out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Axis {
+    /// Side by side: the first on the left.
+    Row,
+    /// One above the other: the first on top.
+    Column,
+}
+
+/// A side of a pane: where a split puts the new pane, where a drop near an edge goes, and which
+/// way focus moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 4] = [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom];
+
+    /// The split that puts a pane on this side of another.
+    pub fn axis(self) -> Axis {
+        match self {
+            Edge::Left | Edge::Right => Axis::Row,
+            Edge::Top | Edge::Bottom => Axis::Column,
+        }
+    }
+
+    /// Whether a pane on this side comes first in its split.
+    fn first(self) -> bool {
+        matches!(self, Edge::Left | Edge::Top)
+    }
+
+    /// What a menu or a tooltip calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Edge::Left => "left",
+            Edge::Right => "right",
+            Edge::Top => "above",
+            Edge::Bottom => "below",
+        }
+    }
+}
+
+/// Where in a pane a drop lands: its middle replaces what it shows (or swaps two panes), an edge
+/// splits it toward that edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Center,
+    Edge(Edge),
+}
+
+/// One pane: the device it shows (by UDID or AVD name; `None` for an empty pane) and whether it
+/// shows it in 3D.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pane {
+    pub id: PaneId,
+    #[serde(default)]
+    pub device: Option<String>,
+    #[serde(default)]
+    pub view3d: bool,
+}
+
+/// Two subtrees and the share of the room the first takes (`0..1`, the divider aside).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Split {
+    pub axis: Axis,
+    pub ratio: f32,
+    pub first: Box<Node>,
+    pub second: Box<Node>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Node {
+    Pane(Pane),
+    Split(Split),
+}
+
+/// A divider as laid out: the split it resizes (its [`Tree::split_at`] path), its axis, its own
+/// rectangle, and the split's whole rectangle (a drag's ratio is a share of it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Divider {
+    pub path: String,
+    pub axis: Axis,
+    pub rect: [f32; 4],
+    pub room: [f32; 4],
+    pub ratio: f32,
+}
+
+/// Where everything goes in a rectangle: each pane's rectangle in tree order, and the dividers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    pub panes: Vec<(PaneId, [f32; 4])>,
+    pub dividers: Vec<Divider>,
+}
+
+impl Layout {
+    pub fn rect(&self, id: PaneId) -> Option<[f32; 4]> {
+        self.panes.iter().find(|(p, _)| *p == id).map(|(_, r)| *r)
+    }
+}
+
+/// The stage's panes and which one is focused.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tree {
+    pub root: Node,
+    pub focus: PaneId,
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        Tree::new(None)
+    }
+}
+
+/// The room a split gives its first child: `ratio` of what the divider leaves.
+fn first_extent(extent: f32, ratio: f32) -> f32 {
+    (extent - DIVIDER).max(0.0) * ratio
+}
+
+/// `ratio` held so that neither side of a split `extent` points long is shorter than
+/// [`MIN_PANE`] (or [`MIN_RATIO`] of it, in a small room). A room too small for two minimums
+/// splits evenly. Not a number is an even split.
+pub fn clamp_ratio(ratio: f32, extent: f32) -> f32 {
+    if !ratio.is_finite() {
+        return 0.5;
+    }
+    let room = (extent - DIVIDER).max(0.0);
+    let least = if room > 0.0 { (MIN_PANE / room).max(MIN_RATIO) } else { MIN_RATIO };
+    if least >= 0.5 { 0.5 } else { ratio.clamp(least, 1.0 - least) }
+}
+
+/// Where a point lands in a pane at `rect`: an edge zone when it is within [`EDGE_SHARE`] of that
+/// side (at most [`EDGE_MAX`] points), nearest edge first; otherwise its middle. `None` outside.
+pub fn zone_at([x, y, w, h]: [f32; 4], [px, py]: [f32; 2]) -> Option<Zone> {
+    if w <= 0.0 || h <= 0.0 || px < x || py < y || px > x + w || py > y + h {
+        return None;
+    }
+    let band_w = (w * EDGE_SHARE).min(EDGE_MAX);
+    let band_h = (h * EDGE_SHARE).min(EDGE_MAX);
+    // How deep into each edge's band the point is: under 1 is inside it.
+    let depth = [
+        (Edge::Left, (px - x) / band_w),
+        (Edge::Right, (x + w - px) / band_w),
+        (Edge::Top, (py - y) / band_h),
+        (Edge::Bottom, (y + h - py) / band_h),
+    ];
+    let (edge, d) = depth.into_iter().fold((Edge::Left, f32::INFINITY), |best, e| if e.1 < best.1 { e } else { best });
+    Some(if d < 1.0 { Zone::Edge(edge) } else { Zone::Center })
+}
+
+/// The part of `rect` a drop in `zone` would take: all of it for the middle, the half toward an
+/// edge for an edge (what the highlight shows).
+pub fn zone_rect([x, y, w, h]: [f32; 4], zone: Zone) -> [f32; 4] {
+    match zone {
+        Zone::Center => [x, y, w, h],
+        Zone::Edge(Edge::Left) => [x, y, w / 2.0, h],
+        Zone::Edge(Edge::Right) => [x + w / 2.0, y, w / 2.0, h],
+        Zone::Edge(Edge::Top) => [x, y, w, h / 2.0],
+        Zone::Edge(Edge::Bottom) => [x, y + h / 2.0, w, h / 2.0],
+    }
+}
+
+impl Node {
+    fn panes<'a>(&'a self, out: &mut Vec<&'a Pane>) {
+        match self {
+            Node::Pane(p) => out.push(p),
+            Node::Split(s) => {
+                s.first.panes(out);
+                s.second.panes(out);
+            }
+        }
+    }
+
+    fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+        match self {
+            Node::Pane(p) => (p.id == id).then_some(p),
+            Node::Split(s) => s.first.pane_mut(id).or_else(|| s.second.pane_mut(id)),
+        }
+    }
+
+    fn contains(&self, id: PaneId) -> bool {
+        match self {
+            Node::Pane(p) => p.id == id,
+            Node::Split(s) => s.first.contains(id) || s.second.contains(id),
+        }
+    }
+
+    fn first_pane(&self) -> &Pane {
+        match self {
+            Node::Pane(p) => p,
+            Node::Split(s) => s.first.first_pane(),
+        }
+    }
+
+    /// Replaces the leaf `id` with what `f` makes of it; true when it was found.
+    fn replace(&mut self, id: PaneId, f: &mut dyn FnMut(Node) -> Node) -> bool {
+        match self {
+            Node::Pane(p) if p.id == id => {
+                let leaf = std::mem::replace(self, Node::Pane(Pane { id: 0, device: None, view3d: false }));
+                *self = f(leaf);
+                true
+            }
+            Node::Pane(_) => false,
+            Node::Split(s) => s.first.replace(id, f) || s.second.replace(id, f),
+        }
+    }
+
+    /// Removes leaf `id`: its parent split becomes its sibling. Returns the sibling's first pane
+    /// (where focus goes) when it was found and wasn't the root.
+    fn remove(&mut self, id: PaneId) -> Option<PaneId> {
+        let Node::Split(s) = self else { return None };
+        let take = |n: &mut Box<Node>| std::mem::replace(n.as_mut(), Node::Pane(Pane { id: 0, device: None, view3d: false }));
+        if matches!(s.first.as_ref(), Node::Pane(p) if p.id == id) {
+            let rest = take(&mut s.second);
+            let to = rest.first_pane().id;
+            *self = rest;
+            return Some(to);
+        }
+        if matches!(s.second.as_ref(), Node::Pane(p) if p.id == id) {
+            let rest = take(&mut s.first);
+            // The pane that was beside it: the sibling's last, nearest the closed one.
+            let mut all = Vec::new();
+            rest.panes(&mut all);
+            let to = all.last().map_or(rest.first_pane().id, |p| p.id);
+            *self = rest;
+            return Some(to);
+        }
+        s.first.remove(id).or_else(|| s.second.remove(id))
+    }
+
+    fn layout(&self, [x, y, w, h]: [f32; 4], path: &mut String, out: &mut Layout) {
+        match self {
+            Node::Pane(p) => out.panes.push((p.id, [x, y, w, h])),
+            Node::Split(s) => {
+                let (a, d, b) = match s.axis {
+                    Axis::Row => {
+                        let fw = first_extent(w, s.ratio);
+                        ([x, y, fw, h], [x + fw, y, DIVIDER.min(w), h], [x + fw + DIVIDER, y, (w - fw - DIVIDER).max(0.0), h])
+                    }
+                    Axis::Column => {
+                        let fh = first_extent(h, s.ratio);
+                        ([x, y, w, fh], [x, y + fh, w, DIVIDER.min(h)], [x, y + fh + DIVIDER, w, (h - fh - DIVIDER).max(0.0)])
+                    }
+                };
+                out.dividers.push(Divider { path: path.clone(), axis: s.axis, rect: d, room: [x, y, w, h], ratio: s.ratio });
+                path.push('0');
+                s.first.layout(a, path, out);
+                path.pop();
+                path.push('1');
+                s.second.layout(b, path, out);
+                path.pop();
+            }
+        }
+    }
+
+    fn repair(&mut self, seen: &mut Vec<PaneId>, next: &mut PaneId) {
+        match self {
+            Node::Pane(p) => {
+                if p.id == 0 || seen.contains(&p.id) {
+                    p.id = *next;
+                    *next += 1;
+                }
+                seen.push(p.id);
+            }
+            Node::Split(s) => {
+                s.ratio = if s.ratio.is_finite() { s.ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO) } else { 0.5 };
+                s.first.repair(seen, next);
+                s.second.repair(seen, next);
+            }
+        }
+    }
+}
+
+impl Tree {
+    /// One pane showing `device`.
+    pub fn new(device: Option<String>) -> Tree {
+        Tree { root: Node::Pane(Pane { id: 1, device, view3d: false }), focus: 1 }
+    }
+
+    /// The panes in order: left to right, top to bottom within each split.
+    pub fn panes(&self) -> Vec<&Pane> {
+        let mut out = Vec::new();
+        self.root.panes(&mut out);
+        out
+    }
+
+    pub fn len(&self) -> usize {
+        self.panes().len()
+    }
+
+    /// More than one pane: the stage draws the tree, not the one screen.
+    pub fn is_split(&self) -> bool {
+        matches!(self.root, Node::Split(_))
+    }
+
+    pub fn pane(&self, id: PaneId) -> Option<&Pane> {
+        self.panes().into_iter().find(|p| p.id == id)
+    }
+
+    pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
+        self.root.pane_mut(id)
+    }
+
+    pub fn focused(&self) -> &Pane {
+        self.pane(self.focus).unwrap_or_else(|| self.root.first_pane())
+    }
+
+    pub fn focused_mut(&mut self) -> &mut Pane {
+        let id = self.focused().id;
+        self.root.pane_mut(id).expect("the focused pane is in the tree")
+    }
+
+    /// Focuses pane `id`; false when there's no such pane.
+    pub fn focus(&mut self, id: PaneId) -> bool {
+        let found = self.root.contains(id);
+        if found {
+            self.focus = id;
+        }
+        found
+    }
+
+    /// A new pane's id: one past the largest.
+    fn next_id(&self) -> PaneId {
+        self.panes().iter().map(|p| p.id).max().unwrap_or(0) + 1
+    }
+
+    /// Splits pane `id` toward `edge`: the new pane (showing `device`, in 3D when `view3d`) takes
+    /// that side, half the room. Returns the new pane's id; focus stays where it was.
+    pub fn split(&mut self, id: PaneId, edge: Edge, device: Option<String>, view3d: bool) -> Option<PaneId> {
+        let new = self.next_id();
+        let mut fresh = Some(Node::Pane(Pane { id: new, device, view3d }));
+        let found = self.root.replace(id, &mut |old| {
+            let fresh = fresh.take().expect("one replacement");
+            let (first, second) = if edge.first() { (fresh, old) } else { (old, fresh) };
+            Node::Split(Split { axis: edge.axis(), ratio: 0.5, first: Box::new(first), second: Box::new(second) })
+        });
+        found.then_some(new)
+    }
+
+    /// Closes pane `id`: the pane beside it takes its room (and focus, when it had it). The last
+    /// pane can't close.
+    pub fn close(&mut self, id: PaneId) -> bool {
+        let Some(to) = self.root.remove(id) else { return false };
+        if self.focus == id || !self.root.contains(self.focus) {
+            self.focus = to;
+        }
+        true
+    }
+
+    /// The split at `path` (`""` the root, then `0` first and `1` second per level).
+    pub fn split_at(&mut self, path: &str) -> Option<&mut Split> {
+        let mut node = &mut self.root;
+        for step in path.chars() {
+            let Node::Split(s) = node else { return None };
+            node = if step == '0' { s.first.as_mut() } else { s.second.as_mut() };
+        }
+        match node {
+            Node::Split(s) => Some(s),
+            Node::Pane(_) => None,
+        }
+    }
+
+    /// Sets the split at `path` to `ratio` of a room `extent` points long, held by [`clamp_ratio`].
+    /// Returns the ratio it took.
+    pub fn resize(&mut self, path: &str, ratio: f32, extent: f32) -> Option<f32> {
+        let s = self.split_at(path)?;
+        s.ratio = clamp_ratio(ratio, extent);
+        Some(s.ratio)
+    }
+
+    /// Where every pane and divider goes in `rect`.
+    pub fn layout(&self, rect: [f32; 4]) -> Layout {
+        let mut out = Layout::default();
+        self.root.layout(rect, &mut String::new(), &mut out);
+        out
+    }
+
+    /// The pane beside pane `id` toward `edge` in `rect`: of the panes past that side that overlap
+    /// it across, the nearest, then the one overlapping it most, then the first.
+    pub fn neighbor(&self, id: PaneId, edge: Edge, rect: [f32; 4]) -> Option<PaneId> {
+        let layout = self.layout(rect);
+        let [x, y, w, h] = layout.rect(id)?;
+        let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| (a1.min(b1) - a0.max(b0)).max(0.0);
+        let mut best: Option<(f32, f32, PaneId)> = None;
+        for &(other, [ox, oy, ow, oh]) in &layout.panes {
+            if other == id {
+                continue;
+            }
+            let (gap, across) = match edge {
+                Edge::Left => (x - (ox + ow), overlap(y, y + h, oy, oy + oh)),
+                Edge::Right => (ox - (x + w), overlap(y, y + h, oy, oy + oh)),
+                Edge::Top => (y - (oy + oh), overlap(x, x + w, ox, ox + ow)),
+                Edge::Bottom => (oy - (y + h), overlap(x, x + w, ox, ox + ow)),
+            };
+            if gap < -0.5 || across <= 0.0 {
+                continue;
+            }
+            let better = best.is_none_or(|(g, a, _)| gap < g - 0.5 || ((gap - g).abs() <= 0.5 && across > a));
+            if better {
+                best = Some((gap, across, other));
+            }
+        }
+        best.map(|(_, _, p)| p)
+    }
+
+    /// The pane after (or before) the focused one in order, round the end.
+    pub fn cycle(&self, forward: bool) -> PaneId {
+        let panes = self.panes();
+        let at = panes.iter().position(|p| p.id == self.focus).unwrap_or(0);
+        let n = panes.len();
+        panes[if forward { (at + 1) % n } else { (at + n - 1) % n }].id
+    }
+
+    /// The devices on screen, each once, in pane order: what streams.
+    pub fn devices(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for d in self.panes().into_iter().filter_map(|p| p.device.as_ref()) {
+            if !out.contains(d) {
+                out.push(d.clone());
+            }
+        }
+        out
+    }
+
+    /// The panes showing `device`, the focused one first.
+    pub fn panes_of(&self, device: &str) -> Vec<PaneId> {
+        let mut out: Vec<PaneId> = self.panes().into_iter().filter(|p| p.device.as_deref() == Some(device)).map(|p| p.id).collect();
+        out.sort_by_key(|&p| p != self.focus);
+        out
+    }
+
+    /// Swaps what panes `a` and `b` show (device and view); their places stay.
+    pub fn swap(&mut self, a: PaneId, b: PaneId) -> bool {
+        if a == b {
+            return false;
+        }
+        let (Some(pa), Some(pb)) = (self.pane(a).cloned(), self.pane(b).cloned()) else { return false };
+        let pane = self.pane_mut(a).expect("found above");
+        (pane.device, pane.view3d) = (pb.device, pb.view3d);
+        let pane = self.pane_mut(b).expect("found above");
+        (pane.device, pane.view3d) = (pa.device, pa.view3d);
+        true
+    }
+
+    /// A device dropped on pane `target` at `zone` (#1458): its middle shows it there (in the
+    /// pane's view); an edge splits the pane toward it with the device in the new pane. Returns
+    /// the pane that shows it, which takes focus.
+    pub fn drop_device(&mut self, target: PaneId, zone: Zone, device: &str) -> Option<PaneId> {
+        let shown = match zone {
+            Zone::Center => {
+                self.pane_mut(target)?.device = Some(device.to_owned());
+                target
+            }
+            Zone::Edge(edge) => self.split(target, edge, Some(device.to_owned()), false)?,
+        };
+        self.focus = shown;
+        Some(shown)
+    }
+
+    /// Pane `from` dragged onto pane `target` at `zone` (#1458): onto its middle, the two swap;
+    /// onto an edge, `from` leaves its place (its sibling takes the room) and splits `target`
+    /// toward that edge. Returns where `from`'s device is now, which takes focus. A pane dropped
+    /// on itself, or the last pane on an edge of itself, changes nothing.
+    pub fn move_pane(&mut self, from: PaneId, target: PaneId, zone: Zone) -> Option<PaneId> {
+        if from == target {
+            return None;
+        }
+        let moved = self.pane(from)?.clone();
+        self.pane(target)?;
+        let to = match zone {
+            Zone::Center => {
+                self.swap(from, target);
+                target
+            }
+            Zone::Edge(edge) => {
+                self.close(from);
+                self.split(target, edge, moved.device, moved.view3d)?
+            }
+        };
+        self.focus = to;
+        Some(to)
+    }
+
+    /// Takes pane `id` out of this tree (for another window's, #1459): what it showed. The last
+    /// pane can't leave.
+    pub fn take(&mut self, id: PaneId) -> Option<Pane> {
+        let pane = self.pane(id)?.clone();
+        self.close(id).then_some(pane)
+    }
+
+    /// A pane from another tree dropped on pane `target` at `zone` (#1459): as [`Tree::drop_device`],
+    /// keeping its view.
+    pub fn drop_pane(&mut self, target: PaneId, zone: Zone, pane: Pane) -> Option<PaneId> {
+        let device = pane.device.clone()?;
+        let to = self.drop_device(target, zone, &device)?;
+        self.pane_mut(to)?.view3d = pane.view3d;
+        Some(to)
+    }
+
+    /// Makes a tree read from a file one this build draws: every id unique and non-zero, every
+    /// ratio a share, focus on a pane that exists.
+    pub fn repair(&mut self) {
+        let mut next = self.panes().iter().map(|p| p.id).max().unwrap_or(0).max(1) + 1;
+        self.root.repair(&mut Vec::new(), &mut next);
+        if !self.root.contains(self.focus) {
+            self.focus = self.root.first_pane().id;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM: [f32; 4] = [0.0, 0.0, 1206.0, 806.0];
+
+    fn devices(t: &Tree) -> Vec<Option<&str>> {
+        t.panes().iter().map(|p| p.device.as_deref()).collect()
+    }
+
+    /// Four panes: A | (B over C) | D, made by splitting.
+    fn four() -> (Tree, [PaneId; 4]) {
+        let mut t = Tree::new(Some("A".into()));
+        let a = t.focus;
+        let b = t.split(a, Edge::Right, Some("B".into()), false).unwrap();
+        let d = t.split(b, Edge::Right, Some("D".into()), false).unwrap();
+        let c = t.split(b, Edge::Bottom, Some("C".into()), true).unwrap();
+        (t, [a, b, c, d])
+    }
+
+    #[test]
+    fn one_pane_is_not_split() {
+        let t = Tree::new(Some("A".into()));
+        assert!(!t.is_split());
+        assert_eq!(t.len(), 1);
+        assert_eq!(t.focused().device.as_deref(), Some("A"));
+        assert_eq!(t.layout(ROOM).panes, [(1, ROOM)]);
+    }
+
+    #[test]
+    fn a_split_puts_the_new_pane_on_its_side_and_keeps_focus() {
+        for (edge, axis, want) in [
+            (Edge::Right, Axis::Row, [Some("A"), Some("B")]),
+            (Edge::Left, Axis::Row, [Some("B"), Some("A")]),
+            (Edge::Bottom, Axis::Column, [Some("A"), Some("B")]),
+            (Edge::Top, Axis::Column, [Some("B"), Some("A")]),
+        ] {
+            let mut t = Tree::new(Some("A".into()));
+            let new = t.split(1, edge, Some("B".into()), false).expect("split");
+            assert_eq!(new, 2, "{edge:?}");
+            assert_eq!(devices(&t), want, "{edge:?}");
+            assert_eq!(t.focus, 1, "{edge:?}: focus stays");
+            let Node::Split(s) = &t.root else { panic!("{edge:?}: a split") };
+            assert_eq!((s.axis, s.ratio), (axis, 0.5), "{edge:?}");
+        }
+        assert_eq!(Tree::new(None).split(9, Edge::Right, None, false), None, "no such pane");
+    }
+
+    #[test]
+    fn the_layout_shares_the_room_less_the_dividers() {
+        let (t, [a, b, c, d]) = four();
+        let l = t.layout(ROOM);
+        assert_eq!(l.panes.iter().map(|p| p.0).collect::<Vec<_>>(), [a, b, c, d], "in order");
+        assert_eq!(l.dividers.len(), 3);
+        let ra = l.rect(a).unwrap();
+        assert_eq!(ra, [0.0, 0.0, 600.0, 806.0], "half of the room less a divider");
+        let (rb, rc) = (l.rect(b).unwrap(), l.rect(c).unwrap());
+        assert_eq!(rb[0], 606.0);
+        assert_eq!(rb[1] + rb[3] + DIVIDER, rc[1], "B over C, a divider between");
+        let rd = l.rect(d).unwrap();
+        assert!((rd[0] + rd[2] - 1206.0).abs() < 0.01, "D reaches the right edge: {rd:?}");
+        let area: f32 = l.panes.iter().map(|(_, r)| r[2] * r[3]).sum();
+        let dividers: f32 = l.dividers.iter().map(|d| d.rect[2] * d.rect[3]).sum();
+        assert!((area + dividers - 1206.0 * 806.0).abs() < 1.0, "panes and dividers tile the room");
+    }
+
+    #[test]
+    fn closing_a_pane_gives_its_room_and_focus_to_its_neighbor() {
+        let (mut t, [a, b, c, d]) = four();
+        t.focus(c);
+        assert!(t.close(c));
+        assert_eq!(devices(&t), [Some("A"), Some("B"), Some("D")]);
+        assert_eq!(t.focus, b, "the pane beside it");
+        assert!(t.close(a));
+        assert_eq!(t.focus, b, "focus stays where it was");
+        assert!(t.close(d));
+        assert!(!t.is_split());
+        assert!(!t.close(b), "the last pane stays");
+        assert_eq!(devices(&t), [Some("B")]);
+    }
+
+    #[test]
+    fn closing_the_second_of_a_split_focuses_the_one_beside_it() {
+        let (mut t, [_, b, c, d]) = four();
+        t.focus(d);
+        t.close(d);
+        assert_eq!(t.focus, c, "the nearest pane of what was beside it");
+        assert_eq!(t.pane(b).map(|p| p.id), Some(b));
+    }
+
+    #[test]
+    fn a_divider_keeps_both_sides_at_least_the_minimum() {
+        let mut t = Tree::new(Some("A".into()));
+        t.split(1, Edge::Right, Some("B".into()), false);
+        assert_eq!(t.resize("", 0.3, 1206.0), Some(0.3));
+        let least = MIN_PANE / (1206.0 - DIVIDER);
+        assert_eq!(t.resize("", 0.01, 1206.0), Some(least));
+        assert_eq!(t.resize("", 0.99, 1206.0), Some(1.0 - least));
+        assert_eq!(t.resize("", f32::NAN, 1206.0), Some(0.5), "not a number is even");
+        assert_eq!(t.resize("", 0.2, 300.0), Some(0.5), "too small for two minimums: even");
+        assert_eq!(t.resize("0", 0.2, 1206.0), None, "a pane, not a split");
+        let r = t.layout(ROOM).panes[0].1;
+        assert!(r[2] >= MIN_PANE - 0.01, "{r:?}");
+    }
+
+    #[test]
+    fn focus_moves_to_the_pane_beside_it() {
+        let (t, [a, b, c, d]) = four();
+        assert_eq!(t.neighbor(a, Edge::Right, ROOM), Some(b), "B is nearest and overlaps A most (a tie with C on distance)");
+        assert_eq!(t.neighbor(b, Edge::Bottom, ROOM), Some(c));
+        assert_eq!(t.neighbor(c, Edge::Top, ROOM), Some(b));
+        assert_eq!(t.neighbor(c, Edge::Left, ROOM), Some(a));
+        assert_eq!(t.neighbor(c, Edge::Right, ROOM), Some(d));
+        assert_eq!(t.neighbor(d, Edge::Left, ROOM).filter(|p| [b, c].contains(p)), t.neighbor(d, Edge::Left, ROOM), "B or C");
+        assert_eq!(t.neighbor(a, Edge::Left, ROOM), None, "nothing past the edge");
+        assert_eq!(t.neighbor(a, Edge::Top, ROOM), None);
+        assert_eq!(t.cycle(true), b);
+        assert_eq!(t.cycle(false), d, "round the start");
+    }
+
+    #[test]
+    fn devices_on_screen_are_listed_once() {
+        let (mut t, [a, _, c, _]) = four();
+        t.pane_mut(c).unwrap().device = Some("A".into());
+        assert_eq!(t.devices(), ["A", "B", "D"], "A shows twice and streams once");
+        t.focus(c);
+        assert_eq!(t.panes_of("A"), [c, a], "the focused one first");
+        assert!(t.panes_of("Z").is_empty());
+    }
+
+    #[test]
+    fn the_tree_round_trips_through_json() {
+        let (mut t, [_, _, c, _]) = four();
+        t.focus(c);
+        t.resize("1", 0.6, 600.0);
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""kind":"split""#) && json.contains(r#""axis":"column""#), "{json}");
+        let back: Tree = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, t);
+    }
+
+    #[test]
+    fn a_hand_edited_tree_is_repaired() {
+        let json = r#"{"root":{"kind":"split","axis":"row","ratio":7.0,
+            "first":{"kind":"pane","id":3,"device":"A"},
+            "second":{"kind":"pane","id":3,"device":"B","view3d":true}},"focus":42}"#;
+        let mut t: Tree = serde_json::from_str(json).unwrap();
+        t.repair();
+        let ids: Vec<PaneId> = t.panes().iter().map(|p| p.id).collect();
+        assert_eq!(ids, [3, 4], "duplicate ids made unique");
+        assert_eq!(t.focus, 3, "focus on a pane that exists");
+        let Node::Split(s) = &t.root else { panic!() };
+        assert_eq!(s.ratio, 1.0 - MIN_RATIO);
+        assert!(t.panes()[1].view3d);
+    }
+
+    #[test]
+    fn a_drop_lands_in_the_middle_or_the_nearest_edge() {
+        let r = [100.0, 50.0, 400.0, 800.0];
+        assert_eq!(zone_at(r, [300.0, 450.0]), Some(Zone::Center));
+        assert_eq!(zone_at(r, [110.0, 450.0]), Some(Zone::Edge(Edge::Left)));
+        assert_eq!(zone_at(r, [495.0, 450.0]), Some(Zone::Edge(Edge::Right)));
+        assert_eq!(zone_at(r, [300.0, 60.0]), Some(Zone::Edge(Edge::Top)));
+        assert_eq!(zone_at(r, [300.0, 845.0]), Some(Zone::Edge(Edge::Bottom)));
+        // Near the top-left corner, deeper into the left band than the top one.
+        assert_eq!(zone_at(r, [101.0, 80.0]), Some(Zone::Edge(Edge::Left)));
+        // The top band is EDGE_MAX deep in a tall pane, the left one a quarter of its width.
+        assert_eq!(zone_at(r, [300.0, 50.0 + EDGE_MAX + 1.0]), Some(Zone::Center));
+        assert_eq!(zone_at(r, [100.0 + 99.0, 450.0]), Some(Zone::Edge(Edge::Left)));
+        assert_eq!(zone_at(r, [100.0 + 101.0, 450.0]), Some(Zone::Center));
+        assert_eq!(zone_at(r, [99.0, 450.0]), None, "outside");
+        assert_eq!(zone_rect(r, Zone::Edge(Edge::Right)), [300.0, 50.0, 200.0, 800.0]);
+        assert_eq!(zone_rect(r, Zone::Edge(Edge::Top)), [100.0, 50.0, 400.0, 400.0]);
+        assert_eq!(zone_rect(r, Zone::Center), r);
+    }
+
+    #[test]
+    fn a_device_dropped_in_each_zone() {
+        // The middle replaces what the pane shows, and focuses it.
+        let (mut t, [a, b, ..]) = four();
+        assert_eq!(t.drop_device(b, Zone::Center, "X"), Some(b));
+        assert_eq!(devices(&t), [Some("A"), Some("X"), Some("C"), Some("D")]);
+        assert_eq!(t.focus, b);
+        // Each edge splits that pane toward it, the device in the new pane.
+        for (edge, want) in [
+            (Edge::Left, [Some("X"), Some("A")]),
+            (Edge::Right, [Some("A"), Some("X")]),
+            (Edge::Top, [Some("X"), Some("A")]),
+            (Edge::Bottom, [Some("A"), Some("X")]),
+        ] {
+            let mut t = Tree::new(Some("A".into()));
+            let new = t.drop_device(a, Zone::Edge(edge), "X").unwrap();
+            assert_eq!(devices(&t), want, "{edge:?}");
+            assert_eq!(t.focus, new, "{edge:?}: the new pane is focused");
+            let Node::Split(s) = &t.root else { panic!() };
+            assert_eq!(s.axis, edge.axis());
+        }
+        assert_eq!(Tree::new(None).drop_device(5, Zone::Center, "X"), None);
+    }
+
+    #[test]
+    fn a_pane_dropped_on_another() {
+        // On the middle: the two swap, views and all.
+        let (mut t, [a, _, c, d]) = four();
+        assert_eq!(t.move_pane(c, a, Zone::Center), Some(a));
+        assert_eq!(devices(&t), [Some("C"), Some("B"), Some("A"), Some("D")]);
+        assert!(t.pane(a).unwrap().view3d && !t.pane(c).unwrap().view3d, "the view moves with the device");
+        assert_eq!(t.focus, a);
+        // On an edge: it leaves its place and splits the target.
+        let (mut t, [a, b, c, d2]) = four();
+        let to = t.move_pane(d2, a, Zone::Edge(Edge::Bottom)).unwrap();
+        assert_eq!(devices(&t), [Some("A"), Some("D"), Some("B"), Some("C")]);
+        assert_eq!(t.focus, to);
+        assert!(t.pane(d2).is_none(), "its old pane is gone");
+        let l = t.layout(ROOM);
+        assert_eq!(l.rect(a).unwrap()[3], l.rect(to).unwrap()[3], "A and D share A's old place, one over the other");
+        assert!(l.rect(b).is_some() && l.rect(c).is_some());
+        // Onto itself: nothing.
+        let (mut t, [a, ..]) = four();
+        let before = t.clone();
+        assert_eq!(t.move_pane(a, a, Zone::Edge(Edge::Left)), None);
+        assert_eq!(t.move_pane(a, a, Zone::Center), None);
+        assert_eq!(t, before);
+        let _ = d;
+    }
+
+    #[test]
+    fn a_pane_moves_between_trees() {
+        let (mut from, [_, b, ..]) = four();
+        let mut to = Tree::new(Some("Z".into()));
+        let pane = from.take(b).unwrap();
+        assert_eq!(from.len(), 3);
+        let at = to.drop_pane(1, Zone::Edge(Edge::Right), pane).unwrap();
+        assert_eq!(devices(&to), [Some("Z"), Some("B")]);
+        assert_eq!(to.focus, at);
+        let mut one = Tree::new(Some("A".into()));
+        assert_eq!(one.take(1), None, "the last pane stays");
+    }
+}

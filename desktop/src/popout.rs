@@ -296,7 +296,7 @@ impl Popped {
 
     /// [`Popped::screen_size`] and the turn its pixels take, read together: a live iOS screen's
     /// from one snapshot ([`crate::live_view_of`]), as the main window's redraw reads them (#957).
-    fn screen_view(&self) -> ((u32, u32), Rotation) {
+    pub fn screen_view(&self) -> ((u32, u32), Rotation) {
         let (live, turn) = match self.shared() {
             Some(shared) => crate::live_view_of(Some(shared)),
             None => (None, self.rotation()),
@@ -342,7 +342,7 @@ impl Popped {
 
     /// Lets go of a stopped device's connection: the capture thread and HID session, or the
     /// display stream, and the last frame, so it never shows again.
-    fn let_go(&mut self) {
+    pub fn let_go(&mut self) {
         self.info.state = DeviceState::Shutdown;
         self.live = None;
         self.screen = None;
