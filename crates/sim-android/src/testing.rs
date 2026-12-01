@@ -1094,6 +1094,9 @@ shell)
     # services is nudged (the pairing-status broadcast) after a stop. Switches: `wear.noroot`,
     # `wear.nosqlite`, `wear.nomodule`, `wear.nodb` (no connection table until the first nudge with
     # the flag set), `wear.dump` (the WearableService dump).
+    "pm path com.android.vending")
+      if [ -e "$d/wear.stub.$serial" ]; then echo package:/product/app/LicenseChecker/LicenseChecker.apk
+      else echo package:/product/priv-app/Phonesky/Phonesky.apk; fi;;
     "su 0 id -u")
       if [ -e "$d/wear.noroot.$serial" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
       echo 0;;

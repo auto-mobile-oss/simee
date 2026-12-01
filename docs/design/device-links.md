@@ -258,7 +258,10 @@ screen on the phone may stay manual. Two mechanisms:
      server-side flag sync, can undo or break this, and the WearableService dump's `IsConnected`
      and `PeerNodeId` lines are read as #424 saw them on GMS 25.26.35. Companion-only features (notification bridging, the
      companion's settings and the Play Store's install of apps on the watch) are likely absent.
-     Not yet run on a device: see "Device checks" below.
+     On a device (2026-12-01, android-34 `google_apis` phone, android-37.0 `android-wear-signed` watch): paired
+     account-free; both WearableService dumps list the other node `IsConnected=true`, and the Data Layer
+     stores on the two sides hold the same items from both origins. `google_apis` images ship a stub
+     under `com.android.vending` (`LicenseChecker`), which is not the Play Store (`has_play_store`).
    #### Play Store phones (#424)
 
    A Play image is a user build: no `su`, no `sqlite3`, `adb root` refused, and the Phenotype
@@ -291,6 +294,9 @@ screen on the phone may stay manual. Two mechanisms:
      services starts, so the setup restarts Play services when the table doesn't appear within 10 s.
    - `unlink` can't remove the row on a Play phone (no root after the setup boot): the phone keeps
      serving, which is harmless; resetting it would take another debug boot.
+   - On a freshly wiped Play phone (GMS 25.08.34) the first override broadcast makes Play services upgrade its
+     Phenotype database (`Adding source column to flag_overrides`) and is lost: setup repeats the broadcast when
+     the table doesn't exist yet.
    - A watch keeps the network id of the first phone it connected to. Linked to a phone whose data
      was wiped since (a new identity), it refuses it (`Wear_Transport: networkid mismatch` in the
      watch's logcat) and `verify` times out; wipe the watch's data too.

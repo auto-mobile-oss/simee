@@ -266,7 +266,7 @@ impl RecordHost for Hosts<'_> {
     }
     fn wear_facts(&mut self, dev: &Dev) -> Result<wear::WearFacts, String> {
         let adb = self.adb(dev)?;
-        let play_store = adb.package_version("com.android.vending")?.installed();
+        let play_store = adb.has_play_store()?;
         Ok(wear::WearFacts { api: adb.api_level()?, play_store, gms: adb.play_services_version()? })
     }
     fn wear_bridge(&mut self, phone: &Dev, watch: &Dev, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {

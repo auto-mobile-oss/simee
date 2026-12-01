@@ -20,6 +20,9 @@ use crate::clock::{self, Scope};
 /// The Play Store: when it is there the image can't be rooted.
 const PLAY_STORE: &str = "com.android.vending";
 
+/// The app a `google_apis` image installs as `com.android.vending`: not the store.
+const PLAY_STORE_STUB: &str = "/LicenseChecker/";
+
 /// How long [`prepare`] and [`verify`] wait for Play services by default: a restart takes about 40 s.
 pub const WAIT: Duration = Duration::from_secs(60);
 /// How often they look.
@@ -48,7 +51,17 @@ impl Adb {
         // `grep -c` exits 1 on a count of 0, so the number is read, not the status.
         let module =
             self.run(&["shell", direct::MODULE_COMMAND], query).is_ok_and(|(_, text)| text.trim().parse::<u32>().is_ok_and(|n| n > 0));
-        Ok(Facts { play_store: self.package_version(PLAY_STORE)?.installed(), gms: gms.installed(), root, sqlite, wearable_module: module })
+        Ok(Facts { play_store: self.has_play_store()?, gms: gms.installed(), root, sqlite, wearable_module: module })
+    }
+
+    /// Whether the phone has the Play Store. A `google_apis` image carries a stub under the Play
+    /// Store's package name (`LicenseChecker`), which is not the store and doesn't stop root.
+    pub fn has_play_store(&self) -> Result<bool, String> {
+        if !self.package_version(PLAY_STORE)?.installed() {
+            return Ok(false);
+        }
+        let path = self.run(&["shell", "pm path com.android.vending"], self.deadlines.query).map(|(_, text)| text).unwrap_or_default();
+        Ok(!path.contains(PLAY_STORE_STUB))
     }
 
     /// The number of server rows in the phone's connection table; an error when it can't be read
@@ -139,6 +152,12 @@ pub fn prepare_as(phone: &Adb, pace: Pace, tools: Tools) -> Result<Prepared, Str
     // names the table.
     let mut rows = 0;
     if phone.server_rows(tools).map(|n| rows = n).is_err() {
+        // On a phone whose Phenotype database is new (a fresh Play image, GMS 25.08.34), the first
+        // override makes Play services upgrade that database and is lost with it: the same
+        // broadcast again, once the upgrade is done, is the one that holds (seen on a device).
+        phone
+            .shell(&direct::flag_command_as(tools.root, true), query)
+            .map_err(|e| format!("setting the Wear flag on {}: {e}", phone.serial))?;
         phone.shell(&direct::stop_gms_command(), query)?;
         done.restarted = true;
         let half = Pace { wait: pace.wait / 2, ..pace };
@@ -247,6 +266,15 @@ mod tests {
         assert_eq!(facts, Facts { play_store: false, gms: true, root: true, sqlite: true, wearable_module: true });
         assert!(direct::preflight("Pixel", &facts).is_empty());
         drop(rig);
+    }
+
+    #[test]
+    fn the_license_checker_stub_a_google_apis_image_installs_is_not_the_play_store() {
+        let (rig, phone) = rig("direct-stub");
+        rig.fake.wear("pkg.com.android.vending", PHONE, "    versionCode=1801 minSdk=34\n");
+        assert!(phone.has_play_store().expect("store"), "Phonesky is the store");
+        rig.fake.wear("stub", PHONE, "");
+        assert!(!phone.has_play_store().expect("stub"), "LicenseChecker is not");
     }
 
     #[test]
