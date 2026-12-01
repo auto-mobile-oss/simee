@@ -76,7 +76,30 @@ things in the runtime:
   writes a CarPlay crash report (`XPC_EXIT_REASON_SIGTERM_TIMEOUT`). A SIGKILL sent with
   `launchctl kill` writes none, so `carplay off` ends with one, and `carplay on` stops a
   CarPlayApp running without the shim the same way, for the attach to launch it with the shim
-  (#1084).
+  (#1084). `launchctl kill` reports no exit status, so each kill is checked against the job: the
+  process must be gone, or replaced by one launchd started (it keeps CarPlayApp alive while CarPlay
+  is enabled), within 3 s, or `carplay off` reports the kill as refused and names what launchctl
+  said (the shim still comes out). After the attach, `carplay on` waits up to 12 s for CarPlayApp
+  to be running, runs `launchctl kickstart` if it isn't, and fails (CarPlay left off) if it still
+  isn't: an `on` over an attached CarPlay, or one that stopped a CarPlayApp running without the
+  shim, depends on that restart (#1180). Measured on iOS 27.2 (24B8117), a debug build, 2026-12-01: `on` over
+  an attached CarPlay keeps the running CarPlayApp (same pid, it has the shim); with the shim
+  removed from launchd behind simee's back, `on` replaces it (new pid, running within the 6 to 8 s
+  the attach takes). `launchctl kill SIGKILL` of CarPlayApp while CarPlay is enabled is answered
+  by launchd with a new process at once, so a kill only holds after the display is detached.
+- A device shutdown with CarPlay still attached used to write the SIGTERM-timeout report too
+  (reproduced on 27.2). `shutdown` now runs `carplay off`'s steps first on an iOS 27 iPhone whose
+  CarPlayApp is running (best effort: a device that can't be asked is shut down anyway); the same
+  shutdown through simee leaves no report, and takes the shim out of launchd's environment, so the
+  next boot starts without CarPlay set up. The same step runs before `network_shape`
+  `inject:"boot"`'s reboot, a parked device's delete and the desktop's Shut Down. A shutdown
+  through `simctl` or Simulator.app doesn't: it keeps the CarPlay setup and still writes the
+  report (#1180). `carplay on` polls CarPlayApp holding the device's launchd environment lock only
+  for each `launchctl` call, so a concurrent `carplay off` or `network_shape` isn't blocked for
+  the wait.
+- iOS 26.5 needs none of this: its CarPlayApp exits on SIGTERM. `carplay off` leaves it running
+  (no kill, no shim), and a device shutdown with CarPlay attached, and after `off`, wrote no
+  CarPlay report (checked 2026-12-01; a `kickstart -k` of it wasn't tried).
 
 The experiment behind it (2026-11-30, Xcode 27.2, iOS 27.2 24B8117, iPhone 17, headless):
 

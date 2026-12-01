@@ -206,7 +206,7 @@ pub(crate) fn ensure_unparked(s: &mut Session, query: &str, method: &str, passiv
         if method == "delete" {
             let d = s.ctx()?.device(&udid).map_err(err)?;
             if matches!(d.state(), DeviceState::Booted | DeviceState::Booting) {
-                d.shutdown().map_err(|e| format!("{udid} was unparked to be deleted, but didn't shut down: {e}"))?;
+                crate::ios::shutdown_device(&d).map_err(|e| format!("{udid} was unparked to be deleted, but didn't shut down: {e}"))?;
             }
         }
     }

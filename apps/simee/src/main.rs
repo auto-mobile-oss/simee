@@ -604,7 +604,7 @@ enum Cmd {
         #[arg(long, num_args = 2, value_names = ["X2", "Y2"])]
         to: Option<Vec<f64>>,
     },
-    /// Attach (`on`) or detach (`off`) an iPhone's CarPlay display (iOS 26 runtimes).
+    /// Attach (`on`) or detach (`off`) an iPhone's CarPlay display (any iOS runtime; iOS 27 through a CarPlayApp shim).
     Carplay { device: String, state: String },
     /// Android Automotive's vehicle HAL: list every property, read one, or set one, e.g.
     /// `vehicle car gear drive`, `vehicle car speed 12.5`, `vehicle car IGNITION_STATE`.

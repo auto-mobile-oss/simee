@@ -91,9 +91,9 @@ use transport::{Listener, Stream};
 
 pub use camera::{source_device, stop_feeds};
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
-#[cfg(target_os = "macos")]
-pub use ios::upright_turn;
 pub use ios::{flush_input, track_input};
+#[cfg(target_os = "macos")]
+pub use ios::{shutdown_device, upright_turn};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::StoreSink;

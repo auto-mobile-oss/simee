@@ -1438,11 +1438,15 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::BootNow(udids) => boot(s, &udids),
             Action::Shutdown => {
                 if let Some(live) = s.live.take() {
-                    if let Err(e) = live.shutdown() {
-                        s.status = Some(e);
-                    }
+                    // Off the UI thread: the CarPlay hook ahead of the shutdown can take ~30 s, so the
+                    // connection closes here and the API's `shutdown` (the same step) runs as a job.
+                    let udid = live.udid.clone();
                     drop(live);
-                    s.rescan();
+                    let device = udid.clone();
+                    s.run_job(&udid, "Shutting down…", move || {
+                        let params = serde_json::json!({"device": device, "platform": "ios"});
+                        sim_api::call_method(&mut sim_api::Session::default(), "shutdown", &params).map(drop)
+                    });
                 }
                 // A device with a job running (its boot still waiting for the guest) keeps its
                 // screen: the shutdown is refused, so the screen isn't dropped for nothing.
