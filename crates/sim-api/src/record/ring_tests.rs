@@ -215,8 +215,9 @@ fn a_save_is_a_valid_recording_that_starts_at_an_idr_with_the_tracks_rebased() {
     assert!(mark["ring_t_ns"].as_u64().is_some(), "the ring keeps the marker: {mark}");
     let now = sim_hostclock::mono_ns();
     rig.rec.feed("pixel", "events", now, json!({"kind": "tap", "src": "api"}));
-    // A flow that opened before the ring did and is still open in its window.
-    rig.rec.feed("pixel", "network", now - 30_000_000_000, json!({"dur_ns": 30_000_000_000u64, "host": "example.com"}));
+    // A flow that opened with the early tap, before the window kept, and is still open in it. (Not
+    // `now - 30 s`: a host's monotonic clock can be younger than that.)
+    rig.rec.feed("pixel", "network", early, json!({"dur_ns": now - early, "host": "example.com"}));
     // Flows are appended off the caller's thread.
     let deadline = Instant::now() + Duration::from_secs(10);
     while rig.call("record_ring", json!({"device": "pixel"})).unwrap()["lines"]["network"] != 1 {
