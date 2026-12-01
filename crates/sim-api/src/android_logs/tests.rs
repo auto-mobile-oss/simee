@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -53,6 +52,8 @@ fn a_ring_keeps_the_newest_lines_of_a_window_and_drops_the_oldest_past_its_budge
 
 #[cfg(unix)]
 mod adb {
+    use std::sync::Arc;
+
     use sim_android::testing::AdbRig;
 
     use super::*;
