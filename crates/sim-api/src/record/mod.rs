@@ -811,11 +811,23 @@ impl Recorders {
     fn recording(&self, p: &Value) -> Result<Value, String> {
         let id = need_id(p)?;
         let (device, mut manifest) = self.read(id)?;
-        if let Some(keep) = opt_bool(p, "keep")? {
+        let keep = opt_bool(p, "keep")?;
+        // An empty label clears it.
+        let label = match str_param(p, "label") {
+            Some(l) if l.len() > MAX_LABEL => return Err(format!("`label` is at most {MAX_LABEL} bytes of text")),
+            Some(l) => Some(Some(l.trim().to_owned()).filter(|l| !l.is_empty())),
+            None => None,
+        };
+        if keep.is_some() || label.is_some() {
             manifest = self
                 .store
                 .update(&device, id, |m| {
-                    m.keep = keep;
+                    if let Some(keep) = keep {
+                        m.keep = keep;
+                    }
+                    if let Some(label) = &label {
+                        m.label.clone_from(label);
+                    }
                     m.clone()
                 })
                 .map_err(|e| e.to_string())?;
