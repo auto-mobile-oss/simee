@@ -176,12 +176,13 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 15] = [
+pub const SHARED_LABELS: [&str; 16] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
     "bench-summary test",
     "release-changelog test",
+    "check-new-crates test",
     "golden-cache test",
     "fmt",
     "fmt (desktop)",
@@ -220,6 +221,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("desktop-app test", "bash not installed"));
         steps.push(skip("bench-summary test", "bash not installed"));
         steps.push(skip("release-changelog test", "bash not installed"));
+        steps.push(skip("check-new-crates test", "bash not installed"));
         steps.push(skip("golden-cache test", "bash not installed"));
     } else {
         steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
@@ -235,6 +237,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("desktop-app test", "bash", &["scripts/test-desktop-app.sh"]));
         steps.push(step("bench-summary test", "bash", &["scripts/test-android-bench-summary.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
+        steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
@@ -518,6 +521,7 @@ mod tests {
                 "desktop-app test",
                 "bench-summary test",
                 "release-changelog test",
+                "check-new-crates test",
                 "golden-cache test",
                 "build",
             ]

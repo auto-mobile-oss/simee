@@ -233,6 +233,7 @@ jobs:
       # those first. The floor below still applies to what's left.
       - run: scripts/test-coverage-prune.sh
       - run: scripts/test-release-changelog.sh
+      - run: scripts/test-check-new-crates.sh
       - run: scripts/coverage-prune.sh target/llvm-cov-target
       - run: |
           {
