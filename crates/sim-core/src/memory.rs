@@ -515,6 +515,10 @@ mod tests {
     fn a_bound_driver_gets_the_reporting_order_too() {
         let dir = order_dir("bound", "4096");
         let knob = dir.join("order");
+        // A `su` that runs its command, first on PATH, so the host's own is never asked.
+        let su = dir.join("su");
+        std::fs::write(&su, "#!/bin/sh\nshift\nexec \"$@\"\n").expect("su");
+        std::fs::set_permissions(&su, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
         let script = LOAD_DRIVER
             .replace("/sys/bus/virtio/drivers/virtio_balloon", &dir.display().to_string())
             .replace(REPORTING_ORDER_KNOB, &knob.display().to_string());
