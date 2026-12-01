@@ -44,6 +44,9 @@ pub struct Link {
     init: Vec<u8>,
     stream: Mutex<Option<TcpStream>>,
     sink: Mutex<Option<Arc<dyn Sink>>>,
+    /// Whether the reader thread runs: there is exactly one per link, for the life of the process,
+    /// however many machines (a guest reboot builds a new one) attach to it.
+    reading: AtomicBool,
     stop: AtomicBool,
     /// Times the link was lost and joined again.
     pub reconnects: AtomicU64,
@@ -60,17 +63,26 @@ impl Link {
             init,
             stream: Mutex::new(Some(s)),
             sink: Mutex::new(None),
+            reading: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             reconnects: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
         }))
     }
 
-    /// Starts the reader: netsimd's packets go to `sink` (the port's handle) from now on.
+    /// Sends netsimd's packets to `sink` (the port's handle) from now on, starting the reader the
+    /// first time. A guest reboot in the same process builds a new machine that attaches again:
+    /// that only swaps the sink, since a second reader on the same connection would split its
+    /// frames between two deframers.
     pub fn attach(self: &Arc<Link>, sink: Arc<dyn Sink>) {
         *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+        if self.reading.swap(true, Ordering::SeqCst) {
+            return;
+        }
         let link = self.clone();
-        let _ = std::thread::Builder::new().name("bt-netsim".into()).spawn(move || link.read_loop());
+        if std::thread::Builder::new().name("bt-netsim".into()).spawn(move || link.read_loop()).is_err() {
+            self.reading.store(false, Ordering::SeqCst);
+        }
     }
 
     /// The `bluetooth` port's backend for this link.
@@ -268,6 +280,33 @@ mod tests {
         assert_eq!(frames(&mut second, 1), vec![vec![1, 0x03, 0x0c, 0x00]]);
         second.write_all(&frame(&[4, 0x0e, 0x04, 0x01, 0x03, 0x0c, 0x00])).expect("test");
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("test")[0], 4);
+        link.close();
+    }
+
+    /// A guest reboot attaches the link to the new machine's port: one reader still, so every
+    /// frame arrives whole, and to the new sink only.
+    #[test]
+    fn attaching_again_swaps_the_sink_and_keeps_one_reader() {
+        let server = TcpListener::bind("127.0.0.1:0").expect("test");
+        let link = Link::connect(server.local_addr().expect("test"), frame(b"init")).expect("test");
+        let (mut peer, _) = server.accept().expect("test");
+        let (old, old_rx) = sink();
+        link.attach(old);
+        let (new, new_rx) = sink();
+        link.attach(new);
+        // Many frames, each written a byte at a time: two readers would each take some bytes.
+        let packets: Vec<Vec<u8>> = (0u8..50).map(|i| vec![4, 0x0e, 0x04, 0x01, i, 0x0c, 0x00]).collect();
+        for p in &packets {
+            for b in frame(p) {
+                peer.write_all(&[b]).expect("test");
+            }
+        }
+        for p in &packets {
+            assert_eq!(&new_rx.recv_timeout(Duration::from_secs(5)).expect("frame"), p);
+        }
+        assert!(old_rx.try_recv().is_err(), "the old machine's port gets nothing");
+        assert_eq!(link.reconnects.load(Ordering::Relaxed), 0, "nothing split a frame and dropped the link");
+        assert!(link.connected());
         link.close();
     }
 

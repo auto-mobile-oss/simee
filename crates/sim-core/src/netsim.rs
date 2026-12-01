@@ -31,7 +31,9 @@ pub const FIRST_INSTANCE: u32 = 1000;
 pub const INSTANCES: u32 = 9000;
 
 /// The file in a device's state directory (`<avd>/simee/`) that says which netsimd its Bluetooth
-/// joined: a [`Joined`], written by emu at boot and removed when it exits.
+/// joined: a [`Joined`], written by emu when it joins. emu removes it at the start of every boot,
+/// not at exit (a crash couldn't), so a stopped device may still have one: only a running
+/// device's file is current, and readers check that it runs (`sim-api`'s links do).
 pub const JOINED_FILE: &str = "netsim.json";
 
 /// One frame: the length, then `payload`.

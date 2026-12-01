@@ -8,7 +8,7 @@
 //!   ini file (`$TMPDIR/netsim_<N>.ini`) names its packet stream's port. A device joins a running
 //!   one, or starts it from the SDK (`<sdk>/emulator/netsimd`, or `SIMEE_NETSIMD`) in its own
 //!   process group, so a Ctrl-C to one emu doesn't stop the others' netsimd. Its PID and log
-//!   (`$TMPDIR/simee-netsim/<N>.log`) are recorded in each member's `<avd>/simee/netsim.json`.
+//!   (`<N>.log` in the user's own `~/.simee/run/netsim`, [`log_root`]) are recorded in each member's `<avd>/simee/netsim.json`.
 //! - netsimd stops itself once its last device has left for [`IDLE_SHUTDOWN_MS`] (its own idle
 //!   shutdown): an emu's connection closes when the process exits, however it exits, so the last
 //!   emu out stops it without a signal from anyone, and a member that reboots rejoins in time.
@@ -52,17 +52,92 @@ fn ini_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-fn read_ini(instance: u32) -> Option<netsim::Ini> {
-    std::fs::read_to_string(ini_dir().join(netsim::ini_name(Some(instance)))).ok().map(|t| netsim::parse_ini(&t))
+/// Whether process `pid` exists (a live process of another user counts).
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    let Some(p) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else { return false };
+    matches!(rustix::process::test_kill_process(p), Ok(()) | Err(rustix::io::Errno::PERM))
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    emu_hvf::host::process_alive(pid)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn pid_alive(_pid: u32) -> bool {
+    true
+}
+
+/// `instance`'s ini file in `dir`, unless the netsimd it names is gone (a crash leaves its file,
+/// and its port may since belong to someone else).
+fn read_ini(dir: &Path, instance: u32) -> Option<netsim::Ini> {
+    let ini = std::fs::read_to_string(dir.join(netsim::ini_name(Some(instance)))).ok().map(|t| netsim::parse_ini(&t))?;
+    match ini.pid {
+        Some(pid) if !pid_alive(pid) => None,
+        _ => Some(ini),
+    }
 }
 
 fn addr(port: u16) -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, port))
 }
 
+/// Where emu keeps the logs of the netsimds it starts, per host user: next to the segments'
+/// directory (`$XDG_RUNTIME_DIR/simee/netsim`, else `~/.simee/run/netsim`), else a directory in
+/// the temporary directory named for the user. Never a shared name in `/tmp`, where another user
+/// could plant a link to a file of ours.
+fn log_root() -> PathBuf {
+    #[cfg(unix)]
+    {
+        sim_core::segment::default_root(|k| std::env::var(k).ok())
+            .and_then(|r| r.parent().map(|p| p.join("netsim")))
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("simee-netsim-{}", rustix::process::geteuid().as_raw())))
+    }
+    // %TEMP% is the user's own.
+    #[cfg(not(unix))]
+    std::env::temp_dir().join("simee-netsim")
+}
+
+/// Makes `dir` (`0700`) and checks it is this user's private directory with trusted parents (as
+/// `-net-segment`'s is); its resolved path.
+fn log_dir(dir: &Path) -> Result<PathBuf> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir).with_context(|| format!("creating {}", dir.display()))?;
+    #[cfg(unix)]
+    return emu_vmm::net::segment::secure_dir(dir, "netsimd's log directory").map_err(Into::into);
+    #[cfg(not(unix))]
+    Ok(dir.to_path_buf())
+}
+
+/// Opens `path` to append to (another emu's netsimd may be writing it), never through a link.
+fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
+    use sim_core::hostfs::OpenOptionsExt as _;
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).append(true).mode(0o600);
+    #[cfg(unix)]
+    o.custom_flags(libc::O_NOFOLLOW);
+    o.open(path)
+}
+
 /// Joins `group`'s netsimd as `device` (starting it when none runs): the link for the
 /// `bluetooth` port and what to record.
 pub fn join(group: &str, netsimd: &Path, device: &netsim::DeviceInfo) -> Result<(Arc<emu_vmm::bt::netsim::Link>, Joined)> {
+    join_in(&ini_dir(), &log_root(), START_WAIT, group, netsimd, device)
+}
+
+/// [`join`] with netsimd's ini files in `inis`, its logs in `logs` and `wait` for a started one.
+fn join_in(
+    inis: &Path,
+    logs: &Path,
+    wait: Duration,
+    group: &str,
+    netsimd: &Path,
+    device: &netsim::DeviceInfo,
+) -> Result<(Arc<emu_vmm::bt::netsim::Link>, Joined)> {
     let instance = netsim::instance_for_group(group);
     let init = netsim::init_frame(device);
     let joined = |link, ini: &netsim::Ini, started| -> (Arc<emu_vmm::bt::netsim::Link>, Joined) {
@@ -78,7 +153,7 @@ pub fn join(group: &str, netsimd: &Path, device: &netsim::DeviceInfo) -> Result<
         (link, j)
     };
     // A running netsimd: its ini file names a packet stream that answers.
-    if let Some(ini) = read_ini(instance)
+    if let Some(ini) = read_ini(inis, instance)
         && let Some(port) = ini.tcp_port
         && let Ok(link) = emu_vmm::bt::netsim::Link::connect(addr(port), init.clone())
     {
@@ -87,10 +162,9 @@ pub fn join(group: &str, netsimd: &Path, device: &netsim::DeviceInfo) -> Result<
     if !netsimd.is_file() {
         bail!("{} isn't there (install the SDK's emulator package, or set SIMEE_NETSIMD)", netsimd.display());
     }
-    let log_dir = ini_dir().join("simee-netsim");
-    std::fs::create_dir_all(&log_dir).with_context(|| format!("creating {}", log_dir.display()))?;
+    let log_dir = log_dir(logs)?;
     let log_path = log_dir.join(format!("{instance}.log"));
-    let log = std::fs::File::create(&log_path).with_context(|| format!("creating {}", log_path.display()))?;
+    let log = open_log(&log_path).with_context(|| format!("opening {}", log_path.display()))?;
     let mut cmd = std::process::Command::new(netsimd);
     cmd.args(netsim::netsimd_args(instance, IDLE_SHUTDOWN_MS)).stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
     #[cfg(unix)]
@@ -101,11 +175,13 @@ pub fn join(group: &str, netsimd: &Path, device: &netsim::DeviceInfo) -> Result<
     let mut child = cmd.spawn().with_context(|| format!("starting {}", netsimd.display()))?;
     let pid = child.id();
     eprintln!("emu: bluetooth: started netsimd (pid {pid}, instance {instance}, log {})", log_path.display());
-    // Its ini file names the port once it listens. Another emu may have won the instance's lock
-    // (its netsimd exits): then that one's ini file is the one to read.
-    let deadline = Instant::now() + START_WAIT;
+    // Its ini file names the port once it listens. Another emu's netsimd may have won the
+    // instance's lock, and ours exits by design: then that one's ini file is the one to read, and
+    // it may not be written yet, so ours exiting ends nothing but the deadline.
+    let deadline = Instant::now() + wait;
+    let mut exited = None;
     loop {
-        if let Some(ini) = read_ini(instance)
+        if let Some(ini) = read_ini(inis, instance)
             && let Some(port) = ini.tcp_port
             && let Ok(link) = emu_vmm::bt::netsim::Link::connect(addr(port), init.clone())
         {
@@ -116,15 +192,20 @@ pub fn join(group: &str, netsimd: &Path, device: &netsim::DeviceInfo) -> Result<
             });
             return Ok(joined(link, &ini, ours));
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("netsimd (pid {pid}) wrote no packet stream port within {}s; see {}", START_WAIT.as_secs(), log_path.display());
+        if exited.is_none() {
+            exited = child.try_wait().ok().flatten();
         }
-        if let Ok(Some(status)) = child.try_wait()
-            && read_ini(instance).is_none()
-        {
-            bail!("netsimd exited ({status}) before it listened; see {}", log_path.display());
+        if Instant::now() >= deadline {
+            let Some(status) = exited else {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("netsimd (pid {pid}) wrote no packet stream port within {}s; see {}", wait.as_secs(), log_path.display());
+            };
+            bail!(
+                "netsimd exited ({status}) and no netsimd for instance {instance} listened within {}s; see {}",
+                wait.as_secs(),
+                log_path.display()
+            );
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -181,6 +262,111 @@ mod tests {
         let text = std::fs::read_to_string(dir.join(netsim::JOINED_FILE)).expect("test");
         assert_eq!(netsim::parse_joined(&text), Some(j));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fresh directory for one test.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("emu-netsim-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("test");
+        d
+    }
+
+    fn write_ini(dir: &Path, group: &str, pid: u32, port: u16) {
+        let path = dir.join(netsim::ini_name(Some(netsim::instance_for_group(group))));
+        std::fs::write(path, format!("pid={pid}\ntcp.port={port}\n")).expect("test");
+    }
+
+    fn device() -> netsim::DeviceInfo {
+        netsim::DeviceInfo { name: "x".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_live_netsimds_ini_is_joined_and_a_dead_ones_is_ignored() {
+        let (inis, logs) = (scratch("ini-live"), scratch("ini-live-logs"));
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("test");
+        let port = server.local_addr().expect("test").port();
+        let g = "simee-test-live";
+        write_ini(&inis, g, std::process::id(), port);
+        let (link, j) = join_in(&inis, &logs, Duration::from_secs(1), g, Path::new("/nonexistent/netsimd"), &device()).expect("joined");
+        assert_eq!((j.pid, j.tcp_port, j.started), (std::process::id(), port, false));
+        link.close();
+        // A netsimd that crashed left its file, naming a port that answers (someone else's now).
+        let mut gone = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" });
+        if cfg!(windows) {
+            gone.args(["/c", "exit"]);
+        }
+        let mut gone = gone.spawn().expect("test");
+        let dead = gone.id();
+        gone.wait().expect("test");
+        write_ini(&inis, g, dead, port);
+        let e = join_in(&inis, &logs, Duration::from_secs(1), g, Path::new("/nonexistent/netsimd"), &device()).err().expect("ignored");
+        assert!(e.to_string().contains("isn't there"), "the dead one's ini isn't trusted: {e}");
+        let _ = (std::fs::remove_dir_all(&inis), std::fs::remove_dir_all(&logs));
+    }
+
+    /// Two devices starting at once: one netsimd wins the instance's lock and the other exits by
+    /// design, maybe before the winner writes its ini. The loser's device waits for the winner's.
+    #[cfg(unix)]
+    #[test]
+    fn a_netsimd_that_lost_the_lock_waits_for_the_winners_ini() {
+        use std::os::unix::fs::PermissionsExt;
+        let (inis, logs, bin) = (scratch("lost-lock"), scratch("lost-lock-logs"), scratch("lost-lock-bin"));
+        let fake = bin.join("netsimd");
+        std::fs::write(&fake, "#!/bin/sh\necho lost the instance lock\nexit 1\n").expect("test");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("test");
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("test");
+        let port = server.local_addr().expect("test").port();
+        let g = "simee-test-lost-lock";
+        let winner = {
+            let inis = inis.clone();
+            std::thread::spawn(move || {
+                // Long after the fake has exited.
+                std::thread::sleep(Duration::from_millis(600));
+                write_ini(&inis, g, std::process::id(), port);
+            })
+        };
+        let (link, j) = join_in(&inis, &logs, Duration::from_secs(5), g, &fake, &device()).expect("joined the winner");
+        winner.join().expect("test");
+        assert!(!j.started, "the winner's netsimd, not ours");
+        assert_eq!(j.tcp_port, port);
+        link.close();
+        // Nobody wins: the deadline ends it, naming the exit.
+        let e = join_in(&inis, &logs, Duration::from_millis(300), "simee-test-nobody", &fake, &device()).err().expect("no netsimd");
+        assert!(e.to_string().contains("exited"), "{e}");
+        let _ = [inis, logs, bin].iter().map(std::fs::remove_dir_all).count();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_log_is_appended_in_a_private_directory_and_never_through_a_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("log");
+        let dir = log_dir(&root.join("netsim")).expect("made");
+        assert_eq!(std::fs::metadata(&dir).expect("test").permissions().mode() & 0o777, 0o700);
+        let log = dir.join("1.log");
+        std::fs::write(&log, "a live netsimd's lines\n").expect("test");
+        drop(open_log(&log).expect("test"));
+        assert_eq!(std::fs::read_to_string(&log).expect("test"), "a live netsimd's lines\n", "appended, not truncated");
+        // A link planted where the log goes is refused, and its target untouched.
+        let victim = root.join("victim");
+        std::fs::write(&victim, "keep").expect("test");
+        std::os::unix::fs::symlink(&victim, dir.join("2.log")).expect("test");
+        assert!(open_log(&dir.join("2.log")).is_err());
+        assert_eq!(std::fs::read_to_string(&victim).expect("test"), "keep");
+        // A directory others can write to is refused.
+        let open = root.join("open");
+        std::fs::create_dir(&open).expect("test");
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).expect("test");
+        let e = log_dir(&open).expect_err("refused").to_string();
+        assert!(e.contains("writable by others"), "{e}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logs_live_in_the_users_own_directory_not_a_shared_one() {
+        assert_ne!(log_root(), std::env::temp_dir().join("simee-netsim"), "a name every user shares");
     }
 
     #[test]

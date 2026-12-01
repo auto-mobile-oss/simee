@@ -679,9 +679,10 @@ rootcanal, as stock emulators on one host do (#435, #1454).
   `simee link <glasses> <phone>` (#1455). No group: the built-in controller, no netsimd.
 - **One netsimd per group** and host user: instance `1000 + hash(group) % 9000`, its ini file
   `$TMPDIR/netsim_<N>.ini`. emu joins a running one or starts the SDK's `emulator/netsimd`
-  (`SIMEE_NETSIMD` names another) in its own process group, with its log in
-  `$TMPDIR/simee-netsim/<N>.log`. Each member records the netsimd it joined (PID, instance, port,
-  its address) in `<avd>/simee/netsim.json`. netsimd stops itself 15 s after its last device left
+  (`SIMEE_NETSIMD` names another) in its own process group, with its log `<N>.log` in the user's
+  own `~/.simee/run/netsim` (`$XDG_RUNTIME_DIR/simee/netsim` when set; `0700`, appended, never
+  opened through a link). A stale ini file (its netsimd's PID gone) is ignored. Each member records
+  the netsimd it joined (PID, instance, port, its address) in `<avd>/simee/netsim.json`. netsimd stops itself 15 s after its last device left
   (`--idle-shutdown-timeout`): an emu's connection closes when its process exits, however it exits,
   so nothing has to signal it. A different group is a different netsimd, so unlinked devices never
   see each other, and stock's shared netsimd (`netsim.ini`) is never joined.
