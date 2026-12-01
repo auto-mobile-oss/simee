@@ -1554,9 +1554,16 @@ rules = [
   `host_load_source`; an absolute rule is still judged on a loaded host, and its breach's `reason`
   says the host was loaded. The load is the peak of the window's `host.load_per_cpu` series (the
   1-minute load over CPUs, which the series pass records beside the device's metrics: `simee serve`
-  installs `StoreSink` over the host's store and runs a pass a second, so each booted device's
-  series gets it; a process that isn't `simee serve` records nothing, and a store with no
-  `HOME` or `SIMEE_PERF_DIR` is skipped silently), so a window
+  with `SIMEE_PERF_SAMPLE` set installs `StoreSink` over the host's store and runs a pass every
+  that many seconds, so each booted device's series gets it. The sampler is off by default (#1248):
+  a pass lists every device, opens a console connection to each running AVD and keeps a frame
+  monitor on each booted simulator, which a farm that doesn't read the history shouldn't pay for.
+  `SIMEE_PERF_SAMPLE=on` is one pass a second, a number is the seconds between passes (up to
+  3600; a pass covers its whole interval, so a longer one leaves no gap but is fewer, wider
+  samples), `off`, `0` or unset leaves it off. A simulator whose monitor won't start is retried
+  after 5 s, then 10 s, doubling to 5 min, on a thread of its own, never on the sampling thread.
+  A process that isn't `simee serve` records nothing, and a store with no `HOME` or
+  `SIMEE_PERF_DIR` is skipped silently), so a window
   recorded during a build is loaded however quiet the host is when it is checked, and a clean
   window is judged on a host that is busy now (`host_load_source: "window"`). With no such series
   in the window, the load when the call runs stands in (`"now"`): it describes a `last_s` check

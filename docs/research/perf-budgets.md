@@ -66,7 +66,7 @@ are folded into the baseline.
 | Noise score | 3 | Perfherder treats |t| < 3 as low confidence |
 | Baseline TTL | 30 days | Long enough to span a release cycle; re-recording renews it |
 | `min_samples` | 10 | Two points a chunk of the five the noise is measured from |
-| Loaded host | Peak 1-minute load over CPUs in the window (`host.load_per_cpu`; the load at the call when none was sampled) above 1.0, `max_host_load` to change it. `simee serve`'s sampler records the series, one point a second per booted device, so the window is judged however calm the host is later | More runnable tasks than CPUs: devices wait for a CPU (the benchmark gate, `scripts/bench/quiet.sh`, is stricter at 0.5 because it publishes numbers) |
+| Loaded host | Peak 1-minute load over CPUs in the window (`host.load_per_cpu`; the load at the call when none was sampled) above 1.0, `max_host_load` to change it. `simee serve` with `SIMEE_PERF_SAMPLE=on` records the series, one point a second per booted device (off by default; docs/api.md "Performance store"), so the window is judged however calm the host is later | More runnable tasks than CPUs: devices wait for a CPU (the benchmark gate, `scripts/bench/quiet.sh`, is stricter at 0.5 because it publishes numbers) |
 
 ## Sources
 
