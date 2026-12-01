@@ -11,7 +11,7 @@
 //!
 //! What is here is the skeleton the backend grows from: the probe ([`available`]), a [`Partition`]
 //! (create, processor count, the local APIC mode, setup, guest memory mappings) and its [`Vcpu`]s
-//! (create, run, cancel) with the exits decoded into [`Exit`]. Register access, the interrupt
+//! (create, run, and a [`Canceller`] to stop a run from another thread) with the exits decoded into [`Exit`]. Register access, the interrupt
 //! injection calls and the run loop's device dispatch come with the first boot (#247).
 use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
@@ -268,7 +268,7 @@ pub enum Exit {
     /// A load or store to unmapped guest memory (a device's registers): the guest address and
     /// the access (0 read, 1 write, 2 execute).
     Memory { gpa: u64, access: u8 },
-    /// [`Vcpu::cancel`] (or the platform) interrupted the run.
+    /// [`Canceller::cancel`] (or the platform) interrupted the run.
     Canceled,
     /// An exit reason this skeleton doesn't decode yet.
     Other(i32),
@@ -316,10 +316,29 @@ impl Vcpu {
         })
     }
 
+    /// A handle that stops this vCPU's runs from another thread; see [`Canceller`].
+    pub fn canceller(&self) -> Canceller {
+        Canceller { partition: Arc::clone(&self.partition), index: self.index }
+    }
+}
+
+/// The way to stop a [`Vcpu`] that is inside the guest: [`Vcpu::run`] takes `&mut self`, so the
+/// thread that runs it holds the only reference, and a stop request needs a handle of its own.
+/// Take one with [`Vcpu::canceller`] before the vCPU moves to its thread, and give it to whoever
+/// stops the guest. It keeps the partition alive but not the vCPU: after the vCPU is dropped,
+/// [`Canceller::cancel`] fails with an `HRESULT`.
+#[derive(Clone)]
+pub struct Canceller {
+    partition: Arc<Partition>,
+    index: u32,
+}
+
+impl Canceller {
     /// Makes a [`Vcpu::run`] on another thread return [`Exit::Canceled`]: how a stop request
-    /// reaches a vCPU that is inside the guest.
+    /// reaches a vCPU that is inside the guest. Safe to call while `run` is going.
     pub fn cancel(&self) -> Result<()> {
-        // SAFETY: the handle is a live partition.
+        // SAFETY: the handle is a live partition (this holds an Arc to it); the platform documents
+        // WHvCancelRunVirtualProcessor as callable from any thread while the vCPU runs.
         check("WHvCancelRunVirtualProcessor", unsafe {
             (self.partition.api.cancel_run_virtual_processor)(self.partition.handle, self.index, 0)
         })
@@ -347,6 +366,51 @@ mod tests {
             Err(Error::Unavailable(why)) => assert!(why.contains("Windows Hypervisor Platform") || why.contains("hypervisor"), "{why}"),
             Err(other) => panic!("{other}"),
         }
+    }
+
+    /// What makes the stop path writable: the canceller moves to, and is shared with, other threads.
+    #[test]
+    fn the_canceller_can_be_used_from_another_thread() {
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<Canceller>();
+    }
+
+    /// `cancel` while `run` is going on another thread ends the run with `Canceled`. The guest is
+    /// one `jmp $` at the reset vector, so `run` doesn't return until the cancel arrives. Skipped
+    /// on a host without the platform.
+    #[test]
+    fn cancel_stops_a_run_in_progress() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if available().is_err() {
+            return;
+        }
+        #[repr(align(4096))]
+        struct Page([u8; 4096]);
+        let mut page = Box::new(Page([0xF4; 4096]));
+        // The reset vector is at 0xFFFF_FFF0: `jmp $` there.
+        page.0[0xFF0] = 0xEB;
+        page.0[0xFF1] = 0xFE;
+        let partition = Partition::new(1, ApicMode::None).expect("partition");
+        // SAFETY: the page is aligned, 4096 bytes and outlives the partition's use of it (it is
+        // unmapped below, before the box drops).
+        unsafe { partition.map(page.0.as_ptr(), 0xFFFF_F000, 4096, Access::RWX).expect("map") };
+        let mut vcpu = Vcpu::new(&partition, 0).expect("vcpu");
+        let canceller = vcpu.canceller();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let runner = std::thread::spawn(move || {
+            let exit = vcpu.run();
+            flag.store(true, Ordering::SeqCst);
+            exit
+        });
+        let start = std::time::Instant::now();
+        while !done.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(30), "run never returned");
+            canceller.cancel().expect("cancel");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(runner.join().expect("runner thread").expect("run"), Exit::Canceled);
+        partition.unmap(0xFFFF_F000, 4096).expect("unmap");
     }
 
     #[test]
