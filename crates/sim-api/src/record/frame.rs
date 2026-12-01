@@ -42,8 +42,30 @@ const CACHE_FRAMES: usize = 8;
 /// The most a decoded frame may hold (128 MiB of RGBA, 8192 x 4096): a video's size comes from its
 /// file, and ffmpeg's output is read a frame at a time into memory.
 const MAX_FRAME_BYTES: usize = 128 << 20;
-/// Frames kept from a WebM seek, among which the last at or before the time is picked.
+/// Frames kept from a WebM seek, among which the last at or before the time is picked, and the
+/// most bytes they may hold together (large frames keep fewer).
 const WEBM_WINDOW: usize = 8;
+const MAX_HELD_BYTES: usize = 256 << 20;
+
+/// The bytes of an RGBA frame, `None` where that overflows `usize`.
+fn frame_bytes(width: u32, height: u32) -> Option<usize> {
+    (width as usize).checked_mul(height as usize)?.checked_mul(4)
+}
+
+/// The refusal for a frame over [`MAX_FRAME_BYTES`], or for one with no pixels.
+fn check_frame_size(width: u32, height: u32) -> Result<usize, String> {
+    match frame_bytes(width, height) {
+        Some(0) => Err("the video's size is unknown".into()),
+        Some(size) if size <= MAX_FRAME_BYTES => Ok(size),
+        _ => Err(format!("the video's frames ({width}x{height}) are larger than the {} MiB a frame may take", MAX_FRAME_BYTES >> 20)),
+    }
+}
+
+/// A WebM's own clock, in nanoseconds: its timestamps are whole milliseconds, so a frame the
+/// muxer rounded up to the millisecond after its true time is still the one asked for by that time.
+fn webm_clock(ns: u64) -> u64 {
+    ns.saturating_add(500_000) / 1_000_000 * 1_000_000
+}
 
 /// What decodes a GOP: its access units (Annex B, the first an IDR) and how many frames, counted
 /// from the last, to give back.
@@ -65,6 +87,7 @@ fn decode_openh264(_: &Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>,
     for (n, au) in aus.iter().enumerate() {
         let planes = decoder.decode_planes(au).map_err(|e| format!("decoding sample {n} of the GOP: {e}"))?;
         if n >= first_kept {
+            check_frame_size(planes.width, planes.height)?;
             let frame = sim_core::frame::from_i420_bt709(planes.width, planes.height, &planes.y, &planes.u, &planes.v)
                 .ok_or("the decoder's planes are shorter than its picture")?;
             out.push(frame);
@@ -124,13 +147,7 @@ fn run_ffmpeg(
     (width, height): (u32, u32),
     keep: usize,
 ) -> Result<(Vec<Frame>, usize, String), String> {
-    let size = (width as usize).checked_mul(height as usize).and_then(|px| px.checked_mul(4)).unwrap_or(usize::MAX);
-    if size == 0 {
-        return Err("the video's size is unknown".into());
-    }
-    if size > MAX_FRAME_BYTES {
-        return Err(format!("the video's frames ({width}x{height}) are larger than the {} MiB a frame may take", MAX_FRAME_BYTES >> 20));
-    }
+    let size = check_frame_size(width, height)?;
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("ffmpeg: {e}"))?;
     let feeder = input.and_then(|bytes| {
@@ -219,7 +236,8 @@ fn webm_frame(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: u
         .args(["-t", &format!("{}.{:09}", span / 1_000_000_000, span % 1_000_000_000), "-an", "-vf", "showinfo"])
         .args(passthrough(version))
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
-    let (mut frames, total, log) = run_ffmpeg(command, None, (video.width, video.height), WEBM_WINDOW)?;
+    let keep = (MAX_HELD_BYTES / check_frame_size(video.width, video.height)?).clamp(1, WEBM_WINDOW);
+    let (mut frames, total, log) = run_ffmpeg(command, None, (video.width, video.height), keep)?;
     if frames.is_empty() {
         return Err("ffmpeg decoded no frame at that time".into());
     }
@@ -227,7 +245,7 @@ fn webm_frame(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: u
     // are the last ones out.
     let times = showinfo_times(&log);
     let kept = times.get(total - frames.len()..total).ok_or("ffmpeg didn't say when the frames are")?;
-    let at = last_at_or_before(kept, pts_ns.saturating_sub(start));
+    let at = last_at_or_before(kept, webm_clock(pts_ns.saturating_sub(start)));
     Ok((frames.swap_remove(at), start + kept[at]))
 }
 
@@ -386,6 +404,24 @@ mod tests {
         assert_eq!(last_at_or_before(&shown, 999_000_000_000), 2, "after the last");
         assert_eq!(last_at_or_before(&[50, 60], 10), 0, "before the first: the first");
         assert_eq!(last_at_or_before(&[], 10), 0);
+    }
+
+    /// A frame's time in the WebM is its true time rounded to a millisecond, up to half a one late:
+    /// asking for the true time must still show that frame (30 fps is 33.33 ms, 60 fps 16.67 ms).
+    #[test]
+    fn a_frame_rounded_late_by_the_webm_is_still_shown_at_its_true_time() {
+        for fps in [24u64, 30, 60, 120] {
+            let truth: Vec<u64> = (0..600).map(|n| n * 1_000_000_000 / fps).collect();
+            let stored: Vec<u64> = truth.iter().map(|&t| webm_clock(t)).collect();
+            assert!(stored.iter().zip(&truth).any(|(s, t)| s > t), "{fps} fps has frames stored late");
+            for (n, &t) in truth.iter().enumerate() {
+                assert_eq!(last_at_or_before(&stored, webm_clock(t)), n, "{fps} fps, frame {n} at its true time {t}");
+                // A millisecond and a half early is the frame before (the first for the first).
+                if n > 0 {
+                    assert_eq!(last_at_or_before(&stored, webm_clock(t - 1_500_000)), n - 1, "{fps} fps, frame {n} 1.5 ms early");
+                }
+            }
+        }
     }
 
     #[test]

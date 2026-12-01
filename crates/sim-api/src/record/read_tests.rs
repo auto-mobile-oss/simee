@@ -541,6 +541,19 @@ mod real {
     const N: u32 = 30;
     const INTERVAL_NS: u64 = 100_000_000;
 
+    /// The host's ffmpeg with the VP9 and Opus encoders. Without one the test prints SKIP and
+    /// passes, unless `SIMEE_REQUIRE_FFMPEG` is set (CI's `linux` job installs ffmpeg and sets it).
+    fn ffmpeg_or_skip() -> Option<sim_core::ffmpeg::Report> {
+        match sim_core::ffmpeg::status().require() {
+            Ok(report) => Some(report.clone()),
+            Err(why) => {
+                assert!(std::env::var_os("SIMEE_REQUIRE_FFMPEG").is_none(), "SIMEE_REQUIRE_FFMPEG is set but ffmpeg isn't usable: {why}");
+                eprintln!("SKIP: no ffmpeg with libvpx on this host: {why}");
+                None
+            }
+        }
+    }
+
     fn grey(n: u32) -> Vec<u8> {
         [(n * 8) as u8, (n * 8) as u8, (n * 8) as u8, 255].repeat((W * H) as usize)
     }
@@ -621,10 +634,7 @@ mod real {
 
     #[test]
     fn segments_and_webm_show_the_same_frame_within_one_frame_interval() {
-        let Ok(report) = sim_core::ffmpeg::status().require().cloned() else {
-            eprintln!("SKIP: no ffmpeg with libvpx on this host");
-            return;
-        };
+        let Some(report) = ffmpeg_or_skip() else { return };
         let rig = Rig::new();
         let (id, dir) = clip(&rig, &report.path);
         let times = [
@@ -663,28 +673,22 @@ mod real {
     /// A time just before a frame's must show the frame before it, not one the decode window reaches.
     #[test]
     fn the_webm_never_shows_a_frame_after_the_time() {
-        let Ok(report) = sim_core::ffmpeg::status().require().cloned() else {
-            eprintln!("SKIP: no ffmpeg with libvpx on this host");
-            return;
-        };
+        let Some(report) = ffmpeg_or_skip() else { return };
         let rig = Rig::new();
         let (id, dir) = clip(&rig, &report.path);
         std::fs::rename(dir.join("video"), rig.root.join("video-moved")).unwrap();
         for n in [3u64, 14, 15] {
-            let (picture, shown, source) = shot(&rig, &id, time_of(n) - 500_000);
+            let (picture, shown, source) = shot(&rig, &id, time_of(n) - 1_500_000);
             assert_eq!(source, "webm");
             assert!(shown < time_of(n), "frame {n}: t={shown} is after the time asked");
-            assert_eq!(u64::from(picture), n - 1, "half a millisecond before frame {n} shows the one before");
+            assert_eq!(u64::from(picture), n - 1, "a millisecond and a half before frame {n} shows the one before");
         }
     }
 
     /// Where there is no in-process decoder (macOS, a build without openh264) the host's ffmpeg decodes the GOP.
     #[test]
     fn ffmpeg_decodes_the_segments_too() {
-        let Ok(report) = sim_core::ffmpeg::status().require().cloned() else {
-            eprintln!("SKIP: no ffmpeg on this host");
-            return;
-        };
+        let Some(report) = ffmpeg_or_skip() else { return };
         let mut rig = Rig::new();
         let (id, _) = clip(&rig, &report.path);
         rig.rec.decode = |init, aus, keep| super::super::frame::decode_with_ffmpeg(&sim_core::ffmpeg::status(), init, aus, keep);
