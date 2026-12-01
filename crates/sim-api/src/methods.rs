@@ -511,7 +511,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
          flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; attachments and the \
-         video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. A recording still being recorded is refused (stop it first); at most 100000 rows of a track are exported, \
+         video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
          and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
          path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows)",

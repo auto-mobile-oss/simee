@@ -131,7 +131,7 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
     }
     // A flow is keyed by its start but written at completion, so one that overlaps the range can
     // start before it, by any length: read the whole track and count only the flows that overlap.
-    let (rows, truncated, outside) = read_rows(&file, max_rows(), flow_overlaps(job.range))?;
+    let (rows, truncated, outside) = read_rows(&file, max_rows(), overlapping(job.range))?;
     let flows: Vec<Flow> = rows
         .into_iter()
         .map(|row| if job.reveal { row } else { redact_flow_row(&row) })
@@ -155,16 +155,15 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
     })
 }
 
-/// Which flow rows overlap `range`: one that starts before it ends and ends after it starts.
-fn flow_overlaps(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
+/// Which rows overlap `range` by [`sim_core::recording::events::overlaps`], the rule HAR uses: a row
+/// spans from `t` to its `end` (a flow) or `t + d` (an event), else it is the instant `t`.
+fn overlapping(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
     let (from, to) = range.unwrap_or((i64::MIN, i64::MAX));
-    move |row| row["t"].as_i64().is_some_and(|t| t < to) && row["end"].as_i64().is_some_and(|end| end > from)
-}
-
-/// Which rows of a point-in-time track (events, log lines, samples) have `t` in `[from, to)`.
-fn at_in(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
-    let (from, to) = range.unwrap_or((i64::MIN, i64::MAX));
-    move |row| row["t"].as_i64().is_some_and(|t| t >= from && t < to)
+    move |row| {
+        let Some(t) = row["t"].as_i64() else { return false };
+        let end = row["end"].as_i64().unwrap_or_else(|| t.saturating_add(row["d"].as_i64().unwrap_or(0).max(0)));
+        sim_core::recording::events::overlaps(t, end, from, to)
+    }
 }
 
 /// The rows of a track file as JSON that `keep` accepts, at most `max`; the flag says there were
@@ -172,7 +171,7 @@ fn at_in(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
 /// `max`). Rows that aren't JSON are skipped.
 pub(super) fn read_rows(file: &Path, max: usize, keep: impl Fn(&Value) -> bool) -> Result<(Vec<Value>, bool, usize), String> {
     let mut reader = TrackReader::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let (mut rows, mut at, mut refused) = (Vec::new(), None, 0);
+    let (mut rows, mut at, mut refused, mut truncated) = (Vec::new(), None, 0, false);
     loop {
         let page = reader.range(i64::MIN, i64::MAX, 1024, at).map_err(|e| format!("{}: {e}", file.display()))?;
         for row in &page.rows {
@@ -182,13 +181,14 @@ pub(super) fn read_rows(file: &Path, max: usize, keep: impl Fn(&Value) -> bool) 
                 continue;
             }
             if rows.len() == max {
-                return Ok((rows, true, refused));
+                truncated = true;
+                continue;
             }
             rows.push(value);
         }
         match page.next {
             Some(next) => at = Some(next),
-            None => return Ok((rows, false, refused)),
+            None => return Ok((rows, truncated, refused)),
         }
     }
 }
@@ -232,7 +232,7 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     let (dir, redacted) = (job.dir, !job.reveal);
     let mut warnings = Vec::new();
     let keep = |v: &Value| v.clone();
-    let at = at_in(job.range);
+    let at = overlapping(job.range);
     let (events, cut) =
         typed_rows::<Event>(&dir.join("events.jsonl"), &at, |v| if redacted { redact::redact_event_row(v) } else { keep(v) })?;
     if cut {
@@ -247,9 +247,14 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         }
         logs.push((track.source.clone(), rows));
     }
-    let (flows, cut) = typed_rows::<Flow>(&dir.join("network/flows.jsonl"), flow_overlaps(job.range), |v| {
-        if redacted { redact_flow_row(v) } else { keep(v) }
-    })?;
+    let (flows, cut) =
+        typed_rows::<Flow>(
+            &dir.join("network/flows.jsonl"),
+            overlapping(job.range),
+            |v| {
+                if redacted { redact_flow_row(v) } else { keep(v) }
+            },
+        )?;
     if cut {
         warnings.push(format!("truncated:network: only the first {} rows of the range are in the file", max_rows()));
     }

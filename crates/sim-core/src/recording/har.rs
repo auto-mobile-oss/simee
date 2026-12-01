@@ -58,7 +58,7 @@ pub fn build(flows: &[Flow], clock: &Clock, device: &str, version: &str, opts: &
         let end = f.end.max(f.t);
         let (from, to) = opts.range.unwrap_or((i64::MIN, i64::MAX));
         // A flow overlaps the range when it starts before the range ends and ends after it starts.
-        let overlaps = f.t < to && (end > from || f.t >= from);
+        let overlaps = super::events::overlaps(f.t, f.end, from, to);
         if f.url.is_empty() || !overlaps {
             report.skipped += 1;
             continue;
