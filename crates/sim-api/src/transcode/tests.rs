@@ -553,9 +553,12 @@ fn a_worker_stops_the_ffmpeg_a_killed_predecessor_left_behind() {
     let dir = rig.store.dir("dev", &id).unwrap();
     let work = dir.join(WORK);
     fs::create_dir_all(&work).unwrap();
-    // A stand-in for the orphan: its own group, this recording's directory on its command line.
-    let mut orphan =
-        Command::new("sh").args(["-c", "sleep 60", &dir.join("video.webm.part").display().to_string()]).process_group(0).spawn().unwrap();
+    // A stand-in for the orphan: its own group, this recording's directory on its command line.  `; true` keeps the shell from exec-ing sleep (macOS), which would drop that argument.
+    let mut orphan = Command::new("sh")
+        .args(["-c", "sleep 60; true", &dir.join("video.webm.part").display().to_string()])
+        .process_group(0)
+        .spawn()
+        .unwrap();
     fs::write(work.join(PGID_FILE), orphan.id().to_string()).unwrap();
     // An unrelated process reusing the id is left alone.
     let mut other = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
