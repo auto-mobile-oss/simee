@@ -67,7 +67,8 @@ fn max_rows() -> usize {
 }
 
 /// The formats `recording_export` writes, by `format` name.
-const FORMATS: &[(&str, Writer)] = &[("har", write_har), ("perfetto", write_perfetto), ("automobile_plan", write_automobile_plan), ("webm", write_webm)];
+const FORMATS: &[(&str, Writer)] =
+    &[("har", write_har), ("perfetto", write_perfetto), ("automobile_plan", write_automobile_plan), ("webm", write_webm)];
 
 fn known() -> String {
     FORMATS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")

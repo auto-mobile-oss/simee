@@ -467,12 +467,15 @@ mod tests {
         let e = e.unwrap_err();
         assert!(e.contains("ran longer than") && started.elapsed() < Duration::from_secs(20), "{e}");
         assert!(!path.exists());
-        let child: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        // The grandchild was in the group: it is gone.
-        assert!(
-            !Path::new(&format!("/proc/{child}")).exists()
-                || std::fs::read_to_string(format!("/proc/{child}/stat")).is_ok_and(|s| s.contains(") Z "))
-        );
-    }
+        // The grandchild was in the group: it is gone (or a zombie awaiting its reaper). Read from
+        // /proc, so only Linux checks it; elsewhere the test covers the timeout and the cleanup.
+        #[cfg(target_os = "linux")]
+        {
+            let child: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            let stat = std::fs::read_to_string(format!("/proc/{child}/stat"));
+            assert!(stat.is_err() || stat.is_ok_and(|s| s.contains(") Z ")));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = pid;
 }
