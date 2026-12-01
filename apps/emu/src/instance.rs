@@ -921,6 +921,7 @@ impl BootPlan {
 
     /// What the kernel is given as its initrd: the image's ramdisk, then `-debug-boot`'s archive,
     /// then the bootconfig block (which must come last).
+    #[cfg_attr(not(boots), allow(dead_code))] // only the boots run it; its tests run everywhere
     pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
         use anyhow::Context as _;
         let mut initrd = std::fs::read(&self.ramdisk).with_context(|| format!("reading {}", self.ramdisk.display()))?;
