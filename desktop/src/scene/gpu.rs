@@ -108,6 +108,20 @@ struct Solved {
     body: ([f32; 3], [f32; 3]),
 }
 
+/// What [`Item::bounds`] was asked: the mesh's identity and the bits of each panel's transform.
+#[derive(PartialEq, Eq, Hash)]
+struct BoundsKey {
+    mesh: usize,
+    indices: usize,
+    models: [[[u32; 4]; 4]; 2],
+}
+
+/// Boxes already walked. A turning body asks under a new transform each frame, so the map is
+/// emptied at a size rather than grown without end.
+static BOUNDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<BoundsKey, Bounds>>> =
+    std::sync::LazyLock::new(Default::default);
+const BOUNDS_CAP: usize = 256;
+
 impl Item<'_> {
     /// The box the live screen's face fills, placed (without the turn).
     fn screen_box(&self, root: &Mat4) -> Bounds {
@@ -144,13 +158,30 @@ impl Item<'_> {
     fn bounds(&self, root: &Mat4) -> Bounds {
         let models = [self.panel(root, 0), self.panel(root, 1)];
         let mesh = self.mesh;
+        // A view build asks again and again for the same box (the camera, the margins, `bleed`),
+        // each time a walk over every vertex of a mesh of up to 600k indices: remember it by the
+        // mesh (cached meshes live as long as the process) and the transforms it was walked under.
+        let key = BoundsKey {
+            mesh: mesh as *const Mesh as usize,
+            indices: mesh.indices.len() + mesh.positions.len(),
+            models: models.map(|m| m.map(|r| r.map(f32::to_bits))),
+        };
+        if let Some(b) = BOUNDS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return *b;
+        }
         // Each vertex once: a part's positions, and a panel's skin (three parts on the same
         // vertices) by its band alone.
         let points = mesh.parts.iter().filter(|p| !matches!(p.role, Role::Glass | Role::Back)).flat_map(move |part| {
             let m = models[part.panel.min(1)];
             mesh.part_positions(part).iter().map(move |&p| camera::apply(&m, p))
         });
-        camera::bounds(points)
+        let b = camera::bounds(points);
+        let mut cache = BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= BOUNDS_CAP {
+            cache.clear();
+        }
+        cache.insert(key, b);
+        b
     }
 }
 
@@ -158,7 +189,7 @@ impl Job {
     fn from_state(s: &State) -> Option<Job> {
         let body = super::active(s)?;
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
-        let mesh = sim_core::body::cached_mesh_at(&body, super::detail(s));
+        let mesh = sim_core::body::cached_mesh_at(&body, super::detail(s, &body));
         let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
@@ -1258,6 +1289,31 @@ fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Cro
 mod tests {
     use super::camera::IDENTITY;
     use super::*;
+
+    /// A box walked once is remembered (#1441): asking again under the same transform returns
+    /// the same box without another pass over the mesh, and a new transform gets its own.
+    #[test]
+    fn a_bodys_bounds_are_walked_once_per_transform() {
+        let body = body::get("CarPlay-800x480").expect("a head unit");
+        let mesh = body::cached_mesh(&body);
+        let item = Item {
+            body: &body,
+            mesh: &mesh,
+            placement: Placement { display: Display::Main, face: Face::Front, quarters: 0, hinge: 180.0 },
+            back: false,
+        };
+        let root = item.root();
+        let first = item.bounds(&root);
+        let key = |m: &Mat4| BoundsKey {
+            mesh: &*mesh as *const Mesh as usize,
+            indices: mesh.indices.len() + mesh.positions.len(),
+            models: [*m, *m].map(|m| m.map(|r| r.map(f32::to_bits))),
+        };
+        assert!(BOUNDS.lock().unwrap().contains_key(&key(&root)), "remembered");
+        assert_eq!(item.bounds(&root), first);
+        let turned = camera::mul(&camera::rot_z(0.5), &root);
+        assert_ne!(item.bounds(&turned), first, "a turn is another box");
+    }
 
     /// #886: a screen past the backdrop's left or top edge is cropped into the cache at its own
     /// offset, not shifted to the cache's corner; one past the right or bottom is cut short; both

@@ -456,9 +456,16 @@ mod tests {
             assert!(Arc::ptr_eq(&cached_mesh_at(b, Detail::Low), &cached_mesh_at(b, Detail::Low)));
             assert!(!Arc::ptr_eq(&cached_mesh_at(b, Detail::Low), &cached_mesh_at(b, Detail::High)));
         }
-        // A body with no small parts is the same at both levels.
+        // A body with no small parts has the same parts at both levels, with coarser corners.
         let phone = get("pixel_9").expect("row");
+        assert!(!phone.has_small_parts() && cabins().iter().all(|b| b.has_small_parts()));
         assert!(mesh_at(&phone, Detail::Low).indices.len() < mesh_at(&phone, Detail::High).indices.len(), "coarser corners");
+        assert_eq!(phone.head_unit_bezel(), None);
+        for b in &cabins() {
+            let [across, down] = b.head_unit_bezel().expect("a head unit");
+            let [w, h] = b.screens[0].size();
+            assert!(close(across * w, BEZEL, 1e-3) && close(down * h, BEZEL, 1e-3), "{}", b.id);
+        }
     }
 
     #[test]

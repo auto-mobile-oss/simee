@@ -124,10 +124,16 @@ pub fn set_software(on: bool) {
 }
 
 /// How finely the scene meshes its bodies: what was asked for (`SIMEE_SCENE_DETAIL=low|high`, or a
-/// scene's own), else [`Detail::Low`] when drawing in software and [`Detail::High`] on a GPU. A
-/// car interior is a hundred parts: a GPU draws them at 60 fps, a CPU does not.
-pub fn detail(s: &State) -> Detail {
-    s.view3d.detail.unwrap_or(if SOFTWARE.load(Ordering::Relaxed) { Detail::Low } else { Detail::High })
+/// scene's own), else [`Detail::Low`] for a body with small parts (a car interior: a hundred
+/// parts) when drawing in software, and [`Detail::High`] otherwise: a GPU draws them at 60 fps, a
+/// CPU does not, but a phone's corners cost a CPU nothing worth the change.
+pub fn detail(s: &State, body: &Body) -> Detail {
+    detail_for(s.view3d.detail, SOFTWARE.load(Ordering::Relaxed), body)
+}
+
+/// [`detail`] with its inputs: what was asked for, and whether the renderer is a CPU.
+fn detail_for(asked: Option<Detail>, software: bool, body: &Body) -> Detail {
+    asked.unwrap_or(if software && body.has_small_parts() { Detail::Low } else { Detail::High })
 }
 
 /// `SIMEE_SCENE_DETAIL`: `low` or `high`; anything else leaves it to the renderer.
@@ -669,7 +675,8 @@ fn mate(s: &State) -> Option<Mate> {
     active(s)?;
     let body = body::get(c.body)?;
     let placement = place(&body, c.size, Rotation::Deg0)?;
-    Some(Mate::new(body, placement, aspect(c.size), detail(s)))
+    let level = detail(s, &body);
+    Some(Mate::new(body, placement, aspect(c.size), level))
 }
 
 /// The flat screen inside a slot at `rect` (`[x, y, w, h]`, device pixels) with `scale` device
@@ -1406,6 +1413,22 @@ pub fn frame_uv([u, v]: [f32; 2], quarters: u32) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Software rendering drops only a body with small parts to low detail (#1441): a phone keeps
+    /// its 16 points per corner, a head unit's cabin goes low, and what was asked for wins.
+    #[test]
+    fn software_lowers_only_bodies_with_small_parts() {
+        let phone = body::get("iPhone-17-Pro").expect("a phone");
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        assert!(!phone.has_small_parts() && unit.has_small_parts());
+        assert_eq!(detail_for(None, true, &phone), Detail::High);
+        assert_eq!(detail_for(None, true, &unit), Detail::Low);
+        assert_eq!(detail_for(None, false, &unit), Detail::High);
+        assert_eq!(detail_for(Some(Detail::Low), false, &phone), Detail::Low);
+        assert_eq!(detail_for(Some(Detail::High), true, &unit), Detail::High);
+        let corner = |d| body::cached_mesh_at(&phone, d).positions.len();
+        assert_eq!(corner(detail_for(None, true, &phone)), corner(Detail::High), "the phone's mesh is the GPU's");
+    }
 
     #[test]
     fn toggle_starts_from_the_environment_and_explains_a_missing_compositor() {
