@@ -1534,7 +1534,11 @@ fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let Some(query) = str_param(p, "device") else { return Ok(None) };
-    let (_, udid) = resolve(s, p)?;
+    let (platform, udid) = resolve(s, p)?;
+    if platform == Platform::Ios {
+        // `resolve` hands an iOS query back as written: `booted` and names are the iOS backend's to select.
+        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query).map(Some);
+    }
     let mut listing = json!({});
     if let Some(only) = p.get("platform") {
         listing["platform"] = only.clone();
@@ -1542,6 +1546,15 @@ fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
     let known = call(s, "devices", &listing)?;
     let found = known.as_array().into_iter().flatten().filter_map(|d| d["udid"].as_str()).any(|u| u.eq_ignore_ascii_case(&udid));
     if found { Ok(Some(udid)) } else { Err(format!("no device matches `{query}`")) }
+}
+
+/// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
+fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
+    match select(infos, query) {
+        Selection::One(i) => Ok(infos[i].udid.clone()),
+        Selection::None => Err(format!("no device matches `{query}`")),
+        Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
+    }
 }
 
 /// Fails with the "no device matches" error when `query` was routed to iOS only by its UDID shape
@@ -3161,6 +3174,36 @@ pub(crate) mod tests {
         assert_eq!(set["devices"]["b"]["flip"], true);
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #1396: an iOS device named by `booted` or its name is stored as its UDID.
+    #[test]
+    fn a_simulator_is_picked_by_udid_name_or_booted() {
+        let sim = |udid: &str, name: &str, state: &str| -> DeviceInfo {
+            serde_json::from_value(json!({"udid": udid, "name": name, "state": state, "runtime_id": "r", "device_type_id": "t",
+                "available": true, "platform": "ios", "form_factor": null, "sub_platform": null}))
+            .expect("device")
+        };
+        let all = [sim("U-1", "iPhone 16", "Shutdown"), sim("U-2", "iPad", "Booted")];
+        assert_eq!(pick_simulator(&all, "booted"), Ok("U-2".into()));
+        assert_eq!(pick_simulator(&all, "iPhone 16"), Ok("U-1".into()));
+        assert_eq!(pick_simulator(&all, "u-1"), Ok("U-1".into()));
+        assert_eq!(pick_simulator(&all, "nope"), Err("no device matches `nope`".into()));
+        assert!(pick_simulator(&[all[0].clone(), sim("U-3", "iPhone 16", "Shutdown")], "iPhone 16").expect_err("two").contains("several"));
+    }
+
+    /// Where there are no simulators (Linux: `ios_unavailable`), an iOS-only query is an honest "no device".
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn scene_set_on_a_host_without_simulators_says_no_device_matches() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = Session::default();
+        let before = crate::scene::snapshot();
+        for q in ["booted", "iPhone 16"] {
+            let e = call(&mut s, "scene_set", &json!({"device": q, "platform": "ios", "flip": true})).expect_err("none");
+            assert_eq!(e, format!("no device matches `{q}`"));
+        }
+        assert_eq!(crate::scene::snapshot(), before);
     }
 
     #[test]
