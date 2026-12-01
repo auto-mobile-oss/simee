@@ -28,6 +28,7 @@ use emu_hvf::GuestRam;
 use super::queue::{Chain, Queue};
 use super::{Activation, INT_USED_RING, Interrupt, VirtioDevice};
 use crate::audio::host::{Command, Direction, Host};
+use crate::audio::inject::Inject;
 use crate::audio::tap::{PcmFormat, Tap};
 use crate::audio::{self, Format, Options, Reader, Ring};
 
@@ -355,6 +356,7 @@ enum Msg {
 pub struct Snd {
     opts: Options,
     tap: Arc<Tap>,
+    inject: Arc<Inject>,
     tx: Sender<Msg>,
     rx: Option<Receiver<Msg>>,
     worker: Option<JoinHandle<Receiver<Msg>>>,
@@ -370,7 +372,13 @@ impl Snd {
     pub fn with_tap(opts: Options, tap: Arc<Tap>) -> Snd {
         let (tx, rx) = channel();
         tap.set_card(true);
-        Snd { opts, tap, tx, rx: Some(rx), worker: None }
+        Snd { opts, tap, inject: Arc::default(), tx, rx: Some(rx), worker: None }
+    }
+
+    /// This card with `inject` feeding its capture while an injection runs.
+    pub fn with_inject(mut self, inject: Arc<Inject>) -> Snd {
+        self.inject = inject;
+        self
     }
 
     fn stop_worker(&mut self) {
@@ -424,6 +432,7 @@ impl VirtioDevice for Snd {
         let host = (self.opts.output || self.opts.input).then(|| Box::new(Host::new(self.opts.verbose)) as Box<dyn Sink>);
         let mut w = Worker::new(act.mem, act.irq, control, [q(QUEUE_TX), q(QUEUE_RX)], self.opts, host);
         w.tap = self.tap.clone();
+        w.inject = self.inject.clone();
         let h = std::thread::Builder::new()
             .name("virtio-snd".into())
             .spawn(move || {
@@ -513,6 +522,10 @@ struct Worker {
     host: Option<Box<dyn Sink>>,
     /// The capture tap on playback; idle (one atomic load per buffer) unless the console starts it.
     tap: Arc<Tap>,
+    /// Injected audio for capture; while one runs it replaces the host's input (or silence).
+    inject: Arc<Inject>,
+    /// Reads the injection's ring at the guest's rate, for one (generation, ring rate, guest rate).
+    inject_reader: Option<((u64, u32, u32), Reader)>,
     links: [Link; 2],
     /// Reused for every buffer: guest bytes and stereo frames.
     bytes: Vec<u8>,
@@ -540,6 +553,8 @@ impl Worker {
             opts,
             host,
             tap: Arc::default(),
+            inject: Arc::default(),
+            inject_reader: None,
             links: Default::default(),
             bytes: Vec::new(),
             frames: Vec::new(),
@@ -643,6 +658,26 @@ impl Worker {
         self.bytes.clear();
         let p = self.pcm.params(id);
         let len = len.min(p.map_or(0, |p| p.max_io_bytes() as usize));
+        if let Some(p) = p
+            && let Some(format) = Format::from_virtio(p.format)
+            && let Some((generation, ring)) = self.inject.current()
+        {
+            // An injection: its ring at the guest's rate, from 20 ms queued, at most 500 ms behind.
+            let (rate, key) = (ring.rate(), (generation, ring.rate(), p.hz()));
+            if self.inject_reader.as_ref().is_none_or(|(k, _)| *k != key) {
+                let prime = (rate / 50).max(1) as usize;
+                self.inject_reader = Some((key, Reader::new(p.hz(), prime, (rate / 2) as usize)));
+            }
+            if let Some((_, reader)) = self.inject_reader.as_mut() {
+                let frames = len / p.frame_bytes().max(1) as usize;
+                self.frames.clear();
+                self.frames.resize(frames, [0.0; 2]);
+                reader.read(&ring, &mut self.frames);
+                audio::encode(format, usize::from(p.channels), &self.frames, &mut self.bytes);
+            }
+            self.bytes.resize(len, 0);
+            return;
+        }
         let link = &mut self.links[id];
         if let (Some(p), Some(ring), Some(reader)) = (p, link.ring.as_ref(), link.reader.as_mut())
             && let Some(format) = Format::from_virtio(p.format)
@@ -1116,6 +1151,40 @@ mod tests {
         play_bytes(&mut w, &mut txd, RAM_BASE + 0x9_0000, &pcm);
         assert_eq!((ring.len(), ring.pop()), (480, Some([0.5, -0.5])));
         assert!(w.tap.feed_is_idle(), "no capture, no queue");
+    }
+
+    #[test]
+    fn an_injection_replaces_capture_on_a_silent_card() {
+        use crate::irq::TestLine;
+        use crate::virtio::queue::tests::{Driver, RAM_BASE};
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+        let ctl = Driver::new(8);
+        let mut w = Worker::new(
+            mem.clone(),
+            Arc::new(Interrupt::new(Arc::new(TestLine::default()))),
+            Queue::new(ctl.cfg, false),
+            [None, None],
+            Options::default(),
+            None,
+        );
+        let inject = Arc::new(Inject::default());
+        w.inject = inject.clone();
+        let mut done = Vec::new();
+        // Capture at 48 kHz stereo S16, as the guest sets it up.
+        for r in [set_params(1, 3840, 960, 2, 5, 7), req(&[R_PCM_PREPARE, 1]), req(&[R_PCM_START, 1])] {
+            assert_eq!(status(&w.pcm.control(&r, Instant::now(), &mut done)), S_OK);
+        }
+        w.record(1, 960);
+        assert!(w.bytes.iter().all(|&b| b == 0), "no injection: silence");
+        let mut claim = inject.claim().expect("claim");
+        // 24 kHz mono at +0.5: the reader doubles the rate and spreads it to both sides.
+        assert_eq!(claim.push(24_000, &vec![[0.5, 0.5]; 2400]), 2400);
+        w.record(1, 960);
+        assert_eq!(w.bytes.len(), 960);
+        assert_eq!(&w.bytes[400..404], [0x00, 0x40, 0x00, 0x40], "+0.5 on both sides");
+        drop(claim);
+        w.record(1, 960);
+        assert!(w.bytes.iter().all(|&b| b == 0), "ended: silence again");
     }
 
     #[test]

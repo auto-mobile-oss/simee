@@ -429,6 +429,9 @@ const NEVER: &[&str] = &[
     "link_status",
     "park",
     "unpark",
+    // The 3D view's scene: state of this process, no device (#156).
+    "scene_get",
+    "scene_set",
     // The performance store (#664): files on the host, keyed by device id, never the device.
     "perf_series",
     "perf_metrics",
@@ -440,6 +443,9 @@ const NEVER: &[&str] = &[
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    "mem_artifacts",
+    "mem_artifact",
+    "mem_artifact_delete",
 ];
 
 /// Reads answered from the host, which work on a stopped device, so they leave it parked:
@@ -846,6 +852,9 @@ mod tests {
             "perf_check",
             "perf_baseline",
             "perf_baselines",
+            "mem_artifacts",
+            "mem_artifact",
+            "mem_artifact_delete",
         ];
         for m in never {
             assert_eq!(before(m), Before::Nothing, "{m}");

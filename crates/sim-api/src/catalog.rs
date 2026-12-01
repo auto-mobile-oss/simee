@@ -87,12 +87,15 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The performance store: reads, opening a record on the host, and deleting. Retention reads
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
         // deletes every record), so it is a deletion like `perf_record_delete`.
-        "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
+        "perf_series" | "perf_metrics" | "perf_records" | "perf_record" | "mem_artifacts" | "mem_artifact" => Read,
         "perf_record_open" => Act,
-        "perf_retention" | "perf_record_delete" => Destroy,
+        "perf_retention" | "perf_record_delete" | "mem_artifact_delete" => Destroy,
         // The farm (#207): its status reads; the ceiling, given one, is set for every process.
         "farm_status" => Read,
         "farm_ceiling" => Set,
+        // The 3D view of this process (#156): reads, and sets the camera and a device's turn.
+        "scene_get" => Read,
+        "scene_set" => Set,
         // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
@@ -295,8 +298,9 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "tooling_inventory" | "tooling_check"
-        | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" => Host,
+        "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set"
+        | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply"
+        | "tooling_rollback" | "tooling_cleanup" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).

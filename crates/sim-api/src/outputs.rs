@@ -57,6 +57,11 @@ const DEFS: &[(&str, &str)] = &[
             costs: [object], boot_cpu_pct: number, idle_cpu_pct: number, boot_memory_bytes: number, idle_memory_bytes: number,
             memory_used_pct: object|null, memory_available_bytes: object|null, load: object|null}, host_basis?: string}"#,
     ),
+    (
+        "scene",
+        r#"{revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
+            devices: {*: {flip: boolean, spin: number}}, duration_ms: number|null, views: [string]}"#,
+    ),
     ("pacing", "{waited_s: number, timed_out: boolean, cancelled: boolean, steps: [object]}"),
     ("rate", r#"{"1s": number|null, "1m": number|null}"#),
     (
@@ -90,6 +95,13 @@ const DEFS: &[(&str, &str)] = &[
             tool: string, tool_version?: string|null, format: string, bytes: number, path: string, open_with?: string|null,
             summary?: any, dir?: string, artifact?: string}"#,
     ),
+    (
+        "mem_artifact_fields",
+        r#"id: string, device: string, platform: "ios"|"android", app: string|null, kind: "hprof"|"memgraph"|"mem_report",
+            tool: string, format: string, time: number, bytes: number, file: string, path: string, summary?: any,
+            evicted?: [string]"#,
+    ),
+    ("mem_artifact", "{...@mem_artifact_fields}"),
     ("perf_retention", "{raw_h: number, mid_d: number, long_d: number, records_gb: number}"),
     ("prefs_change", r#"store: string, visible: "now"|"after_relaunch", app: "untouched"|"stopped"|"relaunched", note?: string"#),
     ("frame", "{address: string, symbol: string, image?: string, source?: string}"),
@@ -257,6 +269,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
     ("farm_ceiling", "{ceiling: number|null}"),
+    ("scene_get", "@scene"),
+    ("scene_set", "@scene"),
     ("settle", "{settle_s: number, ...@load}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     ("clone", "{...@device_fields, admission?: @admission}"),
@@ -293,6 +307,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("perf_record", "@perf_record"),
     ("perf_record_open", "{id: string, artifact: string, open_with: string|null, commands: [[string]], note: string|null}"),
     ("perf_record_delete", "{deleted: string, bytes: number}"),
+    // #686: the memory tools' kept dumps and reports.
+    ("mem_artifacts", "{artifacts: [@mem_artifact], total_bytes: number, budget_bytes: number}"),
+    ("mem_artifact", "{...@mem_artifact_fields, size?: number, truncated?: boolean, text?: string, base64?: string, note?: string}"),
+    ("mem_artifact_delete", "{deleted: string, bytes: number}"),
     (
         "perf_retention",
         "{root: string, retention: @perf_retention, changed: boolean, pruned?: {segments: number, segment_bytes: number, records: number, record_bytes: number}}",

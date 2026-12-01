@@ -701,3 +701,14 @@ mod real {
         assert_eq!(shot(&rig, &id, time_of(13)).0, 13);
     }
 }
+
+#[test]
+fn an_sms_body_leaves_recording_events_redacted_unless_revealed() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    write_track(&dir.join("events.jsonl"), &[event(ms(1), "sms", json!({"from": "+15550100", "text": "otp-482913"}))]);
+    let page = rig.call("recording_events", json!({"id": id, "track": "events"})).unwrap().to_string();
+    assert!(!page.contains("otp-482913") && page.contains("+15550100"), "{page}");
+    let raw = rig.call("recording_events", json!({"id": id, "track": "events", "reveal": true})).unwrap().to_string();
+    assert!(raw.contains("otp-482913"), "{raw}");
+}

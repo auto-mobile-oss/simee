@@ -119,8 +119,13 @@ pub struct Instance {
     /// What `network speed|delay` (and `-netspeed`/`-netdelay`) ask for: the console writes it,
     /// the guest's NAT shapes by it, and it survives a guest reset.
     pub network: std::sync::Arc<std::sync::Mutex<sim_core::network::Conditions>>,
+    /// When each TCP connection the guest opened through the NAT started (`network flows`).
+    pub nat_flows: std::sync::Arc<std::sync::Mutex<sim_core::network::NatFlows>>,
     /// The tap on the sound card's playback, started and stopped by the console's `audio capture`.
     pub audio_tap: std::sync::Arc<emu_vmm::audio::tap::Tap>,
+    /// What gRPC `injectAudio` feeds the card's capture (served on the hypervisor's boots).
+    #[cfg_attr(not(hv), allow(dead_code))]
+    pub audio_inject: std::sync::Arc<emu_vmm::audio::inject::Inject>,
     /// Android XR images: the guest's XR service link.
     pub xr: Option<std::sync::Arc<emu_vmm::pipe::xr::Xr>>,
     /// The vehicle HAL channel, for Automotive images only (as stock).
@@ -318,7 +323,9 @@ impl Instance {
             battery: Default::default(),
             telephony: Default::default(),
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
+            nat_flows: std::sync::Arc::default(),
             audio_tap: Default::default(),
+            audio_inject: Default::default(),
             xr: is_xr(avd).then(Default::default),
             car: avd.is_car().then(Default::default),
             balloon: (cfg!(hv) && opts.balloon).then(Default::default),
@@ -401,6 +408,7 @@ impl Instance {
             battery: self.battery.clone(),
             telephony: self.telephony.clone(),
             network: self.network.clone(),
+            nat_flows: self.nat_flows.clone(),
             net_segment: opts.net_segment.clone(),
             wifi: plan.wifi,
             car: self.car.clone(),
@@ -410,6 +418,7 @@ impl Instance {
                 verbose: opts.verbose,
             }),
             sound_tap: self.audio_tap.clone(),
+            sound_inject: self.audio_inject.clone(),
             on_guest_event: {
                 let started = std::time::Instant::now();
                 let verbose = opts.verbose;
@@ -499,6 +508,7 @@ impl Instance {
             gps: self.gps.clone(),
             telephony: self.telephony.clone(),
             network: self.network.clone(),
+            nat_flows: self.nat_flows.clone(),
             car: self.car.clone(),
             xr: self.xr.clone(),
             input: Some((w, h)),

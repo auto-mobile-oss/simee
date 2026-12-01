@@ -34,6 +34,7 @@
 #![cfg_attr(feature = "hot", allow(dead_code))]
 
 mod camera;
+pub mod follow;
 mod gpu;
 mod layout;
 mod motion;

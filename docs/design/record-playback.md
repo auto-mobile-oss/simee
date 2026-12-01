@@ -742,7 +742,7 @@ Then:
 
 | Track | On export |
 | --- | --- |
-| Events | `args` through `redact(tool, args)` (secret keys masked; content arguments such as `type`'s text become `[redacted (N bytes)]`, as the audit log writes them). `key` events keep their time and `type`, and their key name is masked: a key sequence is typed text |
+| Events | `args` through `redact(tool, args)` (secret keys masked; content arguments such as `type`'s text, an `sms` body and a `console` command become `[redacted (N bytes)]`, as the audit log writes them). `key` events keep their time and `type`, and their key name is masked: a key sequence is typed text |
 | Logs | each `msg` through `redact_text` (`password=`, `token:`, `Bearer ...`); lines that match nothing are untouched |
 | Network | the HAR rules (`sim-netshape/har.rs`): credential headers and secret query values `[redacted]`; bodies dropped (sizes kept) unless the export asks for `bodies`; `bodies` or `reveal` are `Danger` as `network_har` is |
 | Perf | none: numbers |

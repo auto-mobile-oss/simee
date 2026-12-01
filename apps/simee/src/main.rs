@@ -213,8 +213,14 @@ enum Cmd {
         /// widgets and Live Activities, as AutoMobile provisions a simulator; or `slim`).
         #[arg(long)]
         profile: Option<String>,
+        /// Link the new device to this one (`simee link`); a link that fails deletes it again.
+        #[arg(long)]
+        companion: Option<String>,
+        /// The link's kind with --companion (watch-phone, headset-phone, ...), inferred when left out.
+        #[arg(long, requires = "companion")]
+        kind: Option<String>,
     },
-    /// Delete a device and its data.
+    /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
     /// Boot a device and wait until it finishes booting.
     Boot {
@@ -1340,7 +1346,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile } => {
+        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
@@ -1349,8 +1355,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(profile) = profile {
                 params["profile"] = json!(profile);
             }
+            if let Some(companion) = companion {
+                params["companion"] = json!(companion);
+                params["kind"] = json!(kind);
+            }
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
+            if let Some(id) = d["link"]["id"].as_str() {
+                writeln!(err, "linked: {id} ({}, {})", text(&d["link"]["kind"]), text(&d["link"]["state"]))?;
+            }
             // The device is made either way; stdout stays the UDID alone.
             // `applied` true says nothing; false or null (not measured on this runtime) says why.
             let p = &d["profile"];
@@ -1359,7 +1372,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "profile {} {state}: {why}", text(&p["name"]))?;
             }
         }
-        Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
+        Cmd::Delete { device } => {
+            let r = call("delete", json!({"device": device}))?;
+            for id in r["unlinked"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                writeln!(err, "unlinked {id}")?;
+            }
+        }
         Cmd::Boot {
             device,
             timeout,

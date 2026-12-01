@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -119,6 +119,46 @@ pub struct Tap {
     feed: Mutex<Option<(Sender<Chunk>, Arc<Shared>)>>,
     /// The running capture; control path only.
     running: Mutex<Option<Running>>,
+    /// Live listeners beside the capture (gRPC `streamAudio`), each with its own bounded queue.
+    listening: AtomicUsize,
+    listeners: Mutex<Vec<Listener>>,
+    next_listener: AtomicU64,
+}
+
+struct Listener {
+    id: u64,
+    tx: SyncSender<(PcmFormat, Vec<u8>)>,
+    dropped: Arc<AtomicU64>,
+}
+
+/// A live copy of what the guest plays, until dropped: each buffer whole, in the guest's format.
+/// A listener that falls behind loses buffers (counted in [`Subscription::dropped`]); it never
+/// slows the card or the capture.
+pub struct Subscription {
+    tap: Arc<Tap>,
+    id: u64,
+    rx: Receiver<(PcmFormat, Vec<u8>)>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl Subscription {
+    /// The next buffer, waiting at most `timeout`.
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<(PcmFormat, Vec<u8>), RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+
+    /// Frames lost because this listener's queue was full.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        let mut l = self.tap.listeners.lock().unwrap_or_else(|e| e.into_inner());
+        l.retain(|x| x.id != self.id);
+        self.tap.listening.store(l.len(), Ordering::Release);
+    }
 }
 
 impl Default for Tap {
@@ -130,7 +170,16 @@ impl Default for Tap {
 impl Tap {
     /// A tap whose queue holds `capacity` bytes.
     pub fn new(capacity: usize) -> Tap {
-        Tap { active: AtomicBool::new(false), card: AtomicBool::new(false), capacity, feed: Mutex::new(None), running: Mutex::new(None) }
+        Tap {
+            active: AtomicBool::new(false),
+            card: AtomicBool::new(false),
+            capacity,
+            feed: Mutex::new(None),
+            running: Mutex::new(None),
+            listening: AtomicUsize::new(0),
+            listeners: Mutex::new(Vec::new()),
+            next_listener: AtomicU64::new(0),
+        }
     }
 
     /// The sound card calls this when it is attached.
@@ -144,8 +193,27 @@ impl Tap {
         !self.is_active() && self.feed.lock().is_ok_and(|f| f.is_none())
     }
 
+    /// A capture or a listener is running: the card offers its buffers.
     pub fn is_active(&self) -> bool {
-        self.active.load(Ordering::Relaxed)
+        self.active.load(Ordering::Relaxed) || self.listening.load(Ordering::Relaxed) > 0
+    }
+
+    /// Whether the card is attached (false: nothing will ever arrive).
+    pub fn has_card(&self) -> bool {
+        self.card.load(Ordering::Relaxed)
+    }
+
+    /// Starts a live listener beside any capture, holding at most `depth` buffers (about 10 ms
+    /// each) it hasn't read.
+    pub fn subscribe(self: &Arc<Self>, depth: usize) -> Subscription {
+        let (tx, rx) = sync_channel(depth.max(1));
+        let id = self.next_listener.fetch_add(1, Ordering::Relaxed);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut l = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
+        l.push(Listener { id, tx, dropped: dropped.clone() });
+        self.listening.store(l.len(), Ordering::Release);
+        drop(l);
+        Subscription { tap: self.clone(), id, rx, dropped }
     }
 
     /// Starts copying what the guest plays into `sink`. Err when one is already running.
@@ -213,11 +281,21 @@ impl Tap {
     /// The card: one playback buffer of `data` (whole frames of `format`; a trailing partial frame
     /// is ignored). Never blocks: a full queue, a busy lock or a dead writer drops the buffer.
     pub fn offer(&self, format: PcmFormat, data: &[u8]) {
+        let frame = format.frame_bytes();
+        let data = &data[..data.len() - data.len() % frame];
+        if self.listening.load(Ordering::Relaxed) > 0
+            && let Ok(listeners) = self.listeners.try_lock()
+        {
+            for l in listeners.iter() {
+                // Full: that listener is behind and loses this buffer; gone: its Drop removes it.
+                if let Err(TrySendError::Full(_)) = l.tx.try_send((format, data.to_vec())) {
+                    l.dropped.fetch_add((data.len() / frame) as u64, Ordering::Relaxed);
+                }
+            }
+        }
         if !self.active.load(Ordering::Relaxed) {
             return;
         }
-        let frame = format.frame_bytes();
-        let data = &data[..data.len() - data.len() % frame];
         let frames = (data.len() / frame) as u64;
         let Ok(feed) = self.feed.try_lock() else { return };
         let Some((tx, shared)) = feed.as_ref() else { return };
@@ -431,6 +509,26 @@ mod tests {
     use super::*;
 
     const S16: PcmFormat = PcmFormat { rate: 48_000, channels: 2, format: Format::S16 };
+
+    #[test]
+    fn listeners_get_whole_buffers_beside_a_capture_and_drop_when_behind() {
+        let tap = Arc::new(Tap::default());
+        assert!(!tap.is_active());
+        let a = tap.subscribe(2);
+        assert!(tap.is_active(), "a listener alone makes the card offer");
+        tap.offer(S16, &[1, 0, 2, 0, 9]); // a trailing partial frame is cut
+        assert_eq!(a.recv_timeout(Duration::ZERO).expect("buffer"), (S16, vec![1, 0, 2, 0]));
+        let out = Mem::default();
+        tap.start(Sink::Stream(Box::new(out.clone())), Container::Raw).expect("capture");
+        for _ in 0..3 {
+            tap.offer(S16, &[3, 0, 4, 0]);
+        }
+        assert_eq!(a.dropped(), 1, "a queue of 2: the third buffer's frame is lost");
+        assert_eq!(tap.stop().map(|s| s.captured_frames), Some(3), "the capture got all three");
+        assert_eq!(out.bytes().len(), 12);
+        drop(a);
+        assert!(!tap.is_active() && tap.listeners.lock().expect("l").is_empty());
+    }
 
     /// A sink the test can read back: a cursor behind a lock.
     #[derive(Clone, Default)]

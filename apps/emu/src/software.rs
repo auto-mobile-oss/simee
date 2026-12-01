@@ -162,6 +162,7 @@ pub fn boot(
             xr: inst.xr.clone(),
             car: inst.car.clone(),
             network: inst.network.clone(),
+            nat_flows: inst.nat_flows.clone(),
             audio: inst.audio_tap.clone(),
             // Foldable postures aren't wired in software mode yet.
             fold: None,
@@ -176,7 +177,7 @@ pub fn boot(
     // The stop watcher holds `held` for the life of the process: an early return removes the
     // advertisement through the guard.
     let _advert_guard = crate::AdvertGuard(&held);
-    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port);
+    *held.advert.lock().unwrap_or_else(|e| e.into_inner()) = console::Advertisement::write(&avd.name, &avd.dir, inst.console_port, "");
     let display = inst.display.clone().and_then(|d| display_server::start(&avd.dir, d, inst.inputs.clone(), stop.clone()));
     // On stdout: launchers watch for the first line and the `emulator-<port>` serial.
     println!("emu: {} on emulator-{} (adb port {adb_port})", avd.name, inst.console_port);

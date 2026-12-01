@@ -601,7 +601,7 @@ pub fn panel(s: &State, t: Theme, bar_w: Option<f32>) -> El {
         .pt(4.0)
         .gap(10.0)
         .fill(crate::panes::pane_fill(t))
-        .child(tab_bar::<State>(&PaneId::ALL, pane, bar_w, s.sidebar.menu, t))
+        .child(tab_bar::<State>(&crate::placement::offered(s), pane, bar_w, s.sidebar.menu, t))
         .child(body_area((pane.pane().body)(s, t), pane == PaneId::Network))
 }
 

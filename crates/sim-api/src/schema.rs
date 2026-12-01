@@ -70,6 +70,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // mem_* (and launch's stack logging for them)
         "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
+        // mem_* keeping a report, mem_artifact's content (#686)
+        "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" => Bool,
@@ -87,13 +89,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // ui_updates on iOS (#742): keep the raw .ag-trace or Instruments .trace with the record
         "keep_trace" => Bool,
         // link, unlink, links and link_status (docs/design/device-links.md)
-        "link" => Str,
+        "link" | "companion" => Str,
         "active" => Bool,
         "ports" if method == "link" => Obj,
         "state" if method == "links" => Str,
         // boot, boot_many, create and clone's admission, and admission_check (#275)
         "admission" => Str,
         "admission_timeout_s" | "count" => Int,
+        // scene_get and scene_set (#156): the 3D view's camera in degrees and a device's turn in quarters
+        "view" | "udid" => Str,
+        "zoom" | "pan_x" | "pan_y" | "one_to_one" => Num,
+        "flip" | "reset" => Bool,
+        "spin" => Int,
         // farm_ceiling (#207)
         "ceiling" => Int,
         // every iOS method's device set (#409)
