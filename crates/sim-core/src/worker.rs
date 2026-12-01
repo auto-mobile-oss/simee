@@ -5,9 +5,10 @@
 //! run one at a time, in order; different keys run in parallel. A worker idle for its timeout
 //! exits and drops its state; a job that panics fails its caller and resets its worker's state.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
@@ -15,6 +16,9 @@ type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 pub struct Workers<K, S> {
     name: &'static str,
     idle: Duration,
+    /// How long a caller waits for its job's result before it errors, naming the stage it is stuck
+    /// in (#1205): a caller never hangs on a worker that stopped answering.
+    reply: Duration,
     /// Live workers' queues. Held while a job is queued and while an idle worker leaves, so a job
     /// is never queued to a worker that has decided to exit.
     queues: Mutex<Vec<(K, Sender<Job<S>>)>>,
@@ -27,19 +31,43 @@ where
 {
     /// No workers yet; each starts on its key's first job. `name` names their threads.
     pub const fn new(name: &'static str, idle: Duration) -> Self {
-        Self { name, idle, queues: Mutex::new(Vec::new()) }
+        Self { name, idle, reply: Duration::from_secs(120), queues: Mutex::new(Vec::new()) }
     }
 
-    /// Runs `job` on `key`'s worker (starting one if needed) and waits for its result.
+    /// The same, with callers waiting `reply` for a result instead of the default two minutes.
+    pub const fn with_reply_timeout(mut self, reply: Duration) -> Self {
+        self.reply = reply;
+        self
+    }
+
+    /// Runs `job` on `key`'s worker (starting one if needed) and waits for its result. A worker
+    /// that doesn't answer within the reply timeout is an error naming the stage: the job still
+    /// queued behind another (the worker is stuck on an earlier job), or started and not finished.
     pub fn run<R: Send + 'static>(&'static self, key: &K, job: impl FnOnce(&mut S) -> R + Send + 'static) -> Result<R, String> {
         let (tx, rx) = mpsc::sync_channel(1);
+        let started = Arc::new(AtomicBool::new(false));
+        let flag = started.clone();
+        let queued = Instant::now();
         self.queue(
             key,
             Box::new(move |state| {
+                flag.store(true, Ordering::Release);
                 tx.send(job(state)).ok();
             }),
         )?;
-        rx.recv().map_err(|_| format!("the {} worker's job panicked", self.name))
+        rx.recv_timeout(self.reply).map_err(|e| match e {
+            RecvTimeoutError::Disconnected => format!("the {} worker's job panicked", self.name),
+            RecvTimeoutError::Timeout if started.load(Ordering::Acquire) => {
+                format!("the {} worker started the job but gave no reply within {:?}: the job is stuck", self.name, queued.elapsed())
+            }
+            RecvTimeoutError::Timeout => {
+                format!(
+                    "the {} worker never started the job within {:?}: an earlier job on the same worker is stuck",
+                    self.name,
+                    queued.elapsed()
+                )
+            }
+        })
     }
 
     /// The number of live workers.
@@ -202,6 +230,32 @@ mod tests {
         }
         assert!(w.is_empty(), "the idle worker left");
         assert_eq!(bump(w, "i").0, 1, "a new worker, fresh state");
+    }
+
+    fn quick(reply: Duration) -> &'static Workers<String, Count> {
+        Box::leak(Box::new(Workers::new("test-worker", Duration::from_secs(60)).with_reply_timeout(reply)))
+    }
+
+    #[test]
+    fn a_job_that_never_finishes_is_an_error_naming_the_running_stage() {
+        let w = quick(Duration::from_millis(50));
+        let (release, hold) = mpsc::channel::<()>();
+        let (began, wait_began) = mpsc::channel::<()>();
+        let stuck = std::thread::spawn(move || {
+            w.run(&"s".to_owned(), move |_| {
+                began.send(()).ok();
+                hold.recv().ok();
+            })
+        });
+        wait_began.recv().expect("job began");
+        let err = stuck.join().expect("thread").expect_err("timed out");
+        assert!(err.contains("started the job") && err.contains("stuck"), "{err}");
+        // A second caller queues behind the stuck job and names the other stage.
+        let err = w.run(&"s".to_owned(), |c: &mut Count| c.0).expect_err("queued behind it");
+        assert!(err.contains("never started"), "{err}");
+        // Neighbour: another key's worker is unaffected.
+        assert_eq!(w.run(&"other".to_owned(), |c: &mut Count| c.0).expect("other key"), 0);
+        release.send(()).ok();
     }
 
     #[test]
