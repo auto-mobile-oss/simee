@@ -28,7 +28,7 @@ impl Drop for Temp {
 const FAKE: &str = r#"#!/bin/sh
 me="$0"
 for last; do :; done
-echo "start nice=$(nice) $*" >> "$me.log"
+echo "start nice=$(ps -o ni= -p $$ | tr -d " ") $*" >> "$me.log"
 echo "out_time_us=500000"
 if [ -f "$me.gate" ]; then
   while [ ! -f "$me.go" ]; do sleep 0.05; done
