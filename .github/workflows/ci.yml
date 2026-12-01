@@ -234,6 +234,7 @@ jobs:
       # one unreadable profile fails the whole merge after every test passed (#758): drop and name
       # those first. The floor below still applies to what's left.
       - run: scripts/test-coverage-prune.sh
+      - run: scripts/test-release-changelog.sh
       - run: scripts/coverage-prune.sh target/llvm-cov-target
       - run: |
           {
