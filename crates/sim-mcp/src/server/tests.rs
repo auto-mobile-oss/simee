@@ -336,6 +336,19 @@ fn a_long_method_is_a_task_for_a_client_that_declares_the_extension() {
 }
 
 #[test]
+fn the_device_views_call_is_answered_inline_for_a_client_with_tasks() {
+    let rig = Rig::new();
+    let args = json!({"device": "phone", "text": "hi"});
+    // As any agent with the extension: a task.
+    let task = rig.with_tasks("tools/call", json!({"name": "type", "arguments": args}));
+    assert_eq!(task["result"]["resultType"], "task");
+    // The App's call says `sync`: the result itself, which it treats as done.
+    let inline = rig.with_tasks("tools/call", json!({"name": "type", "arguments": args, "sync": true}));
+    assert_eq!(inline["result"]["resultType"], "complete");
+    assert!(crate::app::contents().to_string().contains("sync: true"), "the App asks for it");
+}
+
+#[test]
 fn a_task_can_be_cancelled_and_stays_cancelled() {
     let rig = Rig::new();
     let gate = rig.fake.gate("install");

@@ -1763,21 +1763,29 @@ impl Device {
     /// Whether the guest's keyboard layout maps Ctrl (not before API 34:
     /// [`sim_core::goldfish::keyboard_has_ctrl`]). The level is the AVD's image's; when that is
     /// unknown, the running guest's `ro.build.version.sdk` over adb; with neither, no Ctrl.
-    fn keyboard_has_ctrl(&self, android: &Android) -> bool {
-        let level = self.avd().ok().and_then(|a| a.api_level()).or_else(|| self.adb(android).ok()?.api_level().ok());
-        sim_core::goldfish::keyboard_has_ctrl(level)
+    fn api_level(&self, android: &Android) -> Option<u32> {
+        self.avd().ok().and_then(|a| a.api_level()).or_else(|| self.adb(android).ok()?.api_level().ok())
     }
 
     /// Empties the focused field: Ctrl+A, then Delete; before API 34, whose keyboard has no Ctrl,
     /// Alt+Down, Shift+Alt+Up, then Backspace ([`textedit::clear_events`]).
     pub fn clear_text(&self, android: &Android) -> Result<(), String> {
-        self.key_events(&textedit::clear_events(self.keyboard_has_ctrl(android)))
+        self.key_events(&textedit::clear_events(sim_core::goldfish::keyboard_has_ctrl(self.api_level(android))))
     }
 
     /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
     /// arrow keys; `all` is Ctrl+A; before API 34 the Alt forms of [`textedit::select_events`]).
+    /// With the level unknown the keyboard is taken to have no Ctrl, and a word step says so.
     pub fn select_text(&self, android: &Android, extent: Extent, count: u32) -> Result<(), String> {
-        self.key_events(&textedit::select_events(extent, count, self.keyboard_has_ctrl(android))?)
+        let level = self.api_level(android);
+        let events = textedit::select_events(extent, count, sim_core::goldfish::keyboard_has_ctrl(level)).map_err(|e| {
+            if level.is_some() {
+                e
+            } else {
+                "selecting by word needs Ctrl, and this device's API level couldn't be determined (its image doesn't say and adb didn't answer), so its keyboard is taken to have none; select left or right by characters".into()
+            }
+        })?;
+        self.key_events(&events)
     }
 
     /// Sends key reports in one console session, one `event send` per report, so a held
@@ -2986,7 +2994,7 @@ mod tests {
         let fake = fake_emulator(&f.android, "old");
         let d = f.android.device("booted").expect("the running device is `booted`");
         d.clear_text(&f.android).expect("clear");
-        // Alt+Down, Shift+Alt+Up, Backspace: 3 + 5 + 2 reports... one `event send` each.
+        // Alt+Down, Shift+Alt+Up, Backspace: 4 + 6 + 2 reports, one `event send` each.
         let log = wait_for(&fake.console, 12);
         let codes = sent_codes(&log);
         assert!(codes.contains(&KEY_ALT), "{codes:?}");
@@ -3030,6 +3038,9 @@ mod tests {
         std::fs::write(platform_tools.join("sdk"), "unknown\n").expect("sdk");
         let codes = clear_codes(8);
         assert!(!codes.contains(&KEY_CTRL) && codes.contains(&KEY_ALT), "{codes:?}");
+        // A word step then says the level is unknown, not that the image is older than API 34.
+        let err = d.select_text(&f.android, Extent::WordLeft, 1).expect_err("no Ctrl");
+        assert!(err.contains("couldn't be determined") && !err.contains("before API 34"), "{err}");
     }
 
     #[test]

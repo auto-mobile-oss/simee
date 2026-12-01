@@ -242,7 +242,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 KEYCODE_PASTE over adb on Android, the pasteboard and Cmd+V on iOS), which then holds that text unless
 `restore_clipboard` is set (see `docs/api.md`). A `type` call takes at most 5,000 characters (Android
 presses a key every 5 ms, so a call can run for tens of seconds) and is a task for a client with the tasks
-extension.
+extension. A `tools/call` with `sync: true` is answered inline instead (the device view's calls, which treat any result as done).
 
 Every method is in one group (`sim_api::catalog::group`, a test fails for one that isn't), and
 `core` is a list there too. `tools/list` holds what was picked; a call to a tool that isn't served

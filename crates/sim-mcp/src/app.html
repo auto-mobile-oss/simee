@@ -76,7 +76,7 @@ function applyTheme(context) {
 }
 
 async function callTool(name, args) {
-  const result = await request('tools/call', { name, arguments: args });
+  const result = await request('tools/call', { name, arguments: args, sync: true });
   if (result && result.isError) {
     const text = (result.content || []).map((c) => c.text || '').join(' ');
     throw new Error(text || name + ' failed');
