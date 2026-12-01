@@ -1892,6 +1892,7 @@ mod events_hook {
         assert_eq!(events::unpack(events::pack(7, true, 99)), (7, true, 99));
     }
 
+    #[cfg(unix)]
     /// The dispatcher itself: a real `tap` on a fake running device, with a fake take on it.
     #[test]
     fn the_dispatcher_writes_the_event_of_a_real_call_and_nothing_for_a_read_or_another_device() {
