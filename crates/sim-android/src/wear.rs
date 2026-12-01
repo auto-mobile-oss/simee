@@ -249,22 +249,31 @@ pub fn handshake(
     }
 
     let mut progress = Vec::new();
+    // What one log line ends: a finished state or the consent prompt.
+    let mut take = |line: &str| -> Option<End> {
+        let state = wear::parse_progress_line(line)?;
+        report(&state);
+        progress.push(state.clone());
+        if state.finished() {
+            Some(End::Finished(state))
+        } else if state == PairingProgress::Consent {
+            Some(End::Consent)
+        } else {
+            None
+        }
+    };
     let end = loop {
         let left = deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Wait));
         if left.is_zero() {
             crate::clock::expired();
-            break End::Deadline;
+            // A line already queued when the deadline passed was logged before it: read what is
+            // there, so a slow reader doesn't lose the state that finished the pairing.
+            break logcat.lines.try_iter().find_map(|line| take(&line)).unwrap_or(End::Deadline);
         }
         match logcat.lines.recv_timeout(left.min(TICK)) {
             Ok(line) => {
-                let Some(state) = wear::parse_progress_line(&line) else { continue };
-                report(&state);
-                progress.push(state.clone());
-                if state.finished() {
-                    break End::Finished(state);
-                }
-                if state == PairingProgress::Consent {
-                    break End::Consent;
+                if let Some(end) = take(&line) {
+                    break end;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}

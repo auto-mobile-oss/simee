@@ -4542,7 +4542,14 @@ mod tests {
         assert!(err.contains(&set) && err.contains("doesn't exist") && err.contains("create"), "{err}");
         assert!(!root.exists(), "nothing made");
         let (open, seen) = fake_service();
-        let mut s = crate::methods::Session { ios: Session::with_opener(open), fake_env_set: Some(None), ..Default::default() };
+        // `create` is admitted first: on the host's own memory and load it would be refused under
+        // pressure before it made the directory, so the verdict is a fixed one.
+        let mut s = crate::methods::Session {
+            ios: Session::with_opener(open),
+            fake_env_set: Some(None),
+            fake_host: Some(crate::methods::tests::fake_host(64, None)),
+            ..Default::default()
+        };
         let p = json!({"name": "farm-1", "device_type": "iPhone 17", "runtime": "iOS-27-2", "platform": "ios", "set": set});
         crate::methods::call(&mut s, "create", &p).expect_err("the fake service refuses");
         assert!(dir.is_dir(), "create made the set");
