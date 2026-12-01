@@ -112,7 +112,7 @@ struct Item {
     due: Instant,
     seen: Option<Option<u64>>,
     /// A network feed's newest `seq` seen; `None` until read, and again while it can't be.
-    cursor: Option<u64>,
+    cursor: Option<crate::resources::Cursor>,
 }
 
 /// What is watched and when each is next read, apart from any thread or clock: the schedule is
