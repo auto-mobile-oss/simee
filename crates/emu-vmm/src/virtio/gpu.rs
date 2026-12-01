@@ -515,7 +515,8 @@ impl Hdr {
     }
 }
 
-/// `EMU_GPU_TRACE=1` logs every command, fence creation and fence signal to stderr.
+/// `EMU_GPU_TRACE=1` logs every command, fence creation and fence signal, and each blob mapping,
+/// to stderr.
 fn trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("EMU_GPU_TRACE").is_some())
@@ -1115,7 +1116,14 @@ impl Worker {
             return cmd::ERR_UNSPEC;
         }
         res.mapped = Some((offset, len));
-        body.extend_from_slice(&(r.map_info(id) & 0x0f).to_le_bytes());
+        let info = r.map_info(id) & 0x0f;
+        if trace() {
+            // Where the guest's view of the blob comes from on the host, and the caching it maps
+            // it with: what to compare when a guest reads stale or misplaced blob contents (#1133).
+            let at = range.map_or(0, |h| h.as_ptr() as usize);
+            eprintln!("gpu: map blob {id} at +{offset:#x} ({len:#x} bytes) from host {at:#x}, caching {info}");
+        }
+        body.extend_from_slice(&info.to_le_bytes());
         body.extend_from_slice(&0u32.to_le_bytes());
         cmd::OK_MAP_INFO
     }

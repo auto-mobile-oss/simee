@@ -50,6 +50,37 @@ pub mod capset {
     pub const GFXSTREAM_GLES: u32 = 8;
     pub const GFXSTREAM_COMPOSER: u32 = 9;
     pub const ALL: [u32; 3] = [GFXSTREAM_VULKAN, GFXSTREAM_GLES, GFXSTREAM_COMPOSER];
+
+    /// Byte offsets of fields in gfxstream's `struct vulkanCapset` (all `uint32_t`, little
+    /// endian): `protocolVersion`, `ringSize`, `bufferSize`, `colorBufferMemoryIndex`, then these.
+    const VULKAN_DEFERRED_MAPPING: usize = 16;
+    const VULKAN_BLOB_ALIGNMENT: usize = 20;
+    /// The guest kernel's page size: what the guest's Vulkan driver sub-allocates in.
+    const GUEST_PAGE: u32 = 4096;
+
+    /// The capset `id` the renderer filled (`caps`), changed to what the guest should see.
+    ///
+    /// The Vulkan capset turns off `deferredMapping` when its `blobAlignment` (the host's page
+    /// size) is larger than a guest page, as on Apple silicon's 16 KiB pages (#1133). With
+    /// deferred mapping the guest driver allocates each host-visible memory rounded up to
+    /// `blobAlignment` and binds buffers and images to it before it maps it; the first map then
+    /// sub-allocates the mapping from the top of that block in guest pages. A 64-byte allocation
+    /// in a 16 KiB block is written by the guest's CPU at +0x3000 while the GPU reads and writes
+    /// it at +0x0, so Android XR's compositor never sees a frame complete ("BeginFrame called
+    /// while previous frame incomplete") and staging uploads land 12 KiB off (the environment's
+    /// seams). On 4 KiB hosts the block is one guest page and the offset is always 0. Without
+    /// deferred mapping the guest maps its pooled blocks when it allocates them, so binds carry
+    /// the sub-allocation's offset: the path stock's guests take (they reach host memory
+    /// through the address space device and never see this capset).
+    pub fn for_guest(id: u32, caps: &mut [u8]) {
+        if id != GFXSTREAM_VULKAN || caps.len() < VULKAN_BLOB_ALIGNMENT + 4 {
+            return;
+        }
+        let field = |caps: &[u8], at: usize| u32::from_le_bytes([caps[at], caps[at + 1], caps[at + 2], caps[at + 3]]);
+        if field(caps, VULKAN_BLOB_ALIGNMENT) > GUEST_PAGE {
+            caps[VULKAN_DEFERRED_MAPPING..VULKAN_DEFERRED_MAPPING + 4].copy_from_slice(&0u32.to_le_bytes());
+        }
+    }
 }
 
 /// `RendererFlags`.
@@ -562,6 +593,7 @@ impl Renderer {
         let mut buf = vec![0u8; size as usize];
         // SAFETY: buf has exactly the size the renderer reported for this capset.
         unsafe { (self.api.fill_caps)(id, version, buf.as_mut_ptr().cast()) };
+        capset::for_guest(id, &mut buf);
         buf
     }
 
@@ -1649,6 +1681,37 @@ pub fn page_range(host: HostRange, len: usize) -> HostRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Vulkan capset as gfxstream fills it: protocol 1, ring and buffer sizes, color buffer
+    /// memory index, `deferredMapping`, `blobAlignment`, `noRenderControlEnc`, then zeros.
+    fn vulkan_caps(deferred: u32, blob_alignment: u32) -> Vec<u8> {
+        let mut caps: Vec<u8> = [1u32, 12288, 1_048_576, 2, deferred, blob_alignment, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+        caps.resize(108, 0);
+        caps
+    }
+
+    #[test]
+    fn a_host_page_larger_than_the_guests_turns_deferred_mapping_off() {
+        // Apple silicon: blobAlignment is the host's 16 KiB page (#1133).
+        let mut caps = vulkan_caps(1, 16384);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps);
+        assert_eq!(caps, vulkan_caps(0, 16384), "only deferredMapping changes");
+    }
+
+    #[test]
+    fn a_4k_host_and_other_capsets_pass_through() {
+        let mut caps = vulkan_caps(1, 4096);
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut caps);
+        assert_eq!(caps, vulkan_caps(1, 4096));
+        // The GLES capset has its own layout (blobAlignment is its fourth field).
+        let mut gles = vulkan_caps(1, 16384);
+        capset::for_guest(capset::GFXSTREAM_GLES, &mut gles);
+        assert_eq!(gles, vulkan_caps(1, 16384));
+        // A capset too short to hold the fields is left alone.
+        let mut short = vec![1u8; 20];
+        capset::for_guest(capset::GFXSTREAM_VULKAN, &mut short);
+        assert_eq!(short, vec![1u8; 20]);
+    }
 
     #[test]
     fn a_ui_on_skia_gl_on_angle_runs_on_kosmickrisp_where_it_ships() {
