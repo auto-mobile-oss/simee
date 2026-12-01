@@ -1017,11 +1017,25 @@ mod tests {
 
     impl Client {
         fn connect(port: u16) -> Client {
-            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+            let mut c = Client::connect_raw(port);
+            c.s.write_all(h2::PREFACE).expect("preface");
+            c.s.write_all(&h2::settings(&[])).expect("settings");
+            c
+        }
+
+        /// Connected, nothing sent.
+        fn connect_raw(port: u16) -> Client {
+            let s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
             s.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
-            s.write_all(h2::PREFACE).expect("preface");
-            s.write_all(&h2::settings(&[])).expect("settings");
             Client { s, decoder: hpack::Decoder::default(), next: 1 }
+        }
+
+        /// Like `connect`, for a server that may already have refused it: a write the peer's
+        /// reset interrupts is not an error.
+        fn connect_maybe_refused(port: u16) -> Client {
+            let mut c = Client::connect_raw(port);
+            let _ = c.s.write_all(h2::PREFACE).and_then(|()| c.s.write_all(&h2::settings(&[])));
+            c
         }
 
         fn call(&mut self, method: &str, token: &str, end_stream: bool) -> u32 {
@@ -1342,7 +1356,7 @@ mod tests {
         let mut honest = Client::connect(srv.port);
         let t0 = Instant::now();
         // A flood of connections without the token: none may take its slot.
-        let mut flood: Vec<Client> = (0..20).map(|_| Client::connect(srv.port)).collect();
+        let mut flood: Vec<Client> = (0..20).map(|_| Client::connect_maybe_refused(srv.port)).collect();
         assert!(t0.elapsed() < grace, "the flood must fit in the grace: {:?}", t0.elapsed());
         let id = honest.call("getScreenshot", &srv.token, true);
         assert_eq!(honest.read(id, |r| r.ended).status(), Some("12"), "authenticated late in the flood");
@@ -1354,9 +1368,9 @@ mod tests {
     fn a_late_honest_client_gets_the_slot_once_a_flooder_is_past_its_grace() {
         let grace = Duration::from_millis(300);
         let (srv, _) = server_with(Limits { connections: 2, grace, ..Limits::default() });
-        let _flood: Vec<Client> = (0..2).map(|_| Client::connect(srv.port)).collect();
+        let _flood: Vec<Client> = (0..2).map(|_| Client::connect_maybe_refused(srv.port)).collect();
         // Every slot is a flooder inside its grace: the newcomer is refused...
-        let mut early = Client::connect(srv.port);
+        let mut early = Client::connect_maybe_refused(srv.port);
         assert!(early.closed(), "refused inside the grace");
         // ...and once they are past it, retrying gets in and authenticates.
         std::thread::sleep(grace);
