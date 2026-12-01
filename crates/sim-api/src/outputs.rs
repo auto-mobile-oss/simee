@@ -366,6 +366,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "recording_frame",
         "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, t_ns: number, requested_t_ns: number, source: \"segments\"|\"webm\"}",
     ),
+    (
+        "recording_export",
+        "{id: string, format: \"har\", path: string, bytes: number, redacted: boolean, warnings: [string], entries?: number, clipped?: number, skipped?: number}",
+    ),
     ("recording_delete", "{deleted: string}"),
     (
         "contrast_check",

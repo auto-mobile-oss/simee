@@ -232,6 +232,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `recording` | Android, iOS | id, keep? | A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false) |
 | `recording_events` | Android, iOS | id, track(events\|logs\|network\|perf), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal? | A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, markers), logs (`source` picks one log file when there are several), network (flows) or perf (samples). from_ns is inclusive and to_ns exclusive, in nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a flow's method and URL, a sample's metric). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) unless reveal is true, which a read-only client can't ask for and everyone else confirms |
 | `recording_frame` | Android, iOS | id, t_ns, max_size?, scale?, format?(png\|jpeg), quality?, path? | The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`), with `t_ns` of the frame actually shown: the last one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is `unsupported` and says what to install. The last 8 decoded frames are kept in this process |
+| `recording_export` | Android, iOS | id, format(har), path, range?, redact?, reveal? | Write a recording out as a file at path (replacing what is there; readable by its owner only), never changing the recording. `har` is the recording's network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. Credential headers and secret query values read [redacted] unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped) |
 | `recording_delete` | Android, iOS | id | Delete a recording and its files; one that is still running is refused (stop it first) |
 | `perf_series` | Android, iOS | device, metrics, from?, to?, last_s?, step_s? | A device's recorded metrics over a window (Unix ms; default the last 900 s), with overlapping records |
 | `perf_metrics` | Android, iOS | device? | Recorded metrics per device and the span of each tier |
@@ -1497,6 +1498,24 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   in the process, so stepping through a GOP decodes it once. A one-shot call costs a GOP's decode
   (up to a second of frames), plus an ffmpeg start for a WebM; a viewer that scrubs keeps its own
   decoder.
+- **Export.** `recording_export {id, format, path, range?, reveal?}` (#1069) writes a recording
+  out as a file and never changes the recording. The formats are a registry (`record/export.rs`);
+  `har` is the first: `network/flows.jsonl` as HAR 1.2 (`sim_core::recording::har`), one entry a
+  flow in start order, `startedDateTime` the manifest's origin plus `t` through the clock's
+  snapshots (so a host wall-clock step during the take doesn't shift it), `time` and `timings`
+  from the flow's `t`, `end` and `ttfb_ms`, and `request.bodySize` and `response.bodySize` from its
+  sizes. A flow line holds no bodies and only the request's headers, so the file has no bodies
+  and no response headers (`log.comment` says so). `range` is `{from_ns?, to_ns?}`: the flows that
+  overlap it are kept, one starting before it or ending after it is cut to it and has
+  `_simee.clipped: true`. Credential headers and secret query values read `[redacted]` by the rules
+  `recording_events` uses (`network_har`'s); `reveal: true` writes them as recorded, is `Danger`
+  and confirms over MCP, and `redact: false` is refused (it names `reveal`). The file is
+  replaced atomically and readable by its owner only. A recording without a network track is an
+  error. The answer is `{id, format, path, bytes, redacted, warnings}` and, for `har`,
+  `entries`, `clipped` and `skipped` (flows outside the range or without a URL). Over MCP the
+  tool is a task. CLI: `simee recording export <id> --format har -o out.har [--from-ns N --to-ns N] [--reveal]`.
+  The other formats the design lists (`bundle`, `webm`, `perfetto`, `automobile_plan`) add a row
+  each, and `bodies` joins when the recording keeps bodies.
 - **Markers.** `record_mark {id | device, label}` appends `{"track": "marker", "type": "marker",
   "args": {"label": …}}` to `events.jsonl` at the recording clock's now and returns `t_ns`; with
   `device` every recording of this process on the device gets it.

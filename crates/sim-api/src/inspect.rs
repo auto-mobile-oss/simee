@@ -119,6 +119,7 @@ pub fn reveals_secrets(method: &str, p: &Value) -> bool {
         "network_har" => set("reveal") || set("bodies"),
         // A recording's rows as they were recorded: arguments typed, log messages, credential headers.
         "recording_events" => set("reveal"),
+        "recording_export" => set("reveal"),
         _ => false,
     }
 }
@@ -391,7 +392,7 @@ fn mocks_path(key: &str) -> Result<PathBuf, String> {
 /// a reader never sees half a file. `value` is serialised straight into the file; the result is
 /// the file's size. Windows has no creation modes ([`sim_core::hostfs`]): there the file has the
 /// access its directory gives new files.
-fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Result<u64, String> {
+pub(crate) fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Result<u64, String> {
     use sim_core::hostfs::OpenOptionsExt as _;
     use std::io::Write as _;
     if path.is_dir() {

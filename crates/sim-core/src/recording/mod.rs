@@ -23,6 +23,7 @@ pub const SEGMENT_NS: u64 = 2_000_000_000;
 
 pub mod events;
 pub mod feed;
+pub mod har;
 pub mod manifest;
 pub mod queue;
 pub mod store;

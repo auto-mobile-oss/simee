@@ -69,7 +69,8 @@ const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "toolin
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
 /// with `reveal: true` (decrypted bodies and credential headers as sent), `recording_events`
-/// with `reveal: true` (a recording's rows unredacted), `network_har` with
+/// with `reveal: true` (a recording's rows unredacted), `recording_export` with `reveal: true`
+/// (the same, written to a file), `network_har` with
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
@@ -79,6 +80,7 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "console",
     "network_flows",
     "recording_events",
+    "recording_export",
     "network_har",
     "farm_ceiling",
     "tooling_policy",
@@ -106,6 +108,9 @@ pub fn confirm_sentence(tool: &str) -> String {
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
         "recording_events" => {
             "with `reveal: true` (typed text, tokens and credential headers as recorded; a read-only client can't ask for it)"
+        }
+        "recording_export" => {
+            "with `reveal: true` (credential headers and secret query values as recorded, written to the file; a read-only client can't ask for it)"
         }
         "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
         "tooling_policy" => {
@@ -816,6 +821,11 @@ fn what_it_does(
             text("track"),
             text("id")
         ),
+        "recording_export" => format!(
+            "write recording `{}` to `{}` (mode 0600) unredacted: credential headers and secret query values as they were recorded",
+            text("id"),
+            text("path")
+        ),
         "network_har" => {
             let what = match (args.get("bodies") == Some(&Value::Bool(true)), args.get("reveal") == Some(&Value::Bool(true))) {
                 (true, true) => "request and response bodies, bearer tokens, cookies and API keys",
@@ -1081,7 +1091,14 @@ impl Guard {
         if self.policy.devices.is_some()
             && matches!(
                 method,
-                "record_status" | "record_stop" | "record_mark" | "recording" | "recording_events" | "recording_frame" | "recording_delete"
+                "record_status"
+                    | "record_stop"
+                    | "record_mark"
+                    | "recording"
+                    | "recording_events"
+                    | "recording_frame"
+                    | "recording_export"
+                    | "recording_delete"
             )
             && let Some(id) = params.get("id").and_then(Value::as_str)
         {
