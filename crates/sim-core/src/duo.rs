@@ -236,11 +236,22 @@ pub fn target(folded: Option<bool>, angle: Option<f64>, posture: Option<&str>) -
     }
 }
 
-/// The posture name for a hinge angle, as `fold` reports it.
+/// Below this angle SpringBoard calls the hinge `fullyClosed` (4.0° and 4.4° settle there, 5.0° is
+/// `closed`; measured on iOS 27.2 by sweeping 0-180° in 1-10° steps).
+pub const CLOSED_BELOW: f64 = 5.0;
+/// From this angle SpringBoard calls the hinge `openFlat` (176.0° settles there, 175.0° is
+/// `partiallyOpen`), on a fixed sweep and a continuous angle alike.
+pub const OPENED_FROM: f64 = 176.0;
+
+/// The posture name for a hinge angle, as `fold` reports it, at SpringBoard's own boundaries:
+/// `closed` below [`CLOSED_BELOW`] (`fullyClosed`), `opened` from [`OPENED_FROM`] (`openFlat`),
+/// `half-opened` (its `partiallyOpen`) between. SpringBoard's `closed` pose above 5° is the cover
+/// screen still in use on the way open (it swaps at about 85° opening, 20° closing), which an
+/// angle alone can't tell from `partiallyOpen`, so it reads `half-opened`.
 pub fn posture(angle: f64) -> &'static str {
     match angle {
-        a if a < 10.0 => "closed",
-        a if a > 170.0 => "opened",
+        a if a < CLOSED_BELOW => "closed",
+        a if a >= OPENED_FROM => "opened",
         _ => "half-opened",
     }
 }
@@ -1041,6 +1052,24 @@ mod tests {
     #[test]
     fn angles_map_to_postures_and_tool_positions() {
         assert_eq!([posture(0.0), posture(BOOK), posture(OPEN)], ["closed", "half-opened", "opened"]);
+        // SpringBoard's own boundaries (iOS 27.2, swept on a device): fullyClosed to 4.4°, closed from
+        // 5.0°, partiallyOpen to 175.0°, openFlat from 176.0°. 150° is SpringBoard's partiallyOpen.
+        let table = [
+            (0.0, "closed"),
+            (4.4, "closed"),
+            (5.0, "half-opened"),
+            (10.0, "half-opened"),
+            (90.0, "half-opened"),
+            (150.0, "half-opened"),
+            (170.0, "half-opened"),
+            (175.0, "half-opened"),
+            (176.0, "opened"),
+            (177.0, "opened"),
+            (180.0, "opened"),
+        ];
+        for (angle, name) in table {
+            assert_eq!(posture(angle), name, "{angle}°");
+        }
         assert_eq!((position(CLOSED), position(90.0), position(OPEN)), (0.0, 0.5, 1.0));
     }
 
