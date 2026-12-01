@@ -231,13 +231,23 @@ fn make_part(src: &Path, dir: &Path, link: bool) -> Result<PathBuf, String> {
 const MAX_DEPTH: usize = 16;
 
 /// Opens `src` for reading when it is a regular file that the path names itself, not through a
-/// link: the opened file and the path's own `lstat` must be the same file.
+/// link: `lstat` refuses anything else before the open (a FIFO would block it for ever), the open
+/// is `O_NONBLOCK|O_NOFOLLOW` for a path swapped for one meanwhile, and the opened file and the
+/// path's own `lstat` must be the same file.
 pub(super) fn open_plain(src: &Path) -> Result<(fs::File, u64), String> {
     use sim_core::hostfs::MetadataExt as _;
-    let named = || format!("{}: a regular file or a directory is attached, not a link or a device", src.display());
-    let file = fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    let (opened, path) = (file.metadata().map_err(|e| e.to_string())?, fs::symlink_metadata(src).map_err(|e| e.to_string())?);
-    if path.file_type().is_symlink() || !opened.is_file() || (opened.dev(), opened.ino()) != (path.dev(), path.ino()) {
+    let named = || format!("{}: a regular file or a directory is attached, not a link, a pipe or a device", src.display());
+    let path = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if !path.is_file() {
+        return Err(named());
+    }
+    let mut open = fs::OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, (rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW).bits() as i32);
+    let file = open.open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let opened = file.metadata().map_err(|e| e.to_string())?;
+    if !opened.is_file() || (opened.dev(), opened.ino()) != (path.dev(), path.ino()) {
         return Err(named());
     }
     Ok((file, opened.len()))
@@ -279,6 +289,11 @@ fn copy_tree(src: &Path, dest: &Path, depth: usize, budget: &mut Budget) -> Resu
     }
     sim_core::perf::private_dir(dest).map_err(|e| e.to_string())?;
     for entry in entries {
+        // Each child is resolved through `src`: it must still be the directory that was checked.
+        let now = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+        if !now.is_dir() || (before.dev(), before.ino()) != (now.dev(), now.ino()) {
+            return Err(format!("{} changed while it was read", src.display()));
+        }
         let (from, to) = (entry.path(), dest.join(entry.file_name()));
         // A link inside a bundle is left out: it could point anywhere on the host.
         match entry.file_type().map_err(|e| e.to_string())? {

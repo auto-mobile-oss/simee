@@ -1053,3 +1053,9 @@ fn opt_id(p: &Value) -> Result<Option<&str>, String> {
 fn need_id(p: &Value) -> Result<&str, String> {
     opt_id(p)?.ok_or_else(|| "missing `id`".to_owned())
 }
+
+/// Marks `dir` as written by this process, for tests of other modules.
+#[cfg(all(test, unix))]
+pub(crate) fn hold_live_for_test(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    take::hold_live(dir)
+}

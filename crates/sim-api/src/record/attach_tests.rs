@@ -491,6 +491,21 @@ fn a_source_that_is_a_link_is_not_opened() {
     assert!(attach::open_plain(&real).is_ok());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_refused_at_once_not_opened() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let fifo = rig.root.join("pipe");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    // A regression blocks in `open` for ever: the test times out instead of passing.
+    let err = rig.call("recording_attach", json!({"id": id, "path": fifo, "kind": "perfetto"})).unwrap_err();
+    assert!(err.contains("not a link, a pipe or a device"), "{err}");
+    assert!(attach::open_plain(&fifo).is_err());
+    assert!(manifest(&rig, &id).attachments.is_empty());
+    let _ = dir;
+}
+
 #[test]
 fn a_range_past_the_recording_is_cut_or_refused() {
     let rig = Rig::new();

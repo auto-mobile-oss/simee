@@ -652,6 +652,10 @@ impl Take {
             if let Some(end) = tail {
                 m.span.t1_ns = m.span.t1_ns.max(end);
             }
+            // Stopped before its first keyframe: no sealed segment moved the span, so it ends where the clock stopped.
+            if m.span.t1_ns == 0 {
+                m.span.t1_ns = mono.saturating_sub(m.clock.origin_mono_ns);
+            }
             if let Some(v) = m.video.as_mut() {
                 v.bytes = bytes;
             }
