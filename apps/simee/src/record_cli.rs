@@ -131,8 +131,36 @@ pub enum RecordingCmd {
     Events(EventsArgs),
     /// The screen at a time in a recording, written as a PNG.
     Frame(FrameArgs),
+    /// Attach a capture to a recording: a perf record (`--record`) or a file or directory (`--path`), placed on the recording's timeline.
+    Attach(AttachArgs),
     /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline; `automobile_plan`: its input as an AutoMobile plan; `webm`: its video, trimmed).
     Export(ExportArgs),
+}
+
+/// `simee recording attach`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct AttachArgs {
+    id: String,
+    /// A perf record's id (`simee perf records` lists them): its artifact, and its time range through the recording's clock.
+    #[arg(long, conflicts_with = "path", required_unless_present = "path")]
+    record: Option<String>,
+    /// A file or directory on this host to copy in (links aren't followed).
+    #[arg(long)]
+    path: Option<std::path::PathBuf>,
+    /// What it is: `perfetto`, `xctrace`, `hprof`, … (a record's own kind by default; required with `--path`).
+    #[arg(long, required_unless_present = "record")]
+    kind: Option<String>,
+    /// Where it starts, in nanoseconds on the recording clock (default: the record's, else the recording's start).
+    #[arg(long)]
+    t0_ns: Option<u64>,
+    /// Where it ends (default: the record's, else the recording's end).
+    #[arg(long)]
+    t1_ns: Option<u64>,
+    /// Its file name in the recording (default: the file's own).
+    #[arg(long)]
+    name: Option<String>,
+    #[arg(long)]
+    json: bool,
 }
 
 /// `simee recording export`'s arguments.
@@ -400,6 +428,7 @@ pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) 
         }
         RecordingCmd::Events(args) => events(args, api, out)?,
         RecordingCmd::Frame(args) => frame(args, api, out)?,
+        RecordingCmd::Attach(args) => attach(args, api, out)?,
         RecordingCmd::Export(args) => export(args, api, out)?,
     }
     Ok(())
@@ -457,6 +486,39 @@ fn frame(args: FrameArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> 
         return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
     }
     writeln!(out, "{} (the frame at {} ns of {} ns asked, from {})", path.display(), number(&r["t_ns"]) as u64, t_ns, text(&r["source"]))?;
+    Ok(())
+}
+
+/// `simee recording attach`: a `--path` is read by the server, so it is made absolute.
+fn attach(args: AttachArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let AttachArgs { id, record, path, kind, t0_ns, t1_ns, name, json } = args;
+    let mut params = json!({"id": id});
+    if let Some(path) = path {
+        let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
+        params["path"] = json!(path.to_string_lossy());
+    }
+    for (key, value) in
+        [("record_id", json!(record)), ("kind", json!(kind)), ("t0_ns", json!(t0_ns)), ("t1_ns", json!(t1_ns)), ("name", json!(name))]
+    {
+        if !value.is_null() {
+            params[key] = value;
+        }
+    }
+    let r = api.call("recording_attach", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    let a = &r["attached"];
+    writeln!(
+        out,
+        "{} attached to {} as {} ({}, {:.3}-{:.3} s)",
+        text(&a["name"]),
+        text(&r["id"]),
+        text(&a["path"]),
+        text(&a["kind"]),
+        number(&a["t0_ns"]) / 1e9,
+        number(&a["t1_ns"]) / 1e9,
+    )?;
     Ok(())
 }
 
@@ -585,6 +647,9 @@ mod tests {
                 }
                 "recording" => json!({"id": "rec-1"}),
                 "recording_events" => json!({"rows": [{"t": 1, "type": "tap"}, {"t": 2, "type": "swipe"}], "next_cursor": "2:0"}),
+                "recording_attach" => {
+                    json!({"id": "rec-1", "attached": {"name": "t.perfetto", "path": "attachments/t.perfetto", "kind": "perfetto", "t0_ns": 1_000_000_000u64, "t1_ns": 4_500_000_000u64}, "attachments": []})
+                }
                 "recording_export" => json!({"bytes": 321, "redacted": true, "warnings": [], "entries": 2}),
                 "recording_frame" => json!({"t_ns": 1_900_000_000u64, "requested_t_ns": 1_950_000_000u64, "source": "segments"}),
                 "recording_delete" => json!({"deleted": "rec-1"}),
@@ -778,5 +843,40 @@ mod tests {
         recording(RecordingCmd::Export(args), &mut api, &mut out).unwrap();
         assert_eq!(api.calls[0].2, json!({"id": "rec-1", "format": "har", "path": file.to_string_lossy(), "range": {"from_ns": 5}}));
         assert_eq!(String::from_utf8(out).unwrap(), format!("{} (321 bytes, redacted)\n", file.display()));
+    }
+
+    #[test]
+    fn attach_sends_an_absolute_path_or_a_record_and_names_where_it_landed() {
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        let file = std::env::temp_dir().join("t.perfetto");
+        let args = AttachArgs {
+            id: "rec-1".into(),
+            record: None,
+            path: Some(file.clone()),
+            kind: Some("perfetto".into()),
+            t0_ns: Some(1),
+            t1_ns: None,
+            name: Some("t.perfetto".into()),
+            json: false,
+        };
+        recording(RecordingCmd::Attach(args), &mut api, &mut out).unwrap();
+        assert_eq!(
+            api.calls[0].2,
+            json!({"id": "rec-1", "path": file.to_string_lossy(), "kind": "perfetto", "t0_ns": 1, "name": "t.perfetto"})
+        );
+        assert_eq!(String::from_utf8(out).unwrap(), "t.perfetto attached to rec-1 as attachments/t.perfetto (perfetto, 1.000-4.500 s)\n");
+        let args = AttachArgs {
+            id: "rec-1".into(),
+            record: Some("trace-1-a".into()),
+            path: None,
+            kind: None,
+            t0_ns: None,
+            t1_ns: None,
+            name: None,
+            json: true,
+        };
+        recording(RecordingCmd::Attach(args), &mut api, &mut Vec::new()).unwrap();
+        assert_eq!(api.calls[1].2, json!({"id": "rec-1", "record_id": "trace-1-a"}));
     }
 }

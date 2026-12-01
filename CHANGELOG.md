@@ -9,6 +9,12 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 ### Added
 
 - Memory tools keep reports and graphs as artifacts: `save: true` on `mem_leaks`, `mem_vmmap`, `mem_meminfo` and iOS `mem_heap`, with `mem_artifacts`, `mem_artifact` and `mem_artifact_delete` to list, fetch and delete them (#686). All memory artifacts share one budget, `SIMEE_MEM_ARTIFACTS_GB` (4 GiB by default), and the oldest go first: hprof and memgraph dumps kept before this release count toward it, so the first save after upgrading can delete old dumps.
+- Recordings carry a perf window and attachments (#1045): `perf/samples.jsonl` gets `frames.fps` and
+  `frames.long` at 1 Hz while a take runs, then the perf store's points for any gap and for
+  `cpu.pct` and `mem.footprint` at stop. `recording_attach` (`simee recording attach`) copies or
+  hard-links a perf record's artifact or a file into `attachments/` with its range on the recording
+  clock, and records the perf store commits during a recording of the same device (Perfetto and
+  xctrace traces, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached on their own.
 
 ## [0.3.0] - 2026-12-01
 

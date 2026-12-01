@@ -224,7 +224,10 @@ fn capture(android: &Android, d: &Device, target: &Target, opts: &Options, store
             "hprof_version": dumped.header.version, "id_size": dumped.header.id_size}),
     };
     match store.commit_record(manifest) {
-        Ok(m) => Ok((m, to, dumped.said)),
+        Ok(m) => {
+            crate::record::auto_attach(store.root(), &m);
+            Ok((m, to, dumped.said))
+        }
         Err(e) => {
             let _ = std::fs::remove_dir_all(&dir);
             Err(format!("can't keep the dump: {e}"))

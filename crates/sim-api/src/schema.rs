@@ -124,6 +124,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "q" | "track" => Str,
         "reverse" => Bool,
         "keep" => Bool,
+        // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
+        "record_id" => Str,
+        "t0_ns" | "t1_ns" => Int,
         // recording_export (#1069): `range` is {from_ns?, to_ns?}.
         "range" => Obj,
         "redact" => Bool,

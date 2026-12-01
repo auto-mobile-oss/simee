@@ -36,7 +36,7 @@ pub fn flush_input(_timeout: std::time::Duration) -> bool {
 }
 
 /// No simulators to watch frames on.
-pub(crate) fn record_frames(_: &mut Session, _: u64, _: f64, _: &dyn sim_core::frames::SeriesSink) -> usize {
+pub(crate) fn record_frames(_: &mut Session, _: u64, _: f64, _: Option<&[String]>, _: &dyn sim_core::frames::SeriesSink) -> usize {
     0
 }
 
