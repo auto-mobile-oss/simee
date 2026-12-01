@@ -47,7 +47,7 @@ where
 
     /// Runs `job` on `key`'s worker (starting one if needed) and waits for its result. A worker
     /// that doesn't answer within the reply timeout is an error naming the stage: the job still
-    /// queued behind another (the worker is stuck on an earlier job), or started and not finished.
+    /// queued behind another (the worker is busy with an earlier job), or started and not finished.
     /// A job whose caller gave up while it was queued never runs: a retry doesn't double it.
     pub fn run<R: Send + 'static>(&'static self, key: &K, job: impl FnOnce(&mut S) -> R + Send + 'static) -> Result<R, String> {
         self.run_within(key, Duration::ZERO, job)
@@ -80,7 +80,7 @@ where
             RecvTimeoutError::Timeout => {
                 let waited = queued.elapsed();
                 if stage.compare_exchange(QUEUED, ABANDONED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                    format!("the {} worker never started the job within {waited:?}: an earlier job on the same worker is stuck; this one is dropped", self.name)
+                    format!("the {} worker never started the job within {waited:?}: it was waiting behind an earlier job on the same worker (a long input, say) that hadn't finished; this one is dropped", self.name)
                 } else {
                     format!("the {} worker started the job but gave no reply within {waited:?}: the job is stuck", self.name)
                 }
@@ -286,7 +286,7 @@ mod tests {
         let (release, stuck) = wedge(w, "q");
         let ran = &*Box::leak(Box::new(AtomicU32::new(0)));
         let err = w.run(&"q".to_owned(), move |_: &mut Count| ran.fetch_add(1, Ordering::SeqCst)).expect_err("queued behind it");
-        assert!(err.contains("never started"), "{err}");
+        assert!(err.contains("never started") && err.contains("waiting behind") && !err.contains("stuck"), "{err}");
         // The retry queues behind the abandoned copy.
         let retry = std::thread::spawn(move || {
             w.run_within(&"q".to_owned(), Duration::from_secs(30), move |_: &mut Count| ran.fetch_add(1, Ordering::SeqCst))

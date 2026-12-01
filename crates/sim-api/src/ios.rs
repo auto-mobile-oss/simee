@@ -1701,14 +1701,21 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 }
 
 /// How long an input call may legitimately take beyond the worker's reply timeout: every `*_ms`
-/// parameter (`hold_ms`, `duration_ms`, `clipboard_settle_ms`, ...) it names, and a pause per
-/// character of `text`. `hold_ms` and `duration_ms` have no upper bound, so the wait follows them.
+/// parameter (`hold_ms`, `duration_ms`, ...) it names, and a pause per character of `text`.
+/// `hold_ms` and `duration_ms` have no upper bound, so the wait follows them. `type` waits
+/// `clipboard_settle_ms` after every paste run, not once, so that one is counted per run.
 fn input_allowance(p: &Value) -> Duration {
-    let ms: u64 = p
-        .as_object()
-        .map_or(0, |o| o.iter().filter(|(k, _)| k.ends_with("_ms")).filter_map(|(_, v)| v.as_u64()).fold(0, u64::saturating_add));
-    let typed = str_param(p, "text").map_or(0, |t| t.chars().count() as u64 * 50);
-    Duration::from_millis(ms.saturating_add(typed))
+    let ms: u64 = p.as_object().map_or(0, |o| {
+        o.iter()
+            .filter(|(k, _)| k.ends_with("_ms") && k.as_str() != "clipboard_settle_ms")
+            .filter_map(|(_, v)| v.as_u64())
+            .fold(0, u64::saturating_add)
+    });
+    let text = str_param(p, "text");
+    let typed = text.map_or(0, |t| t.chars().count() as u64 * 50);
+    let settle = opt_u64(p, "clipboard_settle_ms").unwrap_or(paste::PASTE_SETTLE.as_millis() as u64);
+    let settled = text.map_or(0, |t| sim_core::paste::pasted_runs(t) as u64).saturating_mul(settle);
+    Duration::from_millis(ms.saturating_add(typed).saturating_add(settled))
 }
 
 fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
@@ -5414,7 +5421,11 @@ mod tests {
         let allow = |v: serde_json::Value| super::input_allowance(&v);
         assert_eq!(allow(serde_json::json!({"x": 1})), Duration::ZERO);
         assert_eq!(allow(serde_json::json!({"hold_ms": 600_000})), Duration::from_secs(600));
-        assert_eq!(allow(serde_json::json!({"duration_ms": 1000, "clipboard_settle_ms": 500})), Duration::from_millis(1500));
+        // `clipboard_settle_ms` is waited after every paste run of `text`, not once (default 500).
+        assert_eq!(allow(serde_json::json!({"duration_ms": 1000, "clipboard_settle_ms": 500})), Duration::from_millis(1000));
+        assert_eq!(allow(serde_json::json!({"text": "é", "clipboard_settle_ms": 700})), Duration::from_millis(50 + 700));
+        assert_eq!(allow(serde_json::json!({"text": "é a é", "clipboard_settle_ms": 700})), Duration::from_millis(5 * 50 + 2 * 700));
+        assert_eq!(allow(serde_json::json!({"text": "é"})), Duration::from_millis(50 + 500));
         assert_eq!(allow(serde_json::json!({"text": "abcd"})), Duration::from_millis(200));
         assert_eq!(allow(serde_json::json!({"hold_ms": u64::MAX, "duration_ms": 5})), Duration::from_millis(u64::MAX));
     }
