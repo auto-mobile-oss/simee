@@ -35,13 +35,9 @@ fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
     support::xcode_version(&std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?)
 }
 
-/// The `emu` simee would start, when it exists (a bare `emu` is looked up on the PATH).
+/// The `emu` simee will run, when it exists: what the launch resolves, not a PATHEXT search.
 fn emu() -> Option<PathBuf> {
-    let p = sim_android::emu_binary();
-    if p.components().count() > 1 {
-        return p.is_file().then_some(p);
-    }
-    sim_core::exe::find(p.to_str()?)
+    sim_android::emu_launch_preview()
 }
 
 /// Whether `emu` carries the hypervisor entitlement (`codesign -d --entitlements`); `None` when

@@ -432,9 +432,27 @@ Only `tcc::request_access` can show the prompt, and nothing calls it implicitly;
 the status and never prompt. Synthetic sources need no permission. The permission errors are
 tested with a fake status (`tcc::Authorizer`).
 
-A process started in the background by an app that has no camera usage string (an agent's shell,
-for example) never shows the prompt: `request_access` returns `not-determined` at once. Ask from
-Terminal or another app that can show it.
+### Which app holds the grant (#1346)
+
+The fix names the app macOS attributes the process to, read once per process
+(`tcc::responsible`: libsystem's `responsibility_get_pid_responsible_for_pid`, the app bundle
+around that process's binary, and its signature from `codesign -d`), and `camera_sources` reports
+it beside the status as `permission.responsible` (`name`, `bundle_id`, `path`, `is_self`) with an
+`action`: what the person can do here. `tcc::advise` is the pure decision:
+
+| Responsible app | Status | Fix and `action` |
+|---|---|---|
+| hardened runtime without `com.apple.security.device.camera` (Claude Code, an IDE helper, a CI runner's `node`) | `denied` or `not-determined` | macOS never asks it and System Settings never lists it (tccd logs "Prompting policy for hardened runtime"): start simee from simee.app or Terminal. `none` |
+| simee.app itself, ad-hoc signed | `denied` | its grant is pinned to the cdhash of the build that was allowed, so a rebuilt simee.app reads as denied while System Settings still shows simee on: `tccutil reset Camera dev.simee.desktop` and ask again. `reset-and-ask` |
+| any other app | `denied` | turn that app on in System Settings > Privacy & Security > Camera, or `tccutil reset Camera <its id>`. `open-settings` |
+| any, and this process's bundle has `NSCameraUsageDescription` | `not-determined` | allow it in the prompt. `ask` |
+| any, without a usage description (`cargo run`, the CLI) | `not-determined` | this process can't show the prompt: open simee.app (`scripts/desktop-app.sh --open`). `none` |
+
+The desktop's Camera pane shows the status with whose it is ("Camera access for simee
+(dev.simee.desktop): denied"), the fix, and the one button the `action` names: Allow camera
+access, Open Camera settings, or Reset and ask again (which runs the `tccutil reset` and then the
+prompt). Only simee.app's bundle carries the usage description (`assets/macos/Info.plist.in`), so
+it is the one simee process that can show the prompt.
 
 ### Live check (2026-11-27)
 
