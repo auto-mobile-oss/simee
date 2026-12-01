@@ -393,6 +393,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_recorded_under_load_is_judged_loaded_when_checked_on_a_quiet_host() {
+        let (mut s, root, _fake) = phone("series-load", sim_android::testing::fake_emulator);
+        let store_dir = root.join("perf");
+        let sink = crate::perf::StoreSink::new(sim_core::perf::store::Store::new(&store_dir));
+        // A pass during a build (2.5 runnable tasks a CPU), then one on a calm host, a second apart.
+        let t0 = 1_700_000_000_000u64;
+        assert_eq!(record_into(&mut s, t0, Some(2.5), &sink), 1);
+        assert_eq!(record_into(&mut s, t0 + 1000, Some(0.2), &sink), 1);
+        drop(sink);
+        let store = sim_core::perf::store::Store::new(&store_dir);
+        let (t0, now) = (t0 as i64, t0 as i64 + 3_600_000);
+        // Checked an hour later on a host that is quiet now: the window's own peak decides.
+        let (peak, source) = crate::perf::window_host_load(&store, "phone", (t0, t0 + 1999), now, &|| Some(0.1)).expect("load");
+        assert_eq!((peak, source), (Some(2.5), "window"));
+        // The calm second alone is not loaded, even on a host that is busy now.
+        let (calm, source) = crate::perf::window_host_load(&store, "phone", (t0 + 1000, t0 + 1999), now, &|| Some(3.0)).expect("load");
+        assert_eq!((calm, source), (Some(0.2), "window"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn an_apps_report_is_read_at_most_once_per_ttl() {
         let key = || ("dev-ttl".to_owned(), Some("com.example".to_owned()));
         let reads = std::cell::Cell::new(0);

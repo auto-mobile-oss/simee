@@ -97,6 +97,28 @@ impl sim_core::frames::SeriesSink for StoreSink {
     }
 }
 
+/// How often the sampler's pass runs: each pass records the last second of every booted device.
+const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Installs the host's store as the series sink and runs one pass a second on a thread of its own
+/// (#664, #855): each booted device's last second of frames, with the host's load over CPUs as
+/// `host.load_per_cpu`, which `perf_check` reads to tell a window recorded under load. Only
+/// `simee serve` starts it. No store (no `HOME`, no `SIMEE_PERF_DIR`) or a sink installed already
+/// is not an error: nothing is recorded.
+pub fn start_sampler() {
+    let Ok(sink) = StoreSink::host() else { return };
+    if !crate::frames::install_series_sink(std::sync::Arc::new(sink)) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("simee-perf-sampler".into()).spawn(|| {
+        let mut session = crate::methods::Session::default();
+        loop {
+            std::thread::sleep(SAMPLE_EVERY);
+            crate::frames::record_series(&mut session, now_ms().max(0) as u64);
+        }
+    });
+}
+
 /// Runs `method` on the host's store.
 pub fn call(method: &str, p: &Value) -> Result<Value, String> {
     call_with_load(&host_store()?, method, p, now_ms(), &mut open_with_host, &host_load)
@@ -120,7 +142,7 @@ fn max_host_load(p: &Value) -> Result<f64, String> {
 /// The host's load over `span` and where it came from: the peak of the `host.load_per_cpu` series a
 /// sampler recorded beside the device's metrics (`"window"`), else the load now (`"now"`, which
 /// fits a window checked right after it).
-fn window_host_load(
+pub(crate) fn window_host_load(
     store: &Store,
     device: &str,
     span: (i64, i64),

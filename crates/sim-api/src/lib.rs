@@ -467,6 +467,7 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 pub fn serve(path: &Path) -> std::io::Result<i32> {
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
     tooling::check::start_daily();
+    perf::start_sampler();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 
@@ -477,6 +478,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 #[cfg(not(unix))]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
     tooling::check::start_daily();
+    perf::start_sampler();
     let listener = bind(path)?;
     let threads = Threads::new(Arc::new(methods::Session::default));
     let mut said = false;
