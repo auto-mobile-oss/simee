@@ -570,8 +570,13 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
 /// it asks to show on a camera (`camera_link`'s `source`, `boot`'s `camera_back` and
 /// `camera_front`, as `device:<name>`). Linking a forbidden device's screen to an allowed device's
 /// camera hands the allowed device the forbidden one's screen.
-fn named_devices(tool: &str, args: &Value) -> Vec<String> {
-    let mut named = device_queries(tool, args);
+///
+/// Returns the `device`s and, apart, the camera sources: sim-api resolves a source without the
+/// call's `platform` (`camera_device::describe`: an AVD first, and `booted` is the simulator), so
+/// the policy must too, or `platform: android` would judge a source it never films.
+fn named_devices(tool: &str, args: &Value) -> (Vec<String>, Vec<String>) {
+    let named = device_queries(tool, args);
+    let mut shown = Vec::new();
     let sources: &[&str] = match tool {
         "camera_link" => &["source"],
         "boot" | "boot_many" => &["camera_back", "camera_front"],
@@ -579,10 +584,10 @@ fn named_devices(tool: &str, args: &Value) -> Vec<String> {
     };
     for key in sources {
         if let Some(device) = args.get(*key).and_then(Value::as_str).and_then(sim_api::source_device) {
-            named.push(device);
+            shown.push(device);
         }
     }
-    named
+    (named, shown)
 }
 
 /// The members of the links a link method (or a `boot {companions}`) acts on that the call doesn't name: the link `link` (an
@@ -986,7 +991,7 @@ impl Guard {
         if self.policy.devices.is_none() {
             return Ok(());
         }
-        let mut queries = named_devices(method, params);
+        let (mut queries, mut sources) = named_devices(method, params);
         if matches!(method, "clone" | "create" | "import" | "rename") {
             // A device made here is the client's to touch only if its name allows or created counts.
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -1001,6 +1006,8 @@ impl Guard {
         }
         queries.sort();
         queries.dedup();
+        sources.sort();
+        sources.dedup();
         if matches!(method, "streams" | "camera_links") && params.get("device").is_none_or(Value::is_null) {
             return Err(format!(
                 "{REFUSED}`{method}` without `device` lists every device's, and this client may touch only some: name a device"
@@ -1009,6 +1016,9 @@ impl Guard {
         let set = call_set(params);
         for query in queries {
             self.permit(method, &query, set, call_platform(params))?;
+        }
+        for source in sources {
+            self.permit(method, &source, set, None)?;
         }
         // A link is named by its id, and an unlink by device removes every link of it: each member
         // of each is judged.
