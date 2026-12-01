@@ -17,12 +17,12 @@
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
 
+mod feed;
 mod frame;
+mod owner;
 mod read;
 #[cfg(test)]
 mod read_tests;
-mod feed;
-mod owner;
 mod segments;
 pub(crate) mod status;
 mod take;
@@ -260,7 +260,7 @@ pub(crate) struct Recorders {
     mono: fn() -> u64,
     wall: fn() -> u64,
     /// What decodes an H.264 GOP and what finds ffmpeg for a WebM: the host's, and a test's own.
-    decode: frame::DecodeGop,
+    decode: Mutex<frame::DecodeGop>,
     ffmpeg: fn() -> sim_core::ffmpeg::Status,
     start_timeout: Duration,
     takes: Mutex<HashMap<String, Arc<Take>>>,
@@ -302,7 +302,7 @@ fn wall_ns() -> u64 {
 impl Recorders {
     /// Recorders with the default limits; `lookup` is how a request that reaches this process as
     /// an owner finds its device.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn new(
         root: std::path::PathBuf,
         clock: Arc<dyn Clock>,
@@ -329,7 +329,7 @@ impl Recorders {
             store: RecordingStore::new(root),
             mono: sim_hostclock::mono_ns,
             wall: wall_ns,
-            decode: frame::decoder(),
+            decode: Mutex::new(frame::decoder()),
             ffmpeg: sim_core::ffmpeg::status,
             start_timeout: START_TIMEOUT,
             takes: Mutex::default(),

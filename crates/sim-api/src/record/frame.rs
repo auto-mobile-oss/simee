@@ -351,7 +351,8 @@ impl Recorders {
             .map(|i| fmp4_read::access_unit(&init, &media, &segment.samples[i]).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         let keep = aus.len().min(CACHE_FRAMES);
-        let mut frames = (self.decode)(&init, &aus, keep)?;
+        let decode = *self.decode.lock().unwrap_or_else(|p| p.into_inner());
+        let mut frames = decode(&init, &aus, keep)?;
         if frames.len() != keep {
             return Err(format!("the decoder gave {} frames for {keep} asked", frames.len()));
         }
