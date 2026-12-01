@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use sim_core::clock::{ClockMap, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_core::recording::events::Event;
 use sim_core::recording::track::{DiskSink, TrackSink, append_row};
-use sim_core::recording::{EventsTrack, RecordingStore, State, Transcode, Video, VideoState};
+use sim_core::recording::{EventsTrack, NetworkTrack, RecordingStore, State, Transcode, Video, VideoState};
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 
@@ -107,6 +107,8 @@ pub(super) struct Take {
     live: Mutex<Option<std::fs::File>>,
     progress: Mutex<Progress>,
     events: Mutex<DiskSink>,
+    /// `network/flows.jsonl`, opened by the first flow fed.
+    network: Mutex<Option<(DiskSink, bool)>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -131,6 +133,16 @@ pub(super) fn has_live_owner(dir: &Path) -> bool {
 /// Compares in time that doesn't depend on where the tokens first differ.
 fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// `head` (an open object whose last key is its last field) followed by `body`'s fields.
+fn splice(head: &str, body: &serde_json::Value) -> Result<String, String> {
+    let rest = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    // `t` must be the line's first key: the track's index reads it without parsing the rest.
+    Ok(match rest.strip_prefix('{').filter(|r| r.len() > 1) {
+        Some(fields) => format!("{head},{fields}"),
+        None => format!("{head}}}"),
+    })
 }
 
 impl Take {
@@ -163,6 +175,7 @@ impl Take {
             live: Mutex::new(setup.live),
             progress: Mutex::default(),
             events: Mutex::new(setup.events),
+            network: Mutex::default(),
             worker: Mutex::default(),
         }
     }
@@ -254,22 +267,66 @@ impl Take {
     /// Appends a line a process fed (`record_feed`) to `track` at the recording's time for
     /// `mono_ns`: `{"t": …}` first, then `body`'s fields.
     pub fn feed(&self, track: &str, mono_ns: u64, body: &serde_json::Value) -> Result<(), String> {
-        if track != "events" {
-            return Err(format!("track `{track}` isn't fed to recordings: `events` is"));
+        match track {
+            "events" => {}
+            "network" => return self.feed_flow(mono_ns, body),
+            _ => return Err(format!("track `{track}` isn't fed to recordings: `events` and `network` are")),
         }
         let t = i64::try_from(mono_ns.saturating_sub(self.origin_mono_ns)).unwrap_or(i64::MAX);
-        let rest = serde_json::to_string(body).map_err(|e| e.to_string())?;
-        // `t` must be the line's first key: the track's index reads it without parsing the rest.
-        let line = match rest.strip_prefix('{').filter(|r| r.len() > 1) {
-            Some(fields) => format!("{{\"t\":{t},{fields}"),
-            None => format!("{{\"t\":{t}}}"),
-        };
+        let line = splice(&format!("{{\"t\":{t}"), body)?;
         let mut sink = self.events();
         sink.append(t, line.as_bytes());
         match sink.error() {
             Some(e) => Err(format!("events.jsonl: {e}")),
             None => Ok(()),
         }
+    }
+
+    /// Appends a completed flow to `network/flows.jsonl`: it started at `mono_ns` and ran for
+    /// `body`'s `dur_ns`. A flow that began before the recording is clipped to `t` 0 and marked
+    /// `clipped`; one that ended before it isn't the recording's. `inspected` in the body says
+    /// whether the proxy decrypted it (it sets the track's `kind`); neither is written.
+    fn feed_flow(&self, mono_ns: u64, body: &serde_json::Value) -> Result<(), String> {
+        let mut fields = body.as_object().cloned().ok_or("a flow is a JSON object")?;
+        let dur = fields.remove("dur_ns").and_then(|d| d.as_u64()).unwrap_or(0);
+        let inspected = fields.remove("inspected").and_then(|d| d.as_bool()).unwrap_or(false);
+        let signed = |ns: u64| i128::from(ns) - i128::from(self.origin_mono_ns);
+        let (start, end) = (signed(mono_ns), signed(mono_ns.saturating_add(dur)));
+        if end < 0 {
+            return Ok(());
+        }
+        let clip = |n: i128| i64::try_from(n.max(0)).unwrap_or(i64::MAX);
+        if start < 0 {
+            fields.insert("clipped".into(), true.into());
+        }
+        let (t, end) = (clip(start), clip(end));
+        let line = splice(&format!("{{\"t\":{t},\"end\":{end}"), &serde_json::Value::Object(fields))?;
+        let mut guard = self.network.lock().unwrap_or_else(|p| p.into_inner());
+        let new = guard.is_none();
+        if new {
+            let sink = DiskSink::open(&self.dir.join("network/flows.jsonl")).map_err(|e| format!("network/flows.jsonl: {e}"))?;
+            *guard = Some((sink, false));
+        }
+        let (sink, seen_inspected) = guard.as_mut().ok_or("no network sink")?;
+        sink.append(t, line.as_bytes());
+        if let Some(e) = sink.error() {
+            return Err(format!("network/flows.jsonl: {e}"));
+        }
+        // The manifest is rewritten when the track appears and when it first holds a decrypted flow.
+        let changed = new || (inspected && !*seen_inspected);
+        *seen_inspected |= inspected;
+        drop(guard);
+        if changed {
+            let kind = if inspected { "inspect" } else { "proxy" };
+            self.update(|m| {
+                let track =
+                    m.tracks.network.get_or_insert_with(|| NetworkTrack { file: "network/flows.jsonl".into(), ..NetworkTrack::default() });
+                if inspected || track.kind.is_none() {
+                    track.kind = Some(kind.into());
+                }
+            })?;
+        }
+        Ok(())
     }
 
     fn update(&self, change: impl FnOnce(&mut sim_core::recording::Manifest)) -> Result<(), String> {
@@ -438,7 +495,11 @@ impl Take {
         if self.fail_tick.load(Ordering::SeqCst) {
             return Err("manifest: injected write failure".into());
         }
-        self.events().tick(i64::try_from(self.now_ns()).unwrap_or(i64::MAX));
+        let now = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
+        self.events().tick(now);
+        if let Some((sink, _)) = self.network.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            sink.tick(now);
+        }
         let (mono, unix) = ((self.mono)(), (self.wall)());
         let changed = {
             let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
@@ -488,6 +549,13 @@ impl Take {
             sink.flush();
             sink.lines()
         };
+        let flows = self.network.lock().unwrap_or_else(|p| p.into_inner()).as_mut().map(|(sink, _)| {
+            sink.flush();
+            (sink.lines(), sink.error().map(|e| e.to_string()))
+        });
+        if let Some(why) = flows.as_ref().and_then(|f| f.1.clone()) {
+            self.warn(format!("error: network/flows.jsonl: {why}"));
+        }
         let (mono, unix) = ((self.mono)(), (self.wall)());
         let snapshots = {
             let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
@@ -509,6 +577,9 @@ impl Take {
             }
             m.markers = m.markers.max(markers);
             m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            if let (Some((lines, _)), Some(track)) = (flows, m.tracks.network.as_mut()) {
+                track.count = lines;
+            }
             m.clock.snapshots = snapshots;
             for w in warnings {
                 if !m.warnings.contains(&w) {

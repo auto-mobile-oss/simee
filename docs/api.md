@@ -1435,6 +1435,18 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   oldest line and the recording says `gap:<track>` in `warnings`. `sim_api::feed_recording` is
   the call the dispatcher's event hook (#1041) uses; `mono_ns` is the host's monotonic clock, so
   each recording maps it to its own time.
+- **Network track.** A proxy `network_inspect` starts (iOS and Android) hands each flow it logs
+  to whoever records the device, in this process or through `record_feed` to the owner's, looked
+  up per flow, so a recording started after the proxy is picked up at its next flow and a proxy
+  nobody records copies nothing. The flow is appended to `network/flows.jsonl` when it completes:
+  `t` its start on the recording's clock (the proxy stamps `sim_hostclock::mono_ns` on the
+  exchange, so it is exact, not through the wall clock), `end` its end, then `method`, `url`
+  (a tunnel's `host:port`), `status`, `bytes_in`, `bytes_out`, `ttfb_ms` and the request's
+  `headers` as sent: redaction happens when a row is read (`recording_events`,
+  `recording_export`), as for events. A flow that began before the recording and ended in it is
+  cut to `t` 0 and has `clipped: true`; one that ended before it isn't written. The manifest's
+  `tracks.network` has the `count`, `bodies: false` and `kind`: `inspect` once a decrypted
+  request is in it, else `proxy` (connections and tunnels by host).
 - **Quota and the transcode queue.** `recordings/` is capped per host at `SIMEE_RECORDINGS_QUOTA`
   (bytes, or a number with K, M, G or T; default 10 GiB). When a take starts, and when one ends,
   the owner deletes recordings that aren't pinned (`keep: false`: a `ring_save` or trigger's clip,
@@ -1555,7 +1567,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`transcode_interrupted:<reason>`, failed on the fifth); an ffmpeg a signal ended on its own fails
   it with `transcode_failed:ffmpeg_signal_<n>`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
   H.264 and `segments`, and a later `simee serve` or desktop with ffmpeg picks it up at startup.
-- **Not yet.** Audio (so the transcode is video only), logs, network, perf and input tracks (the readers are there; nothing writes them yet) and the
+- **Not yet.** Audio (so the transcode is video only), logs, perf and input tracks (the readers are there; nothing writes them yet), the network track's bodies (`record_start {network: {bodies}}`) and its fallback of the device's open sockets when no proxy runs (only a proxy's flows are written), and the
   always-on ring (`record_ring`, `record_save`, which the owner will serve and refuse from a
   short-lived caller) are the epic's later issues; today a recording is its video, its markers and
   its manifest.

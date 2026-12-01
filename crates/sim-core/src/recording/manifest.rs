@@ -234,6 +234,10 @@ pub struct NetworkTrack {
     pub count: u64,
     #[serde(default)]
     pub bodies: bool,
+    /// What the flows are: `inspect` (the proxy decrypted them: one per request) or `proxy` (the
+    /// proxy's connections and tunnels, by host). Absent from a recording that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -1481,3 +1481,161 @@ mod owners {
         assert!(!info.socket.exists(), "the socket goes with the owner");
     }
 }
+
+/// The capture proxy's flows in a recording (#1044): through a real proxy's log (`record_flow`, the
+/// path a completed flow takes) into a take's `network/flows.jsonl`.
+mod flows {
+    #![allow(clippy::unwrap_used)]
+
+    use sim_netshape::proxy::{Flow as ProxyFlow, Proxy};
+
+    use super::*;
+    use crate::record::network::{line, tap_for};
+
+    fn proxy(rig: &Rig, device: &str) -> (Proxy, PathBuf) {
+        let dir = rig.root.0.join(format!("proxy-{device}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let px = Proxy::start(dir.join("p.conf")).unwrap();
+        px.set_observer(Some(tap_for(device, &rig.rec)));
+        (px, dir)
+    }
+
+    /// A flow that began `at_ns` after the recording's origin and ran `millis`.
+    fn flow(take: &Take, at_ns: i128, millis: u64, url: &str) -> ProxyFlow {
+        let mut f = ProxyFlow::connection("GET", "api.test", 443);
+        f.started_mono_ns = u64::try_from(i128::from(take.origin_mono_ns) + at_ns).unwrap();
+        f.millis = millis;
+        f.url = Some(url.into());
+        f.status = Some(200);
+        f.bytes_down = 10;
+        f.request_headers = vec![("authorization".into(), "Bearer s3cr3t-token".into()), (":method".into(), "GET".into())];
+        f.inspect = Some("decrypted".into());
+        f
+    }
+
+    fn rows(rig: &Rig, id: &str) -> Vec<Value> {
+        let text = std::fs::read_to_string(rig.dir("pixel", id).join("network/flows.jsonl")).unwrap_or_default();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_completed_flow_lands_at_its_start_on_the_recording_clock_and_the_export_reads_it() {
+        let rig = Rig::new();
+        let (px, _dir) = proxy(&rig, "pixel");
+        let id = id_of(&rig.start(json!({})));
+        let take = rig.rec.take(&id).unwrap();
+        let before = take.now_ns();
+        px.record_flow(flow(&take, i128::from(before), 250, "https://api.test/v1?api_key=s3cr3t-key"));
+        let after = take.now_ns();
+        px.record_flow(flow(&take, i128::from(after) + 1_000_000_000, 40, "https://api.test/v2"));
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let got = rows(&rig, &id);
+        assert_eq!(got.len(), 2);
+        let (t, end) = (got[0]["t"].as_u64().unwrap(), got[0]["end"].as_u64().unwrap());
+        assert!((before..=before + 1_000_000).contains(&t), "t {t} is the start, within 1 ms of the host stamp {before}");
+        assert_eq!(end - t, 250_000_000, "end is the start plus the flow's duration");
+        assert_eq!((got[0]["method"].as_str(), got[0]["status"].as_u64(), got[0]["bytes_in"].as_u64()), (Some("GET"), Some(200), Some(10)));
+        assert_eq!(got[0]["headers"], json!({"authorization": "Bearer s3cr3t-token"}), "pseudo-headers are the method already");
+        assert!(got[0].get("clipped").is_none() && got[0].get("dur_ns").is_none() && got[0].get("inspected").is_none());
+        assert!(
+            std::fs::read_to_string(rig.dir("pixel", &id).join("network/flows.jsonl")).unwrap().lines().all(|l| l.starts_with("{\"t\":"))
+        );
+        let m = rig.manifest(&id);
+        let track = m.tracks.network.unwrap();
+        assert_eq!(
+            (track.file.as_str(), track.count, track.bodies, track.kind.as_deref()),
+            ("network/flows.jsonl", 2, false, Some("inspect"))
+        );
+        // What the readers do with it: redacted by default, and a HAR export of the same file.
+        let events = rig.call("recording_events", json!({"id": id, "track": "network"})).unwrap();
+        let text = events.to_string();
+        assert!(!text.contains("s3cr3t") && events["rows"].as_array().unwrap().len() == 2, "{text}");
+        let har = rig.root.0.join("out.har");
+        let out = rig.call("recording_export", json!({"id": id, "format": "har", "path": har.to_str().unwrap()})).unwrap();
+        assert_eq!(out["entries"].as_u64(), Some(2), "{out}");
+        assert!(!std::fs::read_to_string(&har).unwrap().contains("s3cr3t"));
+        let range = json!({"id": id, "format": "har", "path": har.to_str().unwrap(), "range": {"from_ns": t + 100_000_000, "to_ns": t + 200_000_000}});
+        let cut = rig.call("recording_export", range).unwrap();
+        assert_eq!((cut["entries"].as_u64(), cut["clipped"].as_u64()), (Some(1), Some(1)), "a range keeps the flow that overlaps it");
+    }
+
+    #[test]
+    fn a_flow_that_began_before_the_recording_is_clipped_to_zero_and_one_that_ended_before_it_is_not_written() {
+        let rig = Rig::new();
+        let (px, _dir) = proxy(&rig, "pixel");
+        let id = id_of(&rig.start(json!({})));
+        let take = rig.rec.take(&id).unwrap();
+        let now = i128::from(take.now_ns());
+        px.record_flow(flow(&take, -2_000_000_000, 3_000, "https://api.test/spans"));
+        px.record_flow(flow(&take, -5_000_000_000, 1_000, "https://api.test/before"));
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let got = rows(&rig, &id);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!((got[0]["t"].as_i64(), got[0]["clipped"].as_bool()), (Some(0), Some(true)));
+        let end = got[0]["end"].as_i64().unwrap();
+        assert!((1_000_000_000 - 1_000_000..=1_000_000_000 + now as i64).contains(&end), "ended 1 s after the origin: {end}");
+        assert_eq!(rig.manifest(&id).tracks.network.unwrap().count, 1);
+    }
+
+    #[test]
+    fn a_flow_from_a_proxy_without_a_monotonic_stamp_is_placed_through_its_wall_start() {
+        let mut f = ProxyFlow::connection("CONNECT", "host.test", 443);
+        f.started_mono_ns = 0;
+        f.started_ms = 10_000;
+        let (mono, body) = line(&f, 50_000_000_000, 12_000);
+        assert_eq!(mono, 48_000_000_000, "two seconds before now on both clocks");
+        assert_eq!(body["url"], "host.test:443", "a tunnel has the target only");
+        assert_eq!(body["inspected"], false);
+    }
+
+    #[test]
+    fn nothing_is_written_or_copied_without_a_recorder_and_a_recorder_started_later_is_picked_up() {
+        let rig = Rig::new();
+        let (px, _dir) = proxy(&rig, "pixel");
+        px.record_flow(ProxyFlow::connection("CONNECT", "a.test", 443));
+        assert!(!rig.root.0.join("recordings/pixel").exists(), "no recording was made");
+        let id = id_of(&rig.start(json!({})));
+        let take = rig.rec.take(&id).unwrap();
+        let mut late = flow(&take, i128::from(take.now_ns()), 5, "https://a.test/");
+        late.inspect = None;
+        px.record_flow(late);
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        assert_eq!(rows(&rig, &id).len(), 1);
+        assert_eq!(rig.manifest(&id).tracks.network.unwrap().kind.as_deref(), Some("proxy"), "no flow was decrypted");
+        // Another device's recorder gets none of it.
+        let other = Rig::new();
+        let (px2, _d) = proxy(&other, "iphone");
+        let id2 = id_of(&other.start(json!({"device": "pixel"})));
+        px2.record_flow(ProxyFlow::connection("CONNECT", "a.test", 443));
+        other.call("record_stop", json!({"id": id2})).unwrap();
+        assert!(rows(&other, &id2).is_empty() && other.manifest(&id2).tracks.network.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_proxy_in_another_process_feeds_the_owner_and_a_lost_line_is_a_gap() {
+        let a = Rig::new();
+        let b = a.other();
+        let id = id_of(&a.start(json!({})));
+        let take = a.rec.take(&id).unwrap();
+        let dir = a.root.0.join("proxy-b");
+        std::fs::create_dir_all(&dir).unwrap();
+        let px = Proxy::start(dir.join("p.conf")).unwrap();
+        px.set_observer(Some(tap_for("pixel", &b)));
+        let before = take.now_ns();
+        px.record_flow(flow(&take, i128::from(before), 20, "https://api.test/other"));
+        wait_until("the flow to reach the owner", || rows(&a, &id).len() == 1);
+        let t = rows(&a, &id)[0]["t"].as_u64().unwrap();
+        assert!((before..=before + 1_000_000).contains(&t), "{t} vs {before}");
+        let info = owner::find(&a.rec.store, "pixel").unwrap();
+        let line = json!({"method": "GET", "url": "https://api.test/x", "dur_ns": 1});
+        let fed = owner::call(
+            &info,
+            FEED,
+            &json!({"device": "pixel", "track": "network", "mono_ns": take.origin_mono_ns, "line": line, "dropped": 3}),
+        );
+        assert_eq!(fed.unwrap(), json!({"fed": 1}));
+        let stopped = b.call("record_stop", &json!({"id": id}), &mut devices).unwrap();
+        assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "gap:network"), "{stopped}");
+    }
+}
