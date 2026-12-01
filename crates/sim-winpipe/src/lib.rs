@@ -329,6 +329,32 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_break_stops_a_child_in_its_own_group() {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .creation_flags(0x0000_0200) // CREATE_NEW_PROCESS_GROUP
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("ping");
+        match ctrl_break(child.id()) {
+            Ok(()) => {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while child.try_wait().expect("wait").is_none() {
+                    assert!(Instant::now() < deadline, "the child ignored Ctrl+Break");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            // A runner without a console has nothing to send the event through: the error says so.
+            Err(error) => {
+                assert!(error.raw_os_error().is_some(), "{error}");
+                child.kill().expect("kill");
+                child.wait().expect("reap");
+            }
+        }
+    }
+
+    #[test]
     fn a_pipe_nobody_serves_is_not_found_at_once() {
         let start = Instant::now();
         let error = connect(r"\\.\pipe\simee-winpipe-nobody-serves-this", Duration::from_secs(5)).expect_err("no server");

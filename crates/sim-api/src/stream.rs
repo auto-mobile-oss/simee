@@ -932,7 +932,6 @@ impl Streams {
             "platform": e.target.platform.as_str(),
             "whip_url": e.whip_url,
             "whip_resource": p.resource,
-            "whep_url": sim_core::whep::whep_url(&e.whip_url),
             "state": state,
             "input": e.input && p.input_note.is_none(),
             "lease_ttl_s": self.ttl.as_secs(),
@@ -953,6 +952,9 @@ impl Streams {
                 "input_errors": p.input_errors,
             },
         });
+        if let Some(whep) = sim_core::whep::whep_url(&e.whip_url) {
+            v["whep_url"] = json!(whep);
+        }
         if let Some(reason) = &p.reason {
             v["reason"] = json!(reason);
         }
@@ -2109,6 +2111,24 @@ pub(crate) mod tests {
         assert!(status["stats"]["fps"].as_f64().is_some_and(|f| f > 0.0) && status["stats"]["bytes"].as_u64() > Some(0));
         assert!(!status.to_string().contains("s3cret") && !started.to_string().contains("s3cret"), "the token is never echoed");
         f.call("stream_stop", json!({"stream_id": "stream-1"})).expect("stop");
+    }
+
+    #[test]
+    fn a_url_without_a_whip_segment_has_no_whep_url_in_start_or_status() {
+        let f = fixture();
+        let started = f.start(json!({"whip_url": "http://127.0.0.1:8889/sim/ingest"})).expect("start");
+        let status = f.status("stream-1");
+        assert!(started.get("whep_url").is_none() && status.get("whep_url").is_none(), "{started} {status}");
+    }
+
+    #[test]
+    fn the_viewer_url_drops_the_whip_query() {
+        let f = fixture();
+        let started = f.start(json!({"whip_url": "http://127.0.0.1:8889/sim/whip?token=s3cret"})).expect("start");
+        let status = f.status("stream-1");
+        for v in [&started, &status] {
+            assert_eq!(v["whep_url"], "http://127.0.0.1:8889/sim/whep", "{v}");
+        }
     }
 
     #[test]
