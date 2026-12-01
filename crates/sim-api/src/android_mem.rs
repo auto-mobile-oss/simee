@@ -66,6 +66,8 @@ pub(crate) struct Options {
     pub retained: bool,
     /// The dominators `mem_heap {retained}` lists.
     pub top: usize,
+    /// `mem_heap {retained}`: the shortest path from a GC root to this object id (#700).
+    pub path_to: Option<u64>,
     /// `mem_leaks` was given a `timeout_s`, which the scan's fixed 30 s makes meaningless.
     pub timeout_ignored: bool,
 }
@@ -81,6 +83,22 @@ fn count(p: &Value, key: &str, min: u64, max: u64) -> Result<Option<u64>, String
     }
 }
 
+/// An object id as the dump prints it: `0x1a2b` or decimal.
+fn object_id(p: &Value, key: &str) -> Result<Option<u64>, String> {
+    let bad = |v: &Value| format!("`{key}` must be an object id such as 0x12c0a4e8 (as `dominators` lists them), not {v}");
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| bad(v))?.trim();
+            let n = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                Some(h) => u64::from_str_radix(h, 16),
+                None => s.parse(),
+            };
+            n.ok().filter(|n| *n != 0).map(Some).ok_or_else(|| bad(v))
+        }
+    }
+}
+
 /// The optional parameters of `method`, checked before anything runs.
 pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
     let timeout = count(p, "timeout_s", 1, MAX_TIMEOUT_S)?;
@@ -92,6 +110,7 @@ pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
         limit: usize::try_from(count(p, "limit", 1, 1_000_000)?.unwrap_or(DEFAULT_LIMIT)).unwrap_or(usize::MAX),
         retained: opt_bool(p, "retained")?.unwrap_or(false),
         top: usize::try_from(count(p, "top", 1, 1000)?.unwrap_or(DEFAULT_TOP)).unwrap_or(usize::MAX),
+        path_to: object_id(p, "path_to")?,
         // The default is what an omitted one means, so only another value is worth a warning.
         timeout_ignored: method == "mem_leaks" && timeout.is_some_and(|t| t != DEFAULT_TIMEOUT_S),
     })
@@ -390,7 +409,10 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
     m.insert("record".into(), record_json(&manifest, &artifact));
     if opts.retained {
         let analysis = std::fs::File::open(&artifact).map_err(|e| e.to_string()).and_then(|f| {
-            sim_core::hprof::analyze(std::io::BufReader::new(f), &sim_core::hprof::Options { top: opts.top, ..Default::default() })
+            sim_core::hprof::analyze(
+                std::io::BufReader::new(f),
+                &sim_core::hprof::Options { top: opts.top, path_to: opts.path_to, ..Default::default() },
+            )
         });
         match analysis {
             Ok(r) => {
@@ -410,7 +432,7 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
 /// `mem_heap`'s `retained`: the graph's totals, `limit` classes and the biggest dominators.
 fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
     let percent = |bytes: u64| (bytes as f64 / r.reachable_bytes.max(1) as f64 * 1000.0).round() / 10.0;
-    json!({
+    let mut v = json!({
         "reachable": r.reachable,
         "reachable_bytes": r.reachable_bytes,
         "unreachable": r.unreachable,
@@ -422,7 +444,13 @@ fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
         "dominators": r.dominators.iter().map(|d| json!({"id": format!("0x{:x}", d.id), "class": d.class, "heap": d.heap,
             "shallow_bytes": d.shallow_bytes, "retained_bytes": d.retained_bytes, "dominated": d.dominated,
             "percent": percent(d.retained_bytes)})).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(p) = &r.path {
+        v["path"] = json!({"target": format!("0x{:x}", p.target), "found": p.found, "reachable": p.reachable,
+            "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
+                "shallow_bytes": s.shallow_bytes})).collect::<Vec<_>>()});
+    }
+    v
 }
 
 #[cfg(all(test, unix))]

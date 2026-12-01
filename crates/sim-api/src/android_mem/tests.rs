@@ -154,6 +154,7 @@ fn options_are_checked_and_defaults_are_the_advertised_ones() {
             limit: 500,
             retained: false,
             top: 20,
+            path_to: None,
             timeout_ignored: false
         }
     );
@@ -398,6 +399,28 @@ fn retained_sizes_and_dominators_come_with_the_histogram_when_asked() {
         "nested instances count once"
     );
     assert_eq!(r["classes"][0]["class"], "com.example.Leaky", "the histogram is still there");
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn the_path_from_a_gc_root_to_an_object_comes_with_retained() {
+    let (mut s, root, adb, _emulator) = session("retained-path");
+    adb.put("hprof.sample", &graph_hprof());
+    let plain = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app"})).expect("heap");
+    let id = plain["record"]["id"].as_str().expect("id").to_owned();
+    let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "0x110"})).expect("path");
+    let p = &r["retained"]["path"];
+    assert_eq!((p["target"].as_str(), p["found"].as_bool(), p["reachable"].as_bool()), (Some("0x110"), Some(true), Some(true)));
+    let ids: Vec<&str> = p["steps"].as_array().expect("steps").iter().map(|s| s["id"].as_str().expect("id")).collect();
+    assert_eq!(ids, ["0x100", "0x108", "0x110"]);
+    assert_eq!(p["steps"][0]["class"], "com.example.Leaky");
+    // The unreachable one and an id the dump lacks.
+    let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "288"})).expect("decimal");
+    assert_eq!(r["retained"]["path"]["reachable"], false);
+    let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "0x7777"})).expect("missing");
+    assert_eq!((r["retained"]["path"]["found"].as_bool(), r["retained"]["path"]["steps"].clone()), (Some(false), json!([])));
+    assert!(run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "zz"})).is_err());
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }

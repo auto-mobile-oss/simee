@@ -44,11 +44,13 @@ pub struct Options {
     pub max_bytes: u64,
     /// How many of the biggest dominators to list.
     pub top: usize,
+    /// An object id to find the shortest path to from a GC root.
+    pub path_to: Option<u64>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { max_bytes: 2 << 30, top: 20 }
+        Options { max_bytes: 2 << 30, top: 20, path_to: None }
     }
 }
 
@@ -78,6 +80,27 @@ pub struct Dominator {
     pub dominated: u64,
 }
 
+/// One object on a path from a GC root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathStep {
+    pub id: u64,
+    pub class: String,
+    pub heap: String,
+    pub shallow_bytes: u64,
+}
+
+/// What `Options::path_to` found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeakPath {
+    pub target: u64,
+    /// The dump has an object with this id.
+    pub found: bool,
+    /// Some GC root reaches it (through strong references).
+    pub reachable: bool,
+    /// The shortest path, the GC root first and the target last; empty unless reachable.
+    pub steps: Vec<PathStep>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Retained {
     pub header: Header,
@@ -92,6 +115,8 @@ pub struct Retained {
     pub classes: Vec<RetainedClass>,
     /// Most retained bytes first, `top` of them.
     pub dominators: Vec<Dominator>,
+    /// The shortest GC-root path to `Options::path_to`.
+    pub path: Option<LeakPath>,
     /// What the graph needed at its biggest (an estimate).
     pub peak_bytes: u64,
 }
@@ -263,6 +288,7 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
     let pred = Csr::build(nodes as usize, &edges.list, true);
     drop(edges);
 
+    let path_nodes = opts.path_to.map(|id| (id, find(&ids, id).map(|t| shortest_path(&succ, t))));
     let order = postorder(&succ);
     let idom = dominators(&pred, &order);
     let nodes_n = nodes as usize;
@@ -369,6 +395,18 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
         })
         .collect();
 
+    let describe = |v: Node| -> PathStep {
+        let o = &idx.objs[v as usize - 1];
+        let name = idx.name_of(idx.keys[o.class as usize]);
+        let class = if o.kind == Kind::Class { format!("class {}", idx.name_of(o.id)) } else { name };
+        let heap = idx.heap_names.get(&u32::from(o.heap)).and_then(|n| idx.strings.get(n)).cloned().unwrap_or_else(|| "default".to_owned());
+        PathStep { id: o.id, class, heap, shallow_bytes: u64::from(o.size) }
+    };
+    let path = path_nodes.map(|(target, found)| {
+        let nodes = found.clone().unwrap_or_default();
+        LeakPath { target, found: found.is_some(), reachable: !nodes.is_empty(), steps: nodes.into_iter().map(describe).collect() }
+    });
+
     let total_bytes: u64 = idx.objs.iter().map(|o| u64::from(o.size)).sum();
     Ok(Retained {
         header,
@@ -380,6 +418,7 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
         edges: edge_count,
         classes,
         dominators,
+        path,
         peak_bytes,
     })
 }
@@ -429,6 +468,37 @@ impl Csr {
     fn row(&self, v: usize) -> &[Node] {
         &self.to[self.at[v] as usize..self.at[v + 1] as usize]
     }
+}
+
+/// The fewest-references path from a GC root to `target`, root first (empty when none reaches it):
+/// a breadth-first search from the virtual root with a parent per node, 4 bytes each.
+fn shortest_path(g: &Csr, target: Node) -> Vec<Node> {
+    let n = g.at.len() - 1;
+    let mut parent = vec![NONE; n];
+    parent[0] = 0;
+    let mut queue = std::collections::VecDeque::from([0 as Node]);
+    while let Some(v) = queue.pop_front() {
+        if v == target {
+            break;
+        }
+        for &w in g.row(v as usize) {
+            if parent[w as usize] == NONE {
+                parent[w as usize] = v;
+                queue.push_back(w);
+            }
+        }
+    }
+    if parent[target as usize] == NONE {
+        return Vec::new();
+    }
+    let mut path = Vec::new();
+    let mut v = target;
+    while v != 0 {
+        path.push(v);
+        v = parent[v as usize];
+    }
+    path.reverse();
+    path
 }
 
 /// The nodes reachable from node 0 in depth-first postorder (iterative: a linked list of a million

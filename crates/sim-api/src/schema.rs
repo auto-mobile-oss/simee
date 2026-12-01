@@ -68,7 +68,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "stop" if method == "prefs_watch" => Bool,
         "ops" => Objects,
         // mem_* (and launch's stack logging for them)
-        "address" | "record" => Str,
+        "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
