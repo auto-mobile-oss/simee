@@ -2678,7 +2678,7 @@ mod tests {
         }
 
         /// Save and Remove change what the device's apps are answered, so each asks first: Cancel
-        /// sets nothing, Yes queues the whole list for `network_mock`.
+        /// sets nothing, Yes queues the list it makes for `network_mock`.
         #[test]
         fn saving_and_removing_a_rule_ask_first() {
             use crate::debug::DebugAction::MockSet;
@@ -2694,7 +2694,8 @@ mod tests {
             assert!(rt.state.actions.is_empty());
             press(&mut rt, "mock-save");
             press(&mut rt, "tool-confirm-yes");
-            let [crate::Action::Debug(MockSet(rules))] = rt.state.actions.as_slice() else { panic!("{:?}", rt.state.actions) };
+            let [crate::Action::Debug(MockSet(rules, expect))] = rt.state.actions.as_slice() else { panic!("{:?}", rt.state.actions) };
+            assert_eq!(expect, std::slice::from_ref(&existing), "the list is built from, and checked against, what was listed");
             assert_eq!((rules.len(), rules[0]["id"].as_str()), (2, Some("old")), "the new rule joins the list");
             assert_eq!(rules[1]["match"]["path"], "/v1/feed");
             // Remove asks the same way and sends the list without the rule.
@@ -2704,13 +2705,80 @@ mod tests {
             press(&mut rt, "mock-remove-0");
             assert!(rt.find("tool-confirm-sheet").is_some() && rt.state.actions.is_empty());
             press(&mut rt, "tool-confirm-yes");
-            assert_eq!(rt.state.actions, [crate::Action::Debug(MockSet(vec![]))]);
+            assert_eq!(rt.state.actions, [crate::Action::Debug(MockSet(vec![], vec![existing.clone()]))]);
+        }
+
+        /// The editor's rows sit apart (#1204): the response body's box holds its text, the Save and
+        /// Cancel row is under it and inside the section, and the request table starts below the
+        /// section, however tall the body is.
+        #[test]
+        fn the_mock_form_and_the_table_do_not_overlap() {
+            fn bottom(r: [f32; 4]) -> f32 {
+                r[1] + r[3]
+            }
+            for long_body in [false, true] {
+                let mut rt = runtime(crate::network_mocks_scene);
+                if long_body {
+                    rt.update(|s, _| {
+                        if let Some(e) = s.debug.requests.mocks.editor.as_mut() {
+                            e.body = rune::TextEdit::new((0..40).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
+                        }
+                    });
+                    settle(&mut rt);
+                }
+                let els = rt.elements();
+                let rect = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).rect;
+                let (body, fields, actions, save, section, table) = (
+                    rect("mock-box-body"),
+                    rect("mock-fields"),
+                    rect("mock-form-actions"),
+                    rect("mock-save"),
+                    rect("mocks"),
+                    rect("requests-scroll"),
+                );
+                assert!(bottom(fields) <= actions[1] + 0.5, "the fields {fields:?} run into the Save row {actions:?}");
+                assert!(bottom(save) <= bottom(section) + 0.5, "Save {save:?} sits inside the section {section:?}");
+                assert!(bottom(section) <= table[1] + 0.5, "the section {section:?} ends above the table {table:?}");
+                assert!(table[3] >= super::TABLE_MIN_H - 0.5, "the table keeps its rows: {table:?}");
+                // The text is held by a viewport inside the box, which scrolls it rather than
+                // letting it run past, and the box stops growing at a few lines.
+                let held = els
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("scroll") && e.rect[1] >= body[1] - 0.5 && bottom(e.rect) <= bottom(body) + 0.5);
+                assert!(held, "the body's text is clipped to its box {body:?}");
+                assert!(body[3] <= 6.0 * 20.0 + 16.0, "the box is bounded: {body:?}");
+                let (x, y) = rt.find("mock-save").expect("Save is on screen");
+                assert!(y < 870.0 && x < 1240.0, "Save is inside the window");
+            }
+        }
+
+        /// Save and Remove are dimmed, and say why, until a listing has answered and again after one
+        /// failed: the rules shown then are no basis for a change (#1209).
+        #[test]
+        fn save_and_remove_wait_for_a_listing() {
+            let mut rt = runtime(crate::network_inspected_scene);
+            press(&mut rt, "detail-mock");
+            rt.poll = None;
+            assert!(help(&rt, "mock-save").is_some_and(|h| h.contains("haven't been listed")));
+            press(&mut rt, "mock-save");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.state.actions.is_empty(), "nothing to base a change on");
+            let old = serde_json::json!({"id": "old", "respond": {"status": 404}});
+            rt.update(|s, _| s.debug.requests.mocks.listed(&serde_json::json!({"rules": [old.clone()]})));
+            settle(&mut rt);
+            assert!(help(&rt, "mock-save").is_none() && help(&rt, "mock-remove-0").is_none());
+            rt.update(|s, _| s.debug.requests.mocks.failed("proxy gone".into()));
+            settle(&mut rt);
+            assert!(help(&rt, "mock-save").is_some() && help(&rt, "mock-remove-0").is_some());
+            press(&mut rt, "mock-save");
+            press(&mut rt, "mock-remove-0");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.state.actions.is_empty());
         }
 
         /// A bad form says why and asks nothing.
         #[test]
         fn a_bad_form_says_why_and_asks_nothing() {
             let mut rt = runtime(crate::network_inspected_scene);
+            rt.update(|s, _| s.debug.requests.mocks.listed(&serde_json::json!({"rules": []})));
             press(&mut rt, "detail-mock");
             rt.update(|s, _| {
                 if let Some(e) = s.debug.requests.mocks.editor.as_mut() {

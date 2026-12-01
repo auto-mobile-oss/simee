@@ -489,8 +489,11 @@ Its rows and columns follow AutoMobile's desktop network table:
   the device's rules (`network_mocks`: id, what matches, the status it answers, the delay) with Edit and
   Remove, and New. Mock in a decrypted request's detail opens the form filled from it: its method,
   host and path (the query left out), the status and headers it got and its body (open the Response
-  tab first to copy the body; a binary or cut body says so). Save sets the whole list through
-  `network_mock`; Save and Remove ask first with the confirmation sheet (the same class as the API's
+  tab first to copy the body; a binary or cut body says so). Save adds or replaces one rule (Remove drops one) in the
+  list it last read, and sends that list through `network_mock` with the listing as `expect`, so
+  rules another client changed since are refused, not overwritten (#1209); Save and Remove stay
+  dimmed until a listing has answered, and after one failed. The form's text fields grow to six
+  lines and then scroll inside their box, and the fields scroll above Save and Cancel (#1204). Save and Remove ask first with the confirmation sheet (the same class as the API's
   `network_mock`: apps get these answers instead of the server's, and their open connections close).
   An edit changes only the fields the form shows, so a rule with a query match or a rewrite made
   with the CLI keeps them; a rules file the proxy follows is named in the section, and saving replaces

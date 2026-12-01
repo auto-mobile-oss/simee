@@ -191,7 +191,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "target_mib" => Int,
         "intensity" => Num,
         "values" => Numbers,
-        "rules" => Objects,
+        // network_mock's compare-and-set (#1209): the rules the new list was built from.
+        "rules" | "expect" => Objects,
         // tooling_policy and tooling_pin (#863)
         "download" | "apply" | "lock" | "item" => Str,
         "snapshot_lock" | "unpin" => Bool,
