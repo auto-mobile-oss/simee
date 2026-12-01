@@ -328,28 +328,57 @@ mod tests {
         assert_eq!(current_user_sid().expect("again"), sid);
     }
 
+    /// Set in the child that `ctrl_break_stops_a_child_in_its_own_group` starts: this test binary,
+    /// re-run on `ctrl_break_child` alone.
+    const CHILD_ENV: &str = "SIMEE_WINPIPE_CTRL_BREAK_CHILD";
+
+    /// The child's body. It installs no control handler, so Ctrl+Break takes the default one and
+    /// ends the process. Without `CHILD_ENV` it is a test that passes at once.
+    #[test]
+    fn ctrl_break_child() {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+        println!("{CHILD_ENV} ready");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
     #[test]
     fn ctrl_break_stops_a_child_in_its_own_group() {
+        use std::io::{BufRead, BufReader};
         use std::os::windows::process::CommandExt;
-        let mut child = std::process::Command::new("ping")
-            .args(["-n", "60", "127.0.0.1"])
+        use windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE;
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "tests::ctrl_break_child", "--nocapture", "--test-threads=1"])
+            .env(CHILD_ENV, "1")
             .creation_flags(0x0000_0200) // CREATE_NEW_PROCESS_GROUP
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .spawn()
-            .expect("ping");
+            .expect("test binary");
+        // The event goes out only once the child is running its body.
+        let lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+        for line in lines {
+            if line.expect("child output").contains("ready") {
+                break;
+            }
+        }
         match ctrl_break(child.id()) {
             Ok(()) => {
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while child.try_wait().expect("wait").is_none() {
-                    assert!(Instant::now() < deadline, "the child ignored Ctrl+Break");
+                    if Instant::now() >= deadline {
+                        child.kill().expect("kill");
+                        child.wait().expect("reap");
+                        panic!("the child ignored Ctrl+Break");
+                    }
                     std::thread::sleep(Duration::from_millis(50));
                 }
             }
-            // A runner without a console has nothing to send the event through: the error says so.
+            // A runner with no console has nothing to send the event through: the handle is invalid.
             Err(error) => {
-                assert!(error.raw_os_error().is_some(), "{error}");
                 child.kill().expect("kill");
                 child.wait().expect("reap");
+                assert_eq!(error.raw_os_error(), Some(ERROR_INVALID_HANDLE as i32), "no console expected, got {error}");
             }
         }
     }
