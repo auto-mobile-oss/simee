@@ -625,9 +625,13 @@ mod tests {
             "{\"t\":1,\"type\":\"tap\"}\n{\"t\":2,\"type\":\"swipe\"}\nmore: --cursor 2:0 --reverse\n"
         );
         let mut out = Vec::new();
-        let args = FrameArgs { id: "rec-1".into(), t_ns: 1_950_000_000, out: Some("/tmp/f.png".into()), max_size: Some(400), json: false };
+        let png = std::env::temp_dir().join("f.png");
+        let args = FrameArgs { id: "rec-1".into(), t_ns: 1_950_000_000, out: Some(png.clone()), max_size: Some(400), json: false };
         recording(RecordingCmd::Frame(args), &mut api, &mut out).unwrap();
-        assert_eq!(api.calls[1].2, json!({"id": "rec-1", "t_ns": 1_950_000_000u64, "path": "/tmp/f.png", "max_size": 400}));
-        assert_eq!(String::from_utf8(out).unwrap(), "/tmp/f.png (the frame at 1900000000 ns of 1950000000 ns asked, from segments)\n");
+        assert_eq!(api.calls[1].2, json!({"id": "rec-1", "t_ns": 1_950_000_000u64, "path": png.to_string_lossy(), "max_size": 400}));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{} (the frame at 1900000000 ns of 1950000000 ns asked, from segments)\n", png.display())
+        );
     }
 }
