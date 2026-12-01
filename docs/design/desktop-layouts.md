@@ -146,7 +146,7 @@ Sources: `desktop/src/sidebar.rs` (`PANES`), `registry.rs` (`SECTIONS`), `tools.
 | Certificates | device | both | The device's trust store; simee's inspection CA is host-wide (mixed). |
 | Memory | device | both | Android is a placeholder (#415). |
 | Camera | device | both | The device's links. The source catalog (host webcams, patterns, files) is host-wide (mixed). |
-| **Tooling** | **platform** | **Android now, Xcode runtimes later (#864)** | SDK images, emulator, platform-tools, updates, cleanup. The one pane that is not about the selected device. |
+| **Tooling** | **host** | **Android now, Xcode runtimes and Apple setup later (#864, #1357)** | SDK images, emulator, platform-tools, updates, cleanup. The one pane that is not about the selected device; host-wide, not one platform's. |
 
 ### Tools pane sections (`registry::SECTIONS`)
 
@@ -177,7 +177,7 @@ D-pad on TVs): that filter is #1350.
 | New device | fleet | both |
 | Resources (⌘⌥R) | fleet | both |
 | API status | fleet | both |
-| *(Tooling: proposed)* | platform | Android, then iOS |
+| *(Tooling: proposed)* | host | Android, then iOS |
 
 ### Stage toolbar and menus
 
@@ -200,7 +200,7 @@ There is no window for simee's own settings: `settings.rs` is a store (#280) wit
 - **Device → the inspector and the stage toolbar, as today.** Nothing moves. The tab bar offers
   only these panes; #1350 narrows the Tools sections and the toolbar by platform and form
   factor, so an iPhone never lists Android tools.
-- **Platform → a page in the left pane's bottom group**, between Resources and API. Pressing the
+- **Host (or platform) → a page in the left pane's bottom group**, between Resources and API. Pressing the
   entry shows the page in the stage's place (the device's screen steps aside; selecting a device
   closes the page). It is there whatever is selected, so an iOS device's inspector never carries
   it, and an Android SDK page is one press away with no device at all. Today that is Tooling;
@@ -252,9 +252,10 @@ Take option 2 for Tooling now, #1349, and keep the rest of the design as a direc
 3. Configuration that is set once goes to a Settings window, not a pane.
 4. The grid (layout b) stays the fleet overview, as decided on #281.
 
-Prototype gaps: the palette still lists Tooling as an inspector pane and `⌘⌥` still numbers it;
-the page replaces the stage instead of sharing it; the page's title says "every Android device"
-and will need platform sections once Xcode runtimes arrive. The scenes are dark only.
+Prototype gaps: the palette still lists Tooling and `⌘⌥` still numbers it, but under `placed` both
+open its page (#1412), as does a saved Tooling pane; the page replaces the stage instead of sharing
+it; its title says "this host" (Tooling is host-wide, `Scope::Host`) and it will need platform
+sections once Xcode runtimes arrive. The scenes are dark only.
 
 ## Implementation issues
 

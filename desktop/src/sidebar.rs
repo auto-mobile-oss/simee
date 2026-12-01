@@ -291,8 +291,10 @@ pub struct Live {
 }
 
 /// The main window's selected pane.
+/// Under `placed` a saved pane the inspector doesn't offer (Tooling is a page) is the default.
 pub fn selected(s: &State) -> PaneId {
-    s.prefs.current.pane.unwrap_or_default()
+    let pane = s.prefs.current.pane.unwrap_or_default();
+    if crate::placement::offered(s).contains(&pane) { pane } else { PaneId::default() }
 }
 
 /// The pane on screen in the main window: the selected one while the sidebar shows.
@@ -310,6 +312,11 @@ pub fn loading(s: &State) -> Option<PaneId> {
 /// Selects `pane` for `cause` and shows the sidebar. Resource mode, in the device list, stays as
 /// it is.
 pub fn select(s: &mut State, pane: PaneId, cause: Cause) {
+    if !crate::placement::offered(s).contains(&pane) {
+        // A pane with a page of its own (`placed`): open the page, not a tab that isn't there.
+        s.layouts.page = Some(pane);
+        return;
+    }
     let before = selected(s);
     if before != pane {
         s.sidebar.previous = Some(before);
