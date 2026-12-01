@@ -626,10 +626,13 @@ fallbacks, none of which weakens what the device checks:
    certificate against the Mozilla roots. When that fails (a private CA, an expired certificate),
    the tunnel passes through untouched, so the device sees the origin's real certificate and
    decides for itself.
-3. The device gets simee's leaf and the origin's ALPN choice. When it refuses the certificate (a
-   pinned host) or closes within 2 s of the handshake without a request (OkHttp's pinner does), the
-   flow is `inspect: "pinned"` and that host's tunnels pass through from then on (`network_state`
-   lists it under `pinned`). That first connection fails once; the app's retry goes through.
+3. The device gets simee's leaf and the origin's ALPN choice. When it refuses the certificate
+   with a TLS alert (a pinned host), or three connections in 60 s close within 2 s of the
+   handshake with no request and no request is decrypted in between (OkHttp's pinner checks after
+   the handshake and closes), the flow is `inspect: "pinned"` and that host's tunnels pass through
+   from then on (`network_state` lists it under `pinned`). The app's first connections fail; its
+   retry goes through. One early close alone, or one followed by a request, pins nothing (a
+   browser's speculative preconnect closes like that).
 4. Otherwise each HTTP/1.1 request (keep-alive and pipelined ones each their own) or HTTP/2
    stream is a flow of its own, `inspect: "decrypted"`, shaped as the tunnel was. Plain HTTP
    requests through the proxy are logged the same way while inspection is on (`inspect: "plain"`).
