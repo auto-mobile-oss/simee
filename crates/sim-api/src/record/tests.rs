@@ -1689,12 +1689,12 @@ mod flows {
         let rig = Rig::new();
         let id = id_of(&rig.start(json!({})));
         let gate = stuck_flows(&rig);
-        // One in flight and two queued behind it when the stop comes.
+        // One in flight and two queued behind it when the stop comes: all three are lost to the take.
         queue_flows(&rig, 3);
         let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
         let warnings = stopped["warnings"].as_array().unwrap();
-        assert!(warnings.iter().any(|w| w == "gap:network (2 flows lost)"), "{stopped}");
-        assert_eq!(rig.manifest(&id).tracks.network.unwrap().dropped, 2);
+        assert!(warnings.iter().any(|w| w == "gap:network (3 flows lost)"), "{stopped}");
+        assert_eq!(rig.manifest(&id).tracks.network.unwrap().dropped, 3);
         // The queue wasn't emptied: a later line's wait is for its own position only.
         let feeder = rig.rec.feeders.lock().unwrap().get(&("pixel".to_owned(), "network:local".to_owned())).cloned().unwrap();
         assert_eq!(feeder.len(), 2, "the stop discarded nothing");
@@ -1714,7 +1714,7 @@ mod flows {
         // Each take waits the full DRAIN for a stuck owner: one after the other it would be twice that.
         assert!(started.elapsed() < DRAIN * 2 - ms(300), "{:?}", started.elapsed());
         for id in &ids {
-            assert_eq!(rig.manifest(id).tracks.network.unwrap().dropped, 1, "{id}");
+            assert_eq!(rig.manifest(id).tracks.network.unwrap().dropped, 2, "{id}");
         }
         for _ in 0..2 {
             let _ = gate.send(());

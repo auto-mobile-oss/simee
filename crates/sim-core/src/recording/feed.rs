@@ -50,6 +50,11 @@ impl<T> FeedQueue<T> {
         self.dropped += n;
     }
 
+    /// Drops and failed sends not yet reported with a line.
+    pub fn unreported(&self) -> u64 {
+        self.dropped
+    }
+
     /// Empties the queue; how many lines were lost: the ones discarded and the drops not yet reported.
     pub fn abandon(&mut self) -> u64 {
         let lost = self.lines.len() as u64 + std::mem::take(&mut self.dropped);
