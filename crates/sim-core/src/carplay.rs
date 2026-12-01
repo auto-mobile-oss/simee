@@ -39,6 +39,31 @@ pub const IOS27_WIDTH: u32 = 720;
 /// The launchd job of the app that draws the car display (CarPlay.app).
 pub const CARPLAY_APP_JOB: &str = "com.apple.CarPlayApp";
 
+/// What `launchctl print system/com.apple.CarPlayApp` says about the job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppJob {
+    /// The job has a running process (`state = running`).
+    pub running: bool,
+    /// That process's pid (`pid = N`), if any.
+    pub pid: Option<u32>,
+}
+
+/// Reads the job's state from `launchctl print` output. A job launchd doesn't know prints nothing
+/// useful and reads as not running.
+pub fn app_job(print: &str) -> AppJob {
+    let field = |key: &str| print.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix(" = ")).map(str::trim);
+    AppJob { running: field("state") == Some("running"), pid: field("pid").and_then(|p| p.parse().ok()) }
+}
+
+impl AppJob {
+    /// Whether the process that was `before` (a running job's pid) has been stopped: the job isn't
+    /// running, or launchd already started another process in its place (CarPlayApp is kept alive
+    /// while CarPlay is enabled, so a kill is followed by a new pid, not a stopped job).
+    pub fn replaced(&self, before: Option<u32>) -> bool {
+        !self.running || (before.is_some() && self.pid != before)
+    }
+}
+
 /// The file name of the CarPlayApp shim's dylib as simee inserts it.
 pub const SHIM_NAME: &str = "libsimee-carplay.dylib";
 
@@ -107,6 +132,20 @@ mod tests {
         let mut sorted = keys.clone();
         sorted.sort_unstable();
         assert_eq!(keys, sorted);
+    }
+
+    #[test]
+    fn the_job_state_and_pid_are_read_from_launchctl_print() {
+        let running = "system/com.apple.CarPlayApp = {\n\tstate = running\n\tpid = 92428\n\tjob state = running\n}\n";
+        assert_eq!(app_job(running), AppJob { running: true, pid: Some(92428) });
+        let stopped = "system/com.apple.CarPlayApp = {\n\tstate = not running\n\tjob state = exited\n}\n";
+        assert_eq!(app_job(stopped), AppJob { running: false, pid: None });
+        assert_eq!(app_job(""), AppJob { running: false, pid: None });
+        // `job state = running` alone isn't the process's state.
+        assert!(!app_job("\tjob state = running\n").running);
+        assert!(app_job(running).replaced(Some(1)) && !app_job(running).replaced(Some(92428)));
+        assert!(!app_job(running).replaced(None));
+        assert!(app_job(stopped).replaced(Some(1)) && app_job(stopped).replaced(None));
     }
 
     #[test]

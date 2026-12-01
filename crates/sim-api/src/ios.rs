@@ -1825,6 +1825,43 @@ fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     })
 }
 
+/// `carplay off`: detaches the display, then (on a runtime with the shim) stops CarPlayApp and takes
+/// the shim out. The shim comes out even when detaching fails part way (#1060): the first error
+/// wins. CarPlayApp is stopped after the display is gone (launchd keeps it alive while CarPlay is
+/// enabled, so an earlier kill is undone), and before the device's shutdown, so it isn't killed
+/// there on its exit timeout with a crash report (#1084, #1180).
+fn carplay_off(device: &Device, shim: bool) -> Result<(), String> {
+    let detached = device.set_carplay(false).map_err(err);
+    let removed = if shim { carplay_shim(device, false) } else { Ok(()) };
+    detached.and(removed)
+}
+
+/// Before a shutdown: detaches CarPlay from a device whose CarPlayApp is still running, so the
+/// shutdown doesn't stop it through launchd and leave a SIGTERM-timeout crash report (#1180; iOS
+/// 27's CarPlayApp ignores SIGTERM). Best effort: a device that can't be asked is shut down anyway.
+fn carplay_before_shutdown(device: &Device) {
+    let info = device.info();
+    if !carplay_needs_shim(&info, false).unwrap_or(false) || sim_core::carplay::device_plan(&info).is_err() {
+        return;
+    }
+    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
+    if crate::carplay_shim::app_running(&mut launchctl).unwrap_or(false) {
+        let _ = carplay_off(device, true);
+    }
+}
+
+/// `carplay on`'s check, on a runtime with the shim, that CarPlayApp is running once the display is
+/// attached ([`crate::carplay_shim::ensure_running`]): the restart an `on` over an attached CarPlay
+/// relies on isn't left to launchd's keep-alive alone (#1180).
+fn carplay_app_ready(device: &Device) -> Result<(), String> {
+    let mut launchctl = |args: &[String], env: &[(String, String)]| {
+        device.exec_within("launchctl", args, env, crate::launchd_env::TIMEOUT).map(|o| (o.stdout, o.stderr)).map_err(err)
+    };
+    crate::launchd_env::locked(&device.info().udid, Path::new(&device.data_path()), || crate::carplay_shim::ensure_running(&mut launchctl))
+}
+
 /// Plays samples on a built-in screen: the main digitizer, or the screen `screen_id` names (an
 /// iPhone Duo's inner screen).
 fn play(hid: &Hid, screen: Touched, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<(), String> {
@@ -3172,6 +3209,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let links_file = crate::links::records::LINKS_FILE;
             let kept = if method == "erase" { std::fs::read_to_string(links_dir.join(links_file)).ok() } else { None };
             end_hinge(&d.info().udid);
+            if method == "shutdown" {
+                carplay_before_shutdown(&d);
+            }
             let done = ok(if method == "shutdown" { d.shutdown() } else { d.erase() });
             if let Some(text) = kept {
                 sim_android::StateLock::take(&links_dir, links_file)
@@ -3227,12 +3267,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let device = s.device(p)?;
             let shim = carplay_needs_shim(&device.info(), on)?;
             if !on {
-                // The shim comes out even when detaching fails part way (#1060): the first error wins.
-                // CarPlayApp is stopped after the display is gone, so it isn't killed later on its
-                // exit timeout with a crash report (#1084).
-                let detached = device.set_carplay(false).map_err(err);
-                let removed = if shim { carplay_shim(&device, false) } else { Ok(()) };
-                return detached.and(removed).map(|_| Value::Null);
+                return carplay_off(&device, shim).map(|_| Value::Null);
             }
             // iOS 27: CarPlayApp crashes without the shim (an Apple bug, #831). It goes in before
             // the display attaches, since the attach launches CarPlayApp: attaching first crashed
@@ -3240,13 +3275,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if shim {
                 carplay_shim(&device, true)?;
             }
-            let plan = match device.set_carplay(true) {
+            let attached = device
+                .set_carplay(true)
+                .map_err(err)
+                .and_then(|plan| if shim { carplay_app_ready(&device).map(|()| plan) } else { Ok(plan) });
+            let plan = match attached {
                 Ok(plan) => plan,
                 Err(e) => {
+                    // Not left attached and black: the display and the shim come out again.
                     if shim {
+                        let _ = device.set_carplay(false);
                         let _ = carplay_shim(&device, false);
                     }
-                    return Err(err(e));
+                    return Err(e);
                 }
             };
             let size = carplay_screen(plan);
