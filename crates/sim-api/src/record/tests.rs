@@ -1721,3 +1721,215 @@ mod flows {
         }
     }
 }
+
+/// The events track's hook (#1041): what the dispatcher writes for a call on a recorded device.
+mod events_hook {
+    #![allow(clippy::unwrap_used)]
+
+    use super::events::{self, Note, track_of};
+    use super::*;
+
+    fn rows(rig: &Rig, id: &str) -> Vec<Value> {
+        std::fs::read_to_string(rig.dir("pixel", id).join("events.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// Runs `method` as the dispatcher does: stamped before, written after.
+    fn call(rig: &Rig, method: &str, p: Value, ok: bool, took: Duration) -> Option<u64> {
+        let started = rig.rec.begin_call(method)?;
+        std::thread::sleep(took);
+        rig.rec.end_call(&mut devices, method, &p, started, ok);
+        Some(started)
+    }
+
+    #[test]
+    fn methods_go_to_the_track_of_their_kind_and_reads_to_none() {
+        for (method, track) in [
+            ("tap", "input"),
+            ("swipe", "input"),
+            ("touch", "input"),
+            ("key", "input"),
+            ("type", "input"),
+            ("button", "input"),
+            ("rotary", "input"),
+            ("watch_gesture", "input"),
+            ("rotate", "device"),
+            ("fold", "device"),
+            ("boot", "device"),
+            ("shutdown", "device"),
+            ("appearance", "device"),
+            ("location", "device"),
+            ("network_shape", "device"),
+            ("launch", "app"),
+            ("terminate", "app"),
+            ("install", "app"),
+            ("uninstall", "app"),
+            ("open_url", "app"),
+        ] {
+            assert_eq!(track_of(method), Some(track), "{method}");
+        }
+        for method in ["screen", "screenshot", "devices", "apps", "record_start", "perf_series", "stream_start", "logs", "info"] {
+            assert_eq!(track_of(method), None, "{method} isn't an event");
+        }
+    }
+
+    #[test]
+    fn input_calls_on_a_recorded_device_become_rows_with_their_span_and_outcome() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({})));
+        let t0 = sim_hostclock::mono_ns();
+        call(&rig, "tap", json!({"device": "pixel", "platform": "android", "x": 10, "y": 20}), true, Duration::ZERO).unwrap();
+        call(&rig, "swipe", json!({"device": "pixel", "x1": 1, "y1": 2, "x2": 3, "y2": 4}), true, ms(20)).unwrap();
+        call(&rig, "rotate", json!({"device": "pixel", "rotation": 90}), false, Duration::ZERO).unwrap();
+        call(&rig, "launch", json!({"device": "pixel", "bundle_id": "com.example"}), true, Duration::ZERO).unwrap();
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let rows = rows(&rig, &id);
+        let seen: Vec<(&str, &str)> = rows.iter().map(|r| (r["track"].as_str().unwrap(), r["type"].as_str().unwrap())).collect();
+        assert_eq!(seen, [("input", "tap"), ("input", "swipe"), ("device", "rotate"), ("app", "launch")]);
+        assert_eq!(rows[0]["args"], json!({"device": "pixel", "x": 10, "y": 20}), "args are raw, less the platform");
+        assert_eq!((rows[0]["src"].as_str(), rows[0]["ok"].as_bool()), (Some("api"), Some(true)));
+        assert!(rows[1]["d"].as_u64().unwrap() >= 20_000_000, "a swipe is a range: {}", rows[1]);
+        assert_eq!(rows[2]["ok"], false, "a failed call says so");
+        let t: Vec<i64> = rows.iter().map(|r| r["t"].as_i64().unwrap()).collect();
+        assert!(t.windows(2).all(|w| w[0] <= w[1]) && t[0] >= 0, "{t:?}");
+        // The clock is the recording's: t is nanoseconds since its origin on the host's clock.
+        let origin = rig.manifest(&id).clock.origin_mono_ns;
+        assert!(u64::try_from(t[0]).unwrap() + origin >= t0, "stamped at the call's start");
+        let m = rig.manifest(&id);
+        assert_eq!(m.tracks.events.map(|e| e.count), Some(4));
+    }
+
+    #[test]
+    fn no_recorder_means_no_stamp_no_lookup_and_no_file() {
+        let rig = Rig::new();
+        assert_eq!(rig.rec.begin_call("tap"), None);
+        assert!(!rig.rec.any_recorder());
+        // A recorded device elsewhere on the host opens the gate, a read still doesn't write.
+        let id = id_of(&rig.start(json!({})));
+        assert_eq!(rig.rec.begin_call("screen"), None, "a read is never an event");
+        assert!(rig.rec.begin_call("tap").is_some());
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        assert!(rows(&rig, &id).is_empty(), "nothing was written without a hooked call");
+        // After the stop the answer lapses with its cache.
+        std::thread::sleep(OWNER_TTL + ms(50));
+        assert!(!rig.rec.any_recorder());
+        assert_eq!(rig.rec.begin_call("tap"), None);
+    }
+
+    #[test]
+    fn the_gate_asks_the_device_only_when_a_recorder_exists() {
+        let rig = Rig::new();
+        let asked = AtomicUsize::new(0);
+        let mut counting = |p: &Value, s: bool| {
+            asked.fetch_add(1, Ordering::SeqCst);
+            devices(p, s)
+        };
+        if let Some(started) = rig.rec.begin_call("tap") {
+            rig.rec.end_call(&mut counting, "tap", &json!({}), started, true);
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "no recorder: no lookup");
+    }
+
+    #[test]
+    fn events_land_on_the_recorded_device_only() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({"device": "pixel"})));
+        call(&rig, "tap", json!({"device": "iphone", "x": 1, "y": 1}), true, Duration::ZERO).unwrap();
+        call(&rig, "tap", json!({"device": "pixel", "x": 2, "y": 2}), true, Duration::ZERO).unwrap();
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let rows = rows(&rig, &id);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["args"]["x"], 2);
+    }
+
+    #[test]
+    fn typed_text_is_redacted_where_events_leave_and_a_direct_input_is_a_desktop_event() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({})));
+        call(&rig, "type", json!({"device": "pixel", "text": "hunter2-password"}), true, Duration::ZERO).unwrap();
+        let t = sim_hostclock::mono_ns();
+        let note = Note { track: "input", kind: "tap", src: "desktop", args: json!({"x": 5, "y": 6}), t_ns: t, d_ns: 0, ok: None };
+        assert_eq!(rig.rec.note("pixel", note), Fed::Local(1));
+        let note = Note { track: "input", kind: "tap", src: "desktop", args: json!({}), t_ns: t, d_ns: 0, ok: None };
+        assert_eq!(rig.rec.note("iphone", note), Fed::NoRecorder);
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let raw = std::fs::read_to_string(rig.dir("pixel", &id).join("events.jsonl")).unwrap();
+        assert!(raw.contains("hunter2-password"), "the file keeps the raw row");
+        let page = rig.call("recording_events", json!({"id": id, "track": "events"})).unwrap();
+        let text = page.to_string();
+        assert!(!text.contains("hunter2"), "typed text leaves redacted: {text}");
+        let rows = rows(&rig, &id);
+        assert_eq!((rows[1]["src"].as_str(), rows[1].get("ok")), (Some("desktop"), None));
+    }
+
+    #[test]
+    fn as_source_names_the_front_end_and_restores_it() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({})));
+        super::super::as_source("mcp", || call(&rig, "tap", json!({"x": 1, "y": 1}), true, Duration::ZERO)).unwrap();
+        call(&rig, "tap", json!({"x": 1, "y": 1}), true, Duration::ZERO).unwrap();
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let src: Vec<String> = rows(&rig, &id).iter().map(|r| r["src"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(src, ["mcp", "api"]);
+    }
+
+    #[test]
+    fn a_recorder_that_starts_while_a_scan_is_out_is_not_overwritten_by_its_stale_no() {
+        let rig = Rig::new();
+        assert!(!rig.rec.any_recorder(), "cached: nobody records");
+        // A recording starting here is seen at once, not after the cache's 250 ms.
+        let id = id_of(&rig.start(json!({})));
+        assert!(rig.rec.any_recorder());
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        // The scan's store is conditional on the word it began with: an epoch bump in between fails it.
+        let word = rig.rec.seen.load(Ordering::Acquire);
+        rig.rec.recorder_started();
+        let stale = events::pack(events::unpack(word).0, false, u64::MAX >> 9);
+        assert!(rig.rec.seen.compare_exchange(word, stale, Ordering::AcqRel, Ordering::Acquire).is_err());
+        assert_eq!(events::unpack(events::pack(7, true, 99)), (7, true, 99));
+    }
+
+    #[cfg(unix)]
+    /// The dispatcher itself: a real `tap` on a fake running device, with a fake take on it.
+    #[test]
+    fn the_dispatcher_writes_the_event_of_a_real_call_and_nothing_for_a_read_or_another_device() {
+        use sim_android::testing::fake_emulator;
+        use sim_core::form_factor::FormFactor;
+
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-ev-{}", std::process::id()));
+        let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(sdk.join("system.img"), b"s").unwrap();
+        std::fs::write(sdk.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").unwrap();
+        let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
+        let mut android = sim_android::Android::new(env);
+        android.running_dir = Some(root.join("running"));
+        android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).unwrap();
+        let _fake = fake_emulator(&android, "fold");
+        let mut session = crate::methods::Session::with_android(android);
+
+        let rig = Rig::new();
+        let mut fold = |_: &Value, _: bool| Ok(target("fold", Platform::Android, DeviceState::Booted));
+        let id = id_of(&rig.rec.call("record_start", &json!({}), &mut fold).unwrap());
+        events::REGISTRY.with(|r| *r.borrow_mut() = Some(rig.rec.clone()));
+        let call = |s: &mut crate::methods::Session, m: &str, p: Value| crate::methods::call(s, m, &p);
+        call(&mut session, "tap", json!({"device": "fold", "x": 10, "y": 20})).unwrap();
+        call(&mut session, "screen", json!({"device": "fold"})).unwrap();
+        let failed = call(&mut session, "tap", json!({"device": "no-such-device", "x": 1, "y": 1}));
+        assert!(failed.is_err());
+        events::REGISTRY.with(|r| *r.borrow_mut() = None);
+        rig.rec.call("record_stop", &json!({"id": id}), &mut fold).unwrap();
+        let rows: Vec<Value> = std::fs::read_to_string(rig.dir("fold", &id).join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let seen: Vec<(&str, Option<bool>)> = rows.iter().map(|r| (r["type"].as_str().unwrap(), r["ok"].as_bool())).collect();
+        assert_eq!(seen, [("tap", Some(true))], "the tap on the recorded device only: {rows:?}");
+        assert_eq!(rows[0]["args"], json!({"device": "fold", "x": 10, "y": 20}));
+        std::fs::remove_dir_all(root).ok();
+    }
+}
