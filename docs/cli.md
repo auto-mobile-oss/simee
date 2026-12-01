@@ -174,7 +174,7 @@ simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--no
 simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
 simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
 simee record status --device booted            # every recording running on the device (in the process asked)
-simee record mark <label> --id <id>            # a marker at the recording clock's now (or --device to mark every one on it)
+simee record mark <label> <id>                 # a marker at the recording clock's now (`--id <id>` works too; or --device to mark every one on it)
 simee record stop <id>                         # seals the last segment, completes the manifest
 simee recordings [device] [--limit N] [--cursor C]   # newest first
 simee recording show <id>                      # the manifest, as JSON
