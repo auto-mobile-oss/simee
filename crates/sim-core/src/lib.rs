@@ -49,6 +49,7 @@ pub mod hprof;
 pub mod http_body;
 pub mod idle;
 pub mod indigo;
+pub mod ios_display;
 pub mod ios_memory;
 pub mod launchd;
 pub mod launchd_profiles;
@@ -56,6 +57,9 @@ pub mod link;
 pub mod logcat;
 pub mod logline;
 pub mod mark;
+// Not on wasm: it builds on the perf store's records.
+#[cfg(not(target_family = "wasm"))]
+pub mod mem_artifacts;
 pub mod memory;
 pub mod net;
 pub mod network;
@@ -97,6 +101,7 @@ pub mod tooling_cleanup;
 pub mod tooling_policy;
 pub mod vhal;
 pub mod vision;
+pub mod wav;
 pub mod wear;
 pub mod wear_direct;
 pub mod webm;

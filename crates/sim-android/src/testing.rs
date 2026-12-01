@@ -46,9 +46,12 @@ pub struct FakeEmulator {
 pub const FAKE_FRAME_STATS: &str = "fps=59.80 frames=299 window_s=5.000 p50_ms=16.67 p95_ms=17.20 p99_ms=34.10 long=2 \
                                     idle_s=0.000 idle=0 vsync_hz=60 total=12000 since_s=200.000";
 
+/// The tone the fake emulator's guest plays into an `audio capture`.
+pub const FAKE_TONE_HZ: f64 = 1000.0;
+
 /// Starts a fake emulator for AVD `avd` and advertises it in `android`'s running dir, so the AVD
 /// lists as booted. `screenshot <path>` writes a 2x1 PNG; `car get`/`car list` answer with
-/// vehicle HAL readings.
+/// vehicle HAL readings; `audio capture stop` writes half a second of [`FAKE_TONE_HZ`].
 pub fn fake_emulator(android: &Android, avd: &str) -> FakeEmulator {
     fake(android, avd, false, false)
 }
@@ -112,6 +115,8 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
     let clipboard_fails_after: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
     let clipboard_sets: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
     let (served_status, served_fails_after) = (clipboard_status.clone(), clipboard_fails_after.clone());
+    // The sound card's tap (`audio capture`): the file a running capture writes, shared by every session.
+    let capture: Arc<Mutex<Option<String>>> = Arc::default();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -134,6 +139,7 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
+            let capture = capture.clone();
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -233,6 +239,31 @@ fn fake(android: &Android, avd: &str, stock: bool, no_loss: bool) -> FakeEmulato
                             let waiting = driver.lock().expect("driver").as_ref().is_some_and(|f| !f.exists());
                             hardware.lock().expect("hardware").memory(&line, waiting)
                         }
+                        // emu's playback tap; the guest "plays" FAKE_TONE_HZ for half a second while it runs.
+                        ["audio", ..] if stock => "KO: unknown command, try 'help'".to_owned(),
+                        ["audio", "capture", "start", path, "wav"] => {
+                            let mut running = capture.lock().expect("capture");
+                            if running.is_some() {
+                                "KO: already capturing; stop it first".to_owned()
+                            } else {
+                                match std::fs::File::create(path) {
+                                    Ok(_) => {
+                                        *running = Some((*path).to_owned());
+                                        "OK".to_owned()
+                                    }
+                                    Err(e) => format!("KO: cannot open {path}: {e}"),
+                                }
+                            }
+                        }
+                        ["audio", "capture", "stop"] => match capture.lock().expect("capture").take() {
+                            None => "KO: no capture is running".to_owned(),
+                            Some(path) => {
+                                let tone = sim_core::wav::tone_s16(FAKE_TONE_HZ, 48_000, 2, 0.5, 0.25);
+                                std::fs::write(&path, sim_core::wav::encode_s16(48_000, 2, &tone)).expect("capture file");
+                                "capture: stopped\r\nformat: 48000 Hz 2 ch s16\r\nframes captured: 24000\r\nframes dropped: 0\r\nOK"
+                                    .to_owned()
+                            }
+                        },
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");
@@ -710,7 +741,7 @@ impl FakeAdb {
     }
 
     /// Makes the fake answer as another kind of image from now on: `api34` (its `cmd audio` has
-    /// no `adj-mute`), `old-media` (no `cmd media_session volume`: only the `media` tool, as on
+    /// no `adj-mute`, and only root's `cmd media_session volume --set` applies), `old-media` (no `cmd media_session volume`: only the `media` tool, as on
     /// API 29), `fixed-volume` (a volume set is ignored), `mute-ignored` (so is a mute).
     pub fn image(&self, kind: &str) {
         std::fs::write(self.log.with_file_name(kind), b"").expect("image flag");
@@ -827,7 +858,14 @@ volume_ctrl() {
         printf '[V] will set volume\n[V] will get volume\n[V] Connecting to AudioService\n'
         echo "Error: invalid volume index $n for stream 3 (should be in [0..25])" >&2; return 0
       fi
-      [ -e "$here/fixed-volume" ] || echo "$n" > "$here/music.volume"; printf '[V] will set volume\n';;
+      # API 34's AudioService refuses the shell's VolumeCtrl (it notes AUDIO_MEDIA_VOLUME for the
+      # package com.android.server.media on uid 2000, which fails) and logs it; root's goes through.
+      # An index of 0 mutes the stream and any other unmutes it, as AudioService does.
+      if [ ! -e "$here/fixed-volume" ] && { [ ! -e "$here/api34" ] || [ "$root" = 1 ]; }; then
+        echo "$n" > "$here/music.volume"
+        if [ "$n" = 0 ]; then touch "$here/music.muted"; else rm -f "$here/music.muted"; fi
+      fi
+      printf '[V] will set volume\n';;
     *) echo "fake adb: unhandled volume: $1" >&2; return 2;;
   esac
   printf '[V] will get volume\n[V] Connecting to AudioService\n[V] volume is %s in range [0..25]\n' "$(music_volume)"
@@ -1227,6 +1265,11 @@ shell)
     "kill -"*" 520"|"kill -"*" 530") echo "/system/bin/sh: kill: ${2##* }: Operation not permitted" >&2; exit 1;;
     "su 0 kill -9 520"|"su 0 kill -9 530") ;;
     "su 0 kill -15 530") echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127;;
+    # Where API 34 and older keep the media index a mute replaced (sim_android::audio), ahead of
+    # mem's `rm -f /data/local/tmp/simee-*`.
+    "echo "*" > /data/local/tmp/simee-media-mute") n=${2#echo }; echo "${n%% *}" > "$here/media-mute";;
+    "cat /data/local/tmp/simee-media-mute") cat "$here/media-mute" 2>/dev/null || { echo "cat: /data/local/tmp/simee-media-mute: No such file or directory" >&2; exit 1; };;
+    "rm -f /data/local/tmp/simee-media-mute") rm -f "$here/media-mute";;
     # sim_android::mem: smaps as root, dumpsys meminfo, `am dumpheap` (to a "device" directory beside
     # the script, `hprof.sample` as its content) and its removal.
     "f=/proc/"*) proc_memory "$2";;
@@ -1263,10 +1306,13 @@ shell)
     # The audio methods: VolumeCtrl through `cmd media_session` (API 30 on) or the `media` tool.
     "cmd media_session volume "*)
       if [ -e "$here/old-media" ]; then echo "No shell command implementation."; exit 255; fi
-      volume_ctrl "${2#cmd media_session volume }";;
+      root=0 volume_ctrl "${2#cmd media_session volume }";;
+    "su 0 cmd media_session volume "*)
+      if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      root=1 volume_ctrl "${2#su 0 cmd media_session volume }";;
     "media volume "*)
       if [ ! -e "$here/old-media" ]; then echo "/system/bin/sh: media: inaccessible or not found" >&2; exit 127; fi
-      volume_ctrl "${2#media volume }";;
+      root=0 volume_ctrl "${2#media volume }";;
     "dumpsys audio") dumpsys_audio;;
     "getprop ro.build.version.sdk") if [ -e "$here/sdk" ]; then cat "$here/sdk"; elif [ -e "$here/api34" ]; then echo 34; else echo 36; fi;;
     # `cmd audio adj-mute` arrived in API 35. AOSP 13 and 14's AudioManagerShellCommand has no

@@ -668,12 +668,54 @@ fn mem_tool(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let raw = opt_bool(p, "raw")?.unwrap_or(false);
     let deadline = mem_deadline(p);
     let pid = app_pid(&device_tree(&s.device(p)?.info().udid)?, p)?;
+    let save = opt_bool(p, "save")?.unwrap_or(false);
+    let udid = s.device(p)?.info().udid;
+    let store = if save { Some(crate::perf::host_store()?) } else { None };
     let out = memtools::run(&tool.program(), &tool.args(pid, address.as_deref()), deadline)?;
     let mut result = memtools::finish(tool, pid, &out, raw)?;
     if let Some(address) = address {
         result["address"] = address.into();
     }
+    if let Some(store) = store {
+        let report = crate::mem_artifacts::Report {
+            device: &udid,
+            platform: sim_core::platform::Platform::Ios,
+            app: str_param(p, "bundle_id"),
+            tool: tool.name(),
+            pid: i64::from(pid),
+            text: &out.stdout,
+        };
+        result["artifact"] = crate::mem_artifacts::keep_report(&store, &report)?;
+        // `leaks --outputGraph` prints no report (only where it wrote the graph), so the graph is a
+        // second run: Xcode's memory graph of the same process.
+        if tool == memtools::Tool::Leaks {
+            match keep_memgraph(&store, &udid, pid, &report, deadline) {
+                Ok(v) => result["memgraph"] = v,
+                Err(e) => result["warnings"] = json!([format!("no .memgraph kept (the report is): {e}")]),
+            }
+        }
+    }
     Ok(result)
+}
+
+/// Runs `leaks --outputGraph` on `pid` and keeps the `.memgraph` it wrote as a memory artifact.
+fn keep_memgraph(
+    store: &sim_core::perf::store::Store,
+    udid: &str,
+    pid: i32,
+    report: &crate::mem_artifacts::Report<'_>,
+    deadline: Duration,
+) -> Result<Value, String> {
+    let (id, path) = crate::mem_artifacts::memgraph_slot(store, udid)?;
+    let args = vec![format!("--outputGraph={}", path.display()), "--noContent".to_owned(), pid.to_string()];
+    // leaks exits 1 when it found leaks, having written the graph all the same.
+    let kept = crate::memtools::run("/usr/bin/leaks", &args, deadline).and_then(|_| {
+        if path.is_file() { crate::mem_artifacts::keep_memgraph(store, &id, report) } else { Err("leaks wrote no graph".into()) }
+    });
+    if kept.is_err() {
+        crate::mem_artifacts::discard(store, udid, &id);
+    }
+    kept
 }
 
 /// Reboots the device with the shaper in its launchd environment, so every process (including
@@ -1880,7 +1922,7 @@ pub(crate) fn carplay_before_shutdown(device: &Device) {
     }
 }
 
-/// Shuts a device down the way `shutdown` does: CarPlay first ([`carplay_before_shutdown`]), so no
+/// Shuts a device down the way `shutdown` does: CarPlay first (`carplay_before_shutdown`), so no
 /// path leaves the SIGTERM-timeout crash report (#1180). The desktop's shut down button, a reboot
 /// for `network_shape` and deleting a parked device go through this too.
 pub fn shutdown_device(device: &Device) -> Result<(), String> {
@@ -4303,6 +4345,9 @@ mod tests {
         "perf_record",
         "perf_record_open",
         "perf_record_delete",
+        "mem_artifacts",
+        "mem_artifact",
+        "mem_artifact_delete",
         "perf_retention",
         "perf_check",
         "perf_baseline",

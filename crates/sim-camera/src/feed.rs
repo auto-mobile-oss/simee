@@ -57,8 +57,17 @@ use crate::hub::Hub;
 use crate::id::SourceSpec;
 use crate::source::Source;
 
-/// The environment variable that names the feed's socket to the shim.
+/// The environment variable that names the feed's socket to the shim: its back camera's, and its
+/// front camera's too when [`FRONT_SOCKET_ENV`] is unset.
 pub const SOCKET_ENV: &str = "SIMEE_CAMERA_SOCKET";
+
+/// The environment variable that names the front camera's feed socket to the shim (#691), so the
+/// back and front cameras read different sources. [`NO_CAMERA`] in either variable leaves that
+/// camera out.
+pub const FRONT_SOCKET_ENV: &str = "SIMEE_CAMERA_SOCKET_FRONT";
+
+/// A socket variable's value for a camera the device doesn't have (an unlinked facing).
+pub const NO_CAMERA: &str = "none";
 
 /// The protocol version a [`Hello`] carries: frames as bytes on the socket.
 pub const VERSION: u32 = 1;
@@ -110,6 +119,12 @@ const MAX_SOCKET_PATH: usize = 103;
 /// Where an iOS device's feed listens: `cam.sock` in its data directory ([`socket_path_in`]).
 pub fn socket_path(data_dir: &Path) -> Result<PathBuf> {
     socket_path_in(data_dir, "cam.sock")
+}
+
+/// Where camera `facing` of an iOS device listens: the back camera on [`socket_path`], the front
+/// on `cam-front.sock` beside it.
+pub fn facing_socket_path(data_dir: &Path, facing: &str) -> Result<PathBuf> {
+    if facing == "front" { socket_path_in(data_dir, "cam-front.sock") } else { socket_path(data_dir) }
 }
 
 /// Whether something accepts connections on the feed socket `path` now: a feed some process
@@ -1374,6 +1389,22 @@ mod tests {
         let data = Path::new("/Users/someone-with-a-long-name/Library/Developer/CoreSimulator/Devices/0053A2F9-1FD0/data/x/y/zz");
         assert_eq!(socket_path(data).ok(), socket_path_in(data, "cam.sock").ok(), "the iOS feed's path is unchanged");
         assert!(socket_path(data).is_ok_and(|p| p.file_name().is_some_and(|n| !n.to_string_lossy().contains('-'))));
+    }
+
+    /// #691: a simulator's back camera keeps `cam.sock`, its front camera gets its own socket, short
+    /// or long, so the two read different feeds.
+    #[test]
+    fn a_simulators_back_and_front_cameras_listen_on_two_sockets() {
+        let short = Path::new("/Users/a/CoreSimulator/Devices/0053A2F9-1FD0-4409-BCF1-6D32F934C172/data");
+        assert_eq!(facing_socket_path(short, "back").ok(), socket_path(short).ok());
+        assert_eq!(facing_socket_path(short, "front").ok(), Some(short.join("cam-front.sock")));
+        let long =
+            Path::new("/Users/someone-with-a-long-name/Library/Developer/CoreSimulator/Devices/0053A2F9-1FD0-4409-BCF1-6D32F934C172/data");
+        let (back, front) = (facing_socket_path(long, "back"), facing_socket_path(long, "front"));
+        let (back, front) = (back.unwrap_or_else(|e| panic!("{e}")), front.unwrap_or_else(|e| panic!("{e}")));
+        assert_eq!(Some(&back), socket_path(long).ok().as_ref());
+        assert_ne!(back, front, "one socket per camera");
+        assert!(front.as_os_str().len() <= MAX_SOCKET_PATH, "{}", front.display());
     }
 
     /// A scratch directory for one test, removed on drop.

@@ -389,6 +389,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_record", "id", "One performance record's manifest"),
     ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
     ("perf_record_delete", "id", "Delete a performance record"),
+    // Memory artifacts (#686, mem_artifacts.rs): the dumps and reports the memory tools keep, records of the same store.
+    (
+        "mem_artifacts",
+        "device?, bundle_id?, kind?",
+        "List the heap dumps and reports the memory tools kept (an Android hprof, an iOS memgraph, a report's text), newest first: \
+         each with its device, app, kind, tool, time (Unix ms), size and host path, and the total against the budget \
+         (`SIMEE_MEM_ARTIFACTS_GB`, 4: the oldest go first). kind is hprof, memgraph or mem_report",
+    ),
+    (
+        "mem_artifact",
+        "id, content?, max_bytes?",
+        "One kept memory artifact: its manifest and host path, and with content (the default) its text (a report, at most \
+         max_bytes, 1 MiB by default) or its bytes as `base64` (a dump within max_bytes), else a note to read `path`",
+    ),
+    ("mem_artifact_delete", "id", "Delete a kept memory artifact and its file"),
     (
         "perf_retention",
         "raw_h?, mid_d?, long_d?, records_gb?",
@@ -734,26 +749,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // Android over adb (#415).
     (
         "mem_leaks",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?",
         "Leaked memory of a running app (iOS: the host's `leaks`; Android: libmemunreachable's scan, debuggable or \
          shell-profileable apps, at most the 100 largest leaks, timeout_s ignored): totals, and the leaks grouped by type and allocation stack, \
          most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for \
-         stacks). raw adds the report as printed",
+         stacks). raw adds the report as printed; save keeps the report as a memory artifact (mem_artifacts), on iOS with the \
+         leaks' .memgraph for Xcode",
     ),
     (
         "mem_heap",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20), path_to?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20), path_to?",
         "A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average \
          size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof \
          (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered \
-         as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators), and with path_to (an object id as 0x…) the shortest path from a GC root to it; raw adds what `am dumpheap` printed",
+         as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators), and with path_to (an object id as 0x…) the shortest path from a GC root to it; raw adds what `am dumpheap` printed. Either way the hprof (always kept) or, on iOS with save, the report is listed by mem_artifacts",
     ),
     (
         "mem_vmmap",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?",
         "A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, \
          needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty \
-         bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed",
+         bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed; save keeps it as a memory artifact",
     ),
     (
         "mem_history",
@@ -764,10 +780,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "mem_meminfo",
-        "device, bundle_id | pid, raw?, details?(true), timeout_s?(120)",
+        "device, bundle_id | pid, raw?, details?(true), timeout_s?(120), save?",
         "A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and \
          clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object \
-         counts. raw adds the report as printed",
+         counts. raw adds the report as printed; save keeps it as a memory artifact",
     ),
     // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
     (
@@ -1008,7 +1024,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "audio_volume",
         "device, level(0-100); iOS: set?",
         "Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, \
-         the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images)",
+         the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images; as root on \
+         API 34, whose shell is refused)",
     ),
     (
         "audio_route",
@@ -1019,20 +1036,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "audio_capture_start",
-        "device, path?(.wav), mute?, set?",
-        "Capture this device's audio output with a process tap (no driver); mute silences it on the host meanwhile; returns capture_id. \
-         Android: not available yet: emu's sound card feeds one host sink, the host's output, and has no tap to record from (#265)",
+        "device, path?(.wav); iOS: mute?, set?",
+        "Capture this device's audio output; returns capture_id. iOS: a process tap (no driver); mute silences it on the host \
+         meanwhile. Android: emu's sound card's playback tap, the PCM the guest plays as it wrote it (a WAV at path, or a file \
+         of simee's that the stop measures and removes); one capture per device; simee's emu only",
     ),
     (
         "audio_capture_stop",
         "capture_id",
-        "Stop a capture: frames, duration_ms, rms, peak, dbfs, path. Android: not available, as audio_capture_start",
+        "Stop a capture: frames, sample_rate, duration_ms, rms, peak, dbfs, path. Android adds channels, dropped_frames, \
+         format and peak_hz (the strongest tone's frequency, null for silence)",
     ),
     (
         "audio_mute",
         "device, on; iOS: set?",
         "Silence (or restore) this device's audio; returns whether it is muted. iOS: on the host, a per-device null sink. Android: \
-         mutes the guest's media stream (`cmd audio adj-mute`, API 35 and later; earlier images have no command for it)",
+         mutes the guest's media stream: `cmd audio adj-mute` on API 35 and later; earlier images set its volume to 0 and the \
+         unmute restores the volume it had",
     ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
@@ -1054,7 +1074,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Saved with the device: \
          it comes back on every boot and survives a server restart. Android: a running device is relinked live through emu's console \
          (`camera link`), a shut-down one gets it at boot (-camera-back, -camera-front); a camera that was off at boot appears only \
-         after a reboot (the guest lists its cameras once). iOS: injects the camera shim device-wide and serves the source from the running server (needs `simee serve`; one feed per device, so back and front share it; apps already running need a relaunch)",
+         after a reboot (the guest lists its cameras once). iOS: injects the camera shim device-wide and serves the source from the running server (needs `simee serve`; back and front are linked independently, each on its own feed; apps already running need a relaunch)",
     ),
     (
         "camera_unlink",
@@ -1420,10 +1440,12 @@ const ALL_PLATFORMS: &[&str] = &[
     "push",
     "notify",
     "biometric",
-    // Android: the guest's media stream, over adb (#417).
+    // Android: the guest's media stream, over adb, and emu's playback tap (#417).
     "audio_state",
     "audio_volume",
     "audio_mute",
+    "audio_capture_start",
+    "audio_capture_stop",
     // Device links: iOS watch pairs through CoreSimulator, headset-phone links on both (#535).
     "link",
     "unlink",
@@ -2731,6 +2753,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 list.extend(sim_android::device_types());
             }
             serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        // An Android capture's id names its AVD (emu keeps the capture); an iOS one is a counter.
+        "audio_capture_stop" if str_param(p, "capture_id").is_some_and(|id| id.starts_with(sim_android::audio::CAPTURE_ID_PREFIX)) => {
+            crate::android::audio_capture_stop(&mut s.android, p)
         }
         "audio_capture_stop" => crate::ios::call(&mut s.ios, method, p),
         // Streams outlive the call: the process's own registry, which resolves `device` itself.
