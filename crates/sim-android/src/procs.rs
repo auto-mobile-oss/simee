@@ -374,9 +374,31 @@ garbage line
         _fake: FakeEmulator,
     }
 
+    impl Drop for Fixture {
+        /// A failing test leaves nothing for a later run that reuses this pid to trip over.
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.root).ok();
+        }
+    }
+
+    /// An empty directory for `tag`'s fixture: one a failed earlier run left (nextest reuses pids,
+    /// and a persistent runner keeps `/tmp`) is cleared, not tripped over as "AVD already exists".
+    fn fresh_root(tag: &str) -> PathBuf {
+        let root = PathBuf::from("/tmp").join(format!("sa-procs-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        root
+    }
+
+    #[test]
+    fn a_fixture_directory_left_by_an_earlier_run_is_cleared() {
+        let stale = fresh_root("stale");
+        std::fs::create_dir_all(stale.join("avd/phone.avd")).expect("leftover");
+        assert!(!fresh_root("stale").exists(), "the leftover AVD is gone before `create` runs");
+    }
+
     /// A running AVD whose adb is the fake.
     fn fixture(tag: &str) -> Fixture {
-        let root = PathBuf::from("/tmp").join(format!("sa-procs-{tag}-{}", std::process::id()));
+        let root = fresh_root(tag);
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");

@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 1;
+pub const RULES: u32 = 2;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -47,6 +47,9 @@ fn content_fields(tool: &str) -> &'static [&'static str] {
         "defaults_write" | "prefs_write" => &["value"],
         "prefs_batch" => &["ops"],
         "push" => &["payload"],
+        // An SMS body is often a one-time code; the console's commands carry SMS text, finger and event injection.
+        "sms" => &["text"],
+        "console" => &["command", "commands"],
         "notify" => &["extras"],
         _ => &[],
     }

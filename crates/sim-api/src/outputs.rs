@@ -57,6 +57,11 @@ const DEFS: &[(&str, &str)] = &[
             costs: [object], boot_cpu_pct: number, idle_cpu_pct: number, boot_memory_bytes: number, idle_memory_bytes: number,
             memory_used_pct: object|null, memory_available_bytes: object|null, load: object|null}, host_basis?: string}"#,
     ),
+    (
+        "scene",
+        r#"{revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
+            devices: {*: {flip: boolean, spin: number}}, duration_ms: number|null, views: [string]}"#,
+    ),
     ("pacing", "{waited_s: number, timed_out: boolean, cancelled: boolean, steps: [object]}"),
     ("rate", r#"{"1s": number|null, "1m": number|null}"#),
     (
@@ -257,6 +262,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             kept_bytes: number, quota: number, backlog: {recordings: number, bytes: number, ceiling: number}}|null}"#,
     ),
     ("farm_ceiling", "{ceiling: number|null}"),
+    ("scene_get", "@scene"),
+    ("scene_set", "@scene"),
     ("settle", "{settle_s: number, ...@load}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     ("clone", "{...@device_fields, admission?: @admission}"),

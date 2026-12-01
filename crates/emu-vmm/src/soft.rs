@@ -207,6 +207,8 @@ pub struct Config {
     pub gps: Arc<pipe::gps::Gps>,
     pub telephony: Arc<crate::telephony::Telephony>,
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
+    /// When each TCP connection through the guest's NAT started: the console's `network flows`.
+    pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
     pub car: Option<Arc<pipe::car::Car>>,
     pub xr: Option<Arc<pipe::xr::Xr>>,
     /// Touchscreen size; enables the touchscreen, keyboard and rotary devices.
@@ -572,7 +574,7 @@ fn net(cfg: &Config) -> Box<dyn virtio::net::Backend> {
     if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
         return Box::new(virtio::net::LinkOnly);
     }
-    match crate::net::Nat::new(crate::net::Config { network: cfg.network.clone(), ..Default::default() }) {
+    match crate::net::Nat::new(crate::net::Config { network: cfg.network.clone(), flows: cfg.nat_flows.clone(), ..Default::default() }) {
         Ok(n) => Box::new(n),
         Err(e) => {
             eprintln!("emu: net: no NAT ({e}); the network is link only");

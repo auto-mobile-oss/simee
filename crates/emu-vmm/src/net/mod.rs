@@ -90,6 +90,8 @@ pub struct Config {
     pub limits: Limits,
     /// The console's `network speed|delay|loss`: read live, so a change applies to the next frame.
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
+    /// When each TCP connection the guest opened started (the console's `network flows`).
+    pub flows: Arc<Mutex<sim_core::network::NatFlows>>,
     /// What `network loss` draws its drops from; `None` (the default) seeds from the clock, once
     /// per boot. Tests fix it, so the packets lost are always the same ones.
     pub loss_seed: Option<u64>,
@@ -159,6 +161,7 @@ impl Default for Config {
             dns: Dns::System,
             limits: Limits::from_rlimit(),
             network: Arc::default(),
+            flows: Arc::default(),
             loss_seed: None,
         }
     }

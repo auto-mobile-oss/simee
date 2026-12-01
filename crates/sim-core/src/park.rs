@@ -429,6 +429,9 @@ const NEVER: &[&str] = &[
     "link_status",
     "park",
     "unpark",
+    // The 3D view's scene: state of this process, no device (#156).
+    "scene_get",
+    "scene_set",
     // The performance store (#664): files on the host, keyed by device id, never the device.
     "perf_series",
     "perf_metrics",
