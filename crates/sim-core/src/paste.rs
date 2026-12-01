@@ -55,13 +55,13 @@ pub fn split_runs_by_word(text: &str) -> Vec<Run> {
     join(&clusters, &pasted)
 }
 
-/// `text`'s grapheme clusters and whether each is pasted.
 /// How many runs of `text` are pasted (split by word, as `type` does): each is one Cmd+V and
 /// one settle wait.
 pub fn pasted_runs(text: &str) -> usize {
     split_runs_by_word(text).iter().filter(|r| matches!(r, Run::Pasted(_))).count()
 }
 
+/// `text`'s grapheme clusters and whether each is pasted.
 fn classify(text: &str) -> (Vec<&str>, Vec<bool>) {
     let clusters: Vec<&str> = text.graphemes(true).collect();
     let mut pasted: Vec<bool> = clusters.iter().map(|g| !g.chars().all(|c| keystroke(c).is_some())).collect();
