@@ -3,8 +3,10 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use sim_core::device::DeviceState;
@@ -92,6 +94,52 @@ impl Source for TickSource {
     }
 }
 
+/// A frame every 8 ms on a clock of its own: `wait` moves that clock to the frame instead of
+/// sleeping to it, so the stamps the loop gives the frames don't depend on how loaded the host is.
+/// After `left` frames it reports none and idles (the clock unmoved) until stopped.
+struct VirtualSource {
+    now: Rc<Cell<Instant>>,
+    next: Instant,
+    left: u64,
+    newest: Option<u64>,
+    exhausted: Arc<AtomicBool>,
+}
+
+impl Source for VirtualSource {
+    type Picture = u64;
+
+    fn wait(&mut self, deadline: Instant) -> sim_encode::Result<Option<Instant>> {
+        // Real time only paces the producer so the take's queue isn't flooded.
+        std::thread::sleep(ms(1));
+        if self.left == 0 {
+            self.exhausted.store(true, Ordering::SeqCst);
+            return Ok(None);
+        }
+        if self.next > deadline {
+            self.now.set(deadline.max(self.now.get()));
+            return Ok(None);
+        }
+        let at = self.next;
+        self.now.set(self.now.get().max(at));
+        self.newest = Some(self.newest.map_or(0, |n| n + 1));
+        self.next += ms(8);
+        self.left -= 1;
+        Ok(Some(at))
+    }
+
+    fn picture(&mut self) -> sim_encode::Result<Option<&u64>> {
+        Ok(self.newest.as_ref())
+    }
+}
+
+struct VirtualClock(Rc<Cell<Instant>>);
+
+impl sim_encode::stream::Clock for VirtualClock {
+    fn now(&self) -> Instant {
+        self.0.get()
+    }
+}
+
 /// Like a real encoder: an IDR when asked and every `interval` of its own accord.
 struct CountingEncoder {
     encodes: Arc<AtomicUsize>,
@@ -121,6 +169,16 @@ pub(super) struct CountingMedia {
     runs: AtomicUsize,
     encodes: Arc<AtomicUsize>,
     configs: Mutex<Vec<EncoderConfig>>,
+    /// `Some(n)`: runs on a virtual clock, `n` frames of 8 ms, then idles; see [`VirtualSource`].
+    script: Option<u64>,
+    exhausted: Arc<AtomicBool>,
+}
+
+impl CountingMedia {
+    /// Media with `length` of frames, stamped by a virtual clock.
+    fn scripted(length: Duration) -> CountingMedia {
+        CountingMedia { script: Some(length.as_millis() as u64 / 8), ..CountingMedia::default() }
+    }
 }
 
 impl Media for CountingMedia {
@@ -138,8 +196,16 @@ impl Media for CountingMedia {
     ) -> Result<(), String> {
         self.runs.fetch_add(1, Ordering::SeqCst);
         self.configs.lock().unwrap().push(config.clone());
-        let mut source = TickSource { next: Instant::now(), newest: None };
         let mut encoder = CountingEncoder { encodes: self.encodes.clone(), interval: config.keyframe_interval, last_key: None };
+        if let Some(frames) = self.script {
+            let now = Rc::new(Cell::new(Instant::now()));
+            let mut source =
+                VirtualSource { now: now.clone(), next: now.get(), left: frames, newest: None, exhausted: self.exhausted.clone() };
+            return sim_encode::stream::run_with_clock(&mut source, &mut encoder, pacing, controls, &VirtualClock(now), sink)
+                .map(drop)
+                .map_err(|e| e.to_string());
+        }
+        let mut source = TickSource { next: Instant::now(), newest: None };
         sim_encode::stream::run(&mut source, &mut encoder, pacing, controls, sink).map(drop).map_err(|e| e.to_string())
     }
 }
@@ -154,9 +220,13 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::with_media(CountingMedia::default())
+    }
+
+    fn with_media(media: CountingMedia) -> Rig {
         let root = Temp::new();
         let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
-        let media = Arc::new(CountingMedia::default());
+        let media = Arc::new(media);
         let hubs = Arc::new(Hubs::new());
         let rec = Recorders::new(root.0.join("recordings"), clock.clone(), media.clone(), hubs.clone(), Arc::new(devices));
         Rig { rec, clock, media, hubs, root }
@@ -320,6 +390,7 @@ fn check_files_as(dir: &Path, m: &Manifest, state: State) -> Vec<Seg> {
     segs
 }
 
+#[cfg(all(target_os = "linux", feature = "openh264"))]
 /// What a loaded host may add to a timing the take can't help: a worker thread that wakes late.
 const SCHEDULING: Duration = Duration::from_millis(50);
 
@@ -335,15 +406,14 @@ fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
 
 #[test]
 fn a_take_of_five_seconds_leaves_segments_that_parse_back_and_start_at_idrs() {
-    let rig = Rig::new();
-    let origin = Instant::now();
+    // Frames are stamped by a virtual clock, so the host's load can't move a segment boundary.
+    let rig = Rig::with_media(CountingMedia::scripted(ms(5000)));
     let started = rig.start(json!({"device": "pixel"}));
     let id = id_of(&started);
     assert_eq!(started["state"], "recording");
     assert_eq!(started["shared_encoder"], false, "it opened the encoder");
     assert_eq!(started["dir"].as_str().map(Path::new), Some(rig.dir("pixel", started["id"].as_str().unwrap()).as_path()));
     assert!(started["lease_token"].as_str().is_some_and(|t| t.len() == 32), "{started}");
-    let t0 = Instant::now();
     // record_start returned after the init segment: it's on disk, and the manifest knows the video.
     let dir = rig.dir("pixel", &id);
     assert!(dir.join("video/init.mp4").is_file());
@@ -353,11 +423,8 @@ fn a_take_of_five_seconds_leaves_segments_that_parse_back_and_start_at_idrs() {
     assert_eq!((video.width, video.height, video.state), (96, 160, VideoState::Segments));
     assert_eq!((video.fps_max, video.keyframe_interval_ms, video.max_size, video.max_size_requested), (30, 1000, 160, 1280));
 
-    std::thread::sleep(ms(5000).saturating_sub(t0.elapsed()));
-    // The wall time is up to the stop request: how long a loaded host takes to finish the files isn't the take's.
-    let stop_at = Instant::now();
+    wait_until("the scripted five seconds of frames", || rig.media.exhausted.load(Ordering::SeqCst));
     let stopped = rig.call("record_stop", json!({"id": id})).expect("record_stop");
-    let wall = stop_at - origin;
     let m: Manifest = serde_json::from_value(stopped).expect("record_stop answers the manifest");
     let segs = check_files(&dir, &m);
     assert_eq!(segs.len(), 3, "two sealed at an IDR after two seconds each, and the tail: {:?}", index(&dir));
@@ -366,17 +433,14 @@ fn a_take_of_five_seconds_leaves_segments_that_parse_back_and_start_at_idrs() {
         let span = line["end_ns"].as_u64().unwrap() - line["t_ns"].as_u64().unwrap();
         assert!((1_900_000_000..=2_100_000_000).contains(&span), "a segment is two GOPs of a second: {line}");
     }
-    // The whole take is within a frame or two of the wall time it ran.
+    // The whole take is within a frame or two of the five seconds of frames it was given.
     let shown = Duration::from_nanos(m.span.t1_ns);
+    let started_at = Duration::from_nanos(m.video.as_ref().unwrap().offset_ns);
     let frame = ms(1000 / 30);
-    assert!(shown.abs_diff(wall) <= frame * 2 + SCHEDULING, "the take spans {shown:?} of a {wall:?} wall time");
+    assert!((shown - started_at).abs_diff(ms(5000)) <= frame * 2, "the take spans {shown:?} from {started_at:?} of five seconds of frames");
     // Samples' own durations add up to the same span.
     let samples: u64 = segs.iter().map(Seg::duration_ns).sum();
-    let started_at = Duration::from_nanos(m.video.as_ref().unwrap().offset_ns);
-    assert!(
-        Duration::from_nanos(samples).abs_diff(shown - started_at) <= frame * 3 + SCHEDULING,
-        "{samples} ns of samples against {shown:?}"
-    );
+    assert!(Duration::from_nanos(samples).abs_diff(shown - started_at) <= frame * 3, "{samples} ns of samples against {shown:?}");
     assert!(m.warnings.is_empty(), "{:?}", m.warnings);
     assert_eq!(rig.media.runs.load(Ordering::SeqCst), 1);
 }
