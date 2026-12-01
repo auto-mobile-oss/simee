@@ -390,7 +390,7 @@ the saved port again, and refuses with `broken` when it is taken. A forward that
 port (its member was shut down when linked) gets a new one, saved with a higher `rev` in every
 member's copy, and a copy that can't be written takes it back down. A link with a deleted member
 is said once per server process, not on every boot.
-Not yet: `create {companion}` (it waits on #427's API). `boot {companions}` is built (#1190), as a boolean: see "A companion on `create` and `boot`".
+`create {companion}` and `boot {companions}` are built (#427, #1190): see "A companion on `create` and `boot`".
 
 Device checks still owed (no device was available to the lanes that built this): a booted visionOS
 and iPhone simulator pair linked, one serving on a port and the other reaching `127.0.0.1:<port>`;
@@ -497,11 +497,14 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
 
 ### A companion on `create` and `boot`
 
-- `create {..., companion: <device>, kind?}` creates the device and links it in one call: "New
-  Apple Watch paired to iPhone 17". `plan` runs first, so an incompatible companion fails before
-  anything is created. If `link` fails after the create, the new device is deleted, as a cancelled
-  `create` already is (`methods.rs`: "a `create` or `clone` cancelled while it ran deletes the
-  device it made").
+- `create {..., companion: <device>, kind?}` (built, #427; `simee create ... --companion <device>`)
+  creates the device and links it in one call: "New Apple Watch paired to iPhone 17". The
+  companion is resolved first, so one that doesn't exist fails before anything is created. `plan`
+  runs inside `link`, after the create: the new device's form factor is known only then (a
+  `create` may leave it to the device type or system image). If `link` fails, the new device is
+  deleted again, as a cancelled `create` already is, and the error says so. The result is the
+  device with its `link`. Not yet: the new device and its companion are not admitted as one
+  group (below).
 - `boot {device, companions?: bool}` (built, #1190): `true` boots the device and every device it is
   linked to (kept links and iOS watch pairs), the phone first, then the device, then its watches and
   headsets, each through `boot` with the call's timeout and admission. A companion that fails is
@@ -529,7 +532,7 @@ phone's error as its reason.
 | Event | What happens |
 | --- | --- |
 | A member shuts down (simee, `adb emu kill`, crash) | Links go `pending`, reason names the member. Its peers keep running (open question 3). The next boot of it runs `member_booted`. |
-| A member is deleted through simee | `delete` unlinks it first (every link, every member's copy, `teardown` on the rest) and returns `unlinked: [ids]`. No broken link is left behind. |
+| A member is deleted through simee | `delete` unlinks it first (every link, every member's copy, `teardown` on the rest) and returns `unlinked: [ids]` with `teardown` (built, #427; `null` as before when it had no links). No broken link is left behind: an unlink that fails refuses the delete. A running member is refused by `delete` before anything is unlinked. |
 | A member is deleted outside simee (`simctl delete`, `emu -delete-avd`) | Its peers' copies name a device that is gone: `broken`, "wear-5 no longer exists". `unlink` clears it. CoreSimulator drops its own pair with the device. |
 | A member is erased | iOS: links kept (the file is saved around `erase`); the guest's own pairing state is gone, so the link goes `pending` and `member_booted` re-establishes it. (`erase` is iOS-only today; an Android erase, when it comes, keeps `simee/links.json` the same way.) |
 | A member is cloned | The clone isn't a member; its copied `links.json` (iOS) is ignored and removed. |
@@ -581,9 +584,10 @@ A linked group is one unit:
   hook as `boot` does.
 - None of them goes in `IN_CALLER` (`crates/sim-api/src/forward.rs`): no link state lives in the
   calling process, so a matching server gives the same result.
-- Resources in `crates/sim-mcp/src/resources.rs`: `simee://links` (read through `links`) and
-  `simee://devices/{device}/links`, both subscribable through the existing watcher, so the desktop
-  and an agent see a link go `active` or `broken` without polling the tool.
+- Resources in `crates/sim-mcp/src/resources.rs` (built, #427): `simee://links` (read through
+  `links`) and `simee://devices/{device}/links`, both subscribable through the existing watcher, so
+  the desktop and an agent see a link go `active` or `broken` without polling the tool. They are
+  served with the `links` tool, so from `lifecycle` while `links` stays out of `core`.
 - `docs/mcp.md`'s tool table and toolset rows change in the same PR (a test fails otherwise).
 
 ## Testing

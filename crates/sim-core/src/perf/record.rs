@@ -24,8 +24,10 @@ use crate::platform::Platform;
 use super::{private_dir, private_file, replace_file, valid_device};
 
 /// The kinds of record the store keeps: capture artifacts, then detailed events, then measurements
-/// whose result is the artifact (`ui_updates`: one window of recompositions, its JSON answer).
-pub const KINDS: &[&str] = &["trace", "hprof", "memgraph", "long_frames", "hang", "app_death", "audit", "budget_breach", "ui_updates"];
+/// whose result is the artifact (`ui_updates`: one window of recompositions, its JSON answer, and
+/// `mem_report`: a memory tool's report as the tool printed it, #686).
+pub const KINDS: &[&str] =
+    &["trace", "hprof", "memgraph", "mem_report", "long_frames", "hang", "app_death", "audit", "budget_breach", "ui_updates"];
 
 /// What one record is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
