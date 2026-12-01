@@ -34,7 +34,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading));
+    // The record bar centers on the stage's width as the last layout gave it.
+    let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
+    let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
     // A page of the left pane's bottom group takes the stage's place (#1348, `SIMEE_LAYOUT=placed`).
     let stage = match s.layouts.page.filter(|_| s.layout == Layout::Placed) {
         Some(pane) => crate::placement::page(s, pane, leading, t),
@@ -577,7 +579,7 @@ pub use sim_core::runtime_label::runtime_label;
 /// The stage (#607): from the window's top edge, its toolbar floating in its top area (with a
 /// closed pane's toggle docked at either end, [`crate::panes::stage_bar`]), and the device centered
 /// in the space below it, so the toolbar never covers it.
-fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32) -> El {
+fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32, stage_w: Option<f32>) -> El {
     let mut controls = row().key("controls").gap(8.0).center_y().on_layout(|s: &mut State, r: [f32; 4]| s.panes.toolbar_w = r[2].floor());
     // The device's name and the chevron of its actions menu, or the rename field (#608).
     controls = controls.child(crate::device_menu::title(s, t));
@@ -614,6 +616,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .children(crate::split_view::stage_highlight(s, t))
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
             .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
+            // The record button and the ring dot (#1053), over the bottom center.
+            .children(crate::record::main_overlay(s, stage_w))
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
             .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
             // The environment's frame-time HUD (#1378), over the bottom-left corner.

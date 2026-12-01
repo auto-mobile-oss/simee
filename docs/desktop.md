@@ -1069,6 +1069,32 @@ model. Each window keeps its own: the main window's in the settings file as `fra
 pop-out's by device in `popout_frame_rate`, and ⌘⌥F in a pop-out turns only that window's on or
 off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed data.
 
+## Record button and ring (#1053)
+
+A circle at the bottom center of the stage (main window, 3D view and pop-outs, every platform and
+form factor with a display) starts and stops a take with `record_start` and `record_stop`
+(`lease_s: 0`: the desktop's own take lasts until stopped), with the elapsed time beside it. A start
+that fails shows the API's reason on the status line. ⌘⇧R presses it (⌘⌥R is View > Resources);
+the palette and the Tools pane (Screen, streaming and logs) have Record, Save last 60 s and Keep the
+last 60 s.
+
+"Keep the last 60 s" is per device, off by default, and kept in the settings (`keep_ring`): while it
+is on and the device is booted, the desktop arms the device's ring with `record_ring`, the desktop
+being a long-lived recorder owner. An armed ring shows a dot beside the button: its tone follows the
+fill against its memory budget (green, amber from 75 %, red when full), the tooltip says how many
+bytes, and a press saves it (`record_save`).
+
+Both read `record_status {device}` on a thread of their own (never renewing a lease): when they
+appear, after each call, and once a second only while a take runs or the ring is kept. An idle button
+leaves a still window asleep; a hidden window reads nothing. The bar is as wide as its controls, so
+presses beside it reach the device; it does cover the middle of the stage's bottom edge, so an edge
+swipe starts a little off-center. Scenes: `record-<idle|recording|ring|saving>-<ios|android|watch|tv>`
+and `-light`.
+
+Not yet: shift-click to record with audio (`record_start` has no audio option), and the question
+on quit whether to save a ring that holds data.
+
+
 ## Admission before a boot
 
 Before the window boots a device it asks the API's `admission_check` (the device's platform,

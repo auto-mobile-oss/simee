@@ -149,6 +149,12 @@ pub enum Role {
     Window,
     /// A small part that [`Detail::Low`] leaves out: a vent's louver, a stitch line, a switch.
     Detail,
+    /// A headset's light seal: a fabric cushion round the eye side (the Vision Pro's Light Seal).
+    Seal,
+    /// A knit head band, ribbed along its length (the Vision Pro's Solo Knit Band).
+    Knit,
+    /// A headset's audio strap: white soft-touch, a speaker pod over the ear.
+    AudioStrap,
 }
 
 /// The mesh for `body`, generated (use [`cached_mesh`] in a frame loop).
@@ -158,6 +164,10 @@ pub fn mesh(body: &Body) -> Mesh {
 
 /// [`mesh`] at a level of [`Detail`].
 pub fn mesh_at(body: &Body, detail: Detail) -> Mesh {
+    // The Vision Pro is curved all over: its own mesh.
+    if super::vision::draws(body) {
+        return super::vision::mesh(body, detail);
+    }
     let mut b = Builder::new(Steps::of(detail));
     let t = body.size[2];
     let panels = body.panels();

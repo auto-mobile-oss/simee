@@ -919,11 +919,11 @@ mod tests {
             assert!(info(&rt, "device-bezel").is_some(), "the iPad has a bezel band");
             let [x, y, w, h] = info(&rt, "device-screen").expect("the screen").rect;
             rt.state.inputs.clear();
-            rt.pointer_down(x + w * 0.5, y + h + crate::bezel::BAND * 0.5);
+            rt.pointer_down(x + w * 0.25, y + h + crate::bezel::BAND * 0.5);
             rt.frame(1.0 / 60.0);
-            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.pointer_move(x + w * 0.25, y + h * 0.5);
             rt.frame(1.0 / 60.0);
-            rt.pointer_up(x + w * 0.5, y + h * 0.5);
+            rt.pointer_up(x + w * 0.25, y + h * 0.5);
             rt.frame(1.0 / 60.0);
             assert!(rt.state.inputs.is_empty(), "{c:?}: {:?}", rt.state.inputs);
             assert_eq!(rt.state.bezel.edge, None::<ScreenEdge>);
@@ -931,11 +931,11 @@ mod tests {
             rt.poll = Some(crate::poll);
             run(&mut rt, c);
             rt.poll = None;
-            rt.pointer_down(x + w * 0.5, y + h + crate::bezel::BAND * 0.5);
+            rt.pointer_down(x + w * 0.25, y + h + crate::bezel::BAND * 0.5);
             rt.frame(1.0 / 60.0);
-            rt.pointer_move(x + w * 0.5, y + h * 0.5);
+            rt.pointer_move(x + w * 0.25, y + h * 0.5);
             rt.frame(1.0 / 60.0);
-            rt.pointer_up(x + w * 0.5, y + h * 0.5);
+            rt.pointer_up(x + w * 0.25, y + h * 0.5);
             rt.frame(1.0 / 60.0);
             assert!(rt.state.inputs.iter().any(|i| matches!(i, crate::Input::Edge(..))), "{c:?}: {:?}", rt.state.inputs);
         }

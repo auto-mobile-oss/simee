@@ -43,6 +43,9 @@ pub enum Kind {
     Sky,
     /// Open-pore wood: a lit surface whose base color carries a grain drawn from its UVs.
     Grain,
+    /// Knit fabric: a lit surface whose base color carries stitches drawn from its UVs (a
+    /// headset's light seal and band).
+    Weave,
 }
 
 impl Kind {
@@ -56,6 +59,7 @@ impl Kind {
             Kind::Gauge => 5.0,
             Kind::Sky => 6.0,
             Kind::Grain => 7.0,
+            Kind::Weave => 8.0,
         }
     }
 }
@@ -119,6 +123,12 @@ const GAUGE: Material = Material { kind: Kind::Gauge, ..lit([0.003, 0.004, 0.006
 const WINDOW: Material = Material { kind: Kind::Sky, ..lit([0.4, 0.5, 0.6], 0.0, 1.0, 0.0) };
 /// A small dark-metal part: a vent's louver, a stitch line.
 const DETAIL: Material = lit([0.10, 0.10, 0.11], 1.0, 0.45, 0.04);
+/// A light seal's gray fabric cushion, its stitches drawn by the shader.
+const SEAL: Material = Material { kind: Kind::Weave, ..lit([0.20, 0.20, 0.205], 0.0, 0.92, 0.025) };
+/// A knit head band, darker than the seal.
+const KNIT: Material = Material { kind: Kind::Weave, ..lit([0.055, 0.056, 0.060], 0.0, 0.9, 0.03) };
+/// An audio strap: white soft-touch.
+const AUDIO_STRAP: Material = lit([0.66, 0.66, 0.65], 0.0, 0.48, 0.04);
 
 /// A surface of `color`: how metallic, rough and reflective each kind is.
 pub fn surface(surface: Surface, color: [f32; 3]) -> Material {
@@ -132,7 +142,8 @@ pub fn surface(surface: Surface, color: [f32; 3]) -> Material {
         Surface::Plastic => (0.0, 0.45, 0.04),
         Surface::Fabric => (0.0, 0.95, 0.02),
     };
-    lit(color, metallic, roughness, reflectance)
+    let kind = if surface == Surface::Fabric { Kind::Weave } else { Kind::Lit };
+    Material { kind, ..lit(color, metallic, roughness, reflectance) }
 }
 
 /// The material for a part with `role` of a body finished as `finish`, when `live` is the screen
@@ -159,6 +170,9 @@ pub fn material(role: Role, live: Display, finish: &Finish) -> Material {
         Role::Gauge => GAUGE,
         Role::Window => WINDOW,
         Role::Detail => DETAIL,
+        Role::Seal => SEAL,
+        Role::Knit => KNIT,
+        Role::AudioStrap => AUDIO_STRAP,
     }
 }
 
@@ -248,6 +262,9 @@ mod tests {
             Role::Gauge,
             Role::Window,
             Role::Detail,
+            Role::Seal,
+            Role::Knit,
+            Role::AudioStrap,
         ] {
             assert!(!material(role, Display::Main, &F).live(), "{role:?}");
         }
@@ -270,7 +287,7 @@ mod tests {
         // for the aspect the body gives its glass.
         let src = include_str!("scene.wgsl");
         assert!(src.contains(&format!("const CLUSTER_ASPECT: f32 = {:?};", body::CLUSTER_ASPECT)), "the shader's aspect is the body's");
-        for kind in [Kind::Glow, Kind::Gauge, Kind::Sky, Kind::Grain] {
+        for kind in [Kind::Glow, Kind::Gauge, Kind::Sky, Kind::Grain, Kind::Weave] {
             assert!(src.contains(&format!("dr.base.a - {:.1}) < 0.5", kind.code())), "{kind:?} is shaded");
         }
     }
@@ -320,6 +337,11 @@ mod tests {
         assert_eq!(FLOOR.kind.code(), 2.0);
         assert_eq!((Kind::Lit.code(), Kind::Live.code(), Kind::Lens.code()), (0.0, 1.0, 3.0));
         assert_eq!((Kind::Glow.code(), Kind::Gauge.code(), Kind::Sky.code(), Kind::Grain.code()), (4.0, 5.0, 6.0, 7.0));
+        assert_eq!(Kind::Weave.code(), 8.0);
+        // A headset's fabric parts are knit; its audio straps are white and not metal.
+        let m = |role| material(role, Display::Main, &F);
+        assert_eq!([m(Role::Seal).kind, m(Role::Knit).kind, surface(Surface::Fabric, [0.1; 3]).kind], [Kind::Weave; 3]);
+        assert!(m(Role::AudioStrap).base[0] > 0.5 && m(Role::AudioStrap).metallic == 0.0);
         assert_eq!(material(Role::Camera, Display::Main, &F).kind, Kind::Lens);
     }
 }

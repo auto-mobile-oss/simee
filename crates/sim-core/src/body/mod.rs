@@ -39,6 +39,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 mod tv;
+mod vision;
 mod watch;
 
 use std::collections::HashMap;
@@ -483,7 +484,8 @@ impl Body {
     /// blocks (a car interior). A phone's Low differs only in corner points, which a software
     /// renderer doesn't need dropped.
     pub fn has_small_parts(&self) -> bool {
-        !self.rings.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail)
+        // The Vision Pro's crown, button, vents and Fit Dial, and its band's knit ribs.
+        !self.rings.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail) || vision::draws(self)
     }
 
     /// The rigid parts: a foldable's two panels, else the whole body.

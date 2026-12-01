@@ -44,6 +44,10 @@ icons! {
     GAUGE = "gauge", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 18a9 9 0 1 1 15 0"/><path d="m12 13 4-5"/><circle cx="12" cy="13" r="1.2" fill="currentColor"/></g>"#;
     SPEAKER_OFF = "speaker-off", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/></g>"#;
     RECORD = "record", r#"<g fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></g>"#;
+    // The record button (#1053): a filled dot, a stop square, and the ring's looping arrow.
+    RECORD_DOT = "record-dot", r#"<circle cx="12" cy="12" r="6.5" fill="currentColor"/>"#;
+    STOP = "stop", r#"<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/>"#;
+    RING = "ring", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5" stroke-dasharray="3 2.2"/><circle cx="12" cy="12" r="3" fill="currentColor"/></g>"#;
     BACK = "back", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m11 6-6 6 6 6"/></g>"#;
     RECENTS = "recents", r#"<rect x="5" y="5" width="14" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/>"#;
     ROTATE = "rotate", r#"<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.5"/><path d="M20 3.5v5h-5"/></g>"#;
@@ -118,6 +122,9 @@ pub static ALL: &[&Icon] = &[
     &FACE_ON,
     &FLIP,
     &ISLAND,
+    &RECORD_DOT,
+    &STOP,
+    &RING,
     &BACK,
     &RECENTS,
     &ROTATE,
