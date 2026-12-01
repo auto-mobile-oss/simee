@@ -40,6 +40,7 @@ mod contrast;
 mod duo;
 mod environment;
 pub use environment::Store as EnvironmentStore;
+pub use finish::Store as FinishStore;
 mod farm;
 mod finish;
 mod forward;

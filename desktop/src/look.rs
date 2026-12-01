@@ -21,6 +21,7 @@ use std::time::SystemTime;
 
 use rune::tok::{self, radius, type_};
 use rune::{Color, El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use sim_api::{EnvironmentStore, FinishStore};
 use sim_core::body::Body;
 use sim_core::environment::{self, Quality, Settings};
 use sim_core::finish::{self, Choice};
@@ -74,12 +75,12 @@ impl Look {
     }
 }
 
-fn finish_store() -> Option<finish::Store> {
-    sim_api::state_dir().map(|d| finish::Store::at(d.join("finish")))
+fn finish_store() -> Option<FinishStore> {
+    sim_api::state_dir().map(|d| FinishStore::at(d.join("finish")))
 }
 
-fn env_store() -> Option<environment::Store> {
-    sim_api::state_dir().map(|d| environment::Store::at(d.join("environment")))
+fn env_store() -> Option<EnvironmentStore> {
+    sim_api::state_dir().map(|d| EnvironmentStore::at(d.join("environment")))
 }
 
 /// The selected device's body in its chosen finish. The body itself with none chosen, or when its

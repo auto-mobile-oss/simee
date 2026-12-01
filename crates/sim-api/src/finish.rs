@@ -3,9 +3,14 @@
 //! `<state dir>/finish/<device>.json` (private files), which the desktop reads. It changes how the
 //! device is drawn, never the device or the frames `screenshot`, a stream or a recording return.
 
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::PathBuf;
+
 use serde_json::{Value, json};
 use sim_core::body;
-use sim_core::finish::{Choice, Store, swatches};
+use sim_core::finish::{Choice, swatches};
+use sim_core::hostfs::OpenOptionsExt as _;
 
 use crate::methods::Session;
 use crate::params::str_param;
@@ -14,6 +19,71 @@ pub const METHODS: &[&str] = &["device_finish"];
 
 pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
+}
+
+/// Where a device's choice is kept: `<dir>/<device>.json`, one private file each, read by the
+/// desktop and written by the API. Here and not in `sim-core`: that crate does no file I/O.
+#[derive(Clone, Debug)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn at(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into() }
+    }
+
+    fn file(&self, device: &str) -> Result<PathBuf, String> {
+        let ok = !device.is_empty()
+            && device.len() <= 128
+            && !device.starts_with('.')
+            && device.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !ok {
+            return Err(format!("`{device}` is not a device id"));
+        }
+        Ok(self.dir.join(format!("{device}.json")))
+    }
+
+    pub fn read(&self, device: &str) -> Result<Choice, String> {
+        let path = self.file(device)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                Choice::parse(v["finish"].as_str().unwrap_or_default())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Choice::Default),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Writes a private file by renaming a temporary one over it. Setting the default removes it.
+    pub fn write(&self, device: &str, choice: &Choice) -> Result<(), String> {
+        let path = self.file(device)?;
+        if *choice == Choice::Default {
+            return match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+                _ => Ok(()),
+            };
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let tmp = self.dir.join(format!(".{device}.{}.tmp", std::process::id()));
+        let json = serde_json::to_vec_pretty(&json!({"finish": choice.text()})).map_err(|e| e.to_string())?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        f.write_all(&json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        drop(f);
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// When the device's file last changed, for a cheap poll.
+    pub fn modified(&self, device: &str) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.file(device).ok()?).and_then(|m| m.modified()).ok()
+    }
 }
 
 fn store() -> Result<Store, String> {
@@ -67,6 +137,8 @@ fn hex([r, g, b]: [u8; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use sim_core::hostfs::PermissionsExt as _;
 
     fn temp(name: &str) -> Store {
         let dir = std::env::temp_dir().join(format!("simee-finish-api-{name}-{}", std::process::id()));
@@ -98,6 +170,22 @@ mod tests {
         assert!(e.contains("lavender"), "{e}");
         assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "#000000");
         run(&st, "../x", &json!({})).expect_err("device id");
+    }
+
+    #[test]
+    fn the_store_keeps_a_choice_privately_and_default_clears_it() {
+        let dir = std::env::temp_dir().join(format!("simee-finish-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let st = Store::at(&dir);
+        assert_eq!(st.read("A1").expect("none"), Choice::Default);
+        st.write("A1", &Choice::Custom([1, 2, 3])).expect("write");
+        assert_eq!(st.read("A1").expect("read"), Choice::Custom([1, 2, 3]));
+        #[cfg(unix)]
+        assert_eq!(std::fs::metadata(dir.join("A1.json")).expect("meta").permissions().mode() & 0o777, 0o600);
+        st.write("A1", &Choice::Default).expect("clear");
+        assert_eq!(st.read("A1").expect("cleared"), Choice::Default);
+        assert!(st.read("../x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
