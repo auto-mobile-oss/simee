@@ -1,6 +1,10 @@
 // simee's iOS camera shim, stage two (libsimee-camera-hooks.dylib, loaded by loader.c into user
-// apps): a back and a front camera for AVFoundation, fed live from simee's camera feed
-// (crates/sim-camera/src/feed.rs) over the Unix socket SIMEE_CAMERA_SOCKET names.
+// apps): a back and a front camera for AVFoundation, fed live from simee's camera feeds
+// (crates/sim-camera/src/feed.rs): the back camera over the Unix socket SIMEE_CAMERA_SOCKET names,
+// the front over SIMEE_CAMERA_SOCKET_FRONT's (#691; unset, the front reads the back's feed). A
+// camera whose variable is `none` isn't there. One connection reads the camera the running session
+// has open (the session started or reconfigured last): switching cameras reconnects to the other
+// feed.
 //
 // Frames come as IOSurfaces by default (feed protocol 2, #679): the shim checks a Mach name in to
 // the device's launchd_sim, sends it after its hello, and the feed sends each frame's surface to
@@ -47,9 +51,13 @@ static const mach_msg_id_t SCSurfaceMsgID = 0x53494d46; // "SIMF"
 extern mach_port_t bootstrap_port;
 kern_return_t bootstrap_check_in(mach_port_t bp, const char *name, mach_port_t *port);
 
-// The inbox the feed sends surfaces to (checked in once per process), and whether to ask for bytes.
-static mach_port_t SCInbox = MACH_PORT_NULL;
-static char SCInboxName[SCMaxName + 1];
+// The cameras: indexes into the per-camera state below.
+enum { SCBackCamera = 0, SCFrontCamera = 1, SCCameras = 2 };
+
+// Each camera's inbox the feed sends surfaces to (checked in once per process), so a frame the
+// other camera's feed sent late never reaches this one; and whether to ask for bytes.
+static mach_port_t SCInbox[SCCameras] = {MACH_PORT_NULL, MACH_PORT_NULL};
+static char SCInboxName[SCCameras][SCMaxName + 1];
 static BOOL SCBytesOnly;
 // Surfaces in a row this process couldn't use (no lookup, no pixel buffer) before it asks for
 // bytes instead. SIMEE_CAMERA_TEST_UNUSABLE_SURFACES=1 treats every surface as unusable, to test
@@ -57,8 +65,13 @@ static BOOL SCBytesOnly;
 enum { SCMaxUnusable = 5 };
 static BOOL SCTestUnusable;
 
-static char SCSocketPath[sizeof(((struct sockaddr_un *)0)->sun_path)];
+// Each camera's feed socket (empty: the device has no such camera).
+static char SCSocketPath[SCCameras][sizeof(((struct sockaddr_un *)0)->sun_path)];
 static uint32_t SCWantWidth, SCWantHeight, SCWantFps;
+// The camera the running sessions read (set by SCRetarget), and the one the reader's connection
+// reads now (the reader thread's own).
+static atomic_int SCActive;
+static int SCReading;
 
 // ---- Fake classes and keys ----
 static AVCaptureDevice *SCBack, *SCFront;
@@ -144,12 +157,18 @@ static BOOL SCVideo(AVMediaType media) { return [media isEqualToString:AVMediaTy
 static AVCaptureDevicePosition SCPositionOf(id device) {
     return (AVCaptureDevicePosition)[objc_getAssociatedObject(device, &SCPositionKey) integerValue];
 }
+// Either camera may be missing (its socket variable is `none`).
 static AVCaptureDevice *SCDeviceAt(AVCaptureDevicePosition position) {
     return position == AVCaptureDevicePositionFront ? SCFront : SCBack;
 }
 static NSArray *SCDevicesAt(AVCaptureDevicePosition position) {
-    if (position == AVCaptureDevicePositionUnspecified) return @[ SCBack, SCFront ];
-    return @[ SCDeviceAt(position) ];
+    NSMutableArray *devices = [NSMutableArray array];
+    if (SCBack && position != AVCaptureDevicePositionFront) [devices addObject:SCBack];
+    if (SCFront && position != AVCaptureDevicePositionBack) [devices addObject:SCFront];
+    return devices;
+}
+static int SCCameraOf(AVCaptureDevice *device) {
+    return SCPositionOf(device) == AVCaptureDevicePositionFront ? SCFrontCamera : SCBackCamera;
 }
 
 // ---- Frames as CGImages: the pixel buffer itself, locked until the image is freed ----
@@ -184,7 +203,7 @@ static CVPixelBufferRef SCCopyLatest(void) {
 @end
 @implementation AVCaptureDeviceInput (SimeeCamera)
 - (instancetype)sc_initWithDevice:(AVCaptureDevice *)device error:(NSError **)error {
-    if (device != SCBack && device != SCFront) return [self sc_initWithDevice:device error:error];
+    if (!device || (device != SCBack && device != SCFront)) return [self sc_initWithDevice:device error:error];
     self = (id)class_createInstance(SCInputClass, 0);
     if (error) *error = nil;
     SCStore(self, &SCDeviceKey, device);
@@ -224,10 +243,14 @@ static void SCInstallObjects(void) {
     SCReplace(device, @selector(setActiveVideoMaxFrameDuration:), ^(id o, CMTime t){});
     SCReplace(device, @selector(activeVideoMinFrameDuration), ^CMTime(id o) { return CMTimeMake(1, 30); });
     SCReplace(device, @selector(activeVideoMaxFrameDuration), ^CMTime(id o) { return CMTimeMake(1, 30); });
-    SCBack = (id)class_createInstance(device, 0);
-    SCStore(SCBack, &SCPositionKey, @(AVCaptureDevicePositionBack));
-    SCFront = (id)class_createInstance(device, 0);
-    SCStore(SCFront, &SCPositionKey, @(AVCaptureDevicePositionFront));
+    if (SCSocketPath[SCBackCamera][0]) {
+        SCBack = (id)class_createInstance(device, 0);
+        SCStore(SCBack, &SCPositionKey, @(AVCaptureDevicePositionBack));
+    }
+    if (SCSocketPath[SCFrontCamera][0]) {
+        SCFront = (id)class_createInstance(device, 0);
+        SCStore(SCFront, &SCPositionKey, @(AVCaptureDevicePositionFront));
+    }
 
     SCDiscoveryClass = SCSubclass(AVCaptureDeviceDiscoverySession.class, "SimeeCameraDiscovery");
     SCReplace(SCDiscoveryClass, @selector(devices), ^id(id o) { return SCDevicesAt(SCPositionOf(o)); });
@@ -312,7 +335,7 @@ static void SCInstallDiscovery(void) {
     Class cls = object_getClass(AVCaptureDevice.class);
     IMP fallback = class_getMethodImplementation(cls, @selector(defaultDeviceWithMediaType:));
     SCReplace(cls, @selector(defaultDeviceWithMediaType:), ^id(id o, AVMediaType media) {
-        return SCVideo(media) ? SCBack : ((id(*)(id, SEL, id))fallback)(o, @selector(defaultDeviceWithMediaType:), media);
+        return SCVideo(media) ? (SCBack ?: SCFront) : ((id(*)(id, SEL, id))fallback)(o, @selector(defaultDeviceWithMediaType:), media);
     });
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
@@ -530,8 +553,11 @@ static BOOL SCAnyRunning(void) {
     return any;
 }
 typedef enum { SCReadOK, SCReadIdle, SCReadFailed } SCReadResult;
-// Reads exactly `len` bytes. A receive timeout before the first byte, with no session running, is
-// SCReadIdle (time to disconnect); with sessions running it keeps waiting for the source.
+// Whether the running sessions moved to the other camera since this connection was made.
+static BOOL SCSwitched(void) { return atomic_load(&SCActive) != SCReading; }
+// Reads exactly `len` bytes. A receive timeout before the first byte, with no session running or
+// with the sessions on the other camera now, is SCReadIdle (time to disconnect); with sessions
+// running it keeps waiting for the source.
 static SCReadResult SCReadFull(int fd, void *buf, size_t len, BOOL frameStart) {
     size_t got = 0;
     while (got < len) {
@@ -539,7 +565,7 @@ static SCReadResult SCReadFull(int fd, void *buf, size_t len, BOOL frameStart) {
         if (n > 0) {
             got += (size_t)n;
         } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-            if (frameStart && got == 0 && !SCAnyRunning()) return SCReadIdle;
+            if (frameStart && got == 0 && (!SCAnyRunning() || SCSwitched())) return SCReadIdle;
         } else {
             return SCReadFailed;
         }
@@ -554,26 +580,46 @@ static void SCPut32(uint8_t *b, uint32_t v) {
 
 // A fresh name checked in to the device's launchd_sim, whose receive right is the inbox. A device
 // whose launchd refuses it gets bytes.
-static BOOL SCCheckIn(void) {
-    if (SCInbox != MACH_PORT_NULL) return YES;
-    snprintf(SCInboxName, sizeof SCInboxName, "dev.simee.camera.%d.%08x", getpid(), arc4random());
-    kern_return_t kr = bootstrap_check_in(bootstrap_port, SCInboxName, &SCInbox);
+static BOOL SCCheckIn(int camera) {
+    if (SCInbox[camera] != MACH_PORT_NULL) return YES;
+    snprintf(SCInboxName[camera], sizeof SCInboxName[camera], "dev.simee.camera.%d.%08x", getpid(), arc4random());
+    kern_return_t kr = bootstrap_check_in(bootstrap_port, SCInboxName[camera], &SCInbox[camera]);
     if (kr != KERN_SUCCESS) {
-        SCLog(@"can't check %s in (%d): reading the feed's frames as bytes", SCInboxName, kr);
-        SCInbox = MACH_PORT_NULL;
+        SCLog(@"can't check %s in (%d): reading the feed's frames as bytes", SCInboxName[camera], kr);
+        SCInbox[camera] = MACH_PORT_NULL;
         SCBytesOnly = YES;
         return NO;
     }
     return YES;
 }
 
-static int SCOpen(void) {
+// A surface frame as the feed sends it: its port, then the frame header; the kernel's audit
+// trailer says who sent it.
+typedef struct {
+    mach_msg_header_t header;
+    mach_msg_body_t body;
+    mach_msg_port_descriptor_t port;
+    uint8_t frame[SCHeaderLen];
+} SCSurfaceMessage;
+typedef struct {
+    SCSurfaceMessage message;
+    mach_msg_audit_trailer_t trailer;
+} SCSurfaceReceived;
+// Frees the surface frames queued in `inbox` (each holds its surface in use).
+static void SCDrain(mach_port_t inbox) {
+    for (;;) {
+        SCSurfaceReceived m;
+        if (mach_msg(&m.message.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, inbox, 0, MACH_PORT_NULL) != KERN_SUCCESS) break;
+        mach_msg_destroy(&m.message.header);
+    }
+}
+static int SCOpen(int camera) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     int on = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
-    strlcpy(addr.sun_path, SCSocketPath, sizeof addr.sun_path);
+    strlcpy(addr.sun_path, SCSocketPath[camera], sizeof addr.sun_path);
     if (connect(fd, (struct sockaddr *)&addr, sizeof addr) != 0) {
         close(fd);
         return -1;
@@ -583,11 +629,13 @@ static int SCOpen(void) {
     return fd;
 }
 
-// Connects and says hello: version 2 with the inbox's name, or 1. `transport` is how frames will
-// come and `feed` the serving process (surfaces are taken only from it).
-static int SCConnect(uint32_t *transport, pid_t *feed) {
-    BOOL surfaces = !SCBytesOnly && SCCheckIn();
-    int fd = SCOpen();
+// Connects to `camera`'s feed and says hello: version 2 with the inbox's name, or 1. `transport`
+// is how frames will come and `feed` the serving process (surfaces are taken only from it).
+static int SCConnect(int camera, uint32_t *transport, pid_t *feed) {
+    BOOL surfaces = !SCBytesOnly && SCCheckIn(camera);
+    // Frames a previous connection's feed sent after it ended are stale: drop them.
+    if (surfaces) SCDrain(SCInbox[camera]);
+    int fd = SCOpen(camera);
     if (fd < 0) return -1;
     // Surfaces are taken only from the feed's process: one we can't name gets bytes, never
     // surfaces from any sender.
@@ -608,9 +656,9 @@ static int SCConnect(uint32_t *transport, pid_t *feed) {
     SCPut32(hello + 12, SCWantHeight);
     SCPut32(hello + 16, SCWantFps);
     if (surfaces) {
-        size_t n = strlen(SCInboxName);
+        size_t n = strlen(SCInboxName[camera]);
         SCPut32(hello + len, (uint32_t)n);
-        memcpy(hello + len + 4, SCInboxName, n);
+        memcpy(hello + len + 4, SCInboxName[camera], n);
         len += 4 + n;
     }
     if (write(fd, hello, len) != (ssize_t)len) {
@@ -625,7 +673,7 @@ static int SCConnect(uint32_t *transport, pid_t *feed) {
         close(fd);
         SCLog(@"the feed speaks protocol 1 only: reading its frames as bytes");
         SCBytesOnly = YES;
-        return SCConnect(transport, feed);
+        return SCConnect(camera, transport, feed);
     }
     uint32_t chosen = SCU32(reply + 4);
     if (memcmp(reply, "SIMA", 4) != 0 || (chosen != SCTransportBytes && chosen != SCTransportSurfaces)) {
@@ -646,7 +694,7 @@ static SCEnd SCReadFrames(int fd) {
     SCEnd end = SCEndedWithoutFrames;
     for (;;) {
         // Checked at every frame, not only on a receive timeout: a live source never lets one fire.
-        if (!SCAnyRunning()) {
+        if (!SCAnyRunning() || SCSwitched()) {
             end = SCEndedIdle;
             break;
         }
@@ -715,18 +763,6 @@ static BOOL SCPeerClosed(int fd) {
     return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
 }
 
-// A surface frame as the feed sends it: its port, then the frame header; the kernel's audit
-// trailer says who sent it.
-typedef struct {
-    mach_msg_header_t header;
-    mach_msg_body_t body;
-    mach_msg_port_descriptor_t port;
-    uint8_t frame[SCHeaderLen];
-} SCSurfaceMessage;
-typedef struct {
-    SCSurfaceMessage message;
-    mach_msg_audit_trailer_t trailer;
-} SCSurfaceReceived;
 
 // One connection's frames as surfaces, until the feed goes away or no session runs.
 static SCEnd SCReadSurfaces(int fd, pid_t feed) {
@@ -735,13 +771,14 @@ static SCEnd SCReadSurfaces(int fd, pid_t feed) {
     SCEnd end = SCEndedWithoutFrames;
     const mach_msg_option_t receive = MACH_RCV_MSG | MACH_RCV_TIMEOUT | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
                                       MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
+    mach_port_t inbox = SCInbox[SCReading];
     for (;;) {
-        if (!SCAnyRunning()) {
+        if (!SCAnyRunning() || SCSwitched()) {
             end = SCEndedIdle;
             break;
         }
         SCSurfaceReceived m;
-        kern_return_t kr = mach_msg(&m.message.header, receive, 0, sizeof m, SCInbox, 500, MACH_PORT_NULL);
+        kern_return_t kr = mach_msg(&m.message.header, receive, 0, sizeof m, inbox, 500, MACH_PORT_NULL);
         if (kr == MACH_RCV_TIMED_OUT) {
             if (SCPeerClosed(fd)) break;
             continue;
@@ -792,11 +829,7 @@ static SCEnd SCReadSurfaces(int fd, pid_t feed) {
         CVPixelBufferRelease(pixels);
     }
     // Frames still queued hold their surfaces in use: free them.
-    for (;;) {
-        SCSurfaceReceived m;
-        if (mach_msg(&m.message.header, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, sizeof m, SCInbox, 0, MACH_PORT_NULL) != KERN_SUCCESS) break;
-        mach_msg_destroy(&m.message.header);
-    }
+    SCDrain(inbox);
     return end;
 }
 
@@ -811,7 +844,8 @@ static void *SCReaderThread(void *arg) {
         pthread_mutex_unlock(&SCLock);
         uint32_t transport = SCTransportBytes;
         pid_t feed = 0;
-        int fd = SCConnect(&transport, &feed);
+        SCReading = atomic_load(&SCActive);
+        int fd = SCConnect(SCReading, &transport, &feed);
         SCEnd end = SCEndedWithoutFrames;
         if (fd >= 0) {
             @autoreleasepool {
@@ -870,6 +904,32 @@ static void SCBindLayer(AVCaptureVideoPreviewLayer *layer, AVCaptureSession *ses
 }
 @end
 
+// Points the reader at the camera running `session` has open (its simee camera input): the
+// session started or reconfigured last wins, as only one camera runs at a time. A switch drops the
+// other camera's last frame, so a photo or preview never shows it, and the reader reconnects.
+static void SCRetarget(AVCaptureSession *session) {
+    SCSessionState *s = SCState(session);
+    AVCaptureDevice *device = nil;
+    @synchronized(s) {
+        if (!s.running) return;
+        for (id input in s.inputs) {
+            if ([input isKindOfClass:SCInputClass]) {
+                device = objc_getAssociatedObject(input, &SCDeviceKey);
+                break;
+            }
+        }
+    }
+    if (!device) return;
+    int camera = SCCameraOf(device);
+    if (atomic_exchange(&SCActive, camera) == camera) return;
+    SCLog(@"reading the %s camera", camera == SCFrontCamera ? "front" : "back");
+    pthread_mutex_lock(&SCLock);
+    CVPixelBufferRef old = SCLatest;
+    SCLatest = NULL;
+    pthread_cond_broadcast(&SCWake);
+    pthread_mutex_unlock(&SCLock);
+    if (old) CVPixelBufferRelease(old);
+}
 static void SCSetRunning(AVCaptureSession *session, BOOL running) {
     SCSessionState *s = SCState(session);
     NSArray *layers;
@@ -888,6 +948,7 @@ static void SCSetRunning(AVCaptureSession *session, BOOL running) {
     else [SCRunning removeObject:session];
     pthread_cond_broadcast(&SCWake);
     pthread_mutex_unlock(&SCLock);
+    if (running) SCRetarget(session);
     [session didChangeValueForKey:@"running"];
     NSNotificationName name = running ? AVCaptureSessionDidStartRunningNotification : AVCaptureSessionDidStopRunningNotification;
     [NSNotificationCenter.defaultCenter postNotificationName:name object:session];
@@ -902,11 +963,13 @@ static void SCSetRunning(AVCaptureSession *session, BOOL running) {
 static void SCInstallSession(void) {
     Class cls = AVCaptureSession.class;
     SCReplace(cls, @selector(canAddInput:), ^BOOL(id o, AVCaptureInput *input) { return input != nil; });
+    // A running session's camera switch (remove one input, add the other) moves the reader.
     SCReplace(cls, @selector(addInput:), ^(id o, AVCaptureInput *input) {
         SCSessionState *s = SCState(o);
         @synchronized(s) {
             if (input && ![s.inputs containsObject:input]) [s.inputs addObject:input];
         }
+        SCRetarget(o);
     });
     SCReplace(cls, @selector(removeInput:), ^(id o, AVCaptureInput *input) {
         SCSessionState *s = SCState(o);
@@ -1064,17 +1127,29 @@ static void SCParseSize(const char *text) {
     if (text && sscanf(text, "%ux%u@%u", &w, &h, &fps) >= 2) SCWantWidth = w, SCWantHeight = h, SCWantFps = fps;
 }
 
+// Sets `camera`'s feed socket from its variable's value: false when it has none (unset, empty or
+// `none`: the device has no such camera) or the path doesn't fit a Unix socket.
+static BOOL SCSetSocket(int camera, const char *socket) {
+    if (!socket || !*socket || strcmp(socket, "none") == 0) return NO;
+    if (strlen(socket) >= sizeof SCSocketPath[camera]) {
+        SCLog(@"%s is too long for a Unix socket path; no %s camera", socket, camera == SCFrontCamera ? "front" : "back");
+        return NO;
+    }
+    strlcpy(SCSocketPath[camera], socket, sizeof SCSocketPath[camera]);
+    return YES;
+}
+
 __attribute__((constructor)) static void SCActivate(void) {
     @autoreleasepool {
-        const char *socket = getenv("SIMEE_CAMERA_SOCKET");
-        if (!socket || !*socket) return;
+        const char *back = getenv("SIMEE_CAMERA_SOCKET"), *front = getenv("SIMEE_CAMERA_SOCKET_FRONT");
+        // No front variable (a launch that names one feed): the front camera reads the back's.
+        if (!front) front = back;
         NSString *bundle = NSBundle.mainBundle.bundleIdentifier;
         if (!bundle || [bundle hasPrefix:@"com.apple."]) return;
-        if (strlen(socket) >= sizeof SCSocketPath) {
-            SCLog(@"%s is too long for a Unix socket path; no camera", socket);
-            return;
-        }
-        strlcpy(SCSocketPath, socket, sizeof SCSocketPath);
+        BOOL hasBack = SCSetSocket(SCBackCamera, back), hasFront = SCSetSocket(SCFrontCamera, front);
+        if (!hasBack && !hasFront) return;
+        // A front camera alone: the reader starts on it.
+        atomic_store(&SCActive, hasBack ? SCBackCamera : SCFrontCamera);
         const char *protocol = getenv("SIMEE_CAMERA_PROTOCOL");
         SCBytesOnly = protocol && strcmp(protocol, "1") == 0;
         const char *unusable = getenv("SIMEE_CAMERA_TEST_UNUSABLE_SURFACES");
@@ -1091,6 +1166,6 @@ __attribute__((constructor)) static void SCActivate(void) {
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
         if (pthread_create(&thread, &attr, SCReaderThread, NULL) != 0) SCLog(@"can't start the feed thread");
         pthread_attr_destroy(&attr);
-        SCLog(@"active in %@: back and front cameras from %s", bundle, socket);
+        SCLog(@"active in %@: back camera from %s, front camera from %s", bundle, hasBack ? back : "(none)", hasFront ? front : "(none)");
     }
 }

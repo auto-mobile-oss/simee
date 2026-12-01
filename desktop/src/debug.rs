@@ -1951,7 +1951,7 @@ mod tests {
             ])),
             "camera_link" if p["source"] == "webcam:bad" => Err("no host camera matches `bad`".into()),
             "camera_link" => Ok(json!({
-                "device": p["device"], "applied": "live", "note": "back and front share one feed",
+                "device": p["device"], "applied": "live", "note": "apps already running get the camera when relaunched",
                 "links": [{"device": p["device"], "facing": p["facing"], "source": p["source"], "state": "linked"}]
             })),
             "camera_unlink" => Ok(json!({"device": p["device"], "unlinked": [p["facing"]], "applied": "live", "links": []})),
@@ -2007,7 +2007,7 @@ mod tests {
             Some("qr:hello"),
             "the link call's answer is what the pane shows"
         );
-        assert_eq!(d.camera.note.as_deref(), Some("back and front share one feed"));
+        assert_eq!(d.camera.note.as_deref(), Some("apps already running get the camera when relaunched"));
         assert_eq!(status.as_deref(), Some("camera: done"));
 
         d.perform("A1", DebugAction::Camera(Op::Unlink(Facing::Both)));

@@ -11,7 +11,7 @@ background is [research/audio-camera.md](research/audio-camera.md) §3.
 The camera feed (`feed`, #322; `ios_feed` is its old name) serves one device camera's linked
 source over a Unix socket: BGRA frames with size, frame number and link generation, paced by the
 source, one subscription per reader; `Feed::set_source` relinks live. Two readers speak it: the
-iOS simulator shim on `<data>/cam.sock` (see [ios.md "Camera"](ios.md#camera)), and emu's camera
+iOS simulator shim on `<data>/cam.sock` and `<data>/cam-front.sock` (see [ios.md "Camera"](ios.md#camera)), and emu's camera
 HAL through a `feed:<socket>` source, which is how an Android device gets another device's screen
 ([below](#another-devices-screen)). A source that fails (to open, or before its first frame) is
 tried again after 0.5 s, doubling to 8 s.
@@ -121,7 +121,7 @@ or a document that A shows (pairing and login flows, two-device tests). `crates/
 ```bash
 simee open-url <A> https://example.com/qr                  # iOS; on Android: adb -s <serial> shell am start -a android.intent.action.VIEW -d <url>
 simee serve &                                              # captures A and serves the feed
-simee camera link <B> --back device:<A>                    # Android: emu relinked to the feed; iOS: both cameras
+simee camera link <B> --back device:<A>                    # Android: emu relinked to the feed; iOS: the back camera's feed
 simee camera link <B> --back device:<A>:0,600,1080,1080    # just the code
 ```
 
@@ -333,12 +333,17 @@ the MCP server's `camera` toolset (docs/mcp.md):
 A simulator has no camera of its own: simee injects its capture shim (`shims/ios-camera`, see
 [ios.md "Camera"](ios.md#camera)) into the device's apps and feeds it from the linked source.
 
-- **One feed per device.** The shim's back and front cameras read one socket, so a link sets
-  both cameras (`--back` or `--front` alone links both, and `note` says so); `--camera-back` and
-  `--camera-front` on `boot` must give the same source. Unlinking one camera unlinks both.
-- **The server owns the feed.** A booted simulator's feed (`feed::Feed` on `<data>/cam.sock`)
-  runs inside the simee server (`simee serve`) for as long as it runs, one per device, and a
-  relink moves every connected app to the new source without a reconnect. A command that runs in
+- **One feed per camera** (#691). The back and front cameras link independently, as an AVD's
+  do: the back camera's feed is on `<data>/cam.sock`, the front's on `<data>/cam-front.sock`, and
+  `--back`, `--front` or both link those cameras alone; `--camera-back` and `--camera-front` on
+  `boot` may give different sources. The shim reads the feed of the camera an app has open, so
+  an app that switches cameras (a flip button swapping its session's input) reconnects to the
+  other camera's feed and shows its source. A camera with no link isn't there: the shim's
+  variable for it is `none`, and the app's discovery lists only the other camera. Unlinking one
+  camera leaves the other linked; unlinking the last takes the shim out.
+- **The server owns the feeds.** A booted simulator's feeds (`feed::Feed`, one per linked camera)
+  run inside the simee server (`simee serve`) for as long as it runs, and a relink moves every
+  connected app to the new source without a reconnect. A command that runs in
   its own process (`simee camera link` with no server running, or an MCP server) hands the call to
   a running server of the same build, or fails naming `simee serve` and saves nothing. Linking a
   shut-down simulator only saves the link, so it needs no server.
@@ -346,15 +351,16 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
   `$TMPDIR/simee-desktop.sock` (`/tmp/simee-desktop-<hash>.sock` when that path is too long for a
   socket), so a feed linked through it lives in the window. A command outside
   a server hands its call to `simee serve`, else to the desktop. A `simee serve` that finds the
-  device's `cam.sock` served by another process fails with "the simee desktop serves this device's
+  camera's socket served by another process fails with "the simee desktop serves this device's
   camera: change it there, or quit it"; its `camera unlink` asks the desktop to unlink (stopping
   its feed) or fails with the same words and changes nothing. The desktop and `simee serve` are
   different executables, so they reach each other by a peer handshake (the same build, a server
   on a socket this user owns) rather than the CLI's same-executable one; a forwarded call is
   never forwarded again, and a process never calls the socket it serves on itself. Quitting the
-  window stops its feeds and removes their `cam.sock`.
+  window stops its feeds and removes their sockets.
 - **Injection** is device-wide: `launchctl setenv DYLD_INSERT_LIBRARIES <shim> SIMEE_CAMERA_SOCKET
-  <socket>` in the device's launchd, joined with `:` to a library already inserted (the network
+  <back socket> SIMEE_CAMERA_SOCKET_FRONT <front socket>` (`none` for a camera with no link) in
+  the device's launchd, joined with `:` to a library already inserted (the network
   shaper's), and taken out again on unlink. Apps started afterwards get the camera; apps that were
   already running need a relaunch (`simee terminate`, then `simee launch`), and the first link's
   `note` says so. An app still needs its camera permission: `simee privacy <udid> grant camera
@@ -379,8 +385,8 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
   outside simee also keeps its feed thread in the server until the device is linked again.
 - **Saved** like Android's, in the simulator's data directory (`<data>/simee/cameras.ini`; an
   erase removes it). A boot through simee (`simee boot`, the `boot` method) reapplies the saved
-  link: on a server it starts the feed and injects the shim; elsewhere it hands the link to a
-  running server. A shutdown, erase or delete through simee stops the feed.
+  links: on a server it starts their feeds and injects the shim; elsewhere it hands the links to a
+  running server. A shutdown, erase or delete through simee stops the feeds.
 - **States:** `linked` (served as saved), `relinked` (the feed serves something else; `live` says
   what), `shim missing` (a feed serves it, but `network_shape` or `network_clear` replaced the
   device's `DYLD_INSERT_LIBRARIES`: link again), `saved` (shut down; or booted with no feed in this server, after a boot outside simee or a
@@ -392,8 +398,8 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
 simee serve &                                   # owns the feeds
 shims/ios-camera/build.sh                       # once: target/ios-camera/libsimee-camera.dylib
 simee privacy <udid> grant camera <bundle id>
-simee camera link <udid> qr:hello               # both cameras; relaunch running apps
-simee camera link <udid> pattern:testcard       # live: no relaunch
+simee camera link <udid> --both qr:hello        # both cameras; relaunch running apps
+simee camera link <udid> --front pattern:testcard  # the front camera alone; the back keeps qr:hello
 simee boot <udid> --camera-back solid:orange    # saved, then applied at the boot
 simee camera unlink <udid>
 ```
@@ -576,8 +582,8 @@ Camera links (#323):
 - iOS: `help` and docs/api.md still list `camera_link`, `camera_unlink` and `camera_links` as
   Android methods (the method table changes after #266). A server doesn't serve the feeds of
   simulators booted before it started (or booted outside simee) until they are linked again;
-  `boot_many` doesn't reapply saved links; separate back and front sources need a shim with one
-  socket per camera. Not yet run on a device: the checks are in docs/ios.md "Camera".
+  `boot_many` doesn't reapply saved links. Two sessions running at once on different cameras (multi-camera capture) both get the
+  camera started or reconfigured last: the shim reads one feed at a time.
 - `fps` and `size` on `camera_link`: an Android guest picks its camera's size itself (from the
   sizes `list` offers) and its rate, so they are not taken yet.
 - The source list as an MCP resource: the `camera_sources` tool only.
