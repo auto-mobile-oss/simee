@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use sim_core::clock::{ClockMap, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_core::recording::events::Event;
+use sim_core::recording::feed::gap_warning;
 use sim_core::recording::track::{DiskSink, TrackSink, append_row};
 use sim_core::recording::{EventsTrack, NetworkTrack, RecordingStore, State, Transcode, Video, VideoState};
 use sim_encode::hub::{RecvError, Subscription};
@@ -42,6 +43,8 @@ pub(super) struct Progress {
     pub end_ns: u64,
     /// Units the shared encoder dropped from this take's queue.
     pub dropped: u64,
+    /// Flows meant for this take that never reached it.
+    pub flows_dropped: u64,
     pub markers: u64,
     pub warnings: Vec<String>,
     /// Why the take ended early, when it did.
@@ -216,6 +219,15 @@ impl Take {
     /// Whether `token` is the one `record_start` answered with.
     pub fn token_matches(&self, token: &str) -> bool {
         same_token(&self.token, token)
+    }
+
+    /// Counts `n` flows lost on the way here; the warning (`gap:network`) says how many so far.
+    pub fn lose_flows(&self, n: u64) {
+        let mut p = self.progress();
+        p.flows_dropped += n;
+        let warning = format!("{} ({} flows lost)", gap_warning("network"), p.flows_dropped);
+        p.warnings.retain(|w| !w.starts_with(&gap_warning("network")));
+        p.warnings.push(warning);
     }
 
     pub fn warn(&self, warning: String) {
@@ -576,9 +588,9 @@ impl Take {
             map.add_snapshot(Snapshot { mono_ns: mono, unix_ns: unix });
             map.snapshots.clone()
         };
-        let (warnings, bytes, markers) = {
+        let (warnings, bytes, markers, flows_dropped) = {
             let p = self.progress();
-            (p.warnings.clone(), p.bytes, p.markers)
+            (p.warnings.clone(), p.bytes, p.markers, p.flows_dropped)
         };
         let failed = self.progress().error.is_some();
         let done = self.update(|m| {
@@ -593,6 +605,11 @@ impl Take {
             m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
             if let (Some((lines, _)), Some(track)) = (flows, m.tracks.network.as_mut()) {
                 track.count = lines;
+            }
+            if flows_dropped > 0 {
+                let track =
+                    m.tracks.network.get_or_insert_with(|| NetworkTrack { file: "network/flows.jsonl".into(), ..NetworkTrack::default() });
+                track.dropped = flows_dropped;
             }
             m.clock.snapshots = snapshots;
             for w in warnings {
