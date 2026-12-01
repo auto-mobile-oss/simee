@@ -822,6 +822,7 @@ mod tests {
         assert_eq!(network_poll(&fake, "phone", Some(3)), Some((5, true)));
         fake.answer("network_flows", Ok(json!([])));
         assert_eq!(network_poll(&fake, "phone", None), Some((0, false)));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5}])));
         assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
         fake.answer("network_flows", Err("no shaping proxy for this device".into()));
         assert_eq!(network_poll(&fake, "phone", Some(5)), None);
