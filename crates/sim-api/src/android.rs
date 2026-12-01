@@ -1226,10 +1226,15 @@ mod tests {
         let pcm = sim_core::wav::parse(&std::fs::read(&path).expect("kept")).expect("a WAV");
         assert_eq!(pcm.frames(), 24_000);
 
-        // Refused before the console: a host mute, a path the console would split, an unknown id.
+        // Refused before the console: a relative path, a file that exists, a host mute, a path the console would split, an unknown id.
         let before = emulator.console.lock().expect("console").len();
         let err = run(&mut s, "audio_capture_start", json!({"mute": true})).expect_err("no host mute");
         assert!(err.contains("`mute` isn't available on Android"), "{err}");
+        let err = run(&mut s, "audio_capture_start", json!({"path": "tone.wav"})).expect_err("relative");
+        assert!(err.contains("must be absolute"), "{err}");
+        let err = run(&mut s, "audio_capture_start", json!({"path": path})).expect_err("exists");
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&path).expect("untouched").len(), 96_044, "the existing file is not truncated");
         let err = run(&mut s, "audio_capture_start", json!({"path": "/tmp/a b.wav"})).expect_err("whitespace");
         assert!(err.contains("whitespace"), "{err}");
         assert_eq!(emulator.console.lock().expect("console").len(), before, "nothing sent");
@@ -1314,12 +1319,16 @@ mod tests {
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 60})), Ok(Value::Null));
         assert_eq!(
             adb.calls(),
-            ["shell cmd media_session volume --stream 3 --get", "shell cmd media_session volume --stream 3 --set 15 --get"]
+            [
+                "shell cmd media_session volume --stream 3 --get",
+                "shell cmd media_session volume --stream 3 --set 15 --get",
+                "shell rm -f /data/local/tmp/simee-media-mute"
+            ]
         );
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["volume"], json!(60));
         // As on iOS, a level over 100 is 100: the stream's top index.
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 150})), Ok(Value::Null));
-        assert!(adb.calls().last().is_some_and(|c| c.ends_with("--set 25 --get")), "{:?}", adb.calls());
+        assert!(adb.calls().iter().any(|c| c.ends_with("--set 25 --get")), "{:?}", adb.calls());
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 0})), Ok(Value::Null));
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["streams"][2]["volume"], json!(0));
         let before = adb.calls().len();
@@ -1341,6 +1350,7 @@ mod tests {
                 "shell media volume --stream 3 --get",
                 "shell cmd media_session volume --stream 3 --set 25 --get",
                 "shell media volume --stream 3 --set 25 --get",
+                "shell rm -f /data/local/tmp/simee-media-mute",
             ]
         );
         std::fs::remove_dir_all(root).ok();
@@ -1368,7 +1378,11 @@ mod tests {
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 40})), Ok(Value::Null));
         assert_eq!(
             adb.calls()[1..],
-            ["shell cmd media_session volume --stream 3 --set 10 --get", "shell su 0 cmd media_session volume --stream 3 --set 10 --get"]
+            [
+                "shell cmd media_session volume --stream 3 --set 10 --get",
+                "shell su 0 cmd media_session volume --stream 3 --set 10 --get",
+                "shell rm -f /data/local/tmp/simee-media-mute"
+            ]
         );
         let before = adb.calls().len();
         assert_eq!(run(&mut s, "audio_mute", json!({"on": true})), Ok(json!({"muted": true})));
@@ -1390,6 +1404,11 @@ mod tests {
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 0})), Ok(Value::Null));
         assert_eq!(run(&mut s, "audio_mute", json!({"on": false})), Ok(json!({"muted": false})));
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["volume"], json!(52));
+        // A volume set while muted forgets the kept index: the unmute doesn't restore a stale one.
+        assert_eq!(run(&mut s, "audio_volume", json!({"level": 40})), Ok(Value::Null));
+        assert_eq!(run(&mut s, "audio_mute", json!({"on": true})), Ok(json!({"muted": true})));
+        assert_eq!(run(&mut s, "audio_volume", json!({"level": 80})), Ok(Value::Null));
+        assert!(adb.calls().iter().any(|c| c == "shell rm -f /data/local/tmp/simee-media-mute"), "{:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -96,9 +96,14 @@ impl Adb {
 
     /// Sets the media stream's volume to `level` (0 to 100, more is 100) of its range; returns the
     /// volume it then has.
+    ///
+    /// A set also forgets the index a pre-API-35 mute kept: the unmute would otherwise restore it
+    /// over the level just set.
     pub fn set_media_volume(&self, level: u8) -> Result<Volume, String> {
         let now = self.media_volume()?;
-        self.set_media_index(index_for(level, now.min, now.max))
+        let volume = self.set_media_index(index_for(level, now.min, now.max))?;
+        self.shell(&format!("rm -f {KEPT_INDEX}"), self.deadlines.query)?;
+        Ok(volume)
     }
 
     /// Sets the media stream's index, as the shell, then as root when the shell's set didn't
@@ -276,6 +281,18 @@ pub const CAPTURE_ID_PREFIX: &str = "android-";
 
 const CAPTURE_RECORD: &str = "audio-capture";
 
+/// The most of a capture's file that is read and measured (60 s of 48 kHz stereo s16 is
+/// 11.5 MB, so this is about 87 s): a longer capture is measured over its first stretch.
+const MAX_ANALYSED_BYTES: u64 = 16 << 20;
+
+/// The first `cap` bytes of a file.
+fn read_capped(path: &std::path::Path, cap: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(cap).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 impl crate::Device {
     /// Starts capturing what the guest plays (emu's `audio capture start`, a WAV) into `path`
     /// (absolute; it must not exist as a directory, and no whitespace: the console splits on it),
@@ -285,7 +302,8 @@ impl crate::Device {
         let port = self.running_simee("audio capture")?.console_port;
         let dir = self.state_dir().ok_or_else(|| format!("{}: its config can't be read", self.info.name))?;
         let file = match path {
-            Some(p) => CaptureFile { path: std::path::absolute(p).map_err(|e| format!("{}: {e}", p.display()))?, keep: true },
+            Some(p) if !p.is_absolute() => return Err(format!("{}: the capture path must be absolute", p.display())),
+            Some(p) => CaptureFile { path: p.to_path_buf(), keep: true },
             None => CaptureFile { path: dir.join(format!("capture-{}.wav", std::process::id())), keep: false },
         };
         let text = file.path.to_str().ok_or_else(|| format!("{}: not UTF-8", file.path.display()))?;
@@ -294,6 +312,15 @@ impl crate::Device {
         }
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let record = dir.join(CAPTURE_RECORD);
+        if file.keep {
+            // emu creates the file exclusively; say so before the console does.
+            if file.path.symlink_metadata().is_ok() {
+                return Err(format!("{}: already exists; a capture never overwrites a file", file.path.display()));
+            }
+        } else if !record.exists() {
+            // A stale file of simee's own (a reused pid) would make emu's exclusive create fail.
+            let _ = std::fs::remove_file(&file.path);
+        }
         crate::console::send(port, &[format!("audio capture start {text} wav")]).map_err(|e| {
             if e.contains("already capturing") {
                 format!("{} is already capturing: stop that capture first ({e})", self.info.name)
@@ -322,9 +349,13 @@ impl crate::Device {
         let kept = std::fs::read_to_string(&record).unwrap_or_default();
         let _ = std::fs::remove_file(&record);
         let mut kept = kept.lines();
-        let path = kept.next().filter(|p| !p.is_empty()).ok_or("the capture's record is gone: was it started by simee?")?;
+        let Some(path) = kept.next().filter(|p| !p.is_empty()) else {
+            // No record: still remove the file simee would have chosen for this process.
+            let _ = std::fs::remove_file(dir.join(format!("capture-{}.wav", std::process::id())));
+            return Err("the capture's record is gone: was it started by simee?".into());
+        };
         let file = CaptureFile { path: path.into(), keep: kept.next() != Some("remove") };
-        let bytes = std::fs::read(&file.path).map_err(|e| format!("{}: {e}", file.path.display()));
+        let bytes = read_capped(&file.path, MAX_ANALYSED_BYTES).map_err(|e| format!("{}: {e}", file.path.display()));
         if !file.keep {
             let _ = std::fs::remove_file(&file.path);
         }

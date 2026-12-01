@@ -556,7 +556,9 @@ fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
                         Sink::Stream(Box::new(s))
                     })
                 } else {
-                    std::fs::File::create(path).map(|f| Sink::Seekable(Box::new(f)))
+                    // Owner-only, and never an existing file: a capture must not truncate a disk image.
+                    use sim_core::hostfs::OpenOptionsExt as _;
+                    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map(|f| Sink::Seekable(Box::new(f)))
                 };
                 sink.map_err(|e| format!("cannot open {path}: {e}"))
             };
@@ -1338,12 +1340,14 @@ mod tests {
         let info = console(FormFactor::Phone);
         let usage = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status";
         let path = std::env::temp_dir().join(format!("emu-audio-capture-{}.wav", std::process::id()));
+        let _ = std::fs::remove_file(&path);
         let start = format!("audio capture start {}", path.display());
         assert_eq!(run(&info, &start), "KO: this device has no sound card to capture");
         info.audio.set_card(true);
         assert_eq!(run(&info, "audio capture stop"), "KO: no capture is running");
         assert!(run(&info, "audio capture status").starts_with("capture: stopped\r\nformat: unknown"));
         for round in 0..2 {
+            let _ = std::fs::remove_file(&path);
             assert_eq!(run(&info, &start), "OK", "round {round}");
             assert!(run(&info, &start).starts_with("KO: already capturing"));
             assert!(run(&info, "audio capture status").starts_with("capture: running\r\n"));
@@ -1374,6 +1378,17 @@ mod tests {
             assert_eq!(wav.len(), 44 + 4, "the first capture's samples survived the refused start");
             let _ = std::fs::remove_file(&path);
         }
+        // Owner-only, and an existing file is refused rather than truncated.
+        assert_eq!(run(&info, &start), "OK");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&path).expect("file").permissions().mode() & 0o777, 0o600);
+        }
+        run(&info, "audio capture stop");
+        assert!(run(&info, &start).starts_with("KO: cannot open "), "an existing file is refused");
+        assert!(path.exists());
+        let _ = std::fs::remove_file(&path);
         assert!(run(&info, "audio capture start /nonexistent-dir/x.wav").starts_with("KO: cannot open /nonexistent-dir/x.wav: "));
         assert_eq!(run(&info, "audio capture start x.wav mp3"), usage);
         assert_eq!(run(&info, "audio"), usage);

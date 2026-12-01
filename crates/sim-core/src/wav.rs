@@ -125,7 +125,7 @@ pub fn peak_frequency(samples: &[f32], rate: u32) -> Option<f64> {
     // The loudest window: a capture often starts and ends with silence the guest queued.
     let step = (n / 2).max(1);
     let energy = |at: usize| samples[at..at + n].iter().map(|&s| f64::from(s) * f64::from(s)).sum::<f64>();
-    let start = (0..=samples.len() - n).step_by(step).max_by(|&a, &b| energy(a).total_cmp(&energy(b)))?;
+    let start = (0..=samples.len() - n).step_by(step).map(|at| (at, energy(at))).max_by(|a, b| a.1.total_cmp(&b.1))?.0;
     let mut re: Vec<f64> = samples[start..start + n]
         .iter()
         .enumerate()
