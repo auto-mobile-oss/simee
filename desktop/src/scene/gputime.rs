@@ -26,6 +26,8 @@ enum State {
 struct Slot {
     buffer: wgpu::Buffer,
     state: State,
+    /// The quality generation the slot's pass was recorded under.
+    epoch: u32,
     ready: Arc<AtomicBool>,
 }
 
@@ -70,6 +72,7 @@ impl GpuTimer {
                 .map(|_| Slot {
                     buffer: buffer("simee scene timestamps readback", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST),
                     state: State::Free,
+                    epoch: 0,
                     ready: Arc::new(AtomicBool::new(false)),
                 })
                 .collect(),
@@ -78,8 +81,8 @@ impl GpuTimer {
         })
     }
 
-    /// Frame start: maps what the last frames copied, and returns the finished pass times (ms).
-    pub fn collect(&mut self, device: &wgpu::Device) -> Vec<f32> {
+    /// Frame start: maps what the last frames copied, and returns the finished pass times (ms), each with the generation it was recorded under.
+    pub fn collect(&mut self, device: &wgpu::Device) -> Vec<(f32, u32)> {
         for s in &mut self.slots {
             if s.state == State::Recorded {
                 s.ready.store(false, Ordering::Release);
@@ -96,7 +99,7 @@ impl GpuTimer {
                 {
                     if let Ok(data) = s.buffer.slice(..).get_mapped_range() {
                         let tick = |i: usize| u64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap_or([0; 8]));
-                        out.extend(elapsed_ms(tick(0), tick(1), self.period));
+                        out.extend(elapsed_ms(tick(0), tick(1), self.period).map(|ms| (ms, s.epoch)));
                     }
                 }
                 s.buffer.unmap();
@@ -117,11 +120,13 @@ impl GpuTimer {
         })
     }
 
-    /// After the pass ends: resolves its two timestamps and copies them into the slot.
-    pub fn finish(&mut self, encoder: &mut wgpu::CommandEncoder) {
+    /// After the pass ends: resolves its two timestamps and copies them into the slot, tagged
+    /// with the quality generation (`environment::epoch`) the pass drew under.
+    pub fn finish(&mut self, encoder: &mut wgpu::CommandEncoder, epoch: u32) {
         let Some(i) = self.current.take() else { return };
         encoder.resolve_query_set(&self.queries, 0..2, &self.resolve, 0);
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.slots[i].buffer, 0, 16);
+        self.slots[i].epoch = epoch;
         self.slots[i].state = State::Recorded;
     }
 }

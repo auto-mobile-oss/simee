@@ -413,8 +413,8 @@ viewer silhouette, no lamps and no rain. `medium` adds the ground, the rough gla
 sky, the viewer, lamps and drops on the glass; `high` makes the drops slide and adds the sun's
 scatter halo (#1480): dirt, the coating and the pane's micro-roughness send a small share of the sun
 into a wide tail that the Gaussian lobe can't draw, so on `high` the glare lifts the blacks around
-the glint, in daylight too (medium and high differ by 0.004 of the picture's mean channel value in
-the `environment-medium` and `environment-glare` snapshots, which a test pins). The Fresnel term is
+the glint, in daylight too (a test checks that medium and high differ in the
+`environment-medium` and `environment-glare` snapshots). The Fresnel term is
 Schlick's with the fifth power by multiplication, and the sun's lobe is skipped past 40 σ² (about
 e⁻²⁰ of it), at every level. The governor (`sim_core::environment::Governor`) steps down at once
 when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10% slack, since a

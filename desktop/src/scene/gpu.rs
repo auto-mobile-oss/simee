@@ -1107,8 +1107,8 @@ impl Gpu {
         }
         let mut timer = if env.is_some() { self.timer.take() } else { None };
         if let Some(t) = timer.as_mut() {
-            for ms in t.collect(device) {
-                super::environment::gpu_sample(ms);
+            for (ms, epoch) in t.collect(device) {
+                super::environment::gpu_sample(ms, epoch);
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1167,7 +1167,7 @@ impl Gpu {
         pass.draw_indexed(mesh.floor..mesh.floor + 6, 0, 0..1);
         drop(pass);
         if let Some(mut t) = timer {
-            t.finish(encoder);
+            t.finish(encoder, super::environment::epoch());
             self.timer = Some(t);
         }
         self.ready = true;

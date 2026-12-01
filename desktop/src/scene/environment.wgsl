@@ -50,7 +50,7 @@ const HALO_WIDTH: f32 = 0.16;
 const HALO_SHARE: f32 = 0.0035;
 fn sun_halo(ang2: f32, rough: f32) -> f32 {
     let x = 1.0 + ang2 / (HALO_WIDTH * HALO_WIDTH);
-    return HALO_SHARE * (1.0 + 8.0 * rough) / (TAU * 0.5 * HALO_WIDTH * HALO_WIDTH * x * sqrt(x));
+    return HALO_SHARE * (1.0 + 8.0 * rough) / (TAU * HALO_WIDTH * HALO_WIDTH * x * sqrt(x));
 }
 
 // A source of angular sigma `sigma` seen through a glass blurring by `blur`, `ang2` (squared
