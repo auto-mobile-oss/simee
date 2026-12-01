@@ -53,18 +53,59 @@ fn open(device: &DeviceSpec, spec: FrameSpec) -> Result<Box<dyn Source>> {
     Ok(Box::new(DeviceSource::new(&device.device, device.region, screen).reading(reader)))
 }
 
-/// What a saved `device:` name opens: `kind` when it has one, else an AVD when one has that name
-/// (never for `booted`), else a simulator.
-fn plan(kind: Option<DeviceKind>, name: &str, has_avd: impl Fn(&str) -> bool) -> DeviceKind {
-    kind.unwrap_or(if !name.eq_ignore_ascii_case("booted") && has_avd(name) { DeviceKind::Android } else { DeviceKind::Ios })
+/// A `device:` name's kind and name as they are judged and opened everywhere (`describe`, the MCP
+/// policy, `start`). A bare string with a simulator UDID's shape is a simulator: #1268 saved such
+/// links with no kind, so one whose simulator was since deleted must not open an AVD created
+/// under that string (an AVD wanted by such a name is written `android:<id>`).
+pub fn source_kind(device: &str) -> (Option<DeviceKind>, &str) {
+    let (kind, name) = split_kind(device);
+    (kind.or_else(|| sim_core::device::is_udid(name).then_some(DeviceKind::Ios)), name)
+}
+
+/// What a saved `device:` name opens: `kind` when it has one, else (never for `booted`) an AVD when
+/// one has that name and no simulator answers too; both answering is an error, since either could
+/// be the one meant (`describe` refuses to link it; this refuses a link saved before it did).
+/// `has_ios` is asked only then.
+#[cfg(unix)]
+fn plan(
+    kind: Option<DeviceKind>,
+    name: &str,
+    has_avd: impl Fn(&str) -> bool,
+    has_ios: impl FnOnce() -> bool,
+) -> std::result::Result<DeviceKind, String> {
+    if let Some(kind) = kind {
+        return Ok(kind);
+    }
+    if name.eq_ignore_ascii_case("booted") || !has_avd(name) {
+        return Ok(DeviceKind::Ios);
+    }
+    if has_ios() {
+        return Err(format!(
+            "both an AVD and an iOS simulator answer to {name:?}; link it again as device:android:{name} or device:ios:{name}"
+        ));
+    }
+    Ok(DeviceKind::Android)
+}
+
+/// Whether a simulator answers to `name` (never on a host without the simulator service).
+#[cfg(target_os = "macos")]
+fn ios_has(name: &str) -> bool {
+    matches!(ios_describe(name), Ok(Some(_)))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn ios_has(_name: &str) -> bool {
+    false
 }
 
 #[cfg(unix)]
 fn start(device: &DeviceSpec, screen: Arc<Screen>, spec: FrameSpec) -> Result<sim_camera::device::Reader> {
-    let (kind, name) = split_kind(&device.device);
+    let (kind, name) = source_kind(&device.device);
     let env = sim_android::Env::from_env();
-    if plan(kind, name, |n| env.has_avd(n)) == DeviceKind::Ios {
-        return ios(name, screen, spec);
+    let kind =
+        plan(kind, name, |n| env.has_avd(n), || ios_has(name)).map_err(|e| Error::Invalid(format!("device:{}: {e}", device.device)))?;
+    if kind == DeviceKind::Ios {
+        return ios(name, device.device.starts_with("ios:"), screen, spec);
     }
     if !env.has_avd(name) {
         return Err(Error::Missing(format!("{}: no AVD is named {name:?}", device.device)));
@@ -88,15 +129,18 @@ fn lcd<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Option<(u32, u32)> {
 }
 
 #[cfg(target_os = "macos")]
-fn ios(name: &str, screen: Arc<Screen>, spec: FrameSpec) -> Result<sim_camera::device::Reader> {
+fn ios(name: &str, _saved_kind: bool, screen: Arc<Screen>, spec: FrameSpec) -> Result<sim_camera::device::Reader> {
     Ok(Box::new(ios::Reader::start(name, screen, spec)?))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn ios(name: &str, _screen: Arc<Screen>, _spec: FrameSpec) -> Result<sim_camera::device::Reader> {
-    Err(Error::Unsupported(format!(
-        "device:{name}: no AVD is named {name:?}, and an iOS simulator's screen as a camera source needs macOS"
-    )))
+fn ios(name: &str, saved_kind: bool, _screen: Arc<Screen>, _spec: FrameSpec) -> Result<sim_camera::device::Reader> {
+    // A link saved as a simulator never looked for an AVD, so its error doesn't mention one.
+    Err(Error::Unsupported(if saved_kind {
+        format!("device:{name}: an iOS simulator's screen as a camera source needs macOS")
+    } else {
+        format!("device:{name}: no AVD is named {name:?}, and an iOS simulator's screen as a camera source needs macOS")
+    }))
 }
 
 /// A `device:` source's device as `camera_link` checks it: the names it goes by, the first being
@@ -114,7 +158,7 @@ pub(crate) struct SourceDevice {
 /// A query with a kind (`android:`, `ios:`) looks only among that kind's devices; without one, an
 /// AVD and a simulator both answering to it is an error, since either could be the one meant.
 pub(crate) fn describe(query: &str) -> std::result::Result<Option<SourceDevice>, String> {
-    let (kind, name) = split_kind(query);
+    let (kind, name) = source_kind(query);
     let booted = name.eq_ignore_ascii_case("booted");
     let avd = avd_screen(kind, name, booted);
     let ios = if kind == Some(DeviceKind::Android) { None } else { ios_describe(name)? };
@@ -476,7 +520,7 @@ mod tests {
     use sim_camera::{Error, FrameSpec};
     use sim_core::stream::FrameHeader;
 
-    use super::{DeviceKind, SourceDevice, android, classify, plan};
+    use super::{DeviceKind, SourceDevice, android, classify, plan, source_kind};
 
     fn sim(udid: &str, name: &str) -> Option<SourceDevice> {
         Some(SourceDevice { names: vec![udid.into(), name.into()], screen: None })
@@ -493,7 +537,7 @@ mod tests {
         let saved = &found.names[0];
         let again = classify(Some(DeviceKind::Ios), "UDID-A", false, None, sim("UDID-A", "iPhone")).expect("found").expect("device");
         assert_eq!(&again.names[0], saved);
-        assert_eq!(plan(Some(DeviceKind::Ios), "UDID-A", |_| true), DeviceKind::Ios);
+        assert_eq!(plan(Some(DeviceKind::Ios), "UDID-A", |_| true, || false), Ok(DeviceKind::Ios));
     }
 
     /// An AVD named after a simulator's UDID: linking the bare string is refused (the policy
@@ -514,15 +558,78 @@ mod tests {
 
     /// A link saved as a simulator never opens an AVD created later under its UDID (the simulator
     /// was deleted); a link saved before kinds existed keeps opening by the one precedence, AVD first.
+    /// A real AVD directory named like a simulator's UDID, and one named `emulator-5554`: the kind a
+    /// link was saved with decides what opens, and a bare name both kinds answer to is refused.
+    #[test]
+    fn a_real_avd_directory_is_opened_only_as_the_kind_the_link_says() {
+        const UDID: &str = "0000AAAA-1111-4222-8333-444455556666";
+        let root = PathBuf::from("/tmp").join(format!("sa-camplan-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        let home = root.join("avd");
+        for name in [UDID, "Twin", "emulator-5554"] {
+            let dir = home.join(format!("{name}.avd"));
+            std::fs::create_dir_all(&dir).expect("avd dir");
+            std::fs::write(home.join(format!("{name}.ini")), format!("path={}\n", dir.display())).expect("pointer");
+        }
+        let env = sim_android::Env { sdk_root: None, avd_home: home };
+        let plan_of = |saved: &str, ios: bool| {
+            let (kind, name) = source_kind(saved);
+            plan(kind, name, |n| env.has_avd(n), move || ios)
+        };
+        // The simulator's link, saved with its kind or bare (#1268's window): never the AVD made under
+        // its UDID, whether or not the simulator is still there.
+        for ios in [false, true] {
+            assert_eq!(plan_of(&format!("ios:{UDID}"), ios), Ok(DeviceKind::Ios), "ios {ios}");
+            assert_eq!(plan_of(UDID, ios), Ok(DeviceKind::Ios), "bare, ios {ios}");
+            assert_eq!(plan_of(&format!("android:{UDID}"), ios), Ok(DeviceKind::Android), "android {ios}");
+        }
+        // An AVD's own name, saved before kinds: the AVD, unless a simulator answers too.
+        assert_eq!(plan_of("Twin", false), Ok(DeviceKind::Android));
+        assert!(plan_of("Twin", true).is_err_and(|e| e.contains("device:android:Twin") && e.contains("device:ios:Twin")));
+        assert_eq!(plan_of("android:Twin", true), Ok(DeviceKind::Android));
+        assert_eq!(plan_of("Elsewhere", true), Ok(DeviceKind::Ios));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Where there is no simulator service, a link saved as a simulator says so, not that no AVD has
+    /// the name (it never looked for one).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_simulator_link_on_a_host_without_simulators_doesnt_blame_a_missing_avd() {
+        let screen = Arc::new(Screen::default());
+        let saved = super::ios("UDID-A", true, screen.clone(), FrameSpec::default()).err();
+        assert!(matches!(&saved, Some(Error::Unsupported(m)) if m.contains("needs macOS") && !m.contains("no AVD")), "{saved:?}");
+        let bare = super::ios("Pixel", false, screen, FrameSpec::default()).err();
+        assert!(matches!(&bare, Some(Error::Unsupported(m)) if m.contains("no AVD is named")), "{bare:?}");
+    }
+
+    #[test]
+    fn a_bare_udid_from_before_kinds_is_a_simulator_never_an_avd_made_under_it() {
+        const UDID: &str = "0000AAAA-1111-4222-8333-444455556666";
+        assert_eq!(source_kind(UDID), (Some(DeviceKind::Ios), UDID));
+        // The kind written wins, and other bare names keep the one precedence.
+        assert_eq!(source_kind(&format!("android:{UDID}")), (Some(DeviceKind::Android), UDID));
+        assert_eq!(source_kind(&format!("ios:{UDID}")), (Some(DeviceKind::Ios), UDID));
+        assert_eq!(source_kind("Pixel_9"), (None, "Pixel_9"));
+        assert_eq!(source_kind("booted"), (None, "booted"));
+        // Opening: the simulator even though an AVD has that name.
+        let (kind, name) = source_kind(UDID);
+        assert_eq!(plan(kind, name, |_| true, || false), Ok(DeviceKind::Ios));
+        // Linking it bare finds only the simulator: the AVD isn't looked up, so no ambiguity.
+        let sim = Some(SourceDevice { names: vec![UDID.into(), "iPhone".into()], screen: None });
+        let found = classify(kind, name, false, None, sim).expect("found").expect("device");
+        assert_eq!(found.names[0], format!("ios:{UDID}"));
+    }
+
     #[test]
     fn a_deleted_simulators_link_isnt_taken_over_by_an_avd_of_that_name() {
         let has = |n: &str| n == "UDID-A";
-        assert_eq!(plan(Some(DeviceKind::Ios), "UDID-A", has), DeviceKind::Ios);
-        assert_eq!(plan(Some(DeviceKind::Android), "UDID-A", |_| false), DeviceKind::Android);
+        assert_eq!(plan(Some(DeviceKind::Ios), "UDID-A", has, || false), Ok(DeviceKind::Ios));
+        assert_eq!(plan(Some(DeviceKind::Android), "UDID-A", |_| false, || false), Ok(DeviceKind::Android));
         // Written without a kind: an AVD of that name, else a simulator; never `booted`.
-        assert_eq!(plan(None, "UDID-A", has), DeviceKind::Android);
-        assert_eq!(plan(None, "UDID-B", has), DeviceKind::Ios);
-        assert_eq!(plan(None, "booted", |_| true), DeviceKind::Ios);
+        assert_eq!(plan(None, "UDID-A", has, || false), Ok(DeviceKind::Android));
+        assert_eq!(plan(None, "UDID-B", has, || false), Ok(DeviceKind::Ios));
+        assert_eq!(plan(None, "booted", |_| true, || false), Ok(DeviceKind::Ios));
         // A name nothing has yet is looked up again when opened, as before.
         assert_eq!(classify(None, "later", false, None, None), Ok(None));
         assert!(classify(None, "booted", true, None, None).is_err());
