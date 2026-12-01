@@ -120,3 +120,65 @@ fn the_refusals_say_what_to_do() {
     assert!(export(&rig, &bare, &path, json!({})).unwrap_err().contains("no network track"));
     assert!(export(&rig, &id, rig.rec.store.root(), json!({})).unwrap_err().contains("directory"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_recording_still_being_written_is_refused() {
+    use sim_core::recording::State;
+    let rig = Rig::new();
+    let id = fixture(&rig);
+    let dir = rig.rec.store.dir("pixel", &id).unwrap();
+    rig.rec.store.update("pixel", &id, |m| m.state = State::Recording).unwrap();
+    // The live lock a take holds: without it the owner counts as dead and the recording as partial.
+    let _live = super::take::hold_live(&dir).unwrap();
+    let path = out_path(&rig, "live.har");
+    let e = export(&rig, &id, &path, json!({})).unwrap_err();
+    assert!(e.contains("still being recorded") && e.contains("record_stop"), "{e}");
+    assert!(!path.exists());
+    drop(_live);
+    // Its owner gone, it reads as partial, and a partial recording exports as far as it goes.
+    assert_eq!(export(&rig, &id, &path, json!({})).unwrap()["entries"], 3);
+}
+
+#[test]
+fn reveal_false_and_redact_false_are_not_ways_to_secrets() {
+    let rig = Rig::new();
+    let id = fixture(&rig);
+    let path = out_path(&rig, "redact.har");
+    let e = export(&rig, &id, &path, json!({"redact": false})).unwrap_err();
+    assert!(e.contains("reveal: true"), "{e}");
+    assert!(!path.exists());
+    let out = export(&rig, &id, &path, json!({"redact": true, "reveal": false})).unwrap();
+    assert_eq!(out["redacted"], true);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("s3cr3t"));
+}
+
+#[test]
+fn rows_past_the_cap_are_cut_and_the_answer_says_so() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let rows: Vec<Value> =
+        (0..super::export::MAX_ROWS + 5).map(|i| flow(i as i64, i as i64 + 1, "https://api.test/x", json!({}))).collect();
+    write_track(&dir.join("network/flows.jsonl"), &rows);
+    let path = out_path(&rig, "big.har");
+    let out = export(&rig, &id, &path, json!({})).unwrap();
+    assert_eq!(out["entries"].as_u64(), Some(super::export::MAX_ROWS as u64));
+    let warnings = out["warnings"].as_array().unwrap();
+    assert!(warnings.len() == 1 && warnings[0].as_str().unwrap().contains("range"), "{warnings:?}");
+}
+
+#[test]
+fn a_flows_own_http_version_is_written_and_a_clipped_start_shortens_the_wait() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let mut f = flow(1_000, 1_400, "https://api.test/h2", json!({}));
+    f["http_version"] = "h2".into();
+    f["ttfb_ms"] = 300.0.into();
+    write_track(&dir.join("network/flows.jsonl"), &[f]);
+    let path = out_path(&rig, "h2.har");
+    export(&rig, &id, &path, json!({"range": {"from_ns": ms(1_100)}})).unwrap();
+    let har: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let e = &har["log"]["entries"][0];
+    assert_eq!(e["request"]["httpVersion"], "h2");
+    assert_eq!(e["timings"]["wait"], 200.0);
+}

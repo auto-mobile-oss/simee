@@ -510,7 +510,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          Credential headers and secret query values read [redacted] unless reveal is true (redact: false is refused: ask with reveal), which a read-only client \
-         can't ask for and everyone else confirms. Answers {id, format, path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped)",
+         can't ask for and everyone else confirms. A recording still being recorded is refused (stop it first); at most 100000 rows of a track are exported, and a warning says when more were cut. Answers {id, format, path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped)",
     ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (

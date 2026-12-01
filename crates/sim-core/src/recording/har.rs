@@ -14,6 +14,7 @@
 //!   `log._simee`, and a comment. A line holds no bodies, so none is written: sizes stay.
 //! - **Range.** [`Options::range`] keeps the flows that overlap it; one that starts before it or
 //!   ends after it is clipped to it (its start and `time`) and marked `_simee.clipped`.
+//! - **Timing.** `wait` is the flow's `ttfb_ms` less what a range cut off its start.
 //! - **Headers.** A flow line's one header map is the request's; no response headers are kept.
 //!
 //! simee's own fields start with `_`, as the format requires of custom fields.
@@ -65,7 +66,7 @@ pub fn build(flows: &[Flow], clock: &Clock, device: &str, version: &str, opts: &
         let (start, stop) = (f.t.max(from), end.min(to));
         let clipped = start != f.t || stop != end;
         report.clipped += usize::from(clipped);
-        rows.push((start, entry(f, wall_ms(start), start, stop, clipped)));
+        rows.push((start, entry(f, wall_ms(start), (start, stop), clipped)));
     }
     rows.sort_by_key(|(t, _)| *t);
     report.entries = rows.len();
@@ -105,9 +106,12 @@ fn comment(opts: &Options, r: &Report) -> String {
     text
 }
 
-fn entry(f: &Flow, started_ms: u64, start: i64, stop: i64, clipped: bool) -> Value {
+fn entry(f: &Flow, started_ms: u64, (start, stop): (i64, i64), clipped: bool) -> Value {
     let time_ms = (stop - start) as f64 / 1e6;
-    let wait = f.ttfb_ms.filter(|w| *w >= 0.0).unwrap_or(time_ms).min(time_ms);
+    // The first byte came `ttfb_ms` after the flow's own start: from a clipped start it is that much sooner.
+    let cut_ms = (start - f.t) as f64 / 1e6;
+    let wait = f.ttfb_ms.filter(|w| *w >= 0.0).map_or(time_ms, |w| (w - cut_ms).max(0.0)).min(time_ms);
+    let version = f.http_version.as_deref().filter(|v| !v.is_empty()).unwrap_or("HTTP/1.1");
     let status = f.status.unwrap_or(0);
     let size = |n: u64| i64::try_from(n).unwrap_or(-1);
     let headers: Vec<Value> = f.headers.iter().map(|(n, v)| json!({"name": n, "value": v})).collect();
@@ -118,7 +122,7 @@ fn entry(f: &Flow, started_ms: u64, start: i64, stop: i64, clipped: bool) -> Val
         "request": {
             "method": f.method,
             "url": f.url,
-            "httpVersion": "HTTP/1.1",
+            "httpVersion": version,
             "cookies": [],
             "headers": headers,
             "queryString": query(&f.url),
@@ -128,7 +132,7 @@ fn entry(f: &Flow, started_ms: u64, start: i64, stop: i64, clipped: bool) -> Val
         "response": {
             "status": status,
             "statusText": reason(status),
-            "httpVersion": "HTTP/1.1",
+            "httpVersion": version,
             "cookies": [],
             "headers": [],
             "content": {"size": size(f.bytes_in), "mimeType": ""},

@@ -70,6 +70,9 @@ pub struct Flow {
     pub bytes_out: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttfb_ms: Option<f64>,
+    /// `HTTP/1.1`, `h2`... as the proxy saw it, when it recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_version: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
 }
@@ -120,6 +123,7 @@ mod tests {
             bytes_in: 1,
             bytes_out: 2,
             ttfb_ms: Some(1.5),
+            http_version: None,
             headers: BTreeMap::new(),
         };
         assert_eq!(serde_json::from_slice::<Flow>(&encode(&f).unwrap()).unwrap(), f);

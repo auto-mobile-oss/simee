@@ -8,7 +8,14 @@
 //!
 //! Rows leave redacted unless `reveal`, by the rules `recording_events` applies to a flow
 //! (credential headers and secret query values `[redacted]`, [`super::read::redact_flow_row`]).
-//! `redact: false` is refused: the way to ask for secrets is `reveal`, which confirms.
+//! `redact: false` is refused: the way to ask for secrets is `reveal`, which confirms (and a
+//! read-only client can't ask: `recording_export` is a write, so the MCP policy refuses it).
+//!
+//! What every format shares, so a new one adds only its writer: the dispatch on [`FORMATS`], the
+//! refusal of a recording still being written ([`Recorders::read`] has already marked a dead
+//! owner's `partial`, so a live state here is a live owner), [`Job::rows`] (the one redaction path,
+//! [`super::read::redact_row`], and the [`MAX_ROWS`] cap, whose truncation a writer reports as a
+//! warning through [`Rows::warning`]).
 
 use std::path::Path;
 
@@ -18,10 +25,14 @@ use sim_core::recording::events::Flow;
 use sim_core::recording::har;
 use sim_core::recording::track::TrackReader;
 
-use super::read::redact_flow_row;
+use super::read::{Track, redact_row};
 use super::{Recorders, need_id};
 use crate::params::{need_str, opt_bool};
 use crate::stream::opt_int;
+
+/// The most rows of one track an export holds in memory. A recording past it is cut here and the
+/// answer's `warnings` say so; `range` exports the rest in pieces.
+pub(super) const MAX_ROWS: usize = 100_000;
 
 /// What a format's writer is given.
 struct Job<'a> {
@@ -36,8 +47,54 @@ struct Job<'a> {
 /// What a writer reports beyond the common `{path, bytes, redacted, warnings}`.
 struct Report {
     bytes: u64,
-    warnings: Vec<&'static str>,
+    warnings: Vec<String>,
     extra: Value,
+}
+
+/// A track's rows, redacted unless the job reveals, and whether [`MAX_ROWS`] cut them.
+struct Rows {
+    rows: Vec<Value>,
+    truncated: bool,
+}
+
+impl Rows {
+    /// The warning for a writer to report when the cap cut the rows.
+    fn warning(&self) -> Option<String> {
+        self.truncated
+            .then(|| format!("only the first {MAX_ROWS} rows of the recording's track were exported: export a `range` to get the rest"))
+    }
+}
+
+impl Job<'_> {
+    /// Up to [`MAX_ROWS`] rows of `track` from `file` (relative to the recording), in file order,
+    /// each through the redaction `recording_events` applies unless `reveal`. Every row, not
+    /// a time range: a flow is written at completion, so one that overlaps a range can start before it.
+    fn rows(&self, track: Track, file: &str) -> Result<Rows, String> {
+        let path = self.dir.join(file);
+        let mut reader = match TrackReader::open(&path) {
+            Ok(reader) => reader,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("the recording has no {} track", file.split('/').next().unwrap_or(file)));
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let mut rows = Vec::new();
+        let mut at = None;
+        loop {
+            let page = reader.range(i64::MIN, i64::MAX, 1024, at).map_err(|e| format!("{}: {e}", path.display()))?;
+            for row in &page.rows {
+                let Ok(value) = row.parse::<Value>() else { continue };
+                if rows.len() >= MAX_ROWS {
+                    return Ok(Rows { rows, truncated: true });
+                }
+                rows.push(if self.reveal { value } else { redact_row(track, &value) });
+            }
+            match page.next {
+                Some(next) => at = Some(next),
+                None => return Ok(Rows { rows, truncated: false }),
+            }
+        }
+    }
 }
 
 type Writer = fn(&Job<'_>) -> Result<Report, String>;
@@ -81,6 +138,11 @@ impl Recorders {
         let range = range(p)?;
         let id = need_id(p)?;
         let (device, manifest) = self.read(id)?;
+        if manifest.state.is_live() || self.take(id).is_some() {
+            return Err(format!(
+                "recording `{id}` is still being recorded: stop it (record_stop) before exporting it (a file written now would miss what comes next)"
+            ));
+        }
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
         let job = Job { manifest: &manifest, dir: &dir, out: Path::new(path), range, reveal };
         let report = write(&job)?;
@@ -100,38 +162,12 @@ impl Recorders {
 }
 
 fn write_har(job: &Job<'_>) -> Result<Report, String> {
-    let file = job.dir.join("network/flows.jsonl");
-    let mut reader = match TrackReader::open(&file) {
-        Ok(reader) => reader,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("the recording has no network track".into()),
-        Err(e) => return Err(format!("{}: {e}", file.display())),
-    };
-    // Every row: a flow is written at completion, so one that overlaps the range can start well before it.
-    let mut flows: Vec<Flow> = Vec::new();
-    let mut at = None;
-    loop {
-        let page = reader.range(i64::MIN, i64::MAX, 1024, at).map_err(|e| format!("{}: {e}", file.display()))?;
-        for row in &page.rows {
-            let Ok(mut value) = row.parse::<Value>() else { continue };
-            if !job.reveal {
-                value = redact_flow_row(&value);
-            }
-            if let Ok(flow) = serde_json::from_value(value) {
-                flows.push(flow);
-            }
-        }
-        match page.next {
-            Some(next) => at = Some(next),
-            None => break,
-        }
-    }
+    let rows = job.rows(Track::Network, "network/flows.jsonl")?;
+    let warnings = rows.warning().into_iter().collect();
+    let flows: Vec<Flow> = rows.rows.into_iter().filter_map(|row| serde_json::from_value(row).ok()).collect();
     let opts = har::Options { redacted: !job.reveal, range: job.range };
     let device = &job.manifest.device.id;
     let (file, report) = har::build(&flows, &job.manifest.clock, device, env!("CARGO_PKG_VERSION"), &opts);
     let bytes = crate::inspect::write_owner_only(job.out, &file)?;
-    Ok(Report {
-        bytes,
-        warnings: Vec::new(),
-        extra: json!({"entries": report.entries, "clipped": report.clipped, "skipped": report.skipped}),
-    })
+    Ok(Report { bytes, warnings, extra: json!({"entries": report.entries, "clipped": report.clipped, "skipped": report.skipped}) })
 }

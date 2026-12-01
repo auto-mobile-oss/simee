@@ -131,7 +131,7 @@ pub(super) fn redact_flow_row(row: &Value) -> Value {
     out
 }
 
-fn redact_row(track: Track, row: &Value) -> Value {
+pub(super) fn redact_row(track: Track, row: &Value) -> Value {
     match track {
         Track::Events => redact::redact_event_row(row),
         Track::Logs => redact::redact_log_row(row),
