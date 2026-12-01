@@ -12,7 +12,7 @@ fn ev(t_ms: i64, d_ms: Option<i64>, kind: &str, args: Value) -> Event {
 }
 
 fn opts(redacted: bool) -> Options {
-    Options { name: "rec-1".into(), platform: Some(Platform::Android), scale: 1.0, redacted }
+    Options { name: "rec-1".into(), platform: Some(Platform::Android), form_factor: None, scale: 1.0, redacted }
 }
 
 #[test]
@@ -98,6 +98,7 @@ fn redacted_content_is_a_placeholder_and_a_comment() {
     let events = vec![ev(0, None, "type", json!({"text": "[redacted (8 bytes)]"})), ev(10, None, "key", json!({"usage": "[redacted]"}))];
     let plan = build(&events, &opts(true)).unwrap();
     assert!(plan.yaml.contains(r#"text: "${TYPED_TEXT_1}""#) && plan.yaml.contains(r#"key: "${KEY_2}""#), "{}", plan.yaml);
+    assert!(plan.yaml.contains("secretParameters:\n  - TYPED_TEXT_1\n  - KEY_2\nsteps:"), "{}", plan.yaml);
     assert!(plan.yaml.contains("# text withheld") && plan.yaml.contains("# key withheld"));
     assert!(!plan.yaml.contains("8 bytes") && plan.withheld == 2);
 }
@@ -141,4 +142,18 @@ fn letters_and_named_keys_have_sendkeys_names() {
     assert_eq!(key_name(0x1d).as_deref(), Some("z"));
     assert_eq!(key_name(0x52).as_deref(), Some("arrow_up"));
     assert_eq!(key_name(0x1e), None);
+}
+
+#[test]
+fn apple_tv_watch_and_vision_recordings_name_their_own_platform() {
+    use crate::form_factor::FormFactor;
+    let tap = [ev(0, None, "tap", json!({"x": 1, "y": 1}))];
+    let platform = |ff| {
+        let o = Options { platform: Some(Platform::Ios), form_factor: Some(ff), scale: 1.0, ..opts(false) };
+        build(&tap, &o).unwrap().yaml.lines().find(|l| l.starts_with("platform:")).unwrap().to_owned()
+    };
+    assert_eq!(platform(FormFactor::Tv), "platform: tvos");
+    assert_eq!(platform(FormFactor::Watch), "platform: watchos");
+    assert_eq!(platform(FormFactor::Vision), "platform: visionos");
+    assert_eq!(platform(FormFactor::Phone), "platform: ios");
 }

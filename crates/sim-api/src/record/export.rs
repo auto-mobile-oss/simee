@@ -294,6 +294,7 @@ fn write_automobile_plan(job: &Job<'_>) -> Result<Report, String> {
     let opts = plan_export::Options {
         name: m.id.clone(),
         platform: m.device.platform,
+        form_factor: m.device.form_factor,
         scale: m.device.screen.as_ref().map_or(1.0, |s| s.scale),
         redacted,
     };

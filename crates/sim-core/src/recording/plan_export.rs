@@ -18,6 +18,7 @@
 //! - **Timing.** AutoMobile has no sleep tool, so a gap of [`GAP_MS`] or more between one step's end
 //!   and the next one's start is a `# wait N ms` comment before the step: the demo's pace, kept for
 //!   whoever edits the plan, not a delay the plan makes.
+//! - **Platform.** `platform` is `android`, `ios`, or for an Apple TV, Watch or Vision Pro `tvos`, `watchos` or `visionos`.
 //! - **Redaction.** The caller redacts the event rows first ([`crate::redact::redact_event_row`]);
 //!   with [`Options::redacted`] a `type` or `key` step carries a `${...}` placeholder instead of
 //!   the content, and a comment says so. A plan with a placeholder doesn't run as is: its
@@ -47,6 +48,8 @@ pub struct Options {
     pub name: String,
     /// `android` or `ios`, the plan's `platform`, when the recording knows it.
     pub platform: Option<crate::platform::Platform>,
+    /// Names `tvos`, `watchos` or `visionos` for an Apple device of that form factor.
+    pub form_factor: Option<crate::form_factor::FormFactor>,
     /// Pixels per point of an iOS device's screen; coordinates are divided by it on iOS.
     pub scale: f64,
     /// The rows went through the redaction rules: content steps get placeholders.
@@ -73,6 +76,8 @@ struct Step {
     fields: Vec<(&'static str, String)>,
     label: String,
     note: Option<String>,
+    /// The parameter a withheld step reads its content from.
+    placeholder: Option<String>,
 }
 
 /// `events` as a plan, or why there is none: no step to write.
@@ -80,12 +85,16 @@ pub fn build(events: &[Event], opts: &Options) -> Result<Plan, String> {
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut steps = Vec::new();
     let mut withheld = 0;
+    let mut placeholders = Vec::new();
     let mut ordered: Vec<&Event> = events.iter().filter(|e| e.track == "input").collect();
     ordered.sort_by_key(|e| e.t);
     for e in ordered {
         match step(e, opts, withheld + 1) {
             Ok(s) => {
-                withheld += usize::from(s.note.is_some());
+                if let Some(name) = &s.placeholder {
+                    withheld += 1;
+                    placeholders.push(name.clone());
+                }
                 steps.push(s);
             }
             Err(why) => *skipped.entry(why).or_default() += 1,
@@ -103,10 +112,15 @@ pub fn build(events: &[Event], opts: &Options) -> Result<Plan, String> {
     let _ = writeln!(yaml, "# An AutoMobile test plan from a simee recording (auto-mobile 0.0.96 plan schema).");
     let _ = writeln!(yaml, "name: {}", quote(&opts.name));
     let _ = writeln!(yaml, "description: {}", quote(&format!("{} input steps of recording {}", steps.len(), opts.name)));
-    match opts.platform {
-        Some(crate::platform::Platform::Android) => yaml.push_str("platform: android\n"),
-        Some(crate::platform::Platform::Ios) => yaml.push_str("platform: ios\n"),
-        None => {}
+    if let Some(platform) = plan_platform(opts) {
+        let _ = writeln!(yaml, "platform: {platform}");
+    }
+    if withheld > 0 {
+        // The placeholders are parameters the person fills in: mark them sensitive.
+        yaml.push_str("secretParameters:\n");
+        for name in &placeholders {
+            let _ = writeln!(yaml, "  - {name}");
+        }
     }
     yaml.push_str("steps:\n");
     let mut prev_end: Option<i64> = None;
@@ -130,6 +144,19 @@ pub fn build(events: &[Event], opts: &Options) -> Result<Plan, String> {
     Ok(Plan { steps: steps.len(), yaml, withheld, skipped })
 }
 
+/// The plan's `platform`: the schema's `tvos`, `watchos` and `visionos` for those Apple form factors.
+fn plan_platform(opts: &Options) -> Option<&'static str> {
+    use crate::form_factor::FormFactor;
+    use crate::platform::Platform;
+    Some(match (opts.platform?, opts.form_factor) {
+        (Platform::Android, _) => "android",
+        (Platform::Ios, Some(FormFactor::Tv)) => "tvos",
+        (Platform::Ios, Some(FormFactor::Watch)) => "watchos",
+        (Platform::Ios, Some(FormFactor::Vision)) => "visionos",
+        (Platform::Ios, _) => "ios",
+    })
+}
+
 fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
     if e.ok == Some(false) {
         return Err(format!("{}:failed", e.kind));
@@ -144,8 +171,15 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
     let (start, num) = (e.t, |k: &str| a.get(k).and_then(Value::as_f64));
     let scale = if opts.platform == Some(crate::platform::Platform::Ios) && opts.scale > 0.0 { opts.scale } else { 1.0 };
     let unit = |v: f64| fmt_num(v / scale);
-    let step =
-        |tool, fields: Vec<(&'static str, String)>, label: String, note: Option<String>| Step { start, end, tool, fields, label, note };
+    let step = |tool, fields: Vec<(&'static str, String)>, label: String, note: Option<String>| Step {
+        start,
+        end,
+        tool,
+        fields,
+        label,
+        note,
+        placeholder: None,
+    };
     match e.kind.as_str() {
         "tap" => {
             let (Some(x), Some(y)) = (num("x"), num("y")) else { return Err("tap:no coordinates".into()) };
@@ -183,7 +217,9 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
                 format!("{{action: type, text: {}, operation: insert}}", quote(text))
             };
             let note = opts.redacted.then(|| format!("text withheld: set TYPED_TEXT_{n} to what was typed before running"));
-            Ok(step("sendKeys", vec![("commands", format!("[{command}]"))], "Type text".into(), note))
+            let mut s = step("sendKeys", vec![("commands", format!("[{command}]"))], "Type text".into(), note);
+            s.placeholder = opts.redacted.then(|| format!("TYPED_TEXT_{n}"));
+            Ok(s)
         }
         "key" => {
             let (key, note) = if opts.redacted {
@@ -194,7 +230,9 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
                 (name, None)
             };
             let command = format!("{{action: key, key: {}}}", quote(&key));
-            Ok(step("sendKeys", vec![("commands", format!("[{command}]"))], format!("Press key {key}"), note))
+            let mut s = step("sendKeys", vec![("commands", format!("[{command}]"))], format!("Press key {key}"), note);
+            s.placeholder = opts.redacted.then(|| format!("KEY_{n}"));
+            Ok(s)
         }
         "button" => {
             let Some(name) = a.get("button").and_then(Value::as_str) else { return Err("button:no name".into()) };
