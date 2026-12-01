@@ -967,17 +967,30 @@ impl Guard {
     /// are not), otherwise an iOS simulator. sim-api looks a simulator up in the default device
     /// set whatever the call's `set` says, so the policy does too.
     fn permit_source(&self, method: &str, query: &str) -> Result<(), String> {
-        let (kind, name) = sim_api::split_kind(query);
+        let (kind, name) = sim_api::source_kind(query);
         // A saved kind is the one sim-api opens, whatever else answers to the name.
+        let exact_avd = |name: &str| {
+            !name.eq_ignore_ascii_case("booted")
+                && resolve_in(&*self.inner, name, None, Some(&json!("android"))).is_ok_and(|d| d.udid == name)
+        };
         let platform = match kind {
+            // The link opens an AVD with exactly this id or none: a display name, a serial or another
+            // case would be judged as the AVD that answers to it, and then open a later AVD of the name.
+            Some(sim_api::DeviceKind::Android) if !exact_avd(name) => {
+                return Err(unresolved_refusal(method, &format!("no AVD has the id `{name}`")));
+            }
             Some(sim_api::DeviceKind::Android) => "android",
             Some(sim_api::DeviceKind::Ios) => "ios",
-            None => {
-                let android = json!("android");
-                let exact_avd = !name.eq_ignore_ascii_case("booted")
-                    && resolve_in(&*self.inner, name, None, Some(&android)).is_ok_and(|d| d.udid == name);
-                if exact_avd { "android" } else { "ios" }
+            None if exact_avd(name) => {
+                // sim-api refuses a link both kinds answer to, and opens the AVD only when no
+                // simulator answers: until then both are judged, so allowing the AVD alone never lets
+                // the simulator's screen through.
+                if resolve_in(&*self.inner, name, None, Some(&json!("ios"))).is_ok() {
+                    self.permit(method, name, None, Some(&json!("ios")))?;
+                }
+                "android"
             }
+            None => "ios",
         };
         self.permit(method, name, None, Some(&json!(platform)))
     }

@@ -743,3 +743,45 @@ fn a_camera_source_with_a_kind_is_judged_as_that_kind() {
     let refused = guard.call("camera_link", &json!({"device": "own", "source": "device:android:twin"})).expect_err("no AVD");
     assert!(refused.contains("twin"), "{refused}");
 }
+
+/// A link saved while #1268 was live is a bare UDID: it is a simulator, judged as one, even when an
+/// AVD of that id exists (as the feed opens it).
+#[test]
+fn a_bare_udid_camera_source_is_judged_as_the_simulator_though_an_avd_has_the_id() {
+    const UDID: &str = "0000AAAA-1111-4222-8333-444455556666";
+    let guard = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["pixel", "own"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    let refused = guard.call("camera_link", &json!({"device": "own", "source": format!("device:{UDID}")})).expect_err("a simulator");
+    assert!(refused.starts_with(REFUSED) && refused.contains(&format!("SIM-{UDID}")), "{refused}");
+}
+
+/// A name an AVD and a simulator both answer to, written with no kind, is judged as both: allowing
+/// the AVD isn't allowing the simulator. An `android:` link is an exact AVD id or refused, so an AVD
+/// made later under a serial or display name can't take it over.
+#[test]
+fn a_bare_camera_source_both_kinds_answer_to_is_judged_as_both_and_android_needs_an_exact_id() {
+    struct Twin;
+    impl Backend for Twin {
+        fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+            let (query, platform) = (params["device"].as_str().unwrap_or(""), params["platform"].as_str());
+            match (method, platform, query) {
+                ("info", Some("android"), "twin") => Ok(json!({"device": {"udid": "twin", "name": "Twin", "state": "Booted"}})),
+                // A serial is found by the console port's AVD, whose id differs.
+                ("info", Some("android"), "emulator-5554") => Ok(json!({"device": {"udid": "pixel", "name": "Pixel", "state": "Booted"}})),
+                ("info", Some("android"), q) => Err(format!("no AVD `{q}`")),
+                ("info", _, "twin") => Ok(json!({"device": {"udid": "SIM-TWIN", "name": "Sim Twin", "state": "Booted"}})),
+                ("info", _, q) => Ok(json!({"device": {"udid": q, "name": q, "state": "Booted"}})),
+                (other, ..) => Err(format!("unexpected {other}")),
+            }
+        }
+    }
+    let guard = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["own", "twin", "pixel"]}}"#).expect("policy"), None))
+        .guard(Arc::new(Twin), "agent");
+    let call = |source: &str| guard.call("camera_link", &json!({"device": "own", "source": source}));
+    let refused = call("device:twin").expect_err("the simulator isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("SIM-TWIN"), "{refused}");
+    assert_eq!(call("device:android:twin"), Err("unexpected camera_link".into()));
+    // Resolved through the serial to another AVD, `android:emulator-5554` isn't an AVD's id.
+    let refused = call("device:android:emulator-5554").expect_err("not an exact id");
+    assert!(refused.starts_with(REFUSED) && refused.contains("emulator-5554"), "{refused}");
+}
