@@ -13,7 +13,7 @@
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
 
 mod segments;
-mod status;
+pub(crate) mod status;
 mod take;
 #[cfg(test)]
 mod tests;
@@ -35,6 +35,7 @@ use sim_encode::hub::{Hubs, SubscriberConfig, Want};
 use crate::methods::Session;
 use crate::params::{need_str, opt_bool, str_param};
 use crate::stream::{Clock, Lookup, Media, hub_opener, opt_int};
+use crate::transcode::Preset;
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
@@ -80,6 +81,11 @@ static GLOBAL: OnceLock<Arc<Recorders>> = OnceLock::new();
 
 /// This process's recorders, on the host's encoder, the perf store's directory (`recordings/` in
 /// it) and the host's clocks, with the thread that ends takes whose lease lapsed.
+/// Whether some process is writing the recording `id` of `device`: the transcode leaves it alone.
+pub(crate) fn has_live_owner(store: &RecordingStore, device: &str, id: &str) -> bool {
+    store.dir(device, id).map_or(true, |dir| take::has_live_owner(&dir))
+}
+
 fn global() -> Result<&'static Arc<Recorders>, String> {
     if let Some(recorders) = GLOBAL.get() {
         return Ok(recorders);
@@ -114,6 +120,14 @@ pub(crate) struct Options {
     bitrate: u32,
     lease: Option<Duration>,
     keep: Option<bool>,
+    preset: Preset,
+}
+
+impl Options {
+    #[cfg(all(test, unix))]
+    pub(crate) fn preset(&self) -> Preset {
+        self.preset
+    }
 }
 
 pub(crate) fn options(p: &Value) -> Result<Options, String> {
@@ -121,12 +135,12 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     let video = match p.get("video") {
         None | Some(Value::Null) => json!({}),
         Some(v @ Value::Object(o)) => {
-            if let Some(unknown) = o.keys().find(|k| !["fps", "max_size", "bitrate"].contains(&k.as_str())) {
-                return Err(format!("`video` takes fps, max_size and bitrate, not `{unknown}`"));
+            if let Some(unknown) = o.keys().find(|k| !["fps", "max_size", "bitrate", "transcode"].contains(&k.as_str())) {
+                return Err(format!("`video` takes fps, max_size, bitrate and transcode, not `{unknown}`"));
             }
             v.clone()
         }
-        Some(other) => return Err(format!("`video` is an object {{fps?, max_size?, bitrate?}}, not {other}")),
+        Some(other) => return Err(format!("`video` is an object {{fps?, max_size?, bitrate?, transcode?}}, not {other}")),
     };
     let asked = |key: &str| opt_int(&video, key).and_then(|n| n.map(|n| narrow(key, n)).transpose());
     let (fps, max_size, bitrate) = (asked("fps")?, asked("max_size")?, asked("bitrate")?);
@@ -141,6 +155,11 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
         bitrate: bitrate.unwrap_or(2_500_000),
         lease: (lease_s > 0).then(|| Duration::from_secs(lease_s)),
         keep: opt_bool(p, "keep")?,
+        preset: match video.get("transcode") {
+            None | Some(Value::Null) => Preset::Size,
+            Some(Value::String(s)) => Preset::parse(s)?,
+            Some(other) => return Err(format!("`transcode` is size, fast or off, not {other}")),
+        },
     };
     encoder_config(&options).validate().map_err(|e| e.to_string())?;
     Ok(options)
@@ -169,6 +188,8 @@ pub(crate) struct Recorders {
     wall: fn() -> u64,
     start_timeout: Duration,
     takes: Mutex<HashMap<String, Arc<Take>>>,
+    /// Whether a finished take starts the transcode worker (off under test).
+    transcode_worker: bool,
 }
 
 fn wall_ns() -> u64 {
@@ -186,6 +207,7 @@ impl Recorders {
             wall: wall_ns,
             start_timeout: START_TIMEOUT,
             takes: Mutex::default(),
+            transcode_worker: !cfg!(test),
         }
     }
 
@@ -295,6 +317,8 @@ impl Recorders {
             max_size_requested: options.max_size.unwrap_or(0),
             events,
             live: Some(live),
+            preset: options.preset,
+            transcode_worker: self.transcode_worker,
         }));
         self.takes().insert(id.clone(), take.clone());
         let (ready_tx, ready_rx) = sync_channel(1);
