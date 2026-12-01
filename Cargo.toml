@@ -76,7 +76,7 @@ getrandom = { version = "0.4", default-features = false }
 libc = { version = "0.2", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
-rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "process", "std", "thread", "time"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "param", "process", "std", "thread", "time"] }
 # Windows named pipes for the device API (sim-api's `transport`, #246): safe, blocking pipes and
 # the SDDL parser that gives a pipe an owner-only access list. Windows only, no async runtime.
 interprocess = { version = "2", default-features = false }

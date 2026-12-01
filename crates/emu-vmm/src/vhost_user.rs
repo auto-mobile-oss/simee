@@ -691,9 +691,19 @@ impl ShmemWindow {
     }
 }
 
+/// The host's page size: the granule a frontend's `mmap` of the blob's fd aligns offsets to
+/// (16 KiB on an arm64 Linux host built that way).
+fn host_page() -> u32 {
+    u32::try_from(rustix::param::page_size()).unwrap_or(4096)
+}
+
 impl crate::virtio::gpu::ShmWindow for ShmemWindow {
     fn needs_host_mapping(&self) -> bool {
         false
+    }
+
+    fn page(&self) -> u32 {
+        host_page()
     }
 
     fn map(&self, id: u32, _host: Option<emu_hvf::HostRange>, offset: u64, len: usize) -> std::result::Result<(), String> {
@@ -990,6 +1000,18 @@ mod tests {
         assert!(wait_readable(&call), "the device called");
         drop(fe);
         t.join().expect("join").expect("clean end");
+    }
+
+    /// The window's alignment is the host's page, not a fixed 4096: a coarser-granule host would
+    /// otherwise advertise offsets the frontend's `mmap` rejects (#1280).
+    #[test]
+    fn the_shmem_window_aligns_to_the_host_page() {
+        use crate::virtio::gpu::ShmWindow;
+        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let window =
+            ShmemWindow::with_exporter(BackendChannel::default(), 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
+        assert_eq!(window.page() as usize, rustix::param::page_size());
+        assert!(window.page().is_power_of_two() && window.page() >= 4096);
     }
 
     /// Stopping the GPU must not wait on the frontend (QEMU waits for the stop in GET_VRING_BASE

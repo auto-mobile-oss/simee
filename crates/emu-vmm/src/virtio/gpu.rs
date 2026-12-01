@@ -89,9 +89,8 @@ pub trait ShmWindow: Send + Sync {
     fn map(&self, id: u32, host: Option<HostRange>, offset: u64, len: usize) -> Result<(), String>;
     /// The alignment, in bytes, of the offsets [`ShmWindow::map`] can map a blob at. The Vulkan
     /// capset tells the guest to allocate in it (`emu_gfxstream::capset::for_guest`, #1260).
-    fn page(&self) -> u32 {
-        4096
-    }
+    /// Required: a default would let a window that maps a coarser granule advertise 4096.
+    fn page(&self) -> u32;
     /// Removes the mapping at `offset` (`len` bytes) that [`ShmWindow::map`] made.
     fn unmap(&self, offset: u64, len: usize);
     /// [`ShmWindow::unmap`] while the device is being stopped. A frontend may be the one stopping
