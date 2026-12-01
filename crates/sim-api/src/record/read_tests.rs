@@ -690,7 +690,7 @@ mod real {
     #[test]
     fn ffmpeg_decodes_the_segments_too() {
         let Some(report) = ffmpeg_or_skip() else { return };
-        let mut rig = Rig::new();
+        let rig = Rig::new();
         let (id, _) = clip(&rig, &report.path);
         *rig.rec.decode.lock().unwrap() =
             |init, aus, keep| super::super::frame::decode_with_ffmpeg(&sim_core::ffmpeg::status(), init, aus, keep);

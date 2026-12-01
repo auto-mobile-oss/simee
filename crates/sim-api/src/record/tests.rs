@@ -183,12 +183,14 @@ impl Rig {
         self.root.0.join("recordings").join(device).join(id)
     }
 
+    #[cfg(unix)]
     /// Another process, as far as the files go: a registry of its own on this rig's recordings,
     /// with its own encoders (and media, to count them).
     fn other(&self) -> Arc<Recorders> {
         self.other_with(Arc::new(CountingMedia::default()), self.clock.clone())
     }
 
+    #[cfg(unix)]
     fn other_with(&self, media: Arc<CountingMedia>, clock: Arc<FakeClock>) -> Arc<Recorders> {
         Recorders::new(self.root.0.join("recordings"), clock, media, Arc::new(Hubs::new()), Arc::new(devices))
     }
@@ -446,6 +448,7 @@ fn a_child_recorder_for_the_crash_test() {
     std::thread::sleep(Duration::from_secs(120));
 }
 
+#[cfg(unix)]
 /// A child process that is killed and reaped when this drops, so a failed assert leaves none behind.
 struct Child(std::process::Child);
 

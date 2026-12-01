@@ -193,7 +193,7 @@ pub(crate) struct Options {
 }
 
 impl Options {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn preset(&self) -> Preset {
         self.preset
     }
