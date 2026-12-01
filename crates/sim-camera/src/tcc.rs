@@ -75,9 +75,166 @@ impl Authorization {
     }
 }
 
+/// The app macOS attributes this process's camera use to (its *responsible* process), and the
+/// parts of its code signature that decide whether macOS can ask it at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Responsible {
+    /// What System Settings lists it as: the bundle's name, or the binary's file name.
+    pub name: String,
+    /// The bundle id TCC keys a bundled app's grant by (`tccutil reset Camera <id>`).
+    pub bundle_id: Option<String>,
+    /// The app bundle, or the binary when it isn't in one.
+    pub path: String,
+    /// This process is its own responsible app (simee.app opened from Finder or `open`).
+    pub is_self: bool,
+    #[serde(skip)]
+    pub signing: Signing,
+}
+
+impl Responsible {
+    /// `Terminal (com.apple.Terminal)`, or the name alone.
+    pub fn label(&self) -> String {
+        match &self.bundle_id {
+            Some(id) if *id != self.name => format!("{} ({id})", self.name),
+            _ => self.name.clone(),
+        }
+    }
+}
+
+/// What `codesign -d` says about a responsible app.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Signing {
+    /// Ad-hoc signed: its designated requirement is its cdhash, so a TCC grant fits one build.
+    pub adhoc: bool,
+    /// Runs with the hardened runtime: TCC asks it only with the matching entitlement.
+    pub hardened: bool,
+    /// Carries `com.apple.security.device.camera`.
+    pub camera_entitlement: bool,
+}
+
+/// The entitlement a hardened app needs before TCC will show it the camera prompt.
+pub const CAMERA_ENTITLEMENT: &str = "com.apple.security.device.camera";
+
+/// Reads `codesign -d -v --entitlements - --xml <app>`: its stderr (the `flags=` line) and
+/// stdout (the entitlements plist).
+pub fn parse_codesign(stderr: &str, stdout: &str) -> Signing {
+    let flags = stderr.lines().find_map(|l| l.split("flags=").nth(1)).unwrap_or("");
+    let flags = flags.split_whitespace().next().unwrap_or("");
+    let compact: String = stdout.split_whitespace().collect();
+    Signing {
+        adhoc: flags.contains("adhoc") || stderr.lines().any(|l| l.trim() == "Signature=adhoc"),
+        hardened: flags.contains("runtime"),
+        camera_entitlement: compact.contains(&format!("<key>{CAMERA_ENTITLEMENT}</key><true/>")),
+    }
+}
+
+/// The app bundle a binary belongs to: its innermost `.app` ancestor, the unit TCC lists.
+pub fn app_bundle(binary: &std::path::Path) -> Option<&std::path::Path> {
+    binary.ancestors().skip(1).find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")))
+}
+
+/// What the person can do about a status, beyond reading the fix.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    /// Nothing here can help: the fix says what to do elsewhere (or nothing is needed).
+    #[default]
+    None,
+    /// Show the prompt ([`request_access`]): this process can.
+    Ask,
+    /// Open System Settings > Privacy & Security > Camera and turn the app on.
+    OpenSettings,
+    /// Forget the stale grant of this app's earlier build (`tccutil reset Camera <id>`), then ask.
+    ResetAndAsk,
+}
+
+/// A status, why it blocks capture (if it does) and what to do about it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Advice {
+    pub status: Authorization,
+    pub fix: Option<String>,
+    pub action: Action,
+    /// The app the grant belongs to, when the host could tell.
+    pub responsible: Option<Responsible>,
+}
+
+/// What `status` means for this process, given the app macOS attributes it to (`who`) and whether
+/// this process's bundle declares a camera usage description (without one it can't ask).
+pub fn advise(status: Authorization, who: Option<&Responsible>, declares_usage: bool) -> Advice {
+    let advice = |fix: Option<String>, action| Advice { status, fix, action, responsible: who.cloned() };
+    let blocked = matches!(status, Authorization::Denied | Authorization::NotDetermined);
+    match who {
+        None => advice(
+            status.fix().map(str::to_owned),
+            match status {
+                Authorization::NotDetermined if declares_usage => Action::Ask,
+                Authorization::Denied => Action::OpenSettings,
+                _ => Action::None,
+            },
+        ),
+        // TCC never prompts a hardened app without the entitlement: it answers no at once, and
+        // nothing appears in System Settings (an agent, an IDE's helper, a CI runner's node).
+        Some(w) if blocked && w.signing.hardened && !w.signing.camera_entitlement => advice(
+            Some(format!(
+                "macOS attributes this process's camera use to {}, which runs with the hardened runtime without the \
+                 camera entitlement ({CAMERA_ENTITLEMENT}), so macOS never asks it and System Settings never lists it. \
+                 Start simee from an app that can be asked: simee.app (`scripts/desktop-app.sh --open`) or Terminal",
+                w.label()
+            )),
+            Action::None,
+        ),
+        // An ad-hoc signed app's grant is pinned to the cdhash of the build that was allowed: a
+        // rebuilt simee.app reads as denied while System Settings still shows it turned on.
+        Some(w) if status == Authorization::Denied && w.is_self && w.signing.adhoc => {
+            let id = w.bundle_id.as_deref().unwrap_or(&w.name);
+            advice(
+                Some(format!(
+                    "camera access is denied to this build of {}. It is ad-hoc signed, so macOS ties a camera grant to \
+                     the exact build that was allowed: after a rebuild it reads as denied while System Settings still \
+                     shows {} turned on. Reset it and ask again (`tccutil reset Camera {id}`), or turn it off and on \
+                     in System Settings > Privacy & Security > Camera and reopen it",
+                    w.label(),
+                    w.name
+                )),
+                if declares_usage { Action::ResetAndAsk } else { Action::OpenSettings },
+            )
+        }
+        Some(w) if status == Authorization::Denied => {
+            let reset = w.bundle_id.as_deref().map(|id| format!(" (or `tccutil reset Camera {id}` to be asked again)")).unwrap_or_default();
+            advice(
+                Some(format!(
+                    "camera access is turned off for {}, the app macOS attributes this process to. Turn {} on in System \
+                     Settings > Privacy & Security > Camera{reset}, then restart it",
+                    w.label(),
+                    w.name
+                )),
+                Action::OpenSettings,
+            )
+        }
+        Some(w) if status == Authorization::NotDetermined && declares_usage => {
+            advice(Some(format!("macOS hasn't asked {} for camera access yet: allow it in the prompt", w.label())), Action::Ask)
+        }
+        Some(w) if status == Authorization::NotDetermined => advice(
+            Some(format!(
+                "macOS hasn't asked {} for camera access yet, and this process can't show the prompt (it isn't an app \
+                 with {CAMERA_USAGE_KEY}). Open simee.app (`scripts/desktop-app.sh --open`) and allow it there, or \
+                 start simee from an app that already has camera access",
+                w.label()
+            )),
+            Action::None,
+        ),
+        Some(_) => advice(status.fix().map(str::to_owned), Action::None),
+    }
+}
+
 /// Where the permission status comes from: the host, or a fake in tests.
 pub trait Authorizer: Send + Sync {
     fn status(&self) -> Result<Authorization>;
+
+    /// What a status means here; a fake knows no responsible app.
+    fn advise(&self, status: Authorization) -> Advice {
+        advise(status, None, false)
+    }
 }
 
 /// The host's camera permission, read without ever showing a prompt.
@@ -88,6 +245,58 @@ impl Authorizer for HostAuthorizer {
     fn status(&self) -> Result<Authorization> {
         status()
     }
+
+    fn advise(&self, status: Authorization) -> Advice {
+        host_advice(status)
+    }
+}
+
+/// What `status` means for this process on this host: [`advise`] with the responsible app and
+/// whether this process can ask.
+pub fn host_advice(status: Authorization) -> Advice {
+    #[cfg(target_os = "macos")]
+    {
+        let declares = crate::avf::bundle_declares(CAMERA_USAGE_KEY).unwrap_or(false);
+        advise(status, responsible().as_ref(), declares)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        advise(status, None, false)
+    }
+}
+
+/// The app macOS attributes this process's camera use to, looked up once (it can't change while
+/// the process runs). `None` where the host can't say (Linux, or a macOS without the call).
+pub fn responsible() -> Option<Responsible> {
+    #[cfg(target_os = "macos")]
+    {
+        static WHO: std::sync::OnceLock<Option<Responsible>> = std::sync::OnceLock::new();
+        WHO.get_or_init(host_responsible).clone()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn host_responsible() -> Option<Responsible> {
+    let me = std::process::id() as i32;
+    let pid = crate::avf::responsible_pid(me)?;
+    let binary = crate::avf::pid_path(pid)?;
+    let app = app_bundle(&binary).unwrap_or(&binary).to_path_buf();
+    let (bundle_id, bundle_name) = if app != binary { crate::avf::bundle_info(&app) } else { (None, None) };
+    let name =
+        bundle_name.or_else(|| app.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_else(|| binary.display().to_string());
+    // `-d` only displays the signature (no verification): quick, and a missing or unsigned binary
+    // just reads as unsigned.
+    let signing = std::process::Command::new("/usr/bin/codesign")
+        .args(["-d", "-v", "--entitlements", "-", "--xml"])
+        .arg(&app)
+        .output()
+        .map(|o| parse_codesign(&String::from_utf8_lossy(&o.stderr), &String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    Some(Responsible { name, bundle_id, path: app.display().to_string(), is_self: pid == me, signing })
 }
 
 /// The host's camera permission (`authorizationStatusForMediaType:` on macOS; never prompts).
@@ -135,10 +344,11 @@ pub(crate) fn require_usage_description(declared: bool) -> Result<()> {
 /// Fails with [`Error::Permission`] unless capture is allowed.
 pub fn require(auth: &dyn Authorizer) -> Result<()> {
     let status = auth.status()?;
-    match status.fix() {
-        None => Ok(()),
-        Some(fix) => Err(Error::Permission { status, fix: fix.to_string() }),
+    if status.allows_capture() {
+        return Ok(());
     }
+    let fix = auth.advise(status).fix.or_else(|| status.fix().map(str::to_owned)).unwrap_or_default();
+    Err(Error::Permission { status, fix })
 }
 
 #[cfg(test)]
@@ -207,11 +417,130 @@ pub(crate) mod tests {
         assert_eq!(serde_json::to_string(&Authorization::NotDetermined).ok().as_deref(), Some("\"not-determined\""));
     }
 
+    fn who(name: &str, id: &str, is_self: bool, signing: Signing) -> Responsible {
+        Responsible { name: name.into(), bundle_id: Some(id.into()), path: format!("/Applications/{name}.app"), is_self, signing }
+    }
+
+    const PLAIN: Signing = Signing { adhoc: false, hardened: false, camera_entitlement: false };
+    const HARDENED: Signing = Signing { adhoc: false, hardened: true, camera_entitlement: false };
+    const ADHOC: Signing = Signing { adhoc: true, hardened: false, camera_entitlement: false };
+
+    /// Claude Code, an IDE helper or a CI runner's node: TCC never asks, so neither denied nor
+    /// not-determined can be fixed from here, and the fix names the app and the entitlement.
+    #[test]
+    fn a_hardened_app_without_the_entitlement_is_named_and_never_asked() {
+        let agent = who("claude", "com.anthropic.claude-code", false, HARDENED);
+        for status in [Authorization::Denied, Authorization::NotDetermined] {
+            let a = advise(status, Some(&agent), true);
+            let fix = a.fix.expect("a fix");
+            assert_eq!(a.action, Action::None, "{status:?}");
+            assert!(fix.contains("claude (com.anthropic.claude-code)") && fix.contains(CAMERA_ENTITLEMENT), "{fix}");
+            assert!(fix.contains("simee.app") && fix.contains("never lists it"), "{fix}");
+        }
+        let entitled = who("iTerm2", "com.googlecode.iterm2", false, Signing { camera_entitlement: true, ..HARDENED });
+        assert_eq!(advise(Authorization::Denied, Some(&entitled), false).action, Action::OpenSettings);
+        assert_eq!(
+            advise(Authorization::Authorized, Some(&agent), false),
+            Advice { status: Authorization::Authorized, fix: None, action: Action::None, responsible: Some(agent.clone()) }
+        );
+    }
+
+    /// A rebuilt ad-hoc simee.app: denied though Settings shows it on. Reset and ask again.
+    #[test]
+    fn a_rebuilt_adhoc_app_is_told_to_reset_its_stale_grant() {
+        let simee = who("simee", "dev.simee.desktop", true, ADHOC);
+        let a = advise(Authorization::Denied, Some(&simee), true);
+        assert_eq!(a.action, Action::ResetAndAsk);
+        let fix = a.fix.expect("a fix");
+        assert!(fix.contains("tccutil reset Camera dev.simee.desktop") && fix.contains("still shows simee turned on"), "{fix}");
+        // Started by Terminal, the grant is Terminal's: that is the app to turn on.
+        let terminal = who("Terminal", "com.apple.Terminal", false, PLAIN);
+        let a = advise(Authorization::Denied, Some(&terminal), false);
+        assert_eq!(a.action, Action::OpenSettings);
+        let fix = a.fix.expect("a fix");
+        assert!(fix.contains("turned off for Terminal (com.apple.Terminal)") && fix.contains("Turn Terminal on"), "{fix}");
+        assert!(fix.contains("tccutil reset Camera com.apple.Terminal"), "{fix}");
+    }
+
+    #[test]
+    fn not_determined_asks_only_where_the_prompt_can_show() {
+        let simee = who("simee", "dev.simee.desktop", true, ADHOC);
+        let a = advise(Authorization::NotDetermined, Some(&simee), true);
+        assert_eq!(a.action, Action::Ask);
+        assert!(a.fix.is_some_and(|f| f.contains("hasn't asked simee (dev.simee.desktop)")));
+        let terminal = who("Terminal", "com.apple.Terminal", false, PLAIN);
+        let a = advise(Authorization::NotDetermined, Some(&terminal), false);
+        assert_eq!(a.action, Action::None);
+        assert!(a.fix.is_some_and(|f| f.contains("can't show the prompt") && f.contains("scripts/desktop-app.sh --open")));
+        // Unknown responsible app: the generic fixes, asking only with a usage description.
+        assert_eq!(advise(Authorization::NotDetermined, None, true).action, Action::Ask);
+        assert_eq!(advise(Authorization::NotDetermined, None, false).action, Action::None);
+        assert_eq!(advise(Authorization::Denied, None, false).action, Action::OpenSettings);
+        let restricted = advise(Authorization::Restricted, Some(&simee), true);
+        assert_eq!((restricted.action, restricted.fix.as_deref()), (Action::None, Authorization::Restricted.fix()));
+    }
+
+    #[test]
+    fn requiring_uses_the_authorizers_advice() {
+        struct Agent;
+        impl Authorizer for Agent {
+            fn status(&self) -> Result<Authorization> {
+                Ok(Authorization::NotDetermined)
+            }
+            fn advise(&self, status: Authorization) -> Advice {
+                advise(status, Some(&who("claude", "com.anthropic.claude-code", false, HARDENED)), false)
+            }
+        }
+        let err = require(&Agent).expect_err("blocked").to_string();
+        assert!(err.starts_with("camera permission is not-determined: macOS attributes") && err.contains("claude"), "{err}");
+    }
+
+    #[test]
+    fn codesign_output_is_read() {
+        let claude = parse_codesign(
+            "Executable=/x/claude\nIdentifier=com.anthropic.claude-code\nCodeDirectory v=20500 size=709605 flags=0x10000(runtime) hashes=1+7 location=embedded\n",
+            "<?xml version=\"1.0\"?><plist><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>",
+        );
+        assert_eq!(claude, HARDENED);
+        let iterm = parse_codesign(
+            "CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+7\n",
+            "<dict>\n\t<key>com.apple.security.device.camera</key>\n\t<true/>\n</dict>",
+        );
+        assert!(iterm.hardened && iterm.camera_entitlement);
+        let simee = parse_codesign("CodeDirectory v=20400 size=1 flags=0x2(adhoc) hashes=1+3\nSignature=adhoc\n", "");
+        assert_eq!(simee, ADHOC);
+        let terminal = parse_codesign("CodeDirectory v=20400 size=2571 flags=0x0(none) hashes=70+7\n", "");
+        assert_eq!(terminal, PLAIN);
+        let off = parse_codesign("<dict><key>com.apple.security.device.camera</key><false/></dict>", "");
+        assert!(!off.camera_entitlement);
+        assert_eq!(parse_codesign("/x: code object is not signed at all", ""), Signing::default());
+    }
+
+    #[test]
+    fn a_binary_belongs_to_its_innermost_app() {
+        use std::path::Path;
+        let claude = Path::new("/Users/me/Library/Claude/claude.app/Contents/MacOS/claude");
+        assert_eq!(app_bundle(claude), Some(Path::new("/Users/me/Library/Claude/claude.app")));
+        let helper = Path::new("/Applications/Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper");
+        assert_eq!(app_bundle(helper), Some(Path::new("/Applications/Code.app/Contents/Frameworks/Code Helper.app")));
+        assert_eq!(app_bundle(Path::new("/usr/local/bin/node")), None);
+        assert_eq!(app_bundle(Path::new("/x/simee.app")), None, "the bundle itself isn't a binary in one");
+    }
+
+    #[test]
+    fn advice_serializes_for_the_api() {
+        let a = advise(Authorization::Denied, Some(&who("simee", "dev.simee.desktop", true, ADHOC)), true);
+        let v = serde_json::to_value(&a).expect("serializes");
+        assert_eq!(v["action"], "reset-and-ask");
+        assert_eq!(v["responsible"]["bundle_id"], "dev.simee.desktop");
+        assert!(v["responsible"].get("signing").is_none());
+    }
+
     /// Reads the host status (never prompts) and prints it; passes whatever the answer.
     #[test]
     fn host_status_is_readable() {
         let status = status();
-        println!("camera permission: {status:?}");
+        println!("camera permission: {status:?}; responsible app: {:?}", responsible());
         if cfg!(not(target_os = "macos")) {
             assert_eq!(status, Ok(Authorization::NotRequired));
         }

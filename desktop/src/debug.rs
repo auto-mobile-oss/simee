@@ -483,6 +483,7 @@ impl Debug {
                 self.submit(udid, Tag::CameraDone, "camera_unlink", json!({"facing": facing.id()}));
             }
             Op::Allow => self.camera.request_access(),
+            Op::Reset(bundle_id) => self.camera.reset_and_ask(bundle_id),
             Op::Retry => self.reload_camera(udid),
             Op::OpenSettings => return Some(crate::camera_tool::open_settings()),
         }
