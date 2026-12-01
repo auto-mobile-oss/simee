@@ -4293,6 +4293,9 @@ mod tests {
         "admission_check",
         // The farm's ceiling: a file on the host (#207).
         "farm_ceiling",
+        // The 3D view's scene: state of this process (#156).
+        "scene_get",
+        "scene_set",
         // The performance store: files on the host, keyed by device id (#664).
         "perf_series",
         "perf_metrics",

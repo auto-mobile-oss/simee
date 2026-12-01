@@ -61,6 +61,7 @@ mod perf;
 pub mod prefs;
 mod progress;
 mod record;
+pub mod scene;
 mod schema;
 pub mod settle;
 mod shrink;
