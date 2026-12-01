@@ -679,9 +679,10 @@ mod real {
         let (id, dir) = clip(&rig, &report.path);
         std::fs::rename(dir.join("video"), rig.root.join("video-moved")).unwrap();
         for n in [3u64, 14, 15] {
-            let (picture, shown, source) = shot(&rig, &id, time_of(n) - 1_500_000);
+            let asked = time_of(n) - 1_500_000;
+            let (picture, shown, source) = shot(&rig, &id, asked);
             assert_eq!(source, "webm");
-            assert!(shown < time_of(n), "frame {n}: t={shown} is after the time asked");
+            assert!(shown <= asked, "frame {n}: t={shown} is after the time asked, {asked}");
             assert_eq!(u64::from(picture), n - 1, "a millisecond and a half before frame {n} shows the one before");
         }
     }

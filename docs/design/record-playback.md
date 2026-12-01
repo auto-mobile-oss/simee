@@ -533,8 +533,12 @@ during a transcode.
 same check as section 2), renamed to `video.webm`, the manifest updated (`video.state: "webm"`), and only then are
 `video/` and `audio/` removed. On failure the segments stay and `warnings` gets
 `transcode_failed:<reason>`. ffmpeg runs in its own process group, so a Ctrl-C at the terminal
-doesn't fail the recording: an ffmpeg a signal ended (or that ended during shutdown) puts it back to
-`segments` for the next worker. With no usable ffmpeg the queue is marked `transcode_off` with
+doesn't reach it. When simee shuts down (SIGINT or SIGTERM) it kills ffmpeg's whole group and puts the
+recording back to `segments`, with a `transcode_interrupted:<reason>` warning, for the next worker; the fifth
+interruption fails it. An ffmpeg that a signal ended on its own (a segfault, the out-of-memory killer) is
+a crash: `failed` with `transcode_failed:ffmpeg_signal_<n>`. A worker that finds an ffmpeg its killed
+predecessor left behind (`video.tmp/ffmpeg.pgid`) stops its group first. A process with no ffmpeg takes
+the host lock before marking the queue `transcode_off`, so it never marks what another process is encoding. With no usable ffmpeg the queue is marked `transcode_off` with
 `transcode_off:<install hint>` in `warnings`, and no longer counts toward the backlog. The WebM and its
 directory entry are fsynced before the manifest says `webm`, and `video/` goes only after that. The queue is the set of recordings whose `video.state` is `segments` or `transcoding`, and every
 long-lived front end scans for them at startup ([Ownership](#one-transcode-queue-per-host)). `record_stop` and `record_save` return as soon as the manifest is written with

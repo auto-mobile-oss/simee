@@ -1312,7 +1312,7 @@ fn export_button<S: Streams>(t: Theme) -> El {
         "Save the proxied requests to a HAR file on the Desktop, which a browser's network panel opens. Credential headers read \
          [redacted] and bodies are left out. The API's `network_har` with bodies: true or reveal: true writes them, but only the \
          process that holds the proxy (this window) can answer it: send it to the window's socket, `$TMPDIR/simee-desktop.sock` \
-         (or `$SIMEE_SOCKET`)"
+         (`/tmp/simee-desktop-<hash>.sock` when that path is too long; or `$SIMEE_SOCKET`)"
             .to_owned(),
     )
 }

@@ -1439,7 +1439,9 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   against the span), renamed, the manifest says `video.state: "webm"` and only then `video/` goes.
   While it runs `video.state` is `transcoding` and `recording`'s `video.progress` is 0 to 1. A
   failure keeps the segments, sets `video.state: "failed"` and adds `transcode_failed:<reason>` to
-  `warnings`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
+  `warnings`. A shutdown of simee kills ffmpeg and requeues the recording
+  (`transcode_interrupted:<reason>`, failed on the fifth); an ffmpeg a signal ended on its own fails
+  it with `transcode_failed:ffmpeg_signal_<n>`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
   H.264 and `segments`, and a later `simee serve` or desktop with ffmpeg picks it up at startup.
 - **Not yet.** Audio (so the transcode is video only), logs, network, perf and input tracks (the readers are there; nothing writes them yet) and the
   always-on ring (`record_ring`, `record_save`, which the owner will serve and refuse from a
