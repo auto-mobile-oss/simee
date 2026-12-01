@@ -421,7 +421,7 @@ fn accel_check() -> (bool, String) {
     #[cfg(soft)]
     return software::accel_check();
     #[cfg(not(boots))]
-    (false, "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or software mode on x86_64 Linux".into())
+    (false, format!("{NO_BOOT}{INTEL_MAC}"))
 }
 
 /// This host's macOS release (`SystemVersion.plist`), `None` off macOS.
@@ -458,11 +458,18 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     Ok(if missing.is_empty() && unsupported.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
+/// What can boot a guest, for the hosts that can't.
+#[cfg(not(boots))]
+const NO_BOOT: &str = "simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or software mode on x86_64 Linux";
+/// Intel Macs build and run everything but the VMM: say why this one can't boot (#240).
+#[cfg(all(not(boots), target_os = "macos"))]
+const INTEL_MAC: &str = " (this Intel Mac is not supported yet: the hypervisor backend is Apple silicon only)";
+#[cfg(all(not(boots), not(target_os = "macos")))]
+const INTEL_MAC: &str = "";
+
 #[cfg(not(boots))]
 fn boot(_: &emu_avd::Env, name: &str, _: &args::Opts, _: std::sync::mpsc::Receiver<i32>, _: std::time::Instant) -> Result<ExitCode> {
-    anyhow::bail!(
-        "cannot boot {name}: simee needs Hypervisor.framework on an Apple silicon Mac, KVM on arm64 Linux, or an x86_64 Linux host for software mode"
-    )
+    anyhow::bail!("cannot boot {name}: {NO_BOOT}{INTEL_MAC}")
 }
 
 /// Once the guest has booted, a foldable tells it its posture (stock sends it after boot).
