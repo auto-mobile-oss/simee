@@ -342,7 +342,7 @@ mod mac {
             c
         };
         cmd.envs(step.env.iter().map(|(k, v)| (k, v))).env("NO_COLOR", "1");
-        run_command(cmd, &step.id, &crate::progress::call_cancelled, CANCEL_GRACE)
+        run_command(cmd, &step.id, &crate::progress::call_canceled, CANCEL_GRACE)
     }
 
     /// Runs `cmd` to completion within `limit`, its stdout as text; killed past the limit.

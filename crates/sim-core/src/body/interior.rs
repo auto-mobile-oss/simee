@@ -68,7 +68,7 @@ impl Builder {
     }
 }
 
-/// The cabin round a housing `w` x `h` x `t` mm, its screen face at z = t/2, centred on the origin.
+/// The cabin round a housing `w` x `h` x `t` mm, its screen face at z = t/2, centered on the origin.
 pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
     let u = unit(w, h);
     let mut b = Builder { blocks: Vec::new(), rings: Vec::new() };
@@ -114,7 +114,7 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
     b.block(Role::Light, [0.0, crown_bottom - 1.2, lip - 3.0], [2.0 * reach - 0.1 * u, 2.4, 3.0], 1.0, 0.5);
 
     // The fascia either side of the display: a soft-touch panel on the driver's side, open-pore
-    // wood on the other, their faces level with the display's glass. A frame of aluminium round
+    // wood on the other, their faces level with the display's glass. A frame of aluminum round
     // the housing, a hair behind its glass.
     let wing_bottom = bottom - 0.02 * u;
     let wing_top = crown_bottom - 0.012 * u;
@@ -155,12 +155,12 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
         );
     }
     // The wheel stands in front of the cluster's lower half, leaning back: a leather rim on a hub
-    // with three spokes, and a thumb rest of aluminium trim on each side.
+    // with three spokes, and a thumb rest of aluminum trim on each side.
     let lean: f32 = 0.28;
     let wheel = [cx, cy - 0.43 * u, zf + 0.30 * u];
     let rim = 0.29 * u;
     let tube = 0.036 * u;
-    // A point on the wheel's plane, `dx` right and `dy` up of its centre and `dz` out of it.
+    // A point on the wheel's plane, `dx` right and `dy` up of its center and `dz` out of it.
     let on_wheel = |dx: f32, dy: f32, dz: f32| {
         let (s, c) = lean.sin_cos();
         [wheel[0] + dx, wheel[1] + dy * c + dz * s, wheel[2] - dy * s + dz * c]
@@ -185,7 +185,7 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
         });
     }
 
-    // The passenger's side: a wide vent in the wood, an aluminium bezel round slats, and a strip
+    // The passenger's side: a wide vent in the wood, an aluminum bezel round slats, and a strip
     // of light under it.
     let vx = w / 2.0 + 5.0 + wing_width * 0.5;
     let vy = top - 0.03 * u;
@@ -197,7 +197,7 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
         b.block(Role::Detail, [x, vy, zf + 2.4], [1.1, vent[1] - 0.026 * u, 1.4], 0.4, 0.2);
     }
     b.block(Role::Light, [vx, vy - vent[1] / 2.0 - 0.016 * u, zf + 0.1], [vent[0], 2.0, 1.2], 0.9, 0.3);
-    // A round vent at each end of the dash: a ring of aluminium round slats.
+    // A round vent at each end of the dash: a ring of aluminum round slats.
     for s in [-1.0, 1.0] {
         let x = s * (reach - 0.055 * u);
         let y = crown_bottom - 0.065 * u;
@@ -211,7 +211,7 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
     }
 
     // The center stack under the display: a panel of dark leather with the physical keys and a
-    // rotary knob, an aluminium edge, and a light along its foot.
+    // rotary knob, an aluminum edge, and a light along its foot.
     let stack_width = w + 0.16 * u;
     let stack_top = bottom - 0.018 * u;
     let stack_bottom = bottom - 0.28 * u;
@@ -236,7 +236,7 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
     b.disc(Role::Knob, [stack_width / 2.0 - 0.02 * u - 11.0 * f, key_y, stack_face + 5.0], 22.0 * f, 14.0, 1.5);
 
     // The console: a leather slab reaching toward the driver under the stack, its edges lit, a
-    // strip of wood let into its top, and two cup holders ringed in aluminium.
+    // strip of wood let into its top, and two cup holders ringed in aluminum.
     let console_top = bottom - 0.30 * u;
     let console_front = zf + 0.42 * u;
     let console_width = 0.62 * u + 0.4 * w;
@@ -259,7 +259,7 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
         b.ring(Role::Metal, [s * 0.1 * u, console_top + 0.5, console_front - 0.28 * u], 0.032 * u, 1.2, std::f32::consts::FRAC_PI_2, false);
         b.disc(Role::Trim, [s * 0.1 * u, console_top + 0.2, console_front - 0.28 * u], 0.064 * u, 0.6, 0.1);
     }
-    // The shift selector: a disc of aluminium on the console's top.
+    // The shift selector: a disc of aluminum on the console's top.
     b.disc(Role::Metal, [0.0, console_top + 0.025 * u, console_front - 0.12 * u], 0.05 * u, 0.05 * u, 2.0);
 
     // The windshield: a pane onto the soft environment beyond it, leaning back from behind the

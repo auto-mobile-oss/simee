@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use sim_core::apple_setup::{self as setup, Plan, Probe, Request, Step};
 
 use crate::params::str_param;
-use crate::progress::{call_cancelled, call_step};
+use crate::progress::{call_canceled, call_step};
 
 /// The options both methods take.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -409,7 +409,7 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         call_step("setup", i as u64, total, s.what.clone());
         let started = unix(SystemTime::now());
         // A cancelled call starts nothing more.
-        let outcome = if call_cancelled() { Exec::Cancelled } else { (v.exec)(s) };
+        let outcome = if call_canceled() { Exec::Cancelled } else { (v.exec)(s) };
         let mut r = entry("done");
         match &outcome {
             Exec::Done => {}

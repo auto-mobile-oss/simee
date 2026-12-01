@@ -427,7 +427,7 @@ impl Block {
 pub struct Ring {
     /// What it is, for its material: one of the solid roles.
     pub role: Role,
-    /// The circle's centre, body coordinates, mm.
+    /// The circle's center, body coordinates, mm.
     pub center: [f32; 3],
     /// The circle's radius, mm, to the tube's middle.
     pub radius: f32,

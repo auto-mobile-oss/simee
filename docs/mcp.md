@@ -391,7 +391,7 @@ a subscribed iOS `logs` keeps the device's log stream running for as long as som
 stops after 5 idle minutes) and reads its last 5 seconds from it, so only the first 5 seconds of
 a subscription (while the stream is younger than its window) run `log show` on the device. Each
 read is one period after the last finished, so a slow screenshot lowers the rate instead of
-piling up. The thread stops when the client cancels the listen (`notifications/canceled`),
+piling up. The thread stops when the client cancels the listen (`notifications/cancelled`),
 unsubscribes its last resource, or its connection ends (stdin closes; the HTTP session is deleted
 or expires), and no notification follows.
 
@@ -462,15 +462,15 @@ a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.
   `isError: true` completes, as the extension specifies.
 - `notifications/tasks` carries the whole task when it ends, and at each step while it works, to a
   client that listened for its id (`subscriptions/listen` with `taskIds`).
-- `tasks/cancel` (and `notifications/canceled`, for a blocked call) is cooperative, as the
-  extension allows: the task is `canceled` at once, and the call stops at its next safe point,
+- `tasks/cancel` (and `notifications/cancelled`, for a blocked call) is cooperative, as the
+  extension allows: the task is `cancelled` at once, and the call stops at its next safe point,
   undoing what it had half done:
   - `boot_many` starts no more devices and shuts down, within a second, those it was booting that
     it had started: the ones it found off when their turn came and booted itself. A device that was
     running or booting when its turn came (another caller's, even one started after this call was
     admitted) is left as it was. Its result has the devices that finished, a reason for every
     other one and `canceled: true`, and the canceled task keeps it as its `result`: listeners
-    hear the task again (`notifications/tasks`, still `canceled`) once that result is in.
+    hear the task again (`notifications/tasks`, still `cancelled`) once that result is in.
   - `boot` shuts down the device it was booting, if it started it (by the same rule).
   - `create`, `clone` and `import` delete the device they made, if the cancel came while they ran.
   - A call waiting for the host to admit its devices (`admission: "wait"`) stops waiting and starts
@@ -558,7 +558,7 @@ This is the Streamable HTTP transport: one endpoint, `/mcp`.
   that ended or expired); each session is its own server, as each stdio connection is, with its
   own negotiated revision, requests and subscriptions. `GET` opens the session's stream for what
   belongs to no request (`notifications/resources/updated`); `DELETE` ends the session.
-  `notifications/canceled` names one of the session's own requests.
+  `notifications/cancelled` names one of the session's own requests.
 - A request of the current revision (one whose `_meta` names it) mirrors its body in headers, as
   2026-07-28 requires: `MCP-Protocol-Version` equal to the `_meta` version, `Mcp-Method` equal to
   the method (case-sensitive) and, for `tools/call`, `prompts/get` and `resources/read`, `Mcp-Name`
