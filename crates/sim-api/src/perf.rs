@@ -97,24 +97,66 @@ impl sim_core::frames::SeriesSink for StoreSink {
     }
 }
 
-/// How often the sampler's pass runs: each pass records the last second of every booted device.
-const SAMPLE_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+/// The environment variable that turns the sampler on: the seconds between passes (`1` to
+/// [`MAX_SAMPLE_S`], 10); `on` or `true` means [`DEFAULT_SAMPLE_S`]. Unset, empty, `0`, `off` or
+/// `false` leave it off.
+pub const SAMPLE_ENV: &str = "SIMEE_PERF_SAMPLE";
 
-/// Installs the host's store as the series sink and runs one pass a second on a thread of its own
-/// (#664, #855): each booted device's last second of frames, with the host's load over CPUs as
-/// `host.load_per_cpu`, which `perf_check` reads to tell a window recorded under load. Only
-/// `simee serve` starts it. No store (no `HOME`, no `SIMEE_PERF_DIR`) or a sink installed already
-/// is not an error: nothing is recorded.
+/// The interval `on` stands for: one pass a second, as the sampler first ran (#1233).
+pub const DEFAULT_SAMPLE_S: u64 = 1;
+
+/// The longest interval taken: a frame source answers over at most [`sim_core::frames::MAX_WINDOW_S`],
+/// so a pass further apart than that would leave gaps. A longer ask is this.
+pub const MAX_SAMPLE_S: u64 = sim_core::frames::MAX_WINDOW_S as u64;
+
+/// The sampler's interval for `value` ([`SAMPLE_ENV`]'s), or `None` when it is off. An
+/// unreadable value is an `Err` saying so, and leaves the sampler off.
+pub(crate) fn sample_interval(value: Option<&str>) -> Result<Option<std::time::Duration>, String> {
+    let v = value.map_or("", str::trim);
+    match v.to_ascii_lowercase().as_str() {
+        "" | "0" | "off" | "false" => Ok(None),
+        "on" | "true" => Ok(Some(std::time::Duration::from_secs(DEFAULT_SAMPLE_S))),
+        n => match n.parse::<u64>() {
+            Ok(s) => Ok(Some(std::time::Duration::from_secs(s.min(MAX_SAMPLE_S)))),
+            Err(_) => Err(format!("{SAMPLE_ENV}={v:?} is not a number of seconds, `on` or `off`; the performance sampler stays off")),
+        },
+    }
+}
+
+/// When `SIMEE_PERF_SAMPLE` asks (it is off otherwise: every pass lists the devices, opens a
+/// console connection to each running emulator and wakes an iOS device's monitor, which a farm
+/// that doesn't read the history shouldn't pay for, #1248), installs the host's store as the
+/// series sink and runs a pass every interval on a thread of its own (#664, #855): each booted
+/// device's frames over that interval, with the host's load over CPUs as `host.load_per_cpu`,
+/// which `perf_check` reads to tell a window recorded under load. Only `simee serve` starts it.
+/// No store (no `HOME`, no `SIMEE_PERF_DIR`) or a sink installed already is not an error: nothing
+/// is recorded.
 pub fn start_sampler() {
+    let value = std::env::var(SAMPLE_ENV).ok();
+    match sample_interval(value.as_deref()) {
+        Ok(Some(every)) => {
+            if value.as_deref().and_then(|v| v.trim().parse::<u64>().ok()).is_some_and(|n| n > MAX_SAMPLE_S) {
+                eprintln!(
+                    "simee: {SAMPLE_ENV} is above {MAX_SAMPLE_S} s, the most a frame source reads back; sampling every {MAX_SAMPLE_S} s"
+                );
+            }
+            start_sampler_every(every)
+        }
+        Ok(None) => {}
+        Err(e) => eprintln!("simee: {e}"),
+    }
+}
+
+fn start_sampler_every(every: std::time::Duration) {
     let Ok(sink) = StoreSink::host() else { return };
     if !crate::frames::install_series_sink(std::sync::Arc::new(sink)) {
         return;
     }
-    let _ = std::thread::Builder::new().name("simee-perf-sampler".into()).spawn(|| {
+    let _ = std::thread::Builder::new().name("simee-perf-sampler".into()).spawn(move || {
         let mut session = crate::methods::Session::default();
         loop {
-            std::thread::sleep(SAMPLE_EVERY);
-            crate::frames::record_series(&mut session, now_ms().max(0) as u64);
+            std::thread::sleep(every);
+            crate::frames::record_series(&mut session, now_ms().max(0) as u64, every.as_secs_f64());
         }
     });
 }
@@ -849,6 +891,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("simee-api-perf-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Temp(Store::with_clock(dir, std::sync::Arc::new(|| T0 + 2 * 3_600_000)))
+    }
+
+    #[test]
+    fn the_sampler_is_off_unless_asked_and_says_when_it_cannot_read_the_ask() {
+        let secs = |v: Option<&str>| sample_interval(v).expect("readable").map(|d| d.as_secs());
+        for off in [None, Some(""), Some("0"), Some("off"), Some("False"), Some("  ")] {
+            assert_eq!(secs(off), None, "{off:?}");
+        }
+        assert_eq!(secs(Some("on")), Some(1));
+        assert_eq!(secs(Some("TRUE")), Some(1));
+        assert_eq!(secs(Some("10")), Some(10));
+        assert_eq!(secs(Some(" 5 ")), Some(5));
+        // A frame source reads at most 10 s back: a longer interval would leave gaps, so it is capped.
+        assert_eq!(MAX_SAMPLE_S, 10);
+        assert_eq!(secs(Some("60")), Some(MAX_SAMPLE_S));
+        assert_eq!(secs(Some("999999")), Some(MAX_SAMPLE_S));
+        let err = sample_interval(Some("fast")).expect_err("not a number");
+        assert!(err.contains("SIMEE_PERF_SAMPLE") && err.contains("stays off"), "{err}");
     }
 
     #[test]

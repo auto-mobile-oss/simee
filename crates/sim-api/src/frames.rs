@@ -12,10 +12,10 @@
 //! shell. iOS has no per-app frame detail without Instruments (#676).
 //!
 //! **Series** (#664): [`install_series_sink`] is the seam the time-series store plugs into, and
-//! [`record_series`] writes one pass of every booted device's last second to it; a store's
-//! recorder calls it once a second, with the host's `host.load_per_cpu` beside each device's
-//! samples ([`crate::StoreSink`] is the store's sink; no process installs it yet). Until a sink
-//! is installed nothing polls.
+//! [`record_series`] writes one pass of every booted device's last window to it; a store's
+//! recorder calls it every interval, with the host's `host.load_per_cpu` beside each device's
+//! samples ([`crate::StoreSink`] is the store's sink; `simee serve` installs it only when
+//! `SIMEE_PERF_SAMPLE` asks, #1248). Until a sink is installed nothing polls.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -137,13 +137,13 @@ pub fn install_series_sink(store: Arc<dyn SeriesSink>) -> bool {
     sink().set(store).is_ok()
 }
 
-/// One pass of the series: every booted device's last second ([`Rollup::samples`] of a 1 s
-/// window) to the installed sink, stamped `unix_ms`. Returns the devices written, and nothing
-/// runs without a sink. A device that can't be read (a stock emulator, one shutting down) is
-/// skipped; the next pass tries again.
-pub fn record_series(s: &mut crate::Session, unix_ms: u64) -> usize {
+/// One pass of the series: every booted device's last `window_s` seconds ([`Rollup::samples`])
+/// to the installed sink, stamped `unix_ms`; the sampler's window is its interval (at most the
+/// 10 s a frame source reads back, which caps the interval), so passes leave no gap. Returns the devices written, and nothing runs without a sink. A device that
+/// can't be read (a stock emulator, one shutting down) is skipped; the next pass tries again.
+pub fn record_series(s: &mut crate::Session, unix_ms: u64, window_s: f64) -> usize {
     let Some(sink) = sink().get().cloned() else { return 0 };
-    record_into(s, unix_ms, host_load(), &*sink)
+    record_into(s, unix_ms, window_s, host_load(), &*sink)
 }
 
 /// The host's 1-minute load over its CPUs, now: what each device's pass records as
@@ -165,18 +165,19 @@ impl SeriesSink for WithLoad<'_> {
     }
 }
 
-/// A pass at `unix_ms`; `load` is the host's load over CPUs, recorded with each device's samples.
-fn record_into(s: &mut crate::Session, unix_ms: u64, load: Option<f64>, sink: &dyn SeriesSink) -> usize {
+/// A pass at `unix_ms` over the last `window_s` seconds; `load` is the host's load over CPUs,
+/// recorded with each device's samples.
+fn record_into(s: &mut crate::Session, unix_ms: u64, window_s: f64, load: Option<f64>, sink: &dyn SeriesSink) -> usize {
     let sink = &WithLoad(load, sink);
     let mut written = 0;
     let backend = s.android.backend().clone();
     for info in backend.devices().into_iter().filter(|d| d.state == sim_core::device::DeviceState::Booted) {
-        if let Ok(r) = backend.device(&info.udid).and_then(|d| d.frame_rollup(1.0)) {
+        if let Ok(r) = backend.device(&info.udid).and_then(|d| d.frame_rollup(window_s)) {
             sink.append(&info.udid, unix_ms, &r.samples());
             written += 1;
         }
     }
-    written + crate::ios::record_frames(&mut s.ios, unix_ms, sink)
+    written + crate::ios::record_frames(&mut s.ios, unix_ms, window_s, sink)
 }
 
 /// The iOS frame monitors this process runs, one per device (macOS only).
@@ -223,9 +224,56 @@ pub mod ios {
         Ok(lock(&monitor).rollup(now_ns(), window_s))
     }
 
-    /// Starts device `udid`'s monitor if none runs, without waiting for frames.
-    pub fn start(udid: &str, open: crate::ios::Opener, set: Option<String>) -> Result<(), String> {
-        monitor(udid, open, set).map(|_| ())
+    /// What the sampler knows of a device whose monitor it is starting.
+    #[derive(Default)]
+    struct Start {
+        backoff: sim_core::backoff::Backoff,
+        in_flight: bool,
+    }
+
+    fn starts() -> &'static Mutex<HashMap<String, Start>> {
+        static STARTS: OnceLock<Mutex<HashMap<String, Start>>> = OnceLock::new();
+        STARTS.get_or_init(Mutex::default)
+    }
+
+    /// Starts device `udid`'s monitor if none runs, on a thread of its own: registering the frame
+    /// callback can take up to 10 s, which the caller (the sampler's pass) never waits for. A start
+    /// that fails is not tried again at once: each failure in a row doubles the wait
+    /// ([`sim_core::backoff`]), and one start per device is in flight at a time (#1248).
+    pub fn start_in_background(udid: &str, open: crate::ios::Opener, set: Option<String>) {
+        {
+            let mut s = lock(starts());
+            let start = s.entry(udid.to_owned()).or_default();
+            if start.in_flight || !start.backoff.due(std::time::Instant::now()) {
+                return;
+            }
+            start.in_flight = true;
+        }
+        let id = udid.to_owned();
+        let spawned = std::thread::Builder::new().name(format!("frames-start-{udid}")).spawn(move || {
+            let started = monitor(&id, open, set).map(|_| ());
+            finish_start(&id, started.is_ok());
+        });
+        if spawned.is_err() {
+            finish_start(udid, false);
+        }
+    }
+
+    fn finish_start(udid: &str, ok: bool) {
+        if let Some(start) = lock(starts()).get_mut(udid) {
+            start.in_flight = false;
+            if ok {
+                start.backoff.succeeded();
+            } else {
+                start.backoff.failed(std::time::Instant::now());
+            }
+        }
+    }
+
+    /// Forgets the start state of devices not in `booted`: a device that shut down starts afresh
+    /// when it boots again.
+    pub fn forget_except(booted: &[String]) {
+        lock(starts()).retain(|udid, start| start.in_flight || booted.contains(udid));
     }
 
     /// A running monitor's rollup, without starting one.
@@ -375,10 +423,10 @@ mod tests {
     fn a_series_pass_writes_each_booted_devices_last_second() {
         let (mut s, root, fake) = phone("series", sim_android::testing::fake_emulator);
         // No sink installed in this process: nothing polls.
-        assert_eq!(record_series(&mut s, 1), 0);
+        assert_eq!(record_series(&mut s, 1, 1.0), 0);
         assert!(!fake.console.lock().expect("log").iter().any(|c| c.starts_with("frames stats")));
         let sink = Recorded::default();
-        assert_eq!(record_into(&mut s, 1_700_000_000_000, Some(2.5), &sink), 1);
+        assert_eq!(record_into(&mut s, 1_700_000_000_000, 1.0, Some(2.5), &sink), 1);
         let got = lock(&sink.0);
         let (device, at, samples) = &got[0];
         assert_eq!((device.as_str(), *at), ("phone", 1_700_000_000_000));
@@ -388,7 +436,10 @@ mod tests {
         assert_eq!(names, expected, "the host's load rides with each device's samples");
         assert_eq!(samples.last().map(|s| s.1), Some(2.5));
         assert_eq!(samples[0].1, 59.8);
-        assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 1"), "a 1 s window per pass");
+        assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 1"), "a 1 s window per 1 s pass");
+        drop(got);
+        assert!(record_into(&mut s, 1_700_000_010_000, 10.0, None, &sink) >= 1);
+        assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 10"), "a pass reads its whole interval");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -400,8 +451,8 @@ mod tests {
         // A pass during a build (2.5 runnable tasks a CPU), then one on a calm host, a second apart.
         let t0 = 1_700_000_000_000u64;
         // A macOS host's own booted simulators are recorded too (#1258): the "phone" series is what is read.
-        assert!(record_into(&mut s, t0, Some(2.5), &sink) >= 1);
-        assert!(record_into(&mut s, t0 + 1000, Some(0.2), &sink) >= 1);
+        assert!(record_into(&mut s, t0, 1.0, Some(2.5), &sink) >= 1);
+        assert!(record_into(&mut s, t0 + 1000, 1.0, Some(0.2), &sink) >= 1);
         drop(sink);
         let store = sim_core::perf::store::Store::new(&store_dir);
         let (t0, now) = (t0 as i64, t0 as i64 + 3_600_000);

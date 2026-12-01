@@ -137,13 +137,11 @@ clock through the vtimer offset (§3.1).
 | Perf store series | `sim_core::perf` (#664): `series/<device>/{raw,10s,1m}/<start>.seg`, one writer lock per device | Unix ms | Gorilla-style blocks: delta-of-delta timestamps, XOR'd floats, CRC-framed so a torn tail is cut (`perf/codec.rs`); raw 24 h, 10 s rollups 7 d, 1 min 90 d |
 | Records | `records/<device>/<id>/manifest.json` plus an artifact (Perfetto trace, xctrace trace, hprof, memgraph), `records/index.jsonl` append-only, linked to series by `device` and `[t0, t1]` (`perf/record.rs`) | Unix ms | JSON manifest + artifact; 0700/0600 |
 | Frame monitor | `frames`: emu's rollup over the console, stamped as the guest posts; iOS's from the framebuffer callback (`crates/sim-api/src/frames.rs`, `sim_core::frames`, "nanoseconds on this process's monotonic clock") | host monotonic ns | rollups |
-| Series feed | `frames::install_series_sink` / `record_series` write each booted device's last second once a second, with the host's `host.load_per_cpu` beside it; `sim_api::StoreSink` writes them to the perf store | Unix ms | metrics such as `frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint` |
+| Series feed | `frames::install_series_sink` / `record_series` write each booted device's last interval, with the host's `host.load_per_cpu` beside it; `sim_api::StoreSink` writes them to the perf store. `simee serve` runs the pass only with `SIMEE_PERF_SAMPLE` set (1 to 10 s between passes; off by default, #1248) | Unix ms | metrics such as `frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint` |
 | `ui_updates`, memory | Android's Compose inspector agent and iOS's AttributeGraph trace or xctrace; `mem_*` tools; results kept as perf records (`ui_updates.json`) | window `[t0, t1]` | JSON reports, traces |
 | Perfetto reader | `sim_core::perfetto` reads ftrace `print` and track events out of a trace | guest boot clock ns | protobuf |
 
-In this tree, `install_series_sink` has no caller outside its own module and tests, so the
-series feed has no production caller yet (and #855's `host.load_per_cpu` is never recorded in use,
-so `perf_check` reads the load at the call). It is the seam where a recorder would also subscribe.
+`simee serve` is the one caller of `install_series_sink`, and only when `SIMEE_PERF_SAMPLE` is set: without it nothing records the series or `host.load_per_cpu`, and `perf_check` reads the load at the call. It is the seam where a recorder would also subscribe.
 
 ### Device events
 
