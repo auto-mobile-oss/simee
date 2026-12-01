@@ -490,7 +490,9 @@ simee call farm_status                     # the ceiling, devices running, the q
 - **`farm_status`**: `ceiling`, `running` and `devices` (each with its CPU and footprint), `queue`
   in order (position, pid, method, devices, `waiting` or `booting`, `waited_s`, `booting_s`) and
   `headroom`: per platform, how many more phones the host admits now booting one at a time,
-  ceiling included, and the verdict and reasons for one more.
+  ceiling included, and the verdict and reasons for one more; and `recordings`: what the host's
+  `recordings/` takes (`bytes`, `kept_bytes`, `quota`, and the `backlog` waiting for the
+  transcode with its `ceiling`).
 - **Where it lives**: `<state dir>/farm` (`$SIMEE_STATE_DIR`, else `~/Library/Application
   Support/simee` on macOS). Each queued boot is a file saying who it is, and a `.lock` file beside
   it held under an exclusive OS file lock for as long as it waits and boots (two files, since a

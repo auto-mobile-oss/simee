@@ -1204,6 +1204,8 @@ fn setup(s: &mut State, waker: Waker) {
     // The window also serves the API, so scripts can drive the device it shows.
     let socket = std::env::var_os("SIMEE_SOCKET").map_or_else(sim_api::desktop_socket, std::path::PathBuf::from);
     serve_api(s, socket);
+    // Recordings that wait for the transcode (a take whose owner ended, a worker that crashed) get a worker.
+    sim_api::record_startup_scan();
 }
 
 /// Serves the API on `socket`, or keeps why it can't (a path too long for a socket, #725) for the

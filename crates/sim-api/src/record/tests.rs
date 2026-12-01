@@ -145,7 +145,7 @@ impl Media for CountingMedia {
 }
 
 struct Rig {
-    rec: Recorders,
+    rec: Arc<Recorders>,
     clock: Arc<FakeClock>,
     media: Arc<CountingMedia>,
     hubs: Arc<Hubs>,
@@ -158,7 +158,7 @@ impl Rig {
         let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
         let media = Arc::new(CountingMedia::default());
         let hubs = Arc::new(Hubs::new());
-        let rec = Recorders::new(root.0.join("recordings"), clock.clone(), media.clone(), hubs.clone());
+        let rec = Recorders::new(root.0.join("recordings"), clock.clone(), media.clone(), hubs.clone(), Arc::new(devices));
         Rig { rec, clock, media, hubs, root }
     }
 
@@ -181,6 +181,16 @@ impl Rig {
 
     fn dir(&self, device: &str, id: &str) -> PathBuf {
         self.root.0.join("recordings").join(device).join(id)
+    }
+
+    /// Another process, as far as the files go: a registry of its own on this rig's recordings,
+    /// with its own encoders (and media, to count them).
+    fn other(&self) -> Arc<Recorders> {
+        self.other_with(Arc::new(CountingMedia::default()), self.clock.clone())
+    }
+
+    fn other_with(&self, media: Arc<CountingMedia>, clock: Arc<FakeClock>) -> Arc<Recorders> {
+        Recorders::new(self.root.0.join("recordings"), clock, media, Arc::new(Hubs::new()), Arc::new(devices))
     }
 }
 
@@ -381,21 +391,22 @@ fn stopping_a_stopped_recording_changes_nothing_and_an_unknown_one_is_an_error()
     assert!(rig.call("record_stop", json!({"id": "../x"})).unwrap_err().contains("isn't a recording id"));
 }
 
+#[cfg(unix)]
 #[test]
-fn a_recording_another_process_is_writing_is_read_not_controlled() {
+fn a_recording_another_process_is_writing_is_read_and_controlled_through_its_owner() {
     let rig = Rig::new();
     let id = id_of(&rig.start(json!({})));
     // As seen from a process that doesn't hold the take: a registry of its own on the same files.
-    let other = Recorders::new(rig.root.0.join("recordings"), rig.clock.clone(), rig.media.clone(), Arc::new(Hubs::new()));
+    let other = rig.other();
     let call = |method: &str, p: Value| other.call(method, &p, &mut devices);
     let status = call("record_status", json!({"id": id})).unwrap();
-    assert_eq!((status["state"].as_str(), status["elsewhere"].as_bool()), (Some("recording"), Some(true)), "{status}");
-    let err = call("record_stop", json!({"id": id})).unwrap_err();
-    assert!(err.contains("another process"), "{err}");
-    assert!(call("record_mark", json!({"id": id, "label": "x"})).unwrap_err().contains("isn't running in this process"));
+    assert_eq!((status["state"].as_str(), status.get("elsewhere")), (Some("recording"), None), "the owner answers: {status}");
+    assert!(call("record_mark", json!({"id": id, "label": "x"})).is_ok(), "a marker goes to the owner's take");
     assert!(call("recording_delete", json!({"id": id})).unwrap_err().contains("record_stop"), "a live manifest is never deleted");
     assert_eq!(call("recordings", json!({})).unwrap()["recordings"][0]["state"], "recording");
-    assert_eq!(rig.call("record_stop", json!({"id": id})).unwrap()["state"], "complete");
+    assert!(other.takes().is_empty(), "the take is the owner's alone");
+    assert_eq!(call("record_stop", json!({"id": id})).unwrap()["state"], "complete", "record_stop from the client");
+    assert!(rig.rec.take(&id).is_none(), "and it ended in the owner");
 }
 
 #[test]
@@ -428,7 +439,7 @@ fn a_take_that_cannot_write_its_manifest_finishes_as_partial_and_can_be_deleted(
 fn a_child_recorder_for_the_crash_test() {
     let Some(root) = std::env::var_os("SIMEE_RECORD_CHILD_ROOT").map(PathBuf::from) else { return };
     let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
-    let rec = Recorders::new(root.join("recordings"), clock, Arc::new(CountingMedia::default()), Arc::new(Hubs::new()));
+    let rec = Recorders::new(root.join("recordings"), clock, Arc::new(CountingMedia::default()), Arc::new(Hubs::new()), Arc::new(devices));
     let started = rec.call("record_start", &json!({"lease_s": 0}), &mut devices).expect("start");
     std::fs::write(root.join("id.txt.tmp"), id_of(&started)).unwrap();
     std::fs::rename(root.join("id.txt.tmp"), root.join("id.txt")).unwrap();
@@ -449,14 +460,16 @@ fn a_recording_whose_process_was_killed_is_partial_and_can_be_stopped_and_delete
     let id_file = rig.root.0.join("id.txt");
     wait_until("the child to record", || id_file.exists());
     let id = std::fs::read_to_string(&id_file).unwrap();
-    // Alive: its recording is read, not controlled.
+    // Alive: its owner answers for it, and refuses to delete it.
     let live = rig.call("record_status", json!({"id": id})).unwrap();
-    assert_eq!((live["state"].as_str(), live["elsewhere"].as_bool()), (Some("recording"), Some(true)), "{live}");
-    assert!(rig.call("record_stop", json!({"id": id})).unwrap_err().contains("another process"));
+    assert_eq!((live["state"].as_str(), live.get("elsewhere")), (Some("recording"), None), "{live}");
     assert!(rig.call("recording_delete", json!({"id": id})).is_err());
+    let info = owner::find(&rig.rec.store, "pixel").expect("the child owns the device");
+    assert_ne!(info.pid, std::process::id());
     std::thread::sleep(ms(2200));
     child.kill().expect("SIGKILL");
     child.wait().expect("reaped");
+    assert!(owner::find(&rig.rec.store, "pixel").is_none(), "the OS released the dead owner's lock: its owner.json is ignored");
     // Dead: the next read marks it partial, and it can be stopped (a no-op) and deleted.
     let dead = rig.call("record_status", json!({"id": id})).unwrap();
     assert_eq!((dead["state"].as_str(), dead.get("elsewhere")), (Some("partial"), None), "{dead}");
@@ -477,7 +490,7 @@ fn starting_a_recording_recovers_the_ones_a_dead_process_left() {
     rig.rec.take(&id).expect("running").request_stop();
     let dir = rig.dir("pixel", &id);
     wait_until("the take to end", || rig.rec.take(&id).is_none_or(|t| t.progress().ended));
-    let other = Recorders::new(rig.root.0.join("recordings"), rig.clock.clone(), rig.media.clone(), Arc::new(Hubs::new()));
+    let other = rig.other();
     rig.store_update(&id, |m| m.state = State::Recording);
     drop(rig.rec.takes().remove(&id));
     let started = other.call("record_start", &json!({}), &mut devices).unwrap();
@@ -851,8 +864,14 @@ mod real_encoder {
         }
     }
 
-    fn recorders(root: &Temp, hubs: Arc<Hubs>) -> Recorders {
-        Recorders::new(root.0.join("recordings"), Arc::new(SystemClock), Arc::new(HostMedia), hubs)
+    fn recorders(root: &Temp, hubs: Arc<Hubs>) -> Arc<Recorders> {
+        Recorders::new(
+            root.0.join("recordings"),
+            Arc::new(SystemClock),
+            Arc::new(HostMedia),
+            hubs,
+            Arc::new(|_, _| Err("no device".into())),
+        )
     }
 
     /// The SPS and PPS an init segment's `avcC` carries.
@@ -978,5 +997,346 @@ mod real_encoder {
         let row = TrackReader::open(&events).unwrap().row_at(t).unwrap().expect("a row at the marker");
         assert_eq!(row.parse::<sim_core::recording::events::Event>().unwrap().args["label"], "here");
         rec.call("record_stop", &json!({"id": id}), &mut find).expect("record_stop");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The owner (#1064): one process records a device, the others talk to it.
+
+mod owners {
+    use sim_core::recording::queue::Limits;
+    use sim_core::recording::{Clock as ManifestClock, Device as ManifestDevice, Video};
+
+    use super::*;
+
+    /// A finished recording of `device` with `bytes` of video in it.
+    fn seed(rig: &Rig, bytes: usize, keep: bool, video: VideoState, unix_s: u64) -> String {
+        let device = ManifestDevice { id: "pixel".into(), name: "pixel".into(), platform: Some(Platform::Android), ..Default::default() };
+        let clock = ManifestClock::start("CLOCK_MONOTONIC", 1_000, unix_s * 1_000_000_000);
+        let r = rig.rec.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock).unwrap();
+        let id = r.manifest.id.clone();
+        std::fs::create_dir_all(r.dir.join("video")).unwrap();
+        std::fs::write(r.dir.join("video/seg-0.m4s"), vec![0u8; bytes]).unwrap();
+        rig.rec
+            .store
+            .update("pixel", &id, |m| {
+                m.state = State::Complete;
+                m.keep = keep;
+                m.video = Some(Video { state: video, codec: "h264".into(), ..Video::default() });
+            })
+            .unwrap();
+        id
+    }
+
+    fn limited(rig: &Rig, limits: Limits) -> Arc<Recorders> {
+        Recorders::with_limits(
+            rig.root.0.join("recordings"),
+            rig.clock.clone(),
+            rig.media.clone(),
+            Arc::new(Hubs::new()),
+            Arc::new(devices),
+            Ok(limits),
+        )
+    }
+
+    fn exists(rig: &Rig, id: &str) -> bool {
+        rig.dir("pixel", id).is_dir()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_starts_on_one_device_from_two_processes_make_one_owner_one_client_and_one_encoder() {
+        let a = Rig::new();
+        let b_media = Arc::new(CountingMedia::default());
+        let b = a.other_with(b_media.clone(), a.clock.clone());
+        let first = a.start(json!({}));
+        let second = b.call("record_start", &json!({}), &mut devices).expect("the client's start");
+        assert_eq!(a.rec.takes().len(), 2, "both takes run in the owner");
+        assert!(b.takes().is_empty(), "the client holds none");
+        assert_eq!(second["shared_encoder"], true, "the owner's second take shares the owner's one encoder subscription");
+        assert_eq!(a.media.runs.load(Ordering::SeqCst), 1, "one encode");
+        assert_eq!(b_media.runs.load(Ordering::SeqCst), 0, "the client never opened an encoder");
+        let info = owner::find(&a.rec.store, "pixel").expect("owner.json with its lock held");
+        assert_eq!(info.pid, std::process::id());
+        // Beside owner.json, or (a long temporary directory, as on macOS) a short name in the temporary directory.
+        let socket = info.socket.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        assert!(socket == "owner.sock" || socket.starts_with("simee-owner-"), "{socket}");
+        // The client reads the owner's takes, and stops them there.
+        let status = b.call("record_status", &json!({"device": "pixel"}), &mut devices).unwrap();
+        assert_eq!(status["takes"].as_array().map(Vec::len), Some(2), "{status}");
+        for started in [&first, &second] {
+            assert_eq!(b.call("record_stop", &json!({"id": id_of(started)}), &mut devices).unwrap()["state"], "complete");
+        }
+        assert!(owner::find(&a.rec.store, "pixel").is_none(), "the last take released the owner lock");
+        assert!(!a.dir("pixel", "owner.json").exists());
+        // The next starter, in the client's process, becomes the owner.
+        let third = b.call("record_start", &json!({}), &mut devices).unwrap();
+        assert_eq!(b.takes().len(), 1);
+        assert_eq!(owner::find(&a.rec.store, "pixel").map(|i| i.pid), Some(std::process::id()));
+        b.call("record_stop", &json!({"id": id_of(&third)}), &mut devices).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_owner_json_nobody_holds_the_lock_behind_is_ignored() {
+        let rig = Rig::new();
+        std::fs::create_dir_all(rig.root.0.join("recordings/pixel")).unwrap();
+        let stale =
+            owner::Info { pid: 4_000_000, started_unix_ms: 1, socket: rig.root.0.join("recordings/pixel/owner.sock"), build: "old".into() };
+        std::fs::write(rig.root.0.join("recordings/pixel/owner.json"), serde_json::to_vec(&stale).unwrap()).unwrap();
+        assert!(owner::find(&rig.rec.store, "pixel").is_none(), "no lock holder");
+        let started = rig.start(json!({}));
+        let live = owner::find(&rig.rec.store, "pixel").expect("the starter wrote its own");
+        assert_eq!((live.pid, live.build == crate::forward::build()), (std::process::id(), true));
+        rig.call("record_stop", json!({"id": id_of(&started)})).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_killed_owner_leaves_a_partial_take_after_recover_and_the_next_starter_owns() {
+        let rig = Rig::new();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "record::tests::a_child_recorder_for_the_crash_test", "--nocapture", "--test-threads=1"])
+            .env("SIMEE_RECORD_CHILD_ROOT", &rig.root.0)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("child");
+        let id_file = rig.root.0.join("id.txt");
+        wait_until("the child to record", || id_file.exists());
+        let id = std::fs::read_to_string(&id_file).unwrap();
+        assert!(rig.rec.store.recover("pixel").unwrap().owner_live, "a live owner's recordings are left alone");
+        assert_eq!(rig.manifest(&id).state, State::Recording);
+        child.kill().expect("SIGKILL");
+        child.wait().expect("reaped");
+        let recovery = rig.rec.store.recover("pixel").unwrap();
+        assert!(!recovery.owner_live && recovery.partial == [id.clone()], "{recovery:?}: the lock was released and the take is partial");
+        assert_eq!(rig.manifest(&id).state, State::Partial);
+        let started = rig.start(json!({}));
+        assert_eq!(owner::find(&rig.rec.store, "pixel").map(|i| i.pid), Some(std::process::id()), "the next starter is the owner");
+        rig.call("record_stop", json!({"id": id_of(&started)})).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_holders_token_renews_a_take_owned_elsewhere() {
+        let a = Rig::new();
+        let b = a.other();
+        let started = b.call("record_start", &json!({"lease_s": 10}), &mut devices).unwrap();
+        let (id, token) = (id_of(&started), started["lease_token"].as_str().unwrap().to_owned());
+        assert_eq!(a.rec.takes().len(), 0, "b was first: it owns the take");
+        // A poller at 1 Hz reads the device and the id, neither of which renews, for three leases.
+        let poller = a.other();
+        for _ in 0..30 {
+            a.clock.advance(Duration::from_secs(1));
+            poller.call("record_status", &json!({"device": "pixel"}), &mut devices).unwrap();
+            if b.take(&id).is_some() {
+                poller.call("record_status", &json!({"id": id}), &mut devices).ok();
+            }
+        }
+        assert!(b.take(&id).is_none(), "three leases of polling kept nothing alive");
+        let manifest = a.manifest(&id);
+        assert!(manifest.warnings.iter().any(|w| w.starts_with("lease_lapsed")), "{:?}", manifest.warnings);
+        // The holder's renewals, through the owner, do.
+        let started = b.call("record_start", &json!({"lease_s": 10}), &mut devices).unwrap();
+        let (id, token2) = (id_of(&started), started["lease_token"].as_str().unwrap().to_owned());
+        assert_ne!(token, token2);
+        for _ in 0..3 {
+            a.clock.advance(Duration::from_secs(8));
+            poller.call("record_status", &json!({"id": id, "lease_token": token2}), &mut devices).unwrap();
+        }
+        assert!(b.take(&id).is_some(), "24 s on a 10 s lease, renewed by its holder through the owner");
+        assert!(
+            poller.call("record_status", &json!({"id": id, "lease_token": "wrong"}), &mut devices).unwrap_err().contains("lease_token")
+        );
+        b.stop_all();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manifest_writes_from_three_processes_racing_all_land() {
+        let a = Rig::new();
+        let (b, c) = (a.other(), a.other());
+        let id = id_of(&a.start(json!({})));
+        std::thread::scope(|s| {
+            // The owner's own state changes (a marker rewrites the manifest) ...
+            s.spawn(|| {
+                for n in 0..20 {
+                    a.call("record_mark", json!({"id": id, "label": format!("m{n}")})).unwrap();
+                }
+            });
+            // ... a keep toggle from a client ...
+            s.spawn(|| {
+                for n in 0..20 {
+                    b.call("recording", &json!({"id": id, "keep": n % 2 == 1}), &mut devices).unwrap();
+                }
+            });
+            // ... and an attach-like change from a third process.
+            s.spawn(|| {
+                for n in 0..20 {
+                    c.store.update("pixel", &id, |m| m.warnings.push(format!("attached-{n}"))).unwrap();
+                }
+            });
+        });
+        let m = a.manifest(&id);
+        assert_eq!(m.markers, 20, "every marker landed");
+        assert!(m.keep, "the last keep toggle (true) landed");
+        assert_eq!(m.warnings.iter().filter(|w| w.starts_with("attached-")).count(), 20, "every attach landed: {:?}", m.warnings);
+        a.rec.stop_all();
+    }
+
+    #[test]
+    fn quota_prunes_only_unkept_oldest_first_and_never_a_running_take() {
+        let rig = Rig::new();
+        let oldest = seed(&rig, 1_500, false, VideoState::Webm, 1_795_000_000);
+        let pinned = seed(&rig, 1_500, true, VideoState::Webm, 1_795_000_010);
+        let newer = seed(&rig, 1_500, false, VideoState::Webm, 1_795_000_020);
+        // One byte over: the oldest unkept recording is enough.
+        let total = sim_core::recording::queue::used(&rig.rec.store.usage(None).unwrap());
+        let rec = limited(&rig, Limits { quota: total - 1, backlog: 1 << 30 });
+        let started = rec.call("record_start", &json!({}), &mut devices).expect("room is made");
+        assert!(!exists(&rig, &oldest), "the oldest unkept went");
+        assert!(exists(&rig, &pinned) && exists(&rig, &newer), "a pinned one stays, and so does a newer one that wasn't needed");
+        // Over again with the take running: the take can't be pruned, the pinned one is never touched.
+        std::fs::write(rig.dir("pixel", &id_of(&started)).join("big"), vec![0u8; 4_000]).unwrap();
+        let err = rec.call("record_start", &json!({}), &mut devices).unwrap_err();
+        assert!(
+            err.starts_with("quota: ") && err.contains(" KiB of ") && err.ends_with("; delete a recording or raise SIMEE_RECORDINGS_QUOTA"),
+            "{err}"
+        );
+        assert!(!exists(&rig, &newer), "it tried the unkept one that was left");
+        assert!(exists(&rig, &pinned) && rec.take(&id_of(&started)).is_some(), "neither a pinned recording nor a running one was pruned");
+        rec.stop_all();
+    }
+
+    #[test]
+    fn a_take_over_quota_with_nothing_to_prune_is_refused_naming_the_numbers_and_leaves_nothing() {
+        let rig = Rig::new();
+        let rec = limited(&rig, Limits { quota: 2_048, backlog: 1 << 30 });
+        let pinned = seed(&rig, 3_072, true, VideoState::Webm, 1_795_000_000);
+        let recordings = || {
+            let names = std::fs::read_dir(rig.root.0.join("recordings/pixel")).unwrap().map(|e| e.unwrap().file_name());
+            names.filter(|n| n.to_string_lossy().starts_with("rec-")).count()
+        };
+        let before = recordings();
+        let err = rec.call("record_start", &json!({}), &mut devices).unwrap_err();
+        assert!(err.starts_with("quota: 3.") || err.starts_with("quota: 4."), "{err}");
+        assert!(err.ends_with(" KiB of 2.0 KiB; delete a recording or raise SIMEE_RECORDINGS_QUOTA"), "{err}");
+        assert!(exists(&rig, &pinned), "a kept recording is never deleted on its own");
+        assert_eq!(recordings(), before, "no recording directory was left");
+        assert!(owner::find(&rig.rec.store, "pixel").is_none(), "a refused start doesn't leave its process the owner");
+        // Unpinning it lets the next start make room.
+        rec.call("recording", &json!({"id": pinned, "keep": false}), &mut devices).unwrap();
+        let started = rec.call("record_start", &json!({}), &mut devices).expect("the unpinned one is pruned");
+        assert!(!exists(&rig, &pinned));
+        rec.call("record_stop", &json!({"id": id_of(&started)}), &mut devices).unwrap();
+    }
+
+    #[test]
+    fn too_much_video_waiting_for_the_transcode_refuses_a_take_with_the_backlog_message() {
+        let rig = Rig::new();
+        let rec = limited(&rig, Limits { quota: 1 << 30, backlog: 4_096 });
+        seed(&rig, 3_000, true, VideoState::Segments, 1_795_000_000);
+        assert!(rec.call("record_start", &json!({}), &mut devices).is_ok(), "one is under the ceiling");
+        rec.stop_all();
+        seed(&rig, 3_000, true, VideoState::Transcoding, 1_795_000_010);
+        let err = rec.call("record_start", &json!({}), &mut devices).unwrap_err();
+        assert!(
+            err.starts_with("transcode backlog: 3 recordings (") && err.ends_with("waiting; the worker runs at background priority"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_bad_quota_variable_is_said_not_ignored() {
+        let rig = Rig::new();
+        let rec = Recorders::with_limits(
+            rig.root.0.join("recordings"),
+            rig.clock.clone(),
+            rig.media.clone(),
+            Arc::new(Hubs::new()),
+            Arc::new(devices),
+            sim_core::recording::queue::Limits::from_var(Some("lots")),
+        );
+        let err = rec.call("record_start", &json!({}), &mut devices).unwrap_err();
+        assert!(err.starts_with("SIMEE_RECORDINGS_QUOTA: "), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_event_dispatched_in_another_process_lands_in_the_owners_events_with_a_time_on_the_shared_clock() {
+        let a = Rig::new();
+        let b = a.other();
+        let id = id_of(&a.start(json!({})));
+        let take = a.rec.take(&id).unwrap();
+        let before = sim_hostclock::mono_ns();
+        for n in 0..3 {
+            let fed = b.feed(
+                "pixel",
+                "events",
+                sim_hostclock::mono_ns(),
+                json!({"track": "input", "type": "tap", "src": "api", "args": {"n": n}}),
+            );
+            assert_eq!(fed, Fed::Queued, "b is no owner: its line goes to a's queue");
+        }
+        let after = sim_hostclock::mono_ns();
+        let path = a.dir("pixel", &id).join("events.jsonl");
+        let read = || {
+            std::fs::read_to_string(&path)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| serde_json::from_str::<Value>(l).unwrap())
+                .collect::<Vec<_>>()
+        };
+        wait_until("the events to reach the file", || read().len() == 3);
+        let rows = read();
+        for (n, row) in rows.iter().enumerate() {
+            let t = row["t"].as_u64().unwrap();
+            assert!(t >= before - take.origin_mono_ns && t <= after - take.origin_mono_ns, "t {t} is mono_ns minus the recording's origin");
+            assert_eq!((row["type"].as_str(), row["args"]["n"].as_u64()), (Some("tap"), Some(n as u64)));
+        }
+        let line = std::fs::read_to_string(&path).unwrap();
+        assert!(line.lines().all(|l| l.starts_with("{\"t\":")), "t is the first key: {line}");
+        // A process with no owner to reach feeds nothing.
+        a.call("record_stop", json!({"id": id})).unwrap();
+        std::thread::sleep(OWNER_TTL + ms(50));
+        assert_eq!(b.feed("pixel", "events", sim_hostclock::mono_ns(), json!({})), Fed::NoRecorder);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_feed_that_lost_lines_leaves_gap_in_the_takes_warnings_and_a_bad_track_is_refused() {
+        let a = Rig::new();
+        let b = a.other();
+        let id = id_of(&a.start(json!({})));
+        let info = owner::find(&a.rec.store, "pixel").unwrap();
+        let sent = owner::call(
+            &info,
+            FEED,
+            &json!({"device": "pixel", "track": "events", "mono_ns": sim_hostclock::mono_ns(), "line": {"type": "tap"}, "dropped": 7}),
+        )
+        .unwrap();
+        assert_eq!(sent, json!({"fed": 1}));
+        let err = owner::call(&info, FEED, &json!({"device": "pixel", "track": "logs", "mono_ns": 1, "line": {}})).unwrap_err();
+        assert!(err.contains("isn't fed to recordings"), "{err}");
+        assert!(owner::call(&info, FEED, &json!({"device": "pixel", "track": "events", "mono_ns": 1, "line": 3})).is_err());
+        assert!(
+            owner::call(&info, "devices", &json!({})).unwrap_err().contains("isn't served on owner.sock"),
+            "only the owner's methods are served"
+        );
+        let stopped = b.call("record_stop", &json!({"id": id}), &mut devices).unwrap();
+        assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "gap:events"), "{stopped}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_owner_socket_is_private_to_its_user() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({})));
+        let info = owner::find(&rig.rec.store, "pixel").unwrap();
+        assert_eq!(std::fs::metadata(&info.socket).unwrap().permissions().mode() & 0o077, 0, "no group or other access");
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        assert!(!info.socket.exists(), "the socket goes with the owner");
     }
 }

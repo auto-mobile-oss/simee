@@ -187,12 +187,17 @@ simee recording rm <id>                        # delete (a running one is refuse
 
 A recording is a directory under `~/.simee/perf/recordings/<device>/<id>/` (`$SIMEE_PERF_DIR`):
 H.264 segments in `video/`, markers in `events.jsonl`, a `manifest.json` ([api.md](api.md#recordings-record_-recordings-recording-recording_delete)).
-The foreground `start` is the recording's owner: it ends with the command, so Ctrl-C (or the
-process dying) is what stops it, and its lease is none. `--detach` hands it to a `simee serve` of
-this build and refuses when none answers; the server holds it until `record stop`, its lease
-(`--lease`, 120 s by default, renewed only by `record status <id> --lease-token`) or its exit.
-`record stop`, `mark` and `status` reach a take through a running server and otherwise this process
-only (which holds none): a recording another process is writing is read, never controlled. On
+The foreground `start` is the device's recorder owner when no other process records it: it
+ends with the command, so Ctrl-C (or the process dying) is what stops it, and its lease is none.
+On Ctrl-C it stops the take and, when recordings wait for the transcode and no worker holds
+`recordings/transcode.lock`, starts a detached low-priority worker and returns without waiting.
+`--detach` hands the take to a `simee serve` of this build and refuses when none answers; the
+server holds it until `record stop`, its lease (`--lease`, 120 s by default, renewed only by
+`record status <id> --lease-token`) or its exit. `record stop`, `mark` and `status` find the
+device's owner through its `owner.lock` and talk to it on `owner.sock`, whatever process it is
+(a second `record start` on a recording device is a second take in the owner's encoder). The
+host's `recordings/` is capped by `SIMEE_RECORDINGS_QUOTA` (default 10 GiB): pinned recordings
+(`keep`) are never pruned, so a start that doesn't fit says `quota: <used> of <limit>`. On
 Linux the recorder needs a build with `--features openh264`. The token is printed once by
 `--detach`, so a script keeps it; `--lease-token` is also read from `SIMEE_LEASE_TOKEN`.
 

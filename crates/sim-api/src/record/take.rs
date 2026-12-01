@@ -246,6 +246,27 @@ impl Take {
         Ok(t)
     }
 
+    /// Appends a line a process fed (`record_feed`) to `track` at the recording's time for
+    /// `mono_ns`: `{"t": …}` first, then `body`'s fields.
+    pub fn feed(&self, track: &str, mono_ns: u64, body: &serde_json::Value) -> Result<(), String> {
+        if track != "events" {
+            return Err(format!("track `{track}` isn't fed to recordings: `events` is"));
+        }
+        let t = i64::try_from(mono_ns.saturating_sub(self.origin_mono_ns)).unwrap_or(i64::MAX);
+        let rest = serde_json::to_string(body).map_err(|e| e.to_string())?;
+        // `t` must be the line's first key: the track's index reads it without parsing the rest.
+        let line = match rest.strip_prefix('{').filter(|r| r.len() > 1) {
+            Some(fields) => format!("{{\"t\":{t},{fields}"),
+            None => format!("{{\"t\":{t}}}"),
+        };
+        let mut sink = self.events();
+        sink.append(t, line.as_bytes());
+        match sink.error() {
+            Some(e) => Err(format!("events.jsonl: {e}")),
+            None => Ok(()),
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut sim_core::recording::Manifest)) -> Result<(), String> {
         self.store.update(&self.device, &self.id, change).map_err(|e| format!("manifest: {e}"))
     }
@@ -267,7 +288,8 @@ impl Take {
         self.progress().ended = true;
         *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
         // After the live lock: the worker skips a recording someone is still writing.
-        if self.transcode_worker && self.preset != Preset::Off {
+        // A short-lived process (the foreground CLI) can't finish a job: it hands it to a detached worker.
+        if self.transcode_worker && self.preset != Preset::Off && crate::holds_across_calls() {
             crate::transcode::kick(self.store.root().to_owned());
         }
     }

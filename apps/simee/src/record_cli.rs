@@ -21,6 +21,11 @@ use super::{items, number, text};
 pub trait Api {
     fn call(&mut self, method: &str, params: Value) -> Result<Value>;
     fn call_here(&mut self, method: &str, params: Value) -> Result<Value>;
+    /// A call that goes to the running server (after `server` said one answers), whatever the method.
+    fn call_server(&mut self, method: &str, params: Value) -> Result<Value>;
+    /// Starts a detached, low-priority transcode worker when recordings wait for one and none runs
+    /// (the foreground `start` does this on its way out); whether it did.
+    fn transcode_worker(&mut self) -> Result<bool>;
     /// Whether a server answers `call`, and why not otherwise.
     fn server(&mut self) -> Result<()>;
 }
@@ -199,7 +204,7 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
                 if let Some(lease) = lease {
                     params["lease_s"] = json!(lease);
                 }
-                let r = api.call("record_start", params)?;
+                let r = api.call_server("record_start", params)?;
                 if json {
                     return print_json(out, &r);
                 }
@@ -223,6 +228,9 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             }
             while !wait(Duration::from_millis(250)) {}
             let stopped = api.call_here("record_stop", json!({"id": id}))?;
+            // The take is finished: its video waits for the transcode, which a detached worker does
+            // (one per host) while this command returns.
+            let _ = api.transcode_worker();
             if json {
                 return print_json(out, &stopped);
             }
@@ -472,6 +480,8 @@ mod tests {
     struct Fake {
         calls: Vec<(bool, String, Value)>,
         server_down: bool,
+        /// Detached transcode workers asked for.
+        workers: usize,
     }
 
     impl Fake {
@@ -506,6 +516,16 @@ mod tests {
         fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
             self.calls.push((true, method.to_owned(), params));
             Ok(Fake::answer(method))
+        }
+
+        fn call_server(&mut self, method: &str, params: Value) -> Result<Value> {
+            self.calls.push((false, method.to_owned(), params));
+            Ok(Fake::answer(method))
+        }
+
+        fn transcode_worker(&mut self) -> Result<bool> {
+            self.workers += 1;
+            Ok(true)
         }
 
         fn server(&mut self) -> Result<()> {
@@ -543,6 +563,7 @@ mod tests {
         );
         assert_eq!(api.calls[1], (true, "record_stop".into(), json!({"id": "rec-1"})));
         assert_eq!(api.calls.len(), 2);
+        assert_eq!(api.workers, 1, "it hands the transcode to a detached worker on its way out");
         assert!(out.starts_with("recording rec-1 to /r/pixel/rec-1 (Ctrl-C stops it)\n"), "{out}");
         assert!(out.contains("rec-1 complete: 2.5 s, 20 KiB of video, 1 marker(s)\nwarning: w\n"), "{out}");
     }
@@ -553,6 +574,7 @@ mod tests {
         let out = run_cmd(start("pixel", None, None, false, true, Some(60)), &mut api, 0);
         assert_eq!(api.calls, [(false, "record_start".into(), json!({"device": "pixel", "lease_s": 60}))]);
         assert!(out.contains("id: rec-1\nlease_token: tok\n"), "{out}");
+        assert_eq!(api.workers, 0, "a detached take is the server's: it starts its own worker");
         let mut down = Fake { server_down: true, ..Fake::default() };
         let err =
             run(start("pixel", None, None, false, true, None), &mut down, &mut |_| true, &mut Vec::new()).expect_err("needs a server");

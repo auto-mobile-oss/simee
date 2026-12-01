@@ -201,7 +201,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `park` | iOS | device, force?(false), set? | Park a booted, settled spare: SIGSTOP every process under its launchd_sim (never launchd_sim), pass after pass until none is new, recorded by pid and start time in simee's state, so it costs the host about nothing. Refused for a device that isn't booted, or doesn't settle within 30 s, unless force, and (busy) while a call on it runs in this process. While parked, a `simee serve` or `simee mcp` stops new processes every 5 s (elsewhere `note` says nothing does); a method that needs the device running unparks it first, info, screen and screenshot answer from the host with parked: true (processes answers as usual), and anything outside simee that talks to the device hangs. Pays off after about 5 minutes (docs/farm.md). Returns stopped, procs, passes, gone and stop_ms |
 | `unpark` | iOS | device, ready?(true), ready_timeout_s?(30), set? | Unpark a device: SIGCONT each recorded process whose start time still matches, then any process under its launchd_sim still stopped, and drop the record. With ready, wait until none of its processes is stopped, it answers inside (its app list) and its resume burst is over. Returns parked (whether it was), continued, recovered, gone, cont_ms, parked_s, and ready_ms (null without ready) or ready false with ready_error |
 | `admission_check` | Android, iOS | platform(ios\|android), form_factor?(phone), count?(1) | Whether the host can take `count` more devices of a platform and form factor now: each one's predicted cost while booting and idle (CPU % of a core and memory: docs/benchmarks.md's numbers until this process has seen idle devices of the kind running, then this host's), what they would do to memory used and the 1-minute load, and an admit/hold/backoff verdict (on an idle sampler the check takes one sample, or two 250 ms apart where Linux counts throttle events, and judges that with the kernel's own load average; `host_basis` says so) (the `host` verdict, which still applies, and the prediction: hold at 85% memory used or the host's load limit, back off at 95%) with every reason and how many of them are admissible now. `boot`, `boot_many`, `create` and `clone` return the same as `admission`. See [Admission](#admission) |
-| `farm_status` | Android, iOS | iOS: set? | The farm on this host, shared by every simee process of this user (#207): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as `devices_usage` labels them, with `cpu_pct` and `footprint_bytes`), `queue` (the boots waiting with admission wait, in order: `position`, `pid`, `method`, `subject`, `devices`, `state` `waiting` or `booting`, `waited_s`, `booting_s`), `headroom` (per platform: how many more phones the host admits now, booting one at a time, ceiling included, and the verdict and reasons for one more) and `dir`. See [Admission](#admission) |
+| `farm_status` | Android, iOS | iOS: set? | The farm on this host, shared by every simee process of this user (#207): `ceiling` (null: none), `running` and `devices` (every simulator and emulator running, as `devices_usage` labels them, with `cpu_pct` and `footprint_bytes`), `queue` (the boots waiting with admission wait, in order: `position`, `pid`, `method`, `subject`, `devices`, `state` `waiting` or `booting`, `waited_s`, `booting_s`), `headroom` (per platform: how many more phones the host admits now, booting one at a time, ceiling included, and the verdict and reasons for one more), `dir` and `recordings` (what `recordings/` takes: `bytes`, `kept_bytes`, `quota`, and the `backlog` waiting for the transcode with its `ceiling`; null when unreadable). See [Admission](#admission) |
 | `farm_ceiling` | Android, iOS | ceiling? | Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process of this user (0 clears it; none by default, and then admission is unchanged). Every admission applies it: a boot past it is held with a `ceiling:` reason (wait waits, refuse fails, ignore reports). Returns `ceiling` |
 | `settle` | Android, iOS | device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set? | Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server running in place of SpringBoard |
 | `profile` | Android, iOS | device, name(slim\|automobile; automobile: iOS), undo?; iOS: set? | Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image); Android returns once the guest has written the package state, about 10 s after the change (`persist` is `deadline` or `blind` when that wasn't verified). Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured). iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd) |
@@ -224,7 +224,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `stream_status` | Android, iOS | stream_id | A stream's state (starting, running, ended and why), its stages in the order reached (requested, first_encoded_frame, whip_connected, ended; ms since requested) and stats (encoded, sent, keyframes, bytes, fps, bitrate_bps, the publisher's bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors); renews its lease |
 | `stream_stop` | Android, iOS | stream_id | Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted |
 | `streams` | Android, iOS | device?; iOS: set? | This process's streams (or one device's), each as stream_status shows it, without renewing a lease |
-| `record_start` | Android, iOS | device, video?, lease_s?(120), keep?; iOS: set? | Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000), transcode?(`size`|`fast`|`off`)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only) |
+| `record_start` | Android, iOS | device, video?, lease_s?(120), keep?; iOS: set? | Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000), transcode?(`size`|`fast`|`off`)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning. Living in the device's recorder owner process (the one that started the first take: `simee serve`, the desktop, the CLI, `simee mcp`; other processes' calls go to it); ended with record_stop, its lease or its owner's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only) |
 | `record_stop` | Android, iOS | id | Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped recording returns it again) |
 | `record_status` | Android, iOS | id \| device, lease_token?; iOS: set? | A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest |
 | `record_mark` | Android, iOS | id \| device, label; iOS: set? | Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with `device`); returns its t_ns |
@@ -1338,13 +1338,47 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `device`, or by `id` without the token, only reads, so a poller can't keep an abandoned recording
   alive, and a wrong token is an error. A lapsed lease stops the recording (`lease_lapsed` in its
   `warnings`), finishing its files. The token is never echoed by any other call.
-- **Where it lives.** In the process that started it (`simee serve`, the desktop, `simee mcp` or
-  the CLI: `simee record start` records in the foreground until Ctrl-C); it ends at `record_stop`,
-  its lease or the process's exit. Another process's recording is read, not controlled (the
-  recorder owner is #1064): `record_status` answers from its manifest with `elsewhere: true`,
-  `record_stop` and `record_mark` refuse it, and `recording_delete` refuses any recording whose
-  manifest is still `recording` or `finalizing`. A client reaches a take through the server that
-  holds it (`simee serve` forwards these methods; `simee record start --detach` asks it).
+- **Where it lives (the owner, #1064).** A device has at most one recorder owner process, found
+  through `recordings/<device>/owner.lock` (held for as long as it records) and `owner.json`
+  (`pid`, start, socket, build; ignored when no process holds the lock, so a killed owner's file
+  is stale). The process that starts the first take on a device is its owner (`simee serve`, the
+  desktop, `simee mcp` or the CLI: `simee record start` records in the foreground until Ctrl-C);
+  every other process sends `record_start`, `record_stop`, `record_status`, `record_mark` and
+  `recording_delete` to it on `recordings/<device>/owner.sock` (owner-only; a short path in the
+  temporary directory when the device's is too long for a socket). So a second `record_start`
+  from another process is a second take in the owner's one encoder subscription, and
+  `record_stop` from the client ends the owner's take. These methods never use the server
+  forwarding handshake (`forwards` says no for them, as for the methods in `IN_CALLER`, and they
+  are not in it): the lock names the owner, whichever process that is. `recordings` and
+  `recording` read files and run in the caller. A take ends at `record_stop`, its lease or its
+  owner's exit; the owner lets go of the device with its last take. An owner that is killed
+  releases the lock with the process: its takes read `partial` (`warning: crashed`) after the
+  next read, and the next starter becomes the owner. A Windows process can't own a recording yet
+  (the owner's named pipe isn't built): `record_start` there says so.
+  `recording_delete` refuses any recording whose manifest is still `recording` or `finalizing`.
+  Another process's lines (events, flows) reach the owner through an internal `record_feed
+  {device, track, mono_ns, line, dropped?}` (not a method: not in `help`, not an MCP tool) from
+  a bounded queue per device and track that never makes the caller wait; a full one drops its
+  oldest line and the recording says `gap:<track>` in `warnings`. `sim_api::feed_recording` is
+  the call the dispatcher's event hook (#1041) uses; `mono_ns` is the host's monotonic clock, so
+  each recording maps it to its own time.
+- **Quota and the transcode queue.** `recordings/` is capped per host at `SIMEE_RECORDINGS_QUOTA`
+  (bytes, or a number with K, M, G or T; default 10 GiB). When a take starts, and when one ends,
+  the owner deletes recordings that aren't pinned (`keep: false`: a `ring_save` or trigger's clip,
+  or a take started with `keep: false`), oldest first, until under it; it never deletes a pinned
+  recording, one that is `recording` or `finalizing`, or one whose video is `transcoding`. When
+  that isn't enough `record_start` fails with `quota: <used> of <limit>; delete a recording or raise
+  SIMEE_RECORDINGS_QUOTA`. Finished video waiting for the transcode (`video.state` `segments` or
+  `transcoding`, not `transcode_off`) has a ceiling of 4 GiB of its own: over it `record_start`
+  fails with `transcode backlog: N recordings (X GiB) waiting; the worker runs at background
+  priority`. The queue is the directories, and `recordings/transcode.lock` makes it one job at a
+  time per host: a worker holds it while the queue isn't empty, rescans after each job, and a
+  process that can't take it leaves the queue to the holder. `simee serve` and the desktop scan
+  at startup for `segments` and `transcoding` recordings (a `transcoding` one is a crash: the
+  lock was free) and start a worker if the lock is free; a process that outlives its calls starts
+  one when a take ends, and the foreground `simee record start` starts a detached one (its own
+  process group, background priority, the hidden `simee transcode-worker`) when it stops its take
+  and returns without waiting. `farm_status` shows the use as `recordings`.
 - **Reading.** `recordings` lists manifests' summaries newest first (`device` filters, `limit` and
   `cursor` page: pass `next_cursor` back); `recording {id}` is the whole manifest, readable while
   the recording is written (every file is append-only: a torn last line is skipped by readers);
@@ -1404,10 +1438,11 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   While it runs `video.state` is `transcoding` and `recording`'s `video.progress` is 0 to 1. A
   failure keeps the segments, sets `video.state: "failed"` and adds `transcode_failed:<reason>` to
   `warnings`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
-  H.264 and `segments`; a later `simee` with ffmpeg picks it up once #1064's startup scan lands.
-- **Not yet.** Audio (so the transcode is video only), logs, network, perf and input tracks (the readers are there; nothing writes them yet), the
-  always-on ring, quotas, the transcode's startup scan and cross-process ownership are the epic's
-  later issues; today a recording is its video, its markers and its manifest.
+  H.264 and `segments`, and a later `simee serve` or desktop with ffmpeg picks it up at startup.
+- **Not yet.** Audio (so the transcode is video only), logs, network, perf and input tracks (the readers are there; nothing writes them yet) and the
+  always-on ring (`record_ring`, `record_save`, which the owner will serve and refuse from a
+  short-lived caller) are the epic's later issues; today a recording is its video, its markers and
+  its manifest.
 - **Errors.** A device that isn't booted, an iOS device on a host with no simulators, a build with
   no H.264 encoder (a Linux `simee` without `--features openh264`), another `fps` or `max_size`
   than the running encoder's, and an encoder that produces no IDR within 40 s fail `record_start`

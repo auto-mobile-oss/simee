@@ -75,6 +75,8 @@ pub struct Usage {
     pub state: Option<State>,
     pub keep: bool,
     pub video: Option<VideoState>,
+    /// The recording keeps its segments for good (`transcode: "off"`).
+    pub transcode_off: bool,
     /// No readable manifest and nothing in the directory but its lock: what a `delete` racing a
     /// `recover` leaves. Pruning collects it.
     pub empty: bool,
@@ -279,6 +281,7 @@ impl RecordingStore {
                     state: manifest.as_ref().map(|m| m.state),
                     keep: manifest.as_ref().is_none_or(|m| m.keep),
                     video: manifest.as_ref().and_then(|m| m.video.as_ref().map(|v| v.state)),
+                    transcode_off: manifest.as_ref().is_some_and(|m| m.transcode_off),
                     empty: manifest.is_none() && is_empty_husk(&dir),
                 }
             })
