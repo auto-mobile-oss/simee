@@ -925,12 +925,12 @@ fn main() -> Result<()> {
             std::process::exit(code);
         }
         Cmd::McpAudit(audit) => {
-            audit.run(&mut std::io::stdout().lock())?;
+            with_std_streams(|out, _| audit.run(out))?;
             return Ok(());
         }
         Cmd::Mcp { action: Some(action), .. } => {
-            let stdout = std::io::stdout();
-            return mcp_install::run(action, &mcp_install::Host::current()?, &mut stdout.lock(), &mut std::io::stderr().lock());
+            let host = mcp_install::Host::current()?;
+            return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
         Cmd::Mcp { http: None, safety, .. } => {
             safety.install()?;
@@ -2337,13 +2337,15 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// #1276: a worker thread writing to stderr while the command runs must not wait on the main
     /// thread. Written through `Stderr` directly: `eprintln!` is captured by the test harness.
     #[test]
     fn worker_can_write_stderr_while_command_runs() {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            super::with_std_streams(|_, _| {
+            with_std_streams(|_, _| {
                 let (done_tx, done_rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let _ = std::io::Write::write_all(&mut std::io::stderr(), b"");
@@ -2354,8 +2356,6 @@ mod tests {
         });
         assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("test finished"), "worker blocked on stderr");
     }
-
-    use super::*;
 
     #[test]
     fn a_non_finite_scale_is_refused_before_any_call() {
