@@ -261,6 +261,8 @@ pub(crate) struct Recorders {
     wall: fn() -> u64,
     /// What decodes an H.264 GOP and what finds ffmpeg for a WebM: the host's, and a test's own.
     decode: Mutex<frame::DecodeGop>,
+    /// The frames `recording_frame` decoded lately, so stepping through a GOP decodes it once.
+    frames: Mutex<frame::Cache>,
     ffmpeg: fn() -> sim_core::ffmpeg::Status,
     start_timeout: Duration,
     takes: Mutex<HashMap<String, Arc<Take>>>,
@@ -330,6 +332,7 @@ impl Recorders {
             mono: sim_hostclock::mono_ns,
             wall: wall_ns,
             decode: Mutex::new(frame::decoder()),
+            frames: Mutex::default(),
             ffmpeg: sim_core::ffmpeg::status,
             start_timeout: START_TIMEOUT,
             takes: Mutex::default(),
