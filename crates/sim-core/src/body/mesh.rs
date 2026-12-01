@@ -123,6 +123,12 @@ pub enum Role {
     Screen(Display),
     Cutout,
     Bump,
+    /// A polished face of the frame's metal: the bright rim round a Pixel's camera visor.
+    Polish,
+    /// A satin face of the frame's metal: a Pixel's camera visor's top, whatever the band's finish.
+    Satin,
+    /// A lens's machined ring: dark polished metal round a lens under a black glass window.
+    LensRing,
     Button,
     Crown,
     /// A [`super::Block`] of trim: a headset's light seal, a head unit's dash surround.

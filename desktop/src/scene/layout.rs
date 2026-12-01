@@ -96,6 +96,8 @@ const CAMERA: Material = Material { kind: Kind::Lens, ..lit([0.002, 0.003, 0.008
 const CUTOUT: Material = lit([0.001, 0.001, 0.0015], 0.0, 0.35, 0.012);
 /// The gap round a key: unlit.
 const RECESS: Material = lit([0.004, 0.004, 0.005], 0.0, 0.9, 0.02);
+/// A lens's machined ring: dark polished metal that catches a thin highlight.
+const LENS_RING: Material = lit([0.055, 0.055, 0.06], 1.0, 0.16, 0.04);
 /// A flash's diffuser.
 const FLASH: Material = lit([0.80, 0.74, 0.56], 0.0, 0.45, 0.04);
 /// Elastomer: a band, a head strap.
@@ -142,6 +144,9 @@ pub fn material(role: Role, live: Display, finish: &Finish) -> Material {
         // The band and everything cut from it.
         Role::Shell | Role::Button | Role::Crown | Role::Bump => surface(finish.frame, finish.frame_color),
         Role::Back => surface(finish.back, finish.back_color),
+        Role::Polish => surface(Surface::Polished, finish.frame_color),
+        Role::Satin => surface(Surface::Aluminum, finish.frame_color),
+        Role::LensRing => LENS_RING,
         Role::Glass | Role::Lens => BLACK_GLASS,
         Role::Screen(d) if d == live => LIVE_GLASS,
         Role::Screen(_) => BLACK_GLASS,
@@ -285,8 +290,18 @@ mod tests {
         let back = material(Role::Back, Display::Main, &pro.finish);
         assert_eq!((back.metallic, back.base), (0.0, pro.finish.back_color));
         assert!(back.roughness > 0.4, "matte glass");
-        let pixel = body::get("pixel_9").expect("row");
+        let pixel = body::get("pixel_8").expect("row");
         assert!(material(Role::Back, Display::Main, &pixel.finish).roughness < 0.1, "glossy glass");
+        // A Pixel's visor (#1469): a polished rim and a satin top of the band's color, whatever
+        // the band's own finish, and its lenses in dark polished rings.
+        for id in ["pixel_9", "pixel_9_pro"] {
+            let f = body::get(id).expect("row").finish;
+            let (rim, top) = (material(Role::Polish, Display::Main, &f), material(Role::Satin, Display::Main, &f));
+            assert_eq!((rim.base, top.base, rim.metallic, top.metallic), (f.frame_color, f.frame_color, 1.0, 1.0), "{id}");
+            assert!(rim.roughness < top.roughness, "{id}: the rim is brighter than the top");
+        }
+        let ring = material(Role::LensRing, Display::Main, &F);
+        assert!(ring.metallic == 1.0 && ring.base.iter().all(|c| *c < 0.1) && ring.roughness < 0.3);
         assert!(surface(Surface::Polished, [0.5; 3]).roughness < surface(Surface::Titanium, [0.5; 3]).roughness);
         assert!(surface(Surface::Titanium, [0.5; 3]).roughness < surface(Surface::Aluminum, [0.5; 3]).roughness);
         for s in [Surface::Glass, Surface::MatteGlass, Surface::Ceramic, Surface::Plastic, Surface::Fabric] {

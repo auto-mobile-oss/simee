@@ -1107,6 +1107,72 @@ fn pixel_pro_scene(s: &mut State) {
     select_added(s, pro, (320, 714), Shape::Rounded);
 }
 
+/// The 3D view from behind and to the left (the right rail, as seen from the front), a little above: a body's back, its camera and the
+/// rail its keys are on in one view (#1469).
+fn back_angle(s: &mut State) {
+    view_3d(s, scene::Preset::Back);
+    let camera = scene::Camera { yaw: 152f32.to_radians(), pitch: 10f32.to_radians(), ..scene::Camera::default() };
+    s.view3d.view.camera = scene::Motion::still(camera);
+}
+
+/// [`android_scene`]'s Pixel 9 from behind: its visor, matte back and keys.
+fn android_back_scene(s: &mut State) {
+    android_scene(s);
+    back_angle(s);
+}
+
+/// An Android phone no row knows (no hardware definition) from behind: its generic body wears a
+/// Pixel 9's visor and finish.
+fn android_generic_back_scene(s: &mut State) {
+    let phone = android_info("generic_phone", FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, phone, (360, 800), Shape::Rounded);
+    back_angle(s);
+}
+
+/// [`pixel_pro_scene`]'s Pixel 9 Pro from behind: three lenses and a polished band.
+fn pixel_pro_back_scene(s: &mut State) {
+    pixel_pro_scene(s);
+    back_angle(s);
+}
+
+/// The Pixel Fold unfolded, from behind: the cover screen on one half, the visor on the other.
+fn foldable_back_scene(s: &mut State) {
+    foldable_scene(s);
+    back_angle(s);
+}
+
+/// A Pixel 9 Pro Fold (an AVD made for the `pixel_9_pro_fold` hardware definition) unfolded, at a
+/// quarter size of its 2076x2152 inner screen.
+fn pro_fold_scene(s: &mut State) {
+    let fold = android_info("pixel_9_pro_fold", FormFactor::Foldable, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, fold, (519, 538), Shape::Rectangle);
+}
+
+/// [`pro_fold_scene`] folded: its 1080x2424 outer screen, at a quarter.
+fn pro_fold_folded_scene(s: &mut State) {
+    let fold = android_info("pixel_9_pro_fold", FormFactor::Foldable, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, fold, (270, 606), Shape::Rounded);
+}
+
+/// [`pro_fold_folded_scene`] from behind: the camera block.
+fn pro_fold_back_scene(s: &mut State) {
+    pro_fold_folded_scene(s);
+    back_angle(s);
+}
+
+/// [`pro_fold_scene`] half folded, from the three-quarter view.
+fn pro_fold_half_scene(s: &mut State) {
+    pro_fold_scene(s);
+    view_3d(s, scene::Preset::ThreeQuarter);
+    scene::rest_hinge(s, 100.0);
+}
+
+/// [`tablet_scene`]'s Pixel Tablet from behind: the camera and the dock's pins.
+fn tablet_back_scene(s: &mut State) {
+    tablet_scene(s);
+    back_angle(s);
+}
+
 /// An Apple Watch Ultra 3: the flat crystal, the crown guard and the Action button.
 fn watch_ultra_scene(s: &mut State) {
     let ultra = info("U1", "Apple Watch Ultra 3 (49mm)", "Apple-Watch-Ultra-3-49mm", "watchOS-26-0", DeviceState::Booted);
@@ -2210,6 +2276,16 @@ static SCENES: &[Scene] = &[
     ("glasses", glasses_scene),
     ("iphone-pro", iphone_pro_scene),
     ("pixel-pro", pixel_pro_scene),
+    // Each Pixel from behind (#1469).
+    ("android-back", android_back_scene),
+    ("android-generic-back", android_generic_back_scene),
+    ("pixel-pro-back", pixel_pro_back_scene),
+    ("foldable-back", foldable_back_scene),
+    ("tablet-back", tablet_back_scene),
+    ("pro-fold", pro_fold_scene),
+    ("pro-fold-folded", pro_fold_folded_scene),
+    ("pro-fold-back", pro_fold_back_scene),
+    ("pro-fold-half", pro_fold_half_scene),
     ("watch-ultra", watch_ultra_scene),
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),

@@ -32,6 +32,7 @@
 
 mod arrange;
 mod car;
+mod colors;
 mod headset;
 mod interior;
 mod mesh;
@@ -46,6 +47,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub use arrange::{Bounds, GAP as PAIR_GAP, beside, union};
 pub use car::PAIR_UNIT;
+pub use colors::{Colorway, colorways};
 pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
 
