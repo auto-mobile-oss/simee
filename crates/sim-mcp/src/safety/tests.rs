@@ -65,9 +65,13 @@ fn which_tools_name_which_devices() {
     // links by id or by a device and whose members `linked_members` finds, the performance
     // store's and the tooling's, which are the host's and not a device's, and `recording_delete`,
     // which names a recording by its id (the guard reads the device from its manifest).
-    for tool in
-        CONFIRM.iter().filter(|t| **t != "unlink" && **t != "recording_delete" && !t.starts_with("perf_") && !t.starts_with("tooling_"))
-    {
+    for tool in CONFIRM.iter().filter(|t| {
+        **t != "unlink"
+            && **t != "recording_delete"
+            && !t.starts_with("perf_")
+            && !t.starts_with("mem_artifact")
+            && !t.starts_with("tooling_")
+    }) {
         assert_eq!(device_param(tool), Some(true), "{tool}");
     }
     assert_eq!(device_param("unlink"), Some(false));
@@ -408,6 +412,24 @@ fn a_cleanup_run_respects_a_clients_device_limit() {
     assert!(matches!(open.check(&TwoSets, "agent", "tooling_cleanup", &bulk), Verdict::Confirm(..)));
 }
 
+/// An iOS cleanup names no device, so a client limited to some devices can't run one; an open
+/// client is told what goes (runtimes and caches), not the SDK's text.
+#[test]
+fn an_ios_cleanup_run_is_refused_for_a_limited_client_and_described_for_others() {
+    let limited = Safety::new(Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy"), None);
+    let run = json!({"platform": "ios", "dry_run": false, "plan_token": "0123456789abcdef"});
+    match limited.check(&TwoSets, "agent", "tooling_cleanup", &run) {
+        Verdict::Refuse(why) => assert!(why.contains("platform: ios"), "{why}"),
+        _ => panic!("an iOS cleanup run must be refused for a limited client"),
+    }
+    let plan = json!({"platform": "ios"});
+    assert!(matches!(limited.check(&TwoSets, "agent", "tooling_cleanup", &plan), Verdict::Go(_)), "a plan only reads");
+    let Verdict::Confirm(c, _) = Safety::default().check(&TwoSets, "agent", "tooling_cleanup", &run) else {
+        panic!("a run must be confirmed")
+    };
+    assert!(c.message.contains("runtimes") && c.message.contains("caches") && !c.message.contains("from the SDK"), "{}", c.message);
+}
+
 /// The performance store's deletions (#727): a record and its artifact, and a retention that drops
 /// history (`records_gb: 0` deletes every record) confirm for every client, with no device named.
 #[test]
@@ -421,6 +443,14 @@ fn deleting_performance_history_is_confirmed() {
     assert!(c.message.contains("records_gb: 0"), "{}", c.message);
     // An agent's own `confirm: true` doesn't skip the question.
     assert!(matches!(safety.check(&TwoSets, "agent", "perf_retention", &json!({"raw_h": 1, "confirm": true})), Verdict::Confirm(..)));
+    // A kept memory artifact (#686) is deleted the same way; listing and fetching them don't ask.
+    let artifact = safety.check(&TwoSets, "agent", "mem_artifact_delete", &json!({"id": "hprof-1-abc"}));
+    let Verdict::Confirm(c, _) = artifact else { panic!("mem_artifact_delete must be confirmed") };
+    assert!(c.message.contains("`hprof-1-abc`") && c.message.contains("heap dump"), "{}", c.message);
+    assert!(may_confirm("mem_artifact_delete") && !tools::read_only("mem_artifact_delete"));
+    for m in ["mem_artifacts", "mem_artifact"] {
+        assert!(matches!(safety.check(&TwoSets, "agent", m, &json!({"id": "hprof-1-abc"})), Verdict::Go(..)), "{m}");
+    }
     // Reading the history doesn't ask.
     assert!(matches!(safety.check(&TwoSets, "agent", "perf_records", &json!({})), Verdict::Go(..)));
     assert!(may_confirm("perf_retention") && may_confirm("perf_record_delete") && !may_confirm("perf_record_open"));

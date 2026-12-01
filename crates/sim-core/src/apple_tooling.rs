@@ -322,7 +322,8 @@ impl Xcode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceSet {
     pub path: String,
-    /// `default`, `env` (the process's or `SIMEE_IOS_DEVICE_SET`), `registry`.
+    /// `default`, `env` (the process's or `SIMEE_IOS_DEVICE_SET`), `registry`, and Xcode's own sets
+    /// when they exist: `xctest` (`XCTestDevices`) and `previews` (SwiftUI previews).
     pub sources: Vec<&'static str>,
     pub exists: bool,
     /// Its devices, or why they couldn't be listed (a set that doesn't exist isn't listed:

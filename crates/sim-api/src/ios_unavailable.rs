@@ -72,6 +72,8 @@ pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "create" => Err(format!("cannot create an iOS device: {REASON}")),
         "boot_many" => Err(format!("cannot boot iOS devices: {REASON}")),
         "import" => Err(format!("cannot import an iOS device: {REASON}")),
+        // Read like the iOS backend does: its captures are a counter's ids, and none exist here.
+        "audio_capture_stop" => Err(format!("no capture `{}`", crate::params::need_str(p, "capture_id")?)),
         _ => {
             let q = str_param(p, "device").unwrap_or("booted");
             Err(format!("no device matches `{q}` ({REASON})"))

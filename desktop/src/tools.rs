@@ -280,11 +280,23 @@ pub enum Switch {
     Island,
     Mute,
     Recording,
+    /// A dev overlay tool ([`crate::overlays`]): on while it is drawn or taking the pointer.
+    Dev(crate::overlays::Command),
 }
 
 impl Switch {
-    pub fn on(self, d: &Data) -> bool {
+    /// Whether what the tool turned on is drawn here: a dev overlay isn't while the device is
+    /// popped out or no screen shows. Everything else is always where it is.
+    pub fn shown(self, s: &State) -> bool {
+        !matches!(self, Switch::Dev(_)) || crate::overlays::shown(s)
+    }
+
+    /// Whether the tool is running on the selected device: the one answer the Tools pane's
+    /// buttons, the stage's label and the renderers read.
+    pub fn on(self, s: &State) -> bool {
+        let d = &s.debug;
         match self {
+            Switch::Dev(c) => s.overlays.on(c),
             Switch::Overlay(id) => d.overlays.iter().any(|&(i, on)| i == id && on),
             Switch::Contrast => d.contrast,
             Switch::Keyboard => d.hardware_keyboard,
@@ -306,6 +318,9 @@ pub enum Look {
     Wide,
     /// A row with a switch.
     Toggle(Switch),
+    /// An icon and a label that read pressed (accent fill) while the tool runs; a second press
+    /// turns it off.
+    Pressed(Switch),
     /// One of a pair that is a "Text size" row: smaller, then larger.
     Stepper,
 }
@@ -664,7 +679,7 @@ pub fn perform(s: &mut State, tool: &Tool) {
 
 /// A tool's chip: its method name, its description and what a press does in the tooltip; dimmed
 /// with the reason when the device can't use it. A right-click pins it.
-fn chip(tool: &Tool, t: Theme) -> El {
+fn chip(tool: &Tool, on: bool, shown: bool, t: Theme) -> El {
     let can = tool.why_not.is_none();
     let active = can && tool.runnable();
     let c = row()
@@ -676,7 +691,12 @@ fn chip(tool: &Tool, t: Theme) -> El {
         .px(6.0)
         .center_y()
         .radius(radius::SM)
-        .fill(t.control_off)
+        .checked(on)
+        .fill(match (on, shown) {
+            (true, true) => rune::tok::accent(0, true),
+            (true, false) => rune::tok::accent(0, true).alpha(0.35),
+            _ => t.control_off,
+        })
         .child(text(tool.label.clone()).font(type_::MONO_CAPTION).color(if can { t.text } else { t.text_secondary.alpha(0.5) }));
     if !can {
         return c.disabled(true);
@@ -704,6 +724,35 @@ pub(crate) fn button(tool: &Tool, t: Theme) -> El {
     match &tool.why_not {
         Some(_) => b.disabled(true),
         None => pinnable(b, tool, true),
+    }
+}
+
+/// Whether what `tool` turned on is drawn in this window.
+fn shown(s: &State, tool: &Tool) -> bool {
+    match tool.look {
+        Look::Toggle(sw) | Look::Pressed(sw) => sw.shown(s),
+        _ => true,
+    }
+}
+
+/// Whether `tool` is running: what its pressed look and its pinned chip show.
+fn running(s: &State, tool: &Tool) -> bool {
+    match tool.look {
+        Look::Toggle(sw) | Look::Pressed(sw) => sw.on(s),
+        _ => false,
+    }
+}
+
+/// A tool's button that reads pressed while it runs: accent fill, `checked`, and a tooltip that
+/// says a second press turns it off.
+fn pressed(tool: &Tool, on: bool, shown: bool, t: Theme) -> El {
+    let b = button(tool, t).checked(on);
+    match (on, shown, &tool.why_not) {
+        (true, true, None) => b.fill(rune::tok::accent(0, true)).help(format!("{}: on, press to turn it off", tool.label)),
+        (true, false, None) => b
+            .fill(rune::tok::accent(0, true).alpha(0.35))
+            .help(format!("{}: on, but not shown here (no screen in this window); press to turn it off", tool.label)),
+        _ => b,
     }
 }
 
@@ -744,7 +793,8 @@ fn stepper(d: &Data, steps: &[&Tool], t: Theme) -> El {
 
 /// The Tools pane's tools in a section's body: switches as rows, buttons three to a row, the text
 /// size steps as one row, chips wrapped.
-fn body(tools: &[Tool], d: &Data, t: Theme) -> El {
+pub(crate) fn body(tools: &[Tool], s: &State, t: Theme) -> El {
+    let d = &s.debug;
     let mut c = col().w_full().gap(6.0);
     let mut i = 0;
     while i < tools.len() {
@@ -755,16 +805,17 @@ fn body(tools: &[Tool], d: &Data, t: Theme) -> El {
             Look::Chip => {
                 let mut chips = row().w_full().gap(4.0).flex_wrap();
                 for tool in run {
-                    chips = chips.child(chip(tool, t));
+                    chips = chips.child(chip(tool, false, true, t));
                 }
                 chips
             }
             Look::Button => crate::debug::wrap_row(run.iter().map(|tool| button(tool, t)).collect()),
             Look::Wide => col().w_full().gap(6.0).children(run.iter().map(|tool| button(tool, t).self_start())),
             Look::Toggle(_) => col().w_full().gap(6.0).children(run.iter().map(|tool| match tool.look {
-                Look::Toggle(sw) => toggle(tool, sw.on(d), t),
+                Look::Toggle(sw) => toggle(tool, sw.on(s), t),
                 _ => button(tool, t),
             })),
+            Look::Pressed(_) => crate::debug::wrap_row(run.iter().map(|tool| pressed(tool, running(s, tool), shown(s, tool), t)).collect()),
             Look::Stepper => stepper(d, &run.iter().collect::<Vec<_>>(), t),
         });
         i += run.len();
@@ -859,7 +910,12 @@ pub fn pane(s: &State, t: Theme) -> El {
         let mut chips = row().key("tools-favorites").w_full().gap(4.0).flex_wrap();
         for tool in &favorites {
             // A chip, whatever the tool looks like in its section: a pin is a short way in.
-            chips = chips.child(chip(&Tool { look: Look::Chip, key: format!("pin-{}", tool.key), ..tool.clone() }, t));
+            chips = chips.child(chip(
+                &Tool { look: Look::Chip, key: format!("pin-{}", tool.key), ..tool.clone() },
+                running(s, tool),
+                shown(s, tool),
+                t,
+            ));
         }
         c = c.child(text("Pinned").key("tools-pinned").font(type_::LABEL).color(t.text_secondary).pt(2.0)).child(chips);
     }
@@ -875,7 +931,7 @@ pub fn pane(s: &State, t: Theme) -> El {
         let mut section = col().key(format!("tools-section-{}", slot.spec.id)).w_full().gap(4.0).child(header(slot, dragged, t));
         // While a header moves the sections are their headers alone, each the same height.
         if !slot.collapsed && dragging.is_none() {
-            section = section.child(body(&slot.tools, &s.debug, t));
+            section = section.child(body(&slot.tools, s, t));
         }
         c = c.child(section);
     }

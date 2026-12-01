@@ -70,6 +70,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // mem_* (and launch's stack logging for them)
         "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,
+        // mem_* keeping a report, mem_artifact's content (#686)
+        "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" => Bool,
@@ -87,7 +89,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // ui_updates on iOS (#742): keep the raw .ag-trace or Instruments .trace with the record
         "keep_trace" => Bool,
         // link, unlink, links and link_status (docs/design/device-links.md)
-        "link" => Str,
+        "link" | "companion" => Str,
         "active" => Bool,
         "ports" if method == "link" => Obj,
         "state" if method == "links" => Str,

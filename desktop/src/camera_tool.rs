@@ -488,7 +488,7 @@ pub struct Model {
     pub target: Facing,
     /// The last call's error, until the next call.
     pub error: Option<String>,
-    /// What the last link call said (an iOS device's two cameras share one feed).
+    /// What the last link call said (apps that need a relaunch, a boot that needs a server).
     pub note: Option<String>,
     pub dragging: Option<Dragging>,
     /// A drag or a file over the device: the device is drawn as the drop target.
@@ -992,18 +992,12 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
     c = c.children(permission_banner::<S>(s, t));
     c = c.child(heading("THIS DEVICE", t));
     c = c.child(link_row::<S>(s, Facing::Back, t)).child(link_row::<S>(s, Facing::Front, t));
+    // An iOS device's back and front cameras link independently, as an AVD's do (#691): only
+    // what an unlinked camera is differs.
     if s.android {
         c = c.child(
             text("An unlinked camera is the AVD's own (config.ini hw.camera.*).")
                 .key("camera-android-note")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap(),
-        );
-    } else {
-        c = c.child(
-            text("An iOS device's back and front cameras read one feed: linking either links both.")
-                .key("camera-ios-note")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
                 .wrap(),
@@ -1447,13 +1441,12 @@ mod tests {
     const OBS: &str = "webcam:obs-virtual-camera";
 
     /// The same keys on both platforms (the owner's rule): the cameras, each source's tile with
-    /// its thumbnail and caption, the virtual badge; only the note under the cameras differs.
+    /// its thumbnail and caption, the virtual badge; only the AVD's note under the cameras
+    /// differs. An iOS device has no note: its cameras link independently (#691).
     #[test]
     fn the_section_is_the_same_on_ios_and_android() {
         let mut keys = Vec::new();
-        for (scene, note, other) in
-            [(scene as fn(&mut State), "camera-ios-note", "camera-android-note"), (android_scene, "camera-android-note", "camera-ios-note")]
-        {
+        for (scene, note) in [(scene as fn(&mut State), None), (android_scene, Some("camera-android-note"))] {
             let rt = runtime(scene);
             for key in [
                 "panel-camera",
@@ -1479,7 +1472,8 @@ mod tests {
                     assert!(rt.find(&k).is_some(), "{k} rendered");
                 }
             }
-            assert!(rt.find(note).is_some() && rt.find(other).is_none(), "{note} only");
+            assert_eq!(rt.find("camera-android-note").is_some(), note.is_some(), "{note:?}");
+            assert!(rt.find("camera-ios-note").is_none(), "no iOS note: its cameras link independently");
             assert!(rt.find("camera-permission").is_none() && rt.find("camera-error").is_none());
             keys.push(
                 rt.elements()

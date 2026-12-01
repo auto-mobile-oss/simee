@@ -23,6 +23,7 @@ simee runtimes | device-types                # what can be created
 simee create "My Phone" "iPhone 17" "iOS 26.5"                                   # phone (iOS)
 simee create "Pad" "iPad Pro 11-inch (M4)" "iOS 26.5" --form-factor tablet       # iPadOS
 simee create "Watch" "Apple Watch Series 10 (46mm)" "watchOS 26.0" --form-factor watch
+simee create "Watch" "Apple Watch Series 10 (46mm)" "watchOS 26.0" --form-factor watch --companion "My Phone"  # paired
 simee create "TV" "Apple TV 4K (3rd generation)" "tvOS 26.0" --form-factor tv
 simee create "Vision" "Apple Vision Pro" "visionOS 26.0" --form-factor vision
 simee boot <device>                          # waits until the device finishes booting

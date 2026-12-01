@@ -6,6 +6,10 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 
 ## [Unreleased]
 
+### Added
+
+- Memory tools keep reports and graphs as artifacts: `save: true` on `mem_leaks`, `mem_vmmap`, `mem_meminfo` and iOS `mem_heap`, with `mem_artifacts`, `mem_artifact` and `mem_artifact_delete` to list, fetch and delete them (#686). All memory artifacts share one budget, `SIMEE_MEM_ARTIFACTS_GB` (4 GiB by default), and the oldest go first: hprof and memgraph dumps kept before this release count toward it, so the first save after upgrading can delete old dumps.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added

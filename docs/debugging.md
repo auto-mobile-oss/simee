@@ -72,8 +72,19 @@ simee call audio_route '{"device":"…","scope":"output","uid":"BlackHole2ch_UID
 Microphone injection still needs a loopback device. Details: [docs/research/audio-camera.md](research/audio-camera.md).
 
 On Android, `audio_state`, `audio_volume` and `audio_mute` act on the guest's media stream over adb
-(`dumpsys audio`, `cmd media_session volume`, and `cmd audio adj-mute` from API 35). The device is
-silent on the host unless it was booted with `audio`; capture and routing are iOS-only for now.
+(`dumpsys audio`, `cmd media_session volume`, and `cmd audio adj-mute` from API 35; before API 35 a
+mute sets the volume to 0 and the unmute restores it). API 34 refuses the shell's volume command
+(AudioService logs a SecurityException for the app op `AUDIO_MEDIA_VOLUME`), so simee sets it as
+root there. `audio_capture_start` records what the guest plays through emu's playback tap, under
+`-no-audio` too, and the stop measures it, the strongest tone included:
+
+```bash
+simee call audio_capture_start '{"device":"pixel","path":"/tmp/guest.wav"}'   # → capture_id android-pixel
+adb -s emulator-5554 shell su 0 tinyplay /data/local/tmp/tone.wav -D 0 -d 0   # a known tone, straight to the card
+simee call audio_capture_stop  '{"capture_id":"android-pixel"}'               # → frames, rms, dbfs, peak_hz
+```
+
+The device is silent on the host unless it was booted with `audio`; routing is iOS-only.
 
 
 ## Android
