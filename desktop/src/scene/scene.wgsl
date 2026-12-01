@@ -28,7 +28,7 @@ struct Draw {
     model: mat4x4f,
     // rgb: linear base color; a: 0 a lit surface, 1 the live screen, 2 the floor's shadow,
     // 3 a camera lens (a lit surface whose UVs run 0..1 across the lens), 4 a light that shines,
-    // 5 an instrument cluster's dials, 6 the sky seen through a windshield, 7 wood with a grain.
+    // 5 an instrument cluster's dials, 6 the sky seen through a windshield, 7 brushed metal.
     base: vec4f,
     // x: metallic, y: roughness, z: a dielectric's reflectance at normal incidence,
     // w: the shadow's blur (mm).
@@ -152,11 +152,11 @@ fn value_noise(p: vec2f) -> f32 {
     return mix(mix(hash21(i), hash21(i + vec2f(1.0, 0.0)), u.x), mix(hash21(i + vec2f(0.0, 1.0)), hash21(i + vec2f(1.0, 1.0)), u.x), u.y);
 }
 
-// Open-pore wood: long streaks along the panel with fine pores across them, as a gain on the base.
-fn grain(uv: vec2f) -> f32 {
-    let streak = value_noise(vec2f(uv.x * 5.0, uv.y * 70.0));
-    let pores = value_noise(vec2f(uv.x * 60.0, uv.y * 420.0));
-    return clamp(0.62 + 0.55 * streak + 0.22 * pores - 0.2, 0.45, 1.25);
+// Brushed metal: fine streaks along the part (across v), as a gain on its color.
+fn brushed(uv: vec2f) -> f32 {
+    let fine = value_noise(vec2f(uv.x * 6.0, uv.y * 900.0));
+    let coarse = value_noise(vec2f(uv.x * 2.0, uv.y * 140.0));
+    return 0.86 + 0.16 * fine + 0.1 * coarse;
 }
 
 // The soft environment beyond the windshield (v grows down): a deep sky into a hazy horizon, a
@@ -187,19 +187,35 @@ fn dial(p: vec2f, c: vec2f, value: f32) -> f32 {
     return clamp(ring + arc + ticks + needle * 0.9, 0.0, 1.0);
 }
 
-// The instrument cluster: two dials either side of a readout, glowing on dark glass.
+// The instrument cluster, a digital one on floating glass: a center dial round the speed, its
+// sweep warming toward the red line, with a column of trip bars on its left and a route line on
+// its right.
 fn gauges(uv: vec2f) -> vec3f {
     let p = (uv - vec2f(0.5)) * vec2f(CLUSTER_ASPECT, 1.0);
     let ice = vec3f(0.30, 0.62, 1.0);
-    var lit = dial(p, vec2f(-0.66, 0.0), 0.62) + dial(p, vec2f(0.66, 0.0), 0.34);
-    // The readout between them: a speed, a row of small labels and a bar.
-    let digit = (1.0 - smoothstep(0.0, 0.015, outside(p - vec2f(0.0, -0.06), vec2f(0.14, 0.09)) + 0.012))
+    let hot = vec3f(1.0, 0.22, 0.10);
+    let center = dial(p, vec2f(0.0, 0.02), 0.68);
+    // The red line: the last of the sweep, past three quarters of the dial's travel.
+    let q = p - vec2f(0.0, 0.02);
+    let swept = fract((atan2(q.y, q.x) - 2.3562) / 6.2832) / 0.75;
+    let red = smoothstep(0.80, 0.86, swept) * step(swept, 1.0);
+    // The speed: a block of digits in the dial's middle.
+    let digit = (1.0 - smoothstep(0.0, 0.015, outside(p - vec2f(0.0, -0.02), vec2f(0.12, 0.08)) + 0.012))
         * step(0.5, value_noise(p * vec2f(28.0, 12.0)));
-    let labels = (1.0 - smoothstep(0.0, 0.01, outside(p - vec2f(0.0, 0.17), vec2f(0.22, 0.012))));
-    let bar = (1.0 - smoothstep(0.0, 0.01, outside(p - vec2f(-0.07, 0.27), vec2f(0.15, 0.014)))) * 0.8;
-    lit += digit * 0.9 + labels * 0.35 + bar;
-    let base = vec3f(0.004, 0.005, 0.008) + 0.01 * (1.0 - uv.y);
-    return base + ice * clamp(lit, 0.0, 1.0) * 1.2;
+    // Trip bars on the left, each a different length, and a route line curving on the right.
+    var bars = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let y = -0.18 + f32(i) * 0.16;
+        let len = 0.18 + 0.07 * f32(i);
+        bars += (1.0 - smoothstep(0.0, 0.01, outside(p - vec2f(-0.86 + len, y), vec2f(len, 0.018)))) * (0.9 - 0.2 * f32(i));
+    }
+    let route_x = 0.82 + 0.12 * sin(p.y * 4.0);
+    let route = (1.0 - smoothstep(0.012, 0.024, abs(p.x - route_x))) * step(abs(p.y), 0.34) * 0.7;
+    let arrow = 1.0 - smoothstep(0.0, 0.01, outside(p - vec2f(0.82, -0.36), vec2f(0.04, 0.03)));
+    let lit = clamp(center + digit * 0.9, 0.0, 1.0);
+    let base = vec3f(0.004, 0.005, 0.008) + 0.012 * (1.0 - uv.y);
+    let side = clamp(bars + route + arrow, 0.0, 1.0);
+    return base + mix(ice, hot, red) * lit * 1.2 + ice * side * 0.9;
 }
 
 @fragment fn fs(v: V, @builtin(front_facing) facing: bool) -> @location(0) vec4f {
@@ -225,7 +241,7 @@ fn gauges(uv: vec2f) -> vec3f {
     if (!facing) { n = -n; }
     var base = dr.base.rgb;
     var reflectance = dr.params.z;
-    if (abs(dr.base.a - 7.0) < 0.5) { base = base * grain(v.uv); }
+    if (abs(dr.base.a - 7.0) < 0.5) { base = base * brushed(v.uv); }
     if (abs(dr.base.a - 3.0) < 0.5) {
         // A lens: its front element bulges, so what it mirrors bends across it; a dark barrel
         // round a coated element, with a faint ring where the two meet.

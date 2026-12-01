@@ -144,11 +144,13 @@ plus one to land it. This view moves one device; arranging several in one scene 
 ### The head unit and its cabin (#1376)
 
 A car head unit (Android Automotive's profiles, an iPhone's CarPlay display) is drawn as a landscape
-display set in a thin, even bezel of glass, in a generic cabin: a dash with a soft-touch crown, a wood
-and a leather fascia, slim and round vents, a hooded instrument cluster, a steering wheel, a center
-stack with the physical keys and a knob, a console with cup holders, ambient light strips and a
-windshield onto a soft sky. It is original and generic (inspired by what recent interiors show off:
-integrated displays flush with the dash, layered surfaces, ambient light), with no marks or
+display set in a thin, even bezel of glass, in a generic modern sports car cabin of metal, glass and
+leather (#1450): a low dash under a stitched leather top, a titanium line across it sweeping down the
+passenger's side over glossy black glass, a slim blade vent, a floating glass instrument cluster, a
+flat-bottomed wheel with brushed spokes and paddles, a center stack with the physical keys and a
+knob, a console rising toward the display with a glass and metal shifter area, ambient light strips
+and a windshield onto a soft sky. It is original and generic (inspired by what recent interiors show
+off: integrated displays flush with the dash, layered surfaces, ambient light), with no marks or
 replicas. The data is `sim_core::body` (`car.rs` the housing, `interior.rs` the cabin); the scene
 only shades it (`scene/layout.rs`, `scene.wgsl`).
 

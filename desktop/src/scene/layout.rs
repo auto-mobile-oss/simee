@@ -41,8 +41,8 @@ pub enum Kind {
     Gauge,
     /// A windshield seen from inside: sky, haze and ground from its UVs, unlit.
     Sky,
-    /// Open-pore wood: a lit surface whose base color carries a grain drawn from its UVs.
-    Grain,
+    /// Brushed metal: a lit surface whose base color carries fine streaks drawn from its UVs.
+    Brushed,
 }
 
 impl Kind {
@@ -55,7 +55,7 @@ impl Kind {
             Kind::Glow => 4.0,
             Kind::Gauge => 5.0,
             Kind::Sky => 6.0,
-            Kind::Grain => 7.0,
+            Kind::Brushed => 7.0,
         }
     }
 }
@@ -105,12 +105,14 @@ const TRIM: Material = lit([0.022, 0.023, 0.026], 0.0, 0.8, 0.03);
 /// Dark satin metal: a TV's stand, a knob.
 const STAND: Material = lit([0.20, 0.20, 0.21], 1.0, 0.38, 0.04);
 
-/// Stitched leather and soft-touch: a dash's pad, a wheel's rim, a console.
-const LEATHER: Material = lit([0.020, 0.018, 0.017], 0.0, 0.62, 0.04);
-/// Open-pore wood, its grain drawn by the shader over this brown.
-const WOOD: Material = Material { kind: Kind::Grain, ..lit([0.085, 0.040, 0.018], 0.0, 0.5, 0.05) };
-/// Brushed aluminum trim: brighter than a knob's dark satin metal.
-const METAL: Material = lit([0.55, 0.56, 0.58], 1.0, 0.30, 0.04);
+/// Stitched dark leather: a dash's top, a wheel's rim, a console.
+const LEATHER: Material = lit([0.011, 0.010, 0.010], 0.0, 0.64, 0.035);
+/// Glossy black glass trim: a fascia panel, a console's top, a cluster's edge.
+const GLOSS_BLACK: Material = lit([0.004, 0.004, 0.005], 0.0, 0.04, 0.05);
+/// Brushed aluminum, its streaks drawn by the shader: brighter than a knob's dark satin metal.
+const METAL: Material = Material { kind: Kind::Brushed, ..lit([0.60, 0.61, 0.63], 1.0, 0.28, 0.04) };
+/// Dark brushed titanium: a frame, an accent line, a mount.
+const TITANIUM: Material = Material { kind: Kind::Brushed, ..lit([0.24, 0.245, 0.255], 1.0, 0.30, 0.04) };
 /// Ambient light: a cool white, shown as it is.
 const LIGHT: Material = Material { kind: Kind::Glow, ..lit([0.32, 0.58, 1.0], 0.0, 1.0, 0.0) };
 /// An instrument cluster's glass over its dials.
@@ -153,8 +155,9 @@ pub fn material(role: Role, live: Display, finish: &Finish) -> Material {
         Role::Trim => TRIM,
         Role::Stand | Role::Knob => STAND,
         Role::Leather => LEATHER,
-        Role::Wood => WOOD,
+        Role::GlossBlack => GLOSS_BLACK,
         Role::Metal => METAL,
+        Role::Titanium => TITANIUM,
         Role::Light => LIGHT,
         Role::Gauge => GAUGE,
         Role::Window => WINDOW,
@@ -242,8 +245,9 @@ mod tests {
             Role::Flash,
             Role::Recess,
             Role::Leather,
-            Role::Wood,
+            Role::GlossBlack,
             Role::Metal,
+            Role::Titanium,
             Role::Light,
             Role::Gauge,
             Role::Window,
@@ -260,17 +264,20 @@ mod tests {
     fn a_cabins_parts_are_shaded_as_what_they_are() {
         let m = |role| material(role, Display::Main, &F);
         assert_eq!(
-            [Role::Light, Role::Window, Role::Gauge, Role::Wood].map(|r| m(r).kind),
-            [Kind::Glow, Kind::Sky, Kind::Gauge, Kind::Grain]
+            [Role::Light, Role::Window, Role::Gauge, Role::Metal, Role::Titanium].map(|r| m(r).kind),
+            [Kind::Glow, Kind::Sky, Kind::Gauge, Kind::Brushed, Kind::Brushed]
         );
-        // Aluminum is a metal, leather and wood are not, and leather is the more matte.
-        assert_eq!((m(Role::Metal).metallic, m(Role::Leather).metallic, m(Role::Wood).metallic), (1.0, 0.0, 0.0));
-        assert!(m(Role::Leather).roughness > 0.5 && m(Role::Leather).roughness > m(Role::Wood).roughness);
+        // Aluminum and titanium are metals, titanium the darker; leather and black glass are not,
+        // leather matte and the glass a gloss.
+        assert_eq!((m(Role::Metal).metallic, m(Role::Titanium).metallic), (1.0, 1.0));
+        assert!(m(Role::Titanium).base[0] < m(Role::Metal).base[0]);
+        assert_eq!((m(Role::Leather).metallic, m(Role::GlossBlack).metallic), (0.0, 0.0));
+        assert!(m(Role::Leather).roughness > 0.5 && m(Role::GlossBlack).roughness < 0.1);
         // Every kind the shader branches on has its code there, and the cluster's dials are drawn
         // for the aspect the body gives its glass.
         let src = include_str!("scene.wgsl");
         assert!(src.contains(&format!("const CLUSTER_ASPECT: f32 = {:?};", body::CLUSTER_ASPECT)), "the shader's aspect is the body's");
-        for kind in [Kind::Glow, Kind::Gauge, Kind::Sky, Kind::Grain] {
+        for kind in [Kind::Glow, Kind::Gauge, Kind::Sky, Kind::Brushed] {
             assert!(src.contains(&format!("dr.base.a - {:.1}) < 0.5", kind.code())), "{kind:?} is shaded");
         }
     }
@@ -319,7 +326,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(i[..4].try_into().unwrap()), 10);
         assert_eq!(FLOOR.kind.code(), 2.0);
         assert_eq!((Kind::Lit.code(), Kind::Live.code(), Kind::Lens.code()), (0.0, 1.0, 3.0));
-        assert_eq!((Kind::Glow.code(), Kind::Gauge.code(), Kind::Sky.code(), Kind::Grain.code()), (4.0, 5.0, 6.0, 7.0));
+        assert_eq!((Kind::Glow.code(), Kind::Gauge.code(), Kind::Sky.code(), Kind::Brushed.code()), (4.0, 5.0, 6.0, 7.0));
         assert_eq!(material(Role::Camera, Display::Main, &F).kind, Kind::Lens);
     }
 }

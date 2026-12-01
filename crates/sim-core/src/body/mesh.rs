@@ -135,8 +135,10 @@ pub enum Role {
     Knob,
     /// A lens: glasses', a headset's visor glass.
     Lens,
-    /// Open-pore wood trim: a dash's veneer.
-    Wood,
+    /// Glossy black glass trim: a fascia panel, a console's top.
+    GlossBlack,
+    /// Dark brushed titanium: a frame round the display, an accent line, a cluster's mount.
+    Titanium,
     /// Stitched leather or soft-touch: a dash's pad, a wheel's rim.
     Leather,
     /// Brushed aluminum trim: a vent's surround, a frame, a cup holder's ring.
@@ -751,27 +753,52 @@ fn cap(
 }
 
 /// A torus: a tube of `ring.tube` radius round a circle of `ring.radius` about the frame's local
-/// z axis (leaning back by `ring.tilt` like a [`super::Block`]), closed and facing out.
+/// z axis (leaning back by `ring.tilt` like a [`super::Block`]), facing out: cut flat across its
+/// bottom when `ring.flat` says, and an open arc (its ends unclosed: a thin line's are too small
+/// to see) when `ring.arc` spans less than the whole circle.
 fn torus(b: &mut Builder, ring: &super::Ring) {
     let (major, minor) = b.steps.ring;
     let frame = Frame::tilted(ring.center, ring.tilt);
     let base = b.mesh.positions.len() as u32;
-    for i in 0..major {
-        let (sa, ca) = (i as f32 / major as f32 * TAU).sin_cos();
+    let [from, to] = ring.arc;
+    // An open arc has a last column of its own; a whole ring closes on its first.
+    let columns = if to - from < TAU - 1e-4 { major + 1 } else { major };
+    let floor = -ring.flat * ring.radius;
+    for i in 0..columns {
+        let (sa, ca) = (from + (to - from) * i as f32 / major as f32).sin_cos();
+        // The tube's middle and the in-plane direction out of it: below a flat cut, the chord.
+        let (mid, out) = if ring.flat > 0.0 && sa * ring.radius < floor {
+            ([ca * ring.radius, floor], [0.0, -1.0])
+        } else {
+            ([ca * ring.radius, sa * ring.radius], [ca, sa])
+        };
         for j in 0..minor {
             let (sb, cb) = (j as f32 / minor as f32 * TAU).sin_cos();
-            let reach = ring.radius + ring.tube * cb;
-            let p = frame.point([ca * reach, sa * reach], ring.tube * sb);
-            let n = frame.dir([ca * cb, sa * cb], sb);
+            let p = frame.point([mid[0] + out[0] * ring.tube * cb, mid[1] + out[1] * ring.tube * cb], ring.tube * sb);
+            let n = frame.dir([out[0] * cb, out[1] * cb], sb);
             b.vertex(p, n, [i as f32 / major as f32, j as f32 / minor as f32]);
         }
     }
-    let at = |i: usize, j: usize| base + ((i % major) * minor + j % minor) as u32;
+    let at = |i: usize, j: usize| base + ((i % columns) * minor + j % minor) as u32;
     for i in 0..major {
         for j in 0..minor {
             let (a, b0, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
             b.tri(a, b0, c);
             b.tri(a, c, d);
+        }
+    }
+    if columns == major {
+        return;
+    }
+    // An open arc's two ends: a fan across the tube from its middle, onto the end columns.
+    for (end, angle) in [(0, from), (major, to)] {
+        let (sa, ca) = angle.sin_cos();
+        let along = if end == 0 { -1.0 } else { 1.0 };
+        let middle = b.mesh.positions.len() as u32;
+        b.vertex(frame.point([ca * ring.radius, sa * ring.radius], 0.0), frame.dir([-sa * along, ca * along], 0.0), [0.5, 0.5]);
+        for j in 0..minor {
+            let (p, q) = (at(end, j), at(end, j + 1));
+            if end == 0 { b.tri(middle, p, q) } else { b.tri(middle, q, p) }
         }
     }
 }

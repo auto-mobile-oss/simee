@@ -318,8 +318,9 @@ mod tests {
             for (role, what) in [
                 (Role::Trim, "the dash"),
                 (Role::Leather, "leather"),
-                (Role::Wood, "wood trim"),
-                (Role::Metal, "aluminum trim"),
+                (Role::GlossBlack, "glossy black glass"),
+                (Role::Metal, "brushed aluminum"),
+                (Role::Titanium, "titanium trim"),
                 (Role::Light, "ambient light"),
                 (Role::Gauge, "the cluster"),
                 (Role::Window, "the windshield"),
@@ -330,6 +331,9 @@ mod tests {
             }
             assert!(b.rings.iter().any(|r| r.role == Role::Leather && r.radius > 30.0), "{}: a steering wheel", b.id);
             let wheel = b.rings.iter().find(|r| r.role == Role::Leather).expect("wheel");
+            assert!(wheel.flat > 0.5 && wheel.flat < 1.0, "{}: a flat-bottomed wheel", b.id);
+            // The titanium line sweeps down the passenger's side: an open arc.
+            assert!(b.rings.iter().any(|r| r.role == Role::Titanium && r.arc[1] - r.arc[0] < 1.0), "{}: the sweep", b.id);
             let cluster = b.extras.iter().find(|x| x.role == Role::Gauge).expect("cluster");
             assert!(cluster.center[0] < -b.size[0] / 2.0, "{}: the cluster is on the driver's side of the unit", b.id);
             assert!(close(wheel.center[0], cluster.center[0], 0.01), "{}: the wheel is in front of the cluster", b.id);
@@ -439,9 +443,19 @@ mod tests {
             );
             assert!(low.indices.len() * 4 < high.indices.len(), "{}: {} vs {}", b.id, low.indices.len(), high.indices.len());
             assert!(low.parts.iter().all(|p| p.role != Role::Detail), "{}: no small parts at low detail", b.id);
-            for role in
-                [Role::Screen(Display::Main), Role::Glass, Role::Shell, Role::Window, Role::Gauge, Role::Leather, Role::Wood, Role::Light]
-            {
+            // Each part is a draw: the sports cabin (#1450) draws no more than the cabin before it
+            // (67 parts at high detail and 52 at low, the unit's own included).
+            assert!(high.parts.len() <= 67 && low.parts.len() <= 52, "{}: {} and {} parts", b.id, high.parts.len(), low.parts.len());
+            for role in [
+                Role::Screen(Display::Main),
+                Role::Glass,
+                Role::Shell,
+                Role::Window,
+                Role::Gauge,
+                Role::Leather,
+                Role::GlossBlack,
+                Role::Light,
+            ] {
                 assert!(low.parts.iter().any(|p| p.role == role), "{}: {role:?} stays at low detail", b.id);
             }
             // The screen is the same rect, UV for UV, at both levels.
