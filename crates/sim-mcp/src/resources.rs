@@ -404,7 +404,10 @@ fn hash_of(text: &str) -> u64 {
 /// A device's network feed past `cursor`, the newest `seq` already seen: `Some((new cursor,
 /// whether a newer request was logged))`, or `None` when the flows can't be read (no proxy:
 /// inspection is off). With no cursor the whole log is read once, to learn where it ends, and
-/// nothing counts as new; with one, only the flows after it are asked for.
+/// nothing counts as new; with one, only the flows after it are asked for. Flow numbers restart
+/// at 0 with the proxy: an empty answer is checked by asking for `seq: cursor`, and a missing
+/// flow means a restart, so the cursor resets to the log's own end and the feed counts as changed
+/// when it holds anything.
 pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<u64>) -> Option<(u64, bool)> {
     let mut params = json!({"device": device});
     if let Some(seen) = cursor {
@@ -412,6 +415,14 @@ pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<u64>) ->
     }
     let flows = passive_call(backend, "network_flows", params).ok()?;
     let newest = flows.as_array().and_then(|rows| rows.iter().filter_map(|f| f["seq"].as_u64()).max());
+    if let (Some(seen), None) = (cursor, newest) {
+        let known = passive_call(backend, "network_flows", json!({"device": device, "seq": seen})).ok()?;
+        if known.as_array().is_some_and(Vec::is_empty) {
+            let all = passive_call(backend, "network_flows", json!({"device": device})).ok()?;
+            let end = all.as_array().and_then(|rows| rows.iter().filter_map(|f| f["seq"].as_u64()).max());
+            return Some((end.unwrap_or(0), end.is_some()));
+        }
+    }
     match (cursor, newest) {
         (Some(seen), Some(n)) if n > seen => Some((n, true)),
         (Some(seen), _) => Some((seen, false)),
@@ -817,6 +828,23 @@ mod tests {
         let asked = fake.called("network_flows");
         assert_eq!(asked[1]["since"], 5);
         assert!(asked[0].get("since").is_none());
+    }
+
+    #[test]
+    fn a_network_poll_treats_a_cursor_whose_flow_is_gone_as_a_proxy_restart() {
+        let fake = Fake::with_devices();
+        // The proxy restarted and logged 2 flows: numbers are back at 1, 2, below the cursor 5,
+        // so nothing is "after" it, and flow 5 doesn't exist.
+        fake.answer("network_flows", Ok(json!([{"seq": 1}, {"seq": 2}])));
+        fake.answer_with_param("network_flows", "since", Ok(json!([])));
+        fake.answer_with_param("network_flows", "seq", Ok(json!([])));
+        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((2, true)));
+        // A restart with nothing logged yet resets the cursor and reports no change.
+        fake.answer("network_flows", Ok(json!([])));
+        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((0, false)));
+        // Flow 5 still exists and nothing came after it: the cursor stays.
+        fake.answer_with_param("network_flows", "seq", Ok(json!([{"seq": 5}])));
+        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
     }
 
     #[test]

@@ -186,6 +186,11 @@ pub mod fake {
             self.answers.lock().expect("answers").insert(method.to_owned(), result);
         }
 
+        /// The answer to `method` when its params name `param`, ahead of [`Fake::answer`]'s.
+        pub fn answer_with_param(&self, method: &str, param: &str, result: Result<Value, String>) {
+            self.answer(&format!("{method}#{param}"), result);
+        }
+
         pub fn gate(&self, method: &str) -> std::sync::Arc<Gate> {
             let gate = std::sync::Arc::new(Gate::default());
             self.gates.lock().expect("gates").insert(method.to_owned(), gate.clone());
@@ -232,7 +237,8 @@ pub mod fake {
             self.saw_cancel.lock().expect("saw_cancel").push((method.to_owned(), sim_api::call_cancelled()));
             let answers = self.answers.lock().expect("answers");
             self.answered.lock().expect("answered").push(method.to_owned());
-            answers.get(method).cloned().unwrap_or(Ok(Value::Null))
+            let by_param = params.as_object().and_then(|o| o.keys().find_map(|k| answers.get(&format!("{method}#{k}"))));
+            by_param.or_else(|| answers.get(method)).cloned().unwrap_or(Ok(Value::Null))
         }
     }
 }
