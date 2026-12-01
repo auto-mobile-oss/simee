@@ -63,6 +63,7 @@ mod keys;
 mod layouts;
 mod link_control;
 mod list;
+mod look;
 mod mark;
 mod mocks;
 mod new_device;
@@ -294,6 +295,8 @@ pub struct State {
     pub scene_follow: scene::follow::Follow,
     /// The environment the 3D view lights the device with (#1378).
     pub envfx: scene::environment::Live,
+    /// The 3D view's case color and environment pickers (#1471).
+    pub look: look::Look,
     /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
     /// ([`scene::Hinge`], #154).
     pub hinge: scene::Hinge,
@@ -701,6 +704,7 @@ fn init() -> State {
         scene_follow: scene::follow::Follow::default(),
         hinge: scene::Hinge::default(),
         envfx: scene::environment::Live::default(),
+        look: look::Look::default(),
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
@@ -1895,6 +1899,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
     changed |= scene::poll_hinge(s, t, tx);
     changed |= scene::environment::poll(s, t, tx);
+    changed |= look::poll(s, t, tx);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
     changed |= s.previews.step(t);
     if let Some(secs) = s.previews.wake_in(t) {
@@ -2477,9 +2482,17 @@ fn main() {
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
         scenes: Box::leak(
-            [SCENES, record::SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..], &split_view::SCENES[..]]
-                .concat()
-                .into_boxed_slice(),
+            [
+                SCENES,
+                record::SCENES,
+                &sidebar::SCENES[..],
+                &layouts::SCENES[..],
+                &placement::SCENES[..],
+                &split_view::SCENES[..],
+                &look::SCENES[..],
+            ]
+            .concat()
+            .into_boxed_slice(),
         ),
         setup: Some(setup),
         poll: Some(poll),

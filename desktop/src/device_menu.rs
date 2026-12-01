@@ -569,7 +569,7 @@ pub fn rename_error(s: &State, t: Theme) -> Option<El> {
 }
 
 /// The app's red (the resource panel's).
-fn error_color(dark: bool) -> Color {
+pub(crate) fn error_color(dark: bool) -> Color {
     tok::accent(2, dark)
 }
 

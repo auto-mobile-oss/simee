@@ -377,6 +377,21 @@ light (0 to 1) and `render_quality` pins `low`, `medium` or `high` (`auto`: foll
 `--scene environment`, `environment-glare`, `environment-coated`, `environment-rain` and
 `environment-low` and `environment-medium` render headless snapshots of them.
 
+### Case color and environment picker (#1471)
+
+While the 3D view shows a body, a **Look** button over the stage's bottom-right corner opens a panel
+(`desktop/src/look.rs`). **Case** has a swatch for each finish the body is sold in
+(`sim_core::finish`: an iPhone's, a Pixel's, an Apple Watch's or Pixel Watch's case, an iPad's),
+the body's own (the default, so nothing changes until you choose) and a `#rrggbb` field. The choice
+is the API's `device_finish`, saved per device under `<state dir>/finish/` (private files), so the
+CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors), an agent and the
+panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
+frames. **Environment** picks off, daylight or direct sunlight and steps its time of day, sun angle
+(`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
+device, so every window showing a device agrees; per-pane state with split view (#1457) comes with
+that work. Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and
+`look-environment`.
+
 **Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
 under a clear afternoon sun, with `time_of_day` sweeping the sun's elevation and azimuth, `cloud_cover`
 (0 clear to 1 overcast: the sun's disk dims with the square of the clear share, the sky blends toward

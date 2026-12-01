@@ -41,6 +41,7 @@ mod duo;
 mod environment;
 pub use environment::Store as EnvironmentStore;
 mod farm;
+mod finish;
 mod forward;
 pub mod frames;
 mod inspect;
