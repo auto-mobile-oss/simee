@@ -89,6 +89,15 @@ every later AVD of that image from a clone of it (#226).
   in software mode) skip the golden and say so.
 - **Opt out.** `-no-golden` neither builds nor uses a golden: a pristine first boot, as stock's
   AVDs have. `scripts/farm-bench-android.sh`'s `MODE=fresh` passes it.
+- **In CI (#214).** `.github/workflows/software-mode.yml`'s TCG leg caches `.simee-golden/` (about
+  570 MB, packed sparse and zstd'd) under `golden-android-36-default-x86_64-<image>-<format>-v1`:
+  `<image>` is a hash of the system image's `source.properties`, `<format>` of `emu-ext4`, this
+  module's `golden.rs` and the build in `apps/emu/src/golden.rs`; bump `-v1` for a change to
+  userdata's contents none of them shows. A hit makes `-create-avd` clone the golden, so the boot
+  skips the first-boot work. Pull requests only restore (a miss is a `-no-golden` first boot, as
+  before); main saves on a miss, which builds the golden in that run, and deletes the family's
+  older entries, so one entry sits in the repository's 10 GB cache. The golden's own id (every
+  image file's hash) still decides whether it is used: a cache for another image is never cloned.
 - **Guest identity is duplicated**, as with `-clone-avd` and #170's bundle imports
   (`emu_avd::bundle::DUPLICATED_IDENTITY`): `android_id` and the per-app SSAIDs live in the
   encrypted user data, which emu can't edit offline, so every AVD made from one golden is the same
