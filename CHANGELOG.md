@@ -2,28 +2,183 @@
 
 Notable changes to simee. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and versions follow [Semantic Versioning](https://semver.org/). Add entries under
-`## [Unreleased]`; `scripts/release.sh` moves them under the new version.
-
-## [Unreleased]
+`## [Unreleased]
 
 ### Added
 
-- `park` and `unpark` (iOS, #653): a settled spare's processes under its `launchd_sim` stopped
+- `park` and `unpark` (iOS, #653, #696, #786): a settled spare's processes under its `launchd_sim` stopped
   with SIGSTOP (never `launchd_sim`) and recorded by pid and start time, so it costs the host
   about nothing; `unpark` continues them and waits until the device answers. `simee serve` and
   `simee mcp` stop jobs started while parked every 5 s, a device method that needs the device
   running unparks it first (`unparked: true`) while `info`, `processes`, `screen` and `screenshot`
   answer parked (`parked: true`), MCP resources, subscriptions and confirmations never unpark, a
   park is refused while a call on the device runs in the same process, `devices` shows `parked`
-  and `parked_since`, and `boot_many {park_spare}` parks the last n devices once they settle.
+  and `parked_since`, a stale ledger never reports parked, and `boot_many {park_spare}` parks the
+  last n devices once they settle.
 - simee's mark, a cut emerald, drawn from one description in `sim_core::mark` (its cut, light,
   colours and motion states): the macOS app icon (`.icns`), favicon, menu bar template, PNGs and
   SVGs in `assets/brand/` (`scripts/brand.sh` redraws them), and in the desktop window the
   activity indicator beside a running job, each device's state in the list and the empty stage.
-  `scripts/desktop-app.sh` bundles the window as `simee.app` with its icon.
+  `scripts/desktop-app.sh` bundles the window as `simee.app` with its icon, the iOS camera shim
+  and the camera and microphone usage descriptions, signed (#309, #854, #932).
+- Recording (#1040, #1034-#1039, #1042, #1044, #1046-#1050, #1052, #1064, #1068, #1069, #1214, #1224,
+  #1255): `record_start`, `record_stop`, `record_status` and `record_mark` (`simee record mark
+  <id>`) capture a device's video (H.264 segments, then a background VP9 and Opus WebM transcode
+  when the host has ffmpeg), input and device events, logcat or unified-log lines, the capture
+  proxy's network flows and performance samples on one monotonic clock. `recordings`,
+  `recording` and `recording_delete` list, read and remove them; `recording_events` pages one
+  track (with `q`, `from_ns`, `to_ns`, `reverse` and a cursor) and `recording_frame` reads a frame;
+  `recording_export` writes a HAR 1.2 or a Perfetto trace, at most 100000 rows per track, refusing a
+  live recording. An owner process, a quota and a startup scan keep recordings consistent across
+  processes.
+- iOS: `ui_updates` reads SwiftUI view body evaluations from AttributeGraph's own trace and
+  Instruments' SwiftUI template through xctrace, one window per app across processes, and
+  `keep_trace` keeps the raw `.ag-trace` or `.trace` with the window's record (#724, #742, #775,
+  #789).
+- Android: `ui_updates` counts recompositions and skips per composable through simee's own
+  JVMTI agent in the app's runtime, reads Compose's trace sections from a Perfetto capture, reads
+  R8-minified apps through their `mapping.txt`, says why a views app measures zero, and records
+  each window as a performance record (#721, #722, #730, #743, #747).
+- A performance store and in-depth records: `perf_*` methods and `simee perf`, with Gorilla-style
+  blocks, tiers and retention (#664), an always-on frame monitor counted on the host and a
+  framerate HUD on the device canvas (#665, #667), `perf_check` budgets, baselines and
+  regression checks (#670), and `simee serve` host load per CPU beside each device's series (#855).
+  The sampler in `simee serve` is opt-in through `SIMEE_PERF_SAMPLE` (#1248).
+- Network inspection: an HTTPS inspector whose per-host simee CA is added to iOS and to
+  Android's user store, so Chrome trusts it; it is in default builds (#182, #714, #873);
+  `network_har` exports inspected requests as HAR 1.2 (#710, #852); mock rules answer, delay and
+  rewrite HTTP/1.1 and HTTP/2 requests (#708); breakpoints hold, edit and release requests and
+  responses (#709); `network_replay` sends a captured request again through the device's proxy
+  (#648); the feed is an MCP resource subscription that notifies only on new flows and survives
+  a proxy restart (#711, #1187, #1200, #1275, #1292, #1296); `connections` reports bytes and open
+  time per socket, and for iOS the time from NetworkStatistics (#649, #1188).
+- Certificates: `certs` lists, installs and removes a device's trusted CAs on iOS and Android,
+  and the desktop has a Certificates pane (#685, #898).
+- Android device controls with the iOS shapes: `processes`, `kill` and `exec` (#414), app files
+  (`containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, #413), network shaping,
+  state, `connections` and traffic (#416), `settle`, `profile` and `device_types` (#420),
+  `audio_state`, `audio_volume` and `audio_mute` (#417), `push`, `notify` and `biometric` (#419),
+  `erase`, status bar overrides, contrast, hardware keyboard and memory warning (#418), and typed
+  console controls `battery`, `cellular`, `phone_call`, `sms`, `sensor` and `shake` (#160).
+  `reset_keychain` is refused with the reason.
+- Android memory: the iOS memory tools' counterparts (smaps, `dumpsys meminfo`, `--unreachable`,
+  `am dumpheap`), heap dumps kept as artifacts, and retained sizes and dominators from an hprof's
+  object graph (#415, #700, #702).
+- Boot admission: `admission_check` and a verdict with numbers on `boot`, `boot_many`, `create`
+  and `clone`, with refuse and wait modes; a booted device's guest RAM is counted once (#275,
+  #341, #1004, #1014, #1016, #1101, #1106). The desktop asks before a boot that is held or backed
+  off (#374). `farm_status` and boots that queue in order across processes, with an optional
+  ceiling (#207, #798).
+- Streaming: `stream_start`, `stream_status`, `stream_stop` and `streams` publish device video over
+  WHIP with leases and optional viewer input over a `simee-input` data channel, and
+  `simee stream start|status|stop|list|watch` drives them through a running server; the answers
+  carry the WHEP URL, and a server that refuses the data channel gets one retry without it
+  (#264, #266, #271, #381, #1154). H.264 encodes on Linux through OpenH264 (#263).
+- Cameras: `camera_sources`, `camera_link`, `camera_unlink` and `camera_links` link a source (host
+  webcam, virtual camera, synthetic source, a video file, or another device's screen as
+  `device:`) to an Android camera through the goldfish HAL, or to an iOS app or the whole
+  device through an injected shim that gets the IOSurface over Mach. Links persist per device,
+  and are reapplied on boot. On Linux: V4L2 capture and video files (#320-#325, #335, #348,
+  #357, #375, #391, #679, #680, #682, #1269).
+- MCP: Streamable HTTP with auth on by default, TLS through rustls, an OAuth resource server
+  with offline JWT access-token checks, `simee mcp install` for client setup, resources and
+  subscriptions for devices, screens, logs, processes and preferences, prompts for five
+  workflows, and real progress, cancellation and partial results for long calls (#290, #291,
+  #293, #295, #297, #338, #392, #434, #785, #1146).
+- MCP safety for agents: confirmations, a device and tool policy, an audit log
+  (`SIMEE_MCP_AUDIT_DIR` moves it), and a drain on SIGINT and SIGTERM (#294, #388, #462, #928).
+- Pairing and links: Apple Watch and iPhone (`link`, `unlink`, `links`, `link_status`, #423); Wear
+  OS pairs, including account-free pairing on rooted `google_apis` phones, kept in both AVDs
+  and rebuilt on boot (#443-#445, #1230, #1237, #1263); headsets and phones (#535); Android Auto
+  through Google's Desktop Head Unit, `car_start` and `car_stop` (#437). `boot {companions}`
+  boots linked devices in dependency order (#1190).
+- `vision` API, CLI and MCP surface for visionOS, with gaze, pinch and camera (#1134, #1155).
+- `tooling_inventory`, `tooling_policy` and `tooling_pin`: the Android SDK and Apple toolchain
+  inventory, an update check against the SDK manifests, approved changes only, staged apply and
+  rollback, and a dry-run-first cleanup with plan tokens, image compaction and per-device
+  deletion (#859-#865, #868, #876, #1006, #1078, #1093, #1157).
+- iOS: `screenshot` takes `scale`, `max_size` and JPEG on both platforms (#200). `wait_idle` and
+  screenshot caching by seed (#114). Any Unicode text types through the pasteboard, and Android
+  `type_text` pastes non-ASCII text (#1120, #1121). Custom device sets (`--set`) so simee boots
+  headless while Simulator.app runs (#409). An `automobile` launchd profile (AutoMobile's
+  default: wallpaper, widgets and Live Activities off) (#871). Devices export and import as
+  portable bundles (#421). The Xcode 27 CarPlay display renders through a 720x480 TVOut and a
+  shim (#831, #1024).
+- iOS and Android: `rename` a device with validation (#278, #608); `list` says which emulator
+  runs each Android device (#833); an adb serial (`emulator-<port>`) resolves to its running AVD
+  (#919); `SIMEE_EMU_PORTS` sets the console-port range (#658); Android's `package` is an alias
+  of `bundle_id` (#805).
+- `emu`: a Hypervisor-free Linux path with KVM on arm64 and x86_64 and a container backend
+  (Redroid-style) with its own network namespace (#54, #210, #402, #432, #433, #469); a virtio
+  Wi-Fi access point, off by default (#836); `net-segment`, one L2 segment between linked devices
+  (#539); packet loss in the NAT for `network_shape {loss_pct}` (#499); a virtio-balloon with
+  free page reporting and a `memory` method (#197, #776, #922, #997, #1119, #1168); reference-RIL
+  data calls, so API 31-35 have cellular data (#1062); `-prop`, `-debug-boot`,
+  `-sensors-on-change` and a host-side capture tap on virtio-snd (#204, #424, #497, #1230);
+  XR pointer clicks (#1137); `-gpu metal` shares IOSurfaces instead of reading pixels back
+  (#356); an x86 machine model and an `emu-whpx` skeleton for Windows (#247, #1236).
+- Windows: the workspace builds for `x86_64-pc-windows-msvc`, the API runs over a named pipe
+  only its owner can open and a client refuses a pipe another account owns, SDK and AVD homes
+  and `.exe` lookup follow the host's rules, and children stop through the console (#244-#246,
+  #644, #687, #1145).
+- Desktop: the right sidebar hosts panes (Logs, Network, Camera, Certificates, Tooling,
+  Resources) behind an animated tab bar; a data-driven tool registry with reorderable,
+  hideable sections, favorites and a command palette (⌘⇧P); a step-by-step New device window;
+  per-device jobs; pop any device out into its own window (⌘⇧O); ⌘S slides up a screenshot
+  preview you can drag; dev overlays (grid, safe area, snapping ruler, pixel magnifier with
+  colour picks and WCAG contrast, #190); a versioned settings file for panes, frames and the
+  last device; a fuzzy device list with collapsible groups and boot on click; SIGINT and
+  SIGTERM quit like ⌘Q; `SIMEE_SET` and `SIMEE_ANDROID_SERIALS` scope the list; a mock editor and
+  Run button in the Network pane; and a Duo hinge slider that streams angles (#154, #190, #276,
+  #277, #279, #280, #286, #324, #361, #553, #554, #565, #662, #706, #707, #708, #835, #1194,
+  #1261).
+- Desktop 3D view (Rune's Metal backend, the default): realistic device bodies, XR headsets and
+  AI glasses, car head units, TVs on a stand, watch straps, an iPhone beside its CarPlay head
+  unit, the Pixel 9 Pro's three lenses, one fold for every foldable, and taps, swipes and drags
+  on the drawn screen that reach the device (#193, #1220, #501-#506, #515, #590, #625, #655).
+- iPhone Duo: folds like the real device (SpringBoard's timing, laptop and tent postures, the
+  angle it ended at), continuous hinge angles through `fold {angle, continuous:true}`, and posture
+  boundaries that follow SpringBoard (#880, #883, #887, #897, #952, #1193, #1284).
+- `simee-bundle` imports resolve link targets through the bundle (#572).
+- Cloud: standard cloud briefs and `simee cloud-environment` setup script (#529).
+- The website: simee.dev with a live emu vs SDK emulator demo, light and dark themes, and
+  Benchmarks, Debugging and Limitations pages (#333, #343).
 
 ### Changed
 
+- **Breaking:** the desktop's default layout is now the rail, with the device list and panes
+  in the window (#281, #1266). Three layouts can be tried with `SIMEE_LAYOUT` (#1249).
+- **Breaking:** `recording_export` refuses `redact: false`; ask with `reveal`, which a read-only
+  MCP client can't do and everyone else confirms (#1069).
+- **Breaking:** `defaults_read` and `defaults_write` are deprecated and removed in the next
+  release: use `prefs_read` and `prefs_write`. A deprecated method's reply carries a warning
+  (#177, #1022, #1028, #1061).
+- **Breaking:** a bare `rotate` turns from the device's own orientation, not simee's cache, and
+  iOS `screenshot` and every coordinate input are upright in any orientation, the Duo's inner
+  screen included (#810, #913, #899, #943, #949, #1173).
+- **Breaking:** `camera_link` and `camera_links` resolve a `device:` source by its kind and id:
+  bare UDIDs are simulators, a bare name both kinds answer to is refused at open, and
+  `android:` links need an exact AVD id (#1269, #1272).
+- **Breaking:** `network_flows` carries `proxy_id`, and `seq` begins again when the proxy
+  restarts; an MCP feed that restarts announces `_meta.reset`, an aged-out cursor does not (#1296, #1292).
+- **Breaking:** Android `-gpu swiftshader` is refused on macOS hosts, and a config's SwiftShader
+  falls back to lavapipe with a notice (#397, #400).
+- MCP: every `tools/list` stays inside its token budget in the default `core` toolset; a
+  confirmation names a CA's subject, SHA-256 and store; `cert_remove` says a prefix is a prefix
+  (#610, #614, #885, #898, #917).
+- `simee serve`'s performance sampler and host sampling run only while someone reads, so an
+  idle server costs nothing (#472, #478, #1248).
+- Persistent Android disks sync once when the machine stops, whatever `-disk-cache` says, and
+  `emu` drains the logcat spool and exits with `_exit` after dropping the advertisement and display
+  socket (#388, #829, #933, #967, #980).
+- `emu` rewrites its running-instance advertisement while it runs and launches as `<dir>/emulator/emu`,
+  so a cleaned `TemporaryItems` or stock's `-grpc` sweep doesn't hide the device; stock 37's
+  advertisements find stock instances (#832, #927, #984, #985).
+- Android API 34 guests default to MoltenVK again, and API 35 stays on KosmicKrisp (#412, #495).
+- A device's `rotate` reads display 0, answers within 3 s, and says when the guest stayed upright
+  (#582, #593, #612).
+- An over-long socket path is refused everywhere with the reason, and the desktop falls back to
+  a short hashed path in `/tmp` (#725, #1206, #1227).
 - The iPhone Duo is iOS's foldable: `form_factors` lists (iOS, foldable) as supported with the
   Duo's reference profile (2853×2007 unfolded, 1398×2034 folded, @3x), its devices and device type
   report `form_factor: foldable`, and `create --form-factor foldable` takes an iPhone Duo. Rotation,
@@ -33,7 +188,57 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 
 - `simee-rtc` on macOS: a WHIP server that replies and then resets the connection (an early
   error, or a request body it didn't read) no longer fails the request with "Invalid argument";
-  its reply is read.
+  its reply is read (#345).
+- iOS falls back to an installed Xcode when the `xcode-select` Xcode is missing, and the
+  not-found hint names the best installed one (#875, #909).
+- iOS `prefs` hears in-app `UserDefaults` writes as `cfprefsd` announces them, not at its next flush
+  (#235).
+- Profile `undo` restores what was there before, in one result shape on every runtime (#878).
+- CarPlay: the CarPlay screen renders after `enableCarPlay` follows the StarkConfig, `off`
+  kills CarPlayApp without a SIGTERM-timeout report, a refused kill is reported, an iPad is
+  refused before any shim, and the iOS 27 shim is injected before the display attaches (#831,
+  #1023, #1033, #1083, #1084, #1180).
+- iOS: a launch that SpringBoard refuses as being updated (LaunchServicesDataMismatch) says a reboot clears it (#339).
+- `type` on iOS types even when `pbinfo` fails and reports every type a restore drops (#1174).
+- Android: a CA list or record from an earlier boot never unmounts a store (#888); a quick stop
+  keeps `profile`'s package disables (#551); a stock emulator run with `-read-only` is found
+  among the host's qemus (#822); an `emulator-<port>` serial resolves (#919).
+- `emu`: the balloon serves buffers queued before DRIVER_OK, so guest stats arrive (#914, #921);
+  the console token file exists before the port binds (#900); software mode's QEMU dies with
+  `emu` (#967); a Metal present gate refuses any GPU when the Mac is a VM (#356).
+- Wear OS: failed `pm path` calls surface, the Play services upgrade is waited for before the second
+  flag broadcast, and a `google_apis` LicenseChecker stub is not taken for the Play Store (#1230,
+  #1282, #1283).
+- Desktop: the 3D face is no longer black at first toggle or mid-fold (#896, #954); a hidden
+  window drops its frame watch and shows its newest frame when it returns (#205, #567); an iOS
+  device turns in the window however it was rotated (#800, #912); a landscape phone's first fit
+  holds to the display (#809); a dropped late prefs answer no longer stops the current feed
+  (#825); the New device sheet selects its suggested name on focus (#660); every window streams
+  its own device's logcat (#656).
+- Streams: a lost turn is reported and the turns thread restarts after a panic (#988, #999).
+- MCP: a session's request is settled before its reply, a progress can no longer follow its
+  call's response, and OAuth key reloads fail closed (#313, #552, #1164).
+- Links: a booted member gets its dropped `net-forward` forwards back on the saved host port, a taken
+  port reports broken, and a lock timeout keeps the records already unlinked (#535, #1018,
+  #1148, #1163).
+
+### Security
+
+- The MCP policy judges what a call really touches: a named device in the call's device set
+  (#549), a camera source as `sim-api` resolves it, without the call's platform and by AVD id
+  (#1219, #1225, #1247, #1252), `boot {companions}` by device rather than link, with a failed main
+  device undoing its companions (#1199, #1208, #1212), and every secret-bearing call through
+  `reveals_secrets` (#986).
+- `recording_frame` no longer writes host paths over MCP (#1218, #1222), and a camera link saves
+  the resolved identity and kind of every `device:` source, so the device the policy approved is
+  the one the feed opens, even when an AVD is named after a simulator's UDID (#1264, #1268, #1269,
+  #1271, #1272).
+- MCP OAuth access tokens must be typed `at+jwt` and key reloads fail closed (#1164); the HTTP
+  transport resists slow clients, request smuggling and token-file tricks (#290).
+- `network_har`, `network_flows` and `inspect` redact credential headers and secret query values
+  by default, and `network_har` is a destructive tool that streams into its file (#852, #963,
+  #981, #729, #752).
+- Destructive perf-store tools need confirmation and oversized records are refused (#727).
 
 ## [0.2.0] - 2026-11-27
 
