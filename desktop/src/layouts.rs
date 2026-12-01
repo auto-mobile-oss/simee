@@ -34,6 +34,9 @@ pub enum Layout {
     Grid,
     /// (c) A tab per group of devices.
     Tabs,
+    /// The panes as ever, with each pane where its scope puts it (#1348, [`crate::placement`]):
+    /// the inspector holds the device's panes, and Tooling is a page in the left pane's bottom group.
+    Placed,
 }
 
 impl Layout {
@@ -44,6 +47,7 @@ impl Layout {
             "panes" => Layout::Panes,
             "grid" | "b" => Layout::Grid,
             "tabs" | "c" => Layout::Tabs,
+            "placed" => Layout::Placed,
             _ => Layout::default(),
         }
     }
@@ -61,11 +65,13 @@ pub struct Ui {
     pub card_open: bool,
     /// The open tab's id ([`Group::id`]); the first group when it names none.
     pub tab: Option<String>,
+    /// The pane whose page is in the stage's place (`SIMEE_LAYOUT=placed`, #1348).
+    pub page: Option<PaneId>,
 }
 
 impl Default for Ui {
     fn default() -> Self {
-        Ui { card_open: true, tab: None }
+        Ui { card_open: true, tab: None, page: None }
     }
 }
 
@@ -367,6 +373,7 @@ mod tests {
         assert_eq!(Layout::named("a"), Layout::Rail);
         assert_eq!(Layout::named("grid"), Layout::Grid);
         assert_eq!(Layout::named("c"), Layout::Tabs);
+        assert_eq!(Layout::named("placed"), Layout::Placed);
         assert_eq!(Layout::named(""), Layout::Rail);
         assert_eq!(Layout::named("nonsense"), Layout::Rail);
     }

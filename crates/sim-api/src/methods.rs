@@ -157,17 +157,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "create",
-        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse); iOS: device_type, runtime, profile?(slim|automobile), set?; Android: system_image, device?(pixel_fold|surface_duo)",
+        "name, platform?(ios|android), form_factor?, admission?(ignore|refuse), companion?, kind?; iOS: device_type, runtime, profile?(slim|automobile), set?; Android: system_image, device?(pixel_fold|surface_duo)",
         "Create a device. form_factor is checked against the device type (iOS) or the system image (Android) and shapes a new AVD. \
          iOS: profile writes that set of daemons off before the first boot (`automobile`: wallpaper, widgets and Live Activities, \
          as AutoMobile provisions a simulator; returned as `profile` with `applied` and `reason` on every runtime: `true` on iOS 18.6 and newer (measured to read the file), \
          `false` when nothing was written (iOS 18.0, whose launchd doesn't read that file, or a failed write, also `preset_error`) and `null` \
          on runtimes not measured (iOS 18.1 to 18.5, iOS 17 and older, tvOS, watchOS, xrOS), where the file is written but `boot` with \
          the profile applies it for certain). \
+         companion links the new device to that one as `link {devices, kind}` does (kind as there, inferred when left out), \
+         returned as `link`; the companion must exist first, and a link that fails deletes the new device again. \
          Returns the device with `admission`, what booting it would do to the host (as `admission_check`); admission refuse fails \
          fast, creating nothing, unless the verdict is admit",
     ),
-    ("delete", "device; iOS: set?", "Delete a device"),
+    (
+        "delete",
+        "device; iOS: set?",
+        "Delete a device. Every link it is in goes first (each peer's copy, CoreSimulator's pair), so none is left broken: \
+         returns null, or `unlinked` (the link ids) and `teardown` as `unlink` returns them when it had links; \
+         an unlink that fails leaves the device in place",
+    ),
     (
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
@@ -381,6 +389,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_record", "id", "One performance record's manifest"),
     ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
     ("perf_record_delete", "id", "Delete a performance record"),
+    // Memory artifacts (#686, mem_artifacts.rs): the dumps and reports the memory tools keep, records of the same store.
+    (
+        "mem_artifacts",
+        "device?, bundle_id?, kind?",
+        "List the heap dumps and reports the memory tools kept (an Android hprof, an iOS memgraph, a report's text), newest first: \
+         each with its device, app, kind, tool, time (Unix ms), size and host path, and the total against the budget \
+         (`SIMEE_MEM_ARTIFACTS_GB`, 4: the oldest go first). kind is hprof, memgraph or mem_report",
+    ),
+    (
+        "mem_artifact",
+        "id, content?, max_bytes?",
+        "One kept memory artifact: its manifest and host path, and with content (the default) its text (a report, at most \
+         max_bytes, 1 MiB by default) or its bytes as `base64` (a dump within max_bytes), else a note to read `path`",
+    ),
+    ("mem_artifact_delete", "id", "Delete a kept memory artifact and its file"),
     (
         "perf_retention",
         "raw_h?, mid_d?, long_d?, records_gb?",
@@ -708,26 +731,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // Android over adb (#415).
     (
         "mem_leaks",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?",
         "Leaked memory of a running app (iOS: the host's `leaks`; Android: libmemunreachable's scan, debuggable or \
          shell-profileable apps, at most the 100 largest leaks, timeout_s ignored): totals, and the leaks grouped by type and allocation stack, \
          most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for \
-         stacks). raw adds the report as printed",
+         stacks). raw adds the report as printed; save keeps the report as a memory artifact (mem_artifacts), on iOS with the \
+         leaks' .memgraph for Xcode",
     ),
     (
         "mem_heap",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20), path_to?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20), path_to?",
         "A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average \
          size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof \
          (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered \
-         as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators), and with path_to (an object id as 0x…) the shortest path from a GC root to it; raw adds what `am dumpheap` printed",
+         as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators), and with path_to (an object id as 0x…) the shortest path from a GC root to it; raw adds what `am dumpheap` printed. Either way the hprof (always kept) or, on iOS with save, the report is listed by mem_artifacts",
     ),
     (
         "mem_vmmap",
-        "device, bundle_id | pid, raw?, timeout_s?(120); iOS: set?",
+        "device, bundle_id | pid, raw?, timeout_s?(120), save?; iOS: set?",
         "A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, \
          needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty \
-         bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed",
+         bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed; save keeps it as a memory artifact",
     ),
     (
         "mem_history",
@@ -738,10 +762,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "mem_meminfo",
-        "device, bundle_id | pid, raw?, details?(true), timeout_s?(120)",
+        "device, bundle_id | pid, raw?, details?(true), timeout_s?(120), save?",
         "A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and \
          clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object \
-         counts. raw adds the report as printed",
+         counts. raw adds the report as printed; save keeps it as a memory artifact",
     ),
     // UI updates over a window (#663): which views or composables of a running app re-ran, how often.
     (
@@ -1828,6 +1852,11 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if method == "boot" && opt_bool(p, "companions")?.unwrap_or(false) {
         return boot_with_companions(s, p);
     }
+    if method == "create"
+        && let Some(companion) = str_param(p, "companion")
+    {
+        return create_with_companion(s, p, companion);
+    }
     let mode = admission_mode(method, p)?;
     if method == "boot_many" {
         return boot_many_admitted(s, p, mode);
@@ -1911,6 +1940,37 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
     }
     Ok(with_admission(result, &a, pacing))
+}
+
+/// `create {companion, kind?}`: the device, created as `create` makes it, then linked to
+/// `companion` (docs/design/device-links.md, "A companion on `create` and `boot`"). The companion
+/// is resolved before anything is created; a link that fails deletes the new device again, as a
+/// cancelled `create` does, and the error says so. The result is the device with its `link`.
+fn create_with_companion(s: &mut Session, p: &Value, companion: &str) -> Result<Value, String> {
+    let other = crate::links::companion(s, companion, p)?;
+    let mut plain = p.clone();
+    if let Some(o) = plain.as_object_mut() {
+        o.remove("companion");
+        o.remove("kind");
+    }
+    let mut made = admitted(s, "create", &plain)?;
+    let Some(udid) = made["udid"].as_str().map(str::to_owned) else {
+        return Err("`create` returned no device to link".into());
+    };
+    let platform = made["platform"].as_str().and_then(Platform::parse).or(opt_platform(p)?).unwrap_or(Platform::Ios);
+    match crate::links::link_new(s, &(platform, udid.clone()), &other, p) {
+        Ok(link) => {
+            made["link"] = link;
+            Ok(made)
+        }
+        Err(e) => {
+            let undone = match dispatch(s, "delete", &json!({"device": udid, "platform": platform.as_str()})) {
+                Ok(_) => "it was deleted again".to_owned(),
+                Err(d) => format!("deleting it again failed too ({d})"),
+            };
+            Err(format!("created {udid} but linking it to `{companion}` failed: {e}; {undone}"))
+        }
+    }
 }
 
 /// `boot {companions: true}`: the device and the devices it is linked to (kept links and iOS
@@ -2547,7 +2607,9 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
-    let outcome = dispatch_method(s, method, p);
+    // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
+    let outcome =
+        if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p)) } else { dispatch_method(s, method, p) };
     if let Some(started) = started {
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
@@ -2948,6 +3010,40 @@ pub(crate) mod tests {
         let reg = crate::tooling::registry::read(&state).expect("registry");
         assert_eq!(reg.avd_homes.len(), 1);
         assert_eq!(reg.avd_homes[0].path, root.join("avd"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #427: `create {companion}` links the new device, a failed link deletes it again, and
+    /// `delete` unlinks a member everywhere first.
+    #[test]
+    fn create_links_a_companion_and_delete_unlinks_it() {
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        let xr = "system-images;android-34;google-xr;arm64-v8a";
+        let (mut s, root) = android_session("companion");
+        call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
+
+        let err = call(&mut s, "create", &json!({"platform": "android", "name": "lost", "system_image": xr, "companion": "nobody"}))
+            .expect_err("no companion");
+        assert!(err.starts_with("companion `nobody`: ") && err.ends_with("; nothing was created"), "{err}");
+        assert!(s.android.backend().device("lost").is_err(), "nothing was created");
+
+        let made = call(&mut s, "create", &json!({"platform": "android", "name": "visor", "system_image": xr, "companion": "phone"}))
+            .expect("created and linked");
+        assert_eq!(made["udid"], "visor");
+        assert_eq!(made["link"]["kind"], "headset-phone", "{made}");
+        let id = made["link"]["id"].clone();
+        assert_eq!(call(&mut s, "links", &json!({"device": "phone"})).expect("links")[0]["id"], id);
+
+        // Two phones make no link: the new one is deleted again.
+        let err = call(&mut s, "create", &json!({"platform": "android", "name": "phone2", "system_image": mobile, "companion": "phone"}))
+            .expect_err("two phones");
+        assert!(err.starts_with("created phone2 but linking it to `phone` failed: ") && err.ends_with("; it was deleted again"), "{err}");
+        assert!(s.android.backend().device("phone2").is_err(), "deleted again");
+
+        let gone = call(&mut s, "delete", &json!({"device": "visor"})).expect("delete");
+        assert_eq!(gone["unlinked"], json!([id]), "{gone}");
+        assert_eq!(call(&mut s, "links", &json!({"device": "phone"})).expect("links"), json!([]), "the phone's copy went too");
+        assert_eq!(call(&mut s, "delete", &json!({"device": "phone"})).expect("delete"), Value::Null, "no links: as before");
         std::fs::remove_dir_all(root).ok();
     }
 

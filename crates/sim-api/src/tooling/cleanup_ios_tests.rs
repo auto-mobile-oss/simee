@@ -211,3 +211,14 @@ fn a_plan_names_only_what_was_reviewed_and_only_works_for_ios() {
     let android = Options { ios: false, ..opts(json!({})) };
     assert_ne!(android.canonical(), opts(json!({})).canonical(), "the token binds the platform");
 }
+
+#[test]
+fn a_pinned_device_never_appears_in_the_plan() {
+    let w = World::new("pin");
+    fs::write(w.state.join(super::super::policy::FILE), json!({"pins": ["U1"]}).to_string()).expect("state file");
+    let plan = cleanup(&w.view(), &opts(json!({}))).expect("plan");
+    assert_eq!(ids(&plan, "candidates"), [("sim_runtime", "rt-free")]);
+    assert!(
+        plan["kept"].as_array().expect("kept").iter().any(|k| k["id"] == "U1" && k["why"].as_str().is_some_and(|w| w.contains("pinned")))
+    );
+}

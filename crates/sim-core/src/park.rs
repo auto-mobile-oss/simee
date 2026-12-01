@@ -443,6 +443,9 @@ const NEVER: &[&str] = &[
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    "mem_artifacts",
+    "mem_artifact",
+    "mem_artifact_delete",
 ];
 
 /// Reads answered from the host, which work on a stopped device, so they leave it parked:
@@ -849,6 +852,9 @@ mod tests {
             "perf_check",
             "perf_baseline",
             "perf_baselines",
+            "mem_artifacts",
+            "mem_artifact",
+            "mem_artifact_delete",
         ];
         for m in never {
             assert_eq!(before(m), Before::Nothing, "{m}");
