@@ -405,8 +405,23 @@ fn an_account_free_pair_that_does_not_connect_is_taken_down_and_not_saved() {
     h.direct_fail = Some("pixel lists 0 peer(s)".into());
     let e = pair(&mut h, "pixel", "wear").expect_err("never connects");
     assert!(e.contains("without a companion failed: pixel lists 0 peer(s)"), "{e}");
-    assert!(h.wear_calls.last().expect("a value").starts_with("unbridge pixel wear 49152"), "{:?}", h.wear_calls);
+    let n = h.wear_calls.len();
+    assert!(h.wear_calls[n - 2].starts_with("unbridge pixel wear 49152"), "{:?}", h.wear_calls);
     assert!(h.files.is_empty() && h.forwards.is_empty() && h.reverses.is_empty());
+    // The row this call wrote has no record that owns it: it goes.
+    assert!(h.wear_calls.iter().any(|c| c == "remove pixel"), "{:?}", h.wear_calls);
+    assert!(!h.serving.contains(&"pixel".to_owned()));
+}
+
+#[test]
+fn a_failed_verify_leaves_the_row_another_watch_serves_through() {
+    let mut h = avds();
+    rooted(&mut h, "pixel");
+    pair(&mut h, "pixel", "wear").expect("first");
+    h.direct_fail = Some("never".into());
+    pair(&mut h, "pixel", "wear2").expect_err("second never connects");
+    assert!(!h.wear_calls.iter().any(|c| c.starts_with("remove")), "{:?}", h.wear_calls);
+    assert!(h.serving.contains(&"pixel".to_owned()));
 }
 
 #[test]

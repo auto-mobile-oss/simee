@@ -238,11 +238,15 @@ screen on the phone may stay manual. Two mechanisms:
      broadcast (always the same value), then, unless the row is there and the phone listens,
      `am force-stop` of Play services, the row inserted `where not exists` one, and Play services
      nudged to start until 5601 is open (about 40 s).
-   - The bridge, and `verify`: the phone's WearableService dump lists the watch's node connected,
-     and the watch's lists a connected peer. `link_status` reads the same dumps (`watch connected`),
+   - The bridge, and `verify`: the phone's WearableService dump is read per connection
+     (`PeerNodeId`, `EmulatorAddr`, `IsConnected`, as `Key=value` or `Key: value`), so another
+     watch's connection never stands for this one: it lists the watch's node (or its address)
+     connected, and the watch's lists a connected peer. `prepare` restarts a phone that has no
+     connection table yet and waits half of its 60 s for it. `link_status` reads the same dumps (`watch connected`),
      there is no `companion installed` check, and the link JSON says `"pairing": "account-free"`
      (the record has `params.direct`, and no `companion`). A failed verify takes the new bridge
-     down and saves nothing; the flag and row stay, which are once per phone and harmless.
+     down and saves nothing, and removes the server row when that call wrote it; the flag stays,
+     which is once per phone and harmless.
    - After a phone reboot the flag and row survive, so the reconciler only re-adds the forward:
      nothing is rooted or written again.
    - `unlink` takes the bridge down as above and, for the last account-free pair on the phone,

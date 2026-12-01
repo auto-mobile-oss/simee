@@ -307,14 +307,12 @@ impl View {
                 Grab::Orbit([0.0; 2])
             };
             self.grab = Some(grab);
-            if grab == Grab::Screen {
-                return true;
-            }
             // A grab holds the camera where it is: a running change stops there, and so does a
-            // scroll's momentum.
+            // scroll's momentum. A device's drag keeps the mapping of the press, so the screen it
+            // maps through must not move under it.
             self.camera.set(self.camera.at(now));
             self.scrolling = false;
-            return false;
+            return grab == Grab::Screen;
         }
         let camera = self.camera.at(now);
         let device = self.grab == Some(Grab::Screen);
@@ -1609,6 +1607,20 @@ mod tests {
         v.drag(Phase::Down, [0.0; 2], SLOT, Mods::default(), 0.1, false);
         assert_eq!(v.camera.at(0.5), mid);
         assert!(!v.camera.moving(0.1));
+    }
+
+    #[test]
+    fn a_grab_of_the_screen_stops_a_running_change_too() {
+        let mut v = View::new(Preset::Front);
+        v.command(Command::View(Preset::Side), 0.0);
+        let mid = v.camera.at(0.1);
+        assert!(v.drag(Phase::Down, [0.0; 2], SLOT, Mods::default(), 0.1, true), "the device has the drag");
+        // The press-time mapping stays true: the camera is where the press saw it, through the drag.
+        assert!(v.drag(Phase::Move, [30.0, 0.0], SLOT, Mods::default(), 0.3, true));
+        assert_eq!(v.camera.at(0.5), mid);
+        assert!(!v.camera.moving(0.3));
+        assert!(v.drag(Phase::Up, [30.0, 0.0], SLOT, Mods::default(), 0.4, true));
+        assert_eq!(v.camera_now(), mid);
     }
 
     #[test]

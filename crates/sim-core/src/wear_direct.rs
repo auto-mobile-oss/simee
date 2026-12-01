@@ -91,47 +91,132 @@ pub fn dump_command() -> String {
     format!("dumpsys activity service {SERVICE}")
 }
 
-/// What a guest's Wearable service dump says of its connections.
+/// One connection in a Wearable service dump.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct WearableDump {
-    /// Some line says `IsConnected=true`.
+pub struct Connection {
+    /// The `PeerNodeId`; `None` where there is none or it prints `null`.
+    pub node: Option<String>,
+    /// The `EmulatorAddr` (what the peer is reached at), when printed.
+    pub addr: Option<String>,
+    /// `IsConnected=true`.
     pub connected: bool,
-    /// Each `PeerNodeId`, in the order printed.
-    pub peers: Vec<String>,
 }
 
-/// Reads [`dump_command`]'s output: lines `IsConnected=true` and `PeerNodeId=<node>` (`:` also
-/// separates), anywhere and with any indentation. Anything else is skipped.
+/// What a guest's Wearable service dump says of its connections, one entry per connection: with
+/// two watches on one phone the state of one says nothing of the other.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WearableDump {
+    pub connections: Vec<Connection>,
+}
+
+/// The value of each `key` field on `line`: `Key=value`, `Key: value`, `Key = value`, anywhere
+/// (inside `Connection[...]` too). A value ends at a space, comma or closing bracket.
+fn fields<'a>(line: &'a str, key: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = line[from..].find(key) {
+        let start = from + at;
+        let end = start + key.len();
+        from = end;
+        if line[..start].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let rest = line[end..].trim_start();
+        let Some(rest) = rest.strip_prefix(['=', ':']) else { continue };
+        let rest = rest.trim_start();
+        let len = rest.find(|c: char| c.is_whitespace() || matches!(c, ',' | ']' | '}' | ')' | ';')).unwrap_or(rest.len());
+        out.push(&rest[..len]);
+    }
+    out
+}
+
+/// Reads [`dump_command`]'s output: `IsConnected`, `PeerNodeId` and `EmulatorAddr` fields, written
+/// `Key=value` or `Key: value`, with any indentation, on one line (`Connection[...]`) or on the
+/// lines of a block. A field that repeats one already in the entry, or a blank line, starts the
+/// next entry. Anything else is skipped.
 pub fn parse_dump(out: &str) -> WearableDump {
     let mut dump = WearableDump::default();
+    let mut cur = Connection::default();
+    let mut seen = [false; 3];
+    let flush = |dump: &mut WearableDump, cur: &mut Connection, seen: &mut [bool; 3]| {
+        if *seen != [false; 3] {
+            dump.connections.push(std::mem::take(cur));
+        }
+        *seen = [false; 3];
+    };
     for line in out.lines() {
-        for field in line.split([',', ' ']) {
-            let Some((key, value)) = field.split_once(['=', ':']) else { continue };
-            // `Connection[IsConnected=true`: the key is the last word.
-            match key.rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("") {
-                "IsConnected" if value.trim().trim_end_matches(']') == "true" => dump.connected = true,
-                "PeerNodeId" if crate::wear::node_id(value.trim().trim_end_matches(']')).is_ok() && value.trim() != "null" => {
-                    dump.peers.push(value.trim().trim_end_matches(']').to_owned());
+        if line.trim().is_empty() {
+            flush(&mut dump, &mut cur, &mut seen);
+            continue;
+        }
+        let found = [fields(line, "IsConnected"), fields(line, "PeerNodeId"), fields(line, "EmulatorAddr")];
+        for (i, values) in found.iter().enumerate() {
+            for value in values {
+                if seen[i] {
+                    flush(&mut dump, &mut cur, &mut seen);
                 }
-                _ => {}
+                seen[i] = true;
+                let value = value.trim();
+                match i {
+                    0 => cur.connected = value.eq_ignore_ascii_case("true"),
+                    1 if value != "null" && crate::wear::node_id(value).is_ok() => cur.node = Some(value.to_owned()),
+                    2 if value != "null" && !value.is_empty() => cur.addr = Some(value.to_owned()),
+                    _ => {}
+                }
             }
         }
     }
+    flush(&mut dump, &mut cur, &mut seen);
     dump
 }
 
+/// Whether `addr`, as a dump prints a peer's address, names the emulator `serial`
+/// (`emulator-5556`): the serial itself, or an address ending in its console port.
+fn addr_is(addr: &str, serial: &str) -> bool {
+    addr.eq_ignore_ascii_case(serial)
+        || serial.rsplit_once('-').is_some_and(|(_, port)| !port.is_empty() && addr.ends_with(&format!(":{port}")))
+}
+
 impl WearableDump {
-    /// The pairing status this dump amounts to: the connection state applies to each peer.
+    /// The pairing status this dump amounts to: each connection with a node is a peer, with its
+    /// own state.
     pub fn status(&self) -> PairingStatus {
         PairingStatus {
             local: None,
-            peers: self.peers.iter().map(|n| Peer { node: Some(n.clone()), connected: self.connected, enabled: true }).collect(),
+            peers: self
+                .connections
+                .iter()
+                .filter(|c| c.node.is_some())
+                .map(|c| Peer { node: c.node.clone(), connected: c.connected, enabled: true })
+                .collect(),
         }
     }
 
-    /// Whether it lists `node` as a connected peer.
-    pub fn has_connected(&self, node: &str) -> bool {
-        self.connected && self.peers.iter().any(|p| p.eq_ignore_ascii_case(node))
+    /// Whether any connection is up: what a watch, which has one phone, says of it.
+    pub fn any_connected(&self) -> bool {
+        self.connections.iter().any(|c| c.connected)
+    }
+
+    /// Whether it lists the watch as a connected peer: a connection to `node` (or, where it has
+    /// no node, at the address of `serial`) that is up. Another watch's state doesn't count.
+    pub fn has_connected(&self, node: &str, serial: &str) -> bool {
+        self.connections.iter().any(|c| {
+            c.connected
+                && match (&c.node, &c.addr) {
+                    (Some(n), _) => n.eq_ignore_ascii_case(node),
+                    (None, Some(a)) => addr_is(a, serial),
+                    (None, None) => false,
+                }
+        })
+    }
+
+    /// How many connections it lists.
+    pub fn len(&self) -> usize {
+        self.connections.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.connections.is_empty()
     }
 }
 
@@ -226,13 +311,44 @@ mod tests {
     fn the_dump_is_read_for_connection_and_peers() {
         let out = "WearableService:\n  Connection[IsConnected=true, PeerNodeId=abc123, Type=network]\n  PeerNodeId: null\n";
         let d = parse_dump(out);
-        assert_eq!(d, WearableDump { connected: true, peers: vec!["abc123".into()] });
-        assert!(d.has_connected("ABC123"));
-        assert!(!d.has_connected("other"));
-        let s = d.status();
-        assert!(s.is_connected("abc123"));
+        assert!(d.has_connected("ABC123", "emulator-5556") && d.any_connected());
+        assert!(!d.has_connected("other", "emulator-5558"));
+        assert!(d.status().is_connected("abc123"));
         let down = parse_dump("IsConnected=false\nPeerNodeId=abc123\n");
-        assert!(!down.connected && !down.has_connected("abc123") && !down.status().is_connected("abc123"));
-        assert_eq!(parse_dump("Unable to find service"), WearableDump::default());
+        assert!(!down.any_connected() && !down.has_connected("abc123", "emulator-5556") && !down.status().is_connected("abc123"));
+        assert!(parse_dump("Unable to find service").is_empty());
+    }
+
+    #[test]
+    fn each_watch_has_its_own_state() {
+        let out = "Connection[IsConnected=true, PeerNodeId=aaa, EmulatorAddr=emulator-5556]\n\
+                   Connection[IsConnected=false, PeerNodeId=bbb, EmulatorAddr=emulator-5558]\n";
+        let d = parse_dump(out);
+        assert_eq!(d.len(), 2);
+        assert!(d.has_connected("aaa", "emulator-5556"));
+        // The dropped watch is not carried by the one that is up.
+        assert!(!d.has_connected("bbb", "emulator-5558"));
+        let s = d.status();
+        assert!(s.is_connected("aaa") && !s.is_connected("bbb"));
+        // Only the other watch is connected: a new watch is not.
+        let only_a = parse_dump("Connection[IsConnected=true, PeerNodeId=aaa]");
+        assert!(!only_a.has_connected("ccc", "emulator-5560"));
+    }
+
+    #[test]
+    fn a_block_form_and_spacing_variants_read_alike() {
+        let block = "  Connection:\n    PeerNodeId : aaa\n    EmulatorAddr: 127.0.0.1:5556\n    IsConnected :  true\n\
+                       Connection:\n    PeerNodeId = bbb\n    IsConnected = false\n";
+        let d = parse_dump(block);
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert_eq!(d.connections[0], Connection { node: Some("aaa".into()), addr: Some("127.0.0.1:5556".into()), connected: true });
+        assert!(d.has_connected("aaa", "emulator-5556") && !d.has_connected("bbb", "emulator-5558"));
+        let loose = parse_dump("Connection[ IsConnected = true ,PeerNodeId: ccc ]");
+        assert!(loose.has_connected("ccc", "emulator-5560"), "{loose:?}");
+        // Without a node, the address names the watch.
+        let by_addr = parse_dump("IsConnected: true\nEmulatorAddr: 127.0.0.1:5556\n");
+        assert!(by_addr.has_connected("n", "emulator-5556") && !by_addr.has_connected("n", "emulator-5558"));
+        // A longer key that merely ends in a field name is not the field.
+        assert!(parse_dump("WasIsConnected=true").is_empty());
     }
 }

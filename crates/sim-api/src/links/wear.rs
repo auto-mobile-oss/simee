@@ -164,11 +164,15 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
     let taken = link::bridge_ports(&all, existing.as_ref().map_or("", |r| r.id.as_str()));
     let others = link::phone_bridge_ports(&all, &phone.id, existing.as_ref().map_or("", |r| r.id.as_str()));
     let saved = existing.as_ref().and_then(|r| r.params.phone_port).filter(|p| !taken.contains(p));
+    // Whether this call wrote the phone's server row: then nothing else owns it yet.
+    let mut row_added = false;
     if direct {
         // Once per phone, and a no-op when it is done: before the bridge, so a phone that can't
         // serve leaves nothing to take down.
-        host.wear_direct_prepare(phone)
-            .map_err(|e| format!("making {} serve {} without a companion failed: {e}", phone.name, watch.name))?;
+        row_added = host
+            .wear_direct_prepare(phone)
+            .map_err(|e| format!("making {} serve {} without a companion failed: {e}", phone.name, watch.name))?
+            .row_added;
     }
     let port = host.wear_bridge(phone, watch, saved, &taken)?;
     let fresh = existing.is_none();
@@ -198,7 +202,18 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
                 if fresh {
                     undo(host, phone, watch, port, &others);
                 }
-                return Err(format!("pairing {} with {} without a companion failed: {e}", watch.name, phone.name));
+                // No record owns the row this call wrote: take it away, as `unlink` would.
+                let left = if row_added {
+                    host.wear_direct_remove(phone).err().map(|e| format!("; removing the server row failed: {e}"))
+                } else {
+                    None
+                };
+                return Err(format!(
+                    "pairing {} with {} without a companion failed: {e}{}",
+                    watch.name,
+                    phone.name,
+                    left.unwrap_or_default()
+                ));
             }
         }
     } else if !paired {
