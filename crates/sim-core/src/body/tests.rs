@@ -108,7 +108,7 @@ fn every_device_type_simee_lists_gets_a_body() {
 
 #[test]
 fn unknown_types_get_a_generic_body_from_the_screen_they_report() {
-    let ty = apple_type("iPhone-18-Pro", "iPhone 18 Pro", "iPhone", (1206, 2622), 3);
+    let ty = apple_type("iPhone-19-Pro", "iPhone 19 Pro", "iPhone", (1206, 2622), 3);
     let b = for_apple_type(&ty).expect("generic body");
     assert!(matches!(b.source, Source::Generic(_)));
     assert!(b.shows((1206, 2622)));
@@ -293,7 +293,7 @@ fn part_bounds(m: &Mesh, part: &Part) -> ([f32; 3], [f32; 3]) {
 
 fn bodies_to_mesh() -> Vec<Arc<Body>> {
     let mut out = all().to_vec();
-    out.push(for_apple_type(&apple_type("iPhone-18-Pro", "iPhone 18 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
+    out.push(for_apple_type(&apple_type("iPhone-19-Pro", "iPhone 19 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
     let mut square = kind(Platform::Android, FormFactor::Watch).profile();
     square.shape = Shape::Rectangle;
     out.push(for_profile(&square).expect("square watch"));
@@ -715,7 +715,7 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
     // Dynamic Island to where iOS reports it (ios_display.rs). A change here is a change to how a
     // device looks: update the values with the change.
     let mut bodies: Vec<Arc<Body>> = all().to_vec();
-    bodies.push(for_apple_type(&apple_type("iPhone-18-Pro", "iPhone 18 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
+    bodies.push(for_apple_type(&apple_type("iPhone-19-Pro", "iPhone 19 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
     bodies.extend(unlisted_foldables());
     let by_id: HashMap<&str, u64> = bodies.iter().map(|b| (b.id.as_str(), fingerprint(b))).collect();
     let got: Vec<(&str, u64)> = PINS.iter().map(|&(id, _)| (id, by_id.get(id).copied().unwrap_or_default())).collect();
@@ -727,8 +727,9 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
 }
 
 #[cfg(target_os = "macos")]
-const PINS: [(&str, u64); 32] = [
+const PINS: [(&str, u64); 33] = [
     ("iPhone-17-Pro", 0xc9740e0b61967805),
+    ("iPhone-18-Pro", 0x0), // TODO: take on macOS
     ("iPhone-17-Pro-Max", 0x1ad48c4515623aba),
     ("iPhone-17", 0x8325e7495c86bfcd),
     ("iPhone-Air", 0xa8f0758a6a78e970),
@@ -1135,4 +1136,26 @@ fn with_extras() -> Vec<Arc<Body>> {
         })
         .to_vec();
     vec![Arc::new(fold), Arc::new(watch)]
+}
+
+#[test]
+fn every_measured_iphone_cutout_has_a_body_with_that_cutout() {
+    // The overlay draws the cutout from ios_display; a type with no body row would draw it over a
+    // generic slab with none (#1409).
+    for d in crate::ios_display::TABLE.iter().filter(|d| d.cutout.is_some()) {
+        let b = get(d.id).unwrap_or_else(|| panic!("{} has a measured cutout but no body row", d.id));
+        let kind = d.cutout.map(|(k, _)| k);
+        assert_eq!(b.screens[0].cutout.map(|c| c.kind), kind, "{}", d.id);
+    }
+}
+
+#[test]
+fn the_iphone_18_pro_island_is_the_measured_one() {
+    let b = get("iPhone-18-Pro").expect("row");
+    let island = b.screens[0].cutout.expect("island");
+    let (_, _, size) = crate::ios_display::get("iPhone-18-Pro").and_then(|d| d.cutout_mm(460.0)).expect("measured");
+    assert_eq!(island.kind, CutoutKind::Island);
+    assert_eq!(island.size, size);
+    let wide = get("iPhone-17-Pro").expect("row").screens[0].cutout.expect("island");
+    assert!(island.size[0] < wide.size[0], "narrower than the 17 Pro's");
 }
