@@ -25,6 +25,7 @@ pub const SETTINGS_HEADER_TABLE_SIZE: u16 = 0x1;
 pub const SETTINGS_MAX_CONCURRENT_STREAMS: u16 = 0x3;
 pub const SETTINGS_INITIAL_WINDOW_SIZE: u16 = 0x4;
 pub const SETTINGS_MAX_FRAME_SIZE: u16 = 0x5;
+pub const SETTINGS_MAX_HEADER_LIST_SIZE: u16 = 0x6;
 
 /// Error codes (§7).
 pub const NO_ERROR: u32 = 0x0;
@@ -34,6 +35,9 @@ pub const FRAME_SIZE_ERROR: u32 = 0x6;
 pub const REFUSED_STREAM: u32 = 0x7;
 pub const CANCEL: u32 = 0x8;
 pub const COMPRESSION_ERROR: u32 = 0x9;
+/// The peer is doing something that may use too much of this server (a header block or list
+/// past its limit).
+pub const ENHANCE_YOUR_CALM: u32 = 0xb;
 
 /// The frame size every peer must accept, and the window every stream starts with.
 pub const DEFAULT_MAX_FRAME: usize = 16_384;

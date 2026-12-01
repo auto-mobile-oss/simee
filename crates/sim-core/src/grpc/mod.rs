@@ -39,12 +39,24 @@ pub enum DeframeError {
 
 /// Reassembles length-prefixed messages from a stream's DATA payloads, which split and join them
 /// anywhere.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Deframer {
     buf: Vec<u8>,
+    max: usize,
+}
+
+impl Default for Deframer {
+    fn default() -> Self {
+        Deframer::with_max(MAX_MESSAGE)
+    }
 }
 
 impl Deframer {
+    /// A deframer that refuses a message longer than `max` bytes as soon as its prefix arrives.
+    pub fn with_max(max: usize) -> Deframer {
+        Deframer { buf: Vec::new(), max: max.min(MAX_MESSAGE) }
+    }
+
     /// Appends `data`; returns the messages it completes.
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<Vec<u8>>, DeframeError> {
         self.buf.extend_from_slice(data);
@@ -57,7 +69,7 @@ impl Deframer {
                 return Err(DeframeError::Compressed);
             }
             let len = u32::from_be_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
-            if len > MAX_MESSAGE {
+            if len > self.max {
                 return Err(DeframeError::TooLarge(len));
             }
             if self.buf.len() < 5 + len {
@@ -72,6 +84,16 @@ impl Deframer {
     pub fn pending(&self) -> usize {
         self.buf.len()
     }
+}
+
+/// Whether `a` and `b` are equal, in a time that depends on their lengths only (not on where they
+/// first differ): for comparing a secret, such as a bearer token, with what a client sent.
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    std::hint::black_box(diff) == 0
 }
 
 /// A `grpc-message` value: percent-encoded outside printable ASCII (and `%` itself).
@@ -196,6 +218,19 @@ mod tests {
         assert_eq!(d.pending(), 0);
         assert_eq!(Deframer::default().push(&[1, 0, 0, 0, 0]), Err(DeframeError::Compressed));
         assert_eq!(Deframer::default().push(&[0, 0xff, 0, 0, 0]), Err(DeframeError::TooLarge(0xff00_0000)));
+        // A smaller limit refuses at the prefix, before the body is buffered.
+        let mut small = Deframer::with_max(4);
+        assert_eq!(small.push(&frame_message(b"abcd")).expect("at the limit"), vec![b"abcd".to_vec()]);
+        assert_eq!(small.push(&[0, 0, 0, 0, 5]), Err(DeframeError::TooLarge(5)));
+    }
+
+    #[test]
+    fn tokens_compare_whole() {
+        assert!(ct_eq(b"Bearer abc", b"Bearer abc"));
+        assert!(!ct_eq(b"Bearer abc", b"Bearer abx"));
+        assert!(!ct_eq(b"Bearer abc", b"Bearer ab"));
+        assert!(!ct_eq(b"", b"x"));
+        assert!(ct_eq(b"", b""));
     }
 
     #[test]

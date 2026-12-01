@@ -746,13 +746,23 @@ fn token_at(path: &std::path::Path) -> Option<String> {
 
 /// Writes `contents` to `path` through a temporary file in the same directory and a rename, so a
 /// concurrent reader sees the old file or the whole new one, never an empty one (which would turn
-/// authentication off).
+/// authentication off). The file is the owner's alone (0600 on unix; on Windows the per-user
+/// directory's access list): it holds a token (the console's, or the running-instance file's
+/// `grpc.token`).
 fn write_atomically(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use sim_core::hostfs::OpenOptionsExt;
+    use std::io::Write;
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let written = std::fs::write(&tmp, contents).and_then(|()| std::fs::rename(&tmp, path));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(contents.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -2058,6 +2068,26 @@ mod tests {
 
     /// A running emu keeps its advertisement: removed, it is back within a few refresh periods;
     /// dropped (emu stopping), it is gone and stays gone. Readers see it as a live simee instance.
+    #[test]
+    fn the_advertisement_holding_the_grpc_token_is_the_owners_alone() {
+        let dir = running_dir("private");
+        let lines = "grpc.port=8554\ngrpc.token=0123abcd\n";
+        let ad =
+            Advertisement::write_in(&dir, "Tok_AVD", std::path::Path::new("/avds/Tok_AVD.avd"), 5710, lines, Duration::from_secs(3600))
+                .expect("ad");
+        let path = dir.join(format!("pid_{}.ini", std::process::id()));
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.ends_with(lines), "{text}");
+        #[cfg(unix)]
+        {
+            use sim_core::hostfs::PermissionsExt;
+            let mode = std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{mode:o}");
+        }
+        drop(ad);
+        let _ = std::fs::remove_dir_all(dir.parent().and_then(std::path::Path::parent).expect("root"));
+    }
+
     #[test]
     fn the_advertisement_is_kept_while_emu_runs() {
         let dir = running_dir("keep");

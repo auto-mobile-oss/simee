@@ -3,35 +3,116 @@
 //! `injectAudio` (audio the guest records, into the card's capture). Every other method answers
 //! UNIMPLEMENTED, so a client sees which ones exist.
 //!
-//! Plaintext HTTP/2 on 127.0.0.1, as stock serves it, on `-grpc <port>` or the first free port
-//! from 8554. Calls carry `authorization: Bearer <token>`, the token stock's `-grpc-use-token`
-//! advertises: `grpc.port` and `grpc.token` go in the running-instance file, where tools look.
+//! Off unless asked for, as stock: `-grpc <port>`, or [`GRPC_VAR`] (`SIMEE_EMU_GRPC=1` for the
+//! first free port from 8554, or a port). Plaintext HTTP/2 on 127.0.0.1, as stock serves it.
+//! Calls carry `authorization: Bearer <token>`, the token stock's `-grpc-use-token` advertises:
+//! `grpc.port` and `grpc.token` go in the running-instance file (written 0600), where tools look.
 //! Both methods work under `-no-audio` (the tap and the injection sit ahead of the host's audio).
 //!
-//! One thread reads each connection; a `streamAudio` call writes from its own thread. The frame,
-//! header and message codecs are `sim_core::grpc`'s.
+//! Anything that can reach the port can talk to it before it authenticates, so what a peer can
+//! make the server hold is bounded ([`Limits`]): connections, streams, a header block and the list
+//! it decodes to, buffered request bytes, and how long a peer may take to authenticate, to finish
+//! a frame or to take what the server writes.
+//!
+//! One thread reads each connection and never waits on the guest: a `streamAudio` call writes
+//! from its own thread, and an `injectAudio` call paces its audio into the card from its own. The
+//! frame, header and message codecs are `sim_core::grpc`'s.
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::RecvTimeoutError;
+use std::io::{BufReader, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use emu_vmm::audio::inject::{Claim, Inject};
 use emu_vmm::audio::tap::{PcmFormat, Tap};
 use emu_vmm::audio::{Frame, Resampler};
-use sim_core::grpc::audio::{AudioFormat, AudioPacket, SERVICE, decode_samples, encode_samples};
+use sim_core::grpc::audio::{AudioFormat, AudioPacket, MAX_RATE, SERVICE, decode_samples, encode_samples};
 use sim_core::grpc::{Deframer, h2, hpack, status};
 
 /// Stock's default gRPC port, and the last one tried after it.
 pub const FIRST_PORT: u16 = 8554;
 pub const LAST_PORT: u16 = 8653;
 
+/// The environment variable that turns the service on without `-grpc`: `1` (or `true`, `on`)
+/// for the first free port from [`FIRST_PORT`], or a port number. `0`, `false`, `off` or unset
+/// leave it off.
+pub const GRPC_VAR: &str = emu_avd::GRPC_VAR;
+
+/// Where the service listens, if anywhere: `-grpc <port>` wins, then [`GRPC_VAR`]. None is off;
+/// `Some(None)` is the first free port from [`FIRST_PORT`]. An unreadable variable is an error,
+/// so a typo doesn't silently leave the service off.
+pub fn wanted(flag: Option<u16>, env: Option<&str>) -> Result<Option<Option<u16>>, String> {
+    if let Some(port) = flag {
+        return Ok(Some(Some(port)));
+    }
+    match env.map(str::trim) {
+        None | Some("" | "0" | "false" | "off" | "no") => Ok(None),
+        Some("1" | "true" | "on" | "yes") => Ok(Some(None)),
+        Some(v) => v
+            .parse::<u16>()
+            .map(|p| Some(Some(p)))
+            .map_err(|_| format!("{GRPC_VAR}={v:?}: expected 1 (the first free port from {FIRST_PORT}), a port, or 0")),
+    }
+}
+
 /// The largest frame this server takes (the HTTP/2 default; it announces no other).
 const MAX_FRAME: usize = h2::DEFAULT_MAX_FRAME;
 /// Buffers a `streamAudio` listener may fall behind by (each about one guest period).
 const LISTENER_DEPTH: usize = 64;
+/// The longest an `injectAudio` packet may be, in real time: the pacing waits about this long
+/// per packet at most. AutoMobile sends 20 ms.
+const MAX_PUSH: Duration = Duration::from_secs(1);
+/// The largest `injectAudio` message: [`MAX_PUSH`] at 48 kHz stereo S16, with room for the
+/// fields around the samples.
+const INJECT_MAX_MESSAGE: usize = 256 << 10;
+/// The largest `streamAudio` request (an `AudioFormat` is a dozen bytes).
+const REQUEST_MAX_MESSAGE: usize = 4 << 10;
+/// Request bytes an `injectAudio` call may have waiting for the pacing before the server stops
+/// crediting its stream window: past this the client waits on flow control.
+const INJECT_BUFFER: usize = 64 << 10;
+
+/// What one connection, and the server, may make the server hold or wait for.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Connections served at once; more are closed as they are accepted.
+    pub connections: usize,
+    /// Calls open at once on one connection (announced as SETTINGS_MAX_CONCURRENT_STREAMS); more
+    /// are refused with RST_STREAM(REFUSED_STREAM).
+    pub streams: usize,
+    /// A header block, HEADERS plus CONTINUATIONs, before it is decoded.
+    pub header_block: usize,
+    /// The header list a block decodes to (announced as SETTINGS_MAX_HEADER_LIST_SIZE).
+    pub header_list: usize,
+    /// From accepting a connection to its first authenticated call (the preface included).
+    pub handshake: Duration,
+    /// A frame begun must arrive whole within this, and a write must complete within it.
+    pub io: Duration,
+    /// An authenticated connection with no call open is closed after this.
+    pub idle: Duration,
+    /// A writer waits this long for the peer to open its flow-control window, then resets the
+    /// stream.
+    pub window_stall: Duration,
+    /// How long a half-closed `injectAudio` waits for what it queued to play out.
+    pub drain: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            connections: 8,
+            streams: 4,
+            header_block: 16 << 10,
+            header_list: hpack::DEFAULT_MAX_LIST,
+            handshake: Duration::from_secs(5),
+            io: Duration::from_secs(5),
+            idle: Duration::from_secs(60),
+            window_stall: Duration::from_secs(10),
+            drain: Duration::from_secs(3),
+        }
+    }
+}
 
 /// What the service reaches.
 #[derive(Clone)]
@@ -56,6 +137,20 @@ impl Server {
 /// Listens on `port` (else the first free one from [`FIRST_PORT`] to [`LAST_PORT`]) and serves
 /// calls until the process ends.
 pub fn start(port: Option<u16>, services: Services) -> std::io::Result<Server> {
+    start_with(port, services, Limits::default())
+}
+
+/// A connection slot: given back when the connection's thread ends (or never starts).
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// [`start`] with `limits`.
+pub fn start_with(port: Option<u16>, services: Services, limits: Limits) -> std::io::Result<Server> {
     let listener = match port {
         Some(p) => TcpListener::bind((Ipv4Addr::LOCALHOST, p))?,
         None => (FIRST_PORT..=LAST_PORT)
@@ -65,11 +160,20 @@ pub fn start(port: Option<u16>, services: Services) -> std::io::Result<Server> {
     let port = listener.local_addr()?.port();
     let token = sim_core::entropy::hex(16)?;
     let auth = format!("Bearer {token}");
+    let live = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new().name("grpc".into()).spawn(move || {
         for conn in listener.incoming().flatten() {
+            if live.fetch_add(1, Ordering::AcqRel) >= limits.connections {
+                live.fetch_sub(1, Ordering::AcqRel);
+                // Full: closed at once, before it costs a thread.
+                drop(conn);
+                continue;
+            }
+            let slot = Slot(live.clone());
             let (services, auth) = (services.clone(), auth.clone());
             let _ = std::thread::Builder::new().name("grpc-conn".into()).spawn(move || {
-                let _ = serve(conn, &services, &auth);
+                let _slot = slot;
+                let _ = serve(conn, &services, &auth, &limits);
             });
         }
     })?;
@@ -89,8 +193,11 @@ struct Flow {
 /// The connection's sending side: one writer at a time, windows under one lock.
 struct Conn {
     out: Mutex<TcpStream>,
+    /// The same socket, to shut down without waiting for a writer.
+    sock: TcpStream,
     flow: Mutex<Flow>,
     changed: Condvar,
+    window_stall: Duration,
 }
 
 impl Conn {
@@ -98,7 +205,12 @@ impl Conn {
         self.flow.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Writes `bytes` whole, or closes the connection: a write that fails or outlasts the
+    /// socket's write timeout (a peer that stopped reading) ends it, which also ends the reader.
     fn write(&self, bytes: &[u8]) -> bool {
+        if self.flow().closed {
+            return false;
+        }
         let ok = self.out.lock().unwrap_or_else(|e| e.into_inner()).write_all(bytes).is_ok();
         if !ok {
             self.close();
@@ -109,6 +221,7 @@ impl Conn {
     fn close(&self) {
         self.flow().closed = true;
         self.changed.notify_all();
+        let _ = self.sock.shutdown(Shutdown::Both);
     }
 
     fn open_stream(&self, id: u32) {
@@ -135,9 +248,11 @@ impl Conn {
     }
 
     /// Sends `data` on stream `id` as its windows allow, waiting for window updates; false when
-    /// the stream or the connection ends first.
+    /// the stream or the connection ends first, or when the peer leaves the window shut for
+    /// `window_stall` (the stream is reset then).
     fn data(&self, id: u32, mut data: &[u8]) -> bool {
         while !data.is_empty() {
+            let deadline = Instant::now() + self.window_stall;
             let n = {
                 let mut f = self.flow();
                 loop {
@@ -153,7 +268,14 @@ impl Conn {
                         }
                         break n as usize;
                     }
-                    f = self.changed.wait(f).unwrap_or_else(|e| e.into_inner());
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        drop(f);
+                        self.write(&h2::rst_stream(id, h2::CANCEL));
+                        self.end_stream(id);
+                        return false;
+                    }
+                    f = self.changed.wait_timeout(f, left).unwrap_or_else(|e| e.into_inner()).0;
                 }
             };
             if !self.write(&h2::frame(h2::DATA, 0, id, &data[..n])) {
@@ -165,23 +287,128 @@ impl Conn {
     }
 }
 
+/// An `injectAudio` stream's receive window and the request bytes waiting for its pacing: the
+/// window is credited back as the bytes are consumed, so a client can't make the server buffer
+/// more than [`INJECT_BUFFER`] plus a window.
+#[derive(Debug)]
+struct Credit {
+    /// What the client may still send on the stream (what this server has credited, less what
+    /// arrived).
+    window: i64,
+    /// Message bytes handed to the pacing and not yet pushed into the card.
+    queued: usize,
+    /// Bytes received and not yet credited back, held while `queued` is over the buffer.
+    owed: u32,
+    buffer: usize,
+}
+
+impl Credit {
+    fn new(buffer: usize) -> Credit {
+        Credit { window: h2::DEFAULT_WINDOW, queued: 0, owed: 0, buffer }
+    }
+
+    /// `n` bytes of DATA arrived; `queued` more message bytes went to the pacing. The credit to
+    /// send now, or Err when the client overran the window it was given.
+    fn received(&mut self, n: usize, queued: usize) -> Result<u32, ()> {
+        self.window -= n as i64;
+        if self.window < 0 {
+            return Err(());
+        }
+        self.queued += queued;
+        self.owed = self.owed.saturating_add(n as u32);
+        Ok(self.release())
+    }
+
+    /// The pacing pushed `bytes` into the card: the credit that frees, if any.
+    fn consumed(&mut self, bytes: usize) -> u32 {
+        self.queued = self.queued.saturating_sub(bytes);
+        self.release()
+    }
+
+    fn release(&mut self) -> u32 {
+        if self.queued > self.buffer || self.owed == 0 {
+            return 0;
+        }
+        let n = std::mem::take(&mut self.owed);
+        self.window += i64::from(n);
+        n
+    }
+}
+
+/// What the reader hands an `injectAudio` call's pacing thread.
+enum Feed {
+    /// Frames at `rate` Hz, from a message of `bytes` bytes.
+    Frames { rate: u32, frames: Vec<Frame>, bytes: usize },
+    /// The client half-closed: play out what is queued, then answer.
+    End,
+}
+
 enum Method {
     StreamAudio { started: bool },
-    InjectAudio { claim: Claim, format: Option<AudioFormat> },
+    InjectAudio { format: Option<AudioFormat>, feed: Sender<Feed>, credit: Arc<Mutex<Credit>> },
 }
 
 struct Call {
     method: Method,
     deframer: Deframer,
-    /// Set when the client resets the stream or the connection ends: a writer thread stops.
+    /// Set when the client resets the stream or the connection ends (and when the call is
+    /// dropped): the call's thread stops, and an injection gives its claim back.
     cancel: Arc<AtomicBool>,
+    /// Set by the call's thread when it has ended the call: it no longer counts as open.
+    done: Arc<AtomicBool>,
 }
 
-/// Serves one connection until the peer closes it or breaks the protocol.
-fn serve(stream: TcpStream, services: &Services, auth: &str) -> std::io::Result<()> {
+impl Call {
+    fn is_open(&self) -> bool {
+        !self.done.load(Ordering::Acquire)
+    }
+
+    /// Whether the call's response headers went out (an injection sends them when it opens).
+    fn headers_sent(&self) -> bool {
+        matches!(self.method, Method::InjectAudio { .. })
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+fn timed_out(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+}
+
+/// Fills `buf` by `deadline`, however the peer trickles it in: the socket's read timeout is the
+/// time left before each read.
+fn read_by(input: &mut BufReader<TcpStream>, buf: &mut [u8], deadline: Instant) -> std::io::Result<()> {
+    let mut at = 0;
+    while at < buf.len() {
+        if input.buffer().is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            input.get_ref().set_read_timeout(Some(left))?;
+        }
+        match input.read(&mut buf[at..]) {
+            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => at += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Serves one connection until the peer closes it, breaks the protocol or a limit.
+fn serve(stream: TcpStream, services: &Services, auth: &str, limits: &Limits) -> std::io::Result<()> {
+    let accepted = Instant::now();
     stream.set_nodelay(true)?;
-    let mut input = std::io::BufReader::new(stream.try_clone()?);
+    stream.set_write_timeout(Some(limits.io))?;
+    let input = BufReader::new(stream.try_clone()?);
     let conn = Arc::new(Conn {
+        sock: stream.try_clone()?,
         out: Mutex::new(stream),
         flow: Mutex::new(Flow {
             conn: h2::DEFAULT_WINDOW,
@@ -191,44 +418,114 @@ fn serve(stream: TcpStream, services: &Services, auth: &str) -> std::io::Result<
             closed: false,
         }),
         changed: Condvar::new(),
+        window_stall: limits.window_stall,
     });
-    let mut preface = [0u8; 24];
-    input.read_exact(&mut preface)?;
-    if &preface != h2::PREFACE {
-        return Ok(());
-    }
-    conn.write(&h2::settings(&[(h2::SETTINGS_MAX_CONCURRENT_STREAMS, 100)]));
-    let mut decoder = hpack::Decoder::default();
     let mut calls: HashMap<u32, Call> = HashMap::new();
-    // A header block that continues: its stream, END_STREAM, and the block so far.
-    let mut continuing: Option<(u32, bool, Vec<u8>)> = None;
-    let mut last_stream = 0;
-    let result = (|| -> std::io::Result<()> {
+    let reader = Reader { conn: &conn, services, auth, limits, input, handshake: accepted + limits.handshake, authed: false };
+    let result = reader.run(&mut calls);
+    // Dropping a call cancels it: writers stop and an injection gives its claim back.
+    calls.clear();
+    conn.close();
+    result
+}
+
+/// The reading side of one connection.
+struct Reader<'a> {
+    conn: &'a Arc<Conn>,
+    services: &'a Services,
+    auth: &'a str,
+    limits: &'a Limits,
+    input: BufReader<TcpStream>,
+    /// Until a call authenticates, everything (the preface included) must arrive by this.
+    handshake: Instant,
+    authed: bool,
+}
+
+impl Reader<'_> {
+    fn goaway(&self, last_stream: u32, code: u32) -> std::io::Result<()> {
+        self.conn.write(&h2::goaway(last_stream, code));
+        Ok(())
+    }
+
+    /// The deadline for the rest of a frame begun now.
+    fn frame_deadline(&self) -> Instant {
+        let by = Instant::now() + self.limits.io;
+        if self.authed { by } else { by.min(self.handshake) }
+    }
+
+    /// Waits for the next frame's first byte: false when the connection should close (the
+    /// handshake deadline passed, or it sat idle with no call open past the idle limit).
+    fn next_frame(&mut self, calls: &mut HashMap<u32, Call>, first: &mut [u8; 1]) -> std::io::Result<bool> {
+        let mut idle_since = Instant::now();
+        loop {
+            calls.retain(|_, c| c.is_open());
+            let until = if !self.authed {
+                self.handshake
+            } else if calls.is_empty() {
+                idle_since + self.limits.idle
+            } else {
+                // Calls are open: wake now and then to notice they ended.
+                idle_since = Instant::now();
+                idle_since + self.limits.io
+            };
+            match read_by(&mut self.input, first, until) {
+                Ok(()) => return Ok(true),
+                Err(e) if timed_out(&e) => {
+                    if !self.authed || (calls.is_empty() && Instant::now() >= idle_since + self.limits.idle) {
+                        return Ok(false);
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn run(mut self, calls: &mut HashMap<u32, Call>) -> std::io::Result<()> {
+        let mut preface = [0u8; 24];
+        read_by(&mut self.input, &mut preface, self.handshake)?;
+        if &preface != h2::PREFACE {
+            return Ok(());
+        }
+        self.conn.write(&h2::settings(&[
+            (h2::SETTINGS_MAX_CONCURRENT_STREAMS, self.limits.streams as u32),
+            (h2::SETTINGS_MAX_HEADER_LIST_SIZE, self.limits.header_list as u32),
+        ]));
+        let mut decoder = hpack::Decoder::default().with_max_list(self.limits.header_list);
+        // A header block that continues: its stream, END_STREAM, and the block so far.
+        let mut continuing: Option<(u32, bool, Vec<u8>)> = None;
+        let mut last_stream = 0;
         loop {
             let mut head = [0u8; 9];
-            input.read_exact(&mut head)?;
+            let mut first = [0u8; 1];
+            if !self.next_frame(calls, &mut first)? {
+                return self.goaway(last_stream, h2::NO_ERROR);
+            }
+            head[0] = first[0];
+            let deadline = self.frame_deadline();
+            read_by(&mut self.input, &mut head[1..], deadline)?;
             let h = h2::Header::parse(&head);
             if h.len > MAX_FRAME {
-                conn.write(&h2::goaway(last_stream, h2::FRAME_SIZE_ERROR));
-                return Ok(());
+                return self.goaway(last_stream, h2::FRAME_SIZE_ERROR);
             }
             let mut payload = vec![0u8; h.len];
-            input.read_exact(&mut payload)?;
+            read_by(&mut self.input, &mut payload, deadline)?;
             if continuing.is_some() && h.kind != h2::CONTINUATION {
-                conn.write(&h2::goaway(last_stream, h2::PROTOCOL_ERROR));
-                return Ok(());
+                return self.goaway(last_stream, h2::PROTOCOL_ERROR);
             }
             match h.kind {
                 h2::SETTINGS if !h.has(h2::ACK) => {
                     let Some(settings) = h2::parse_settings(&payload) else {
-                        conn.write(&h2::goaway(last_stream, h2::FRAME_SIZE_ERROR));
-                        return Ok(());
+                        return self.goaway(last_stream, h2::FRAME_SIZE_ERROR);
                     };
                     {
-                        let mut f = conn.flow();
+                        let mut f = self.conn.flow();
                         for (id, v) in settings {
                             match id {
                                 h2::SETTINGS_INITIAL_WINDOW_SIZE => {
+                                    if i64::from(v) > h2::MAX_WINDOW {
+                                        drop(f);
+                                        return self.goaway(last_stream, h2::FLOW_CONTROL_ERROR);
+                                    }
                                     let delta = i64::from(v) - f.initial;
                                     f.initial = i64::from(v);
                                     f.streams.values_mut().for_each(|w| *w += delta);
@@ -238,29 +535,28 @@ fn serve(stream: TcpStream, services: &Services, auth: &str) -> std::io::Result<
                             }
                         }
                     }
-                    conn.changed.notify_all();
-                    conn.write(&h2::frame(h2::SETTINGS, h2::ACK, 0, &[]));
+                    self.conn.changed.notify_all();
+                    self.conn.write(&h2::frame(h2::SETTINGS, h2::ACK, 0, &[]));
                 }
                 h2::PING if !h.has(h2::ACK) => {
-                    conn.write(&h2::frame(h2::PING, h2::ACK, 0, &payload));
+                    self.conn.write(&h2::frame(h2::PING, h2::ACK, 0, &payload));
                 }
                 h2::WINDOW_UPDATE if payload.len() == 4 => {
                     let inc = i64::from(u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) & 0x7fff_ffff);
                     {
-                        let mut f = conn.flow();
+                        let mut f = self.conn.flow();
                         if h.stream == 0 {
                             f.conn = (f.conn + inc).min(h2::MAX_WINDOW);
                         } else if let Some(w) = f.streams.get_mut(&h.stream) {
                             *w = (*w + inc).min(h2::MAX_WINDOW);
                         }
                     }
-                    conn.changed.notify_all();
+                    self.conn.changed.notify_all();
                 }
                 h2::RST_STREAM => {
-                    if let Some(call) = calls.remove(&h.stream) {
-                        call.cancel.store(true, Ordering::Release);
-                    }
-                    conn.end_stream(h.stream);
+                    // Dropping the call cancels it.
+                    calls.remove(&h.stream);
+                    self.conn.end_stream(h.stream);
                 }
                 h2::GOAWAY => return Ok(()),
                 h2::HEADERS | h2::CONTINUATION => {
@@ -268,112 +564,174 @@ fn serve(stream: TcpStream, services: &Services, auth: &str) -> std::io::Result<
                         Some(c) if h.kind == h2::CONTINUATION && c.0 == h.stream => c,
                         None if h.kind == h2::HEADERS => {
                             let Some(range) = h2::unpad(&h, &payload) else {
-                                conn.write(&h2::goaway(last_stream, h2::PROTOCOL_ERROR));
-                                return Ok(());
+                                return self.goaway(last_stream, h2::PROTOCOL_ERROR);
                             };
                             let c = (h.stream, h.has(h2::END_STREAM), payload[range].to_vec());
                             payload.clear();
                             c
                         }
-                        _ => {
-                            conn.write(&h2::goaway(last_stream, h2::PROTOCOL_ERROR));
-                            return Ok(());
-                        }
+                        _ => return self.goaway(last_stream, h2::PROTOCOL_ERROR),
                     };
+                    if block.len() + payload.len() > self.limits.header_block {
+                        return self.goaway(last_stream, h2::ENHANCE_YOUR_CALM);
+                    }
                     block.extend_from_slice(&payload);
                     if !h.has(h2::END_HEADERS) {
                         continuing = Some((id, end_stream, block));
                         continue;
                     }
-                    let Ok(fields) = decoder.decode(&block) else {
-                        conn.write(&h2::goaway(last_stream, h2::COMPRESSION_ERROR));
-                        return Ok(());
+                    let fields = match decoder.decode(&block) {
+                        Ok(fields) => fields,
+                        Err(hpack::Error::ListTooLarge(_)) => return self.goaway(last_stream, h2::ENHANCE_YOUR_CALM),
+                        Err(_) => return self.goaway(last_stream, h2::COMPRESSION_ERROR),
                     };
                     if calls.contains_key(&id) {
                         // The client's trailers: only their END_STREAM matters.
                         if end_stream {
-                            end_of_requests(&conn, &mut calls, id);
+                            self.end_of_requests(calls, id);
                         }
                         continue;
                     }
-                    if id % 2 == 0 || id <= last_stream {
-                        conn.write(&h2::goaway(last_stream, h2::PROTOCOL_ERROR));
-                        return Ok(());
+                    if id % 2 == 0 {
+                        return self.goaway(last_stream, h2::PROTOCOL_ERROR);
+                    }
+                    if id <= last_stream {
+                        // A stream this server already ended (trailers after its answer).
+                        continue;
                     }
                     last_stream = id;
-                    conn.open_stream(id);
-                    if let Some(call) = open_call(&conn, services, auth, id, &fields) {
+                    calls.retain(|_, c| c.is_open());
+                    if calls.len() >= self.limits.streams {
+                        self.conn.write(&h2::rst_stream(id, h2::REFUSED_STREAM));
+                        continue;
+                    }
+                    self.conn.open_stream(id);
+                    if let Some(call) = self.open_call(id, &fields) {
                         calls.insert(id, call);
                         if end_stream {
-                            end_of_requests(&conn, &mut calls, id);
+                            self.end_of_requests(calls, id);
                         }
                     }
                 }
-                h2::DATA => {
-                    // Credit it back at once, padding included: the pacing is in `injectAudio`.
-                    if h.len > 0 {
-                        conn.write(&h2::window_update(0, h.len as u32));
-                    }
-                    let Some(range) = h2::unpad(&h, &payload) else {
-                        conn.write(&h2::goaway(last_stream, h2::PROTOCOL_ERROR));
-                        return Ok(());
-                    };
-                    if let Some(call) = calls.get_mut(&h.stream) {
-                        let messages = call.deframer.push(&payload[range]);
-                        let open = match messages {
-                            Ok(messages) => messages.iter().all(|m| on_message(&conn, services, call, h.stream, m)),
-                            Err(e) => {
-                                conn.finish(h.stream, status::INTERNAL, &format!("bad message: {e:?}"), true);
-                                false
-                            }
-                        };
-                        if !open {
-                            calls.remove(&h.stream);
-                        } else if h.has(h2::END_STREAM) {
-                            end_of_requests(&conn, &mut calls, h.stream);
-                        } else if h.len > 0 {
-                            conn.write(&h2::window_update(h.stream, h.len as u32));
-                        }
-                    }
-                }
+                h2::DATA => self.on_data(calls, &h, &payload)?,
                 _ => {}
             }
         }
-    })();
-    for call in calls.into_values() {
-        call.cancel.store(true, Ordering::Release);
     }
-    conn.close();
-    result
+
+    fn on_data(&self, calls: &mut HashMap<u32, Call>, h: &h2::Header, payload: &[u8]) -> std::io::Result<()> {
+        // The connection's window is credited at once: what a stream may hold is bounded per stream.
+        if h.len > 0 {
+            self.conn.write(&h2::window_update(0, h.len as u32));
+        }
+        let Some(range) = h2::unpad(h, payload) else {
+            self.conn.write(&h2::goaway(h.stream, h2::PROTOCOL_ERROR));
+            return Err(std::io::ErrorKind::InvalidData.into());
+        };
+        let Some(call) = calls.get_mut(&h.stream) else { return Ok(()) };
+        let mut queued = 0;
+        let open = match call.deframer.push(&payload[range]) {
+            Ok(messages) => messages.iter().all(|m| {
+                queued += m.len();
+                on_message(self.conn, self.services, call, h.stream, m)
+            }),
+            Err(e) => {
+                self.conn.finish(h.stream, status::INVALID_ARGUMENT, &format!("bad message: {e:?}"), call.headers_sent());
+                false
+            }
+        };
+        if !open {
+            calls.remove(&h.stream);
+            return Ok(());
+        }
+        let credit = match &call.method {
+            Method::InjectAudio { credit, .. } => {
+                let received = credit.lock().unwrap_or_else(|e| e.into_inner()).received(h.len, queued);
+                match received {
+                    Ok(n) => n,
+                    Err(()) => {
+                        self.conn.write(&h2::rst_stream(h.stream, h2::FLOW_CONTROL_ERROR));
+                        self.conn.end_stream(h.stream);
+                        calls.remove(&h.stream);
+                        return Ok(());
+                    }
+                }
+            }
+            Method::StreamAudio { .. } => h.len as u32,
+        };
+        if h.has(h2::END_STREAM) {
+            self.end_of_requests(calls, h.stream);
+        } else if credit > 0 {
+            self.conn.write(&h2::window_update(h.stream, credit));
+        }
+        Ok(())
+    }
+
+    /// A new call: checks its credentials and method, answering the ones it refuses at once.
+    fn open_call(&mut self, id: u32, fields: &[(String, String)]) -> Option<Call> {
+        let conn = self.conn;
+        let refuse = |code, message: &str| {
+            conn.finish(id, code, message, false);
+            None
+        };
+        let given = header(fields, "authorization").unwrap_or("");
+        if !sim_core::grpc::ct_eq(given.as_bytes(), self.auth.as_bytes()) {
+            return refuse(status::UNAUTHENTICATED, "a valid token is required (grpc.token in the running-instance file)");
+        }
+        self.authed = true;
+        let path = header(fields, ":path").unwrap_or("");
+        let (cancel, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (method, max) = match path.strip_prefix(SERVICE).and_then(|m| m.strip_prefix('/')) {
+            // `streamAudio`'s request comes next; the stream starts on it.
+            Some("streamAudio") => (Method::StreamAudio { started: false }, REQUEST_MAX_MESSAGE),
+            Some("injectAudio") => {
+                let Some(claim) = self.services.inject.claim() else {
+                    return refuse(status::FAILED_PRECONDITION, "another audio injection is active");
+                };
+                let (feed, rx) = std::sync::mpsc::channel();
+                let credit = Arc::new(Mutex::new(Credit::new(INJECT_BUFFER)));
+                let pacing = Pacing {
+                    conn: conn.clone(),
+                    id,
+                    claim,
+                    rx,
+                    credit: credit.clone(),
+                    cancel: cancel.clone(),
+                    done: done.clone(),
+                    drain: self.limits.drain,
+                };
+                if std::thread::Builder::new().name("grpc-inject".into()).spawn(move || pacing.run()).is_err() {
+                    return refuse(status::INTERNAL, "could not start the injection");
+                }
+                conn.headers(id, &sim_core::grpc::response_headers(), false);
+                (Method::InjectAudio { format: None, feed, credit }, INJECT_MAX_MESSAGE)
+            }
+            _ => return refuse(status::UNIMPLEMENTED, &format!("{path} is not implemented by simee's emu")),
+        };
+        Some(Call { method, deframer: Deframer::with_max(max), cancel, done })
+    }
+
+    /// The client half-closed call `id`: `injectAudio` lets what it queued play out (on its own
+    /// thread), then answers.
+    fn end_of_requests(&self, calls: &mut HashMap<u32, Call>, id: u32) {
+        let Some(call) = calls.get(&id) else { return };
+        match &call.method {
+            Method::StreamAudio { started: true } => {}
+            Method::StreamAudio { started: false } => {
+                self.conn.finish(id, status::INVALID_ARGUMENT, "streamAudio needs an AudioFormat", false);
+                calls.remove(&id);
+            }
+            Method::InjectAudio { feed, .. } => {
+                if feed.send(Feed::End).is_err() {
+                    calls.remove(&id);
+                }
+            }
+        }
+    }
 }
 
 fn header<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
     fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
-}
-
-/// A new call: checks its credentials and method, answering the ones it refuses at once.
-fn open_call(conn: &Conn, services: &Services, auth: &str, id: u32, fields: &[(String, String)]) -> Option<Call> {
-    let refuse = |code, message: &str| {
-        conn.finish(id, code, message, false);
-        None
-    };
-    if header(fields, "authorization") != Some(auth) {
-        return refuse(status::UNAUTHENTICATED, "a valid token is required (grpc.token in the running-instance file)");
-    }
-    let path = header(fields, ":path").unwrap_or("");
-    let method = match path.strip_prefix(SERVICE).and_then(|m| m.strip_prefix('/')) {
-        Some("streamAudio") => Method::StreamAudio { started: false },
-        Some("injectAudio") => {
-            let Some(claim) = services.inject.claim() else {
-                return refuse(status::FAILED_PRECONDITION, "another audio injection is active");
-            };
-            conn.headers(id, &sim_core::grpc::response_headers(), false);
-            Method::InjectAudio { claim, format: None }
-        }
-        _ => return refuse(status::UNIMPLEMENTED, &format!("{path} is not implemented by simee's emu")),
-    };
-    // `streamAudio`'s request comes next; the stream starts on it.
-    Some(Call { method, deframer: Deframer::default(), cancel: Arc::new(AtomicBool::new(false)) })
 }
 
 /// One request message; false when the call ended on it.
@@ -392,10 +750,10 @@ fn on_message(conn: &Arc<Conn>, services: &Services, call: &mut Call, id: u32, m
                 conn.finish(id, status::INVALID_ARGUMENT, &e, false);
                 return false;
             }
-            stream_audio(conn.clone(), &services.tap, id, format, call.cancel.clone());
+            stream_audio(conn.clone(), &services.tap, id, format, call.cancel.clone(), call.done.clone());
             true
         }
-        Method::InjectAudio { claim, format } => {
+        Method::InjectAudio { format, feed, .. } => {
             let Some(packet) = AudioPacket::decode(message) else {
                 conn.finish(id, status::INVALID_ARGUMENT, "malformed AudioPacket", true);
                 return false;
@@ -411,34 +769,74 @@ fn on_message(conn: &Arc<Conn>, services: &Services, call: &mut Call, id: u32, m
                 conn.finish(id, status::INVALID_ARGUMENT, "the first AudioPacket must carry its format", true);
                 return false;
             };
-            let mut frames = Vec::with_capacity(packet.audio.len() / f.frame_bytes().max(1));
+            let frames_in = packet.audio.len() / f.frame_bytes().max(1);
+            if frames_in as u128 > u128::from(f.rate) * MAX_PUSH.as_millis() / 1000 {
+                let message = format!("an AudioPacket may carry at most {} ms of audio", MAX_PUSH.as_millis());
+                conn.finish(id, status::INVALID_ARGUMENT, &message, true);
+                return false;
+            }
+            let mut frames = Vec::with_capacity(frames_in);
             decode_samples(f, &packet.audio, &mut frames);
-            claim.push(f.rate, &frames);
-            true
+            feed.send(Feed::Frames { rate: f.rate, frames, bytes: message.len() }).is_ok()
         }
     }
 }
 
-/// The client half-closed call `id`: `injectAudio` lets what it queued play out, then answers.
-fn end_of_requests(conn: &Conn, calls: &mut HashMap<u32, Call>, id: u32) {
-    let Some(call) = calls.get(&id) else { return };
-    match &call.method {
-        Method::StreamAudio { started: true } => {}
-        Method::StreamAudio { started: false } => {
-            conn.finish(id, status::INVALID_ARGUMENT, "streamAudio needs an AudioFormat", false);
-            calls.remove(&id);
-        }
-        Method::InjectAudio { claim, format } => {
-            let rate = format.map_or(48_000, |f| f.rate).max(1);
-            let budget = Duration::from_secs_f64(claim.queued() as f64 / f64::from(rate)) + Duration::from_millis(100);
-            let until = std::time::Instant::now() + budget;
-            while claim.queued() > 0 && std::time::Instant::now() < until && !call.cancel.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(10));
+/// An `injectAudio` call's own thread: paces the client's frames into the card at real time,
+/// credits the stream back as it goes, and answers when the client half-closes. A cancel (a
+/// reset, GOAWAY or a closed connection) stops it within [`emu_vmm::audio::inject::CANCEL_SLICE`]
+/// and drops the claim.
+struct Pacing {
+    conn: Arc<Conn>,
+    id: u32,
+    claim: Claim,
+    rx: Receiver<Feed>,
+    credit: Arc<Mutex<Credit>>,
+    cancel: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+    drain: Duration,
+}
+
+impl Pacing {
+    fn run(mut self) {
+        let mut rate = MAX_RATE;
+        while !self.cancel.load(Ordering::Acquire) {
+            match self.rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(Feed::Frames { rate: r, frames, bytes }) => {
+                    rate = r;
+                    if self.claim.push_cancellable(r, &frames, &self.cancel).is_none() {
+                        break;
+                    }
+                    let credit = self.credit.lock().unwrap_or_else(|e| e.into_inner()).consumed(bytes);
+                    if credit > 0 {
+                        self.conn.write(&h2::window_update(self.id, credit));
+                    }
+                }
+                Ok(Feed::End) => {
+                    self.finish(rate);
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            // google.protobuf.Empty, then OK.
-            conn.data(id, &sim_core::grpc::frame_message(&[]));
-            conn.finish(id, status::OK, "", true);
-            calls.remove(&id);
+        }
+        self.done.store(true, Ordering::Release);
+        // The claim drops here: the next injection may start.
+    }
+
+    /// Waits (at most `drain`) for what is queued to play, then sends `google.protobuf.Empty`
+    /// and OK.
+    fn finish(&self, rate: u32) {
+        let playing = Duration::from_secs_f64(self.claim.queued() as f64 / f64::from(rate.max(1))) + Duration::from_millis(100);
+        let until = Instant::now() + playing.min(self.drain);
+        while self.claim.queued() > 0 && Instant::now() < until {
+            if self.cancel.load(Ordering::Acquire) {
+                return;
+            }
+            std::thread::sleep(emu_vmm::audio::inject::CANCEL_SLICE);
+        }
+        if self.conn.data(self.id, &sim_core::grpc::frame_message(&[])) {
+            self.conn.finish(self.id, status::OK, "", true);
         }
     }
 }
@@ -481,15 +879,19 @@ fn unix_micros() -> u64 {
 
 /// `streamAudio`'s writer: each buffer the guest plays, as an `AudioPacket` in `format`, until
 /// the call is cancelled or the connection ends.
-fn stream_audio(conn: Arc<Conn>, tap: &Arc<Tap>, id: u32, format: AudioFormat, cancel: Arc<AtomicBool>) {
+fn stream_audio(conn: Arc<Conn>, tap: &Arc<Tap>, id: u32, format: AudioFormat, cancel: Arc<AtomicBool>, done: Arc<AtomicBool>) {
     if !tap.has_card() {
         conn.finish(id, status::UNAVAILABLE, "this device has no sound card", false);
+        done.store(true, Ordering::Release);
         return;
     }
     let listener = tap.subscribe(LISTENER_DEPTH);
     let writer = conn.clone();
+    let ended = done.clone();
     let spawned = std::thread::Builder::new().name("grpc-audio".into()).spawn(move || {
         let conn = writer;
+        // However it ends, the call no longer counts as open.
+        let _done = Done(ended);
         if !conn.headers(id, &sim_core::grpc::response_headers(), false) {
             return;
         }
@@ -513,6 +915,16 @@ fn stream_audio(conn: Arc<Conn>, tap: &Arc<Tap>, id: u32, format: AudioFormat, c
     });
     if spawned.is_err() {
         conn.finish(id, status::INTERNAL, "could not start the audio stream", false);
+        done.store(true, Ordering::Release);
+    }
+}
+
+/// Sets its flag when dropped.
+struct Done(Arc<AtomicBool>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -535,6 +947,8 @@ mod tests {
         headers: Vec<Vec<(String, String)>>,
         data: Vec<u8>,
         ended: bool,
+        /// A RST_STREAM's error code.
+        reset: Option<u32>,
     }
 
     impl Reply {
@@ -571,8 +985,12 @@ mod tests {
         }
 
         fn send(&mut self, id: u32, message: &[u8], end_stream: bool) {
-            let flags = if end_stream { h2::END_STREAM } else { 0 };
-            self.s.write_all(&h2::frame(h2::DATA, flags, id, &frame_message(message))).expect("data");
+            let wire = frame_message(message);
+            let mut chunks = wire.chunks(MAX_FRAME).peekable();
+            while let Some(chunk) = chunks.next() {
+                let flags = if end_stream && chunks.peek().is_none() { h2::END_STREAM } else { 0 };
+                self.s.write_all(&h2::frame(h2::DATA, flags, id, chunk)).expect("data");
+            }
         }
 
         /// Frames for stream `id` until `until` says the reply is enough; answers the server's
@@ -597,17 +1015,59 @@ mod tests {
                         self.s.write_all(&h2::window_update(0, h.len as u32)).expect("credit");
                         self.s.write_all(&h2::window_update(id, h.len as u32)).expect("credit");
                     }
+                    h2::RST_STREAM if h.stream == id => {
+                        r.reset = Some(u32::from_be_bytes([p[0], p[1], p[2], p[3]]));
+                        r.ended = true;
+                    }
                     _ => {}
                 }
             }
             r
         }
+
+        /// Reads until the server's GOAWAY: its error code; None when the connection ends first.
+        fn goaway(&mut self) -> Option<u32> {
+            loop {
+                let mut head = [0u8; 9];
+                self.s.read_exact(&mut head).ok()?;
+                let h = h2::Header::parse(&head);
+                let mut p = vec![0u8; h.len];
+                self.s.read_exact(&mut p).ok()?;
+                if h.kind == h2::GOAWAY {
+                    return Some(u32::from_be_bytes([p[4], p[5], p[6], p[7]]));
+                }
+            }
+        }
+
+        /// Whether the server has closed the connection (reads end) within the read timeout.
+        fn closed(&mut self) -> bool {
+            let mut sink = [0u8; 4096];
+            loop {
+                match self.s.read(&mut sink) {
+                    Ok(0) => return true,
+                    Ok(_) => {}
+                    Err(e) => return !timed_out(&e),
+                }
+            }
+        }
+    }
+
+    fn eventually(what: &str, within: Duration, ok: impl Fn() -> bool) {
+        let t0 = std::time::Instant::now();
+        while !ok() {
+            assert!(t0.elapsed() < within, "{what} within {within:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn server() -> (Server, Services) {
+        server_with(Limits::default())
+    }
+
+    fn server_with(limits: Limits) -> (Server, Services) {
         let services = Services { tap: Arc::new(Tap::default()), inject: Arc::new(Inject::default()) };
         services.tap.set_card(true);
-        (start(Some(0), services.clone()).expect("start"), services)
+        (start_with(Some(0), services.clone(), limits).expect("start"), services)
     }
 
     fn messages(data: &[u8]) -> Vec<Vec<u8>> {
@@ -703,6 +1163,219 @@ mod tests {
         let r = c.read(id, |r| r.ended);
         assert_eq!(r.status(), Some("0"), "{r:?}");
         assert_eq!(messages(&r.data), [Vec::<u8>::new()], "google.protobuf.Empty");
-        assert!(!services.inject.is_busy() && services.inject.current().is_none());
+        eventually("the claim is given back", Duration::from_secs(2), || !services.inject.is_busy() && services.inject.current().is_none());
+    }
+
+    #[test]
+    fn the_service_is_opt_in() {
+        assert_eq!(wanted(None, None), Ok(None), "off by default, as stock");
+        for off in ["", "0", "false", "off"] {
+            assert_eq!(wanted(None, Some(off)), Ok(None), "{off:?}");
+        }
+        assert_eq!(wanted(None, Some("1")), Ok(Some(None)), "the first free port from 8554");
+        assert_eq!(wanted(None, Some(" 8600 ")), Ok(Some(Some(8600))));
+        assert_eq!(wanted(Some(9000), Some("0")), Ok(Some(Some(9000))), "-grpc wins");
+        assert!(wanted(None, Some("please")).is_err());
+    }
+
+    #[test]
+    fn a_header_block_past_the_limit_ends_the_connection() {
+        let (srv, _) = server();
+        let mut c = Client::connect(srv.port);
+        // HEADERS without END_HEADERS, then CONTINUATIONs: 40 KiB in all, never decoded.
+        c.s.write_all(&h2::frame(h2::HEADERS, 0, 1, &[0u8; 8192])).expect("headers");
+        for _ in 0..4 {
+            let _ = c.s.write_all(&h2::frame(h2::CONTINUATION, 0, 1, &[0u8; 8192]));
+        }
+        assert_eq!(c.goaway(), Some(h2::ENHANCE_YOUR_CALM));
+        assert!(c.closed(), "closed after GOAWAY");
+    }
+
+    #[test]
+    fn a_header_list_past_the_limit_ends_the_connection() {
+        let (srv, _) = server();
+        let mut c = Client::connect(srv.port);
+        // A call without a token that also indexes a 4000-byte field...
+        let mut block = hpack::encode(&[(":method", "POST"), (":path", "/x")]);
+        block.extend([0x40, 0x01, b'x', 0x7f, 0xa1, 0x1e]);
+        block.extend(std::iter::repeat_n(b'v', 4000));
+        c.s.write_all(&h2::headers(1, &block, true, MAX_FRAME)).expect("headers");
+        assert_eq!(c.read(1, |r| r.ended).status(), Some("16"), "decoded, then refused");
+        // ...then five bytes that would decode to five copies of it, 20 KB.
+        c.s.write_all(&h2::headers(3, &[0xbe; 5], true, MAX_FRAME)).expect("headers");
+        assert_eq!(c.goaway(), Some(h2::ENHANCE_YOUR_CALM));
+        assert!(c.closed());
+    }
+
+    #[test]
+    fn connections_are_capped_and_must_authenticate_in_time() {
+        let handshake = Duration::from_secs(2);
+        let (srv, _) = server_with(Limits { connections: 2, handshake, ..Limits::default() });
+        let connect = || {
+            let s = TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port)).expect("connect");
+            s.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+            Client { s, decoder: hpack::Decoder::default(), next: 1 }
+        };
+        let t0 = std::time::Instant::now();
+        let (mut a, mut b) = (connect(), connect());
+        // A third is closed as it is accepted, long before the handshake deadline.
+        let mut third = connect();
+        assert!(third.closed(), "refused");
+        assert!(t0.elapsed() < handshake / 2, "{:?}", t0.elapsed());
+        // The two that never send a preface are closed at the deadline.
+        assert!(a.closed() && b.closed());
+        let waited = t0.elapsed();
+        assert!(waited >= handshake - Duration::from_millis(100) && waited < handshake * 2, "{waited:?}");
+        // Their slots come back: a client that speaks gets the server's SETTINGS.
+        eventually("a slot frees", Duration::from_secs(2), || {
+            let mut c = Client::connect(srv.port);
+            let mut head = [0u8; 9];
+            c.s.read_exact(&mut head).is_ok() && h2::Header::parse(&head).kind == h2::SETTINGS
+        });
+        // A client that says only PINGs is still closed at the deadline (with GOAWAY).
+        let mut pinger = Client::connect(srv.port);
+        let t1 = std::time::Instant::now();
+        for _ in 0..3 {
+            let _ = pinger.s.write_all(&h2::frame(h2::PING, 0, 0, &[0; 8]));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert_eq!(pinger.goaway(), Some(h2::NO_ERROR));
+        assert!(t1.elapsed() < handshake * 2, "{:?}", t1.elapsed());
+    }
+
+    #[test]
+    fn a_peer_that_stops_reading_is_dropped() {
+        let (srv, services) = server_with(Limits { io: Duration::from_millis(300), ..Limits::default() });
+        let mut c = Client::connect(srv.port);
+        // Windows wide open, so only the socket holds the server back; then never read.
+        c.s.write_all(&h2::settings(&[(h2::SETTINGS_INITIAL_WINDOW_SIZE, h2::MAX_WINDOW as u32)])).expect("settings");
+        c.s.write_all(&h2::window_update(0, (h2::MAX_WINDOW - h2::DEFAULT_WINDOW) as u32)).expect("window");
+        let stereo = AudioFormat { rate: 48_000, channels: 2, ..MONO_S16_16K };
+        let id = c.call("streamAudio", &srv.token, false);
+        c.send(id, &stereo.encode(), true);
+        eventually("the stream starts", Duration::from_secs(5), || services.tap.is_active());
+        let guest = PcmFormat { rate: 48_000, channels: 2, format: Format::S16 };
+        let buffer = vec![0x11u8; 4800 * 4];
+        let t0 = std::time::Instant::now();
+        while services.tap.is_active() {
+            assert!(t0.elapsed() < Duration::from_secs(20), "the writer is still blocked");
+            services.tap.offer(guest, &buffer);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn streams_are_capped_and_refused_past_it() {
+        let (srv, _) = server();
+        let mut c = Client::connect(srv.port);
+        let mut open = Vec::new();
+        for _ in 0..4 {
+            let id = c.call("streamAudio", &srv.token, false);
+            c.send(id, &MONO_S16_16K.encode(), false);
+            assert_eq!(c.read(id, |r| !r.headers.is_empty()).status(), None);
+            open.push(id);
+        }
+        let fifth = c.call("streamAudio", &srv.token, false);
+        assert_eq!(c.read(fifth, |r| r.ended).reset, Some(h2::REFUSED_STREAM));
+        // One ends; another may start.
+        c.s.write_all(&h2::rst_stream(open[0], h2::CANCEL)).expect("rst");
+        let sixth = c.call("streamAudio", &srv.token, false);
+        c.send(sixth, &MONO_S16_16K.encode(), false);
+        let r = c.read(sixth, |r| !r.headers.is_empty() || r.ended);
+        assert_eq!((r.status(), r.reset), (None, None), "{r:?}");
+    }
+
+    #[test]
+    fn injection_credit_follows_consumption() {
+        let mut c = Credit::new(100);
+        assert_eq!(c.received(60, 50), Ok(60), "under the buffer: credited at once");
+        assert_eq!(c.received(80, 80), Ok(0), "130 queued: held");
+        assert_eq!(c.received(10, 0), Ok(0), "still held");
+        assert_eq!(c.consumed(50), 90, "80 queued: what was held");
+        assert_eq!(c.window, h2::DEFAULT_WINDOW);
+        // A client that sends past its window is refused.
+        let mut tight = Credit::new(0);
+        assert_eq!(tight.received(h2::DEFAULT_WINDOW as usize, 1), Ok(0));
+        assert_eq!(tight.received(1, 0), Err(()));
+    }
+
+    #[test]
+    fn injections_check_rates_and_packet_lengths() {
+        let (srv, services) = server();
+        let mut c = Client::connect(srv.port);
+        let id = c.call("injectAudio", &srv.token, false);
+        let slow = AudioFormat { rate: 7_999, ..MONO_S16_16K };
+        c.send(id, &AudioPacket { format: Some(slow), timestamp_us: 1, audio: vec![0; 64] }.encode(), false);
+        assert_eq!(c.read(id, |r| r.ended).status(), Some("3"), "under 8 kHz");
+        eventually("the claim is given back", Duration::from_secs(2), || !services.inject.is_busy());
+        let id = c.call("injectAudio", &srv.token, false);
+        // A second and one sample, in one packet.
+        let audio = vec![0u8; 16_001 * 2];
+        c.send(id, &AudioPacket { format: Some(MONO_S16_16K), timestamp_us: 1, audio }.encode(), false);
+        assert_eq!(c.read(id, |r| r.ended).status(), Some("3"), "longer than a second");
+    }
+
+    /// 20 ms of 16 kHz mono S16 silence, as AutoMobile packets it.
+    fn packet(first: bool) -> Vec<u8> {
+        AudioPacket { format: first.then_some(MONO_S16_16K), timestamp_us: 1, audio: vec![0; 640] }.encode()
+    }
+
+    #[test]
+    fn a_paced_injection_leaves_the_reader_free_and_stops_on_a_reset() {
+        let (srv, services) = server();
+        let mut c = Client::connect(srv.port);
+        let id = c.call("injectAudio", &srv.token, false);
+        c.read(id, |r| !r.headers.is_empty());
+        // 1.2 s of audio at once: the pacing holds all but the first 300 ms.
+        for i in 0..60 {
+            c.send(id, &packet(i == 0), false);
+        }
+        eventually("the pacing waits", Duration::from_secs(2), || services.inject.current().is_some_and(|(_, ring)| ring.len() >= 4800));
+        // The reader still answers at once.
+        let t0 = std::time::Instant::now();
+        c.s.write_all(&h2::frame(h2::PING, 0, 0, b"12345678")).expect("ping");
+        loop {
+            let mut head = [0u8; 9];
+            c.s.read_exact(&mut head).expect("frame");
+            let h = h2::Header::parse(&head);
+            let mut p = vec![0u8; h.len];
+            c.s.read_exact(&mut p).expect("payload");
+            if h.kind == h2::PING && h.has(h2::ACK) {
+                break;
+            }
+        }
+        assert!(t0.elapsed() < Duration::from_millis(200), "PING answered in {:?}", t0.elapsed());
+        // A reset ends the injection mid-wait and frees the card.
+        c.s.write_all(&h2::rst_stream(id, h2::CANCEL)).expect("rst");
+        eventually("the claim is given back", Duration::from_millis(500), || !services.inject.is_busy());
+        // So does a disconnect.
+        let mut d = Client::connect(srv.port);
+        let id = d.call("injectAudio", &srv.token, false);
+        d.read(id, |r| !r.headers.is_empty());
+        for i in 0..60 {
+            d.send(id, &packet(i == 0), false);
+        }
+        eventually("the injection runs", Duration::from_secs(2), || services.inject.current().is_some());
+        drop(d);
+        eventually("the claim is given back", Duration::from_millis(500), || !services.inject.is_busy());
+    }
+
+    #[test]
+    fn the_end_of_call_drain_is_bounded() {
+        let drain = Duration::from_millis(300);
+        let (srv, services) = server_with(Limits { drain, ..Limits::default() });
+        let mut c = Client::connect(srv.port);
+        let id = c.call("injectAudio", &srv.token, false);
+        c.read(id, |r| !r.headers.is_empty());
+        // 900 ms queued that nobody records.
+        let audio = vec![0u8; 14_400 * 2];
+        c.send(id, &AudioPacket { format: Some(MONO_S16_16K), timestamp_us: 1, audio }.encode(), false);
+        eventually("queued", Duration::from_secs(2), || services.inject.current().is_some_and(|(_, ring)| ring.len() == 14_400));
+        let t0 = std::time::Instant::now();
+        c.send(id, &[], true);
+        let r = c.read(id, |r| r.ended);
+        assert_eq!(r.status(), Some("0"), "{r:?}");
+        let took = t0.elapsed();
+        assert!(took >= drain - Duration::from_millis(50) && took < drain * 3, "{took:?}");
     }
 }

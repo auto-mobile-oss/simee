@@ -307,9 +307,10 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   running-instance file; its commands build and test on any host), `display_server.rs` (frames
   and input on `display.sock`, frames through a shared ring for clients that ask; builds and
   tests on any host),
-  `grpc.rs` (stock's gRPC service on 127.0.0.1 with the token in the running-instance file:
-  `streamAudio` from the sound card's tap, `injectAudio` into its capture, other methods
-  UNIMPLEMENTED), `provision.rs` (`-provision`, `-list-images`), `software.rs` (software mode's boot on x86_64
+  `grpc.rs` (stock's gRPC service, opt-in with `-grpc <port>` or `SIMEE_EMU_GRPC`, on 127.0.0.1
+  with the token in the running-instance file (0600): `streamAudio` from the sound card's tap,
+  `injectAudio` into its capture, other methods UNIMPLEMENTED; its `Limits` bound what a peer
+  can make it hold, docs/android.md "The gRPC service"), `provision.rs` (`-provision`, `-list-images`), `software.rs` (software mode's boot on x86_64
   Linux: QEMU's TCG with emu's devices). Boots on Apple silicon, and x86_64 images on x86_64
   Linux in software mode; elsewhere it lists, creates and provisions AVDs.
 - `desktop/` — Rune app, one window for both platforms: `device.rs` (the live iOS device facade; a

@@ -1197,7 +1197,9 @@ impl Device {
     /// `sys.boot_completed` is 1 when adb is available, else until the display has a frame.
     /// The emulator's own output goes to `<avd>/simee/emu.log`. With `audio` the device plays
     /// on the host's default output; without it (what tools and farms want) it is silent
-    /// (`-no-audio`) and opens no host audio device.
+    /// (`-no-audio`) and opens no host audio device. emu's gRPC service (stock's audio methods,
+    /// what AutoMobile's audio tools use) stays off unless the caller asks with
+    /// `SIMEE_EMU_GRPC=1` ([`emu_avd::GRPC_VAR`]) in its environment, which the launch passes on.
     pub fn boot(&self, android: &Android, timeout: Duration, audio: bool) -> Result<(), String> {
         self.boot_asking(android, timeout, audio, &|| Ok(()))
     }
@@ -3402,6 +3404,10 @@ esac
         let silent = |audio| d.launch_command(None, audio).get_args().any(|a| a == "-no-audio");
         assert!(silent(false), "tools and farms: no host audio stream per device");
         assert!(!silent(true), "a person watching hears it");
+        // The gRPC service is opt-in (SIMEE_EMU_GRPC, inherited): no launch grabs a port for it.
+        for audio in [false, true] {
+            assert!(!d.launch_command(None, audio).get_args().any(|a| a == "-grpc"), "no -grpc unless asked");
+        }
     }
 
     #[test]

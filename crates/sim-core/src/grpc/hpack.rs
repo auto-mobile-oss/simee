@@ -162,6 +162,9 @@ pub enum Error {
     TableSize(usize),
     /// A name or value that isn't UTF-8.
     Utf8,
+    /// The decoded header list grew past the decoder's limit (RFC 9113 §6.5.2's size: each
+    /// field's name and value plus 32). Decoding stops there, before the field is copied.
+    ListTooLarge(usize),
 }
 
 impl std::fmt::Display for Error {
@@ -173,15 +176,24 @@ impl std::fmt::Display for Error {
             Error::Huffman => write!(f, "invalid Huffman string"),
             Error::TableSize(n) => write!(f, "dynamic table size {n} above the limit"),
             Error::Utf8 => write!(f, "header field is not UTF-8"),
+            Error::ListTooLarge(max) => write!(f, "header list larger than {max} bytes"),
         }
     }
 }
 
 impl std::error::Error for Error {}
 
+/// The largest decoded header list a [`Decoder`] takes by default: 16 KiB, counted as
+/// SETTINGS_MAX_HEADER_LIST_SIZE counts (name + value + 32 per field). A gRPC call's headers are
+/// a few hundred bytes; the limit stops a small block of indexed fields from decoding into many
+/// copies of a large table entry.
+pub const DEFAULT_MAX_LIST: usize = 16 << 10;
+
 /// The decoder's state for one connection: its dynamic table.
 #[derive(Debug)]
 pub struct Decoder {
+    /// The most one block may decode to (see [`DEFAULT_MAX_LIST`]).
+    max_list: usize,
     /// Newest first.
     table: std::collections::VecDeque<(String, String)>,
     size: usize,
@@ -238,17 +250,20 @@ fn string(b: &[u8], at: &mut usize) -> Result<String, Error> {
 impl Decoder {
     /// A decoder whose peer may grow the dynamic table to `limit` bytes.
     pub fn new(limit: usize) -> Decoder {
-        Decoder { table: Default::default(), size: 0, max: limit, limit }
+        Decoder { max_list: DEFAULT_MAX_LIST, table: Default::default(), size: 0, max: limit, limit }
     }
 
-    fn get(&self, index: usize) -> Result<(String, String), Error> {
+    /// This decoder with a header-list limit of `max` bytes instead of [`DEFAULT_MAX_LIST`].
+    pub fn with_max_list(mut self, max: usize) -> Decoder {
+        self.max_list = max;
+        self
+    }
+
+    fn get(&self, index: usize) -> Result<(&str, &str), Error> {
         match index {
             0 => Err(Error::Index(0)),
-            i if i <= STATIC.len() => {
-                let (n, v) = STATIC[i - 1];
-                Ok((n.to_owned(), v.to_owned()))
-            }
-            i => self.table.get(i - STATIC.len() - 1).cloned().ok_or(Error::Index(i)),
+            i if i <= STATIC.len() => Ok(STATIC[i - 1]),
+            i => self.table.get(i - STATIC.len() - 1).map(|(n, v)| (n.as_str(), v.as_str())).ok_or(Error::Index(i)),
         }
     }
 
@@ -267,20 +282,31 @@ impl Decoder {
     }
 
     /// The fields of one complete header block (HEADERS plus any CONTINUATION payloads).
+    /// The list is counted as it decodes: past the limit it fails with [`Error::ListTooLarge`]
+    /// before copying the field that crossed it.
     pub fn decode(&mut self, b: &[u8]) -> Result<Vec<(String, String)>, Error> {
         let mut out = Vec::new();
         let mut at = 0;
+        let mut list = 0usize;
+        let max_list = self.max_list;
+        let mut count = |name: &str, value: &str| {
+            list = list.saturating_add(entry_size(name, value));
+            if list > max_list { Err(Error::ListTooLarge(max_list)) } else { Ok(()) }
+        };
         while at < b.len() {
             let first = b[at];
             if first & 0x80 != 0 {
                 // Indexed field.
                 let index = integer(b, &mut at, 7)?;
-                out.push(self.get(index)?);
+                let (name, value) = self.get(index)?;
+                count(name, value)?;
+                out.push((name.to_owned(), value.to_owned()));
             } else if first & 0xc0 == 0x40 {
                 // Literal with incremental indexing.
                 let index = integer(b, &mut at, 6)?;
-                let name = if index == 0 { string(b, &mut at)? } else { self.get(index)?.0 };
+                let name = if index == 0 { string(b, &mut at)? } else { self.get(index)?.0.to_owned() };
                 let value = string(b, &mut at)?;
+                count(&name, &value)?;
                 self.insert(&name, &value);
                 out.push((name, value));
             } else if first & 0xe0 == 0x20 {
@@ -294,8 +320,9 @@ impl Decoder {
             } else {
                 // Literal without indexing (0000) or never indexed (0001).
                 let index = integer(b, &mut at, 4)?;
-                let name = if index == 0 { string(b, &mut at)? } else { self.get(index)?.0 };
+                let name = if index == 0 { string(b, &mut at)? } else { self.get(index)?.0.to_owned() };
                 let value = string(b, &mut at)?;
+                count(&name, &value)?;
                 out.push((name, value));
             }
         }
@@ -413,6 +440,26 @@ mod tests {
         assert_eq!(huffman_decode(&[0xff, 0xff]), Err(Error::Huffman));
         assert_eq!(huffman_decode(&[0x00]).ok(), None, "'0' (00000) then 000 padding");
         assert_eq!(huffman_decode(&[0x07]).expect("'0' then 111"), b"0");
+    }
+
+    #[test]
+    fn the_decoded_list_is_bounded() {
+        // One 4000-byte entry in the table, then a 400-byte block of indexes to it: 400 copies,
+        // 1.6 MB decoded, unless the list is counted as it decodes.
+        let mut d = Decoder::default();
+        let mut insert = vec![0x40, 0x01, b'x'];
+        put_integer(&mut insert, 0, 7, 4000);
+        insert.extend(std::iter::repeat_n(b'v', 4000));
+        assert_eq!(d.decode(&insert).expect("insert").len(), 1);
+        let bomb = vec![0xbe; 400];
+        assert_eq!(d.decode(&bomb), Err(Error::ListTooLarge(DEFAULT_MAX_LIST)));
+        // Four copies (4 × 4033 bytes) fit; five don't.
+        assert_eq!(d.decode(&[0xbe; 4]).expect("four").len(), 4);
+        assert_eq!(d.decode(&[0xbe; 5]), Err(Error::ListTooLarge(DEFAULT_MAX_LIST)));
+        // Literals count too.
+        let mut small = Decoder::default().with_max_list(40);
+        assert_eq!(small.decode(&encode(&[("a", "b")])).expect("34 bytes").len(), 1);
+        assert_eq!(small.decode(&encode(&[("a", "b"), ("c", "d")])), Err(Error::ListTooLarge(40)));
     }
 
     #[test]

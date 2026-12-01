@@ -85,7 +85,8 @@ options:
                     An AVD's hw.gpu.mode (guest, software, lavapipe, ...) applies when -gpu
                     isn't given; the flag wins.
   -no-audio         the sound card stays silent and no host audio device is opened (-audio none)
-  -grpc <port>      the gRPC service's port (default: the first free one from 8554; audio only)
+  -grpc <port>      serve the gRPC service (audio only) on <port>; off without it, unless
+                    SIMEE_EMU_GRPC=1 (the first free port from 8554) or =<port>
   -allow-host-audio the guest records from the host's default microphone (otherwise silence)
   -netspeed S       initial network speed: gsm, hscsd, gprs, umts, edge, hsdpa, lte, evdo, 5g,
                     full (default), <kbps> or <up>:<down>; `network status` reports it, traffic

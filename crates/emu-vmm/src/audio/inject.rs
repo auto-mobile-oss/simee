@@ -66,7 +66,27 @@ impl Claim {
         self.push_at(rate, frames, Instant::now(), std::thread::sleep)
     }
 
+    /// [`push`](Self::push), its wait cut short when `cancel` is set (checked every
+    /// [`CANCEL_SLICE`]): a call that ends mid-wait doesn't hold the claim through it. Returns
+    /// None when cancelled (nothing queued).
+    pub fn push_cancellable(&mut self, rate: u32, frames: &[Frame], cancel: &AtomicBool) -> Option<usize> {
+        let mut cancelled = false;
+        let n = self.push_at_or(rate, frames, Instant::now(), |wait| {
+            cancelled = !sleep_unless(wait, cancel);
+            !cancelled
+        });
+        (!cancelled).then_some(n)
+    }
+
     fn push_at(&mut self, rate: u32, frames: &[Frame], now: Instant, sleep: impl FnOnce(Duration)) -> usize {
+        self.push_at_or(rate, frames, now, |d| {
+            sleep(d);
+            true
+        })
+    }
+
+    /// `sleep` returns false to give up: nothing is queued then.
+    fn push_at_or(&mut self, rate: u32, frames: &[Frame], now: Instant, sleep: impl FnOnce(Duration) -> bool) -> usize {
         if rate == 0 || frames.is_empty() {
             return 0;
         }
@@ -79,8 +99,10 @@ impl Claim {
         let start = *self.start.get_or_insert(now);
         let ahead = u128::from(self.pushed) * 1_000_000_000 / u128::from(rate);
         let due = start + Duration::from_nanos(u64::try_from(ahead).unwrap_or(u64::MAX));
-        if let Some(wait) = due.checked_duration_since(now + LEAD) {
-            sleep(wait);
+        if let Some(wait) = due.checked_duration_since(now + LEAD)
+            && !sleep(wait)
+        {
+            return 0;
         }
         self.pushed += frames.len() as u64;
         self.ring.push_all(frames)
@@ -89,6 +111,24 @@ impl Claim {
     /// The frames queued and not yet read by the guest.
     pub fn queued(&self) -> usize {
         self.ring.len()
+    }
+}
+
+/// How often a cancellable wait looks at its flag.
+pub const CANCEL_SLICE: Duration = Duration::from_millis(10);
+
+/// Sleeps `wait` in [`CANCEL_SLICE`]s; false as soon as `cancel` is set.
+fn sleep_unless(wait: Duration, cancel: &AtomicBool) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(CANCEL_SLICE));
     }
 }
 
@@ -139,6 +179,12 @@ mod tests {
         assert_eq!(c.queued(), 8000);
         let (_, ring) = inject.current().expect("feed");
         assert_eq!((ring.rate(), ring.pop()), (16_000, Some([0.5, 0.5])));
+        // A cancelled wait queues nothing and returns at once.
+        let cancel = AtomicBool::new(true);
+        let t = Instant::now();
+        assert_eq!(c.push_cancellable(16_000, &chunk, &cancel), None, "cancelled");
+        assert!(t.elapsed() < Duration::from_millis(100), "{:?}", t.elapsed());
+        assert_eq!(c.queued(), 7999, "as before, less the one popped");
         // Another rate restarts the clock.
         let mut waited = None;
         c.push_at(48_000, &chunk, t0, |d| waited = Some(d));

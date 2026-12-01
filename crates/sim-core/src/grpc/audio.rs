@@ -7,6 +7,9 @@ pub const SERVICE: &str = "/android.emulation.control.EmulatorController";
 
 /// The highest rate stock takes; above it a call is INVALID_ARGUMENT.
 pub const MAX_RATE: u32 = 48_000;
+/// The lowest rate this server takes (telephony's 8 kHz): a lower one would make each packet's
+/// real-time length, and the pacing that follows it, needlessly long.
+pub const MIN_RATE: u32 = 8_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampleFormat {
@@ -70,8 +73,8 @@ impl AudioFormat {
 
     /// Why stock refuses this format (INVALID_ARGUMENT), if it does.
     pub fn check(&self) -> Result<(), String> {
-        if self.rate == 0 || self.rate > MAX_RATE {
-            return Err(format!("sampling rate {} Hz is not in 1..={MAX_RATE}", self.rate));
+        if !(MIN_RATE..=MAX_RATE).contains(&self.rate) {
+            return Err(format!("sampling rate {} Hz is not in {MIN_RATE}..={MAX_RATE}", self.rate));
         }
         Ok(())
     }
@@ -159,6 +162,8 @@ mod tests {
         assert_eq!(AudioFormat::decode(&[]), Some(AudioFormat::default()), "an empty message is all defaults");
         assert!(AudioFormat { rate: 96_000, ..f }.check().is_err());
         assert!(AudioFormat::default().check().is_err(), "rate 0");
+        assert!(AudioFormat { rate: 7_999, ..f }.check().is_err(), "below 8 kHz");
+        assert!(AudioFormat { rate: 8_000, ..f }.check().is_ok());
 
         let p = AudioPacket { format: Some(f), timestamp_us: 1_700_000_000_000_000, audio: vec![1, 2, 3, 4] };
         assert_eq!(AudioPacket::decode(&p.encode()), Some(p.clone()));

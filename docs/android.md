@@ -706,6 +706,42 @@ counted. A socket reader that pauses (a write that times out after 2 s) costs th
 (QEMU) has no tap. Not yet: the `audio_capture_start`/`audio_capture_stop` API methods for
 Android (#265).
 
+**The gRPC service** (`apps/emu/src/grpc.rs`, #1336). emu serves the part of stock's
+`android.emulation.control.EmulatorController` that tools use for audio: `streamAudio` (what
+the guest plays, from the tap above, in the caller's rate and channels) and `injectAudio`
+(audio the guest records instead of the microphone or silence, one injection at a time, as
+stock). Every other method answers `UNIMPLEMENTED`. AutoMobile's `captureAudio` and
+`injectAudioInput` use it.
+
+- Off by default, as stock. `-grpc <port>` turns it on for one launch; `SIMEE_EMU_GRPC=1`
+  turns it on on the first free port from 8554 to 8653 (`SIMEE_EMU_GRPC=<port>` on that port;
+  `0` or unset leaves it off). Without either, emu binds no port in 8554+. simee's own launches
+  (`simee boot`, the API) pass the caller's `SIMEE_EMU_GRPC` on and add no `-grpc`;
+  `scripts/automobile-harness-android.sh @<avd>` sets it, and warns when a running device it
+  attaches to advertises no service.
+- Plaintext HTTP/2 on 127.0.0.1 only. Every call needs `authorization: Bearer <token>`. The
+  port and a fresh 128-bit token are in the running-instance file
+  (`~/Library/Caches/TemporaryItems/avd/running/pid_<pid>.ini`: `grpc.port=`, `grpc.token=`),
+  which emu writes 0600 (owner only; on Windows the per-user directory's access list). The
+  token is compared in constant time.
+- Limits, since anything on the host can connect before it authenticates: 8 connections at
+  once (more are closed on accept); 5 s from connecting to the first authenticated call,
+  preface included, or the connection closes; a frame begun must arrive whole within 5 s and a
+  write must complete within 5 s (a peer that stops reading is dropped); an authenticated
+  connection with no call open closes after 60 s. Per connection: 4 calls at once (announced
+  as `SETTINGS_MAX_CONCURRENT_STREAMS`; more get `RST_STREAM(REFUSED_STREAM)`), a header block
+  (HEADERS plus CONTINUATIONs) of at most 16 KiB and a decoded header list of at most 16 KiB
+  (`SETTINGS_MAX_HEADER_LIST_SIZE`, counted while decoding): past either, `GOAWAY
+  (ENHANCE_YOUR_CALM)` and close. A writer whose flow-control window stays shut for 10 s
+  resets its stream.
+- `injectAudio` takes 8 to 48 kHz, at most 1 s of audio per packet (AutoMobile sends 20 ms),
+  and paces it into the card at real time with a 300 ms lead on its own thread, never on the
+  connection's reader. Its stream window is credited back as the audio is consumed (at most
+  64 KiB waiting), so a fast client waits on flow control rather than filling memory. A
+  `RST_STREAM`, `GOAWAY` or disconnect ends the injection within about 10 ms and frees the card
+  for the next one; at the end of a call, emu waits at most 3 s for the queued audio to play
+  before answering.
+
 Checked on API 36 `google_apis` (phone, `android.hardware.audio@7.1-impl.ranchu`): the card
 is `/proc/asound` card 0 (`pcmC0D0p`, `pcmC0D0c`); AudioFlinger's primary output (48 kHz,
 stereo S16, 1088-frame HAL buffer) plays through it, the HAL setting 544-frame periods in a

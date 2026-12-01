@@ -614,14 +614,25 @@ fn boot(
         },
     )?;
     let _advert_guard = AdvertGuard(&held);
-    // The stock gRPC service's audio methods (#1336), advertised beside the console port.
-    let services = grpc::Services { tap: inst.audio_tap.clone(), inject: inst.audio_inject.clone() };
-    let grpc_lines = match grpc::start(opts.grpc, services) {
-        Ok(server) => {
-            if opts.verbose {
-                eprintln!("emu: gRPC on 127.0.0.1:{}", server.port);
+    // The stock gRPC service's audio methods (#1336), advertised beside the console port. Off
+    // unless asked for, as stock: `-grpc <port>` or SIMEE_EMU_GRPC.
+    let env = std::env::var(grpc::GRPC_VAR).ok();
+    let grpc_lines = match grpc::wanted(opts.grpc, env.as_deref()) {
+        Ok(None) => String::new(),
+        Ok(Some(port)) => {
+            let services = grpc::Services { tap: inst.audio_tap.clone(), inject: inst.audio_inject.clone() };
+            match grpc::start(port, services) {
+                Ok(server) => {
+                    if opts.verbose {
+                        eprintln!("emu: gRPC on 127.0.0.1:{}", server.port);
+                    }
+                    server.advertisement()
+                }
+                Err(e) => {
+                    eprintln!("emu: gRPC not started: {e}");
+                    String::new()
+                }
             }
-            server.advertisement()
         }
         Err(e) => {
             eprintln!("emu: gRPC not started: {e}");
