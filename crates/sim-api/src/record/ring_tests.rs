@@ -60,6 +60,7 @@ impl Rig {
         Rig { rec, root }
     }
 
+    #[cfg(unix)]
     fn other(&self) -> Arc<Recorders> {
         Recorders::new(
             self.root.join("recordings"),
