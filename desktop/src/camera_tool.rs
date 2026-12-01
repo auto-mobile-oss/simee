@@ -27,8 +27,13 @@
 //!   camera can take a second, so the captures run on a thread of their own ([`Previews`]).
 //!
 //! The permission is this process's: the desktop is the app that started the in-process API, so
-//! the status `camera_sources` reports is the one the previews need, and the pane's buttons ask
-//! for access (the one explicit prompt) or open System Settings.
+//! the status `camera_sources` reports is the one the previews need. macOS holds it for the
+//! desktop's *responsible app* (simee.app when opened as an app; the terminal, IDE or agent that
+//! ran it otherwise), which the banner names (#1346). Its one button is what `camera_sources`'
+//! `action` says can help ([`Permission::button`]): ask (the one explicit prompt), open System
+//! Settings, or reset a rebuilt simee.app's stale grant and ask again. A hardened app without the
+//! camera entitlement (an agent's shell) is never asked by macOS, so it gets no button, only
+//! where to start simee instead.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,6 +137,20 @@ pub struct Permission {
     /// before the first answer.
     pub status: String,
     pub fix: Option<String>,
+    /// `none`, `ask`, `open-settings` or `reset-and-ask`; empty from a server that doesn't say.
+    pub action: String,
+    /// The app macOS holds the grant for, as `Name (bundle id)`.
+    pub app: Option<String>,
+    /// Its bundle id: what a reset forgets.
+    pub bundle_id: Option<String>,
+}
+
+/// The banner's one button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionButton {
+    Ask,
+    Settings,
+    Reset,
 }
 
 impl Permission {
@@ -139,6 +158,29 @@ impl Permission {
     /// leaves it to the capture to fail with its own reason).
     pub fn allows(&self) -> bool {
         !matches!(self.status.as_str(), "denied" | "restricted" | "not-determined")
+    }
+
+    /// The button that can help, as the server's `action` says; a server that doesn't say gets
+    /// the status's old one (ask when not asked yet, else System Settings).
+    pub fn button(&self) -> Option<PermissionButton> {
+        match self.action.as_str() {
+            "ask" => Some(PermissionButton::Ask),
+            "open-settings" => Some(PermissionButton::Settings),
+            "reset-and-ask" if self.bundle_id.is_some() => Some(PermissionButton::Reset),
+            "reset-and-ask" => Some(PermissionButton::Settings),
+            "" if self.status == "not-determined" => Some(PermissionButton::Ask),
+            "" => Some(PermissionButton::Settings),
+            _ => None,
+        }
+    }
+
+    /// The banner's title: the status and, when known, whose it is.
+    pub fn title(&self) -> String {
+        let status = self.status.replace('-', " ");
+        match &self.app {
+            Some(app) => format!("Camera access for {app}: {status}"),
+            None => format!("Camera access: {status}"),
+        }
     }
 }
 
@@ -172,9 +214,19 @@ impl Link {
 /// couldn't be listed. A source that needs an argument (a file's path) or this build can't serve
 /// has no thumbnail to show, so it isn't listed: a file is linked by dropping it on the device.
 pub fn parse_sources(v: &Value) -> (Vec<Source>, Permission, Option<String>) {
+    let p = &v["permission"];
+    let who = &p["responsible"];
+    let bundle_id = who["bundle_id"].as_str().map(str::to_owned);
+    let app = who["name"].as_str().map(|name| match &bundle_id {
+        Some(id) if id != name => format!("{name} ({id})"),
+        _ => name.to_owned(),
+    });
     let permission = Permission {
-        status: v["permission"]["status"].as_str().unwrap_or_default().to_owned(),
-        fix: v["permission"]["fix"].as_str().map(str::to_owned),
+        status: p["status"].as_str().unwrap_or_default().to_owned(),
+        fix: p["fix"].as_str().map(str::to_owned),
+        action: p["action"].as_str().unwrap_or_default().to_owned(),
+        app,
+        bundle_id,
     };
     let sources = v["sources"].as_array().map(|a| a.iter().filter_map(source_row).collect()).unwrap_or_default();
     (sources, permission, v["cameras_error"].as_str().map(str::to_owned))
@@ -465,6 +517,9 @@ pub enum Op {
     Allow,
     /// Opens the host's camera privacy settings.
     OpenSettings,
+    /// Forgets a rebuilt simee.app's stale camera grant (`tccutil reset Camera <bundle id>`), then
+    /// shows the prompt.
+    Reset(String),
     /// Lists the cameras and the device's links again (after an error).
     Retry,
 }
@@ -514,10 +569,34 @@ impl Model {
     /// Shows the host's camera prompt, on a thread (it waits for the answer): the next
     /// [`crate::debug::Debug::camera_tick`] then lists the cameras and the permission again.
     pub fn request_access(&mut self) {
+        self.ask(None);
+    }
+
+    /// Forgets `bundle_id`'s camera grant, then asks: a rebuilt, ad-hoc signed simee.app reads as
+    /// denied while System Settings shows the grant of its earlier build turned on.
+    pub fn reset_and_ask(&mut self, bundle_id: String) {
+        self.ask(Some(bundle_id));
+    }
+
+    fn ask(&mut self, reset: Option<String>) {
         let (answered, waker, refusal) = (self.answered.clone(), self.waker.clone(), self.refusal.clone());
         let asked = std::thread::Builder::new().name("simee-camera-access".into()).spawn(move || {
-            if let Err(e) = sim_camera::tcc::request_access() {
-                *refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+            let was_reset = reset.is_some();
+            let mut why = reset.and_then(|id| reset_grant(&id).err());
+            if why.is_none() {
+                why = match sim_camera::tcc::request_access() {
+                    Err(e) => Some(e.to_string()),
+                    // Still denied after a reset: this process read the old grant; a new one asks.
+                    // A plain Allow the user answered Don't Allow to stays denied: the next tick
+                    // shows the denied advice (System Settings) instead.
+                    Ok(sim_camera::Authorization::Denied) if was_reset => {
+                        Some("camera access is still denied: quit and reopen simee to be asked again".into())
+                    }
+                    Ok(_) => None,
+                };
+            }
+            if let Some(why) = why {
+                *refusal.lock().unwrap_or_else(|p| p.into_inner()) = Some(why);
             }
             answered.store(true, Ordering::SeqCst);
             if let Some(wake) = waker {
@@ -680,6 +759,20 @@ fn on_thumb_drag<S: Host>(s: &mut S, id: &str, name: &str, d: &Drag, tx: &mut Tx
     }
 }
 
+/// Forgets the camera grant TCC holds for `bundle_id` (`tccutil reset Camera <id>`), so the next
+/// request asks.
+fn reset_grant(bundle_id: &str) -> Result<(), String> {
+    let out = std::process::Command::new("/usr/bin/tccutil")
+        .args(["reset", "Camera", bundle_id])
+        .output()
+        .map_err(|e| format!("couldn't run tccutil: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!("tccutil reset Camera {bundle_id} failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
 /// Opens the host's camera privacy settings (macOS's System Settings); returns the status line.
 pub fn open_settings() -> String {
     if !cfg!(target_os = "macos") {
@@ -829,15 +922,21 @@ fn permission_banner<S: Host>(s: &Env, t: Theme) -> Option<El> {
             .gap(6.0)
             .center_y()
             .child(icon(&icons::ALERT, 15.0).color(problem_color(s.dark)))
-            .child(text(format!("Camera access: {}", p.status.replace('-', " "))).font(type_::LABEL).color(t.text)),
+            .child(text(p.title()).key("camera-permission-title").font(type_::LABEL).color(t.text).wrap()),
     );
     if let Some(fix) = &p.fix {
         c = c.child(text(fix.clone()).key("camera-permission-fix").font(type_::LABEL).color(t.text_secondary).wrap());
     }
-    let button = if p.status == "not-determined" {
-        icon_button("camera-allow", &icons::CAMERA, "Allow camera access", true, t, queue::<S>(Op::Allow))
-    } else {
-        icon_button("camera-open-settings", &icons::GLOBE, "Open Camera settings", true, t, queue::<S>(Op::OpenSettings))
+    let button = match p.button() {
+        Some(PermissionButton::Ask) => icon_button("camera-allow", &icons::CAMERA, "Allow camera access", true, t, queue::<S>(Op::Allow)),
+        Some(PermissionButton::Settings) => {
+            icon_button("camera-open-settings", &icons::GLOBE, "Open Camera settings", true, t, queue::<S>(Op::OpenSettings))
+        }
+        Some(PermissionButton::Reset) => {
+            let id = p.bundle_id.clone().unwrap_or_default();
+            icon_button("camera-reset", &icons::CAMERA, "Reset and ask again", true, t, queue::<S>(Op::Reset(id)))
+        }
+        None => return Some(c),
     };
     Some(c.child(button.self_start()))
 }
@@ -1088,7 +1187,7 @@ pub fn demo(m: &mut Model) {
         host("pattern:testcard", "Test card", false, "colour bars, a moving marker, the frame number"),
         host("qr:hello", "QR code", false, "a QR code of the text"),
     ];
-    m.permission = Permission { status: "authorized".into(), fix: None };
+    m.permission = Permission { status: "authorized".into(), ..Permission::default() };
     m.loaded = true;
     let link = |facing: &str, source: &str, name: &str| Link {
         facing: facing.into(),
@@ -1113,7 +1212,13 @@ pub fn demo(m: &mut Model) {
 pub fn blocked_scene(s: &mut State) {
     crate::sidebar::scene(s, PaneId::Camera, false, true);
     let m = &mut s.debug.camera;
-    m.permission = Permission { status: "denied".into(), fix: sim_camera::Authorization::Denied.fix().map(str::to_owned) };
+    m.permission = Permission {
+        status: "denied".into(),
+        fix: sim_camera::Authorization::Denied.fix().map(str::to_owned),
+        action: "open-settings".into(),
+        app: Some("Terminal (com.apple.Terminal)".into()),
+        bundle_id: Some("com.apple.Terminal".into()),
+    };
     m.error = Some("camera_link: the host camera permission is denied".into());
 }
 
@@ -1644,11 +1749,52 @@ mod tests {
         // Not asked yet: the one explicit prompt.
         let mut rt = runtime(|s| {
             scene(s);
-            s.debug.camera.permission = Permission { status: "not-determined".into(), fix: Some("ask".into()) };
+            s.debug.camera.permission = Permission { status: "not-determined".into(), fix: Some("ask".into()), ..Permission::default() };
         });
         assert!(rt.find("camera-open-settings").is_none());
         press(&mut rt, "camera-allow");
         assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::Allow))]);
+        // A rebuilt simee.app: its stale grant is reset, then asked.
+        let mut rt = runtime(|s| {
+            scene(s);
+            s.debug.camera.set_sources(&json!({"permission": {"status": "denied", "fix": "this build", "action": "reset-and-ask",
+                "responsible": {"name": "simee", "bundle_id": "dev.simee.desktop", "path": "/x/simee.app", "is_self": true}}, "sources": []}));
+        });
+        let title = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("camera-permission-title")).and_then(|e| e.text);
+        assert_eq!(title.as_deref(), Some("Camera access for simee (dev.simee.desktop): denied"));
+        press(&mut rt, "camera-reset");
+        assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::Reset("dev.simee.desktop".into())))]);
+        // An agent's shell: macOS never asks it, so no button, only the fix.
+        let rt = runtime(|s| {
+            scene(s);
+            s.debug.camera.set_sources(&json!({"permission": {"status": "not-determined", "fix": "start simee elsewhere", "action": "none",
+                "responsible": {"name": "Claude Code", "bundle_id": "com.anthropic.claude-code", "path": "/x/claude.app", "is_self": false}},
+                "sources": []}));
+        });
+        assert!(rt.find("camera-permission-fix").is_some());
+        for button in ["camera-allow", "camera-open-settings", "camera-reset"] {
+            assert!(rt.find(button).is_none(), "{button}");
+        }
+    }
+
+    /// The button follows the server's `action`; an older server's answer falls back by status.
+    #[test]
+    fn the_permission_button_follows_the_action() {
+        let p = |status: &str, action: &str, id: Option<&str>| Permission {
+            status: status.into(),
+            action: action.into(),
+            bundle_id: id.map(str::to_owned),
+            ..Permission::default()
+        };
+        assert_eq!(p("not-determined", "ask", None).button(), Some(PermissionButton::Ask));
+        assert_eq!(p("denied", "open-settings", None).button(), Some(PermissionButton::Settings));
+        assert_eq!(p("denied", "reset-and-ask", Some("dev.simee.desktop")).button(), Some(PermissionButton::Reset));
+        assert_eq!(p("denied", "reset-and-ask", None).button(), Some(PermissionButton::Settings), "nothing to reset");
+        assert_eq!(p("not-determined", "none", None).button(), None);
+        assert_eq!(p("restricted", "none", None).button(), None);
+        assert_eq!(p("not-determined", "", None).button(), Some(PermissionButton::Ask), "an older server");
+        assert_eq!(p("denied", "", None).button(), Some(PermissionButton::Settings));
+        assert_eq!(p("denied", "", None).title(), "Camera access: denied");
     }
 
     #[test]

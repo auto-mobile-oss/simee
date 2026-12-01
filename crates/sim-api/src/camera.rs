@@ -55,6 +55,11 @@ pub trait Host: Send {
     fn cameras(&self) -> Result<Vec<HostCamera>, String>;
     /// The host's camera permission, read without prompting.
     fn permission(&self) -> Result<Authorization, String>;
+    /// What a permission status means here: the fix naming the app macOS attributes it to, and
+    /// what the person can do (a fake knows no responsible app).
+    fn advice(&self, status: Authorization) -> sim_camera::tcc::Advice {
+        sim_camera::tcc::advise(status, None, false)
+    }
     /// The device a `device:` source names, as a link checks it: the names it goes by (`booted`
     /// resolved) and its screen size now. `None`: no such device now (the link is saved as
     /// written, for when there is one).
@@ -74,6 +79,10 @@ impl Host for HostCameras {
 
     fn permission(&self) -> Result<Authorization, String> {
         sim_camera::tcc::status().map_err(|e| e.to_string())
+    }
+
+    fn advice(&self, status: Authorization) -> sim_camera::tcc::Advice {
+        sim_camera::tcc::host_advice(status)
     }
 
     fn source_device(&self, query: &str) -> Result<Option<SourceDevice>, String> {
@@ -354,11 +363,16 @@ fn sources(host: &dyn Host, kind: Option<&str>) -> Result<Value, String> {
     Ok(out)
 }
 
-/// The host's camera permission: its status, and the fix when it blocks a capture.
+/// The host's camera permission: its status, the fix when it blocks a capture, what the person
+/// can do about it (`action`: `none`, `ask`, `open-settings` or `reset-and-ask`) and the app macOS
+/// attributes it to (`responsible`: `name`, `bundle_id`, `path`, `is_self`; null when unknown).
 fn permission_json(host: &dyn Host) -> Value {
     match host.permission() {
-        Ok(status) => json!({"status": status.as_str(), "fix": status.fix()}),
-        Err(e) => json!({"status": "unknown", "fix": e}),
+        Ok(status) => {
+            let a = host.advice(status);
+            json!({"status": status.as_str(), "fix": a.fix, "action": a.action, "responsible": a.responsible})
+        }
+        Err(e) => json!({"status": "unknown", "fix": e, "action": "none", "responsible": null}),
     }
 }
 
@@ -443,7 +457,7 @@ fn resolve_source(host: &dyn Host, source: &str, target: &[&str]) -> Result<Reso
                 e => e.to_string(),
             })?;
             let status = host.permission()?;
-            if let Some(fix) = status.fix() {
+            if let Some(fix) = host.advice(status).fix {
                 return Err(format!("{} ({}) can't be captured: camera permission is {}: {fix}", camera.name, camera.id, status.as_str()));
             }
             Ok(Resolved { id: camera.source_id(), name: Some(camera.name.clone()) })
@@ -846,7 +860,7 @@ fn webcam_state(
         Some(Ok(c)) => {
             row["name"] = json!(c.name);
             if let Ok(status) = host.permission()
-                && let Some(fix) = status.fix()
+                && let Some(fix) = host.advice(status).fix
             {
                 *state = "permission missing";
                 row["fix"] = json!(fix);
@@ -1836,7 +1850,7 @@ mod tests {
         let f = Fixture::new("sources");
         let mut s = f.session();
         let all = run(&mut s, "camera_sources", json!({})).expect("sources");
-        assert_eq!(all["permission"], json!({"status": "authorized", "fix": null}));
+        assert_eq!(all["permission"], json!({"status": "authorized", "fix": null, "action": "none", "responsible": null}));
         let sources: Vec<&str> = all["sources"].as_array().expect("list").iter().map(|r| r["source"].as_str().expect("id")).collect();
         assert_eq!(sources[..3], ["webcam:FACETIME-1", "webcam:OBS-VCAM", "webcam:CAMO-1"]);
         assert!(sources.contains(&"pattern:testcard") && sources.contains(&"qr:hello"));
@@ -1852,6 +1866,10 @@ mod tests {
         let all = run(&mut s, "camera_sources", json!({})).expect("sources");
         assert_eq!(all["permission"]["status"], "not-determined");
         assert!(all["permission"]["fix"].as_str().expect("fix").contains("restart the simee server"));
+        assert_eq!(all["permission"]["action"], "none", "a process without a usage description can't ask");
+        *f.host.permission.lock().expect("p") = Authorization::Denied;
+        let all = run(&mut s, "camera_sources", json!({})).expect("sources");
+        assert_eq!(all["permission"]["action"], "open-settings");
     }
 
     #[test]
