@@ -445,7 +445,7 @@ static NSArray *SCReadCodes(CVPixelBufferRef pixels) {
     }
     return codes;
 }
-static void SCDetect(CVPixelBufferRef pixels, NSArray *targets) {
+static void SCDetect(CVPixelBufferRef pixels, NSArray *targets, int camera) {
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (!targets.count || now - SCLastDetect < 500000000ull || atomic_exchange(&SCDetecting, true)) return;
     SCLastDetect = now;
@@ -462,7 +462,8 @@ static void SCDetect(CVPixelBufferRef pixels, NSArray *targets) {
         }
         CVPixelBufferRelease(pixels);
         atomic_store(&SCDetecting, false);
-        if (!codes.count) return;
+        // Codes read from a camera the app has since flipped away from aren't the current camera's.
+        if (!codes.count || atomic_load(&SCActive) != camera) return;
         for (NSArray *t in targets) {
             AVCaptureMetadataOutput *output = t[0];
             SCOutputState *binding = SCOutput(output);
@@ -470,6 +471,7 @@ static void SCDetect(CVPixelBufferRef pixels, NSArray *targets) {
             dispatch_queue_t q = binding.queue;
             if (!delegate || !q) continue;
             dispatch_async(q, ^{
+                if (atomic_load(&SCActive) != camera) return;
                 [delegate captureOutput:output didOutputMetadataObjects:codes fromConnection:SCConnectionFor(output)];
             });
         }
@@ -533,8 +535,10 @@ static void SCDeliver(CVPixelBufferRef pixels) {
                     continue;
                 }
                 AVCaptureConnection *connection = SCConnectionFor(output);
+                int camera = SCReading;
                 dispatch_async(queue, ^{
-                    if (SCCurrent(s, generation) && binding.session == session)
+                    // A flip after the check above makes this the other camera's frame: drop it.
+                    if (SCCurrent(s, generation) && binding.session == session && atomic_load(&SCActive) == camera)
                         [delegate captureOutput:(AVCaptureVideoDataOutput *)output didOutputSampleBuffer:sample fromConnection:connection];
                     @synchronized(binding) {
                         binding.inFlight--;
@@ -549,7 +553,7 @@ static void SCDeliver(CVPixelBufferRef pixels) {
         }
     }
     if (previews) SCUpdatePreviews();
-    SCDetect(pixels, qr);
+    if (atomic_load(&SCActive) == SCReading) SCDetect(pixels, qr, SCReading);
 }
 
 // ---- The feed reader: one connection per process while any session runs ----
