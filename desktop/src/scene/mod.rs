@@ -1324,6 +1324,14 @@ fn poll_device(s: &State) {
 pub const SLIDER_W: f32 = 180.0;
 /// The hinge controls' inset from the stage's bottom-left corner, points.
 pub const HINGE_INSET: f32 = 8.0;
+/// The hinge controls' row: its height with its padding (22 + 2 × 5), and a gap above it.
+const HINGE_ROW: f32 = 32.0;
+
+/// The bottom inset of what else sits in the stage's bottom-left corner (the frame-time HUD): above
+/// the hinge controls when they are shown, else the corner's own inset.
+pub fn hud_bottom(s: &State) -> f32 {
+    if active(s).is_some() && track(s).is_some() { HINGE_INSET + HINGE_ROW + HINGE_INSET } else { HINGE_INSET }
+}
 
 /// The hinge controls over the stage's bottom-left corner while the 3D view shows a foldable: the
 /// open/closed toggle, the slider across the body's whole hinge range, and the angle with its

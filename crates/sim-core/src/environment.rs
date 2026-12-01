@@ -1,6 +1,6 @@
 //! Environment effects (#1378): how a device's screen looks to its user in a real setting. An
 //! environment is data: a sun at a time of day, a sky, light sources, weather, a glass coating and
-//! the device's pose over time. This module is the logic (no GPU, no I/O beyond [`Store`]); the
+//! the device's pose over time. This module is the logic (no GPU, no I/O: the device's saved file is `sim-api`'s `Store`); the
 //! desktop's 3D view (`desktop/src/scene/environment.rs`) packs a [`Resolved`] into uniforms and
 //! its shader draws the glass over the live screen.
 //!
@@ -22,7 +22,6 @@
 //! toward +x, so noon is 0° and 6:00 is +90°.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -839,11 +838,26 @@ impl Governor {
 
 /// The `q` quantile (0..1) of the values, nearest rank.
 pub fn percentile(values: impl Iterator<Item = f32>, q: f32) -> f32 {
-    let mut v: Vec<f32> = values.collect();
+    // A window is at most WINDOW values: sorted on the stack, so metering allocates nothing.
+    let mut buf = [0.0f32; WINDOW];
+    let mut n = 0;
+    let mut spill = Vec::new();
+    for v in values {
+        if n < WINDOW {
+            buf[n] = v;
+        } else {
+            if spill.is_empty() {
+                spill.extend_from_slice(&buf);
+            }
+            spill.push(v);
+        }
+        n += 1;
+    }
+    let v: &mut [f32] = if n > WINDOW { &mut spill } else { &mut buf[..n] };
     if v.is_empty() {
         return 0.0;
     }
-    v.sort_by(f32::total_cmp);
+    v.sort_unstable_by(f32::total_cmp);
     v[(((v.len() as f32) * q).ceil() as usize).clamp(1, v.len()) - 1]
 }
 
@@ -888,60 +902,6 @@ impl Report {
     /// "16.1 ms avg · p95 17.0 · 62 fps · medium".
     pub fn line(&self, quality: Quality) -> String {
         format!("{:.1} ms avg · p95 {:.1} · {:.0} fps · {}", self.avg_ms, self.p95_ms, self.fps, quality.as_str())
-    }
-}
-
-/// Where a device's settings are kept: `<dir>/<device>.json`, one file each, read by the desktop
-/// and written by the API.
-#[derive(Clone, Debug)]
-pub struct Store {
-    dir: PathBuf,
-}
-
-impl Store {
-    pub fn at(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into() }
-    }
-
-    /// The file for a device: its id must be plain (letters, digits and `_ - .`, no leading dot),
-    /// so no id leaves the directory.
-    pub fn file(&self, device: &str) -> Result<PathBuf, String> {
-        let ok = !device.is_empty()
-            && device.len() <= 128
-            && !device.starts_with('.')
-            && device.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-        if !ok {
-            return Err(format!("`{device}` is not a device id"));
-        }
-        Ok(self.dir.join(format!("{device}.json")))
-    }
-
-    pub fn read(&self, device: &str) -> Result<Option<Settings>, String> {
-        let path = self.file(device)?;
-        match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
-    }
-
-    /// Writes by renaming a temporary file over it, so a reader never sees half a file.
-    pub fn write(&self, device: &str, settings: &Settings) -> Result<(), String> {
-        let path = self.file(device)?;
-        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
-        let tmp = self.dir.join(format!(".{device}.{}.tmp", std::process::id()));
-        let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, json).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    /// When the device's file last changed, for a cheap poll.
-    pub fn modified(&self, device: &str) -> Option<std::time::SystemTime> {
-        std::fs::metadata(self.file(device).ok()?).and_then(|m| m.modified()).ok()
-    }
-
-    pub fn dir(&self) -> &Path {
-        &self.dir
     }
 }
 
@@ -1128,6 +1088,17 @@ mod tests {
     }
 
     #[test]
+    fn the_percentile_is_the_nearest_rank_at_any_length() {
+        assert_eq!(percentile(std::iter::empty(), 0.95), 0.0);
+        assert_eq!(percentile([5.0].into_iter(), 0.95), 5.0);
+        let ramp = |n: usize| (1..=n).map(|v| v as f32);
+        assert_eq!(percentile(ramp(20), 0.95), 19.0);
+        assert_eq!(percentile(ramp(WINDOW), 0.95), 57.0, "a full window sorts on the stack");
+        assert_eq!(percentile(ramp(WINDOW + 40), 0.95), 95.0, "a longer run still answers");
+        assert_eq!(percentile([3.0, 1.0, 2.0].into_iter(), 0.5), 2.0, "unsorted input");
+    }
+
+    #[test]
     fn frame_times_report_the_tail_and_the_budget() {
         let mut t = FrameTimes::default();
         assert!(t.report().is_none());
@@ -1149,26 +1120,6 @@ mod tests {
             t.push(8.0);
         }
         assert_eq!(t.report().expect("report").max_ms, 8.0);
-    }
-
-    #[test]
-    fn the_store_round_trips_and_keeps_ids_inside_its_directory() {
-        let dir = std::env::temp_dir().join(format!("simee-env-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::at(&dir);
-        assert_eq!(store.read("A1-B2"), Ok(None));
-        let s = Settings { name: "daylight".into(), time_of_day: Some(9.5), coating: Some(Coating::Matte), ..Settings::default() };
-        store.write("A1-B2", &s).expect("write");
-        assert_eq!(store.read("A1-B2"), Ok(Some(s.clone())));
-        assert!(store.modified("A1-B2").is_some());
-        let json = std::fs::read_to_string(dir.join("A1-B2.json")).expect("file");
-        assert!(json.contains("\"matte\"") && !json.contains("weather"), "{json}");
-        for bad in ["", "../x", "a/b", ".hidden", "a b"] {
-            assert!(store.file(bad).is_err(), "{bad}");
-        }
-        std::fs::write(dir.join("broken.json"), b"{").expect("write");
-        assert!(store.read("broken").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

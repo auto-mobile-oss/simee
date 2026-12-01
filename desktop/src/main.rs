@@ -2225,6 +2225,7 @@ static SCENES: &[Scene] = &[
     ("environment-coated", scene::environment::coated_scene),
     ("environment-rain", scene::environment::rain_scene),
     ("environment-low", scene::environment::low_scene),
+    ("environment-medium", scene::environment::medium_scene),
     ("environment-moving", scene::environment::moving_scene),
     // Direct sunlight (#1379): noon with the glint on the glass, golden hour and full cloud.
     ("sunlight-noon", scene::environment::sunlight_noon_scene),
@@ -3009,6 +3010,38 @@ mod tests {
         }
         assert_eq!(shown.presented("scene-3d").map(|p| p.0), media.presented("scene-3d").map(|p| p.0), "same slot");
         assert_eq!(shown.find("device-screen").is_some(), media.find("device-screen").is_some());
+    }
+
+    /// #1440: the environment's frame-time HUD and a foldable's hinge controls share the stage's
+    /// bottom-left corner: the HUD sits above the controls, and at the corner's own inset where
+    /// there are none.
+    #[test]
+    fn the_environment_hud_clears_the_hinge_controls() {
+        fn lit(scene: fn(&mut State)) -> impl Fn(&mut State) {
+            move |s| {
+                scene(s);
+                s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+                s.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
+            }
+        }
+        let mut s = init();
+        lit(fold_3d)(&mut s);
+        // `polled_runtime` takes a plain fn: build the runtime from the prepared state.
+        let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let (hud, hinge) = (hinge_el(&rt, scene::environment::HUD_KEY).target, hinge_el(&rt, "hinge-controls").target);
+        assert!(hud[1] + hud[3] <= hinge[1], "the HUD {hud:?} is above the hinge controls {hinge:?}");
+        assert_eq!(hud[0], hinge[0], "and in the same column");
+        let mut s = init();
+        lit(iphone_3d)(&mut s);
+        let rt = {
+            let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt
+        };
+        assert!(rt.find("hinge-controls").is_none() && rt.find(scene::environment::HUD_KEY).is_some());
     }
 
     /// One hinge path for every foldable (#154): the toggle and the slider set one target, and the
