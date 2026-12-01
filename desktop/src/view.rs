@@ -584,9 +584,9 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .min_h(0.0)
             .child(body)
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
-            .children(crate::hud::main_overlay(s))
+            .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
-            .children(crate::scene::hinge_controls(s))
+            .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
             // The dev overlays' readout (#190), over the opposite corner.
             .children(crate::overlays::readout(s)),
     );

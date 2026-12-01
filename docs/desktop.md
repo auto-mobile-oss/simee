@@ -81,6 +81,9 @@ pixel.
 It starts in a 3/4 view from the right and above. `SIMEE_SCENE_CAMERA` starts it in another
 saved view: `front`, `side` (edge on: thickness, keys, camera bump), `back` or `face`.
 
+`SIMEE_MEDIA=1` leaves the stage's overlays out (a foldable's hinge controls, the framerate HUD) for
+media captures; they're pinned over the stage, so the body stays where it was (#944).
+
 You move the camera with the pointer (#155):
 
 | Input | Does |

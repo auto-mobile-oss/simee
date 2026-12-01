@@ -275,6 +275,10 @@ pub struct State {
     /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
     /// ([`scene::Hinge`], #154).
     pub hinge: scene::Hinge,
+    /// `SIMEE_MEDIA=1`: a media capture, so the stage's overlays (a foldable's hinge controls, the
+    /// framerate HUD) are left out. They are pinned over the stage, so the layout doesn't change
+    /// (#944).
+    pub media: bool,
     /// The second device standing beside the selected one in the 3D view (a head unit showing
     /// the iPhone's CarPlay screen), when there is one ([`scene::Companion`]).
     pub companion: Option<scene::Companion>,
@@ -657,6 +661,7 @@ fn init() -> State {
         bezel: bezel::Bezel::default(),
         view3d,
         hinge: scene::Hinge::default(),
+        media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
         panes: panes::Panes::default(),
@@ -2419,6 +2424,23 @@ mod tests {
 
     fn hinge_target(rt: &Runtime<State>) -> f32 {
         rt.state.hinge.track.as_ref().map(scene::hinge::Track::target).expect("track")
+    }
+
+    /// A media capture (`SIMEE_MEDIA=1`) leaves the hinge controls out and the body where it was
+    /// (#944): the controls are pinned over the stage, so nothing else moves.
+    #[test]
+    fn media_capture_hides_the_hinge_controls_without_moving_the_body() {
+        let shown = runtime(duo_half_scene);
+        assert!(shown.find("hinge-slider").is_some(), "the controls show by default");
+        let media = runtime(|s| {
+            duo_half_scene(s);
+            s.media = true;
+        });
+        for key in ["hinge-slider", "hinge-toggle", "hinge-angle"] {
+            assert!(media.find(key).is_none(), "{key} hidden");
+        }
+        assert_eq!(shown.presented("scene-3d").map(|p| p.0), media.presented("scene-3d").map(|p| p.0), "same slot");
+        assert_eq!(shown.find("device-screen").is_some(), media.find("device-screen").is_some());
     }
 
     /// One hinge path for every foldable (#154): the toggle and the slider set one target, and the
