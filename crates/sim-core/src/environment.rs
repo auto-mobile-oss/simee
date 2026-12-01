@@ -593,6 +593,16 @@ impl Resolved {
         self.sun_dir = direction(self.sun_elevation, self.sun_azimuth);
     }
 
+    /// The sky in a word: the weather's, and for a clear one the cloud cover's (clear under 0.2,
+    /// overcast over 0.8, partly cloudy between).
+    pub fn sky_word(&self) -> &'static str {
+        match self.weather {
+            Weather::Clear if self.cloud_cover > 0.8 => "overcast",
+            Weather::Clear if self.cloud_cover >= 0.2 => "partly cloudy",
+            other => other.as_str(),
+        }
+    }
+
     /// A one-line statement of what this is, for the API's answer and the HUD.
     pub fn describe(&self) -> String {
         format!(
@@ -600,7 +610,7 @@ impl Resolved {
             self.name,
             self.time_of_day as u32,
             ((self.time_of_day.fract()) * 60.0) as u32,
-            self.weather.as_str(),
+            self.sky_word(),
             self.sun_elevation,
             self.sun_lux,
             self.coating.as_str()
@@ -1144,6 +1154,17 @@ mod tests {
         assert!(r.sun_lux > 50_000.0 && r.weather == Weather::Clear);
         assert_eq!(sunlight(|s| s.tilt = Some(40.0)).motion.pose(0.0).pitch, 40.0);
         assert_eq!(sunlight(|s| s.roll = Some(90.0)).motion.pose(0.0).roll, 90.0);
+    }
+
+    #[test]
+    fn the_sky_word_follows_cloud_cover_on_a_clear_day() {
+        let word = |c: f32| sunlight(|s| s.cloud_cover = Some(c)).sky_word();
+        assert_eq!([word(0.0), word(0.19)], ["clear"; 2]);
+        assert_eq!([word(0.2), word(0.5), word(0.8)], ["partly cloudy"; 3]);
+        assert_eq!([word(0.81), word(1.0)], ["overcast"; 2]);
+        assert!(sunlight(|s| s.cloud_cover = Some(0.5)).describe().contains("partly cloudy"));
+        // Rain keeps its own word whatever the cover.
+        assert_eq!(sunlight(|s| (s.weather, s.cloud_cover) = (Some(Weather::Rain), Some(0.5))).sky_word(), "rain");
     }
 
     #[test]
