@@ -19,7 +19,7 @@ use crate::overlay::{Insets, Rect};
 use crate::rotation::Rotation;
 
 /// The source of every row.
-pub const SOURCE: &str = "measured on booted simulators (Xcode 26.6; iOS 26.5, the iPhone 18 Pro on iOS 27.2, where the iPhone 17 reads the same as on 26.5): UIScreen._exclusionArea.rect and a full-screen root view's safeAreaInsets, portrait and landscape";
+pub const SOURCE: &str = "measured on booted simulators (Xcode 26.6; iOS 26.5, the iPhone 17 and iPhone 18 Pro on iOS 27.2): UIScreen._exclusionArea.rect and a full-screen root view's safeAreaInsets, portrait, and iPhone landscape-right; iPad landscape is the iPad Pro 11's reading, applied to every iPad";
 
 /// One device type's display as iOS reports it. Lengths are points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,8 +35,9 @@ pub struct IosDisplay {
     /// The sensor housing as the system keeps it out: left, top, width, height on the portrait
     /// screen.
     pub cutout: Option<(CutoutKind, Rect)>,
-    /// A full-screen app's safe area upright, and turned to landscape (either way round: the two
-    /// landscapes read the same on every row measured).
+    /// A full-screen app's safe area upright, and turned to landscape. Only landscape-right was
+    /// measured on iPhones (the other way is assumed symmetric); iPad rows carry the iPad Pro 11's
+    /// landscape reading.
     pub portrait: Insets,
     pub landscape: Insets,
 }
