@@ -37,7 +37,7 @@ use sim_core::tooling_policy::{Action, Class, Context, Decision, Lock, Pins, Pol
 use super::check::Package;
 use super::policy::{self, RENDERER_ID};
 use crate::params::{opt_bool, str_param};
-use crate::progress::{call_cancelled, call_progress, call_step};
+use crate::progress::{call_canceled, call_progress, call_step};
 
 /// How long `when: "idle"` waits by default, and the most it may be asked to.
 pub const DEFAULT_WAIT: Duration = Duration::from_secs(3600);
@@ -312,8 +312,8 @@ pub fn stage(h: &HostView, o: &StageOptions, candidates: &[(Package, Check)]) ->
         if !named && check.status != Status::Update {
             continue;
         }
-        if call_cancelled() {
-            results.push(result(&pkg.id, "cancelled", json!({"reason": "the call was cancelled before it started this package"})));
+        if call_canceled() {
+            results.push(result(&pkg.id, "canceled", json!({"reason": "the call was canceled before it started this package"})));
             continue;
         }
         n += 1;
@@ -356,7 +356,7 @@ fn stage_one(h: &HostView, confirm: bool, rules: &Rules, pkg: &Package, check: &
     let mut sdk = h.sdk.clone();
     let name = id.to_owned();
     sdk.hooks = emu_sdk::Hooks {
-        cancelled: Some(std::sync::Arc::new(call_cancelled)),
+        canceled: Some(std::sync::Arc::new(call_canceled)),
         progress: Some(std::sync::Arc::new(move |m| call_step("staging", step.0, step.1, format!("{name}: {m}")))),
     };
     match sdk.stage(d) {
@@ -366,8 +366,8 @@ fn stage_one(h: &HostView, confirm: bool, rules: &Rules, pkg: &Package, check: &
             json!({"revision": rev, "installed": pkg.revision.map(|r| r.to_string()), "dir": staged.dir, "bytes": staged.meta.bytes,
                    "next": format!("`tooling_apply` with items [\"{id}\"] switches it in")}),
         ),
-        Err(emu_sdk::Error::Cancelled) => {
-            result(id, "cancelled", json!({"reason": "cancelled while staging; a partial download is kept to resume", "revision": rev}))
+        Err(emu_sdk::Error::Canceled) => {
+            result(id, "canceled", json!({"reason": "canceled while staging; a partial download is kept to resume", "revision": rev}))
         }
         Err(e) => result(id, "failed", json!({"reason": e.to_string(), "revision": rev})),
     }
@@ -405,8 +405,8 @@ fn settle_use(h: &HostView, id: &str, t: Timing) -> Result<Use, Value> {
                 json!({"reason": format!("{why}, still after waiting {} s", t.wait.as_secs()), "in_use_by": by}),
             ));
         }
-        if call_cancelled() {
-            return Err(result(id, "cancelled", json!({"reason": format!("cancelled while waiting: {why}"), "in_use_by": by})));
+        if call_canceled() {
+            return Err(result(id, "canceled", json!({"reason": format!("canceled while waiting: {why}"), "in_use_by": by})));
         }
         call_progress(&format!("{id}: waiting for {} to stop", if let Use::Busy(b) = &u { b.join(", ") } else { String::new() }));
         std::thread::sleep(h.poll);
@@ -476,8 +476,8 @@ pub fn apply(h: &HostView, o: &ApplyOptions, renderer: Option<&(Package, Check)>
     let total = ids.len() as u64;
     let mut results = Vec::new();
     for (n, id) in ids.iter().enumerate() {
-        if call_cancelled() {
-            results.push(result(id, "cancelled", json!({"reason": "the call was cancelled before it started this package"})));
+        if call_canceled() {
+            results.push(result(id, "canceled", json!({"reason": "the call was canceled before it started this package"})));
             continue;
         }
         call_step("applying", n as u64, total, format!("{id}: checking"));
@@ -531,8 +531,8 @@ fn apply_one(h: &HostView, rules: &Rules, o: &ApplyOptions, inventory: &Value, i
         Ok(w) => w,
         Err(r) => return r,
     };
-    if call_cancelled() {
-        return result(id, "cancelled", json!({"reason": "cancelled before the switch"}));
+    if call_canceled() {
+        return result(id, "canceled", json!({"reason": "canceled before the switch"}));
     }
     let mut sdk = h.sdk.clone();
     sdk.history = h.state.join(super::registry::DIR).join("history.jsonl");
@@ -587,7 +587,7 @@ fn apply_renderer(h: &HostView, rules: &Rules, o: &ApplyOptions, check: Option<&
     sdk.history = h.state.join(super::registry::DIR).join("history.jsonl");
     let name = id.to_owned();
     sdk.hooks = emu_sdk::Hooks {
-        cancelled: Some(std::sync::Arc::new(call_cancelled)),
+        canceled: Some(std::sync::Arc::new(call_canceled)),
         progress: Some(std::sync::Arc::new(move |m| call_progress(&format!("{name}: {m}")))),
     };
     let from = pkg.revision.map(|r| r.to_string());
@@ -597,7 +597,7 @@ fn apply_renderer(h: &HostView, rules: &Rules, o: &ApplyOptions, check: Option<&
             "applied",
             json!({"from": from, "to": rev, "dir": i.dir, "by": who, "undo": "`tooling_rollback` with item \"simee-renderer\""}),
         ),
-        Err(emu_sdk::Error::Cancelled) => result(id, "cancelled", json!({"reason": "cancelled while fetching; nothing was switched"})),
+        Err(emu_sdk::Error::Canceled) => result(id, "canceled", json!({"reason": "canceled while fetching; nothing was switched"})),
         Err(e) => result(id, "failed", json!({"reason": e.to_string(), "revision": rev})),
     }
 }
@@ -645,7 +645,7 @@ pub fn rollback(h: &HostView, o: &RollbackOptions) -> Result<Value, String> {
     let sw = Switch { id, to: &to, timing: o.timing, confirm: o.confirm, what: &what };
     let r = match clear(h, &rules, &sw) {
         Err(r) => r,
-        Ok(who) if call_cancelled() => result(id, "cancelled", json!({"reason": "cancelled before the switch", "by": who})),
+        Ok(who) if call_canceled() => result(id, "canceled", json!({"reason": "canceled before the switch", "by": who})),
         Ok(who) if renderer => match sdk.rollback_renderer(who) {
             Ok((from, to)) => result(id, "rolled_back", json!({"from": from.map(|r| r.to_string()), "to": to.to_string(), "by": who})),
             Err(e) => result(id, "failed", json!({"reason": e.to_string()})),

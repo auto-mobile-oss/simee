@@ -31,7 +31,7 @@ pub struct Flow {
     #[serde(default)]
     pub started_ms: u64,
     /// The host's monotonic clock (`sim_hostclock::mono_ns`) when it started: the stamp a
-    /// recording places it with. Not serialised (the listings and HAR are unchanged), so 0 from
+    /// recording places it with. Not serialized (the listings and HAR are unchanged), so 0 from
     /// another process's proxy.
     #[serde(skip)]
     pub started_mono_ns: u64,
@@ -97,7 +97,7 @@ pub struct Flow {
     pub response_body: Option<Body>,
     /// How inspection saw it: `decrypted` (a request read inside an HTTPS tunnel), `plain` (a
     /// plain HTTP request), `pinned` (the app refused simee's certificate, so this host's tunnels
-    /// pass through undecrypted from then on) or `passthrough` (tunnelled undecrypted;
+    /// pass through undecrypted from then on) or `passthrough` (tunneled undecrypted;
     /// `inspect_note` says why). Absent while inspection is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inspect: Option<String>,
@@ -627,7 +627,7 @@ impl Proxy {
         self.shared.live.lock().map_or(0, |l| l.len())
     }
 
-    /// Hosts that refused simee's certificate while inspection was on (tunnelled since).
+    /// Hosts that refused simee's certificate while inspection was on (tunneled since).
     pub fn pinned(&self) -> Vec<String> {
         #[cfg(feature = "inspect")]
         if let Some(i) = self.shared.inspector() {
@@ -1809,7 +1809,7 @@ mod tests {
 
     /// The observer is told of a completed flow with the host's monotonic stamp of its start (taken
     /// around the request, within 5 ms), only while it wants flows, and the stamp stays out of the
-    /// serialised flow (`network_flows`, HAR).
+    /// serialized flow (`network_flows`, HAR).
     #[test]
     fn an_observer_sees_each_completed_flow_with_its_monotonic_start() {
         let origin = TcpListener::bind("127.0.0.1:0").expect("origin");

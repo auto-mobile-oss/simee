@@ -269,7 +269,7 @@ mod tests {
     use sim_core::body::Part;
 
     const SLOT: (f32, f32) = (600.0, 800.0);
-    /// The test screen: 100 x 200 mm centred on the origin, its face at z = 0.
+    /// The test screen: 100 x 200 mm centered on the origin, its face at z = 0.
     const RECT: [f32; 4] = [-50.0, 50.0, -100.0, 100.0];
 
     /// A quad of `role` at `z` over `rect` (two triangles, normals toward +z, UVs as the body's
@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn the_corners_and_the_centre_map_exactly_face_on() {
+    fn the_corners_and_the_center_map_exactly_face_on() {
         let (pick, vp) = scene(screen_mesh(), Face::Front, 0, 0.0, 0.0);
         let eps = 0.01;
         for ([x, y], want) in [

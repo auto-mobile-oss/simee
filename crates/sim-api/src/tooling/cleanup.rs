@@ -32,7 +32,7 @@ use sim_core::tooling_policy::{Action, Class};
 use super::change::{HostView, Rules};
 use super::policy::RENDERER_ID;
 use crate::params::{opt_bool, str_param};
-use crate::progress::{call_cancelled, call_step};
+use crate::progress::{call_canceled, call_step};
 
 /// How old a partial download or an unapplied stage must be to be offered, unless `older_than_days`
 /// says otherwise.
@@ -592,8 +592,8 @@ fn run(v: &CleanView, rules: &Rules, o: &Options, picked: &[&Candidate], fresh: 
     let total = picked.len() as u64;
     let mut out = Vec::new();
     for (n, c) in picked.iter().enumerate() {
-        if call_cancelled() {
-            out.push(result(c, "cancelled", json!({"reason": "the call was cancelled before it got to this one"})));
+        if call_canceled() {
+            out.push(result(c, "canceled", json!({"reason": "the call was canceled before it got to this one"})));
             continue;
         }
         call_step("cleaning", n as u64, total, format!("{}: checking", c.id));
@@ -658,8 +658,8 @@ fn run_one(v: &CleanView, rules: &Rules, o: &Options, c: &Candidate, fresh: &std
             json!({"reason": "deleting a device that isn't named in `devices` is a bulk delete: it needs `confirm_all_devices: true` on top", "would": "delete the device"}),
         );
     }
-    if call_cancelled() {
-        return result(c, "cancelled", json!({"reason": "cancelled before it was touched"}));
+    if call_canceled() {
+        return result(c, "canceled", json!({"reason": "canceled before it was touched"}));
     }
     match c.step {
         Step::Compact => {

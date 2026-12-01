@@ -8,7 +8,7 @@ use rune::{Color, TextStyle, oklch};
 
 thread_local! {
     /// Whether this view is dark: set once per build of the view (`view`, from the reader's
-    /// choice or the system's), read by every colour below.
+    /// choice or the system's), read by every color below.
     static DARK: Cell<bool> = const { Cell::new(false) };
 }
 

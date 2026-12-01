@@ -273,7 +273,7 @@ screen on the phone may stay manual. Two mechanisms:
    - `emu -debug-boot` (`emu_avd::debug_boot`): for that boot only, emu appends a second ramdisk
      archive (legacy LZ4, after the image's own) with `force_debuggable`, AOSP's `adb_debug.prop`
      (`ro.debuggable=1`, `ro.adb.secure=0`) and `userdebug_plat_sepolicy.cil`, and tells the guest
-     `androidboot.verifiedbootstate=orange` (init honours the debug ramdisk only on an unlocked
+     `androidboot.verifiedbootstate=orange` (init honors the debug ramdisk only on an unlocked
      device). The policy is the `plat_sepolicy.cil` of the `google_apis` (userdebug) image of the
      same API level and ABI, read out of its `system.img` (GPT, the super partition's metadata,
      then ext4: `emu_ext4::read`) with no mount and no host tools. No such image: `emu` refuses
@@ -394,9 +394,9 @@ is said once per server process, not on every boot.
 
 Device checks still owed (no device was available to the lanes that built this): a booted visionOS
 and iPhone simulator pair linked, one serving on a port and the other reaching `127.0.0.1:<port>`;
-an Android XR headset and a phone with a forward, the phone dialling `10.0.2.2:<host port>`, then
+an Android XR headset and a phone with a forward, the phone dialing `10.0.2.2:<host port>`, then
 a reboot of the headset (and a restart of the adb server): `link_status` active again with no
-`link` call and the phone still dialling the same `10.0.2.2:<saved host port>`.
+`link` call and the phone still dialing the same `10.0.2.2:<saved host port>`.
 
 ### A shared virtual network (`network`)
 
@@ -502,7 +502,7 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
   companion is resolved first, so one that doesn't exist fails before anything is created. `plan`
   runs inside `link`, after the create: the new device's form factor is known only then (a
   `create` may leave it to the device type or system image). If `link` fails, the new device is
-  deleted again, as a cancelled `create` already is, and the error says so. The result is the
+  deleted again, as a canceled `create` already is, and the error says so. The result is the
   device with its `link`. Not yet: the new device and its companion are not admitted as one
   group (below).
 - `boot {device, companions?: bool}` (built, #1190): `true` boots the device and every device it is
@@ -592,7 +592,7 @@ A linked group is one unit:
 
 ## Testing
 
-Per the owner's rule of 2026-11-28, lanes cover behaviour with fakes and the harness, merge on
+Per the owner's rule of 2026-11-28, lanes cover behavior with fakes and the harness, merge on
 green, and list the device checks that run on main afterwards.
 
 With fakes, in each PR:

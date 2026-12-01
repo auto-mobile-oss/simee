@@ -101,7 +101,7 @@ static uint32_t StripSeq(CVPixelBufferRef pixels) {
     [super viewDidLayoutSubviews];
     _preview.frame = self.view.bounds;
     CGRect b = self.view.bounds;
-    // Kept inside the bottom fifth of the screen, below the camera bench's centre box (the middle 60%
+    // Kept inside the bottom fifth of the screen, below the camera bench's center box (the middle 60%
     // of each axis, where its --point must fall), so the label never darkens a pixel the bench reads.
     CGFloat top = b.size.height * 0.8 + 2;
     _status.frame = CGRectMake(12, top, b.size.width - 24, b.size.height - self.view.safeAreaInsets.bottom - top - 2);

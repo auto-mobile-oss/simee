@@ -76,7 +76,7 @@ struct Timebase {
 }
 
 unsafe extern "C" {
-    // libc's bindings are deprecated in favour of the mach2 crate; these two calls aren't worth it.
+    // libc's bindings are deprecated in favor of the mach2 crate; these two calls aren't worth it.
     fn mach_timebase_info(info: *mut Timebase) -> i32;
     fn mach_absolute_time() -> u64;
 }
@@ -113,7 +113,7 @@ pub fn usage(pid: i32) -> Option<Usage> {
     // fills; the kernel writes at most that many bytes. libc types the buffer as
     // `*mut rusage_info_t` (itself a pointer).
     if unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, v6.as_mut_ptr().cast()) } == 0 {
-        // SAFETY: zero-initialised and filled by a successful call; every field is a plain integer.
+        // SAFETY: zero-initialized and filled by a successful call; every field is a plain integer.
         let v6 = unsafe { v6.assume_init() };
         return Some(Usage { energy_nj: Some(v6.energy_nj), ..from_v4(&v6.v4) });
     }
@@ -123,7 +123,7 @@ pub fn usage(pid: i32) -> Option<Usage> {
     if rc != 0 {
         return None;
     }
-    // SAFETY: zero-initialised and filled by a successful call; every field is a plain integer.
+    // SAFETY: zero-initialized and filled by a successful call; every field is a plain integer.
     Some(from_v4(&unsafe { info.assume_init() }))
 }
 
@@ -440,7 +440,7 @@ pub fn park_signal(pid: i32, signal: sim_core::park::Signal) -> Result<(), sim_c
     })
 }
 
-/// Sends `signal` to `pid` (`kill(2)`; 0 checks that it may be signalled).
+/// Sends `signal` to `pid` (`kill(2)`; 0 checks that it may be signaled).
 pub fn signal(pid: i32, signal: i32) -> std::io::Result<()> {
     // SAFETY: kill(2) takes plain integers and has no memory effects on this process.
     if unsafe { libc::kill(pid, signal) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
@@ -736,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spawned_child_task_path_and_tree_are_read_and_it_can_be_signalled() {
+    fn a_spawned_child_task_path_and_tree_are_read_and_it_can_be_signaled() {
         let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn().expect("sleep");
         let pid = child.id() as i32;
         let me = std::process::id() as i32;

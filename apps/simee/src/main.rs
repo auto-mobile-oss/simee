@@ -515,7 +515,7 @@ enum Cmd {
         #[arg(long)]
         orientation: Option<String>,
     },
-    /// Android XR: recenter, rotate X Y Z (radians), move DX DY DZ (metres), options day|night
+    /// Android XR: recenter, rotate X Y Z (radians), move DX DY DZ (meters), options day|night
     /// PASSTHROUGH (0-1), input mouse|hand|eye, viewport pan|zoom|rotate, pointer X Y \[PHASE\].
     Xr {
         device: String,
@@ -523,7 +523,7 @@ enum Cmd {
         command: Vec<String>,
     },
     /// Apple Vision Pro: gaze X Y, pinch X Y \[click|down|move|up\] (the screenshot's pixels),
-    /// look YAW PITCH (degrees: positive turns left and looks up), move DX DY DZ (metres: right,
+    /// look YAW PITCH (degrees: positive turns left and looks up), move DX DY DZ (meters: right,
     /// up, back), recenter. Prints the head: yaw, pitch and position.
     Vision(VisionArgs),
     /// Touch the touchpad beside the screen (Android XR display glasses), in touchpad units: X Y
@@ -998,7 +998,7 @@ fn with_std_streams<R>(f: impl FnOnce(&mut dyn Write, &mut dyn Write) -> R) -> R
 }
 
 /// `simee mcp` on SIGINT or SIGTERM: the servers stop taking tool calls (each is answered
-/// `cancelled: server shutting down`), the calls in flight stop at their next safe point and get up
+/// `canceled: server shutting down`), the calls in flight stop at their next safe point and get up
 /// to `sim_mcp::drain::DRAIN`, the streams stop with their WHIP DELETE, and the process exits with 130 or
 /// 143 (a second signal exits at once). The transports answer until then, so every reply reaches
 /// the client first.
@@ -2202,7 +2202,7 @@ fn number(v: &Value) -> f64 {
 }
 
 /// `list` without `--json`: devices grouped under their runtime, as `simctl list` prints them, each
-/// labelled with its sub-platform and form factor.
+/// labeled with its sub-platform and form factor.
 fn list_text(devices: &[DeviceInfo]) -> String {
     let mut out = String::new();
     let mut runtime = "";

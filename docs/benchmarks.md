@@ -1150,7 +1150,7 @@ encoded through the real loop, 10 s per run, medians of 3 rounds, defaults (Cons
 4 Mbit/s average, IDR every 2 s), OpenH264 built with `nasm`, 2026-11-27. Host: a Linux VM,
 Intel Xeon @ 2.20 GHz, 4 vCPUs, 3.8 GB, Ubuntu 22.04, kernel 6.1.189. Reproduce:
 `scripts/bench/encode-linux.sh` (`OPENH264_NO_ASM=1` for the no-`nasm` row). Latency includes the
-colour conversion and scaling. The method, PSNR, bitrate and IDR sizes, and what the numbers say
+color conversion and scaling. The method, PSNR, bitrate and IDR sizes, and what the numbers say
 are in [streaming.md](streaming.md#encode-cost-on-linux). Synthetic screens, so a real device's
 bitrate will differ; this VM's numbers are not comparable with the Apple M3 Max rows above, and
 aarch64 speed is not measured.
@@ -1415,7 +1415,7 @@ Claims that would belong in the README once someone runs them:
   (its load sits at 1.9 to 2.2 on 4 CPUs after the settle step against the gate's 0.5 per CPU), so
   the workflow runs with `--no-quiet-gate` and `summarize.py check` calls every run not
   publishable. The latest run (2026-11-30, AMD EPYC 7763 runner, 5 rounds, run 46449233445) is an
-  artifact and a regression signal only, labelled "GitHub runner": 34.6 s cold and 18.1 s warm to
+  artifact and a regression signal only, labeled "GitHub runner": 34.6 s cold and 18.1 s warm to
   `sys.boot_completed`, 2204 MB PSS, 5.8% of one core idle. For a comparison against the stock
   emulator that does enter a table, see "Android: software mode on KVM". The nightly history is on
   the `bench-data` branch (docs/research/linux-kvm-bench.md).

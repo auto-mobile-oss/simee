@@ -1,7 +1,7 @@
 # Idle vsync on Android guests (#198)
 
 Whether an idle API 36 guest gets cheaper with a second, low-rate display mode plus
-SurfaceFlinger's idle timer, or with SurfaceFlinger honouring the composer's present fences. A
+SurfaceFlinger's idle timer, or with SurfaceFlinger honoring the composer's present fences. A
 measured spike on Apple silicon (Hypervisor.framework), 2026-11-29. Summary: **no**. The image's
 composer offers one display mode, emu has no way to set the properties at boot, and an idle
 HVF guest's vsync costs about 0.01 of a host core, below this host's noise.
@@ -13,7 +13,7 @@ on `vendor.img`) runs its own `_vsync_thread` at `ro.boot.qemu.vsync` Hz. emu se
 boot from `hw.lcd.vsync` (`apps/emu/src/instance.rs`, `androidboot.qemu.vsync`). The vendor
 `build.prop` sets `debug.sf.vsync_reactor_ignore_present_fences=true`.
 
-## Does the guest honour a second mode or the idle timer?
+## Does the guest honor a second mode or the idle timer?
 
 No second mode, from both the image and the running guest:
 
@@ -94,7 +94,7 @@ completion to shutdown was 1173 exits/s. It mixes five framework restarts, twelv
 
 Interaction, from the same process (with the idle timer set, since it couldn't be unset):
 
-| | Default fences (ignored) | Fences honoured (C) |
+| | Default fences (ignored) | Fences honored (C) |
 | --- | --- | --- |
 | Tap to first changed frame, median of 30 taps (3 rounds) | 31.6, 31.5, 30.1 ms | 30.9, 30.8, 36.9 ms |
 | Kernel event to SurfaceFlinger present, median | 26.5, 26.3, 25.6 ms | 26.6, 26.4, 33.2 ms |

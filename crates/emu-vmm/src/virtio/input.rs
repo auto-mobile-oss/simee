@@ -946,7 +946,7 @@ mod tests {
     /// Issue #93: on API 30 the screen's probe failed (`virtio_input: probe of virtio1 failed
     /// with error -12`: 65535 slots from the tracking id's max, a 5 MiB event buffer), so the
     /// guest had no touch screen, its configuration said `notouch` and every accessibility
-    /// gesture was cancelled. Stock 37.2.13 on the same API 30 image: slots 0..=10, so its
+    /// gesture was canceled. Stock 37.2.13 on the same API 30 image: slots 0..=10, so its
     /// tracking id max is 11; every kernel gets stock's 11 slots and a small buffer.
     #[test]
     fn every_guest_kernel_gets_the_screens_eleven_slots() {

@@ -47,7 +47,7 @@ impl Ground {
     }
 }
 
-/// The icon's layout in a 100-unit box: body half-width, the stone's centre and scale.
+/// The icon's layout in a 100-unit box: body half-width, the stone's center and scale.
 const BODY: f32 = 40.23;
 const STONE_AT: [f32; 2] = [50.0, 51.0];
 const STONE_SCALE: f32 = 35.0;
@@ -86,7 +86,7 @@ fn polygons(facets: &[Facet], seam: f32) -> String {
         let pts: Vec<String> = f.points.iter().map(|p| format!("{},{}", num(p[0]), num(p[1]))).collect();
         let fill = rgb_hex(f.rgba);
         if f.rgba[3] == 255 {
-            // An outline in the facet's own colour closes the hairline browsers leave between
+            // An outline in the facet's own color closes the hairline browsers leave between
             // two antialiased fills.
             out += &format!(
                 "<polygon points=\"{}\" fill=\"{fill}\" stroke=\"{fill}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/>\n",
@@ -172,9 +172,9 @@ pub fn icon_rgba(size: u32, ground: &Ground) -> Vec<u8> {
     let mut c = Canvas::new(size);
     let body: Vec<[f32; 2]> = squircle(256).iter().map(|p| [p[0] * k, p[1] * k]).collect();
     let (x0, w) = ((50.0 - BODY) * k, 2.0 * BODY * k);
-    let centre = [x0 + GLOW[0] * w, x0 + GLOW[1] * w];
+    let center = [x0 + GLOW[0] * w, x0 + GLOW[1] * w];
     c.fill_with(&body, |x, y| {
-        let rgb = ground.at((x - centre[0]).hypot(y - centre[1]) / (GLOW[2] * w));
+        let rgb = ground.at((x - center[0]).hypot(y - center[1]) / (GLOW[2] * w));
         // The sheen: white at 14% at the top, gone by the middle.
         let sheen = (0.14 * (1.0 - (y - x0) / (0.5 * w))).clamp(0.0, 0.14);
         let lit: [u8; 3] = std::array::from_fn(|i| (f32::from(rgb[i]) + (255.0 - f32::from(rgb[i])) * sheen).round() as u8);
@@ -492,7 +492,7 @@ mod tests {
         let rgba = match info.color_type {
             png::ColorType::Rgba => buf,
             png::ColorType::Rgb => buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-            other => panic!("unexpected PNG colour type {other:?}"),
+            other => panic!("unexpected PNG color type {other:?}"),
         };
         (info.width, rgba)
     }

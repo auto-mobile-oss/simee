@@ -175,7 +175,7 @@ What the first real run (v1.19.2, Linux amd64) settled:
 ### Input over a data channel (#271)
 
 `Publisher::connect_with_input(config, InputSession::new(sink, InputConfig::default()), on_event)`
-adds a reliable, ordered data channel labelled `simee-input` to the offer (an `m=application`
+adds a reliable, ordered data channel labeled `simee-input` to the offer (an `m=application`
 section beside the video); a peer that opens a channel with that label itself is accepted too.
 Plain `connect` offers no channel. The channel's messages go to an `InputSession` on the
 publisher's thread, which hands validated events to an `InputSink` (`fn input(&mut self, &InputEvent)
@@ -242,7 +242,7 @@ stops (or the session is dropped), `InputSession::release_all` sends `cancel` fo
 still down and `up` for every held key and button, so a viewer that vanishes mid-gesture leaves
 nothing stuck. `text` reaches the sink raw: a sink must never pass it to a shell.
 
-**Coordinates.** A point is normalised to the stream frame and carries the size the viewer saw, so
+**Coordinates.** A point is normalized to the stream frame and carries the size the viewer saw, so
 the encoder's downscale (the longest side capped, e.g. at 1280: an iPhone's 1179x2556 is streamed
 as 590x1280) and the size the page shows the video at don't matter. `DisplayMap::new(w, h)` (the
 device's framebuffer size) maps it: `to_device(&point)` is the device pixel, clamped inside the
@@ -309,7 +309,7 @@ description and stores NAL units behind 4-byte lengths; each keyframe's paramete
 and every IDR goes out as `SPS PPS [SEI] IDR` with start codes. A new input size (a rotation)
 makes a new session, which starts with an IDR.
 
-**Inputs, with no colour conversion on the CPU.** iOS: the framebuffer `IOSurface` itself,
+**Inputs, with no color conversion on the CPU.** iOS: the framebuffer `IOSurface` itself,
 wrapped as a `CVPixelBuffer` (`CVPixelBufferCreateWithIOSurface`, rewrapped only when the surface
 changes); VideoToolbox converts BGRA to YUV on the GPU/media engine. Android: emu's frames come
 through the shared ring (`shm`), a reader thread keeps only the newest, and the encoder takes it
@@ -410,9 +410,9 @@ for again.
   target can be, so an absurd request never fails the stream. The encoder starts with its
   ceiling equal to the starting target (the Rust wrapper can't set it earlier), so the first
   picture is held to it; the real ceiling is set right after.
-- *Colour.* The frames arrive as 32-bit RGBA or BGRA (emu's ring is RGBA) and are converted to
+- *Color.* The frames arrive as 32-bit RGBA or BGRA (emu's ring is RGBA) and are converted to
   I420 in `i420.rs`: BT.709, limited range, each chroma sample the mean of its 2x2 block, and the
-  SPS says so (VUI colour description), which is what a browser assumes for HD video anyway.
+  SPS says so (VUI color description), which is what a browser assumes for HD video anyway.
   `max_size` is a box-filter downscale (up to 4x4 taps per output pixel) done on the RGB first; a
   frame at most one pixel larger than the even output size is cropped instead. The buffers are
   reused between pictures, so a steady stream allocates nothing per frame.
@@ -432,12 +432,12 @@ reader as macOS (`android_frames.rs`, shared: a thread keeps the newest frame of
 the capture instant), with the picture being that frame itself, RGBA, no copy. It works against
 a running AVD, including software mode on Linux.
 
-**Choosing it.** Options, from the licence and build requirements (checked 2026-11-27) and, where
+**Choosing it.** Options, from the license and build requirements (checked 2026-11-27) and, where
 noted, from running them here:
 
-| Option | Licence | Build and run | Verdict |
+| Option | License | Build and run | Verdict |
 | --- | --- | --- | --- |
-| `openh264` crate 0.9.10, `source` feature (OpenH264 as `openh264-sys2` 0.9.10 vendors it) | BSD-2-Clause | `cc` compiles the C++, `nasm` optional; no run-time dependency; builds on x86_64 and aarch64 Linux | **Chosen.** The wrapper has no runtime bitrate API (one `unsafe` call), and building from source means Cisco's patent-licence coverage of its own binaries doesn't apply: see the note below. |
+| `openh264` crate 0.9.10, `source` feature (OpenH264 as `openh264-sys2` 0.9.10 vendors it) | BSD-2-Clause | `cc` compiles the C++, `nasm` optional; no run-time dependency; builds on x86_64 and aarch64 Linux | **Chosen.** The wrapper has no runtime bitrate API (one `unsafe` call), and building from source means Cisco's patent-license coverage of its own binaries doesn't apply: see the note below. |
 | `openh264` crate, `libloading` feature | BSD-2-Clause | Loads Cisco's prebuilt `libopenh264.so`, which has to be downloaded at install time; pure Rust build | Keeps Cisco's patent coverage and needs no C++ compiler, but every user and every CI run needs the library. A follow-up, as another feature with the same `OpenH264Encoder`. |
 | `rusty_h264-encoder` 0.17.4 (pure Rust, `forbid(unsafe)`) | BSD-2-Clause | Cargo only | Five months old, rate control is average bitrate with no runtime retarget in its API. One run here, same converted frames through `encode_planes`, 4 Mbit/s, 30 fps: 83 ms per full-size frame on its `Fast` preset and 151 ms on `Balanced`, against 21 ms for OpenH264 (576x1280: 31 and 61 ms against 15). Worth re-checking as it matures; it would remove the C++ build and the `unsafe`. |
 | x264 (`x264` crate or a `dlopen` of `libx264`) | GPL-2.0 | System library | A GPL encoder in an MIT workspace; and it is a system package. Not chosen. |
@@ -511,14 +511,14 @@ The tablet and iPad rows are not measured yet.
 ### Encode cost on Linux
 
 `scripts/bench/encode-linux.sh` (the `linux_bench` example): no device and no emulator, so it
-runs on any Linux host. A synthetic app drawer (wallpaper gradient, a grid of coloured icons with
+runs on any Linux host. A synthetic app drawer (wallpaper gradient, a grid of colored icons with
 text-like labels, scrolled 24 px per picture and back) is rendered up front at 1080x2400 and
 presented at 60 fps; the real encode loop encodes it at the cap for 10 s; medians of 3 rounds;
 the encoder's defaults (Constrained Baseline, 4 Mbit/s average, 8 Mbit/s ceiling, IDR every
 2 s), OpenH264 built with `nasm`, 2026-11-27. Host: a Linux VM, Intel Xeon @ 2.20 GHz, 4 vCPUs,
 3.8 GB, Ubuntu 22.04, kernel 6.1.189, rustc 1.99.1, load about 0.8 (the encoder runs on one
 thread; its process had 3 other vCPUs to itself). Encode latency is from handing the picture to
-the encoder until the access unit is out, and includes the colour conversion and scaling; PSNR is
+the encoder until the access unit is out, and includes the color conversion and scaling; PSNR is
 of the luma of the decoded stream against the frame the encoder was given. The screens are
 synthetic: a real device's frames will differ in how much they change, and the bitrate and PSNR
 follow that, though the time per picture mostly doesn't.
@@ -527,7 +527,7 @@ follow that, though the time per picture mostly doesn't.
 | --- | --- | --- | --- | --- |
 | Encoded, fps | 28.8 | 28.4 | 29.8 | 58.7 |
 | Encode latency p50 / p95, ms | 26.1 / 40.9 | 36.5 / 41.8 | 22.4 / 25.9 | 14.2 / 15.5 |
-| Colour conversion (and scaling) alone p50, ms | 5.1 | 5.1 | 6.6 | 6.6 |
+| Color conversion (and scaling) alone p50, ms | 5.1 | 5.1 | 6.6 | 6.6 |
 | Process CPU, % of a core | 82 | 99 | 68 | 86 |
 | Luma PSNR, dB | 45.2 | 44.9 | 42.6 | 39.5 |
 | Output, kbit/s | 2190 | 1638 | 3830 | 3901 |
@@ -542,7 +542,7 @@ it), Intel Xeon @ 2.20 GHz, 4 vCPUs, 7.8 GB, Ubuntu 22.04, kernel 6.1.189, OpenH
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Encoded, fps | 27.3 | 24.2 | 29.7 | 58.0 | 23.4 | 23.4 | 29.9 | 50.7 |
 | Encode latency p50 / p95, ms | 32.0 / 51.8 | 42.9 / 48.6 | 24.2 / 34.0 | 16.3 / 18.2 | 40.2 / 52.2 | 40.7 / 52.3 | 21.7 / 29.7 | 18.6 / 25.1 |
-| Colour conversion (and scaling) alone p50, ms | 6.0 | 6.1 | 6.7 | 6.7 | 9.2 | 9.1 | 9.6 | 9.8 |
+| Color conversion (and scaling) alone p50, ms | 6.0 | 6.1 | 6.7 | 6.7 | 9.2 | 9.1 | 9.6 | 9.8 |
 | Process CPU, % of a core | 96 | 99 | 76 | 97 | 100 | 100 | 68 | 100 |
 | Luma PSNR, dB | 45.2 | 44.9 | 42.6 | 39.5 | 48.5 | 48.3 | 47.6 | 47.5 |
 | Output, kbit/s | 2006 | 1417 | 3749 | 3883 | 1021 | 995 | 818 | 929 |
@@ -583,15 +583,15 @@ size change, and every access unit decoded with `VTDecompressionSession`. `tests
 same on a real device's frames (`SIMEE_E2E_UDID=<udid>` or `SIMEE_E2E_AVD=<avd>`), with the SPS
 read by `simee-rtc`'s parser.
 
-On Linux, `cargo test -p simee-encode` runs the colour conversion and scaling (`src/i420.rs`:
-BT.709 primaries, 2x2 chroma means, odd and padded frames, a downscale, flat colours through
+On Linux, `cargo test -p simee-encode` runs the color conversion and scaling (`src/i420.rs`:
+BT.709 primaries, 2x2 chroma means, odd and padded frames, a downscale, flat colors through
 every tap count, reused buffers), the display-socket reader against a fake display (a frame taken
 once, the newest of several, the count of those it skipped, a closed connection), and the
 Annex B parameter-set cache. With `--features openh264`, `tests/openh264.rs` encodes synthetic
 screens and decodes every access unit with OpenH264's decoder: Constrained Baseline and Main
 (`profile-level-id` read by `simee-rtc`'s parser), forced and periodic IDRs each with SPS and PPS
 in front and none on P frames, `max_size` and odd sizes, a rotation (new session, new SPS, IDR),
-BGRA and RGBA giving identical streams, BT.709 colours after a lossy round trip, `set_bitrate`
+BGRA and RGBA giving identical streams, BT.709 colors after a lossy round trip, `set_bitrate`
 up and down (bytes per picture 1235, 13627 and 413 at 200 kbit/s, 3 Mbit/s and 200 kbit/s again
 on noise; with the `SetOption` call removed the second figure is 822 and the test fails), a
 picture the rate control skips, the refusals (hardware required, over 3840x2160, a short buffer,
@@ -744,7 +744,7 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
 ```
 
 - **The synthetic device** (`display.rs`) is an emulator's display socket (the `sim_core::stream`
-  protocol) serving a 360x640 screen the test controls: a flat colour that can change (one frame),
+  protocol) serving a 360x640 screen the test controls: a flat color that can change (one frame),
   a bar that can animate (a frame every 1/30 s), or stillness. The stream reads it with the same
   `AndroidSource` a real Android device uses and the same encode loop `stream_start` runs
   (`publish.rs`: pacing with a 500 ms heartbeat, PLI to an IDR, bandwidth estimates to the encoder),
@@ -771,7 +771,7 @@ FakeDisplay (display.sock) -> AndroidSource -> OpenH264 / VideoToolbox -> Publis
 | --- | --- |
 | `the_first_frame_decodes_at_the_streams_size_and_frames_keep_advancing` | The first decoded frame inside a 10 s budget; the video element and `inbound-rtp` both report the stream's 360x640; `totalVideoFrames` rises by 30 while a 30 fps device animates, with no freeze of 5 s or more, no corrupted frames, a keyframe decoded and under 2% of packets lost |
 | `a_change_on_the_device_reaches_the_pixels_the_browser_shows` | A still blue screen is blue in the canvas sample; the device draws orange everywhere and the sample turns orange within 5 s (116 ms on the first run), and blue again |
-| `a_late_joiner_on_a_still_screen_decodes_a_keyframe` | After 3 s of heartbeats only, a second viewer decodes its first frame inside the budget, on an IDR encoded after it asked to join, at the stream's size and showing the screen's colour |
+| `a_late_joiner_on_a_still_screen_decodes_a_keyframe` | After 3 s of heartbeats only, a second viewer decodes its first frame inside the budget, on an IDR encoded after it asked to join, at the stream's size and showing the screen's color |
 | `the_stages_from_start_to_first_decoded_frame_are_in_order_and_inside_the_budget` | Five runs (`SIMEE_WHEP_RUNS`) of requested, first encoded frame, WHIP connected, WHEP connected, first decoded frame (the first three are `stream_status`'s own stage names): in order, p95 of the total inside the budget; p50, p95 and max per stage |
 | `a_stalled_stream_is_seen_as_frozen_while_the_device_animates_and_a_reconnect_recovers` | The publisher drops its access units (a stalled network) while the device keeps animating: the frame counter stands still for 1.5 s and is reported frozen; with the stall over, a new WHEP session (what a player does on a freeze) decodes again and keeps advancing |
 
@@ -819,7 +819,7 @@ Chrome 158, OpenH264 on the dev profile, 2026-11-29, a host not held quiet, so t
 observations and not [benchmarks](benchmarks.md) rows):
 
 - The decoded stream is 360x640 at 28 to 30 fps with no packets lost on loopback, at about 15 to
-  65 kbit/s for a flat colour with a bar.
+  65 kbit/s for a flat color with a bar.
 - **MediaMTX asks the publisher for a keyframe every 2 s, and does not pass on a viewer's PLI.**
   Chromium sends PLIs (nine in the first second, in the `inbound-rtp` report) while it waits for
   its first IDR, and the publisher saw none of them: its keyframe requests arrived at 2.2 s, 4.2 s,
@@ -830,7 +830,7 @@ observations and not [benchmarks](benchmarks.md) rows):
   request is immediate (10 to 120 ms after MediaMTX's request), so the wait is MediaMTX's
   interval; shortening it would take a shorter `keyframe_interval` in frames of a still screen, or a
   media server that relays PLI. Not changed here.
-- A device change reaches the page's pixels in about 120 ms on loopback (colour change, encoder
+- A device change reaches the page's pixels in about 120 ms on loopback (color change, encoder
   scene-cut IDR, decode, canvas).
 - The report's `freezeCount` and `totalFreezesDuration` stayed 0 through a 1.5 s stall: Chromium
   counts a freeze when the next frame arrives after the gap, and the stalled session never gets
@@ -856,7 +856,7 @@ observations and not [benchmarks](benchmarks.md) rows):
   methods; they aren't built yet.
 - **Linux hardware encoders** (VA-API, NVENC, V4L2) and a faster software path: OpenH264 runs one
   thread (one slice) per encoder, a full-size stream tops out near 30 fps on the VM measured, and
-  the colour conversion is single-threaded. The Linux encoder is behind the `openh264` feature
+  the color conversion is single-threaded. The Linux encoder is behind the `openh264` feature
   (`scripts/check.sh` doesn't build it; CI's `linux` job does), and `libloading` (Cisco's binary,
   with its patent coverage) isn't offered.
 - **A Linux `simee` that streams out of the box.** `stream_start` works on Linux only in a build

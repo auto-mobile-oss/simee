@@ -10,8 +10,8 @@
 //!   most Apple's clients accept).
 //! - **Nothing weakens the device's trust.** The origin's certificate is checked as a client
 //!   would; when that fails, or the device refuses simee's certificate (a pinned host), or the
-//!   traffic isn't TLS or HTTP, the connection is tunnelled as it is without inspection and the
-//!   flow says why ([`crate::proxy::Flow::inspect`]). A host the device refused is tunnelled
+//!   traffic isn't TLS or HTTP, the connection is tunneled as it is without inspection and the
+//!   flow says why ([`crate::proxy::Flow::inspect`]). A host the device refused is tunneled
 //!   from then on.
 
 use std::collections::{HashMap, HashSet};
@@ -275,7 +275,7 @@ impl Inspector {
         self.leaves.lock().map_or(0, |m| m.len())
     }
 
-    /// Hosts that refused simee's certificate, tunnelled from then on.
+    /// Hosts that refused simee's certificate, tunneled from then on.
     pub fn pinned(&self) -> Vec<String> {
         let mut v: Vec<String> = self.pinned.lock().map(|s| s.iter().cloned().collect()).unwrap_or_default();
         v.sort();

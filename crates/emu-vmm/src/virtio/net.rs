@@ -37,7 +37,7 @@ const RXQ: usize = 0;
 const TXQ: usize = 1;
 
 /// Wakes the device's worker to collect frames from its backend: a backend whose frames arrive
-/// on another thread rings it after queueing one.
+/// on another thread rings it after queuing one.
 #[derive(Clone)]
 pub struct RxReady(Arc<Doorbell>);
 

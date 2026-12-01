@@ -431,7 +431,7 @@ fn a_policy_file_gives_each_client_its_own_rules() {
     assert!(!e.mcp_flags(&["--policy", file.to_str().expect("utf-8")]).close().success());
 }
 
-/// An `emu` that starts and never finishes booting: a `boot` that runs it is held until cancelled.
+/// An `emu` that starts and never finishes booting: a `boot` that runs it is held until canceled.
 /// It records its pid, so a test that fails before the shutdown has stopped it can stop it.
 struct HeldEmu {
     pid_file: PathBuf,
@@ -486,7 +486,7 @@ fn exit_code(child: &mut Child) -> Option<i32> {
 }
 
 #[test]
-fn sigterm_answers_a_held_call_that_the_shutdown_cancelled_and_exits_143() {
+fn sigterm_answers_a_held_call_that_the_shutdown_canceled_and_exits_143() {
     let mut e = Env::new("term");
     let held = HeldEmu::install(&mut e);
     let mut mcp = e.mcp();
@@ -500,7 +500,7 @@ fn sigterm_answers_a_held_call_that_the_shutdown_cancelled_and_exits_143() {
     held.started();
 
     signal(&mcp.child, "-TERM");
-    // The held call is answered, not dropped with the process: cancelled by the shutdown.
+    // The held call is answered, not dropped with the process: canceled by the shutdown.
     let answer = loop {
         let message = mcp.line();
         if message["id"] == id {
@@ -508,7 +508,7 @@ fn sigterm_answers_a_held_call_that_the_shutdown_cancelled_and_exits_143() {
         }
     };
     assert_eq!(answer["result"]["isError"], true, "{answer}");
-    assert!(text(&answer["result"]).contains("cancelled: server shutting down"), "{answer}");
+    assert!(text(&answer["result"]).contains("canceled: server shutting down"), "{answer}");
     assert_eq!(exit_code(&mut mcp.child), Some(143));
 }
 
@@ -566,7 +566,7 @@ fn http_call(addr: std::net::SocketAddr, id: u64, tool: &str, arguments: Value) 
 }
 
 #[test]
-fn sigterm_on_the_http_transport_answers_a_held_call_that_the_shutdown_cancelled_and_exits_143() {
+fn sigterm_on_the_http_transport_answers_a_held_call_that_the_shutdown_canceled_and_exits_143() {
     let mut e = Env::new("http-term");
     let held = HeldEmu::install(&mut e);
     let (mut child, addr) = spawn_http(&e);
@@ -578,6 +578,6 @@ fn sigterm_on_the_http_transport_answers_a_held_call_that_the_shutdown_cancelled
     signal(&child, "-TERM");
     let answer = boot.join().expect("the held call is answered, not dropped with the process");
     assert_eq!(answer["result"]["isError"], true, "{answer}");
-    assert!(text(&answer["result"]).contains("cancelled: server shutting down"), "{answer}");
+    assert!(text(&answer["result"]).contains("canceled: server shutting down"), "{answer}");
     assert_eq!(exit_code(&mut child), Some(143));
 }

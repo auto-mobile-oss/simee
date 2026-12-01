@@ -5,7 +5,7 @@
 //!
 //! Every line is one JSON object whose first key is `t`, the line's time in non-negative
 //! nanoseconds from the manifest's origin: [`crate::recording::track`] reads `t` without parsing
-//! the rest. Field order here is the serialised order, so keep `t` first.
+//! the rest. Field order here is the serialized order, so keep `t` first.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +18,7 @@ pub trait Line: Serialize {
     fn t_ns(&self) -> i64;
 }
 
-/// One serialised line (no newline) for [`crate::recording::track::TrackSink::append`].
+/// One serialized line (no newline) for [`crate::recording::track::TrackSink::append`].
 pub fn encode<T: Line>(line: &T) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(line)
 }

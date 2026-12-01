@@ -460,7 +460,7 @@ fn a_running_stock_emulator_makes_idle_images_unknown() {
 }
 
 #[test]
-fn stock_emulator_processes_are_recognised() {
+fn stock_emulator_processes_are_recognized() {
     assert!(is_stock_emulator("/Users/x/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"));
     assert!(is_stock_emulator("/sdk/emulator/emulator"));
     assert!(is_stock_emulator("qemu-system-x86_64"));

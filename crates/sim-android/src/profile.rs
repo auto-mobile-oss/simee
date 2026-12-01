@@ -35,7 +35,7 @@ pub const PROFILES: &[Profile] = &[Profile { name: "slim", disabled: SLIM }];
 /// - Digital Wellbeing (`apps.wellbeing`): app-usage tracking and its dashboard.
 /// - Data Restore Tool (`apps.restore`): restoring a backup after setup, which a fresh device
 ///   never has.
-/// - Google Partner Setup (`partnersetup`): first-boot partner customisation.
+/// - Google Partner Setup (`partnersetup`): first-boot partner customization.
 ///
 /// Kept on purpose: the launcher, System UI, the keyboards (`com.android.inputmethod.latin`,
 /// `com.google.android.inputmethod.latin`), Google Play services and its framework, the WebView,

@@ -187,7 +187,7 @@ bench_on_exit() { BENCH_CLEANUP+=("$*"); }
 # A PID alone is not an identity: hours into a run macOS can hand a finished process's PID to an
 # unrelated one. A process this run started is its PID and its start time (ps lstart, which an
 # exec doesn't change) and, where the caller gives the command it will run and it was seen, that
-# command. A tracked PID is signalled only while all of these still match. BENCH_PIDS holds the entries,
+# command. A tracked PID is signaled only while all of these still match. BENCH_PIDS holds the entries,
 # "PID|lstart|command" (command empty when none was recorded); an identity is the part after the
 # PID, "lstart|command".
 bench_pid_start() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'; }
@@ -204,7 +204,7 @@ bench_pid_is() {
 # launching shell's until then), polled for BENCH_TRACK_WAIT/10 s (5 s). A command that was never
 # seen is not recorded at all: the entry keeps the start time alone, which still identifies the
 # process, where the launcher's command would fail every later check on the real one. A process
-# already gone is recorded with no start time, so it is never signalled.
+# already gone is recorded with no start time, so it is never signaled.
 bench_track() {
   local pid=$1 expect=${2:-} start cmd i e keep=()
   start=$(bench_pid_start "$pid")
@@ -248,7 +248,7 @@ bench_pid_live() { if [ -n "${2:-}" ]; then bench_pid_is "$1" "$2"; else kill -0
 # Stops a PID this run started: SIGINT, then SIGTERM after $2 s (30), then waits. A PID with an
 # identity (the one bench_track recorded, or $3, an IDENTITY of the caller's own) that is no longer
 # the process that was started (it exited and the number was reused) is dropped and never
-# signalled; a PID with none is signalled as before.
+# signaled; a PID with none is signaled as before.
 bench_stop_pid() {
   local pid=$1 grace=${2:-30} i ident=${3:-}
   [ -n "$ident" ] || ! bench_identity "$pid" >/dev/null || ident=$(bench_identity "$pid")

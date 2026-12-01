@@ -369,7 +369,7 @@ fn polling_stops_when_the_pane_is_not_on_screen() {
     assert_eq!(rt.state.debug.pane, Some(PaneId::Network));
 }
 
-/// #718: a hidden or minimised window loads nothing, as a closed sidebar doesn't: its pane is let
+/// #718: a hidden or minimized window loads nothing, as a closed sidebar doesn't: its pane is let
 /// go (Preferences releases its feed, Camera its previews) and nothing wakes the window; shown
 /// again, the pane loads afresh.
 #[test]

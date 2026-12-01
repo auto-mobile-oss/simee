@@ -505,7 +505,7 @@ impl Stopper {
         }
     }
 
-    /// Its output has closed: it isn't signalled from now on. Whether the feed stopped it.
+    /// Its output has closed: it isn't signaled from now on. Whether the feed stopped it.
     fn closed(&self) -> bool {
         self.stop.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         self.stopped.load(std::sync::atomic::Ordering::Acquire)

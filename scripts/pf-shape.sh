@@ -4,7 +4,7 @@
 # Targets flows by source port: the simee socket shaper binds shaped sockets to a port range
 # when the profile sets `port_base`/`port_count` (simee call network_shape '{"device":"…",
 # "inject":true,"port_base":41000,"port_count":1000}'), so only that device's (or app's) traffic
-# hits these pipes. Kernel shaping gives real packet loss, jitter-free delay and queueing, for TCP,
+# hits these pipes. Kernel shaping gives real packet loss, jitter-free delay and queuing, for TCP,
 # UDP and QUIC alike, which the userspace shaper only approximates.
 #
 # Rules load into the `com.apple/simee` anchor that macOS's stock /etc/pf.conf already includes

@@ -767,7 +767,7 @@ mod tests {
         ));
         assert!(line.contains(r#""path":"/r/goldfish-pipe.sock""#) && line.contains(r#""addr":"1e""#));
         assert!(line.contains("-acpitable file=/r/goldfish-pipe.aml -global i440FX-pcihost.pci-hole64-size=64G"));
-        assert!(line.contains("cache=writeback"), "-disk-cache fsync honours guest flushes");
+        assert!(line.contains("cache=writeback"), "-disk-cache fsync honors guest flushes");
         // KVM runs the host's CPU model: the fast-string features only cost under TCG.
         assert!(line.contains("-accel kvm -cpu host -smp 2 -m 1024M"), "{line}");
         assert!(line.contains("-M pc,memory-backend=mem"), "KVM keeps the shared RAM backend");

@@ -179,7 +179,7 @@ jobs:
         with:
           components: llvm-tools-preview
       # Every rust-cache entry is saved by main, and only by a job that finished: no
-      # `cache-on-failure`, which also saves from a cancelled job, and a newer push cancels main's
+      # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
       # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
       # stays half built until the key next changes, and every run until then compiles the rest.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -610,7 +610,7 @@ jobs:
 
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was
-  # cancelled (a failed `changes` fails it too, though the jobs after it show as skipped).
+  # canceled (a failed `changes` fails it too, though the jobs after it show as skipped).
   ci-ok:
     if: always()
     needs: [changes, mac-route, fmt, docs-scripts, linux, mediamtx, kvm-x86, kvm-arm64-smoke, lint-test, lint-intel, emu-desktop, desktop-linux]

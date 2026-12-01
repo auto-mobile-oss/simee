@@ -2,13 +2,13 @@
 //!
 //! [`watch`] puts `signal-hook`'s iterator on a thread of its own: the signal handler only writes
 //! to signal-hook's self-pipe, and that thread does the rest. The first signal marks the process
-//! shutting down, so [`crate::call_cancelled`] is true from then on and a call in flight stops at
+//! shutting down, so [`crate::call_canceled`] is true from then on and a call in flight stops at
 //! its next safe point, and runs the server's own shutdown on another thread. A second signal
 //! exits at once, removing the sockets the process serves on the way out. Either way the process
 //! exits with 128 + the signal: 130 for SIGINT, 143 for SIGTERM.
 //!
 //! Nothing here shuts down a device the process didn't start, but a shutdown does reach devices
-//! it did: a call cancelled at a safe point undoes what it made itself (a `create` or `clone` that
+//! it did: a call canceled at a safe point undoes what it made itself (a `create` or `clone` that
 //! finishes during the drain is deleted; a `boot` waiting for admission boots nothing). And a
 //! Ctrl-C at a terminal goes to the whole process group, so the Android emulators `serve` started
 //! (its children) get the SIGINT too, and power off.
@@ -35,8 +35,8 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use signal_hook::consts::{SIGINT, SIGTERM};
 
-/// What a call that the shutdown cancelled, or never ran, answers (its own error follows, if any).
-pub const SHUTTING_DOWN: &str = "cancelled: server shutting down";
+/// What a call that the shutdown canceled, or never ran, answers (its own error follows, if any).
+pub const SHUTTING_DOWN: &str = "canceled: server shutting down";
 
 /// The signal that started the shutdown; 0 while none has.
 static SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -228,7 +228,7 @@ pub(crate) fn drain(limit: Duration) -> bool {
     true
 }
 
-/// A call's outcome, saying so when the shutdown cancelled it: an error that ends a call once the
+/// A call's outcome, saying so when the shutdown canceled it: an error that ends a call once the
 /// process is shutting down is the shutdown's.
 pub(crate) fn outcome(result: Result<serde_json::Value, String>) -> Result<serde_json::Value, String> {
     match result {
@@ -280,7 +280,7 @@ mod tests {
 
     /// The child process's server (run only with [`CHILD`] set, by the tests below): `simee
     /// serve`'s shutdown on a session whose host holds every boot (a `boot` waits for admission
-    /// until cancelled), with one stream running on fakes that write their WHIP DELETE to
+    /// until canceled), with one stream running on fakes that write their WHIP DELETE to
     /// `<dir>/deletes` (or, `wedged`, never finish it). Says `ready` on stdout once it serves,
     /// and `in-flight` once a call runs.
     #[test]
@@ -419,8 +419,8 @@ mod tests {
         let (status, err) = server.exit();
         assert_eq!(status.code(), Some(code), "{status}; stderr:\n{err}");
         let reply = reply.recv_timeout(DEADLINE).expect("a reply");
-        let e = reply.expect_err("cancelled");
-        assert!(e.starts_with("cancelled: server shutting down (admission: cancelled after waiting"), "{e}");
+        let e = reply.expect_err("canceled");
+        assert!(e.starts_with("canceled: server shutting down (admission: canceled after waiting"), "{e}");
         assert!(e.ends_with("nothing was booted)"), "{e}");
         assert!(!socket.exists(), "the socket is removed");
         let deletes = std::fs::read_to_string(dir.join("deletes")).unwrap_or_default();
@@ -457,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_made_during_the_shutdown_is_answered_cancelled() {
+    fn a_connection_made_during_the_shutdown_is_answered_canceled() {
         let dir = short_dir("late");
         let socket = dir.join("api.sock");
         // The stream's DELETE never finishes: the shutdown stays in progress until a second signal.

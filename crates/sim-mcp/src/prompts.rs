@@ -220,7 +220,7 @@ fn audit_contrast(a: &Args) -> String {
     text.push_str(
         "2. `contrast_check` {device, appearance: \"both\"}: on iOS it checks light and dark and puts the appearance back; \
          Android checks the one showing.\n\
-         Done when: you list each finding, worst first: the appearance, what the element is, its box, the two colours, and its \
+         Done when: you list each finding, worst first: the appearance, what the element is, its box, the two colors, and its \
          ratio against the 4.5:1 (text) or 3:1 (large text, icons, controls) it needs. None: say so for each appearance.",
     );
     text

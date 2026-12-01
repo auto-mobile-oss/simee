@@ -101,7 +101,7 @@ pub enum XrCommand {
         y: f32,
         z: f32,
     },
-    /// Move the head by these distances in metres.
+    /// Move the head by these distances in meters.
     Move {
         x: f32,
         y: f32,
@@ -147,7 +147,7 @@ pub enum XrCommand {
 }
 
 /// The `xr` console command's syntax.
-pub const USAGE: &str = "xr recenter | rotate <x> <y> <z> (radians) | move <dx> <dy> <dz> (metres) | \
+pub const USAGE: &str = "xr recenter | rotate <x> <y> <z> (radians) | move <dx> <dy> <dz> (meters) | \
                          options day|night <passthrough 0-1> | input mouse|hand|eye | viewport pan|zoom|rotate | \
                          pointer <x> <y> [move|down|up|click] | hand|eye <x> <y> [aim|press] | \
                          gesture left-pinch|left-grab|left-poke|right-pinch|right-grab|right-poke";

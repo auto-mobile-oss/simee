@@ -92,7 +92,7 @@ mod boot_options_tests {
         let data: Option<Obj> = unsafe {
             msg_send![class!(NSPropertyListSerialization), dataWithPropertyList: obj, format: 100usize, options: 0usize, error: &mut error]
         };
-        let data = data.expect("serialised");
+        let data = data.expect("serialized");
         // SAFETY: `length` returns NSUInteger and `bytes` a pointer to that many bytes, alive while `data` is.
         let bytes = unsafe {
             let len: usize = msg_send![&*data, length];
@@ -1097,7 +1097,7 @@ impl Device {
 
     /// Starts `path` inside the device, resolved as [`Device::exec`] does, and returns its pid and
     /// the read end of its stdout (its stderr isn't kept). The program runs until it exits or is
-    /// signalled; the reader sees EOF then.
+    /// signaled; the reader sees EOF then.
     pub fn exec_stream(&self, path: &str, args: &[String], env: &[(String, String)]) -> Result<(i32, std::io::PipeReader)> {
         use std::os::fd::AsRawFd;
         let candidates = self.program(path)?;

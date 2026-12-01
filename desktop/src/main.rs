@@ -1,6 +1,6 @@
 //! simee desktop: one window onto iOS simulator and Android emulator devices, rendered with Rune.
 //!
-//! Pick a device on the left (grouped by platform, each labelled with its sub-platform); boot it if
+//! Pick a device on the left (grouped by platform, each labeled with its sub-platform); boot it if
 //! needed. iOS screens stream from the device framebuffer without copying; Android screens stream
 //! from the emulator's display socket. Clicks and drags become touches, typing goes to the device
 //! keyboard, and the toolbar has the controls the device's form factor has (Back/Home/Recents, a
@@ -261,7 +261,7 @@ pub struct State {
     /// sized is left alone.
     fitted_bleed: [f32; 2],
     fitted_to: Option<(f32, f32)>,
-    /// Whether the window shows (not minimised, hidden, or covered where the system says so).
+    /// Whether the window shows (not minimized, hidden, or covered where the system says so).
     visible: bool,
     /// Whether the window has the keyboard focus: a foldable's hinge is asked for its angle only
     /// while it does (and the 3D view shows it), or after an angle went out (#154).
@@ -1195,7 +1195,7 @@ fn network_replay_scene(s: &mut State) {
             "status": 200, "status_text": "OK", "millis": 214, "ttfb_ms": 188, "error": null,
             "response_headers": [["content-type", "application/json"], ["cache-control", "no-store"]],
             "response_body": {"content_type": "application/json", "size": 96, "encoding": "utf8",
-                "data": r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":43,"title":"Harbour map"}],"next":3}"#},
+                "data": r#"{"page":2,"items":[{"id":41,"title":"Ferry times"},{"id":43,"title":"Harbor map"}],"next":3}"#},
         })),
     );
 }
@@ -2327,7 +2327,7 @@ fn main() {
         // With the view off the compositor draws Rune's default frame.
         let app = rune::App::new(spec)
             // Every column runs to the window's top edge under the transparent titlebar, with the
-            // traffic lights centred in the columns' top areas; only those areas' empty parts move
+            // traffic lights centered in the columns' top areas; only those areas' empty parts move
             // the window, so the toggles and toolbar in them take presses (#588, #607).
             .chrome(panes::CHROME)
             .args(rune_args(std::env::args().skip(1)))
@@ -3070,7 +3070,7 @@ mod tests {
         assert_eq!(at((0.0, (w - 1) as f32), Some(Bottom)), (((w - 1) as f32, (h - 1) as f32), Some(Right)), "home edge");
         assert_eq!(at(((h - 1) as f32, 0.0), Some(Top)), ((0.0, 0.0), Some(Left)));
         assert_eq!(at((0.0, 0.0), Some(Left)), ((0.0, (h - 1) as f32), Some(Bottom)));
-        assert_eq!(at((1426.5, 1003.5), None), ((1003.0, 1426.0), None), "the centre stays the centre");
+        assert_eq!(at((1426.5, 1003.5), None), ((1003.0, 1426.0), None), "the center stays the center");
         // Unturned (the cover), and before a frame: as they are.
         assert_eq!(live_point_of(Rotation::Deg0, Some(outer), (10.5, 20.5), Some(Bottom)), ((10.5, 20.5), Some(Bottom)));
         assert_eq!(live_point_of(turn, None, (10.5, 20.5), None), ((10.5, 20.5), None));
@@ -4040,7 +4040,7 @@ mod tests {
     /// #574: the search field has a fixed height and its text sits in the middle of it, by
     /// `align_y`, not by padding.
     #[test]
-    fn the_search_text_is_centred_in_its_fixed_height_field() {
+    fn the_search_text_is_centered_in_its_fixed_height_field() {
         let mut s = init();
         demo(&mut s);
         let mut rt = Runtime::new(s, caret_view, (1240.0, 870.0), Env::new(true, 2.0));
@@ -4058,7 +4058,7 @@ mod tests {
         let [_, cy, _, ch] = SEARCH_CARET.get().expect("the focused field has a caret");
         assert!(ch < h - 4.0, "the field is taller than its text: caret {ch} in {h}");
         let (field_mid, caret_mid) = (y + h / 2.0, cy + ch / 2.0);
-        assert!((field_mid - caret_mid).abs() <= 1.0, "text centred: field middle {field_mid}, caret middle {caret_mid}");
+        assert!((field_mid - caret_mid).abs() <= 1.0, "text centered: field middle {field_mid}, caret middle {caret_mid}");
     }
 
     /// The search: ⌘K focuses it, typing filters and ranks, ↓ ↑ move through the matches,
@@ -4579,13 +4579,13 @@ mod tests {
         assert!(element(&rt, "device-row:B2").item_selected && !element(&rt, "device-row:A1").item_selected);
     }
 
-    /// WCAG contrast of two opaque colours (linear light in, as Rune's colours are).
+    /// WCAG contrast of two opaque colors (linear light in, as Rune's colors are).
     fn contrast(a: rune::Color, b: rune::Color) -> f32 {
         let (la, lb) = (a.luminance() + 0.05, b.luminance() + 0.05);
         la.max(lb) / la.min(lb)
     }
 
-    /// In both themes: the row's text (and its badge, drawn in the primary text colour when
+    /// In both themes: the row's text (and its badge, drawn in the primary text color when
     /// selected) reads at 4.5:1 on the tint, and the accent bar stands at 3:1 against the sidebar.
     #[test]
     fn the_selection_highlight_has_accessible_contrast_in_light_and_dark() {
@@ -5220,7 +5220,7 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert_eq!(panes_shown(&rt), (true, false, true), "a rescan");
-        // An admission check that holds: its sheet asks, and is cancelled.
+        // An admission check that holds: its sheet asks, and is canceled.
         rt.state.admission = admission::Gate::with_call(hold);
         rt.state.actions.push(Action::Boot("B2".into()));
         until(&mut rt, "the sheet", |rt| rt.state.admission.sheet.is_some());
@@ -5351,7 +5351,7 @@ mod tests {
             }
             assert!(rt.state.admission.sheet.is_none() && !rt.state.admission.busy(), "round {round}: nothing waits");
             assert!(rt.state.admission.skip.is_empty(), "round {round}: nothing remembered");
-            assert_eq!(rt.state.status.as_deref(), Some("Boot cancelled: the host says hold. The next boot asks again"));
+            assert_eq!(rt.state.status.as_deref(), Some("Boot canceled: the host says hold. The next boot asks again"));
         }
         // The Boot button asks again too, and another iPhone (the same kind) is asked about.
         press(&mut rt, "boot-button");
@@ -5427,7 +5427,7 @@ mod tests {
     }
 
     /// #585: while a check runs the status line says so (never the last boot's refusal), a click
-    /// on another device then says why it's dropped, and once the sheet is cancelled a click
+    /// on another device then says why it's dropped, and once the sheet is canceled a click
     /// asks again instead of being dropped.
     #[test]
     fn a_click_while_a_check_runs_and_after_cancel_is_never_silent() {
@@ -5441,7 +5441,7 @@ mod tests {
         }
         let boots = FakeBoots::default();
         let mut rt = sheet_runtime(&boots, slow);
-        rt.state.status = Some("Boot cancelled: the host says hold. The next boot asks again".into());
+        rt.state.status = Some("Boot canceled: the host says hold. The next boot asks again".into());
         press(&mut rt, "device-row:C3");
         glide(&mut rt);
         assert!(rt.state.admission.busy() && rt.state.admission.sheet.is_none(), "the check runs");

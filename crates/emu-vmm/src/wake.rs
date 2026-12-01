@@ -92,7 +92,7 @@ pub enum Mode {
     /// On macOS 26.6 the kicks were a third of vCPU0's guest entries and bought no boot time
     /// (docs/android.md).
     NoKick,
-    /// Every vCPU for every SPI, host-side WFI waits bounded by [`SGI_POLL`]: the behaviour
+    /// Every vCPU for every SPI, host-side WFI waits bounded by [`SGI_POLL`]: the behavior
     /// before targeted wakes, for A/B measurements (`EMU_VCPU_WAKE=all`).
     All,
 }
@@ -168,7 +168,7 @@ fn action(old: u32) -> Action {
 }
 
 /// One vCPU's word and wait, alone in its cache line (128 bytes on Apple silicon): its thread
-/// writes the word twice per exit, and neighbours sharing the line would bounce it between
+/// writes the word twice per exit, and neighbors sharing the line would bounce it between
 /// cores on every exit of every vCPU.
 #[derive(Default)]
 #[repr(align(128))]
@@ -833,7 +833,7 @@ mod tests {
     }
 
     /// The per-exit cost of publishing where a vCPU is: N vCPU threads each looping
-    /// `enter`/`leave` on their own slot, no interrupt sources. Neighbouring slots sharing a
+    /// `enter`/`leave` on their own slot, no interrupt sources. Neighboring slots sharing a
     /// cache line show up as a per-exit cost that grows with N.
     /// `cargo test --release -p simee-emu-vmm exit_publish_cost -- --ignored --nocapture`
     #[test]

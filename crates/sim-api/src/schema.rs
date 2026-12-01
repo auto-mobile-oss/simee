@@ -235,7 +235,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "xcode" => Str,
         "runtimes" => Strings,
         "select" if method.starts_with("tooling_setup") => Bool,
-        // vision (#1134): head turns in degrees, moves in metres.
+        // vision (#1134): head turns in degrees, moves in meters.
         "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
         _ => return None,
     })
@@ -460,7 +460,7 @@ fn object(v: Value) -> Map<String, Value> {
 }
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
-/// (`touchpad` takes touchpad units; `xr` turns and moves in radians and metres.)
+/// (`touchpad` takes touchpad units; `xr` turns and moves in radians and meters.)
 const IN_PIXELS: &[&str] = &["tap", "swipe", "touch", "stylus", "pointer", "vision"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.

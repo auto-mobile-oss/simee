@@ -499,7 +499,7 @@ mod tests {
         let got: Vec<u64> = std::iter::from_fn(|| frames.next_frame().ok()).map(|(h, _)| h.frame).collect();
         assert_eq!(got, vec![118, 119, 120]);
         assert_eq!((frames.superseded, frames.torn), (0, 117));
-        // Neighbours: a socket frame or a new ring behind the notices stops the skipping, and
+        // Neighbors: a socket frame or a new ring behind the notices stops the skipping, and
         // the newest notice still wins over the ones before it.
         let mut msg = Record::Ring { path_len: p.len() as u32 }.encode().to_vec();
         msg.extend(p);

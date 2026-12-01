@@ -178,7 +178,7 @@ pub fn status(phone: &Adb) -> Result<PairingStatus, String> {
 /// How a [`handshake`] ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
-    /// The companion finished: `Success`, `Failure` or `Cancelled`.
+    /// The companion finished: `Success`, `Failure` or `Canceled`.
     Finished(PairingProgress),
     /// The companion shows its consent screen, which a person finishes on the phone. Reported, not
     /// waited for: check [`status`] later (the pair is `pending`, needing consent on the phone).
@@ -993,7 +993,7 @@ mod tests {
     }
 
     #[test]
-    fn handshake_stops_at_failure_and_at_cancelled() {
+    fn handshake_stops_at_failure_and_at_canceled() {
         for state in ["FAILURE", "CANCELLED"] {
             let p = Pair::ready("finish");
             p.rig.fake.wear_logcat(PHONE, &["STARTED", state, "SUCCESS"]);

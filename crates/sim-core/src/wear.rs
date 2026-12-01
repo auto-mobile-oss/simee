@@ -170,7 +170,7 @@ pub enum PairingProgress {
     Pairing,
     Success,
     Failure,
-    Cancelled,
+    Canceled,
     /// A state this list doesn't know (a newer companion): kept by name, never an error.
     Unknown(String),
 }
@@ -184,7 +184,7 @@ impl PairingProgress {
             "PAIRING" => PairingProgress::Pairing,
             "SUCCESS" => PairingProgress::Success,
             "FAILURE" => PairingProgress::Failure,
-            "CANCELLED" => PairingProgress::Cancelled,
+            "CANCELLED" => PairingProgress::Canceled,
             other => PairingProgress::Unknown(clip(other)),
         }
     }
@@ -196,14 +196,14 @@ impl PairingProgress {
             PairingProgress::Pairing => "PAIRING",
             PairingProgress::Success => "SUCCESS",
             PairingProgress::Failure => "FAILURE",
-            PairingProgress::Cancelled => "CANCELLED",
+            PairingProgress::Canceled => "CANCELLED",
             PairingProgress::Unknown(name) => name,
         }
     }
 
-    /// Whether the companion has nothing more to report: it paired, failed or was cancelled.
+    /// Whether the companion has nothing more to report: it paired, failed or was canceled.
     pub fn finished(&self) -> bool {
-        matches!(self, PairingProgress::Success | PairingProgress::Failure | PairingProgress::Cancelled)
+        matches!(self, PairingProgress::Success | PairingProgress::Failure | PairingProgress::Canceled)
     }
 }
 
@@ -594,8 +594,8 @@ pub fn pair_state(o: &Observed<'_>) -> PairState {
         Some(PairingProgress::Failure) => {
             return PairState::new(LinkState::Broken, "the companion reported a failure", Some("pair again".to_owned()));
         }
-        Some(PairingProgress::Cancelled) => {
-            return PairState::new(LinkState::Broken, "the pairing was cancelled", Some("pair again".to_owned()));
+        Some(PairingProgress::Canceled) => {
+            return PairState::new(LinkState::Broken, "the pairing was canceled", Some("pair again".to_owned()));
         }
         _ => {}
     }

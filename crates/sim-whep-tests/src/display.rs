@@ -3,7 +3,7 @@
 //! same `AndroidSource` a real Android device uses, so everything from the frame reader to the
 //! browser's decoder is the production path; only the emulator is missing.
 //!
-//! The screen is a flat colour with a bar. Setting the colour is "the device changed what it
+//! The screen is a flat color with a bar. Setting the color is "the device changed what it
 //! shows" (one frame); animating moves the bar at the frame rate; a screen that is neither is
 //! silent, like a phone on its home screen, and the stream's heartbeat has to keep it alive.
 
@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use sim_core::stream::FrameHeader;
 
-/// The colours the tests switch between: far apart in every channel, so the change survives
-/// H.264's colour conversion and a decoder's rounding.
+/// The colors the tests switch between: far apart in every channel, so the change survives
+/// H.264's color conversion and a decoder's rounding.
 pub const BLUE: [u8; 3] = [20, 40, 160];
 pub const ORANGE: [u8; 3] = [230, 150, 20];
 
@@ -210,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_is_the_colour_with_a_bar_where_asked() {
+    fn a_frame_is_the_color_with_a_bar_where_asked() {
         let mut frame = Vec::new();
         render(64, 8, BLUE, None, &mut frame);
         assert_eq!(frame.len(), 64 * 8 * 4);

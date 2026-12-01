@@ -340,7 +340,7 @@ pub fn choose(s: &mut State, choice: Choice) {
         Choice::BootAnyway => sheet.request.devices.len(),
         Choice::Boot(n) => n,
         Choice::Cancel => {
-            s.status = Some(format!("Boot cancelled: the host says {}. The next boot asks again", sheet.verdict));
+            s.status = Some(format!("Boot canceled: the host says {}. The next boot asks again", sheet.verdict));
             return;
         }
     };

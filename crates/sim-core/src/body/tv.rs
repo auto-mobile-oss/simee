@@ -74,7 +74,7 @@ fn block(role: Role, center: [f32; 3], size: [f32; 3], radius: f32, bevel: f32) 
 }
 
 /// A television at `px` with a 55 inch diagonal, on a pedestal and a base; `apple` adds the Apple
-/// TV box and the Siri Remote on the surface beside it. The row's id is `id` (the panel is centred
+/// TV box and the Siri Remote on the surface beside it. The row's id is `id` (the panel is centered
 /// on the body's origin and the stand hangs below it).
 fn television(id: &str, name: &str, platform: Platform, source: Source, px: (u32, u32), apple: bool) -> Body {
     let ppi = (px.0 as f32).hypot(px.1 as f32) / DIAGONAL;
@@ -95,7 +95,7 @@ fn television(id: &str, name: &str, platform: Platform, source: Source, px: (u32
     let (w, h) = (sw + 2.0 * BEZEL, sh + 2.0 * BEZEL);
 
     // The pedestal reaches up behind the bottom bezel (no further than the bezel, so it stays clear
-    // of the screen) and the base lies under it; both are centred on the panel's depth.
+    // of the screen) and the base lies under it; both are centered on the panel's depth.
     let (neck, neck_w, base, base_w, base_d) = (70.0, 150.0, 12.0, 460.0, 240.0);
     let neck_top = -h / 2.0 + BEZEL - 1.0;
     let neck_bottom = neck_top - neck - 8.0;
@@ -131,7 +131,7 @@ fn television(id: &str, name: &str, platform: Platform, source: Source, px: (u32
         fold: None,
         extras,
         rings: Vec::new(),
-        // A black moulded set: a gloss bezel under the panel's glass, a plastic back.
+        // A black molded set: a gloss bezel under the panel's glass, a plastic back.
         finish: Finish::new(Surface::Plastic, [0.012, 0.012, 0.014], Surface::Plastic, [0.016, 0.016, 0.018]),
     }
 }

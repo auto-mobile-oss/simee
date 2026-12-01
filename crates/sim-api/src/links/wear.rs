@@ -264,7 +264,7 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
             }
         };
         progress = shake.progress.last().cloned();
-        if matches!(shake.end, End::Finished(PairingProgress::Failure | PairingProgress::Cancelled)) {
+        if matches!(shake.end, End::Finished(PairingProgress::Failure | PairingProgress::Canceled)) {
             if fresh {
                 undo(host, phone, watch, port, &others);
             }

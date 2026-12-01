@@ -7,7 +7,7 @@
 - `clip-x264-64x48.mp4`: the same eight frames from another encoder and another muxer: ffmpeg's
   libx264, Main profile with B-frames (so frames are stored out of display order and the file
   carries an edit list), keyframes at frames 0 and 4. 2 KB. Frame `i` is red, green, blue, white
-  (repeating) over its top half and grey (128) over its bottom half. Made with ffmpeg 4.4:
+  (repeating) over its top half and gray (128) over its bottom half. Made with ffmpeg 4.4:
 
   ```sh
   python3 -I -c '

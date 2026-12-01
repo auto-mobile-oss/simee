@@ -325,7 +325,7 @@ mod tests {
         assert_eq!((small.width, small.height), (2, 1));
         // Left: 1 red + 0.5 green over 1.5; right: 0.5 green + 1 blue.
         assert_eq!(small.rgba, [170, 85, 0, 255, 0, 85, 170, 255]);
-        // A flat colour stays that colour at any size, odd ones included.
+        // A flat color stays that color at any size, odd ones included.
         let flat = resize(&solid(1206, 2622, [10, 200, 30, 255]), 471, 1024);
         assert_eq!((flat.width, flat.height), (471, 1024));
         assert!(flat.rgba.as_chunks::<4>().0.iter().all(|p| *p == [10, 200, 30, 255]));

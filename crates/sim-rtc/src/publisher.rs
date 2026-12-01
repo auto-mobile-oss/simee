@@ -15,7 +15,7 @@
 //! event callback, on the publisher's thread: keep it short.
 //!
 //! With [`Publisher::connect_with_input`] the offer also carries a reliable, ordered data channel
-//! labelled `simee-input` (a peer that opens one with that label is accepted too): the thread
+//! labeled `simee-input` (a peer that opens one with that label is accepted too): the thread
 //! hands its messages to an [`InputSession`], which delivers events to the session's sink and
 //! answers on the channel (`docs/streaming.md`, "Input over a data channel").
 //!

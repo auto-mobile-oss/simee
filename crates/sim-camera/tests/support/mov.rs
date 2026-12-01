@@ -1,10 +1,10 @@
 //! A `video:` clip for the end-to-end tests, written in the test: a QuickTime movie of uncompressed
 //! 24-bit RGB frames (`raw `), built box by box. No fixture is checked in, no encoder runs and no
 //! `unsafe` is needed; and since nothing is compressed, a frame decodes to the pixels written but for
-//! colour matching's rounding (255 reads 254), so a frame can be compared pixel by pixel.
+//! color matching's rounding (255 reads 254), so a frame can be compared pixel by pixel.
 //!
 //! Shared by `sim-camera`'s and `emu-vmm`'s end-to-end tests (`#[path]`), which only compile it
-//! where `video:` plays (macOS and Linux). AVFoundation's colour matching rounds a channel (255
+//! where `video:` plays (macOS and Linux). AVFoundation's color matching rounds a channel (255
 //! reads 254); the Linux reader returns the pixels written, which is within the same tolerance.
 #![allow(dead_code, reason = "each test uses its own part of it")]
 
@@ -21,11 +21,11 @@ pub const HEIGHT: u32 = 48;
 /// The clip's rate: each frame shows for `1000 / FPS` ms.
 pub const FPS: u32 = 10;
 
-/// The frames' colours (RGB), in order: frame `i` is `COLOURS[i]` over its top half and grey below,
+/// The frames' colors (RGB), in order: frame `i` is `COLORS[i]` over its top half and gray below,
 /// so a frame decoded upside down or with its channels swapped compares unequal.
-pub const COLOURS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+pub const COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
 
-const GREY: [u8; 3] = [128, 128, 128];
+const GRAY: [u8; 3] = [128, 128, 128];
 
 /// How long one frame shows.
 pub fn interval_ns() -> u64 {
@@ -34,7 +34,7 @@ pub fn interval_ns() -> u64 {
 
 /// Frame `i` of the clip, as RGB rows.
 fn rgb(i: usize) -> Vec<u8> {
-    (0..HEIGHT).flat_map(|y| if y < HEIGHT / 2 { COLOURS[i] } else { GREY }.repeat(WIDTH as usize)).collect()
+    (0..HEIGHT).flat_map(|y| if y < HEIGHT / 2 { COLORS[i] } else { GRAY }.repeat(WIDTH as usize)).collect()
 }
 
 /// Frame `i` of the clip as a camera shows it at `width`x`height` (filled the way every source is).
@@ -43,14 +43,14 @@ pub fn expected(i: usize, width: u32, height: u32) -> CameraFrame {
     CameraFrame::new(WIDTH, HEIGHT, bgra, Tick::start()).fit(width, height)
 }
 
-/// How far a decoded channel may be from the one written: AVFoundation's colour matching rounds
-/// (255 decodes as 254). Far below the distance between any two of the clip's colours and grey.
+/// How far a decoded channel may be from the one written: AVFoundation's color matching rounds
+/// (255 decodes as 254). Far below the distance between any two of the clip's colors and gray.
 const ROUNDING: u8 = 4;
 
 /// Which clip frame `f` is, if every pixel is that frame's, drawn at `f`'s size, within
 /// [`ROUNDING`].
 pub fn which(f: &CameraFrame) -> Option<usize> {
-    (0..COLOURS.len()).find(|&i| expected(i, f.width, f.height).bgra().iter().zip(f.bgra().iter()).all(|(a, b)| a.abs_diff(*b) <= ROUNDING))
+    (0..COLORS.len()).find(|&i| expected(i, f.width, f.height).bgra().iter().zip(f.bgra().iter()).all(|(a, b)| a.abs_diff(*b) <= ROUNDING))
 }
 
 /// A movie file the test wrote, removed when dropped (a failing test too).
@@ -93,17 +93,17 @@ fn matrix() -> Vec<u8> {
     MATRIX.iter().flat_map(|v| v.to_be_bytes()).collect()
 }
 
-/// Writes the clip (every frame of [`COLOURS`] once, at [`FPS`]) to `/tmp/<name>-<pid>.mov`.
+/// Writes the clip (every frame of [`COLORS`] once, at [`FPS`]) to `/tmp/<name>-<pid>.mov`.
 pub fn write(name: &str) -> Clip {
     let clip = Clip(Path::new("/tmp").join(format!("{name}-{}.mov", std::process::id())));
-    let frames = COLOURS.len() as u32;
+    let frames = COLORS.len() as u32;
     let frame_bytes = WIDTH * HEIGHT * 3;
     let timescale = 1000;
     let delta = timescale / FPS;
     let duration = delta * frames;
 
     let ftyp = atom(b"ftyp", &[b"qt  ", &be32(0), b"qt  "]);
-    let pixels: Vec<u8> = (0..COLOURS.len()).flat_map(rgb).collect();
+    let pixels: Vec<u8> = (0..COLORS.len()).flat_map(rgb).collect();
     let mdat = atom(b"mdat", &[&pixels]);
     let chunk_offset = u32::try_from(ftyp.len() + 8).expect("offset");
 
@@ -168,7 +168,7 @@ pub fn write(name: &str) -> Clip {
             &be16(1),
             &compressor,
             &be16(24),
-            &be16(0xFFFF), // no colour table
+            &be16(0xFFFF), // no color table
         ],
     );
     let stbl = atom(

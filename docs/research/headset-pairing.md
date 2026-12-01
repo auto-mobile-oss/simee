@@ -135,7 +135,7 @@ an app on a phone that talk over the network.
   `docs/design/device-links.md` "A shared virtual network"]. Multicast doesn't leave the guest,
   so mDNS (`NsdManager`) and Nearby don't cross between devices [verified, same sources].
 - A headset can reach a phone's server only through a host forward (`adb -s <phone> forward`)
-  dialled at 10.0.2.2, and an iOS simulator can reach it at 127.0.0.1 through the same forward.
+  dialed at 10.0.2.2, and an iOS simulator can reach it at 127.0.0.1 through the same forward.
   That is `net-forward` in the link design; it works with no emu change.
 - Android XR isn't booted on emu yet ([form-factors.md](../form-factors.md), "Known gaps"), so
   none of this has been tried on an XR guest.

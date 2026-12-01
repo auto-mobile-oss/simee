@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(console(Some(&fold), &["fold"]), "OK");
         assert_eq!(s.get("hinge-angle0"), Some(vec![0.0]));
         assert!(fold.folded());
-        // The outer screen's 1080x2092, drawn at the inner screen's height, centred.
+        // The outer screen's 1080x2092, drawn at the inner screen's height, centered.
         assert_eq!((fold.logical_size(), fold.visible()), ((1080, 2092), Rect { x: 629, y: 0, width: 949, height: 1840 }));
         assert_eq!((display.geometry().0, display.geometry().1, display.view_origin()), (949, 1840, (629, 0)));
         assert_eq!(console(Some(&fold), &["posture", "2"]), "OK");

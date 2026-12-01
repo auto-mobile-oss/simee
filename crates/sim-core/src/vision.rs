@@ -9,7 +9,7 @@
 //! from 0x30 in the message, starts with a kind: [`CAMERA`] or [`MANIPULATOR`].
 //!
 //! Vectors are `simd_float3` (16 bytes: x, y, z and padding), quaternions `simd_quatf` (x, y, z,
-//! w); everything is in metres, in the world frame the guest renders from. The plugin's world has
+//! w); everything is in meters, in the world frame the guest renders from. The plugin's world has
 //! y up and the camera looking down -z.
 
 use serde::{Deserialize, Serialize};
@@ -80,7 +80,7 @@ const ASPECT_Y: f32 = 16.0 / 9.0;
 pub const LEFT_HAND_OFFSET: [f32; 3] = [-0.25, -0.2, -0.3];
 pub const RIGHT_HAND_OFFSET: [f32; 3] = [0.25, -0.2, -0.3];
 
-/// A rigid pose: translation in metres and a unit quaternion (x, y, z, w).
+/// A rigid pose: translation in meters and a unit quaternion (x, y, z, w).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub translation: [f32; 3],
@@ -159,7 +159,7 @@ impl Hand {
 /// How far past level the head may pitch, in degrees: at ±90° the yaw would flip the view.
 pub const MAX_PITCH: f32 = 89.0;
 
-/// The head as simee's `vision` method holds it between calls: where it stands (world metres) and
+/// The head as simee's `vision` method holds it between calls: where it stands (world meters) and
 /// which way it faces, in degrees (yaw positive turns left, about +y, wrapped to ±180; pitch
 /// positive looks up, clamped to ±[`MAX_PITCH`]). The camera message is absolute, so relative turns
 /// and moves compose here; [`Head::default`] is the recentered head a device boots with.
@@ -178,7 +178,7 @@ impl Head {
         Head { yaw, pitch: (self.pitch + pitch).clamp(-MAX_PITCH, MAX_PITCH), ..self }
     }
 
-    /// This head moved by `by` metres in its own level frame: x to its right, y up, z backward
+    /// This head moved by `by` meters in its own level frame: x to its right, y up, z backward
     /// (negative z walks forward). The yaw turns the move and the pitch doesn't, so walking forward
     /// while looking up stays at the same height.
     pub fn moved(self, by: [f32; 3]) -> Head {
@@ -218,7 +218,7 @@ pub enum PinchPhase {
 }
 
 /// One call of simee's `vision` method: points in the screenshot's pixels, turns in degrees,
-/// moves in metres (a [`Head`]'s frame).
+/// moves in meters (a [`Head`]'s frame).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum VisionCommand {
@@ -238,7 +238,7 @@ pub enum VisionCommand {
         #[serde(default)]
         pitch: f32,
     },
-    /// Move the head by metres.
+    /// Move the head by meters.
     Move {
         #[serde(default)]
         dx: f32,
@@ -253,7 +253,7 @@ pub enum VisionCommand {
 
 /// The `vision` command's words, as the CLI takes them.
 pub const USAGE: &str = "vision gaze <x> <y> | pinch <x> <y> [click|down|move|up] | look <yaw> <pitch> (degrees) | \
-                         move <dx> <dy> <dz> (metres) | recenter";
+                         move <dx> <dy> <dz> (meters) | recenter";
 
 impl VisionCommand {
     /// Parses the words after the device (`look 30 0`).
@@ -591,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gaze_through_the_centre_looks_straight_ahead() {
+    fn the_gaze_through_the_center_looks_straight_ahead() {
         let r = gaze(Pose::IDENTITY, Point { x: 0.5, y: 0.5 });
         assert!(close(r.direction, [0.0, 0.0, -1.0]));
         // The right edge is 45° off: a 90° horizontal field of view.
@@ -755,7 +755,7 @@ mod tests {
             .iter()
             .map(|s| match s {
                 Send::Manipulator { gaze, left, right } => {
-                    assert!(close(gaze.direction, [0.0, 0.0, -1.0]), "the centre pixel: straight ahead");
+                    assert!(close(gaze.direction, [0.0, 0.0, -1.0]), "the center pixel: straight ahead");
                     assert!(!left.pinching);
                     right.pinching
                 }

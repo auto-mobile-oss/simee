@@ -1032,7 +1032,7 @@ mod tests {
             .unwrap();
         assert!(store.prune_these(found.clone()).unwrap().is_empty());
         assert!(r.dir.join("video.webm").exists());
-        // Neighbouring behaviour: still eligible, it is deleted.
+        // Neighboring behavior: still eligible, it is deleted.
         store.update("a", &id, |m| m.state = State::Complete).unwrap();
         assert_eq!(store.prune_these(found).unwrap().len(), 1);
         assert!(!r.dir.exists());
@@ -1089,7 +1089,7 @@ mod tests {
         let err = store.recover("d").unwrap_err();
         assert!(!matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData), "{err:?}");
         assert!(fs::symlink_metadata(r.dir.join(MANIFEST)).unwrap().file_type().is_symlink(), "nothing was rebuilt over it");
-        // Neighbouring behaviour: with the manifest back, recover works.
+        // Neighboring behavior: with the manifest back, recover works.
         fs::remove_file(r.dir.join(MANIFEST)).unwrap();
         fs::write(r.dir.join(MANIFEST), &before).unwrap();
         assert_eq!(store.recover("d").unwrap().partial.len(), 1);

@@ -538,7 +538,7 @@ mod real {
 
     const W: u32 = 128;
     const H: u32 = 96;
-    /// Frames of the clip, ten to a second: frame `n` is a flat grey of `n * 8`, its own counter.
+    /// Frames of the clip, ten to a second: frame `n` is a flat gray of `n * 8`, its own counter.
     const N: u32 = 30;
     const INTERVAL_NS: u64 = 100_000_000;
 
@@ -555,11 +555,11 @@ mod real {
         }
     }
 
-    fn grey(n: u32) -> Vec<u8> {
+    fn gray(n: u32) -> Vec<u8> {
         [(n * 8) as u8, (n * 8) as u8, (n * 8) as u8, 255].repeat((W * H) as usize)
     }
 
-    /// The counter a decoded picture shows, from its centre pixel.
+    /// The counter a decoded picture shows, from its center pixel.
     fn counter(png: &Path) -> u32 {
         let f = sim_core::frame::decode_png(&std::fs::read(png).unwrap()).unwrap();
         let at = ((H / 2 * W + W / 2) * 4) as usize;
@@ -580,7 +580,7 @@ mod real {
         let mut segmenter = None;
         let mut last = 0;
         for n in 0..N {
-            let picture = Picture::new(W, H, PixelOrder::Rgba, grey(n));
+            let picture = Picture::new(W, H, PixelOrder::Rgba, gray(n));
             let pts = Duration::from_nanos(u64::from(n) * INTERVAL_NS);
             for unit in encoder.encode(&picture, pts, n.is_multiple_of(10)).unwrap() {
                 let t = OFFSET_NS + unit.pts.as_nanos() as u64;
@@ -606,7 +606,7 @@ mod real {
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
         for n in 0..N {
-            stdin.write_all(&grey(n)).unwrap();
+            stdin.write_all(&gray(n)).unwrap();
         }
         drop(stdin);
         assert!(child.wait().unwrap().success());

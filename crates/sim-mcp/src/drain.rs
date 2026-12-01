@@ -4,7 +4,7 @@
 //! transports need nothing of their own: the first signal's handler calls [`Drain::finish`],
 //! which marks the process draining, waits up to a bound for the calls in flight (each stops at
 //! its next safe point, as `sim-api` cancels every call once a signal arrives), and says whether
-//! they all ended. Meanwhile a `tools/call` isn't run: it is answered `cancelled: server shutting
+//! they all ended. Meanwhile a `tools/call` isn't run: it is answered `canceled: server shutting
 //! down`, and a question waiting for the user's answer is dropped with the same words. The
 //! transports go on answering until the process exits, so every reply reaches the client first.
 
@@ -18,7 +18,7 @@ use serde_json::Value;
 /// stops the streams and exits anyway: the bound `simee serve` uses (`sim-api`'s `DRAIN`).
 pub const DRAIN: Duration = Duration::from_secs(10);
 
-/// What a call that the shutdown cancelled, or never ran, answers.
+/// What a call that the shutdown canceled, or never ran, answers.
 pub use sim_api::shutdown::SHUTTING_DOWN;
 
 /// The calls in flight, and whether the process is draining.
@@ -95,7 +95,7 @@ impl Drain {
         true
     }
 
-    /// A call's outcome, saying so when the shutdown cancelled it: an error that ends a call once
+    /// A call's outcome, saying so when the shutdown canceled it: an error that ends a call once
     /// the process is draining is the shutdown's.
     pub fn outcome(&self, result: Result<Value, String>) -> Result<Value, String> {
         match result {
@@ -155,11 +155,11 @@ mod tests {
     }
 
     #[test]
-    fn an_error_ending_a_call_while_draining_says_the_shutdown_cancelled_it() {
+    fn an_error_ending_a_call_while_draining_says_the_shutdown_canceled_it() {
         let drain = Arc::new(Drain::default());
         assert_eq!(drain.outcome(Err("boom".into())), Err("boom".into()), "not draining: as it was");
         drain.finish(SHORT);
         assert_eq!(drain.outcome(Err("boom".into())), Err(format!("{SHUTTING_DOWN} (boom)")));
-        assert_eq!(drain.outcome(Ok(Value::Null)), Ok(Value::Null), "a call that finished is not cancelled");
+        assert_eq!(drain.outcome(Ok(Value::Null)), Ok(Value::Null), "a call that finished is not canceled");
     }
 }

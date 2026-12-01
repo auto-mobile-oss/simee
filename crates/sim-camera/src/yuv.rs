@@ -176,7 +176,7 @@ pub struct Yuv420 {
 }
 
 impl PartialEq for Yuv420 {
-    /// The same picture: size, layout, colour and planes (whether it was converted yet doesn't count).
+    /// The same picture: size, layout, color and planes (whether it was converted yet doesn't count).
     fn eq(&self, other: &Yuv420) -> bool {
         (self.width, self.height, self.chroma, self.matrix, self.range)
             == (other.width, other.height, other.chroma, other.matrix, other.range)
@@ -302,7 +302,7 @@ impl Yuv420 {
     }
 
     /// This picture scaled to `width`x`height` as [`crate::frame::fill`] scales BGRA (cover the
-    /// frame, crop the overflow equally, nearest neighbour), each chroma sample taken from under
+    /// frame, crop the overflow equally, nearest neighbor), each chroma sample taken from under
     /// the top-left pixel of its 2x2 block. Stays planar: nothing is converted.
     pub fn fill(&self, width: u32, height: u32) -> Yuv420 {
         let (sw, sh, dw, dh) = (self.width as usize, self.height as usize, width as usize, height as usize);
@@ -403,7 +403,7 @@ pub(crate) mod tests {
 
     #[test]
     fn nv12_and_i420_convert_with_both_matrices_and_ranges() {
-        // (Y, U, V) and the colour each matrix and range gives, as BGRA.
+        // (Y, U, V) and the color each matrix and range gives, as BGRA.
         let cases = [
             (Matrix::Bt601, Range::Limited, (16, 128, 128), [0, 0, 0, 255]),
             (Matrix::Bt601, Range::Limited, (235, 128, 128), [255, 255, 255, 255]),
@@ -509,7 +509,7 @@ pub(crate) mod tests {
                 assert_eq!((fitted.width(), fitted.height(), fitted.chroma()), (w, h, layout));
                 assert_eq!(fitted.data().len(), Yuv420::size(w as usize, h as usize));
                 assert!(!fitted.converted(), "fitting converts nothing");
-                // Each block is one colour, so where the destination's blocks fall on whole source
+                // Each block is one color, so where the destination's blocks fall on whole source
                 // blocks (a crop by whole blocks, a doubling) the BGRA scaled matches.
                 if [(8, 4), (4, 4), (16, 8)].contains(&(w, h)) {
                     let want = crate::frame::fill(8, 4, &p.bgra(), w, h);

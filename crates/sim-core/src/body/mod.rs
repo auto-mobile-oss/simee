@@ -1,7 +1,7 @@
 //! Device bodies for the desktop's 3D view (#151): what each device type looks like from the
 //! outside, as plain data, and the mesh generated from it ([`mesh`], cached by [`cached_mesh`]).
 //!
-//! A [`Body`] is in millimetres, in a right-handed frame with its origin at the body's centre: x
+//! A [`Body`] is in millimeters, in a right-handed frame with its origin at the body's center: x
 //! to the right and y up as the screen faces you in the device's natural orientation (portrait for
 //! phones, a foldable unfolded), z out of the front face. Items on the back (the camera bump, a
 //! foldable's outer screen) are placed by the same x and y, as seen from the front.
@@ -23,7 +23,7 @@
 //! A body also says what it is made of ([`Finish`]): the band round its sides, its back and how
 //! the cover glass meets the band. The mesh splits each panel's skin along those lines
 //! ([`Role::Glass`], [`Role::Shell`], [`Role::Back`]) so the scene shades glass as glass and
-//! metal as metal. A row's colours are close to a finish its maker sells; a generic body's are a
+//! metal as metal. A row's colors are close to a finish its maker sells; a generic body's are a
 //! neutral graphite.
 //!
 //! [`Kind::profile`]: crate::form_factor::Kind::profile
@@ -54,7 +54,7 @@ use crate::fold::Hinge;
 use crate::form_factor::{Density, FormFactor, Profile, Shape};
 use crate::platform::Platform;
 
-/// Millimetres per inch.
+/// Millimeters per inch.
 pub const MM_PER_INCH: f32 = 25.4;
 
 /// Where a body's numbers come from.
@@ -106,49 +106,49 @@ pub const CONTINUOUS_REACH: f32 = 1.419_874;
 /// What a surface of the body is made of: what the scene shades it as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Surface {
-    /// Anodized aluminium: a satin metal.
-    Aluminium,
-    /// Polished aluminium or stainless steel: a mirror-bright metal.
+    /// Anodized aluminum: a satin metal.
+    Aluminum,
+    /// Polished aluminum or stainless steel: a mirror-bright metal.
     Polished,
     /// Brushed titanium: a darker satin metal.
     Titanium,
-    /// Glossy glass over a colour (a glass back).
+    /// Glossy glass over a color (a glass back).
     Glass,
-    /// Etched or frosted glass over a colour (a matte glass back).
+    /// Etched or frosted glass over a color (a matte glass back).
     MatteGlass,
     /// Ceramic and sapphire (a watch's back crystal): glossy, near white or black.
     Ceramic,
-    /// Moulded plastic: a TV's back, a head unit's housing.
+    /// Molded plastic: a TV's back, a head unit's housing.
     Plastic,
     /// Fabric over foam: a headset's body.
     Fabric,
 }
 
-/// What a body is made of. Colours are linear RGB.
+/// What a body is made of. Colors are linear RGB.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Finish {
     /// The band round the sides, and what the buttons, crown and camera housing are cut from.
     pub frame: Surface,
-    pub frame_colour: [f32; 3],
+    pub frame_color: [f32; 3],
     pub back: Surface,
-    pub back_colour: [f32; 3],
+    pub back_color: [f32; 3],
     /// The cover glass curves over the front edge down to the band (a watch's crystal); else it
     /// is flat and the band's rounded-over edge shows round it (a phone).
     pub glass_wraps: bool,
 }
 
 impl Finish {
-    /// Graphite satin aluminium with a glossy glass back: what a body with no known finish gets.
+    /// Graphite satin aluminum with a glossy glass back: what a body with no known finish gets.
     pub const GRAPHITE: Finish = Finish {
-        frame: Surface::Aluminium,
-        frame_colour: [0.105, 0.108, 0.115],
+        frame: Surface::Aluminum,
+        frame_color: [0.105, 0.108, 0.115],
         back: Surface::Glass,
-        back_colour: [0.030, 0.032, 0.036],
+        back_color: [0.030, 0.032, 0.036],
         glass_wraps: false,
     };
 
-    pub const fn new(frame: Surface, frame_colour: [f32; 3], back: Surface, back_colour: [f32; 3]) -> Finish {
-        Finish { frame, frame_colour, back, back_colour, glass_wraps: false }
+    pub const fn new(frame: Surface, frame_color: [f32; 3], back: Surface, back_color: [f32; 3]) -> Finish {
+        Finish { frame, frame_color, back, back_color, glass_wraps: false }
     }
 
     /// The same finish with the cover glass curving over the front edge.
@@ -195,7 +195,7 @@ pub enum CutoutKind {
     PunchHole,
 }
 
-/// A cutout: its kind, its centre relative to the screen's centre and its size, mm.
+/// A cutout: its kind, its center relative to the screen's center and its size, mm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cutout {
     pub kind: CutoutKind,
@@ -208,7 +208,7 @@ pub struct Cutout {
 pub enum Published {
     /// The diagonal, inches (phones, tablets, foldables).
     Diagonal(f32),
-    /// The display area, square millimetres (Apple Watch).
+    /// The display area, square millimeters (Apple Watch).
     Area(f32),
 }
 
@@ -234,7 +234,7 @@ pub struct Screen {
     pub px: (u32, u32),
     /// The panel's pixels per inch: the size of the screen on the body.
     pub ppi: f32,
-    /// The screen's centre, body coordinates (as seen from the front for a back-face screen).
+    /// The screen's center, body coordinates (as seen from the front for a back-face screen).
     pub center: [f32; 2],
     /// simee's screen outline for the type.
     pub shape: Shape,
@@ -266,7 +266,7 @@ impl Screen {
 /// The camera bump (or a watch's sensor dome) on the back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bump {
-    /// Its centre, as seen from the front, mm.
+    /// Its center, as seen from the front, mm.
     pub center: [f32; 2],
     pub size: [f32; 2],
     pub corner: Corner,
@@ -280,7 +280,7 @@ pub struct Bump {
 pub struct Button {
     pub name: &'static str,
     pub side: Side,
-    /// Its centre along the side: y on the left and right, x on the top and bottom, mm.
+    /// Its center along the side: y on the left and right, x on the top and bottom, mm.
     pub at: f32,
     /// Along the side, mm.
     pub length: f32,
@@ -381,12 +381,12 @@ impl FoldBody {
 
 /// A rounded box on the body that is none of the parts above: a strap, a stand, a knob, a lens, a
 /// light seal, a key strip. Drawn as its own part (a closed, outward-facing box), with the
-/// panel its centre is on; it may stand off the body (a TV's stand) or sink into it.
+/// panel its center is on; it may stand off the body (a TV's stand) or sink into it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Block {
     /// What it is, for its material: one of the solid roles, never `Shell`, `Screen` or `Cutout`.
     pub role: Role,
-    /// Its centre, body coordinates, mm.
+    /// Its center, body coordinates, mm.
     pub center: [f32; 3],
     /// Width (x), height (y) and depth (z), mm.
     pub size: [f32; 3],
@@ -406,7 +406,7 @@ impl Block {
     }
 
     /// A disc of `diameter` lying on the back face (`z` is the face it sits on, -t/2 or a bump's
-    /// top), its centre at `at` as seen from the front, standing `height` proud and sunk `sink`
+    /// top), its center at `at` as seen from the front, standing `height` proud and sunk `sink`
     /// into what it sits on.
     pub fn on_back(role: Role, at: [f32; 2], z: f32, diameter: f32, height: f32, sink: f32) -> Block {
         let bevel = (0.3 * height).min(0.3);
@@ -427,7 +427,7 @@ impl Block {
 pub struct Ring {
     /// What it is, for its material: one of the solid roles.
     pub role: Role,
-    /// The circle's centre, body coordinates, mm.
+    /// The circle's center, body coordinates, mm.
     pub center: [f32; 3],
     /// The circle's radius, mm, to the tube's middle.
     pub radius: f32,

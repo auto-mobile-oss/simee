@@ -1,4 +1,4 @@
-//! Device, runtime and device-type models, labelled with the platform that runs them.
+//! Device, runtime and device-type models, labeled with the platform that runs them.
 
 use serde::{Deserialize, Serialize};
 

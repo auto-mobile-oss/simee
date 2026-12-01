@@ -936,12 +936,12 @@ pub fn flush_input(timeout: Duration) -> bool {
 }
 
 /// How long `tap` holds the touch without `hold_ms`. UIKit and SwiftUI buttons, WKWebView links
-/// and table rows recognised 20 of 20 taps at every hold from 0 ms (down and up sent back to back,
+/// and table rows recognized 20 of 20 taps at every hold from 0 ms (down and up sent back to back,
 /// as idb does) to 30 ms, quiet and with 32 busy processes on the host (docs/benchmarks.md
 /// "iOS input defaults"); 10 ms keeps a margin over that floor while a tap stays one display frame.
 pub const TAP_HOLD: Duration = Duration::from_millis(10);
 /// How long `home` and `lock` hold without `hold_ms` on an iPhone or iPad ([`button_hold`]): both
-/// were recognised 20 of 20 times at every hold from 0 ms to 30 ms, quiet and loaded
+/// were recognized 20 of 20 times at every hold from 0 ms to 30 ms, quiet and loaded
 /// (docs/benchmarks.md "iOS input defaults").
 pub const BUTTON_HOLD: Duration = Duration::from_millis(10);
 /// The hold before `BUTTON_HOLD` was measured, kept where it wasn't: the other buttons (side, Siri,
@@ -1542,8 +1542,8 @@ impl sim_core::idle::Probe for Watched<'_> {
         Instant::now()
     }
     fn stop(&mut self) -> Option<String> {
-        if crate::call_cancelled() {
-            return Some("cancelled: wait_idle was cancelled".to_owned());
+        if crate::call_canceled() {
+            return Some("canceled: wait_idle was canceled".to_owned());
         }
         // A device that shuts down freezes its surface, which would read as a still screen: look at
         // its state, at most every `DEVICE_CHECK`.
@@ -3825,7 +3825,7 @@ impl LogSource for DeviceLog<'_> {
     fn stream(&self) -> Result<LogPipe, String> {
         let args = ["stream", "--style", "compact"].map(str::to_owned);
         let (pid, reader) = self.0.exec_stream("log", &args, &[]).map_err(err)?;
-        // The device's programs are host processes; a stopped stream is only signalled while its
+        // The device's programs are host processes; a stopped stream is only signaled while its
         // output is open (it hasn't exited), so the pid is still its own.
         let stop = move || {
             let _ = std::process::Command::new("/bin/kill").arg(pid.to_string()).status();
@@ -4176,7 +4176,7 @@ mod tests {
     fn a_wait_idle_timeout_under_its_quiet_period_is_refused_up_front() {
         let e = super::wait_idle_options(&serde_json::json!({"quiet_ms": 300, "timeout_ms": 100})).expect_err("refused");
         assert!(e.contains("timeout_ms") && e.contains("quiet_ms"), "{e}");
-        // Neighbours: equal is fine, and so are the defaults.
+        // Neighbors: equal is fine, and so are the defaults.
         assert!(super::wait_idle_options(&serde_json::json!({"quiet_ms": 300, "timeout_ms": 300})).is_ok());
         assert!(super::wait_idle_options(&serde_json::json!({})).is_ok());
     }
@@ -4336,7 +4336,7 @@ mod tests {
     }
 
     /// Methods that never connect to the simulator service, so no device set reaches them: host
-    /// and catalogue methods, and streams and captures named by their id.
+    /// and catalog methods, and streams and captures named by their id.
     const NO_SERVICE: &[&str] = &[
         "help",
         "identity",
@@ -4668,7 +4668,7 @@ mod tests {
             json!({"device": "B", "error": "boot failed"}),
             json!({"device": "C", "settled": false}),
         ];
-        // Neither of the last two can park: one didn't boot, one didn't settle (nothing signalled).
+        // Neither of the last two can park: one didn't boot, one didn't settle (nothing signaled).
         let mut asked = Vec::new();
         assert_eq!(
             park_spares(&mut results, 2, |u| {
@@ -5341,7 +5341,7 @@ mod tests {
             advance(&at, Duration::from_secs(1));
             logs(&mut streams, &source, key(2), "10s", None);
             assert_eq!(source.started.borrow().len(), 3);
-            assert!(!source.started.borrow()[1].stopped(), "a stream that exited isn't signalled");
+            assert!(!source.started.borrow()[1].stopped(), "a stream that exited isn't signaled");
         }
 
         #[test]

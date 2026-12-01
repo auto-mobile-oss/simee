@@ -68,7 +68,7 @@ impl Snapshot {
 pub struct Sample {
     /// When it was taken, epoch milliseconds on the page's clock.
     pub at: f64,
-    /// The mean colour of the frame, `[r, g, b]` in 0..=255.
+    /// The mean color of the frame, `[r, g, b]` in 0..=255.
     pub mean: [f64; 3],
     /// Each cell's mean, row-major.
     pub cells: Vec<[f64; 3]>,
@@ -118,11 +118,11 @@ impl Viewer {
         if raw.is_null() {
             return Ok(None);
         }
-        let colour = |v: &Value| -> [f64; 3] { std::array::from_fn(|i| v[i].as_f64().unwrap_or(0.0)) };
+        let color = |v: &Value| -> [f64; 3] { std::array::from_fn(|i| v[i].as_f64().unwrap_or(0.0)) };
         Ok(Some(Sample {
             at: raw["at"].as_f64().unwrap_or(0.0),
-            mean: colour(&raw["mean"]),
-            cells: raw["cells"].as_array().map(|c| c.iter().map(colour).collect()).unwrap_or_default(),
+            mean: color(&raw["mean"]),
+            cells: raw["cells"].as_array().map(|c| c.iter().map(color).collect()).unwrap_or_default(),
         }))
     }
 
@@ -175,7 +175,7 @@ impl Viewer {
         crate::timeline::frozen_for_ms(&samples)
     }
 
-    /// Every snapshot's `inbound-rtp` report, with the bitrate between neighbours added: the
+    /// Every snapshot's `inbound-rtp` report, with the bitrate between neighbors added: the
     /// artifact a test saves.
     pub fn inbound_series(&self) -> Value {
         let mut series = Vec::new();

@@ -323,7 +323,7 @@ Things real captures taught that the format's description doesn't:
 - ftrace events begin about 0.3 s after the capture's start (the first event of one 20 s capture
   came 313 ms in): updates in the first few hundred milliseconds of a window can be missed.
 
-Field numbers are from Perfetto's `protos/perfetto/trace` (Apache-2.0). The androidx behaviour
+Field numbers are from Perfetto's `protos/perfetto/trace` (Apache-2.0). The androidx behavior
 described above was read from the published AARs (`runtime-tracing` 1.12.1 and 1.13.0, `tracing`
 2.0.5, `tracing-wire` 2.0.5, Apache-2.0) with `javap`, and confirmed on the devices.
 

@@ -14,7 +14,7 @@
 //! [`BURST_GAP_MS`] (an animation ran before it and after it: a hitch inside it, not the wait
 //! before its first frame or after its last). A gap with no
 //! animation on either side is a still screen, not jank: a caret blinking every 500 ms is idle,
-//! and so is the wait before the first frame after a tap. The [`Jank`] levels that colour it are
+//! and so is the wait before the first frame after a tap. The [`Jank`] levels that color it are
 //! shared by the framerate HUD (#667) and the budgets (#670).
 //!
 //! **Idle.** A screen that animated nothing in the last second reads [`Rollup::idle`], not
@@ -114,7 +114,7 @@ pub struct Rollup {
     pub since_s: f64,
 }
 
-/// How many long frames a window had, as the HUD colours it.
+/// How many long frames a window had, as the HUD colors it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Jank {
     /// None: green.
@@ -266,7 +266,7 @@ fn opt(v: Option<f64>) -> String {
 }
 
 impl Rollup {
-    /// How the HUD colours its long frames.
+    /// How the HUD colors its long frames.
     pub fn jank(&self) -> Jank {
         Jank::of(self.long)
     }

@@ -42,7 +42,7 @@ pub enum RecordCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Put a labelled marker on a running recording (by id, or every one on a device).
+    /// Put a labeled marker on a running recording (by id, or every one on a device).
     Mark(MarkArgs),
     /// A recording's state, or every recording running on a device. With `--lease-token` it
     /// renews that recording's lease.

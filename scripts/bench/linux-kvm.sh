@@ -23,7 +23,7 @@
 # --dry-run prints the plan (what would run, with which ports, image and timings) and exits before
 # building or booting anything. --no-quiet-gate skips the quiet-host gate (scripts/bench/quiet.sh,
 # when it exists): a hosted runner is never idle, so the workflow passes it and the load is
-# recorded instead; these numbers are labelled "GitHub runner", never mixed into a quiet-host row.
+# recorded instead; these numbers are labeled "GitHub runner", never mixed into a quiet-host row.
 #
 # Defaults: --image system-images/android-36/default/x86_64 (emu -provision 36 -tag default -abi
 # x86_64), --lcd 720x1280@320, --port 5700 (adb 5701; ports 5700 and up). Needs an x86_64 Linux host

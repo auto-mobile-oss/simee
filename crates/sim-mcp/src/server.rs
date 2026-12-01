@@ -37,7 +37,7 @@ says which toolset has it. `processes`, `logs`, `connections` and `devices_usage
 /// How long a question to the user may wait for its answer.
 pub const ELICIT_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// How often a question waiting for its answer looks at whether the call was cancelled.
+/// How often a question waiting for its answer looks at whether the call was canceled.
 const ELICIT_POLL: Duration = Duration::from_millis(100);
 
 /// How often a call that blocks reports that it is still running, to a client that gave a progress token.
@@ -589,7 +589,7 @@ impl Inner {
         }
     }
 
-    /// Runs `work` on a worker thread and answers with its outcome, unless the client cancelled the
+    /// Runs `work` on a worker thread and answers with its outcome, unless the client canceled the
     /// request meanwhile (then nothing more is sent for it).
     fn offload(self: &Arc<Self>, id: Value, ctx: Ctx, work: impl FnOnce(&Inner) -> Result<Value, RpcError> + Send + 'static) {
         self.offload_with(id, ctx, None, |inner, _| work(inner));
@@ -607,8 +607,8 @@ impl Inner {
     ) {
         let key = rpc::id_key(&id);
         let ctl = Ctl::default();
-        let cancelled = ctl.cancelled.clone();
-        lock(&self.inflight).insert(key.clone(), cancelled.clone());
+        let canceled = ctl.canceled.clone();
+        lock(&self.inflight).insert(key.clone(), canceled.clone());
         *lock(&self.running) += 1;
         let inner = self.clone();
         self.executor.submit(move || {
@@ -616,7 +616,7 @@ impl Inner {
             let outcome = catch_unwind(AssertUnwindSafe(|| work(&inner, &ctl)))
                 .unwrap_or_else(|_| Err(RpcError::new(INTERNAL_ERROR, "the request's thread panicked")));
             lock(&inner.inflight).remove(&key);
-            if !cancelled.load(Ordering::Relaxed) {
+            if !canceled.load(Ordering::Relaxed) {
                 inner.reply(&id, outcome, Some(&ctx));
             }
             *lock(&inner.running) -= 1;
@@ -662,7 +662,7 @@ impl Inner {
             sync: params.get("sync") == Some(&json!(true)),
         };
         let progress = ctx.progress_token.clone().filter(|_| tools::LONG_RUNNING.contains(&call.name.as_str()));
-        // Once the process is shutting down a call isn't run: it is answered, and audited, as cancelled.
+        // Once the process is shutting down a call isn't run: it is answered, and audited, as canceled.
         let Some(held) = self.drain.enter() else {
             let refused = call.refused(&self.safety, SHUTTING_DOWN.to_owned(), ctx.era);
             return self.reply(&id, Ok(refused), Some(ctx));
@@ -762,8 +762,8 @@ impl Inner {
             if self.drain.draining() {
                 break Err(SHUTTING_DOWN.to_owned());
             }
-            if ctl.cancelled.load(Ordering::Relaxed) {
-                break Err("the call was cancelled".to_owned());
+            if ctl.canceled.load(Ordering::Relaxed) {
+                break Err("the call was canceled".to_owned());
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()) else { break Err("no answer came".to_owned()) };
             match rx.recv_timeout(left.min(ELICIT_POLL)) {

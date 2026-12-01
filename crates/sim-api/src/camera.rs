@@ -1772,7 +1772,7 @@ fn reapply(ios: &mut dyn IosHost, env: &Env, udid: &str) -> Result<Option<Value>
 }
 
 /// Stops every camera feed this process serves and removes their sockets, so a quitting desktop
-/// leaves no dead `cam.sock` for a device's shim to keep dialling (#870).
+/// leaves no dead `cam.sock` for a device's shim to keep dialing (#870).
 pub fn stop_feeds() {
     if let Some(feeds) = FEEDS.get() {
         feeds.stop_all();
@@ -2182,7 +2182,7 @@ mod tests {
         assert!(err.contains("no camera matches \"brio\"") && err.contains("pattern:testcard"), "{err}");
         let err = link(&mut s, "image:photo.jpg").expect_err("relative");
         assert!(err.contains("absolute path"), "{err}");
-        let err = link(&mut s, "solid:nope").expect_err("colour");
+        let err = link(&mut s, "solid:nope").expect_err("color");
         assert!(!err.is_empty());
         assert!(run(&mut s, "camera_link", json!({"device": "phone", "facing": "side", "source": "qr:x"})).is_err());
         *f.host.permission.lock().expect("p") = Authorization::Denied;

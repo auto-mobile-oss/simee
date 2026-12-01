@@ -25,7 +25,7 @@ pub trait Probe {
     fn wait(&mut self, at_most: Duration);
     /// The time now.
     fn now(&self) -> Instant;
-    /// Why the wait should end now, if it should: the call was cancelled, or the device went
+    /// Why the wait should end now, if it should: the call was canceled, or the device went
     /// away (its frozen surface would read as a still screen).
     fn stop(&mut self) -> Option<String>;
 }
@@ -142,7 +142,7 @@ mod tests {
             self.start + self.at
         }
         fn stop(&mut self) -> Option<String> {
-            self.stop_at.filter(|t| self.at >= *t).map(|_| "cancelled".to_owned())
+            self.stop_at.filter(|t| self.at >= *t).map(|_| "canceled".to_owned())
         }
     }
 
@@ -201,11 +201,11 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_or_stopped_wait_ends_with_why_not_at_the_timeout() {
+    fn a_canceled_or_stopped_wait_ends_with_why_not_at_the_timeout() {
         let mut fake = Fake::new(Fake::frames(ms(0), ms(10_000), FRAME, true));
         fake.stop_at = Some(ms(100));
         let e = wait(&mut fake).expect_err("stopped");
-        assert_eq!(e, "cancelled");
+        assert_eq!(e, "canceled");
         assert!(fake.now() - fake.start < ms(200), "stops at the first look after the signal, not at the timeout");
     }
 }

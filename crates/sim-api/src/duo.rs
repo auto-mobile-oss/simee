@@ -25,7 +25,7 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// How long to wait for SpringBoard's pose log to start before moving the hinge anyway.
 const LOG_READY: Duration = Duration::from_secs(1);
 /// How long after SpringBoard's reply its lines may still say where the fold ended: a tent's
-/// transition is cancelled 1.3 s after the hinge stalls (iOS 27.2), so 3 s leaves room on a
+/// transition is canceled 1.3 s after the hinge stalls (iOS 27.2), so 3 s leaves room on a
 /// loaded host. Lines that say it sooner end the wait sooner.
 const POSE_WAIT: Duration = Duration::from_secs(3);
 /// How long a request whose lines show only its sweep's start (`absoluteSweeping`) may stay quiet
@@ -452,7 +452,7 @@ impl PoseLog {
         gather(&mut self.lines, &self.incoming, tool_pid, deadline, quiet)
     }
 
-    /// Stops the stream. Its pid is signalled only while its reader still runs: a stream that
+    /// Stops the stream. Its pid is signaled only while its reader still runs: a stream that
     /// exited (its output closed, so the reader finished) may have had its pid reused.
     fn stop(self) {
         if !self.reader.is_finished() {

@@ -432,11 +432,11 @@ pub(crate) mod tests {
     pub(super) const W: u16 = 64;
     pub(super) const H: u16 = 48;
 
-    /// The raw clip's frame colours (RGB): frame `i` is `COLOURS[i]` over its top half, grey below.
-    pub(super) const COLOURS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
+    /// The raw clip's frame colors (RGB): frame `i` is `COLORS[i]` over its top half, gray below.
+    pub(super) const COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255]];
 
     pub(super) fn raw_frames() -> Vec<Vec<u8>> {
-        COLOURS.iter().map(|c| (0..H).flat_map(|y| if y < H / 2 { *c } else { [128; 3] }.repeat(usize::from(W))).collect()).collect()
+        COLORS.iter().map(|c| (0..H).flat_map(|y| if y < H / 2 { *c } else { [128; 3] }.repeat(usize::from(W))).collect()).collect()
     }
 
     fn raw_clip() -> Build {
@@ -451,9 +451,9 @@ pub(crate) mod tests {
         FrameSpec { width: w, height: h, fps: 10 }
     }
 
-    /// Which colour a frame's top-left pixel is (BGRA), as an index into [`COLOURS`].
+    /// Which color a frame's top-left pixel is (BGRA), as an index into [`COLORS`].
     fn which(px: [u8; 4]) -> Option<usize> {
-        COLOURS.iter().position(|c| [c[2], c[1], c[0], 255] == px)
+        COLORS.iter().position(|c| [c[2], c[1], c[0], 255] == px)
     }
 
     fn open_clip(b: &Build, name: &str) -> (crate::mp4::build::Clip, Result<Box<dyn Source>>) {
@@ -477,7 +477,7 @@ pub(crate) mod tests {
             assert_eq!(
                 f.pixel(1, u32::from(H) - 2),
                 [128, 128, 128, 255],
-                "the bottom half stays grey: nothing upside down, no swapped channels"
+                "the bottom half stays gray: nothing upside down, no swapped channels"
             );
         }
         // A request at another size fills the frame the way every source does.
@@ -496,21 +496,21 @@ pub(crate) mod tests {
             let f = play(&mut *source, w, h, 0);
             let (top, bottom, left, right) = ([w / 2, 1], [w / 2, h - 2], [1, h / 2], [w - 2, h / 2]);
             let at = |p: [u32; 2]| f.pixel(p[0], p[1]);
-            // The source is red over grey: after n clockwise turns red is at the top, right, bottom, left.
-            let (red, grey) = match turns {
+            // The source is red over gray: after n clockwise turns red is at the top, right, bottom, left.
+            let (red, gray) = match turns {
                 0 => ([top], [bottom]),
                 1 => ([right], [left]),
                 2 => ([bottom], [top]),
                 _ => ([left], [right]),
             };
             assert_eq!(at(red[0]), [0, 0, 255, 255], "{turns} turns: red side");
-            assert_eq!(at(grey[0]), [128, 128, 128, 255], "{turns} turns: grey side");
+            assert_eq!(at(gray[0]), [128, 128, 128, 255], "{turns} turns: gray side");
         }
     }
 
     #[test]
     fn a_mirrored_track_plays_as_recorded() {
-        // Red over the left half, grey over the right.
+        // Red over the left half, gray over the right.
         let frame: Vec<u8> = (0..H).flat_map(|_| (0..W).flat_map(|x| if x < W / 2 { [255, 0, 0] } else { [128; 3] })).collect();
         for (turns, red_at) in [(0u8, "right"), (1, "bottom"), (2, "left"), (3, "top")] {
             let mut b = Build::new(b"raw ", W, H, vec![frame.clone()]);
@@ -519,14 +519,14 @@ pub(crate) mod tests {
             let mut source = source.unwrap_or_else(|e| panic!("{e}"));
             let (w, h) = if turns % 2 == 1 { (u32::from(H), u32::from(W)) } else { (u32::from(W), u32::from(H)) };
             let f = play(&mut *source, w, h, 0);
-            let (red, grey) = match red_at {
+            let (red, gray) = match red_at {
                 "right" => ([w - 2, h / 2], [1, h / 2]),
                 "left" => ([1, h / 2], [w - 2, h / 2]),
                 "bottom" => ([w / 2, h - 2], [w / 2, 1]),
                 _ => ([w / 2, 1], [w / 2, h - 2]),
             };
             assert_eq!(f.pixel(red[0], red[1]), [0, 0, 255, 255], "{turns} turns, mirrored: red on the {red_at}");
-            assert_eq!(f.pixel(grey[0], grey[1]), [128, 128, 128, 255], "{turns} turns, mirrored: grey opposite");
+            assert_eq!(f.pixel(gray[0], gray[1]), [128, 128, 128, 255], "{turns} turns, mirrored: gray opposite");
         }
     }
 
@@ -979,7 +979,7 @@ mod x264 {
 }
 
 /// H.264 through OpenH264, on a clip it encoded: `fixtures/clip-64x48.mp4`, eight frames at 10 fps,
-/// the colours of the raw clip's four frames twice over (red, green, blue, white, each over a grey
+/// the colors of the raw clip's four frames twice over (red, green, blue, white, each over a gray
 /// bottom half) with a keyframe at frames 0 and 4. `write_the_h264_fixture` makes it again.
 #[cfg(all(test, target_os = "linux", feature = "openh264"))]
 mod h264 {
@@ -989,7 +989,7 @@ mod h264 {
     use openh264::encoder::{Encoder, EncoderConfig, FrameRate, IntraFramePeriod, RateControlMode};
     use openh264::formats::{RgbSliceU8, YUVBuffer};
 
-    use super::tests::{COLOURS, H, W, raw_frames};
+    use super::tests::{COLORS, H, W, raw_frames};
     use super::*;
     use crate::frame::FrameSpec;
     use crate::mp4::build::{Build, matrix};
@@ -1038,7 +1038,7 @@ mod h264 {
         let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config).unwrap_or_else(|e| panic!("{e}"));
         let (mut samples, mut sets) = (Vec::new(), (Vec::new(), Vec::new()));
         for i in 0..8 {
-            let rgb: Vec<u8> = raw_frames()[i % COLOURS.len()].clone();
+            let rgb: Vec<u8> = raw_frames()[i % COLORS.len()].clone();
             let yuv = YUVBuffer::from_rgb_source(RgbSliceU8::new(&rgb, (usize::from(W), usize::from(H))));
             let stream = encoder.encode(&yuv).unwrap_or_else(|e| panic!("{e}")).to_vec();
             let mut sample = Vec::new();
@@ -1066,13 +1066,13 @@ mod h264 {
         std::fs::write(fixture(), b.bytes()).unwrap_or_else(|e| panic!("{e}"));
     }
 
-    /// How far a decoded channel may be from the colour written: H.264 is lossy, and flat colour
-    /// blocks come back within a few levels (the limit is far under the distance between colours).
+    /// How far a decoded channel may be from the color written: H.264 is lossy, and flat color
+    /// blocks come back within a few levels (the limit is far under the distance between colors).
     const LOSSY: u8 = 24;
 
-    /// Which colour a BGRA pixel is, if any within [`LOSSY`].
+    /// Which color a BGRA pixel is, if any within [`LOSSY`].
     fn which(px: [u8; 4]) -> Option<usize> {
-        COLOURS.iter().position(|c| [c[2], c[1], c[0]].iter().zip(px).all(|(&a, b)| a.abs_diff(b) <= LOSSY))
+        COLORS.iter().position(|c| [c[2], c[1], c[0]].iter().zip(px).all(|(&a, b)| a.abs_diff(b) <= LOSSY))
     }
 
     fn h264_decoder() -> MovieDecoder {
@@ -1107,14 +1107,14 @@ mod h264 {
             assert_eq!((ms, width), (i as u128 * 100, u32::from(W)));
             let at = |x: usize, y: usize| <[u8; 4]>::try_from(&bgra[(y * usize::from(W) + x) * 4..][..4]).unwrap_or_default();
             assert_eq!(which(at(8, 8)), Some(i % 4), "frame {i}'s top half");
-            let grey = at(8, usize::from(H) - 8);
-            assert!(grey[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "frame {i}'s bottom half is grey: {grey:?}");
+            let gray = at(8, usize::from(H) - 8);
+            assert!(gray[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "frame {i}'s bottom half is gray: {gray:?}");
         }
         assert!(picture(&mut d).is_none(), "eight frames");
     }
 
     /// The x264 clip (B-frames, an edit list) through OpenH264: all eight frames, none lost to the
-    /// decoder's reorder buffer at the end of the file, each the colour written, at its time.
+    /// decoder's reorder buffer at the end of the file, each the color written, at its time.
     #[test]
     fn openh264_decodes_a_clip_another_encoder_made_with_every_frame_in_order() {
         let mut d = decoder_of(&super::x264::fixture());
@@ -1123,8 +1123,8 @@ mod h264 {
             assert_eq!((ms, width), (i as u128 * 100, u32::from(W)));
             let at = |x: usize, y: usize| <[u8; 4]>::try_from(&bgra[(y * usize::from(W) + x) * 4..][..4]).unwrap_or_default();
             assert_eq!(which(at(8, 8)), Some(i % 4), "frame {i}'s top half");
-            let grey = at(8, usize::from(H) - 8);
-            assert!(grey[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "frame {i}'s bottom half is grey: {grey:?}");
+            let gray = at(8, usize::from(H) - 8);
+            assert!(gray[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "frame {i}'s bottom half is gray: {gray:?}");
         }
         assert!(picture(&mut d).is_none(), "eight frames");
         // A seek into the second group starts at its keyframe and shows the frame due.
@@ -1166,7 +1166,7 @@ mod h264 {
         for (ms, want) in [(0, 0), (250, 2), (800, 0), (1_050, 2), (1_700, 1)] {
             let f = source.frame(FrameSpec { width: w, height: h, fps: 10 }, super::tests::tick(ms)).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(which(f.pixel(w - 8, h / 2)), Some(want), "at {ms} ms, the top half is now the right half");
-            assert!(f.pixel(8, h / 2)[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "at {ms} ms, the left half is grey");
+            assert!(f.pixel(8, h / 2)[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "at {ms} ms, the left half is gray");
         }
     }
 }

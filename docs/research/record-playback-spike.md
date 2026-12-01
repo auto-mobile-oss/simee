@@ -1,7 +1,7 @@
 # Record and playback spike: VideoToolbox VP9 decode, seek, and ffmpeg per host (#1063)
 
 Findings for the record/playback design ([#1031](https://github.com/kaeawc/simee/issues/1031),
-`docs/design/record-playback.md` sections 5 "Tool"/"Licence" and 7 "The player"/"Decode", in
+`docs/design/record-playback.md` sections 5 "Tool"/"License" and 7 "The player"/"Decode", in
 [#1029](https://github.com/kaeawc/simee/pull/1029)). This file is the design's "Findings" section
 until that PR lands; merge it in there then. The numbers are inputs to the benchmarks issue, not
 published rows.
@@ -120,7 +120,7 @@ install (see "Decision"), so the table says what exists, not what simee does.
 Checked 2026-11-30 from each project's build scripts and release pages; nothing was downloaded, so
 `-buildconf` / `-encoders` of the chosen Linux assets must be checked once on the first fetch.
 
-| Host | Source | Licence verdict | Size | Pinnable |
+| Host | Source | License verdict | Size | Pinnable |
 | --- | --- | --- | --- | --- |
 | Linux x86_64 | [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) (formerly BtbN), `ffmpeg-n9.1-…-linux64-lgpl-9.1.tar.xz` | LGPLv3: `variants/defaults-lgpl.sh` is `--enable-version3`, no gpl/nonfree; `50-libvpx.sh`, `50-libopus.sh` add libvpx and libopus; x264 is skipped for lgpl; ships `COPYING.LGPLv3` | 58.7 MB (n9.1, 2026-11-30); n9.0.2 was 136 MB | Yes, with care: `autobuild-YYYY-MM-DD-HH-MM` assets carry a GitHub sha256 digest and `checksums.sha256`, but daily tags are deleted after 14 days and month-end tags after 2 years; never `latest`. Mirror the asset to a simee release and pin that |
 | Linux arm64 | Same, `…-linuxarm64-lgpl-9.1.tar.xz` | LGPLv3 (same) | 50.4 MB | Same |

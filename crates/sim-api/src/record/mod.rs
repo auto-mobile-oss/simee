@@ -658,8 +658,8 @@ impl Recorders {
         }
         let deadline = Instant::now() + self.start_timeout;
         let outcome = loop {
-            if crate::progress::call_cancelled() {
-                break Err("cancelled: record_start was cancelled".to_owned());
+            if crate::progress::call_canceled() {
+                break Err("canceled: record_start was canceled".to_owned());
             }
             match ready_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()).min(CANCEL_POLL)) {
                 Ok(outcome) => break outcome,

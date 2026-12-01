@@ -234,7 +234,7 @@ struct Enabled {
 
 struct Stream {
     enabled: Mutex<Enabled>,
-    /// Signalled when a sensor is enabled, (on-change) a value changes, or the pipe closes.
+    /// Signaled when a sensor is enabled, (on-change) a value changes, or the pipe closes.
     changed: Condvar,
     delay_ms: AtomicU64,
     stop: AtomicBool,

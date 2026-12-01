@@ -1,6 +1,6 @@
 //! BGRA camera frames to the layouts a camera HAL asks for, named by V4L2 fourcc as the goldfish
 //! camera protocol names them: NV21, NV12, YV12, YU12 (I420) and RGB32; and 4:2:0 planes already in
-//! the HAL's colour repacked into those layouts with no arithmetic ([`from_planes`]).
+//! the HAL's color repacked into those layouts with no arithmetic ([`from_planes`]).
 //!
 //! YUV is BT.601 limited range (Y 16..=235, chroma 16..=240), as the stock emulator's converters
 //! produce it. Chroma is the average of each 2x2 block (odd edges repeat the last row or column).
@@ -133,7 +133,7 @@ pub enum Planes<'a> {
 }
 
 /// Repacks a BT.601 limited-range 4:2:0 picture into `out` as `format` (any but
-/// [`CameraFormat::Rgb32`]), copying planes and reordering chroma: no colour arithmetic. False
+/// [`CameraFormat::Rgb32`]), copying planes and reordering chroma: no color arithmetic. False
 /// (and `out` untouched) when a plane or `out` isn't the size `width` x `height` needs, or for
 /// RGB32, which only [`from_bgra`] makes.
 pub fn from_planes(planes: Planes<'_>, width: usize, height: usize, format: CameraFormat, out: &mut [u8]) -> bool {
@@ -200,7 +200,7 @@ mod tests {
                 assert_eq!(Some(out), convert(&bgra, 3, 3, format), "{planes:?} to {format:?}");
             }
             let mut rgb = vec![0; CameraFormat::Rgb32.frame_size(3, 3)];
-            assert!(!from_planes(planes, 3, 3, CameraFormat::Rgb32, &mut rgb), "RGB32 needs the colour conversion");
+            assert!(!from_planes(planes, 3, 3, CameraFormat::Rgb32, &mut rgb), "RGB32 needs the color conversion");
             let mut short = vec![0; CameraFormat::Nv21.frame_size(3, 3) - 1];
             assert!(!from_planes(planes, 3, 3, CameraFormat::Nv21, &mut short));
             let mut out = vec![0; CameraFormat::Nv21.frame_size(4, 3)];
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn chroma_averages_each_block_and_odd_edges() {
-        // 3x1: black, white, red. Block 0 averages black and white (grey); block 1 is red alone.
+        // 3x1: black, white, red. Block 0 averages black and white (gray); block 1 is red alone.
         let bgra = [solid(1, 1, [0, 0, 0]), solid(1, 1, [255, 255, 255]), solid(1, 1, [255, 0, 0])].concat();
         let yu12 = convert(&bgra, 3, 1, CameraFormat::Yu12).expect("yu12");
         assert_eq!(yu12.len(), 3 + 2 + 2);

@@ -136,7 +136,7 @@ pub fn default_device_set() -> Result<Option<String>, String> {
 pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;
-pub use progress::{CallHooks, Progress, call_cancelled, call_progress, call_step, with_call_hooks};
+pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
 pub use schema::input_schema;
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
@@ -497,13 +497,13 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 
 /// Listens on `path` (replacing a stale socket) and serves connections until SIGINT or SIGTERM
 /// (#388). Then it shuts down in order: calls in flight get up to 10 s (each stops at its next
-/// safe point, answering `cancelled: server shutting down`), and every call from then on, on a
+/// safe point, answering `canceled: server shutting down`), and every call from then on, on a
 /// connection already open or one made during the shutdown, is answered so without running. It
 /// stops every stream with its WHIP DELETE, removes its socket (listening on it until then, so no
 /// other server takes the path meanwhile), and returns the exit code: 130 for SIGINT, 143 for
 /// SIGTERM. A second signal exits at once ([`shutdown::watch`]).
 ///
-/// Once a signal arrives, [`call_cancelled`] is true for every call in this process, as a watched
+/// Once a signal arrives, [`call_canceled`] is true for every call in this process, as a watched
 /// caller's cancel is for its own call.
 #[cfg(unix)]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
@@ -779,7 +779,7 @@ mod tests {
         assert_eq!(short, fit_socket(long, "simee-desktop", Path::new("/tmp")), "every process agrees");
         let other = fit_socket(&long.join("x"), "simee-desktop", Path::new("/tmp"));
         assert_ne!(short, other, "another dir, another socket");
-        // Neighbour: a path that fits is left alone.
+        // Neighbor: a path that fits is left alone.
         assert_eq!(fit_socket(Path::new("/tmp/t"), "simee-desktop", Path::new("/tmp")), Path::new("/tmp/t/simee-desktop.sock"));
     }
 

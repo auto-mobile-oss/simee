@@ -1,6 +1,6 @@
 //! Input from the viewer over a WebRTC data channel: the `simee-input` protocol.
 //!
-//! The publisher offers a reliable, ordered data channel labelled [`LABEL`] (and accepts one the
+//! The publisher offers a reliable, ordered data channel labeled [`LABEL`] (and accepts one the
 //! peer opens with that label). Each message is one JSON object in a text frame, versioned with
 //! `"v"`; the viewer sends input, the publisher answers with `hello`, `ack`, `pong` and `error`.
 //! The wire format is in `docs/streaming.md` ("Input over a data channel").
@@ -15,7 +15,7 @@
 //! - [`InputSink`]: where the events go (a device's input path; wiring it to simee's devices is
 //!   #266). [`DisplayMap`] maps the stream-frame coordinates to device pixels.
 //!
-//! Coordinates are normalised to the stream frame (`0..=1` on each axis, origin top left) and
+//! Coordinates are normalized to the stream frame (`0..=1` on each axis, origin top left) and
 //! carry the frame size the viewer saw (`w`, `h`, the decoded video's size), so a sink can map
 //! them onto the device whatever the encoder's downscale, and refuse a point from a frame of a
 //! different shape (the device rotated while the input was in flight).
@@ -833,7 +833,7 @@ impl InputSession {
     pub fn receive(&mut self, now: Instant, binary: bool, data: &[u8], out: &mut Vec<Reply>) {
         let rx = wall_ms();
         let admitted = self.take_token(now);
-        // Decoding is cheap (the size cap comes first), so a lift can be recognised over budget.
+        // Decoding is cheap (the size cap comes first), so a lift can be recognized over budget.
         match Self::parse(self.config.max_message_bytes, binary, data) {
             Ok(message) if admitted || self.is_release(&message) => self.handle(now, rx, message, out),
             Ok(message) => self.rate_refusal(now, message.seq, out),
@@ -1143,7 +1143,7 @@ impl Obj {
         let unit = |k: &str| -> Result<f64, ProtocolError> {
             let n = self.req_f64(k)?;
             if !(0.0..=1.0).contains(&n) {
-                return Err(field(format!("`{k}` {n} is outside 0..=1 (coordinates are normalised to the frame)")));
+                return Err(field(format!("`{k}` {n} is outside 0..=1 (coordinates are normalized to the frame)")));
             }
             Ok(n)
         };
@@ -1572,7 +1572,7 @@ mod tests {
         assert_eq!(at(0.5, 0.5), (589.5, 1278.0));
         assert_eq!(at(0.0, 0.0), (0.0, 0.0));
         assert_eq!(at(1.0, 1.0), (1178.0, 2555.0), "clamped inside the display");
-        // A viewer showing the video at another size sends the same normalised point.
+        // A viewer showing the video at another size sends the same normalized point.
         assert_eq!(iphone.to_device(&Point { x: 0.5, y: 0.5, frame: FrameSize::new(295, 640) }).expect("half size"), (589.5, 1278.0));
         // The device rotated: a point from the portrait frame is refused, not stretched.
         let landscape = DisplayMap::new(2556, 1179);

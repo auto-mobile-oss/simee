@@ -26,7 +26,7 @@ pub trait ForceExit: Send + Sync {
 }
 
 /// Per-vCPU exit counters, each vCPU's alone in its cache line (128 bytes on Apple silicon):
-/// one is bumped on every exit, and neighbours sharing the line would bounce it between cores.
+/// one is bumped on every exit, and neighbors sharing the line would bounce it between cores.
 #[derive(Default)]
 #[repr(align(128))]
 pub struct ExitStats {

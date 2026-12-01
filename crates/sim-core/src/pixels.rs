@@ -522,8 +522,8 @@ mod tests {
     fn only_asymmetric_colorful_frames_reveal_a_layout() {
         let black = [0, 0, 0, 255].repeat(4);
         assert!(!reveals_layout(&black, 2, 2), "uniform");
-        let grey_rows = [[9, 9, 9, 255].repeat(2), [1, 1, 1, 255].repeat(2)].concat();
-        assert!(!reveals_layout(&grey_rows, 2, 2), "no red/blue difference");
+        let gray_rows = [[9, 9, 9, 255].repeat(2), [1, 1, 1, 255].repeat(2)].concat();
+        assert!(!reveals_layout(&gray_rows, 2, 2), "no red/blue difference");
         let symmetric = [[255, 0, 0, 255].repeat(2), [255, 0, 0, 255].repeat(2)].concat();
         assert!(!reveals_layout(&symmetric, 2, 2), "rows mirror each other");
         let telling = [[255, 0, 0, 255].repeat(2), [0, 0, 255, 255].repeat(2)].concat();
@@ -534,7 +534,7 @@ mod tests {
 
     #[test]
     fn downscale_averages_blocks() {
-        // 2x2 image: one white pixel, three black; factor 2 → one grey pixel.
+        // 2x2 image: one white pixel, three black; factor 2 → one gray pixel.
         let px = [255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255];
         assert_eq!(downscale(2, 2, &px, 2), (1, 1, vec![63, 63, 63, 255]));
         assert_eq!(downscale(2, 2, &px, 1).2, px.to_vec());

@@ -1253,11 +1253,11 @@ mod tests {
         unsafe { msg_send![ok(class(c"NSNumber")), numberWithUnsignedInt: n] }
     }
 
-    /// Writes a QuickTime movie of solid BGRA frames, one per `colours` entry, at `fps`, with
+    /// Writes a QuickTime movie of solid BGRA frames, one per `colors` entry, at `fps`, with
     /// AVAssetWriter's H.264 encoder: a tiny test file generated in the test, so no fixture is
     /// checked in.
-    pub(crate) fn write_clip(path: &std::path::Path, width: u32, height: u32, fps: i32, colours: &[[u8; 4]]) {
-        write_movie(path, width, height, fps, IDENTITY, None, colours.len(), |i, _| colours[i]);
+    pub(crate) fn write_clip(path: &std::path::Path, width: u32, height: u32, fps: i32, colors: &[[u8; 4]]) {
+        write_movie(path, width, height, fps, IDENTITY, None, colors.len(), |i, _| colors[i]);
     }
 
     const IDENTITY: Transform = Transform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 };
@@ -1287,7 +1287,7 @@ mod tests {
         }
     }
 
-    /// Writes `frames` frames at `fps`, frame `i`'s column `x` in colour `paint(i, x)`, with the
+    /// Writes `frames` frames at `fps`, frame `i`'s column `x` in color `paint(i, x)`, with the
     /// track's `transform` (`preferredTransform` when read back) and at most `keyframes` frames
     /// between keyframes (the encoder's default when `None`).
     #[allow(clippy::too_many_arguments)]
@@ -1323,7 +1323,7 @@ mod tests {
                 (named(c"AVVideoHeightKey"), &h),
             ]);
             if let Some(n) = keyframes {
-                // The interval in frames and in seconds (`frames / fps`): the encoder honours
+                // The interval in frames and in seconds (`frames / fps`): the encoder honors
                 // whichever is tighter, so both are set to the clip's length.
                 let secs = number(n / fps.max(1) as u32);
                 let n = number(n);
@@ -1453,7 +1453,7 @@ mod tests {
             let mut source = ok(crate::synth::open(&crate::SourceSpec::Video(path.clone())));
             let (sw, sh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
             let frame = ok(source.frame(FrameSpec { width: sw, height: sh, fps: 10 }, Tick::start()));
-            // The quarter of the turned picture each colour fills: (x, y) at its centre.
+            // The quarter of the turned picture each color fills: (x, y) at its center.
             let (red, blue) = match turns {
                 0 => ((sw / 4, sh / 2), (sw * 3 / 4, sh / 2)),
                 1 => ((sw / 2, sh / 4), (sw / 2, sh * 3 / 4)),
@@ -1495,7 +1495,7 @@ mod tests {
             })
     }
 
-    /// A 10 s, 30 fps H.264 clip with long GOPs: frame `i` is grey level `i * 255 / 299`, so a
+    /// A 10 s, 30 fps H.264 clip with long GOPs: frame `i` is gray level `i * 255 / 299`, so a
     /// picture says roughly which frame it is. The key interval is only a maximum, and the
     /// encoder may cut a keyframe of its own when the host is busy, so the clip is what the test
     /// needs, not exactly one keyframe: none within a second of either seek. It is written again
@@ -1647,9 +1647,9 @@ mod tests {
                 let tick = Tick { seq: ms, pts: Duration::from_millis(ms), ..Tick::start() };
                 shown.push(ok(player.frame(spec, tick)).pixel(32, 24)[0]);
             }
-            // 9.297 s in: frame 278, grey 237.
+            // 9.297 s in: frame 278, gray 237.
             let last = shown.last().copied().unwrap_or_default();
-            assert!(last.abs_diff(237) <= 16, "from_keyframe {from_keyframe}: grey {last}, want about 237; all {shown:?}");
+            assert!(last.abs_diff(237) <= 16, "from_keyframe {from_keyframe}: gray {last}, want about 237; all {shown:?}");
             assert_eq!(*seeks.lock().unwrap_or_else(|e| e.into_inner()), 1, "from_keyframe {from_keyframe}: one jump; {shown:?}");
         }
         let _ = std::fs::remove_file(&path);

@@ -16,7 +16,7 @@
 //! - its PID and what it was started with are recorded in `<avd>/simee/dhu.state` (as `emu`'s
 //!   PID is), with the process's start time, so [`Device::car_stop`] from any process finds it; a
 //!   record counts only while its PID still has that start time and a command line naming the
-//!   DHU, so a reused PID is a stale record (cleared by the next start or stop), never signalled;
+//!   DHU, so a reused PID is a stale record (cleared by the next start or stop), never signaled;
 //! - a start or stop holds `<avd>/simee/dhu.lock` (an `flock`), so two starts of one phone make
 //!   one head unit; the forward takes `--no-rebind`, so two phones never share a host port;
 //! - `shutdown` and `delete` ([`crate::Android::shutdown`], [`crate::Android::delete`]) stop the
@@ -472,7 +472,7 @@ pub fn vehicle(property: &str, value: &str) -> Result<Command, String> {
     };
     match name.as_str() {
         "speed" => {
-            value.trim().parse::<f64>().map(Command::Speed).map_err(|_| format!("speed `{value}` isn't a number (metres per second)"))
+            value.trim().parse::<f64>().map(Command::Speed).map_err(|_| format!("speed `{value}` isn't a number (meters per second)"))
         }
         "gear" => Gear::parse(value.trim()).map(Command::Gear),
         "night" => match value.trim().to_ascii_lowercase().as_str() {
@@ -876,7 +876,7 @@ fn spawn(program: &Path, dir: &Path, port: u16, options: &Options) -> Result<Chi
 }
 
 /// Stops the recorded DHU in `dir` and removes its forward and its files. A record whose DHU is
-/// gone, or whose PID names another process now, is cleared without signalling anything.
+/// gone, or whose PID names another process now, is cleared without signaling anything.
 pub fn stop(dir: &Path, adb: Option<&Adb>, grace: Duration) -> Result<Stopped, String> {
     let nothing = || "no head unit is running for this device (nothing to stop)".to_owned();
     if !state_path(dir).exists() {
@@ -1405,7 +1405,7 @@ done
         }
 
         #[test]
-        fn a_stale_record_is_cleared_and_a_reused_pid_is_never_signalled() {
+        fn a_stale_record_is_cleared_and_a_reused_pid_is_never_signaled() {
             let (root, adb, program, dir, fake) = fixture("stale", FAKE_DHU);
             std::fs::create_dir_all(&dir).expect("dir");
             let stale = |pid: u32, started: Option<u64>| Projection {
@@ -1425,7 +1425,7 @@ done
             assert!(fake.forwards().is_empty(), "{:?}", fake.forwards());
 
             // The PID reused by a process that isn't the DHU (a sleep this test started): not
-            // running, never signalled, and both car_stop and car_start recover from it.
+            // running, never signaled, and both car_stop and car_start recover from it.
             let mut other = Process::new("sleep").arg("30").spawn().expect("sleep");
             adb.run(&["forward", "tcp:40001", "tcp:5277"], adb.deadlines.query).expect("forward");
             std::fs::write(dir.join("dhu.state"), stale(other.id(), None).render()).expect("state");
@@ -1482,7 +1482,7 @@ done
                 std::fs::write(dir.join("dhu.state"), stale(pid, Some(t + 1)).render()).expect("state");
                 assert_eq!(running(&dir), None);
                 assert!(!stop(&dir, Some(&adb), Duration::from_secs(1)).expect("clears").was_running);
-                assert!(later.try_wait().expect("wait").is_none(), "the later DHU wasn't signalled");
+                assert!(later.try_wait().expect("wait").is_none(), "the later DHU wasn't signaled");
             }
             let _ = later.kill();
             let _ = later.wait();
