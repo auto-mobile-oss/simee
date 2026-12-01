@@ -557,7 +557,7 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 | `recordings` | same | `device?`, `limit?`, `cursor?` | a page of manifests' summaries | `Read` |
 | `recording` | same | `id`, `keep?` | the full manifest | `Read`; `Set` when `keep` is given |
 | `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
-| `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`), with `t_ns` of the frame actually shown | `Read` |
+| `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`; MCP withholds `path` and returns an image block, as for `screenshot`), with `t_ns` of the frame actually shown | `Read` |
 | `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | the manifest's `attachments` | `Set` |
 | `recording_export` | same | `id`, `format` (`bundle\|webm\|perfetto\|har\|automobile_plan`), `path`, `range?`, `redact?` (true), `reveal?` | `{path, bytes, redacted, warnings}` | `Danger` (writes a host path, like `export`); with `reveal`, as `network_har` |
 | `recording_delete` | same | `id` | `{deleted}` | `Destroy` |

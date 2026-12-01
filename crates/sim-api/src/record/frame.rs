@@ -31,12 +31,19 @@ use sim_core::frame::{Frame, encode_png};
 use sim_core::recording::Video;
 use sim_core::webm;
 
+use super::read::inside;
 use super::{Recorders, need_id};
 use crate::params::{png_result, shaped_result, shot_shape};
 use crate::stream::opt_int;
 
 /// Decoded frames kept for the next call.
 const CACHE_FRAMES: usize = 8;
+
+/// The most a decoded frame may hold (128 MiB of RGBA, 8192 x 4096): a video's size comes from its
+/// file, and ffmpeg's output is read a frame at a time into memory.
+const MAX_FRAME_BYTES: usize = 128 << 20;
+/// Frames kept from a WebM seek, among which the last at or before the time is picked.
+const WEBM_WINDOW: usize = 8;
 
 /// What decodes a GOP: its access units (Annex B, the first an IDR) and how many frames, counted
 /// from the last, to give back.
@@ -117,9 +124,12 @@ fn run_ffmpeg(
     (width, height): (u32, u32),
     keep: usize,
 ) -> Result<(Vec<Frame>, usize, String), String> {
-    let size = width as usize * height as usize * 4;
+    let size = (width as usize).checked_mul(height as usize).and_then(|px| px.checked_mul(4)).unwrap_or(usize::MAX);
     if size == 0 {
         return Err("the video's size is unknown".into());
+    }
+    if size > MAX_FRAME_BYTES {
+        return Err(format!("the video's frames ({width}x{height}) are larger than the {} MiB a frame may take", MAX_FRAME_BYTES >> 20));
     }
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|e| format!("ffmpeg: {e}"))?;
@@ -185,9 +195,16 @@ pub(super) fn showinfo_times(log: &str) -> Vec<u64> {
         .collect()
 }
 
+/// Which of the frames shown at `times_ns` (in order, relative to the seek) is the last at or before
+/// `at_ns`; the first when none is.
+pub(super) fn last_at_or_before(times_ns: &[u64], at_ns: u64) -> usize {
+    times_ns.partition_point(|&t| t <= at_ns).saturating_sub(1)
+}
+
 /// The last frame of `video.webm` at or before `pts_ns` (its presentation time), and its time:
-/// ffmpeg seeks to the Cue's Cluster, decodes up to a millisecond past `pts_ns` and the last
-/// frame out is the one wanted.
+/// ffmpeg seeks to the Cue's Cluster and decodes a millisecond past `pts_ns` (so a frame the
+/// rounded `pts_time` puts there isn't lost), and the frame picked is the last one shown at or
+/// before `pts_ns`.
 fn webm_frame(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: u64) -> Result<(Frame, u64), String> {
     let (path, version) =
         ffmpeg_path(status).map_err(|e| e.replace("this build has no H.264 decoder and ", "the WebM needs ffmpeg and "))?;
@@ -202,11 +219,16 @@ fn webm_frame(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: u
         .args(["-t", &format!("{}.{:09}", span / 1_000_000_000, span % 1_000_000_000), "-an", "-vf", "showinfo"])
         .args(passthrough(version))
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
-    let (mut frames, total, log) = run_ffmpeg(command, None, (video.width, video.height), 1)?;
-    let frame = frames.pop().ok_or("ffmpeg decoded no frame at that time")?;
-    // showinfo also sees the frames `-t` cut off; times are relative to the seek.
-    let shown = showinfo_times(&log).get(total - 1).copied().ok_or("ffmpeg didn't say when the frame is")?;
-    Ok((frame, start + shown))
+    let (mut frames, total, log) = run_ffmpeg(command, None, (video.width, video.height), WEBM_WINDOW)?;
+    if frames.is_empty() {
+        return Err("ffmpeg decoded no frame at that time".into());
+    }
+    // showinfo also sees the frames `-t` cut off; times are relative to the seek. The kept frames
+    // are the last ones out.
+    let times = showinfo_times(&log);
+    let kept = times.get(total - frames.len()..total).ok_or("ffmpeg didn't say when the frames are")?;
+    let at = last_at_or_before(kept, pts_ns.saturating_sub(start));
+    Ok((frames.swap_remove(at), start + kept[at]))
 }
 
 #[derive(Deserialize)]
@@ -219,7 +241,7 @@ struct IndexEntry {
 
 /// `video/index.jsonl`: the sealed segments, a torn last line skipped.
 fn read_index(dir: &Path) -> Result<Vec<IndexEntry>, String> {
-    let text = std::fs::read_to_string(dir.join("video/index.jsonl")).map_err(|e| format!("video/index.jsonl: {e}"))?;
+    let text = std::fs::read_to_string(inside(dir, "video/index.jsonl")?).map_err(|e| format!("video/index.jsonl: {e}"))?;
     Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
 }
 
@@ -266,11 +288,12 @@ impl Recorders {
         let (device, manifest) = self.read(id)?;
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
         let video = manifest.video.as_ref().ok_or("the recording has no video")?;
+        let webm = video.file.as_deref().and_then(|f| inside(&dir, f).ok()).filter(|f| f.is_file());
         let (frame, shown, source) = if dir.join("video/index.jsonl").is_file() {
             let (frame, shown) = self.segment_frame(id, &dir, video, t_ns)?;
             (frame, shown, "segments")
-        } else if let Some(file) = video.file.as_deref().filter(|f| dir.join(f).is_file()) {
-            let (frame, shown) = self.webm_frame(id, &dir.join(file), video, t_ns)?;
+        } else if let Some(file) = webm {
+            let (frame, shown) = self.webm_frame(id, &file, video, t_ns)?;
             (frame, shown, "webm")
         } else {
             return Err("the recording's video isn't there yet (no sealed segment and no WebM)".into());
@@ -290,7 +313,11 @@ impl Recorders {
         let index = read_index(dir)?;
         let at = index.partition_point(|e| e.t_ns <= t_ns).saturating_sub(1);
         let entry = index.get(at).ok_or("the recording has no sealed segment yet")?;
-        let read = |name: &str| std::fs::read(dir.join("video").join(name)).map_err(|e| format!("video/{name}: {e}"));
+        let video_dir = dir.join("video");
+        let read = |name: &str| {
+            let path = inside(&video_dir, name)?;
+            std::fs::read(path).map_err(|e| format!("video/{name}: {e}"))
+        };
         let init = fmp4_read::read_init(&read(entry.init.as_deref().unwrap_or("init.mp4"))?).map_err(|e| e.to_string())?;
         let media = read(&format!("seg-{:06}.m4s", entry.seq))?;
         let segment = fmp4_read::read_segment(&media).map_err(|e| e.to_string())?;
@@ -349,6 +376,25 @@ mod tests {
                    [Parsed_showinfo_0 @ 0x1] n:   1 pts:     33 pts_time:0.033   pos: 2 fmt:gbrp\n\
                    [Parsed_showinfo_0 @ 0x1] n:   2 pts:     67 pts_time:0.0666667 pos: 3 fmt:gbrp\n";
         assert_eq!(showinfo_times(log), [0, 33_000_000, 66_666_700]);
+    }
+
+    #[test]
+    fn the_frame_picked_is_the_last_shown_at_or_before_the_time() {
+        let shown = [0, 100_000_000, 200_000_000];
+        assert_eq!(last_at_or_before(&shown, 100_000_000), 1, "exactly at a frame");
+        assert_eq!(last_at_or_before(&shown, 199_999_999), 1, "a nanosecond before the next one");
+        assert_eq!(last_at_or_before(&shown, 999_000_000_000), 2, "after the last");
+        assert_eq!(last_at_or_before(&[50, 60], 10), 0, "before the first: the first");
+        assert_eq!(last_at_or_before(&[], 10), 0);
+    }
+
+    #[test]
+    fn a_video_size_past_the_cap_is_refused_before_anything_runs() {
+        let err = run_ffmpeg(Command::new("false"), None, (u32::MAX, u32::MAX), 1).unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+        let err = run_ffmpeg(Command::new("false"), None, (8192, 4097), 1).unwrap_err();
+        assert!(err.contains("larger than"), "{err}");
+        assert!(run_ffmpeg(Command::new("false"), None, (0, 4), 1).unwrap_err().contains("unknown"));
     }
 
     #[test]

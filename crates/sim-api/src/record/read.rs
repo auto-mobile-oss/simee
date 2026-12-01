@@ -26,6 +26,9 @@ const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 1000;
 /// Rows read from the track at a time while looking for those that match.
 const BATCH: usize = 256;
+/// The most rows one call examines looking for matches of `q`: a search that finds few in a long
+/// track ends here with a `next_cursor` to go on from, rather than reading the whole file.
+pub(super) const MAX_SCAN: usize = 50_000;
 
 /// The four tracks of a recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,12 +72,12 @@ fn format_cursor(c: Cursor) -> String {
 }
 
 /// A manifest's file name as a path under the recording, refused when it climbs out of it.
-fn inside(dir: &Path, file: &str) -> Result<PathBuf, String> {
+pub(super) fn inside(dir: &Path, file: &str) -> Result<PathBuf, String> {
     let rel = Path::new(file);
     if rel.components().all(|c| matches!(c, Component::Normal(_))) && !file.is_empty() {
         Ok(dir.join(rel))
     } else {
-        Err(format!("the manifest names `{file}`, which isn't a file inside the recording"))
+        Err(format!("`{file}` isn't a file inside the recording"))
     }
 }
 
@@ -171,6 +174,8 @@ impl Recorders {
 
         let mut rows: Vec<(Cursor, Value)> = Vec::new();
         let mut more = false;
+        let mut scanned = 0usize;
+        let mut last_scanned = None;
         let mut at = cursor;
         'pages: loop {
             let io = |e: std::io::Error| format!("{}: {e}", path.display());
@@ -178,6 +183,12 @@ impl Recorders {
             let ordered: Box<dyn Iterator<Item = &sim_core::recording::track::Row>> =
                 if reverse { Box::new(page.rows.iter().rev()) } else { Box::new(page.rows.iter()) };
             for row in ordered {
+                if scanned == MAX_SCAN {
+                    more = true;
+                    break 'pages;
+                }
+                scanned += 1;
+                last_scanned = Some(row.cursor);
                 let Ok(parsed) = row.parse::<Value>() else { continue };
                 let shown = if reveal { parsed } else { redact_row(track, &parsed) };
                 if query.as_ref().is_some_and(|q| !row_text(track, &shown).to_lowercase().contains(q)) {
@@ -198,7 +209,13 @@ impl Recorders {
             rows.reverse();
         }
         // Where the next call goes on: after the last row going forward, before the first going back.
-        let next = more.then(|| if reverse { rows.first() } else { rows.last() }).flatten().map(|(c, _)| *c);
+        // When the scan limit ended the call the next page goes on from the last row examined, which
+        // can be past the last row returned (or no row was).
+        let next = if more && scanned == MAX_SCAN && rows.len() < limit {
+            last_scanned
+        } else {
+            more.then(|| if reverse { rows.first() } else { rows.last() }).flatten().map(|(c, _)| *c)
+        };
         Ok(page_json(id, track, source, rows, next, reveal))
     }
 }

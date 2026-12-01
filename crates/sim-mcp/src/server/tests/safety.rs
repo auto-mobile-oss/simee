@@ -851,6 +851,19 @@ fn a_listing_that_names_no_device_is_refused_where_it_would_name_them_all() {
     assert!(!is_error(&call(&self::rig(Policy::default()), "streams", json!({}))));
 }
 
+/// `recording_frame {path}` wrote a file anywhere on the host while the tool counted as a read.
+#[test]
+fn a_read_only_client_cannot_make_recording_frame_write_a_file() {
+    let rig = rig(Policy::parse(r#"{"default": {"read_only": true}}"#).expect("policy"));
+    let listed = rig.response(rig.send_raw("tools/list", json!({"_meta": meta("agent", json!({}))})));
+    let frame =
+        listed["result"]["tools"].as_array().expect("tools").iter().find(|t| t["name"] == "recording_frame").expect("listed").clone();
+    assert!(frame["inputSchema"]["properties"].get("path").is_none(), "the tool offers no path");
+    let refused = call(&rig, "recording_frame", json!({"id": "rec-1", "t_ns": 0, "path": "/home/me/.zshrc"}));
+    assert!(is_error(&refused) && text(&refused).contains("`path` isn't available through MCP"), "{refused}");
+    assert!(rig.fake.called("recording_frame").is_empty(), "the API never saw the path");
+}
+
 #[test]
 fn a_read_only_client_can_look_and_nothing_else() {
     let policy = Policy::parse(r#"{"default": {"read_only": true}, "clients": {"writer": {"read_only": false}}}"#).expect("policy");
