@@ -47,6 +47,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "stream_start",
     // It returns once the encoder's first IDR is written: up to 40 s, as `stream_start` waits for its first frame.
     "record_start",
+    // Arming waits for the encoder's first IDR, as `record_start` does.
+    "record_ring",
     // An iPhone Duo's turn may read SpringBoard's whole log once: about 6 s per day of uptime.
     "rotate",
     // It may fetch the SDK's repository manifests.

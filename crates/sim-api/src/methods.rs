@@ -499,9 +499,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "record_stop",
-        "id",
+        "id | device; iOS: set?",
         "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
-         recording returns it again)",
+         recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to \
+         disarm its ring",
     ),
     (
         "record_status",
@@ -514,7 +515,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "record_mark",
         "id | device, label; iOS: set?",
         "Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with \
-         `device`); returns its t_ns",
+         `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns",
+    ),
+    (
+        "record_ring",
+        "device, seconds?, bytes?, logs?; iOS: set?",
+        "The device's always-on ring: the last `seconds` (5 to 600) of its screen and events kept in memory, for record_save to keep. \
+         seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads \
+         {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission \
+         counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, \
+         the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults \
+         (30 fps, max_size 1280, 1 s GOP)",
+    ),
+    (
+        "record_save",
+        "device, seconds?, label?, keep?; iOS: set?",
+        "Write what the device's ring holds (its last `seconds`, or all of it) as a new recording (origin ring_save, keep false unless \
+         asked; label is the origin's reason) whose clock starts at the oldest segment kept; capture goes on. Refused over the \
+         recordings quota or the transcode backlog, as record_start is",
     ),
     (
         "recordings",
@@ -1338,6 +1356,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "record_stop",
     "record_status",
     "record_mark",
+    "record_ring",
+    "record_save",
     "recordings",
     "recording",
     "recording_events",
@@ -1765,7 +1785,9 @@ pub(crate) fn host_admission(s: &Session, items: &[Item], concurrency: usize) ->
         return admit(h, items, concurrency, sim_host::admission::seed, &Limits::default());
     }
     let _ = s;
-    let host = HostState::from_report(&sim_host::global().report(sim_host::Thresholds::default()));
+    let mut host = HostState::from_report(&sim_host::global().report(sim_host::Thresholds::default()));
+    // What this process's rings may still grow to (#1049): what they hold is in the host's figures already.
+    host.reserve(crate::record::ring_usage().reserved());
     let est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner()).clone();
     admit(&host, items, concurrency, |p, f| est.cost(p, f), &Limits::default())
 }
@@ -4970,6 +4992,11 @@ pub(crate) mod tests {
             "record_start",
             "starts an encoder on the device's frames and writes a recording: record.rs runs it on fakes and on the synthetic display",
         ),
+        (
+            "record_stop",
+            "with `device` it always refuses, naming the takes; with `id` it needs a take: record/ring_tests.rs and tests.rs run both",
+        ),
+        ("record_save", "needs an armed ring, which starts an encoder: record/ring_tests.rs runs it on fakes"),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),

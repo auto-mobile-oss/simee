@@ -141,7 +141,7 @@ fn same_token(a: &str, b: &str) -> bool {
 }
 
 /// `head` (an open object whose last key is its last field) followed by `body`'s fields.
-fn splice(head: &str, body: &serde_json::Value) -> Result<String, String> {
+pub(super) fn splice(head: &str, body: &serde_json::Value) -> Result<String, String> {
     let rest = serde_json::to_string(body).map_err(|e| e.to_string())?;
     // `t` must be the line's first key: the track's index reads it without parsing the rest.
     Ok(match rest.strip_prefix('{').filter(|r| r.len() > 1) {

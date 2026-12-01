@@ -531,6 +531,20 @@ impl RingSink {
         })
     }
 
+    /// Recording time has reached `now_ns`: lines older than the ring's age go even when no new
+    /// line comes (a quiet track).
+    pub fn advance(&mut self, now_ns: i64) {
+        self.newest = Some(self.newest.map_or(now_ns, |n| n.max(now_ns)));
+        self.trim();
+    }
+
+    /// Changes the age and byte limits, trimming to them now.
+    pub fn resize(&mut self, max_age: Duration, max_bytes: usize) {
+        self.max_age = i64::try_from(max_age.as_nanos()).unwrap_or(i64::MAX);
+        self.max_bytes = max_bytes;
+        self.trim();
+    }
+
     /// Replay the held lines and marks, in order, into another sink (a ring save).
     pub fn dump(&self, sink: &mut dyn TrackSink) {
         for i in &self.items {

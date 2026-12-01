@@ -196,6 +196,12 @@ fn to_ticks(ns: u64, timescale: u32) -> u64 {
     (u128::from(ns) * u128::from(timescale) / 1_000_000_000) as u64
 }
 
+/// `ns` as the muxer writes it (whole ticks of `timescale`) and read back: the nanoseconds a
+/// reader sees for a sample the muxer was given at `ns`.
+pub fn tick_floor_ns(ns: u64, timescale: u32) -> u64 {
+    ticks_to_ns(to_ticks(ns, timescale.max(1)), timescale)
+}
+
 /// Ticks of a `timescale` clock as nanoseconds (rounded down): the one conversion the other way.
 pub fn ticks_to_ns(ticks: u64, timescale: u32) -> u64 {
     (u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1))) as u64

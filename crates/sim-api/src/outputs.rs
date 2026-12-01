@@ -372,8 +372,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, fps: number, max_size: number|null, dir: string, reason?: string, screen_note?: string}",
     ),
     ("record_stop", "object"),
-    ("record_status", "{...@take} | {ring: string, takes: [{...@take}]}"),
-    ("record_mark", "{t_ns: number, marked?: [{id: string, t_ns: number}]}"),
+    ("record_status", "{...@take} | {ring: string|object, takes: [{...@take}]}"),
+    ("record_mark", "{t_ns: number|null, marked?: [{id: string, t_ns: number}], ring_t_ns?: number}"),
+    (
+        "record_ring",
+        "{armed: boolean, device: string, seconds?: number, bytes?: number, logs?: boolean, fill?: number, held_ns?: number, segments?: number, evicted?: number, saves?: number, markers?: number, owner?: number, video?: object, note?: string, error?: string}",
+    ),
+    (
+        "record_save",
+        "{id: string, device: string, dir: string, origin: object, keep: boolean, span: {t0_ns: number, t1_ns: number}, segments: number, bytes: number, tfdt_base_ns: number, markers: number}",
+    ),
     ("recordings", "{recordings: [@recording_summary], next_cursor: string|null}"),
     ("recording", "object"),
     (
