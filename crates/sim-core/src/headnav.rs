@@ -84,6 +84,18 @@ impl Step {
         Step { yaw: self.yaw + other.yaw, pitch: self.pitch + other.pitch, by: [x + a, y + b, z + c] }
     }
 
+    /// This step for Android XR's `xr` (`XrCommand`): a turn as `rotate` in radians (about +x
+    /// looks up, about +y turns left, as here), else a move. A step that does both is two
+    /// calls; [`Pending`] never hands one out.
+    pub fn xr(&self) -> crate::xr::XrCommand {
+        if self.turns() {
+            crate::xr::XrCommand::Rotate { x: self.pitch.to_radians(), y: self.yaw.to_radians(), z: 0.0 }
+        } else {
+            let [x, y, z] = self.by;
+            crate::xr::XrCommand::Move { x, y, z }
+        }
+    }
+
     /// Whether it turns.
     pub fn turns(&self) -> bool {
         self.yaw != 0.0 || self.pitch != 0.0
@@ -106,6 +118,44 @@ impl Step {
 pub fn drag(from: (f32, f32), to: (f32, f32), width: u32) -> Step {
     let per_pixel = DRAG_SPAN / width.max(1) as f32;
     Step { yaw: (to.0 - from.0) * per_pixel, pitch: (to.1 - from.1) * per_pixel, by: [0.0; 3] }
+}
+
+/// The turn the pointer makes moving from `from` to `to` (pixels) on a screen `width` pixels wide
+/// while ⌘ is held, no button pressed: mouse look, as a game does it. The head turns toward the
+/// motion (right turns right, up looks up), at [`DRAG_SPAN`] per screen width, the opposite of
+/// [`drag`]'s grab of the world.
+pub fn mouse_look(from: (f32, f32), to: (f32, f32), width: u32) -> Step {
+    let d = drag(from, to, width);
+    Step { yaw: -d.yaw, pitch: -d.pitch, by: [0.0; 3] }
+}
+
+/// Where a ⌘ mouse look last saw the pointer: the first move with ⌘ held only sets the anchor,
+/// each later one turns by the motion since, and a move without ⌘ (or the pointer leaving) drops
+/// it, so letting go of ⌘ stops the turning and pressing it again never jumps.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MouseLook(Option<(f32, f32)>);
+
+impl MouseLook {
+    /// The turn for a pointer move to `at` with `command` held or not.
+    pub fn moved(&mut self, at: (f32, f32), command: bool, width: u32) -> Option<Step> {
+        if !command {
+            self.0 = None;
+            return None;
+        }
+        let step = self.0.map(|from| mouse_look(from, at, width)).filter(|s| !s.is_zero());
+        self.0 = Some(at);
+        step
+    }
+
+    /// The pointer left: the next ⌘ move starts again.
+    pub fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    /// Whether ⌘ was held on the last move.
+    pub fn active(&self) -> bool {
+        self.0.is_some()
+    }
 }
 
 /// The steps waiting to go out, in order: each new turn is folded into the turn waiting last,
@@ -206,6 +256,49 @@ mod tests {
         p.clear();
         assert!(p.is_empty());
         assert!(p.take().is_empty());
+    }
+
+    #[test]
+    fn mouse_look_turns_toward_the_motion_only_while_command_is_held() {
+        let mut m = MouseLook::default();
+        assert_eq!(m.moved((100.0, 100.0), false, 3840), None, "no ⌘, no turn");
+        assert_eq!(m.moved((100.0, 100.0), true, 3840), None, "the first ⌘ move is the anchor");
+        assert!(m.active());
+        // Right a tenth of the screen turns right 9°; up looks up.
+        let s = m.moved((484.0, 100.0), true, 3840).expect("a turn");
+        assert!((s.yaw + 9.0).abs() < 1e-4 && s.pitch == 0.0 && !s.moves(), "{s:?}");
+        let s = m.moved((484.0, 57.3333), true, 3840).expect("a turn");
+        assert!((s.pitch - 1.0).abs() < 1e-3, "{s:?}");
+        assert_eq!(m.moved((484.0, 57.3333), true, 3840), None, "no motion, no step");
+        // Letting go stops it; holding ⌘ again starts from where the pointer is, no jump.
+        assert_eq!(m.moved((2000.0, 900.0), false, 3840), None);
+        assert!(!m.active());
+        assert_eq!(m.moved((3000.0, 900.0), true, 3840), None);
+        m.reset();
+        assert_eq!(m.moved((10.0, 10.0), true, 3840), None);
+    }
+
+    #[test]
+    fn a_step_for_android_xr_is_a_rotate_in_radians_or_a_move() {
+        use crate::xr::XrCommand;
+        let XrCommand::Rotate { x, y, z } = Step { yaw: 90.0, pitch: -45.0, by: [0.0; 3] }.xr() else { panic!("a rotate") };
+        assert!((y - std::f32::consts::FRAC_PI_2).abs() < 1e-6 && (x + std::f32::consts::FRAC_PI_4).abs() < 1e-6 && z == 0.0);
+        assert_eq!(NavKey::Forward.step().xr(), XrCommand::Move { x: 0.0, y: 0.0, z: -MOVE_STEP });
+    }
+
+    #[test]
+    fn mouse_moves_while_the_device_is_busy_fold_into_one_turn() {
+        let mut m = MouseLook::default();
+        let mut p = Pending::default();
+        m.moved((0.0, 0.0), true, 1000);
+        for i in 1..=50 {
+            if let Some(step) = m.moved((i as f32 * 2.0, 0.0), true, 1000) {
+                p.add(step);
+            }
+        }
+        let steps = p.take();
+        assert_eq!(steps.len(), 1, "fifty moves, one call: {steps:?}");
+        assert!((steps[0].yaw + 9.0).abs() < 1e-3, "{steps:?}");
     }
 
     /// W then a 45° drag walks ahead, then turns; a drag then W turns, then walks the new way.

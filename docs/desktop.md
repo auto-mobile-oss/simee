@@ -358,6 +358,15 @@ step is the API's `vision look` or `vision move`, on the same line as the pinche
 the device is busy fold into one (`sim_core::headnav`). A pop-out window pinches and gazes but has
 no Look around yet.
 
+On any headset (a Vision Pro, an Android XR headset or glasses), **hold ⌘ and move the mouse** over
+the flat screen to turn the head, no click needed: moving right turns right and moving up looks up,
+at 90° per screen width. Letting go of ⌘ stops it, and pressing it again starts from where the
+pointer is, so the view never jumps. The status line says so when the pointer first comes over a
+headset's screen. A Vision Pro gets `vision look`, Android XR the console's `xr rotate` (radians,
+relative), one call in flight at a time with the moves made meanwhile folded into the next. A
+headset shows flat even with the 3D view on, since its screen is what matters; ⌘3 with it on screen
+shows its body, and ⌘3 again goes back to flat.
+
 iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly). Android
 frames stream from the emulator's display socket. The canvas shows the device alone. Everything
 about it that is data is a pane of the [right sidebar](#the-right-sidebar): its [tools](#tools-pane)

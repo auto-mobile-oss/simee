@@ -284,6 +284,10 @@ pub struct State {
     pub look_drag: Option<(f32, f32)>,
     /// Vision Pro: where the pointer last rested, waiting to be gazed at.
     pub gaze: Option<(f32, f32)>,
+    /// Vision Pro and Android XR: the pointer's last place while ⌘ was held ([`vision_nav`]).
+    pub mouse_look: sim_core::headnav::MouseLook,
+    /// Android XR: an `xr rotate` is on the console, so the next waits ([`vision_nav`]).
+    pub xr_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The stylus's own line to the device while it's on (one console session, samples
     /// coalesced; see [`stylus::Pen`]).
     pen: Option<stylus::Pen>,
@@ -692,6 +696,8 @@ fn init() -> State {
         head: sim_core::headnav::Pending::default(),
         look_drag: None,
         gaze: None,
+        mouse_look: sim_core::headnav::MouseLook::default(),
+        xr_busy: std::sync::Arc::default(),
         pen: None,
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
@@ -1843,7 +1849,14 @@ fn live_booter(android: Option<sim_android::Android>) -> jobs::Booter {
 /// ⌘3: the 3D view on or off, or the reason it can't be (a backend without depth buffers, a
 /// device with no body).
 fn toggle_view3d(s: &mut State) {
-    s.status = s.view3d.flip();
+    // A headset shows flat until ⌘3 is pressed with it on screen (`scene::Toggle::headsets`).
+    if scene::headset(s) && s.view3d.supported {
+        let shown = s.view3d.on && s.view3d.headsets;
+        (s.view3d.on, s.view3d.headsets) = (!shown, !shown);
+        s.status = None;
+    } else {
+        s.status = s.view3d.flip();
+    }
     if s.view3d.on && s.showing_screen() && scene::body_for(s).is_none() {
         s.status = Some(scene::NO_BODY.clone());
     } else if s.view3d.on {
@@ -2598,6 +2611,69 @@ mod tests {
         vision_nav::toggle(&mut phone.state);
         assert!(!phone.state.look_around);
         assert!(phone.state.status.as_deref().is_some_and(|m| m.contains("needs the Vision Pro running")), "{:?}", phone.state.status);
+    }
+
+    static CMD_CALLS: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
+    fn recording_cmd_call(_: &mut sim_api::Session, _: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        // Slow, like a device: the moves made meanwhile must fold, not queue.
+        std::thread::sleep(Duration::from_millis(50));
+        CMD_CALLS.lock().map_err(|e| e.to_string())?.push(params.clone());
+        Ok(serde_json::Value::Null)
+    }
+
+    /// ⌘ held and the mouse moving turns a Vision Pro's head, no click: many moves are a few
+    /// calls, letting go stops it, and without ⌘ the mouse gazes again.
+    #[test]
+    fn command_and_the_mouse_turn_a_vision_pros_head() {
+        let mut rt = polled_runtime(vision_pro_scene);
+        rt.state.bezel = bezel::Bezel::with_call(recording_cmd_call);
+        let s = &mut rt.state;
+        assert!(vision_nav::head_tracked(s));
+        s.status = None;
+        vision_nav::entered(s);
+        assert_eq!(s.status.as_deref(), Some(vision_nav::MOUSE_LOOK_HINT));
+        assert!(vision_nav::command_move(s, (0.0, 500.0), true), "the anchor");
+        // 100 moves of 1.366 px right: 9° right in all, in far fewer calls than moves.
+        for i in 1..=100 {
+            assert!(vision_nav::command_move(s, (i as f32 * 1.366, 500.0), true));
+            vision_nav::flush(s);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while (rt.state.bezel.busy() || !rt.state.head.is_empty()) && std::time::Instant::now() < deadline {
+            vision_nav::flush(&mut rt.state);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let calls = CMD_CALLS.lock().expect("calls").clone();
+        assert!(!calls.is_empty() && calls.len() < 20, "{} calls", calls.len());
+        assert!(calls.iter().all(|c| c["action"] == "look" && c["device"] == "G7"), "{calls:?}");
+        let yaw: f64 = calls.iter().map(|c| c["yaw"].as_f64().unwrap_or(0.0)).sum();
+        assert!((yaw + 9.0).abs() < 1e-2, "turned {yaw}°");
+        // Let go of ⌘: the move is a gaze again, not a turn.
+        let s = &mut rt.state;
+        assert!(!vision_nav::command_move(s, (900.0, 500.0), false));
+        assert!(vision_nav::input(s, &Input::Hover(900.0, 500.0)));
+        assert!(s.head.is_empty());
+        // A phone's mouse never turns anything.
+        let mut phone = polled_runtime(demo);
+        assert!(!vision_nav::command_move(&mut phone.state, (1.0, 1.0), true));
+    }
+
+    /// A headset shows flat with the 3D view on, until ⌘3 is pressed with it on screen.
+    #[test]
+    fn a_headset_shows_flat_until_command_3_asks_for_its_body() {
+        let mut rt = polled_runtime(vision_pro_scene);
+        rt.state.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        assert!(scene::body_for(&rt.state).is_some(), "a Vision Pro has a body");
+        assert!(scene::active(&rt.state).is_none(), "but shows flat");
+        toggle_view3d(&mut rt.state);
+        assert!(scene::active(&rt.state).is_some(), "⌘3 shows its body");
+        toggle_view3d(&mut rt.state);
+        assert!(scene::active(&rt.state).is_none() && !rt.state.view3d.on);
+        let mut phone = polled_runtime(demo);
+        phone.state.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        assert!(scene::active(&phone.state).is_some(), "a phone's 3D view is as it was");
     }
 
     #[test]

@@ -5,6 +5,11 @@
 //! after the pinches already on it. Steps made while the line is busy fold into one
 //! (`sim_core::headnav::Pending`), and only the pointer's latest place is gazed at, so a slow device
 //! never builds a backlog.
+//!
+//! Holding ⌘ and moving the mouse over the flat screen turns the head of a Vision Pro or an
+//! Android XR headset or glasses, no click needed (`sim_core::headnav::MouseLook`): a Vision Pro's
+//! as `vision look`, Android XR's as the console's `xr rotate` (radians, relative), one call in
+//! flight at a time with the moves made meanwhile folded into the next.
 
 use rune::{Key, KeyEvent};
 use serde_json::json;
@@ -14,11 +19,68 @@ use sim_core::gesture::Phase;
 use sim_core::headnav::{self, NavKey, Step};
 use sim_core::platform::Platform;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sim_core::xr::XrCommand;
+
 use crate::{Input, State};
+
+/// What the status line says when the pointer comes over a headset's screen.
+pub const MOUSE_LOOK_HINT: &str = "Hold ⌘ and move the mouse to look around";
+
+/// The device the head belongs to: a Vision Pro (its calls go to the API's `vision`), or the
+/// Android XR device on screen (its console's `xr`).
+enum Head {
+    Vision,
+    Xr,
+}
+
+/// The selected device's head, when it is a running headset or pair of glasses.
+fn head(s: &State) -> Option<Head> {
+    let d = s.selected_info().filter(|d| d.form_factor == Some(FormFactor::Vision))?;
+    match d.platform {
+        Platform::Ios if d.state == DeviceState::Booted => Some(Head::Vision),
+        Platform::Android if s.screen.is_some() => Some(Head::Xr),
+        _ => None,
+    }
+}
+
+/// Whether the selected device's head turns with ⌘ and the mouse.
+pub fn head_tracked(s: &State) -> bool {
+    head(s).is_some()
+}
+
+/// A pointer move over the flat screen at device pixel `at`, with ⌘ held or not: true when it
+/// turned (or anchored) the head, so it isn't also a gaze.
+pub fn command_move(s: &mut State, at: (f32, f32), command: bool) -> bool {
+    if !head_tracked(s) || s.look_around {
+        s.mouse_look.reset();
+        return false;
+    }
+    let width = s.screen_size().0;
+    if let Some(step) = s.mouse_look.moved(at, command, width) {
+        s.head.add(step);
+    }
+    s.mouse_look.active()
+}
+
+/// The pointer left the screen: a ⌘ look starts again when it comes back.
+pub fn left(s: &mut State) {
+    s.mouse_look.reset();
+}
+
+/// The pointer came over the screen: a headset's says how to look around, unless the status line
+/// has something to say already.
+pub fn entered(s: &mut State) {
+    if head_tracked(s) && s.status.is_none() {
+        s.status = Some(MOUSE_LOOK_HINT.into());
+    }
+}
 
 /// What Look around says it does on the status line.
 pub const LOOK_HELP: &str = "Look around: drag to turn, W A S D to walk, E and Q to rise and sink, the arrows to turn \
-                             (those keys don't type while it's on), Esc to stop";
+                             (those keys don't type while it's on), Esc to stop. Without it, hold ⌘ and move the mouse to look";
 
 /// The selected device when it is a running Vision Pro.
 fn target(s: &State) -> Option<&str> {
@@ -118,11 +180,18 @@ pub fn key(s: &mut State, k: &KeyEvent) -> bool {
 /// True while something still waits, so the caller polls again.
 pub fn flush(s: &mut State) -> bool {
     if !applies(s) {
-        s.head.clear();
         s.gaze = None;
         s.look_drag = None;
         s.look_around = false;
-        return false;
+    }
+    match head(s) {
+        None => {
+            s.head.clear();
+            s.mouse_look.reset();
+            return false;
+        }
+        Some(Head::Xr) => return flush_xr(s),
+        Some(Head::Vision) => {}
     }
     if s.bezel.busy() {
         return s.gaze.is_some() || !s.head.is_empty();
@@ -145,6 +214,31 @@ pub fn flush(s: &mut State) -> bool {
         let (w, h) = s.screen_size();
         let (x, y) = (x.clamp(0.0, w.saturating_sub(1) as f32), y.clamp(0.0, h.saturating_sub(1) as f32));
         send(s, json!({"action": "gaze", "x": x, "y": y}));
+    }
+    false
+}
+
+/// Android XR: the turns waiting, as `xr rotate` on the console, one at a time.
+fn flush_xr(s: &mut State) -> bool {
+    if s.xr_busy.load(Ordering::Acquire) {
+        return !s.head.is_empty();
+    }
+    let steps = s.head.take();
+    let Some(sc) = &s.screen else { return false };
+    let commands: Vec<XrCommand> = steps.iter().map(Step::xr).collect();
+    if commands.is_empty() {
+        return false;
+    }
+    let busy: Arc<AtomicBool> = s.xr_busy.clone();
+    busy.store(true, Ordering::Release);
+    let done = busy.clone();
+    let queued = sc.console(move |d| {
+        let sent = commands.iter().try_for_each(|c| d.xr(c).map(drop));
+        done.store(false, Ordering::Release);
+        sent.map(|()| None)
+    });
+    if !queued {
+        busy.store(false, Ordering::Release);
     }
     false
 }
