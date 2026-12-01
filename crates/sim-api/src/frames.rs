@@ -138,8 +138,8 @@ pub fn install_series_sink(store: Arc<dyn SeriesSink>) -> bool {
 }
 
 /// One pass of the series: every booted device's last `window_s` seconds ([`Rollup::samples`])
-/// to the installed sink, stamped `unix_ms`; the sampler's window is its interval, so passes
-/// leave no gap. Returns the devices written, and nothing runs without a sink. A device that
+/// to the installed sink, stamped `unix_ms`; the sampler's window is its interval (at most the
+/// 10 s a frame source reads back, which caps the interval), so passes leave no gap. Returns the devices written, and nothing runs without a sink. A device that
 /// can't be read (a stock emulator, one shutting down) is skipped; the next pass tries again.
 pub fn record_series(s: &mut crate::Session, unix_ms: u64, window_s: f64) -> usize {
     let Some(sink) = sink().get().cloned() else { return 0 };

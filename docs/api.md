@@ -1558,9 +1558,9 @@ rules = [
   that many seconds, so each booted device's series gets it. The sampler is off by default (#1248):
   a pass lists every device, opens a console connection to each running AVD and keeps a frame
   monitor on each booted simulator, which a farm that doesn't read the history shouldn't pay for.
-  `SIMEE_PERF_SAMPLE=on` is one pass a second, a number is the seconds between passes (up to
-  3600; a pass covers its whole interval, so a longer one leaves no gap but is fewer, wider
-  samples), `off`, `0` or unset leaves it off. A simulator whose monitor won't start is retried
+  `SIMEE_PERF_SAMPLE=on` is one pass a second, a number is the seconds between passes, at most
+  10 (a larger one is taken as 10): a pass covers its whole interval, and a frame source reads
+  back at most 10 s, so a longer interval would leave gaps; a longer one is fewer, wider samples, `off`, `0` or unset leaves it off. A simulator whose monitor won't start is retried
   after 5 s, then 10 s, doubling to 5 min, on a thread of its own, never on the sampling thread.
   A process that isn't `simee serve` records nothing, and a store with no `HOME` or
   `SIMEE_PERF_DIR` is skipped silently), so a window

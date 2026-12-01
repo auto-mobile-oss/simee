@@ -98,15 +98,16 @@ impl sim_core::frames::SeriesSink for StoreSink {
 }
 
 /// The environment variable that turns the sampler on: the seconds between passes (`1` to
-/// [`MAX_SAMPLE_S`]); `on` or `true` means [`DEFAULT_SAMPLE_S`]. Unset, empty, `0`, `off` or
+/// [`MAX_SAMPLE_S`], 10); `on` or `true` means [`DEFAULT_SAMPLE_S`]. Unset, empty, `0`, `off` or
 /// `false` leave it off.
 pub const SAMPLE_ENV: &str = "SIMEE_PERF_SAMPLE";
 
 /// The interval `on` stands for: one pass a second, as the sampler first ran (#1233).
 pub const DEFAULT_SAMPLE_S: u64 = 1;
 
-/// The longest interval taken; a longer one is an hour.
-pub const MAX_SAMPLE_S: u64 = 3600;
+/// The longest interval taken: a frame source answers over at most [`sim_core::frames::MAX_WINDOW_S`],
+/// so a pass further apart than that would leave gaps. A longer ask is this.
+pub const MAX_SAMPLE_S: u64 = sim_core::frames::MAX_WINDOW_S as u64;
 
 /// The sampler's interval for `value` ([`SAMPLE_ENV`]'s), or `None` when it is off. An
 /// unreadable value is an `Err` saying so, and leaves the sampler off.
@@ -893,7 +894,10 @@ mod tests {
         assert_eq!(secs(Some("on")), Some(1));
         assert_eq!(secs(Some("TRUE")), Some(1));
         assert_eq!(secs(Some("10")), Some(10));
-        assert_eq!(secs(Some(" 30 ")), Some(30));
+        assert_eq!(secs(Some(" 5 ")), Some(5));
+        // A frame source reads at most 10 s back: a longer interval would leave gaps, so it is capped.
+        assert_eq!(MAX_SAMPLE_S, 10);
+        assert_eq!(secs(Some("60")), Some(MAX_SAMPLE_S));
         assert_eq!(secs(Some("999999")), Some(MAX_SAMPLE_S));
         let err = sample_interval(Some("fast")).expect_err("not a number");
         assert!(err.contains("SIMEE_PERF_SAMPLE") && err.contains("stays off"), "{err}");
