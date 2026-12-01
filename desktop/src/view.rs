@@ -55,6 +55,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(menu) => root.child(menu),
         None => root,
     };
+    // The Link control's picker of phones or glasses (#1451).
+    let root = match crate::link_control::picker(s, t) {
+        Some(menu) => root.child(menu),
+        None => root,
+    };
     // The sidebar tab bar's … menu.
     let root = root.children(crate::sidebar::tab_menu::<State>(
         &crate::placement::offered(s),
@@ -149,6 +154,8 @@ struct Tool {
     glyph: &'static Icon,
     label: String,
     action: Action,
+    /// Why it can't be pressed now: dimmed, with this as its tooltip.
+    why: Option<String>,
 }
 
 /// A device button and the gap before it, in points: the icon (15) and its padding (7 each side),
@@ -179,13 +186,30 @@ impl Toolbar {
         let device = s.selected_info().filter(|_| s.showing_screen() && !popped);
         if let Some(d) = device {
             for c in crate::controls::for_device(d) {
-                tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action });
+                tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action, why: None });
+            }
+            // Android XR glasses and their phone (#1451): beside the device's own, before Shut Down
+            // and the screenshot, as CarPlay sits on an iPhone.
+            if let Some(v) = crate::link_control::view(d, &s.devices, &s.links) {
+                let b = crate::link_control::button(&d.udid, &v);
+                let at = tools.iter().position(|t| t.key == "screenshot-button").unwrap_or(tools.len());
+                let action = b.action.unwrap_or(Action::Link(crate::link_control::Op::Picker(String::new())));
+                tools.insert(
+                    at,
+                    Tool { key: crate::link_control::KEY.into(), glyph: crate::link_control::icon(&v), label: b.label, action, why: b.why },
+                );
             }
             if d.state == DeviceState::Booted {
                 // The sidebar's Logs pane, and back (#662). Popping out is the title menu's Open
                 // In (#608), and ⌘⇧O.
                 let logs = crate::sidebar::PaneId::Logs;
-                tools.push(Tool { key: "logs-button".into(), glyph: logs.icon(), label: logs.help(), action: Action::TogglePane(logs) });
+                tools.push(Tool {
+                    key: "logs-button".into(),
+                    glyph: logs.icon(),
+                    label: logs.help(),
+                    action: Action::TogglePane(logs),
+                    why: None,
+                });
             }
         }
         // The 3D view's own: face on (⌘0) and flip (⌘F); orbit, pan and zoom are on the pointer.
@@ -196,12 +220,14 @@ impl Toolbar {
                 glyph: &icons::FACE_ON,
                 label: "Face on (⌘0)".into(),
                 action: Action::View3d(Command::FaceOn),
+                why: None,
             });
             tools.push(Tool {
                 key: "flip-button".into(),
                 glyph: &icons::FLIP,
                 label: "Flip (⌘F)".into(),
                 action: Action::View3d(Command::Flip),
+                why: None,
             });
         }
         let view3d = device.is_some();
@@ -215,7 +241,14 @@ impl Toolbar {
 
     /// The toolbar's buttons after the title and the Boot button or job.
     fn buttons(&self, s: &State, t: Theme) -> Vec<El> {
-        let mut out: Vec<El> = self.shown.iter().map(|c| button(&c.key, c.glyph, &c.label, c.action.clone(), false, t)).collect();
+        let mut out: Vec<El> = self
+            .shown
+            .iter()
+            .map(|c| match &c.why {
+                Some(why) => toggle_button(&c.key, c.glyph, &c.label, false, Some(why), t),
+                None => button(&c.key, c.glyph, &c.label, c.action.clone(), false, t),
+            })
+            .collect();
         if self.view3d {
             // Beside the device's buttons, before the 3D view's own.
             let at = self.shown.iter().position(|c| matches!(c.action, Action::View3d(_))).unwrap_or(out.len());

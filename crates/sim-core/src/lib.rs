@@ -65,6 +65,7 @@ pub mod mark;
 pub mod mem_artifacts;
 pub mod memory;
 pub mod net;
+pub mod netsim;
 pub mod network;
 pub mod overlay;
 pub mod pacing;

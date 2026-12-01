@@ -17,7 +17,7 @@ What exists today and what this builds on:
 | Portable bundles (#169/#170) | `crates/emu-avd/src/bundle.rs` (`allowed_path`), `crates/sim-bundle/` | What an export carries and leaves out |
 | Method table, effects, toolsets | `crates/sim-api/src/methods.rs` (`METHODS`), `crates/sim-api/src/catalog.rs` (`effect`, `Group`) | Link methods are API methods; CLI and MCP get them for free |
 | MCP resources | `crates/sim-mcp/src/resources.rs` | A link-state resource read through `links` |
-| emu's Bluetooth controller | `crates/emu-vmm/src/bt/` and [research/bluetooth.md](../research/bluetooth.md) | A controller with no peers; the netsimd bridge is the planned next step |
+| emu's Bluetooth controller | `crates/emu-vmm/src/bt/` and [research/bluetooth.md](../research/bluetooth.md) | A controller with no peers by default; bridged to a netsimd per group with `-bt-netsim` or a `bt-netsim` link (#435) |
 | emu's user-mode NAT | `crates/emu-vmm/src/net/mod.rs`, [android.md](../android.md) (Network row) | Each Android guest is alone at 10.0.2.15; the host's loopback is 10.0.2.2; no inbound `redir` yet |
 | Form factors and sub-platforms | `crates/sim-core/src/form_factor.rs`, `crates/sim-core/src/platform.rs` | Roles and kind inference |
 
@@ -370,8 +370,10 @@ Neither visionOS nor Android XR headsets have a watch-style pairing in the simul
 `headset-phone` with a headset is a `network` link with roles: the same mechanism, plus the
 headset and phone roles so the desktop can draw them as a pair. Android XR audio and display
 glasses do pair: stock pairs a glasses AVD with one phone AVD over Bluetooth, and the app runs on
-the phone. A glasses member gets `bt-netsim` under the same kind, and is refused until the
-netsimd bridge (#435) exists. Details: [research/headset-pairing.md](../research/headset-pairing.md).
+the phone. A glasses member gets `bt-netsim` under the same kind (#1455): each member's emu joins
+the link's netsimd at boot (the link's id is the group), the link is pending until both did, and
+the phone's Glasses app pairs them (`needs` says how; `bluetooth.paired` reads the phone's
+companion associations). Details: [research/headset-pairing.md](../research/headset-pairing.md).
 
 Implemented (#535, `crates/sim-api/src/links/records.rs`): an iOS pair gets mechanism `network`
 (no transport: the simulators already share the host's network) and an Android XR headset with a

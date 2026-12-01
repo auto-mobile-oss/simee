@@ -99,6 +99,11 @@ options:
                     missing and kept private to you; emu refuses a path that another user owns
                     or can write to, parents included; member 0..15; the link adapter will plan
                     these, #535); the NAT and eth0 are unchanged. Apple silicon only
+  -bt-netsim GROUP  bridge Bluetooth to GROUP's netsimd (#435): devices in one group discover and
+                    pair with each other, as stock emulators on one host do. emu joins the group's
+                    netsimd or starts the SDK's (emulator/netsimd); it stops itself 15 s after its
+                    last device leaves. Also SIMEE_BT_NETSIM=GROUP, and a bt-netsim link names its
+                    own. Without a group (the default) Bluetooth is a controller with no peers
   -balloon          add a virtio-balloon (not on the stock board): the guest reports pages that
                     stay free and emu gives them back to the host, so an idle device shrinks
   -camera-back S    the back camera's source: emulated (the test card), webcam0 (the host's first
@@ -202,6 +207,8 @@ pub struct Opts {
     pub network: sim_core::network::Conditions,
     /// `-net-segment dir=PATH,subnet=N,member=K`: the segment NIC (#539), checked.
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
+    /// `-bt-netsim GROUP`: the netsim group the `bluetooth` port joins (#435).
+    pub bt_netsim: Option<String>,
     /// `-balloon`: a virtio-balloon whose free page reporting gives idle guest memory back.
     pub balloon: bool,
     /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
@@ -323,6 +330,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             }
             "netfast" => o.network = Default::default(),
             "balloon" => o.balloon = true,
+            "bt-netsim" => {
+                let v = value(flag)?;
+                sim_core::netsim::check_group(&v).map_err(|e| anyhow::anyhow!("invalid -bt-netsim value: {e}"))?;
+                o.bt_netsim = Some(v);
+            }
             "net-segment" => {
                 let v = value(flag)?;
                 o.net_segment = Some(v.parse().map_err(|e| anyhow::anyhow!("invalid -net-segment value '{v}': {e}"))?);
@@ -609,6 +621,14 @@ mod tests {
         assert!(!p("-avd pixel").network.is_shaped());
         assert!(parse(["-netspeed".to_string(), "warp".to_string()]).is_err());
         assert!(parse(["-netdelay".to_string(), "slow".to_string()]).is_err());
+    }
+
+    #[test]
+    fn bt_netsim_names_a_group() {
+        assert_eq!(p("-avd pixel -bt-netsim lnk-0011aabb").bt_netsim.as_deref(), Some("lnk-0011aabb"));
+        assert!(p("-avd pixel").bt_netsim.is_none(), "the built-in controller by default");
+        let err = parse(["-bt-netsim".to_string(), "a b".to_string()]).expect_err("bad name").to_string();
+        assert!(err.contains("invalid -bt-netsim value"), "{err}");
     }
 
     #[test]

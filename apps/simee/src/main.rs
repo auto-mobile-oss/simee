@@ -581,7 +581,8 @@ enum Cmd {
     /// An Apple Watch hand gesture: double-tap or wrist-flick.
     WatchGesture { device: String, gesture: String },
     /// Link devices that work together: a watch and its phone (Wear OS or Apple Watch), an Android
-    /// XR headset and a phone. The kind comes from the form factors. A Wear OS pair needs both
+    /// XR headset or pair of glasses and a phone (glasses share Bluetooth through the link's own
+    /// netsimd; both restart to join). The kind comes from the form factors. A Wear OS pair needs both
     /// devices running (the phone first) and may stay pending on a consent screen on the phone.
     Link(Box<LinkArgs>),
     /// Remove a link by id, or every link of a device (of a kind).
