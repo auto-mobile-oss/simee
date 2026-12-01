@@ -123,7 +123,7 @@ const GAUGE: Material = Material { kind: Kind::Gauge, ..lit([0.003, 0.004, 0.006
 const WINDOW: Material = Material { kind: Kind::Sky, ..lit([0.4, 0.5, 0.6], 0.0, 1.0, 0.0) };
 /// A small dark-metal part: a vent's louver, a stitch line.
 const DETAIL: Material = lit([0.10, 0.10, 0.11], 1.0, 0.45, 0.04);
-/// A light seal's grey fabric cushion, its stitches drawn by the shader.
+/// A light seal's gray fabric cushion, its stitches drawn by the shader.
 const SEAL: Material = Material { kind: Kind::Weave, ..lit([0.20, 0.20, 0.205], 0.0, 0.92, 0.025) };
 /// A knit head band, darker than the seal.
 const KNIT: Material = Material { kind: Kind::Weave, ..lit([0.055, 0.056, 0.060], 0.0, 0.9, 0.03) };

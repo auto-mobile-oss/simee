@@ -8,7 +8,7 @@
 //! lands on the device pixel it is drawn from; beyond the screen the glass curves away, sharply
 //! round the sides and gently over the top and bottom (`bend`). The glass rolls
 //! over its edge into a thin brushed aluminum frame ([`Role::Shell`]) carrying the Digital Crown
-//! (top right), the top button (top left) and the vents along its top. Behind the frame: the grey
+//! (top right), the top button (top left) and the vents along its top. Behind the frame: the gray
 //! Light Seal cushion ([`Role::Seal`]), deeper at the temples than at the brow, round a dark eye
 //! side with its two lenses; then the white audio straps ([`Role::AudioStrap`]) running back past
 //! the ears into the ribbed Solo Knit Band ([`Role::Knit`]) round the back of the head, with its
