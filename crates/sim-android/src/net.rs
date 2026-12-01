@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use sim_core::network::Conditions;
+use sim_core::network::{Conditions, NatFlow, NatFlows};
 
 use crate::Device;
 use crate::apps::{Adb, failure};
@@ -36,11 +36,16 @@ pub struct Socket {
     /// A TCP socket's state, numbered as macOS's `TSI_S_*` are (what `sim_debug` names): see
     /// [`tsi_state`]. `None` for UDP.
     pub tcp_state: Option<i32>,
-    /// What the kernel counted for a TCP socket (`ss -i`: `bytes_received`, `bytes_acked`, the
+    /// What the kernel counted for a TCP socket (`ss -i`: `bytes_received`, and `bytes_acked`
+    /// less the SYN and FIN it counts: the
     /// payload the peer has acknowledged, so bytes still in flight aren't counted yet). `None` for
     /// UDP, which has no per-socket counters, and when `ss` is missing or can't name the socket's inode.
     pub bytes_in: Option<u64>,
     pub bytes_out: Option<u64>,
+    /// When a TCP socket's connection started (unix ms, the host's clock): when its SYN reached
+    /// simee's NAT ([`attach_opened`]). The guest kernel records no such time, so `None` for UDP,
+    /// listeners, connections that don't cross the NAT (loopback, adb) and on the stock emulator.
+    pub opened: Option<u64>,
 }
 
 /// What [`Adb::sockets`] found, and whether it could look at every process (as root).
@@ -117,6 +122,17 @@ impl Device {
             self.console(&commands)?;
         }
         Ok(commands)
+    }
+
+    /// When each TCP connection the guest opened through emu's NAT started: simee's console
+    /// `network flows`. None under the stock emulator, whose console has no such command, or an
+    /// emu from before it (which answers with its help, no flow lines).
+    pub fn nat_flows(&self) -> Result<Vec<NatFlow>, String> {
+        if self.running()?.simee {
+            Ok(NatFlows::parse(&self.console(&["network flows".to_owned()]).unwrap_or_default().join("\n")))
+        } else {
+            Ok(Vec::new())
+        }
     }
 
     /// Whether the running device can lose packets: only under simee's emu, whose NAT drops them
@@ -233,6 +249,19 @@ impl Adb {
     }
 }
 
+/// Gives each TCP socket the time its connection's SYN reached the NAT, from the flow with the
+/// same ends as the guest addressed them (a dual-stack socket's IPv4-mapped ends as IPv4).
+pub fn attach_opened(sockets: &mut [Socket], flows: &[NatFlow]) {
+    let by_ends: HashMap<(SocketAddr, SocketAddr), u64> =
+        flows.iter().map(|f| ((SocketAddr::V4(f.local), SocketAddr::V4(f.remote)), f.opened_ms)).collect();
+    let v4 = |a: SocketAddr| SocketAddr::new(a.ip().to_canonical(), a.port());
+    for s in sockets.iter_mut().filter(|s| s.protocol == 6) {
+        if let Some(&ms) = by_ends.get(&(v4(s.local), v4(s.remote))) {
+            s.opened = Some(ms);
+        }
+    }
+}
+
 /// `serial`'s TCP forwards in `adb forward --list`'s lines (`<serial> tcp:<host> tcp:<device>`).
 fn forwards_of(text: &str, serial: &str) -> Vec<(u16, u16)> {
     let tcp = |s: &str| s.strip_prefix("tcp:").and_then(|p| p.parse::<u16>().ok());
@@ -253,7 +282,7 @@ fn listening_in(text: &str) -> Vec<u16> {
     let mut ports: Vec<u16> = [("tcp", false), ("tcp6", true)]
         .into_iter()
         .flat_map(|(table, v6)| parse_proc_net(parts.get(table).map_or("", String::as_str), v6))
-        .filter(|e| e.state == 10)
+        .filter(|e| e.state == TCP_LISTEN)
         .map(|e| e.local.port())
         .collect();
     ports.sort_unstable();
@@ -446,6 +475,21 @@ fn parse_ss(text: &str) -> HashMap<u64, (u64, u64)> {
     map
 }
 
+/// Linux's `TCP_LISTEN`, `TCP_FIN_WAIT2` and `TCP_TIME_WAIT` (`/proc/net/tcp`'s `st`).
+const TCP_LISTEN: u8 = 10;
+const TCP_FIN_WAIT2: u8 = 5;
+const TCP_TIME_WAIT: u8 = 6;
+
+/// The payload bytes the peer acknowledged, from tcp_info's `bytes_acked` (the sequence space
+/// acked, so control flags count): an actively opened socket's SYN counts one (the SYN-ACK
+/// acknowledges it through `tcp_ack`; an accepted socket starts past its SYN), and once the peer
+/// acknowledged this side's FIN (FIN-WAIT-2, TIME-WAIT) that counts one more.
+fn payload_acked(acked: u64, state: u8, accepted: bool) -> u64 {
+    let syn = u64::from(!accepted);
+    let fin = u64::from(state == TCP_FIN_WAIT2 || state == TCP_TIME_WAIT);
+    acked.saturating_sub(syn + fin)
+}
+
 /// The sockets in [`SOCKETS`]'s output.
 fn sockets_from(out: &str) -> Result<Sockets, String> {
     let parts = parts(out);
@@ -460,13 +504,20 @@ fn sockets_from(out: &str) -> Result<Sockets, String> {
     let procs = parse_ps(part("ps"));
     let packages = parse_package_uids(part("packages"));
     let counters = parse_ss(part("ss"));
+    // A connection on a port something listens on was accepted, not opened from here.
+    let listening: std::collections::HashSet<u16> = [("tcp", false), ("tcp6", true)]
+        .into_iter()
+        .flat_map(|(table, v6)| parse_proc_net(part(table), v6))
+        .filter(|e| e.state == TCP_LISTEN)
+        .map(|e| e.local.port())
+        .collect();
     let name_of = |pid: i32| procs.iter().find(|p| p.pid == pid).map(|p| p.name.clone());
     let (mut held, mut loose) = (Vec::new(), Vec::new());
     for (table, protocol, v6) in tables {
         for e in parse_proc_net(part(table), v6).into_iter().filter(|e| e.inode != 0) {
             let tcp_state = if protocol == 6 { tsi_state(e.state) } else { None };
             let (bytes_in, bytes_out) = match counters.get(&e.inode).filter(|_| protocol == 6) {
-                Some(&(i, o)) => (Some(i), Some(o)),
+                Some(&(i, o)) => (Some(i), Some(payload_acked(o, e.state, listening.contains(&e.local.port())))),
                 None => (None, None),
             };
             let socket = |pid: Option<i32>, fd: Option<i32>, process: String| Socket {
@@ -480,6 +531,7 @@ fn sockets_from(out: &str) -> Result<Sockets, String> {
                 tcp_state,
                 bytes_in,
                 bytes_out,
+                opened: None,
             };
             match fds.get(&e.inode) {
                 Some(holders) => held.extend(holders.iter().map(|&(pid, fd)| {
@@ -706,7 +758,7 @@ package:com.android.settings uid:1000
     /// that layout, not recorded from a guest: no emulator runs on the host this was written on.
     const SS: &str = "State Recv-Q Send-Q Local Address:Port Peer Address:Port Process
 ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10086 ino:18002 sk:1a cgroup:/ <->
-\t cubic wscale:9,7 rto:204 rtt:3.1/1.5 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1900 bytes_received:51200 segs_out:20 segs_in:60 send 37.4Mbps lastsnd:1520 lastrcv:20 lastack:20 pacing_rate 74.8Mbps rcv_space:64240
+\t cubic wscale:9,7 rto:204 rtt:3.1/1.5 mss:1448 pmtu:1500 rcvmss:1448 advmss:1448 cwnd:10 bytes_sent:2000 bytes_acked:1901 bytes_received:51200 segs_out:20 segs_in:60 send 37.4Mbps lastsnd:1520 lastrcv:20 lastack:20 pacing_rate 74.8Mbps rcv_space:64240
 ESTAB 0 0 [::ffff:10.0.2.15]:45056 [::ffff:216.58.46.46]:443 uid:10086 ino:18004 sk:1b cgroup:/ <->
 \t cubic wscale:9,7 rto:204 rtt:3.1/1.5 mss:1428 cwnd:10 segs_out:2 segs_in:1 send 36.9Mbps lastsnd:900 lastrcv:900 lastack:900
 ";
@@ -722,7 +774,7 @@ ESTAB 0 0 [::ffff:10.0.2.15]:45056 [::ffff:216.58.46.46]:443 uid:10086 ino:18004
     #[test]
     fn ss_counters_are_read_per_inode_in_both_layouts() {
         let counters = parse_ss(SS);
-        assert_eq!(counters.get(&18002), Some(&(51_200, 1_900)));
+        assert_eq!(counters.get(&18002), Some(&(51_200, 1_901)), "as ss counts: the SYN is in it");
         assert_eq!(counters.get(&18004), Some(&(0, 0)), "ss prints a counter only above zero: an info line with none moved nothing");
         assert_eq!(counters.len(), 2, "the header line names no socket: {counters:?}");
         // `ss -O` puts a socket's info on its own line; a counter belongs to the socket before it.
@@ -769,6 +821,18 @@ ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10144 ino:18002 sk:0 rto:0.26 ato
         assert!(outer.contains("su 0 sh -c"), "{outer}");
     }
 
+    /// tcp_info's bytes_acked is sequence space: checked on API 35 (nc sent 12345 bytes to the
+    /// host, ss said bytes_acked:12346). The SYN counts on a socket that connected out, not on
+    /// one a listener accepted; an acknowledged FIN counts too.
+    #[test]
+    fn bytes_out_is_the_payload_without_the_syn_and_fin() {
+        assert_eq!(payload_acked(12_346, 1, false), 12_345, "ESTABLISHED, connected out");
+        assert_eq!(payload_acked(12_345, 1, true), 12_345, "accepted");
+        assert_eq!(payload_acked(12_347, TCP_FIN_WAIT2, false), 12_345);
+        assert_eq!(payload_acked(1, TCP_FIN_WAIT2, true), 0);
+        assert_eq!(payload_acked(0, 2, false), 0, "SYN_SENT: nothing acked yet");
+    }
+
     #[test]
     fn sockets_join_ss_counters_by_inode_and_udp_has_none() {
         let found = sockets_from(&listing(true)).expect("sockets");
@@ -790,6 +854,37 @@ ESTAB 0 0 10.0.2.15:41394 216.58.46.46:443 uid:10144 ino:18002 sk:0 rto:0.26 ato
         // A guest with no `ss` still lists its sockets, without counters.
         let no_ss = listing(true).replace(SS, "");
         assert!(sockets_from(&no_ss).expect("sockets").sockets.iter().all(|s| s.bytes_in.is_none() && s.bytes_out.is_none()));
+    }
+
+    /// The NAT's flows by the guest's ends: an IPv4 socket and a dual-stack one (its ends
+    /// IPv4-mapped in tcp6) get their SYN's time; a listener, UDP and an unmatched socket none.
+    #[test]
+    fn sockets_get_the_nats_open_time_by_their_ends() {
+        let mut found = sockets_from(&listing(true)).expect("sockets").sockets;
+        assert!(found.iter().all(|s| s.opened.is_none()), "nothing without the NAT's flows");
+        let flow = |local: &str, remote: &str, opened_ms| NatFlow {
+            local: local.parse().expect("local"),
+            remote: remote.parse().expect("remote"),
+            opened_ms,
+        };
+        let flows = [
+            flow("10.0.2.15:41394", "216.58.46.46:443", 1_796_000_000_100),
+            flow("10.0.2.15:45056", "216.58.46.46:443", 1_796_000_000_200),
+            flow("10.0.2.15:9", "1.1.1.1:443", 1_796_000_000_300),
+        ];
+        attach_opened(&mut found, &flows);
+        type Opened = (Option<i32>, Option<i32>, i32, Option<u64>);
+        let opened: Vec<Opened> = found.iter().map(|s| (s.pid, s.fd, s.protocol, s.opened)).collect();
+        assert_eq!(
+            opened,
+            [
+                (Some(612), Some(300), 6, None), // a listener
+                (Some(4321), Some(57), 6, Some(1_796_000_000_100)),
+                (Some(4321), Some(58), 6, Some(1_796_000_000_200)), // tcp6, IPv4-mapped ends
+                (None, None, 6, None),
+                (None, None, 17, None),
+            ]
+        );
     }
 
     #[test]
@@ -979,6 +1074,28 @@ mod device_tests {
         assert!(err.contains("invalid <speed>"), "{err}");
         let console = emulator.console.lock().expect("console").clone();
         assert_eq!(console.iter().filter(|c| c.starts_with("network speed") || c.starts_with("network delay")).count(), 3);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `network flows` is simee's: read from its console; the stock emulator isn't asked, and an
+    /// emu from before the command (its help and a KO) has none.
+    #[test]
+    fn nat_flows_come_from_simees_console_only() {
+        let (android, root, _adb, emulator) = device("natflows");
+        let d = android.device("phone").expect("device");
+        assert_eq!(d.nat_flows(), Ok(vec![]));
+        emulator.nat_flows.lock().expect("flows").opened_tcp(
+            "10.0.2.15:41394".parse().expect("local"),
+            "216.58.46.46:443".parse().expect("remote"),
+            1_796_000_000_100,
+        );
+        let flows = d.nat_flows().expect("flows");
+        assert_eq!(flows.iter().map(|f| (f.local.port(), f.opened_ms)).collect::<Vec<_>>(), [(41394, 1_796_000_000_100)]);
+        std::fs::remove_dir_all(root).ok();
+
+        let (android, root, _adb, emulator) = device_as("natflowsstock", true);
+        assert_eq!(android.device("phone").expect("device").nat_flows(), Ok(vec![]));
+        assert!(emulator.console.lock().expect("console").is_empty(), "the stock console isn't asked");
         std::fs::remove_dir_all(root).ok();
     }
 

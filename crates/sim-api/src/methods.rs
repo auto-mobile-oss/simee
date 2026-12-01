@@ -225,6 +225,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          same as `admission`",
     ),
     (
+        "scene_get",
+        "",
+        "The 3D device view's scene, which this process owns and the desktop draws (#156): `revision` (rises with every change), \
+         `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1), \
+         `devices` (the turn of each device that isn't upright: `flip`, `spin` in quarter turns clockwise), `duration_ms` (how \
+         long the last change should take, null for the view's own) and `views` (the names `scene_set` takes)",
+    ),
+    (
+        "scene_set",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, udid?, flip?, spin?, duration_ms?, reset?",
+        "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
+         zoom ±2 stops, pan_y ±0.5, pan_x ±1). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
+         `one_to_one` override it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
+         the device `udid` names. `duration_ms` (at most 10000) asks the desktop to take that long to get there; `reset` returns \
+         the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The \
+         desktop follows the scene, and its own drags and keys write back to it",
+    ),
+    (
         "farm_status",
         "iOS: set?",
         "The farm on this host, shared by every simee process: `ceiling` (null: none), `running` and `devices` (every simulator and \
@@ -682,8 +700,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and \
          sockets the platform doesn't list have none. With bytes, iOS TCP rows also get opened (unix ms): when the kernel created \
          the flow, from the network statistics nettop reads (NetworkStatistics' startAbsoluteTime, in this process, no spawn). \
-         Android rows have no opened: neither ss's tcp_info, /proc/net/tcp nor the socket inode's times (sockfs leaves them 0) \
-         record when a socket was opened",
+         Android TCP rows get opened under simee's emu when the connection crossed its NAT: when its SYN reached the NAT, on the \
+         host's clock (the console's network flows, one console command); the guest kernel records no open time (ss's tcp_info, \
+         /proc/net/tcp and the socket inode's times, which sockfs leaves 0, have none), so loopback and adb sockets, listeners, \
+         UDP and the stock emulator's rows have none",
     ),
     (
         "traffic",
@@ -1270,6 +1290,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "admission_check",
     "farm_status",
     "farm_ceiling",
+    "scene_get",
+    "scene_set",
     "clone",
     "rename",
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
@@ -1428,7 +1450,7 @@ pub fn deprecation(method: &str) -> Option<&'static str> {
 
 /// The platforms whose devices `method` works on.
 pub fn platforms(method: &str) -> &'static [Platform] {
-    if ALL_PLATFORMS.contains(&method) || crate::perf::is_method(method) {
+    if ALL_PLATFORMS.contains(&method) || crate::perf::is_method(method) || crate::scene::is_method(method) {
         &Platform::ALL
     } else if ANDROID_ONLY.contains(&method) {
         &[Platform::Android]
@@ -2567,9 +2589,15 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// rebuilt bridge when its peer already runs, and a headset link its dropped forwards
 /// (`links::reconcile`).
 fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // The events track (#1041): a stamp only when some device is recorded and the call is an event.
+    let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
-    let result =
-        if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p))? } else { dispatch_method(s, method, p)? };
+    let outcome =
+        if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p)) } else { dispatch_method(s, method, p) };
+    if let Some(started) = started {
+        crate::record::events::end(s, method, p, started, outcome.is_ok());
+    }
+    let result = outcome?;
     if matches!(method, "boot" | "boot_many") {
         crate::links::reconcile(s);
     }
@@ -2590,6 +2618,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
+        m if crate::scene::is_method(m) => crate::scene::call(m, p),
         "help" => Ok(METHODS
             .iter()
             .map(|(m, params, doc)| {

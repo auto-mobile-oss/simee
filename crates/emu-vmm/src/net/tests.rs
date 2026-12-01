@@ -319,6 +319,34 @@ fn tcp_handshake_transfer_both_ways_and_teardown() {
     }
 }
 
+/// A connection's start goes in the shared log when its SYN reaches the NAT, by the guest's ends,
+/// on the host's clock; it stays after the flow is reaped, for a guest socket in TIME_WAIT.
+#[test]
+fn a_connections_start_is_logged_by_the_guests_ends() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let flows: Arc<std::sync::Mutex<sim_core::network::NatFlows>> = Arc::default();
+    let unix_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() as u64;
+    let before = unix_ms();
+    let mut g = Guest::new(Config { flows: flows.clone(), ..Config::default() });
+    let h = g.connect(port, 49170);
+    g.until("established", |g| g.sock(h).state() == tcp::State::Established);
+    let after = unix_ms();
+    let (server, _) = listener.accept().expect("accept");
+    let logged = sim_core::network::NatFlows::parse(&flows.lock().expect("flows").report());
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!((logged[0].local, logged[0].remote), (SocketAddrV4::new(GUEST, 49170), SocketAddrV4::new(GW, port)));
+    assert!((before..=after).contains(&logged[0].opened_ms), "{before} <= {} <= {after}", logged[0].opened_ms);
+    drop(server);
+    g.sock(h).close();
+    let start = Instant::now();
+    while g.nat.flows() != 0 {
+        g.pump();
+        deadline("the flow is reaped", start);
+    }
+    assert_eq!(sim_core::network::NatFlows::parse(&flows.lock().expect("flows").report()), logged, "kept after the flow");
+}
+
 #[test]
 fn a_refused_connect_resets_the_guest_at_once() {
     let l = TcpListener::bind("127.0.0.1:0").expect("bind");
