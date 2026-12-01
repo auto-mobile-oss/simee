@@ -1566,8 +1566,11 @@ mod flows {
         let id = id_of(&rig.start(json!({})));
         let take = rig.rec.take(&id).unwrap();
         let now = i128::from(take.now_ns());
-        px.record_flow(flow(&take, -2_000_000_000, 3_000, "https://api.test/spans"));
-        px.record_flow(flow(&take, -5_000_000_000, 1_000, "https://api.test/before"));
+        // The host's monotonic clock may be young (a fresh Windows boot): spans are cut to fit before the origin.
+        let before = i128::from(take.origin_mono_ns) / 2;
+        let to_ms = |ns: i128| u64::try_from(ns / 1_000_000).unwrap();
+        px.record_flow(flow(&take, -before, to_ms(before + 1_000_000_000), "https://api.test/spans"));
+        px.record_flow(flow(&take, -before, to_ms(before / 2), "https://api.test/before"));
         rig.call("record_stop", json!({"id": id})).unwrap();
         let got = rows(&rig, &id);
         assert_eq!(got.len(), 1, "{got:?}");
