@@ -572,8 +572,8 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
 /// camera hands the allowed device the forbidden one's screen.
 ///
 /// Returns the `device`s and, apart, the camera sources: sim-api resolves a source without the
-/// call's `platform` (`camera_device::describe`: an AVD first, and `booted` is the simulator), so
-/// the policy must too, or `platform: android` would judge a source it never films.
+/// call's `platform` (`camera_device::describe`: an exact-case AVD name first, otherwise the
+/// simulator, `booted` included), so the policy must too (`Guard::permit_source`).
 fn named_devices(tool: &str, args: &Value) -> (Vec<String>, Vec<String>) {
     let named = device_queries(tool, args);
     let mut shown = Vec::new();
@@ -961,6 +961,17 @@ impl Guard {
 }
 
 impl Guard {
+    /// Whether this client may touch the device a camera `source` shows, judged as sim-api's
+    /// `camera_device::describe` finds it: an AVD only when `query` is exactly an AVD's name
+    /// (`booted`, another case and an adb serial are not), otherwise an iOS simulator.
+    fn permit_source(&self, method: &str, query: &str, set: Option<&Value>) -> Result<(), String> {
+        let android = json!("android");
+        let exact_avd =
+            !query.eq_ignore_ascii_case("booted") && resolve_in(&*self.inner, query, set, Some(&android)).is_ok_and(|d| d.name == query);
+        let platform = json!(if exact_avd { "android" } else { "ios" });
+        self.permit(method, query, set, Some(&platform))
+    }
+
     /// Whether this client may touch the device `query` names in the call's device set `set`, as
     /// the error that says why not.
     fn permit(&self, method: &str, query: &str, set: Option<&Value>, platform: Option<&Value>) -> Result<(), String> {
@@ -1018,7 +1029,7 @@ impl Guard {
             self.permit(method, &query, set, call_platform(params))?;
         }
         for source in sources {
-            self.permit(method, &source, set, None)?;
+            self.permit_source(method, &source, set)?;
         }
         // A link is named by its id, and an unlink by device removes every link of it: each member
         // of each is judged.

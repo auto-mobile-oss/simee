@@ -634,19 +634,26 @@ fn a_policy_judges_the_device_the_platform_picks_when_an_ios_device_and_an_avd_s
     assert_eq!(tools::unknown_arguments("shutdown", &json!({"device": "x", "platform": "ios"})), None);
 }
 
-/// `pixel` is an AVD, and `booted` is an AVD too when `platform` is `android` but the booted
-/// iOS simulator when it isn't, which is how sim-api resolves a camera source (it ignores `platform` there).
+/// One AVD, `pixel`, running as `emulator-5554`. Asked for `android`, `info` finds it by any case,
+/// by its serial and as `booted`, as the stock lookups do; asked for `ios`, every name is a
+/// simulator with its own UDID; asked for no platform, `booted` is ambiguous while the AVD runs.
 struct CameraSources;
 
 impl Backend for CameraSources {
     fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
         match method {
             "info" => {
-                let udid = match (params["device"].as_str(), params["platform"].as_str()) {
-                    (Some("pixel"), _) | (Some("booted"), Some("android")) => "AVD-PIXEL",
-                    _ => "SIM-BOOTED",
+                let query = params["device"].as_str().unwrap_or("");
+                let avd = ["pixel", "emulator-5554", "booted"].iter().any(|n| query.eq_ignore_ascii_case(n));
+                let device = match params["platform"].as_str() {
+                    Some("android") if avd => json!({"udid": "AVD-PIXEL", "name": "pixel", "state": "Booted"}),
+                    Some("android") => return Err(format!("no AVD `{query}`")),
+                    Some(_) => json!({"udid": format!("SIM-{}", query.to_uppercase()), "name": query, "state": "Booted"}),
+                    None if query == "booted" => return Err("`booted` is ambiguous: an iOS simulator and an AVD run".into()),
+                    None if avd => json!({"udid": "AVD-PIXEL", "name": "pixel", "state": "Booted"}),
+                    None => json!({"udid": format!("SIM-{}", query.to_uppercase()), "name": query, "state": "Booted"}),
                 };
-                Ok(json!({"device": {"udid": udid, "name": udid, "state": "Booted"}}))
+                Ok(json!({"device": device}))
             }
             other => Err(format!("unexpected {other}")),
         }
@@ -654,17 +661,27 @@ impl Backend for CameraSources {
 }
 
 #[test]
-fn a_camera_source_is_judged_without_the_calls_platform() {
-    let policy = Policy::parse(r#"{"default": {"devices": ["AVD-PIXEL"]}}"#).expect("policy");
+fn a_camera_source_is_an_avd_only_by_its_exact_name_as_sim_api_describes_it() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["AVD-PIXEL", "SIM-OWN"]}}"#).expect("policy");
     let guard = Arc::new(Safety::new(policy, None)).guard(Arc::new(CameraSources), "agent");
-    // `platform: android` picks pixel, but `device:booted` is the unlisted simulator's screen.
-    let args = json!({"device": "pixel", "platform": "android", "source": "device:booted"});
-    let refused = guard.call("camera_link", &args).expect_err("the booted simulator isn't listed");
-    assert!(refused.starts_with(REFUSED) && refused.contains("SIM-BOOTED"), "{refused}");
-    // A listed source passes, with or without `platform`.
-    for args in
-        [json!({"device": "pixel", "platform": "android", "source": "device:pixel"}), json!({"device": "pixel", "source": "device:pixel"})]
-    {
-        assert_eq!(guard.call("camera_link", &args), Err("unexpected camera_link".into()), "{args}");
+    for platform in [None, Some("android"), Some("ios")] {
+        let own = if platform == Some("ios") { "own" } else { "pixel" };
+        let call = |source: &str| {
+            let mut args = json!({"device": own, "source": source});
+            if let Some(platform) = platform {
+                args["platform"] = json!(platform);
+            }
+            guard.call("camera_link", &args)
+        };
+        // Only the exact-case AVD name is the AVD.
+        assert_eq!(call("device:pixel"), Err("unexpected camera_link".into()), "{platform:?}");
+        // Another case and an adb serial are the simulators sim-api films, which aren't listed.
+        for source in ["device:PIXEL", "device:emulator-5554"] {
+            let refused = call(source).expect_err("an unlisted simulator");
+            assert!(refused.starts_with(REFUSED) && refused.contains("SIM-"), "{platform:?} {source}: {refused}");
+        }
+        // `booted` is the simulator whatever the call's platform, and never refused as ambiguous.
+        let refused = call("device:booted").expect_err("the booted simulator isn't listed");
+        assert!(refused.starts_with(REFUSED) && refused.contains("SIM-BOOTED"), "{platform:?}: {refused}");
     }
 }
