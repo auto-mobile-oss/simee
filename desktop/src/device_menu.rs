@@ -42,6 +42,9 @@ pub const CHEVRON_KEY: &str = "title-menu-button";
 pub enum Pick {
     MainWindow,
     OwnWindow,
+    /// A new pane beside the focused one ([`crate::split_view::open_in_split`], #1458).
+    SplitRight,
+    SplitBelow,
     Rename,
     Duplicate,
     Boot,
@@ -59,6 +62,8 @@ impl Pick {
         match self {
             Pick::MainWindow => "main-window",
             Pick::OwnWindow => "own-window",
+            Pick::SplitRight => "split-right",
+            Pick::SplitBelow => "split-below",
             Pick::Rename => "rename",
             Pick::Duplicate => "duplicate",
             Pick::Boot => "boot",
@@ -75,6 +80,8 @@ impl Pick {
         match self {
             Pick::MainWindow => &icons::SIDEBAR_LEFT,
             Pick::OwnWindow => &icons::REVEAL,
+            Pick::SplitRight => &icons::SPLIT_RIGHT,
+            Pick::SplitBelow => &icons::SPLIT_DOWN,
             Pick::Rename => &icons::PEN,
             Pick::Duplicate => &icons::LAYERS,
             Pick::Boot => &icons::PLAY,
@@ -161,7 +168,11 @@ pub fn entries(d: &DeviceInfo, f: Facts) -> Vec<Entry> {
     let mut own = Item::new(Pick::OwnWindow, "New Window", 'n').why(own_why);
     own.checked = f.popped;
     own.shortcut = Some("⌘⇧O");
-    out.push(Entry::Submenu { label: "Open In", letter: 'o', items: vec![main, own] });
+    // A pane of the main window's stage beside the focused one (#1458); not while it's out.
+    let split_why = f.popped.then(|| format!("Pop {} back in to show it in a pane", crate::list::display_name(d)));
+    let right = Item::new(Pick::SplitRight, "Split Right", 'p').why(split_why.clone());
+    let below = Item::new(Pick::SplitBelow, "Split Below", 'w').why(split_why);
+    out.push(Entry::Submenu { label: "Open In", letter: 'o', items: vec![main, own, right, below] });
     out.push(Entry::Separator);
 
     out.push(Entry::Item(Item::new(Pick::Rename, "Rename", 'r').why(busy.clone())));
@@ -340,6 +351,8 @@ pub fn pick(s: &mut State, udid: &str, pick: Pick, tx: &mut Tx) {
         // Selecting a device that's out focuses its window (`popout::perform`).
         Pick::OwnWindow if s.popouts.is_open(udid) => s.actions.push(Action::Select(udid.to_owned())),
         Pick::OwnWindow => s.actions.push(Action::PopOut(udid.to_owned())),
+        Pick::SplitRight => crate::split_view::open_in_split(s, udid, crate::split::Edge::Right),
+        Pick::SplitBelow => crate::split_view::open_in_split(s, udid, crate::split::Edge::Bottom),
         Pick::Rename => start_rename(s, udid, place),
         Pick::Duplicate => duplicate(s, &d),
         // The Boot button's way: past admission, with the window's own booter.
@@ -1232,11 +1245,22 @@ mod tests {
         };
         assert_eq!(
             open_in(&ios(DeviceState::Booted), Facts::default()),
-            [("Main Window".to_owned(), true, true), ("New Window".to_owned(), false, true)]
+            [
+                ("Main Window".to_owned(), true, true),
+                ("New Window".to_owned(), false, true),
+                ("Split Right".to_owned(), false, true),
+                ("Split Below".to_owned(), false, true)
+            ]
         );
+        // A device out in its own window can't also be in a pane (#1458).
         assert_eq!(
             open_in(&ios(DeviceState::Booted), Facts { popped: true, job: None }),
-            [("Main Window".to_owned(), false, true), ("New Window".to_owned(), true, true)]
+            [
+                ("Main Window".to_owned(), false, true),
+                ("New Window".to_owned(), true, true),
+                ("Split Right".to_owned(), false, false),
+                ("Split Below".to_owned(), false, false)
+            ]
         );
         assert_eq!(open_in(&ios(DeviceState::Shutdown), Facts::default())[1], ("New Window".to_owned(), false, false));
     }

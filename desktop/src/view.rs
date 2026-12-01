@@ -81,6 +81,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(crate::device_menu::sheet(s, t));
     // The New device sheet (#602) over the window, and the list a picker opened over it.
     let root = root.children(crate::new_device::sheet(s, t));
+    // A pane's menu, and what follows the pointer while a device or a pane is dragged (#1457, #1458).
+    let root = root.children(crate::split_view::menu(s, t)).children(crate::split_view::ghost(s, t));
     // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
     // question, over everything.
     root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
@@ -515,7 +517,7 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
     let moving = job.is_some() || crate::mark::moves(d.state);
     let state_mark = crate::mark::toned(motion, clock.filter(|_| moving), Some(crate::mark::tone(d.platform)), 16.0)
         .key(row_key("device-mark", &d.udid));
-    let (udid, menu_udid, key_udid) = (d.udid.clone(), d.udid.clone(), d.udid.clone());
+    let (udid, menu_udid, key_udid, drag_udid) = (d.udid.clone(), d.udid.clone(), d.udid.clone(), d.udid.clone());
     let popped = s.popouts.is_open(&d.udid).then(|| crate::popout::row_mark(&d.udid, t));
     let mut badge = platform_badge(d, t).key(row_key("device-platform", &d.udid));
     if selected {
@@ -560,6 +562,11 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
         .radius(radius::SM)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::list::activate(s, &udid, tx.mods().alt))
         .on_secondary_press(move |s: &mut State, press, tx: &mut Tx| crate::device_menu::row_menu(s, &menu_udid, press, tx))
+        // Dragged onto the stage, into a pane or toward its edge ([`crate::split_view`], #1458).
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            crate::split_view::drag(s, crate::split_view::Source::Device(drag_udid.clone()), d);
+            tx.request_poll();
+        })
         .child(line)
         .children(crate::list::row_extras(s, d, t).map(|e| e.pb(4.0)));
     if selected {
@@ -626,6 +633,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
         None if s.showing_screen() => screen(s),
         None => placeholder(s, t, clock),
     };
+    // Split into panes (#1457), the stage as it was is the focused pane's.
+    let body = crate::split_view::stage_body(s, body, t);
     // The canvas is the device's alone (#662): no data view ever shares it. `stage-area` is the
     // device's box, and the anchor a framerate HUD pins over it.
     let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
@@ -634,7 +643,10 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            // Where a device dragged from the list lands with one pane (#1458).
+            .on_layout(|s: &mut State, r: [f32; 4]| s.split.stage_rect = Some(r))
             .child(body)
+            .children(crate::split_view::stage_highlight(s, t))
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
             .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
             // The record button and the ring dot (#1053), over the bottom center.
@@ -751,7 +763,11 @@ pub fn android_log(lines: &[String], prefix: &str, last: Option<usize>, t: Theme
 
 /// Keys on the focused screen (or the 3D slot over it): the keystroke or shortcut goes to the
 /// device; what maps to nothing is left to the window.
-fn device_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
+pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    // The panes' own keys (⌘⌥ and an arrow) before the device's arrows.
+    if crate::split_view::on_key(s, k, tx) {
+        return true;
+    }
     let action = crate::keys::map(k);
     let handled = action != crate::keys::KeyAction::Ignore;
     if handled {

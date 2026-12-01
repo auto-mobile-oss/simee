@@ -82,6 +82,8 @@ mod settings;
 mod shot_preview;
 mod sidebar;
 mod signals;
+mod split;
+mod split_view;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
@@ -338,6 +340,8 @@ pub struct State {
     pub layout: layouts::Layout,
     /// What the prototype layouts keep.
     pub layouts: layouts::Ui,
+    /// The stage's panes ([`split_view`], #1457).
+    pub split: split_view::SplitView,
 }
 
 /// An Android screen switched away from, with what the window showed it with.
@@ -708,6 +712,7 @@ fn init() -> State {
         tool_ui: registry::Ui::default(),
         layout: layouts::Layout::default(),
         layouts: layouts::Ui::default(),
+        split: split_view::SplitView::default(),
     }
 }
 
@@ -765,6 +770,7 @@ fn init_with(store: settings::Store, layout: layouts::Layout) -> State {
     let mut s = init();
     s.layout = layout;
     panes::restore(&mut s, store);
+    split_view::restore(&mut s);
     s.prefs.current.tool_layout.tidy();
     s
 }
@@ -1440,6 +1446,7 @@ fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     if let Some(live) = &s.live {
         live.set_visible(visible);
     }
+    split_view::set_visible(s, visible);
 }
 
 /// The window gained or lost the keyboard focus; gaining it lets the next poll ask a foldable for
@@ -1594,7 +1601,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.offline {
             // Headless scenes and tests: a selection, and boots when they gave a booter.
             match action {
-                Action::Select(udid) => s.selected = Some(udid),
+                Action::Select(udid) => {
+                    split_view::before_select(s, &udid);
+                    s.selected = Some(udid);
+                }
                 Action::Boot(udid) if s.booter.is_some() => boot_device(s, &udid),
                 Action::BootNow(udids) if s.booter.is_some() => boot(s, &udids),
                 _ => {}
@@ -1616,6 +1626,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     s.debug.logs.clear();
                     stylus_off(s);
                 }
+                // The focused pane shows it; the device it showed keeps its connection when
+                // another pane still shows it ([`split_view`]).
+                split_view::before_select(s, &udid);
                 s.selected = Some(udid);
                 s.pending_device = None;
                 if let Some(sc) = &s.scanner {
@@ -1803,7 +1816,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let bleed = scene::fit_bleed(s);
     let paired = scene::paired(s);
     let refit_3d = s.sized_for.is_some() && s.fitted_bleed != bleed;
+    // A split stage keeps the window the user has: no one device's screen fits it.
     if let Some(size) = live_size
+        && !s.split.tree.is_split()
         && (s.sized_for != Some(size) || refit_3d)
     {
         let first = s.sized_for != Some(size);
@@ -1886,6 +1901,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= record::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
+    changed |= split_view::poll(s, t, tx);
     changed
 }
 
@@ -1985,6 +2001,7 @@ fn toggle_carplay(s: &mut State) {
 /// ⌘⌥R resource mode ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if new_device::on_key(s, k, tx)
+        || split_view::on_key(s, k, tx)
         || panes::on_key(s, k, tx)
         || sidebar::on_key(s, k, tx)
         || popout::on_key(s, k, tx)
@@ -2455,7 +2472,9 @@ fn main() {
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
         scenes: Box::leak(
-            [SCENES, record::SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..]].concat().into_boxed_slice(),
+            [SCENES, record::SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..], &split_view::SCENES[..]]
+                .concat()
+                .into_boxed_slice(),
         ),
         setup: Some(setup),
         poll: Some(poll),

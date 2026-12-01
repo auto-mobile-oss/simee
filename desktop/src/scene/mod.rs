@@ -428,6 +428,12 @@ pub fn body_for(s: &State) -> Option<Arc<Body>> {
     if s.carplay_shown() {
         return carplay_body(s.screen_size());
     }
+    body_of(s, d)
+}
+
+/// Device `d`'s body, as [`body_for`] finds the selected one's (a split view's other panes draw
+/// theirs, #1457).
+pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>> {
     match d.platform {
         Platform::Ios => body::get(&d.device_type_id).or_else(|| body::for_profile(&d.kind()?.profile())),
         Platform::Android => {
@@ -543,7 +549,7 @@ pub struct Pointer {
 /// One phase of a drag on the slot: the camera's, or the device's when the press began on the
 /// drawn screen without ⌥ or ⇧ held, in which case it is `Input::Down`, `Move` and `Up` at the
 /// pixel the pointer's ray reaches (`Input::Companion` on a pair's head unit).
-fn on_drag(s: &mut State, d: &Drag, mods: Mods, now: f64) {
+pub(crate) fn on_drag(s: &mut State, d: &Drag, mods: Mods, now: f64) {
     let (at, size) = ([d.x, d.y], [d.w, d.h]);
     if d.phase == Phase::Down {
         s.pointer3d.touch = None;
@@ -768,6 +774,11 @@ pub fn reach(s: &State) -> [f32; 3] {
     let Some(body) = active(s) else { return [0.0; 3] };
     let Some(placement) = place(&body, s.screen_size(), s.screen_rotation()) else { return [0.0; 3] };
     gpu::bleed(body, placement, mate(s))
+}
+
+/// [`reach`] for a body alone at `placement`: a split view's other 3D panes (#1457).
+pub fn reach_of(body: Arc<Body>, placement: Placement) -> [f32; 3] {
+    gpu::bleed(body, placement, None)
 }
 
 /// [`reach`] as `[across, up]` with the left side across: the one bleed of a body alone (what

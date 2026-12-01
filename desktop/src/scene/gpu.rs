@@ -214,6 +214,30 @@ impl Job {
         })
     }
 
+    /// A split view's 3D pane (#1457): its device's body under its own camera, or the window's
+    /// own job while it is the focused pane mid-gesture.
+    fn for_pane(s: &State, p: &crate::split_view::PaneScene) -> Option<Job> {
+        if p.focused {
+            return Job::from_state(s);
+        }
+        let raw = super::place(&p.body, p.size, p.turn)?;
+        let mesh = sim_core::body::cached_mesh_at(&p.body, super::detail(s, &p.body));
+        let back = facing_back(&p.body, &raw);
+        Some(Job {
+            body: p.body.clone(),
+            mesh,
+            placement: Placement { hinge: HingeAxis::FLAT, ..raw },
+            hinge: raw.hinge,
+            rest: raw.hinge,
+            device: p.device.clone(),
+            camera: p.view.camera_now(),
+            turn: p.view.turn_now(),
+            back,
+            mate: None,
+            hold: Hold::default(),
+        })
+    }
+
     fn item(&self) -> Item<'_> {
         Item { body: &self.body, mesh: &self.mesh, placement: self.placement, back: self.back }
     }
@@ -491,25 +515,41 @@ impl Floor {
 #[derive(Default)]
 pub struct Scene {
     gpu: Option<Gpu>,
+    /// A split view's other 3D panes (#1457), by their slot's mark: each its own targets, camera
+    /// and draw, at the same time as the focused one's.
+    panes: Vec<(u32, Gpu)>,
     drew: bool,
 }
 
 impl Compositor<State> for Scene {
     fn render(&mut self, f: &mut Frame<'_, State>) {
-        let Some(job) = Job::from_state(&f.rt.state) else {
-            self.drew = false;
+        let job = Job::from_state(&f.rt.state);
+        let panes: Vec<(u32, Job)> =
+            crate::split_view::scenes(&f.rt.state).iter().filter_map(|p| Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j))).collect();
+        // A pane that left 3D lets go of its targets.
+        self.panes.retain(|(mark, _)| panes.iter().any(|(m, _)| m == mark));
+        if job.is_none() {
             // 3D is off (or nothing is selected): the MSAA, depth and resolve targets (~107 MB at
             // 2x) and the displays' last frames go until it is on again.
             if let Some(gpu) = self.gpu.as_mut() {
                 gpu.targets = None;
                 gpu.cache.clear();
             }
+        }
+        if job.is_none() && panes.is_empty() {
+            self.drew = false;
             f.draw_ui();
             return;
-        };
+        }
         let key = f.device_key();
         if self.gpu.as_ref().is_none_or(|g| g.key != key) {
             self.gpu = Some(Gpu::new(f.device, key));
+        }
+        self.panes.retain(|(_, g)| g.key == key);
+        for (mark, _) in &panes {
+            if !self.panes.iter().any(|(m, _)| m == mark) {
+                self.panes.push((*mark, Gpu::new(f.device, key)));
+            }
         }
         let (device, queue) = (f.device, f.queue);
         let clear = f.rt.clear_color();
@@ -517,19 +557,27 @@ impl Compositor<State> for Scene {
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
         let Some(gpu) = self.gpu.as_mut() else { return };
         gpu.ready = false;
+        let side = &mut self.panes;
+        side.iter_mut().for_each(|(_, g)| g.ready = false);
         // An environment lights the glass (#1378); its frame time is measured while it does.
         let env = super::environment::draw_of(&f.rt.state);
         let began = env.is_some().then(super::environment::frame_begin);
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
-            if site.mark != MARK {
-                return;
-            }
+            let (gpu, job) = match (site.mark == MARK, &job) {
+                (true, Some(job)) => (&mut *gpu, job),
+                (true, None) => return,
+                (false, _) => {
+                    let Some(job) = panes.iter().find(|(m, _)| *m == site.mark).map(|(_, j)| j) else { return };
+                    let Some((_, gpu)) = side.iter_mut().find(|(m, _)| *m == site.mark) else { return };
+                    (gpu, job)
+                }
+            };
             match phase {
-                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, &job, env.as_ref()),
+                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, job, env.as_ref()),
                 EffectPhase::Draw(pass) => gpu.blit(device, queue, pass, site),
             }
         });
-        self.drew = gpu.ready;
+        self.drew = gpu.ready || side.iter().any(|(_, g)| g.ready);
         if let Some(began) = began {
             super::environment::frame_end(began);
         }
@@ -541,6 +589,7 @@ impl Compositor<State> for Scene {
 
     fn release_gpu(&mut self) {
         self.gpu = None;
+        self.panes.clear();
         self.drew = false;
     }
 }
