@@ -89,7 +89,8 @@ pub enum Quality {
     /// Adds the lamps and rain on the glass.
     #[default]
     Medium,
-    /// Adds a smoother lobe and drops that slide.
+    /// Adds the sun's scatter halo (a wide tail of its light that lifts the blacks around the
+    /// glint, in daylight too) and drops that slide in the rain.
     High,
 }
 
@@ -782,7 +783,10 @@ impl PoseMotion {
 
 /// Picks a quality to hold a frame budget: it steps down at once when the slow tail of recent
 /// frames is over budget, and up only after a long run well under it (and not right after a step
-/// down), so it doesn't flap.
+/// down), so it doesn't flap. A climb that has to be undone soon after (the level above doesn't
+/// fit, though the one below looked idle: #1479) doubles the calm the next climb needs, up to
+/// [`MAX_CLIMB`], so a scene that doesn't fit one level retries it ever more rarely rather than
+/// every ~300 frames; a climb that holds for [`HOLD_FRAMES`] forgets the penalty.
 #[derive(Clone, Debug)]
 pub struct Governor {
     quality: Quality,
@@ -791,16 +795,33 @@ pub struct Governor {
     since_check: usize,
     calm: usize,
     cooldown: usize,
+    /// Calm frames the next climb needs.
+    climb_need: usize,
+    /// Frames since the last climb, while it is still on probation.
+    since_climb: Option<usize>,
 }
 
 /// Frames the p95 is taken over, and between decisions.
 pub const WINDOW: usize = 60;
 /// Frames well under budget before it steps up.
 pub const CALM_FRAMES: usize = 300;
+/// The most calm frames a climb that kept failing waits for.
+pub const MAX_CLIMB: usize = 8 * CALM_FRAMES;
+/// Frames a climb must hold before it counts as having fit.
+pub const HOLD_FRAMES: usize = 4 * CALM_FRAMES;
 
 impl Governor {
     pub fn new(quality: Quality, budget_ms: f32) -> Governor {
-        Governor { quality, budget_ms, frames: VecDeque::new(), since_check: 0, calm: 0, cooldown: 0 }
+        Governor {
+            quality,
+            budget_ms,
+            frames: VecDeque::new(),
+            since_check: 0,
+            calm: 0,
+            cooldown: 0,
+            climb_need: CALM_FRAMES,
+            since_climb: None,
+        }
     }
 
     pub fn quality(&self) -> Quality {
@@ -815,6 +836,13 @@ impl Governor {
         self.frames.push_back(frame_ms);
         self.since_check += 1;
         self.cooldown = self.cooldown.saturating_sub(1);
+        if let Some(n) = self.since_climb.as_mut() {
+            *n += 1;
+            if *n >= HOLD_FRAMES {
+                self.since_climb = None;
+                self.climb_need = CALM_FRAMES;
+            }
+        }
         if self.since_check < WINDOW / 2 || self.frames.len() < WINDOW / 2 {
             return None;
         }
@@ -823,6 +851,10 @@ impl Governor {
         if p95 > self.budget_ms {
             self.calm = 0;
             if let Some(q) = self.quality.lower() {
+                // Undoing a climb that hasn't held: the next one waits twice as long.
+                if self.since_climb.take().is_some() {
+                    self.climb_need = (self.climb_need * 2).min(MAX_CLIMB);
+                }
                 self.quality = q;
                 self.frames.clear();
                 self.cooldown = 2 * CALM_FRAMES;
@@ -830,12 +862,13 @@ impl Governor {
             }
         } else if p95 < 0.6 * self.budget_ms {
             self.calm += WINDOW / 2;
-            if self.calm >= CALM_FRAMES
+            if self.calm >= self.climb_need
                 && self.cooldown == 0
                 && let Some(q) = self.quality.higher()
             {
                 self.quality = q;
                 self.calm = 0;
+                self.since_climb = Some(0);
                 self.frames.clear();
                 return Some(q);
             }
@@ -1095,6 +1128,50 @@ mod tests {
         // One slow frame in a hundred is inside the p95.
         let mut g = Governor::new(Quality::Medium, BUDGET_MS);
         assert!((0..1000).all(|i| g.push(if i % 100 == 0 { 40.0 } else { 14.0 }).is_none()));
+    }
+
+    /// #1479: a scene that costs 25 ms at medium and 8 ms at low looks idle at low every time. The
+    /// old governor climbed every ~900 frames forever (a stutter each time); now each failed climb
+    /// doubles the wait, up to a cap, and the wait is forgotten once a climb holds.
+    #[test]
+    fn a_level_that_does_not_fit_is_retried_ever_more_rarely() {
+        let cost = |q: Quality| match q {
+            Quality::Low => 8.0,
+            _ => 25.0,
+        };
+        let mut g = Governor::new(Quality::Low, BUDGET_MS);
+        let mut ups = Vec::new();
+        for i in 0..40_000 {
+            let before = g.quality();
+            g.push(cost(g.quality()));
+            if g.quality() > before {
+                ups.push(i);
+            }
+        }
+        assert!(ups.len() >= 4, "it does retry: {ups:?}");
+        let gaps: Vec<usize> = ups.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.windows(2).all(|w| w[1] >= w[0]), "the gaps never shrink: {gaps:?}");
+        assert!(gaps.last().copied().unwrap_or(0) >= MAX_CLIMB, "and reach the cap: {gaps:?}");
+        assert!(ups.len() <= 20, "the old governor retried every ~900 frames, 44 times here: {ups:?}");
+        // A level that does fit climbs once and keeps the penalty away.
+        let mut g = Governor::new(Quality::Low, BUDGET_MS);
+        for _ in 0..4000 {
+            g.push(5.0);
+        }
+        assert_eq!(g.quality(), Quality::High);
+        // Failing once, then holding long enough, resets the wait to the base.
+        let mut g = Governor::new(Quality::Low, BUDGET_MS);
+        let mut high_cost = 25.0;
+        let mut climbs = 0;
+        for i in 0..20_000 {
+            if i == 6000 {
+                high_cost = 5.0;
+            }
+            let before = g.quality();
+            g.push(if g.quality() == Quality::Low { 5.0 } else { high_cost });
+            climbs += usize::from(g.quality() > before);
+        }
+        assert_eq!(g.quality(), Quality::High, "it gets there once the scene gets cheaper ({climbs} climbs)");
     }
 
     #[test]

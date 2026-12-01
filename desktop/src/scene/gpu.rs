@@ -635,6 +635,10 @@ struct Gpu {
     cache: Vec<Cached>,
     /// The scene was drawn this frame, so the slot shows it.
     ready: bool,
+    /// The scene pass's GPU time, where the adapter has timestamp queries (#1479).
+    timer: Option<super::gputime::GpuTimer>,
+    /// Whether the timer was tried (an adapter without timestamp queries tries once).
+    timer_tried: bool,
 }
 
 /// One display's copies of its live frame, made as the job's [`Hold`] asks: a staged copy of the
@@ -858,6 +862,8 @@ impl Gpu {
             blit_u: uniform_buffer(device, "simee scene blit", 48),
             cache: Vec::new(),
             ready: false,
+            timer: None,
+            timer_tried: false,
         }
     }
 
@@ -1094,6 +1100,17 @@ impl Gpu {
             })
             .collect();
         let [cr, cg, cb] = bg.map(f64::from);
+        // Metered only while an environment lights the glass: that is when the governor runs.
+        if env.is_some() && !self.timer_tried {
+            self.timer_tried = true;
+            self.timer = super::gputime::GpuTimer::new(device, queue);
+        }
+        let mut timer = if env.is_some() { self.timer.take() } else { None };
+        if let Some(t) = timer.as_mut() {
+            for ms in t.collect(device) {
+                super::environment::gpu_sample(ms);
+            }
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("simee scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1110,7 +1127,7 @@ impl Gpu {
                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: timer.as_mut().and_then(|t| t.writes()),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1149,6 +1166,10 @@ impl Gpu {
         pass.set_bind_group(1, draw_group, &[((parts + mate_parts) as u64 * self.draw_stride) as u32]);
         pass.draw_indexed(mesh.floor..mesh.floor + 6, 0, 0..1);
         drop(pass);
+        if let Some(mut t) = timer {
+            t.finish(encoder);
+            self.timer = Some(t);
+        }
         self.ready = true;
     }
 

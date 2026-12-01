@@ -597,7 +597,8 @@ jobs:
         with:
           persist-credentials: false
       # The runner image's package index is usually fresh enough; refresh only when the install fails.
-      - run: sudo apt-get install -y --no-install-recommends libxkbcommon-dev || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev)
+      # Mesa's lavapipe (a software Vulkan) is what tests/environment_snaps.rs renders the 3D scenes on (#1480).
+      - run: sudo apt-get install -y --no-install-recommends libxkbcommon-dev libvulkan1 mesa-vulkan-drivers || (sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev libvulkan1 mesa-vulkan-drivers)
       - uses: ./.github/actions/rust-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

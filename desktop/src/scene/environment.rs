@@ -81,6 +81,10 @@ struct Meter {
     interval: Option<f32>,
     frames: FrameTimes,
     cpu: FrameTimes,
+    /// The scene pass's GPU time, when the adapter meters it (`gputime`), and the latest sample:
+    /// samples come a frame or two late, so a frame without a fresh one reuses it.
+    gpu: FrameTimes,
+    gpu_latest: Option<f32>,
     governor: Governor,
 }
 
@@ -93,6 +97,8 @@ fn meter<T>(f: impl FnOnce(&mut Meter) -> T) -> T {
         interval: None,
         frames: FrameTimes::default(),
         cpu: FrameTimes::default(),
+        gpu: FrameTimes::default(),
+        gpu_latest: None,
         governor: Governor::new(Quality::High, BUDGET_MS * SLACK),
     }))
 }
@@ -103,15 +109,27 @@ pub fn reset_meter() {
     *METER.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
-/// What the governor is fed for one frame. The frame interval can't go below the display's
-/// refresh (16.7 ms at 60 Hz), so on its own it never shows headroom and the governor could not
-/// step back up; the render time can. A frame that ran past the budget is still an overrun, and
-/// its interval says so.
-fn render_sample(interval: Option<f32>, render_ms: f32) -> f32 {
+/// What the governor is fed for one frame: what the frame cost to make. The CPU encodes while the
+/// GPU draws the frame before, so a frame costs the slower of the two (#1479: the CPU time alone
+/// called a GPU-bound frame cheap). The GPU time is the scene pass's, from timestamp queries
+/// (`gputime`) where the adapter has them; without them the presented-frame interval is the only
+/// word the GPU gets. That interval can't go below the display's refresh (16.7 ms at 60 Hz), so on
+/// its own it never shows headroom and the governor could not step back up: it counts only when
+/// the frame ran past the budget, which is an overrun whatever the CPU took.
+fn render_sample(interval: Option<f32>, cpu_ms: f32, gpu_ms: Option<f32>) -> f32 {
+    let render = gpu_ms.map_or(cpu_ms, |g| g.max(cpu_ms));
     match interval {
-        Some(i) if i > BUDGET_MS * SLACK => i.max(render_ms),
-        _ => render_ms,
+        Some(i) if i > BUDGET_MS * SLACK => i.max(render),
+        _ => render,
     }
+}
+
+/// The scene pass took `ms` on the GPU (a sample from a frame or two ago).
+pub fn gpu_sample(ms: f32) {
+    meter(|m| {
+        m.gpu.push(ms);
+        m.gpu_latest = Some(ms);
+    });
 }
 
 /// A frame of the scene is about to be recorded: the time since the last one (when it was a
@@ -135,7 +153,7 @@ pub fn frame_end(began: Instant) {
     meter(|m| {
         m.cpu.push(cpu);
         if let Some(interval) = m.interval.take() {
-            m.governor.push(render_sample(Some(interval), cpu));
+            m.governor.push(render_sample(Some(interval), cpu, m.gpu_latest));
         }
     });
 }
@@ -168,10 +186,11 @@ fn hud_sample(r: &Resolved) -> (String, bool) {
         let q = r.quality.unwrap_or_else(|| m.governor.quality());
         let pin = if r.quality.is_some() { " (pinned)" } else { "" };
         let frames = m.frames.report();
+        let gpu = m.gpu.report().map_or(String::new(), |g| format!(" · gpu {:.1} ms", g.avg_ms));
         let ok = frames.is_none_or(|f| f.p95_ms <= BUDGET_MS * SLACK);
         let line = match (frames, m.cpu.report()) {
-            (Some(f), Some(c)) => format!("{} · cpu {:.1} ms{pin}", f.line(q), c.avg_ms),
-            (None, Some(c)) => format!("still · {} · cpu {:.1} ms{pin}", q.as_str(), c.avg_ms),
+            (Some(f), Some(c)) => format!("{} · cpu {:.1} ms{}{pin}", f.line(q), c.avg_ms, gpu),
+            (None, Some(c)) => format!("still · {} · cpu {:.1} ms{}{pin}", q.as_str(), c.avg_ms, gpu),
             _ => format!("waiting · {}{pin}", q.as_str()),
         };
         (line, ok)
@@ -510,16 +529,42 @@ mod tests {
         let mut render = Governor::new(Quality::Low, budget);
         for _ in 0..2000 {
             intervals.push(16.7);
-            render.push(render_sample(Some(16.7), 3.0));
+            render.push(render_sample(Some(16.7), 3.0, None));
         }
         assert_eq!(intervals.quality(), Quality::Low, "the interval can't show headroom");
         assert_eq!(render.quality(), Quality::High, "the render time can");
         let mut slow = Governor::new(Quality::High, budget);
         for _ in 0..200 {
-            slow.push(render_sample(Some(30.0), 3.0));
+            slow.push(render_sample(Some(30.0), 3.0, None));
         }
         assert_eq!(slow.quality(), Quality::Low, "a 30 ms interval is an overrun whatever the CPU took");
-        assert_eq!(render_sample(None, 4.0), 4.0, "the first frame of a run has no interval");
+        assert_eq!(render_sample(None, 4.0, None), 4.0, "the first frame of a run has no interval");
+    }
+
+    /// #1479: a frame the GPU takes 24 ms over, with 3 ms of CPU, is a 24 ms frame; and a GPU-bound
+    /// scene just under the budget no longer reads as a cheap one that the governor steps up on.
+    #[test]
+    fn a_gpu_bound_frame_costs_what_the_gpu_took() {
+        assert_eq!(render_sample(None, 3.0, Some(24.0)), 24.0);
+        assert_eq!(render_sample(Some(16.7), 3.0, Some(14.0)), 14.0, "the slower of cpu and gpu");
+        assert_eq!(render_sample(Some(16.7), 9.0, Some(4.0)), 9.0, "cpu-bound");
+        assert_eq!(render_sample(Some(40.0), 3.0, Some(10.0)), 40.0, "an overrun still shows in the interval");
+        // A scene whose GPU time is 22 ms at high and 6 ms at medium, on a 60 Hz display with 3 ms of
+        // CPU: the interval shows nothing under the budget either way.
+        let budget = BUDGET_MS * SLACK;
+        let mut cpu_only = Governor::new(Quality::High, budget);
+        let mut metered = Governor::new(Quality::High, budget);
+        let mut downs = 0;
+        for _ in 0..3000 {
+            cpu_only.push(render_sample(Some(16.7), 3.0, None));
+            let gpu = if metered.quality() == Quality::High { 22.0 } else { 6.0 };
+            let before = metered.quality();
+            metered.push(render_sample(Some(16.7), 3.0, Some(gpu)));
+            downs += usize::from(metered.quality() < before);
+        }
+        assert_eq!(cpu_only.quality(), Quality::High, "blind to the GPU, high looks fine");
+        assert!(downs >= 1, "metered, the governor sees 22 ms and steps down");
+        assert!(downs <= 5, "and backs off from retrying high: {downs} step-downs in 3000 frames");
     }
 
     /// #1440: a new environment, one switched on or off, or another device starts at high again.

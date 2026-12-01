@@ -39,6 +39,20 @@ fn env_sky(d: vec3f, rough: f32) -> vec3f {
     return mix(l, (gnd + hor + zen) / 3.0, clamp(rough * 1.6, 0.0, 0.7));
 }
 
+// High's scatter halo: glass is never perfectly clean, and dirt, the coating and the pane's
+// micro-roughness send a small share of the sun into a wide tail that a Gaussian lobe (which is
+// ~e^-20 a few sigma out) can't draw. It is a (1 + r²/H²)^-1.5 profile of width HALO_WIDTH (radians)
+// carrying HALO_SHARE of the sun's illuminance, more on a rougher glass, normalized to that share
+// (the profile integrates to 2πH²). It lifts the blacks over the whole screen near the sun's
+// reflection, where medium shows only the glint, and it is what makes high cost more than medium
+// in daylight (a few extra ALU ops on every glass pixel, and the tail's reach).
+const HALO_WIDTH: f32 = 0.16;
+const HALO_SHARE: f32 = 0.0035;
+fn sun_halo(ang2: f32, rough: f32) -> f32 {
+    let x = 1.0 + ang2 / (HALO_WIDTH * HALO_WIDTH);
+    return HALO_SHARE * (1.0 + 8.0 * rough) / (TAU * 0.5 * HALO_WIDTH * HALO_WIDTH * x * sqrt(x));
+}
+
 // A source of angular sigma `sigma` seen through a glass blurring by `blur`, `ang2` (squared
 // radians) from the mirror direction: its radiance scaled by how much of the lobe it fills.
 fn lobe(ang2: f32, sigma: f32, blur: f32) -> f32 {
@@ -83,7 +97,7 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
     // What each level sheds (docs/benchmarks.md "Desktop: environment effects"): low draws the
     // sky as a plain gradient, skips the viewer's silhouette and takes the sun's lobe only where
     // it is bright; medium adds the ground, the rough blur, the viewer, lamps and rain; high the
-    // sliding drops.
+    // sliding drops and the sun's scatter halo (`sun_halo`).
     var light = vec3f(0.0);
     if (q >= 1.0) { light = env_sky(d, rough); } else { light = env_sky_low(d); }
     // The sun: its illuminance spread over the lobe, where the lobe is not already ~e^-20.
@@ -91,6 +105,9 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
     let s2 = SUN_SIGMA * SUN_SIGMA + blur * blur;
     if (ang2 < 40.0 * s2) {
         light += fr.env[1].w * fr.env[2].xyz * exp(-ang2 / (2.0 * s2)) / (TAU * s2);
+    }
+    if (q >= 2.0) {
+        light += fr.env[1].w * fr.env[2].xyz * sun_halo(ang2, rough);
     }
     if (q >= 1.0) {
         for (var i = 0u; i < 2u; i++) {
