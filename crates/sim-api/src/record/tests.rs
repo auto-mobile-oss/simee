@@ -1171,6 +1171,53 @@ mod owners {
 
     #[cfg(unix)]
     #[test]
+    fn letting_go_of_an_idle_device_checks_takes_and_calls_under_one_hold_of_the_registry() {
+        let rig = Rig::new();
+        let Role::Owner(guard) = owner::acquire(&rig.rec.store, "pixel").unwrap() else { panic!("the first asker owns") };
+        rig.rec.own("pixel", guard).unwrap();
+        // A start that finds the registry locked is mid-claim. While the takes are being read, it
+        // must not be able to claim the device and then lose the lock to a stale answer.
+        let takes = rig.rec.takes();
+        std::thread::scope(|s| {
+            let release = s.spawn(|| rig.rec.release_if_idle("pixel"));
+            wait_until("the release to hold the registry while it reads the takes", || rig.rec.owned.try_lock().is_err());
+            drop(takes);
+            release.join().unwrap();
+        });
+        assert!(owner::find(&rig.rec.store, "pixel").is_none(), "idle: let go");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_owners_file_behind_a_lock_a_new_owner_just_took_is_not_an_answer() {
+        let rig = Rig::new();
+        let dir = rig.root.0.join("recordings/pixel");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = owner::Info { pid: 2_000_000_000, started_unix_ms: 1, socket: dir.join("owner.sock"), build: "old".into() };
+        std::fs::write(dir.join("owner.json"), serde_json::to_vec(&stale).unwrap()).unwrap();
+        // The new owner has the lock and hasn't replaced the file yet.
+        let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join("owner.lock")).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(owner::find(&rig.rec.store, "pixel"), None, "the dead owner's info");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_call_to_an_owner_of_another_build_is_refused_before_it_runs() {
+        let rig = Rig::new();
+        let socket = rig.root.0.join("o.sock");
+        let handler: Arc<owner::Handler> = Arc::new(|m, _| match m {
+            owner::IDENTITY => Ok(json!({"build": "0.0.0+other"})),
+            _ => panic!("`{m}` ran on an owner of another build"),
+        });
+        let _server = owner::serve(&socket, handler).unwrap();
+        let info = owner::Info { pid: std::process::id(), started_unix_ms: 1, socket, build: "0.0.0+other".into() };
+        let err = owner::call(&info, "record_status", &json!({})).unwrap_err();
+        assert!(err.contains("another") || err.contains("not this process's"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn an_owner_json_nobody_holds_the_lock_behind_is_ignored() {
         let rig = Rig::new();
         std::fs::create_dir_all(rig.root.0.join("recordings/pixel")).unwrap();
@@ -1194,14 +1241,15 @@ mod owners {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
+            .map(Child)
             .expect("child");
         let id_file = rig.root.0.join("id.txt");
         wait_until("the child to record", || id_file.exists());
         let id = std::fs::read_to_string(&id_file).unwrap();
         assert!(rig.rec.store.recover("pixel").unwrap().owner_live, "a live owner's recordings are left alone");
         assert_eq!(rig.manifest(&id).state, State::Recording);
-        child.kill().expect("SIGKILL");
-        child.wait().expect("reaped");
+        child.0.kill().expect("SIGKILL");
+        child.0.wait().expect("reaped");
         let recovery = rig.rec.store.recover("pixel").unwrap();
         assert!(!recovery.owner_live && recovery.partial == [id.clone()], "{recovery:?}: the lock was released and the take is partial");
         assert_eq!(rig.manifest(&id).state, State::Partial);

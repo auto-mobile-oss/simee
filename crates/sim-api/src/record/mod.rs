@@ -411,6 +411,7 @@ impl Recorders {
             let rec = me.upgrade().ok_or("the recorder owner is shutting down")?;
             match method {
                 FEED => rec.feed_in(p),
+                owner::IDENTITY => Ok(json!({"build": crate::forward::build()})),
                 m if OWNER_ROUTED.contains(&m) => {
                     let mut find = |p: &Value, screen: bool| lookup(p, screen);
                     let owned = rec.device_of(m, p, &mut find).and_then(|device| rec.in_owner(&device, m, p, &mut find));
@@ -446,8 +447,10 @@ impl Recorders {
     /// Lets go of `device`'s owner lock and socket when no take of this process records it and no
     /// call is using them.
     fn release_if_idle(&self, device: &str) {
-        let recording = self.takes().values().any(|t| t.device == device);
+        // The registry stays locked across both checks (always before `takes`): a start that
+        // claims the device in between sees it still owned, and its take is counted here.
         let mut owned = self.owned();
+        let recording = self.takes().values().any(|t| t.device == device);
         if !recording && owned.get(device).is_some_and(|o| o.busy == 0) {
             owned.remove(device);
         }

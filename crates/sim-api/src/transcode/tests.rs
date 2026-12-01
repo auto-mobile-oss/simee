@@ -573,3 +573,19 @@ fn a_kick_during_the_workers_last_scan_is_not_lost() {
     });
     wait_until("the third scan", || runs.load(Ordering::SeqCst) == 3);
 }
+
+#[test]
+fn a_take_queued_while_the_worker_finishes_its_last_scan_is_drained() {
+    let rig = Rig::new();
+    let first = rig.recording("dev", VideoState::Segments);
+    let late = std::cell::RefCell::new(None);
+    let queued = || {
+        // Another process's take ends here: its worker finds the host lock taken and goes away.
+        assert!(host_lock(rig.store.root()).unwrap().is_none());
+        late.borrow_mut().get_or_insert_with(|| rig.recording("other", VideoState::Segments));
+    };
+    assert_eq!(drain_with(&rig.store, &rig.env, &queued).unwrap(), 2);
+    assert_eq!(rig.manifest("dev", &first).video.unwrap().state, VideoState::Webm);
+    let late = late.into_inner().unwrap();
+    assert_eq!(rig.manifest("other", &late).video.unwrap().state, VideoState::Webm);
+}
