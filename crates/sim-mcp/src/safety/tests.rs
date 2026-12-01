@@ -633,3 +633,38 @@ fn a_policy_judges_the_device_the_platform_picks_when_an_ios_device_and_an_avd_s
     assert_eq!(tools::unknown_arguments("boot", &json!({"device": "x", "platform": "ios"})), None);
     assert_eq!(tools::unknown_arguments("shutdown", &json!({"device": "x", "platform": "ios"})), None);
 }
+
+/// `pixel` is an AVD, and `booted` is an AVD too when `platform` is `android` but the booted
+/// iOS simulator when it isn't, which is how sim-api resolves a camera source (it ignores `platform` there).
+struct CameraSources;
+
+impl Backend for CameraSources {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        match method {
+            "info" => {
+                let udid = match (params["device"].as_str(), params["platform"].as_str()) {
+                    (Some("pixel"), _) | (Some("booted"), Some("android")) => "AVD-PIXEL",
+                    _ => "SIM-BOOTED",
+                };
+                Ok(json!({"device": {"udid": udid, "name": udid, "state": "Booted"}}))
+            }
+            other => Err(format!("unexpected {other}")),
+        }
+    }
+}
+
+#[test]
+fn a_camera_source_is_judged_without_the_calls_platform() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["AVD-PIXEL"]}}"#).expect("policy");
+    let guard = Arc::new(Safety::new(policy, None)).guard(Arc::new(CameraSources), "agent");
+    // `platform: android` picks pixel, but `device:booted` is the unlisted simulator's screen.
+    let args = json!({"device": "pixel", "platform": "android", "source": "device:booted"});
+    let refused = guard.call("camera_link", &args).expect_err("the booted simulator isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("SIM-BOOTED"), "{refused}");
+    // A listed source passes, with or without `platform`.
+    for args in
+        [json!({"device": "pixel", "platform": "android", "source": "device:pixel"}), json!({"device": "pixel", "source": "device:pixel"})]
+    {
+        assert_eq!(guard.call("camera_link", &args), Err("unexpected camera_link".into()), "{args}");
+    }
+}
