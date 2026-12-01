@@ -176,7 +176,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
   or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri
-  Remote's touch surface, CarPlay touches), `carplay.rs` (attaching the CarPlay display). `rt.rs`
+  Remote's touch surface, CarPlay touches), `carplay.rs` (attaching the CarPlay display), `nstat.rs`
+  (NetworkStatistics, what `nettop` reads: when each TCP flow was opened). `rt.rs`
   holds the Objective-C runtime helpers.
 - `crates/sim-debug` — host-side introspection (no FFI): the device's process tree and sockets
   from libproc data the caller reads (`sim_coresim::procs`) and passes in, traffic (`nettop`),

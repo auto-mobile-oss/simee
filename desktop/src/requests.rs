@@ -32,6 +32,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+/// How far apart two readings of one socket's open time may be and still be that socket.
+const OPENED_TOLERANCE_MS: u64 = 5;
+
 use crate::debug::{DebugAction, Queue, act, bytes};
 use crate::icons;
 
@@ -605,8 +608,9 @@ impl Stream {
                 && r.method == c.protocol
                 && r.local.as_deref() == Some(c.local.as_str())
                 && r.remote.as_deref() == Some(c.remote.as_str())
-                // The same ends opened again are another socket, when the device times them apart.
-                && r.opened_ms.zip(c.opened).is_none_or(|(a, b)| a == b)
+                // The same ends opened again are another socket, when the device times them apart
+                // by more than the rounding of two readings of one open time.
+                && r.opened_ms.zip(c.opened).is_none_or(|(a, b)| a.abs_diff(b) <= OPENED_TOLERANCE_MS)
         };
         for r in self.rows.iter_mut().filter(|r| r.source == Source::Socket && r.outcome == Outcome::Open) {
             if !live.iter().any(|c| same(r, c)) {
@@ -1875,6 +1879,17 @@ mod tests {
         let (text, why) = cells(&udp.rows[0], 0, false)[5].clone();
         assert_eq!(text, DASH);
         assert!(why.is_some_and(|w| w.contains("UDP")));
+    }
+
+    #[test]
+    fn a_socket_whose_open_time_reads_a_millisecond_apart_stays_one_row() {
+        let open = |opened| Connection { opened, ..sock(7, "TCP", "1.2.3.4:443") };
+        let mut st = Stream::default();
+        st.merge_sockets(&[open(Some(4_000))], 10_000);
+        st.merge_sockets(&[open(Some(4_001))], 12_000);
+        st.merge_sockets(&[open(Some(3_999))], 14_000);
+        assert_eq!(st.rows.len(), 1);
+        assert_eq!(st.rows[0].outcome, Outcome::Open);
     }
 
     #[test]

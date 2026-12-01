@@ -16,6 +16,7 @@ mod error;
 mod hid;
 mod hinge;
 pub mod host;
+pub mod nstat;
 mod pair;
 pub mod procs;
 mod rt;
