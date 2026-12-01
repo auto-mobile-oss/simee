@@ -11,7 +11,7 @@ for both is to match the stock tools exactly and then exceed them.
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only
   the features used; crates reference them with `{ workspace = true }`.
 - `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
-  `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists),
+  `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-whpx` (the Windows Hypervisor Platform), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/linux.rs` (one OpenH264
   `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (one `clock_gettime(CLOCK_UPTIME_RAW)` call on macOS), `crates/emu-sparse`'s `src/macos.rs` (one
   `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
@@ -233,7 +233,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its
   decoded exits, `Kicks` (signals that force vCPU threads out of `KVM_RUN`). Linux only;
   `x86_tests.rs` drives real-mode guests on a host with `/dev/kvm` (CI's Linux job).
-- `crates/emu-vmm` — `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `hv/` (the hypervisor
+- `crates/emu-whpx` — Windows only (`#![cfg(windows)]`), the x86_64 Windows backend's `unsafe` (#247): `Api` (`winhvplatform.dll` looked up at runtime, so a host without the optional feature gets `Error::Unavailable`, never a loader failure), `available`, `Partition` (processor count, local APIC mode, setup, GPA mappings), `Vcpu` (run, cancel) and its `Exit`s. Skeleton: registers and interrupt injection come with the first boot. Design: `docs/design/x86-machine-model.md`.
+- `crates/emu-vmm` — `x86/` (the backend-neutral x86_64 machine model, tested on every host: `layout.rs` the board's addresses, `acpi.rs` RSDP/XSDT/FADT/FACS/DSDT/MADT/HPET for a CPU count, `boot.rs` the 64-bit Linux boot protocol: bzImage header, e820, zero page, GDT, identity page tables and `LongModeState`; the seam WHPX and Intel Macs' VMX share), `machine.rs` (`run`), `layout.rs`, `board.rs` (DT), `hv/` (the hypervisor
   seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and
   wakers), `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch,
   syndrome decoding), `wake.rs`, `bus.rs`, `devices/` (PL011, PL031, goldfish), `virtio/` (mmio

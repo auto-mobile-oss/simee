@@ -58,6 +58,7 @@ equal to the script's.
 | `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-container` | empty: the container backend needs a Linux host (the crate is `cfg(unix)`) | |
 | `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list); Windows only, empty elsewhere | |
+| `emu-whpx` | the Windows Hypervisor Platform behind safe types (partition, memory, vCPU), looked up at runtime so a host without the feature gets an `Unavailable` error; builds, and its probe test runs; no guest boots yet (the x86 machine model is [design/x86-machine-model.md](design/x86-machine-model.md)) | [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-gfxstream` | not built: no renderer loads | [#249](https://github.com/kaeawc/simee/issues/249) |
 | iOS crates (`sim-coresim`, `sim-netshape`, `sim-audio`) | macOS only, as before | |
 | `desktop/` | not built | [#250](https://github.com/kaeawc/simee/issues/250) |

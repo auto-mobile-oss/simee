@@ -1,0 +1,29 @@
+[package]
+name = "simee-emu-whpx"
+description = "Safe wrappers over the Windows Hypervisor Platform (WHPX): the partition, guest memory mappings and vCPUs. FFI crate: unsafe is allowed here. Windows only, empty elsewhere."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "../../README.md"
+keywords = ["whpx", "hypervisor", "windows", "virtualization", "x86"]
+categories = ["virtualization", "os::windows-apis"]
+include = ["/Cargo.toml", "/LICENSE", "/src"]
+
+[lib]
+doctest = false
+
+[target.'cfg(windows)'.dependencies]
+thiserror.workspace = true
+windows-sys.workspace = true
+
+# FFI crate: unsafe is allowed here (every block carries a SAFETY comment), denied elsewhere.
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "deny"

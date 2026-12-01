@@ -41,6 +41,7 @@ emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0
 emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.2.0" }
 emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.2.0" }
 emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.2.0" }
+emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.2.0" }
 emu-sparse = { package = "simee-emu-sparse", path = "crates/emu-sparse", version = "=0.2.0" }
 emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.2.0" }
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.2.0" }
@@ -80,9 +81,10 @@ rustix = { version = "1", default-features = false, features = ["event", "fs", "
 # the SDDL parser that gives a pipe an owner-only access list. Windows only, no async runtime.
 interprocess = { version = "2", default-features = false }
 widestring = { version = "1", default-features = false, features = ["std"] }
-# The Win32 calls `sim-winpipe` makes (the only unsafe on Windows): token and pipe identity, the
-# client open's security level, a pipe's access list. Raw bindings, no runtime.
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }
+# The Win32 calls `sim-winpipe` and `emu-whpx` make (the only unsafe on Windows): token and pipe
+# identity, the client open's security level, a pipe's access list; the Windows Hypervisor
+# Platform (`Win32_System_Hypervisor`). Raw bindings, no runtime.
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Hypervisor", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
 # SIGINT/SIGTERM for `simee serve` and `simee mcp` (sim-api's `shutdown`, #388): its iterator's
 # handler only writes to a self-pipe; a thread of the server's own does the shutdown.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
@@ -149,7 +151,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 
 # unsafe is forbidden everywhere except the FFI crates, which set their own lints: sim-coresim
-# (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-gfxstream (the renderer),
+# (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-whpx (the Windows
+# Hypervisor Platform), emu-gfxstream (the renderer),
 # sim-winpipe (Windows named-pipe identity and access lists),
 # sim-encode (one OpenH264 call, `deny` and allowed on that function), emu-sparse (one
 # `fcntl(F_PUNCHHOLE)` call on macOS, the same way), sim-hostclock (one `clock_gettime(CLOCK_UPTIME_RAW)`
