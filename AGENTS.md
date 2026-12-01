@@ -221,7 +221,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
   and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `wear_direct.rs` (the account-free pairing's steps: flag, server row, restart, verify, remove; #1230), `mem.rs` (one app's smaps,
   meminfo, unreachable scan and `am dumpheap` over adb),
-  `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
+  `wear_debug.rs` (a Play Store phone set up for account-free Wear pairing in one `emu -debug-boot`,
+  then a normal boot; #424), `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
   processes for one window of recomposition and skip counts; docs/research/compose-inspector.md),
   `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers
@@ -260,7 +261,9 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `127.0.0.1`), `helper.rs` (`pivot_root`, `become-root` and parent-death, via rustix's safe
   wrappers). Tests use fake trees; `SIMEE_E2E_CONTAINER=1` runs the launcher against the host's kernel.
 - `crates/emu-avd` — `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd`
-  (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing.
+  (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing,
+  `debug_boot.rs` (`emu -debug-boot`: the matching userdebug image, GPT and super-partition
+  metadata, the debug ramdisk's cpio in a legacy LZ4 frame).
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
   on-demand gfxstream renderer; `local.rs` (an installed package's revision and who installed
   it); `tracing.rs` (`libtracing_perfetto.so` from Google's Maven on `emu -provision-tracing`: pinned size and SHA-256 per version, #730); `stage.rs` (stage, then apply: `staged/` with `staged.json`,
@@ -274,7 +277,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   unpack and `emu-vmm`'s disks: rustix's `fallocate` on Linux, `fcntl(F_PUNCHHOLE)` on macOS.
 - `crates/emu-gfxstream` — `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`; `macho.rs` and
   `elf.rs` list what to preload); `examples/renderer_caps.rs` checks a renderer.
-- `crates/emu-ext4` — the native ext4 formatter for first-boot userdata. `crates/emu-fdt` — the
+- `crates/emu-ext4` — the native ext4 formatter for first-boot userdata, and `read.rs` (one file
+  out of an ext4 image: extents, hashed directories, bounds-checked). `crates/emu-fdt` — the
   device tree writer.
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher

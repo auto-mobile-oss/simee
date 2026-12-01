@@ -61,6 +61,11 @@ options:
                     at 4 MiB)
   -verbose          diagnostics, including vCPU exit counts at shutdown
   -no-boot-anim     skip the boot animation
+  -debug-boot       this boot only, make a user-build (Play Store) image debuggable so `adb root`
+                    works: appends a debug ramdisk with the userdebug SELinux policy of the
+                    google_apis image of the same API level (emu -provision API -tag google_apis)
+                    and reports the boot as unlocked (verifiedbootstate orange). The next boot
+                    without it is a normal user build again
   -accel MODE       software mode (x86_64 Linux): auto (default: KVM when /dev/kvm is usable,
                     else QEMU's TCG), on (KVM or fail), off (TCG); -no-accel is -accel off
   -disk-cache MODE  unsafe (default: guest flushes stay in the host page cache; the disks
@@ -178,6 +183,9 @@ pub struct Opts {
     pub logcat_output: Option<String>,
     pub verbose: bool,
     pub no_boot_anim: bool,
+    /// `-debug-boot`: this boot appends `emu_avd::debug_boot`'s ramdisk (a user image made
+    /// debuggable for one boot).
+    pub debug_boot: bool,
     pub no_window: bool,
     /// `-no-audio` (or `-audio none`): the sound card neither plays nor records on the host.
     pub no_audio: bool,
@@ -282,6 +290,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "logcat-output" => o.logcat_output = Some(value(flag)?),
             "verbose" | "debug-init" => o.verbose = true,
             "no-boot-anim" => o.no_boot_anim = true,
+            "debug-boot" => o.debug_boot = true,
             "no-window" => o.no_window = true,
             "sensors-on-change" => o.sensors_on_change = true,
             "no-audio" => o.no_audio = true,
@@ -498,6 +507,10 @@ mod tests {
         assert_eq!(o.avd.as_deref(), Some("pixel"));
         assert_eq!(o.port, Some(5570));
         assert!(o.no_window && o.no_boot_anim && o.no_audio);
+        assert!(!o.debug_boot, "off unless asked");
+        let d = p("-avd pixel -debug-boot -port 5570");
+        assert!(d.debug_boot && d.ignored.is_empty());
+        assert_eq!(d.port, Some(5570), "-debug-boot takes no value");
         assert_eq!(o.gpu.as_deref(), Some("swiftshader_indirect"));
         assert!(o.ignored.iter().any(|i| i == "-grpc 8554"));
     }

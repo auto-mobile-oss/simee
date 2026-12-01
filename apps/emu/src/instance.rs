@@ -369,10 +369,7 @@ impl Instance {
                 bail!("missing disk image {}", d.path.display());
             }
         }
-        let mut initrd = std::fs::read(&plan.ramdisk).with_context(|| format!("reading {}", plan.ramdisk.display()))?;
-        if !plan.bootconfig.entries().is_empty() {
-            initrd.extend_from_slice(&plan.bootconfig.encode());
-        }
+        let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let logcat = self.logcat.clone();
@@ -462,10 +459,7 @@ impl Instance {
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
-        let mut initrd = std::fs::read(&plan.ramdisk).with_context(|| format!("reading {}", plan.ramdisk.display()))?;
-        if !plan.bootconfig.entries().is_empty() {
-            initrd.extend_from_slice(&plan.bootconfig.encode());
-        }
+        let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
         let icd = if opts.gpu.as_deref() == Some("lavapipe") { emu_gfxstream::Icd::Lavapipe } else { emu_gfxstream::Icd::SwiftShader };
@@ -815,6 +809,9 @@ pub struct BootPlan {
     pub net_segment: Option<sim_core::segment::SegmentSpec>,
     /// Wi-Fi (#836): the radio, its access point and the AP's NAT (see [`wifi`]).
     pub wifi: bool,
+    /// `-debug-boot` (#424): the userdebug image whose policy this boot's debug ramdisk carries,
+    /// or why there is none (the boot refuses to start). None on a normal boot.
+    pub debug_boot: Option<std::result::Result<emu_avd::debug_boot::Source, String>>,
 }
 
 impl BootPlan {
@@ -863,6 +860,7 @@ impl BootPlan {
             x86: avd.is_x86_64(),
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
+            debug_boot: opts.debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
         };
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
         if plan.wifi {
@@ -878,6 +876,13 @@ impl BootPlan {
             // each `xr pointer` target, and clicks land near the middle of the view (#1137).
             bc.set("androidboot.qemu.dual_mode_mouse_driver", "1");
             bc.set("androidboot.qemu.dual_mode_mouse_hide_guest_cursor", "1");
+        }
+        if plan.debug_boot.is_some() {
+            // init honours the debug ramdisk only on an unlocked device; normal boots set no
+            // verified-boot state, as stock's don't.
+            for (k, v) in emu_avd::debug_boot::BOOTCONFIG {
+                bc.set(k, v);
+            }
         }
         if takes_bootconfig(avd) {
             plan.bootconfig = bc;
@@ -912,6 +917,29 @@ impl BootPlan {
             .chain(image.map(|d| d.path.as_path()))
             .filter(|p| !p.is_file())
             .collect()
+    }
+
+    /// What the kernel is given as its initrd: the image's ramdisk, then `-debug-boot`'s archive,
+    /// then the bootconfig block (which must come last).
+    #[cfg_attr(not(boots), allow(dead_code))] // only the boots run it; its tests run everywhere
+    pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
+        use anyhow::Context as _;
+        let mut initrd = std::fs::read(&self.ramdisk).with_context(|| format!("reading {}", self.ramdisk.display()))?;
+        match &self.debug_boot {
+            None => {}
+            Some(Err(why)) => anyhow::bail!("{why}"),
+            Some(Ok(source)) => {
+                initrd.extend(emu_avd::debug_boot::archive(source)?);
+                eprintln!(
+                    "emu: -debug-boot: this boot is debuggable (adb root), with the userdebug SELinux policy of {}",
+                    source.sysdir.display()
+                );
+            }
+        }
+        if !self.bootconfig.entries().is_empty() {
+            initrd.extend_from_slice(&self.bootconfig.encode());
+        }
+        Ok(initrd)
     }
 
     fn state_dir(&self) -> PathBuf {
@@ -968,6 +996,17 @@ impl std::fmt::Display for BootPlan {
         writeln!(f, "machine   {} vCPUs, {} MB RAM, {w}x{h} @ {dpi} dpi", self.cpus, self.ram_bytes >> 20)?;
         writeln!(f, "kernel    {}", self.kernel.display())?;
         writeln!(f, "ramdisk   {} + bootconfig ({} entries)", self.ramdisk.display(), self.bootconfig.entries().len())?;
+        match &self.debug_boot {
+            None => {}
+            Some(Ok(s)) => writeln!(
+                f,
+                "debug     -debug-boot: + debug ramdisk, userdebug SELinux policy from {} (build {}; this image is {})",
+                s.sysdir.display(),
+                s.build_id,
+                s.target_build_id
+            )?,
+            Some(Err(why)) => writeln!(f, "debug     -debug-boot refused: {why}")?,
+        }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
             Some(lib64) => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
@@ -1737,6 +1776,50 @@ mod tests {
 
     fn plan(s: &Sdk, name: &str) -> BootPlan {
         BootPlan::new(&s.env.load(name).expect("load"), &Opts::default(), None)
+    }
+
+    #[test]
+    fn debug_boot_appends_its_ramdisk_and_reports_the_boot_unlocked_for_that_boot_only() {
+        let s = sdk("debugboot");
+        let images = s.root.join("sdk/system-images/android-36");
+        std::fs::write(
+            images.join("google_apis/arm64-v8a/build.prop"),
+            "ro.build.type=userdebug\nro.build.version.sdk=36\nro.build.id=F3\n",
+        )
+        .expect("props");
+        let rel = "system-images/android-36/google_apis_playstore/arm64-v8a";
+        let play = s.root.join("sdk").join(rel);
+        std::fs::create_dir_all(&play).expect("image dir");
+        for f in ["kernel-ranchu", "ramdisk.img", "system.img", "vendor.img"] {
+            std::fs::write(play.join(f), b"x").expect("image file");
+        }
+        std::fs::write(play.join("build.prop"), "ro.build.type=user\nro.build.version.sdk=36\nro.build.id=D1\n").expect("props");
+        s.env.create_avd(&NewAvd::for_image("play", rel)).expect("create");
+        let avd = s.env.load("play").expect("load");
+        let bc = |p: &BootPlan, k: &str| p.bootconfig.get(k).map(str::to_owned);
+
+        // A normal boot sets no verified-boot state (stock sets none either) and adds nothing.
+        let normal = BootPlan::new(&avd, &Opts::default(), None);
+        assert!(normal.debug_boot.is_none());
+        assert_eq!(bc(&normal, "androidboot.verifiedbootstate"), None);
+        let initrd = normal.initrd().expect("initrd");
+        assert!(initrd.starts_with(b"x") && initrd.ends_with(b"#BOOTCONFIG\n"), "ramdisk, then bootconfig");
+
+        let debug = BootPlan::new(&avd, &Opts { debug_boot: true, ..Opts::default() }, None);
+        assert_eq!(bc(&debug, "androidboot.verifiedbootstate").as_deref(), Some("orange"));
+        let source = debug.debug_boot.clone().expect("asked").expect("matched");
+        assert_eq!(source.sysdir, images.join("google_apis/arm64-v8a"));
+        assert!(debug.to_string().contains("userdebug SELinux policy from"), "{debug}");
+        // This fake system.img has no filesystem: the boot refuses, naming what it read.
+        let err = debug.initrd().expect_err("no policy").to_string();
+        assert!(err.contains("plat_sepolicy.cil") && err.contains("google_apis"), "{err}");
+
+        // No userdebug sibling: refused before anything boots, with how to get one.
+        std::fs::write(images.join("google_apis/arm64-v8a/build.prop"), "ro.build.type=user\nro.build.version.sdk=36\n").expect("props");
+        let refused = BootPlan::new(&avd, &Opts { debug_boot: true, ..Opts::default() }, None);
+        let err = refused.initrd().expect_err("no match").to_string();
+        assert!(err.contains("emu -provision 36 -tag google_apis -abi arm64-v8a"), "{err}");
+        assert!(refused.to_string().contains("-debug-boot refused"));
     }
 
     #[test]

@@ -19,6 +19,7 @@ use sim_android::wear::{Handshake, Unbridged};
 use sim_android::wear_direct::{Prepared as DirectPrepared, Removed as DirectRemoved};
 use sim_core::wear::PairingProgress;
 use sim_core::wear_direct::Facts as DirectFacts;
+use sim_core::wear_direct::PlayFacts;
 
 use super::wear::{self, WearFacts, WearSeen};
 use crate::params::{opt_bool, str_param};
@@ -106,6 +107,16 @@ pub(crate) trait RecordHost {
     }
     /// Takes the phone's serving away (the last account-free pair is gone).
     fn wear_direct_remove(&mut self, _: &Dev) -> Result<DirectRemoved, String> {
+        Err(NO_WEAR.into())
+    }
+    /// What a Play Store phone has for the account-free setup through one debug boot
+    /// (`sim_android::wear_debug`), the watch's companion among it.
+    fn wear_play_facts(&mut self, _: &Dev, _: &Dev) -> Result<PlayFacts, String> {
+        Err(NO_WEAR.into())
+    }
+    /// Sets a Play phone up to serve watches: a debug boot and a normal one, unless it serves
+    /// already. The phone is running again afterwards, on the same adb serial.
+    fn wear_play_prepare(&mut self, _: &Dev) -> Result<sim_android::wear_debug::PlayPrepared, String> {
         Err(NO_WEAR.into())
     }
     /// Takes a bridge down on the devices given (`sim_android::wear::unbridge`).
@@ -894,6 +905,8 @@ pub(crate) mod fake {
         pub direct_fail: Option<String>,
         /// Wear OS, account-free: what the next prepare fails with.
         pub prepare_fail: Option<String>,
+        /// Wear OS, Play phones: their facts; phones not here have the watch's companion installed.
+        pub play_facts: BTreeMap<String, PlayFacts>,
     }
 
     pub(crate) fn key(platform: Platform, id: &str) -> String {
@@ -1066,6 +1079,28 @@ pub(crate) mod fake {
             self.nodes.insert(watch.id.clone(), node.clone());
             self.connected.push((phone.id.clone(), node.clone()));
             Ok(node)
+        }
+        fn wear_play_facts(&mut self, phone: &Dev, _: &Dev) -> Result<PlayFacts, String> {
+            let serving = self.serving.contains(&phone.id);
+            Ok(self
+                .play_facts
+                .get(&phone.id)
+                .cloned()
+                .map_or(PlayFacts { companion_installed: true, gms: true, wearable_module: true, serving, debug_boot: Ok(()) }, |f| {
+                    PlayFacts { serving: f.serving || serving, ..f }
+                }))
+        }
+        fn wear_play_prepare(&mut self, phone: &Dev) -> Result<sim_android::wear_debug::PlayPrepared, String> {
+            if let Some(e) = &self.prepare_fail {
+                return Err(e.clone());
+            }
+            let already = self.serving.contains(&phone.id);
+            if !already {
+                self.serving.push(phone.id.clone());
+                self.wear_calls.push(format!("debug-boot {}", phone.id));
+            }
+            self.wear_calls.push(format!("play-prepare {}", phone.id));
+            Ok(sim_android::wear_debug::PlayPrepared { already, rebooted: !already, ..Default::default() })
         }
         fn wear_direct_remove(&mut self, phone: &Dev) -> Result<DirectRemoved, String> {
             self.wear_calls.push(format!("remove {}", phone.id));

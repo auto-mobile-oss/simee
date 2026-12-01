@@ -36,6 +36,7 @@ pub mod state;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 pub mod wear;
+pub mod wear_debug;
 pub mod wear_direct;
 
 use std::path::{Path, PathBuf};
@@ -1217,6 +1218,18 @@ impl Device {
         // so a range that can't be read is refused here, before it launches anything.
         let launching = || emu_avd::emu_ports().map(|_| ()).and_then(|()| launching());
         d.boot_launching(android, timeout, || d.launch_command(None, audio), &launching)
+    }
+
+    /// [`boot`](Self::boot), silent, on console port `port` (else emu picks the first free pair)
+    /// with `flags` added to emu's command line: `-debug-boot` for [`wear_debug`]'s setup boot.
+    pub fn boot_with_flags(&self, android: &Android, timeout: Duration, port: Option<u16>, flags: &[&str]) -> Result<(), String> {
+        let launching = || emu_avd::emu_ports().map(|_| ());
+        let command = || {
+            let mut cmd = self.launch_command(port, false);
+            cmd.args(flags);
+            cmd
+        };
+        self.boot_launching(android, timeout, command, &launching)
     }
 
     /// This AVD as it runs now, when this `Device` (read earlier) says it isn't running but an
