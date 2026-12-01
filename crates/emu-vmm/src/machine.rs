@@ -696,7 +696,8 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         slots[slots::SOUND as usize] = Some(Box::new(virtio::snd::Snd::with_tap(opts, cfg.sound_tap.clone())));
     }
     #[cfg(target_os = "macos")]
-    let (dma_renderer, gpu_renderer) = attach_gpu(cfg.gpu.as_ref(), cfg.launched.is_some(), &mem, as_area.as_ref(), &mut slots)?;
+    let (dma_renderer, gpu_renderer) =
+        attach_gpu(cfg.gpu.as_ref(), cfg.launched.is_some(), &mem, as_area.as_ref(), vm.granule_kib() * 1024, &mut slots)?;
     #[cfg(not(target_os = "macos"))]
     if cfg.gpu.is_some() {
         bail!("host GPU rendering isn't available on this host yet (the Linux gfxstream renderer is #55); boot with -gpu off");
@@ -849,6 +850,7 @@ fn attach_gpu(
     timings: bool,
     mem: &Arc<GuestRam>,
     as_area: Option<&Arc<GuestRam>>,
+    granule: u32,
     slots: &mut [Option<Box<dyn virtio::VirtioDevice>>],
 ) -> Result<Renderers> {
     let Some(spec) = spec else { return Ok((None, None)) };
@@ -877,7 +879,7 @@ fn attach_gpu(
             height: spec.height,
             renderer: r,
             shm: (GPU_SHM_BASE, GPU_SHM_SIZE),
-            window: Arc::new(virtio::gpu::HvWindow { base: GPU_SHM_BASE }),
+            window: Arc::new(virtio::gpu::HvWindow { base: GPU_SHM_BASE, page: granule }),
             display: spec.display.clone(),
             verbose: spec.verbose,
         });

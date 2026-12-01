@@ -87,6 +87,11 @@ pub trait ShmWindow: Send + Sync {
     /// Maps blob `id` (`len` bytes, whole pages) at `offset`; `host` is its host mapping when
     /// [`ShmWindow::needs_host_mapping`].
     fn map(&self, id: u32, host: Option<HostRange>, offset: u64, len: usize) -> Result<(), String>;
+    /// The alignment, in bytes, of the offsets [`ShmWindow::map`] can map a blob at. The Vulkan
+    /// capset tells the guest to allocate in it (`emu_gfxstream::capset::for_guest`, #1260).
+    fn page(&self) -> u32 {
+        4096
+    }
     /// Removes the mapping at `offset` (`len` bytes) that [`ShmWindow::map`] made.
     fn unmap(&self, offset: u64, len: usize);
     /// [`ShmWindow::unmap`] while the device is being stopped. A frontend may be the one stopping
@@ -103,6 +108,8 @@ pub trait ShmWindow: Send + Sync {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub struct HvWindow {
     pub base: u64,
+    /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before.
+    pub page: u32,
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -114,6 +121,10 @@ impl ShmWindow for HvWindow {
 
     fn unmap(&self, offset: u64, len: usize) {
         let _ = crate::hv::unmap_raw(self.base + offset, len);
+    }
+
+    fn page(&self) -> u32 {
+        self.page
     }
 }
 
@@ -867,7 +878,7 @@ impl Worker {
                 }
             }
             cmd::GET_CAPSET => {
-                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28)));
+                body.extend_from_slice(&r.capset(le32(req, 24), le32(req, 28), self.cfg.window.page()));
                 cmd::OK_CAPSET
             }
             cmd::CTX_CREATE => {
