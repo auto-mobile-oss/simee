@@ -48,6 +48,7 @@ fn main() -> std::process::ExitCode {
         car: None,
         sound: None,
         sound_tap: Arc::default(),
+        sound_inject: Arc::default(),
         input: None,
         touch_screen: false,
         touchpad: None,
