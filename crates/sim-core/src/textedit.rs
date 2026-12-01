@@ -38,6 +38,15 @@ impl TypeMode {
         }
     }
 
+    /// Whether `text` can be entered this way at all: `keys` needs a US key for every character.
+    /// Callers check before an action that must not run when the text then fails (a clear).
+    pub fn check(self, text: &str) -> Result<(), String> {
+        match (self, text.chars().find(|&c| crate::hid::keystroke(c).is_none())) {
+            (Self::Keys, Some(c)) => Err(format!("no key for {c:?} on the US layout")),
+            _ => Ok(()),
+        }
+    }
+
     /// The runs `text` is entered as. `keys` keeps the text whole as one typed run (a character
     /// with no key fails when typed, before anything is sent), `paste` is one pasted run.
     pub fn runs(self, text: &str) -> Vec<Run> {
@@ -158,6 +167,14 @@ mod tests {
         for mode in [TypeMode::Keys, TypeMode::Paste, TypeMode::Auto] {
             assert!(mode.runs("").is_empty());
         }
+    }
+
+    #[test]
+    fn keys_mode_checks_for_a_key_per_character() {
+        assert_eq!(TypeMode::Keys.check("Hi!\n"), Ok(()));
+        assert!(TypeMode::Keys.check("a\u{e9}").expect_err("no key").contains("no key for"));
+        assert_eq!(TypeMode::Paste.check("a\u{e9}"), Ok(()));
+        assert_eq!(TypeMode::Auto.check("a\u{e9}"), Ok(()));
     }
 
     #[test]

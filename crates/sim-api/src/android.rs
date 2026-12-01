@@ -528,6 +528,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
             let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
             let text = need_str(p, "text")?;
+            // Before the clear: text that can't be entered must not leave the field emptied.
+            mode.check(text)?;
             if opt_bool(p, "clear")?.unwrap_or(false) {
                 d.clear_text()?;
             }

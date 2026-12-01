@@ -3074,6 +3074,12 @@ pub(crate) mod tests {
 
         // Form-factor checks happen before anything reaches the emulator.
         let err = |s: &mut Session, method: &str, params: Value| call(s, method, &params).expect_err(method);
+        // `type` with `mode: keys` on text with no US key fails before `clear` empties the field (#1120).
+        let before = fake.console.lock().expect("console").len();
+        let refused = err(&mut s, "type", json!({"device": "fold", "text": "a\u{e9}", "mode": "keys", "clear": true}));
+        assert!(refused.contains("no key for"), "{refused}");
+        assert!(err(&mut s, "type", json!({"device": "fold", "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
+        assert_eq!(fake.console.lock().expect("console").len(), before, "nothing reached the emulator");
         assert!(err(&mut s, "rotary", json!({"device": "fold", "ticks": 1})).starts_with("rotary input needs a device with Rotary"));
         assert!(err(&mut s, "vehicle", json!({"device": "fold"})).contains("vehicle HAL"));
         assert!(err(&mut s, "touchpad", json!({"device": "fold", "x": 1, "y": 1})).contains("no touchpad"));
