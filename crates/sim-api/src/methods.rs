@@ -171,7 +171,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission; the result's `companions` lists each with `booted` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission, judged one by one (refuse and wait apply to each, a cancelled boot shuts its device down); the result's `companions` lists each with `booted`, its `admission` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -1838,8 +1838,9 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 }
 
 /// `boot {companions: true}`: the device and the devices it is linked to (kept links and iOS
-/// pairs), phone first, each through `boot` as the caller asked for it. A companion that fails to
-/// boot is reported in `companions`, not an error.
+/// pairs), phone first, each through `boot` with its admission as the caller asked for it (refuse
+/// and wait judge each device, a cancelled boot shuts its device down) and reported with its own
+/// `admission`. A companion that fails to boot or is refused is reported in `companions`, not an error.
 fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
     let main = resolve(s, p)?;
     let (before, after) = crate::links::companions_of(s, &main)?;
@@ -1862,9 +1863,9 @@ fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
             let mut q = theirs.clone();
             q["device"] = json!(c.id);
             q["platform"] = json!(c.platform.as_str());
-            dispatch(&mut s.borrow_mut(), "boot", &q)
+            admitted(&mut s.borrow_mut(), "boot", &q)
         },
-        || dispatch(&mut s.borrow_mut(), "boot", &own),
+        || admitted(&mut s.borrow_mut(), "boot", &own),
     )
 }
 
@@ -3317,6 +3318,33 @@ pub(crate) mod tests {
         assert_eq!(r["devices"][0]["device"], "pixel");
         let b = call(&mut s, "boot", &json!({"device": "pixel", "timeout_s": 20, "admission": "refuse"})).expect("running");
         assert_eq!((b["admission"]["verdict"].as_str(), b["admission"]["predicted"]["devices"].as_u64()), (Some("admit"), Some(0)), "{b}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn boot_companions_are_admitted_one_by_one() {
+        use sim_android::testing::fake_emulator;
+        let (mut s, root) = short_android_session("adm-comp");
+        fake_adb(&root);
+        s.fake_host = Some(fake_host(64, SERIOUS));
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
+        let xr = "system-images;android-34;google-xr;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "other", "system_image": xr})).expect("headset");
+        call(&mut s, "link", &json!({"devices": ["other", "pixel"], "ports": {"other": [8080]}})).expect("linked");
+        // `pixel` runs already (it costs nothing); its companion would start on a host that holds every boot.
+        let _fake = fake_emulator(s.android.backend(), "pixel");
+        let r = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "timeout_s": 20, "admission": "refuse"}))
+            .expect("the device itself is admitted");
+        assert_eq!(r["admission"]["verdict"], "admit", "{r}");
+        let c = &r["companions"][0];
+        assert_eq!((c["device"].as_str(), c["booted"].as_bool()), (Some("other"), Some(false)), "{r}");
+        assert!(c["error"].as_str().is_some_and(|e| e.starts_with("admission hold: ")), "refused, not booted: {r}");
+        assert!(s.android.backend().device("other").expect("other").running.is_none(), "nothing was started");
+        // A wait that times out is the companion's error too, and the device's own result stands.
+        let r = call(&mut s, "boot", &json!({"device": "pixel", "companions": true, "admission": "wait", "admission_timeout_s": 0}))
+            .expect("device");
+        assert!(r["companions"][0]["error"].as_str().is_some_and(|e| e.starts_with("admission: the host didn't admit")), "{r}");
         std::fs::remove_dir_all(root).ok();
     }
 

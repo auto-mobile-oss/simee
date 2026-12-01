@@ -108,6 +108,29 @@ fn a_link_by_id_or_by_device_names_every_member_of_the_links_it_touches() {
     assert_eq!(udids("link", json!({"devices": ["ci-1", "ci-2"], "device": "prod"})), Ok(Vec::new()));
     assert_eq!(udids("links", json!({"device": "ci-1"})), Ok(Vec::new()));
     assert_eq!(udids("tap", json!({"link": "PAIR-A"})), Ok(Vec::new()));
+    // `boot {companions}` starts the devices linked to its device; without it only the device boots.
+    assert_eq!(udids("boot", json!({"device": "ci-1", "companions": true})), Ok(vec!["U-CI-2".to_owned(), "U-CI-1".to_owned()]));
+    assert_eq!(udids("boot", json!({"device": "ci-1"})), Ok(Vec::new()));
+    assert_eq!(udids("boot", json!({"device": "ci-1", "companions": false})), Ok(Vec::new()));
+}
+
+#[test]
+fn a_policy_refuses_boot_companions_when_a_linked_device_is_not_listed() {
+    // `ci-2` is linked to `ci-1` and to `prod-1`, which the policy doesn't list.
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-CI-1", "U-CI-2"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(Linked), "agent");
+    let refused = guarded.call("boot", &json!({"device": "ci-2", "companions": true})).expect_err("prod-1 is unlisted");
+    assert!(refused.starts_with(REFUSED) && refused.contains("U-PROD"), "{refused}");
+    assert_eq!(
+        guarded.call("boot", &json!({"device": "ci-2"})),
+        Err("unexpected boot".into()),
+        "past the policy; without companions only the device boots"
+    );
+    assert_eq!(
+        guarded.call("boot", &json!({"device": "ci-1", "companions": true})),
+        Err("unexpected boot".into()),
+        "ci-1's link has only listed members"
+    );
 }
 
 #[test]

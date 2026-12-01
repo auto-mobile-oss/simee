@@ -359,6 +359,11 @@ pub(crate) fn companions<H: PairHost + RecordHost>(
     h: &mut H,
     main: &(Platform, String),
 ) -> Result<(Vec<Companion>, Vec<Companion>), String> {
+    // An iOS name stays a name where `resolve` has no AVD to tell it from (a host with none): the
+    // pairs and records speak UDIDs.
+    let named = main;
+    let udid = if named.0 == Platform::Ios { PairHost::device(h, &named.1)?.map(|sim| sim.udid) } else { None };
+    let main = &(named.0, udid.unwrap_or_else(|| named.1.clone()));
     // (platform, id, role) of every peer, and `main`'s own role in the link it shares with it.
     let mut peers: Vec<(Platform, String, String, bool)> = Vec::new();
     if let Some(dev) = RecordHost::device(h, main.0, &main.1)? {
@@ -400,7 +405,7 @@ pub(crate) fn companions_of(s: &mut Session, main: &(Platform, String)) -> Resul
 
 /// `boot` with its companions, in dependency order: `before` first, then `main`, then `after`
 /// (not at all when `main` failed: they depend on it). A companion that fails is reported in the
-/// result's `companions` and never fails the boot.
+/// result's `companions` and never fails the boot; each one's `admission` is reported with it.
 pub(crate) fn boot_around(
     before: &[Companion],
     after: &[Companion],
@@ -411,7 +416,12 @@ pub(crate) fn boot_around(
     let mut one = |c: &Companion, boot: &mut dyn FnMut(&Companion) -> Result<Value, String>| {
         let mut r = json!({"device": c.id, "name": c.name, "platform": c.platform.as_str(), "role": c.role});
         match boot(c) {
-            Ok(_) => r["booted"] = json!(true),
+            Ok(done) => {
+                r["booted"] = json!(true);
+                if let Some(a) = done.get("admission") {
+                    r["admission"] = a.clone();
+                }
+            }
             Err(e) => {
                 r["booted"] = json!(false);
                 r["error"] = json!(e);
@@ -1832,6 +1842,9 @@ mod tests {
         assert_eq!(after[1].name, "Apple Watch Series 11");
         let (before, after) = of(&mut h, Platform::Ios, IPAD);
         assert!(before.is_empty() && after.is_empty(), "an unlinked device has none");
+        // A name (what `resolve` leaves on a host with no AVDs) finds the same pair as the UDID.
+        let (before, after) = of(&mut h, Platform::Ios, "Apple Watch Series 11");
+        assert_eq!((ids(&before), ids(&after)), (vec![PHONE], Vec::<&str>::new()));
     }
 
     #[test]
@@ -1841,7 +1854,7 @@ mod tests {
         let log = std::cell::RefCell::new(Vec::<String>::new());
         let boot = |x: &Companion| {
             log.borrow_mut().push(x.id.clone());
-            if x.id == "wear" { Err("no space".to_owned()) } else { Ok(Value::Null) }
+            if x.id == "wear" { Err("no space".to_owned()) } else { Ok(json!({"admission": {"verdict": "admit"}})) }
         };
         let main = || {
             log.borrow_mut().push("main".into());
@@ -1854,6 +1867,8 @@ mod tests {
         assert_eq!((report[1]["device"].as_str(), report[1]["booted"].as_bool()), (Some("wear"), Some(false)));
         assert_eq!(report[1]["error"], "no space", "a companion that failed is reported, not fatal");
         assert_eq!(report[2]["booted"], true);
+        assert_eq!(report[0]["admission"]["verdict"], "admit", "each companion's admission is reported with it");
+        assert!(report[1].get("admission").is_none());
 
         // The device itself failing is the call's error, and nothing depending on it boots.
         log.borrow_mut().clear();
