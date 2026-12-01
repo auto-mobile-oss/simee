@@ -300,10 +300,26 @@ mod tests {
 
     #[test]
     fn extra_time_lets_a_long_job_finish_past_the_reply_timeout() {
-        let w = quick(Duration::from_millis(20));
-        let slow = |_: &mut Count| std::thread::sleep(Duration::from_millis(150));
-        assert!(w.run(&"l".to_owned(), slow).is_err(), "too slow for the default wait");
-        std::thread::sleep(Duration::from_millis(250));
+        // The jobs' length is made by the test, not guessed: one waits for a release the test gives
+        // after the caller has given up, the other for the reply timeout to have passed on the
+        // clock, so no host is too slow or too fast for either.
+        let reply = Duration::from_millis(20);
+        let w = quick(reply);
+        let (release, hold) = mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(hold);
+        let err = w
+            .run(&"l".to_owned(), move |_: &mut Count| {
+                held.lock().expect("hold").recv().ok();
+            })
+            .expect_err("too slow for the default wait");
+        assert!(err.contains("worker"), "{err}");
+        release.send(()).ok();
+        let began = Instant::now();
+        let slow = move |_: &mut Count| {
+            while began.elapsed() <= reply {
+                std::thread::yield_now();
+            }
+        };
         assert!(w.run_within(&"l".to_owned(), Duration::from_secs(30), slow).is_ok());
     }
 
