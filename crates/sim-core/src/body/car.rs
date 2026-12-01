@@ -13,6 +13,7 @@
 
 use super::table::{GENERIC, Spec, reference_shape};
 use super::*;
+use super::{interior, mesh};
 
 /// Car head units have bodies ([`super::has_body`]).
 pub(super) const ENABLED: bool = true;
@@ -45,7 +46,7 @@ struct Unit {
 /// its pixels that size. The others give a density in `automotive.xml` (ldpi 120 for the 1080p
 /// landscape and portrait profiles, mdpi 160 for the large portrait); the ultrawide's 240 and
 /// CarPlay's 7.5 inch panel are estimates. Those rows are `Generic`.
-const UNITS: [Unit; 6] = [
+const UNITS: [Unit; 7] = [
     Unit {
         id: "automotive_1024p_landscape",
         name: "Automotive (1024p landscape)",
@@ -97,11 +98,26 @@ const UNITS: [Unit; 6] = [
         name: "CarPlay (800x480)",
         platform: Platform::Ios,
         px: (800, 480),
-        ppi: 124.4,
+        ppi: CARPLAY_PPI,
+        diagonal: None,
+        source: CARPLAY,
+    },
+    // An iOS 27 runtime's car display (carplay::IOS27_WIDTH): the same height and density, narrower.
+    Unit {
+        id: "CarPlay-720x480",
+        name: "CarPlay (720x480)",
+        platform: Platform::Ios,
+        px: (720, 480),
+        ppi: CARPLAY_PPI,
         diagonal: None,
         source: CARPLAY,
     },
 ];
+
+/// The density a CarPlay display is drawn at, pixels per inch: 800x480 on a nominal 7.5 inch panel.
+/// A generic CarPlay body takes it whatever density the simulator reports (a scale factor says
+/// nothing about the glass's size).
+const CARPLAY_PPI: f32 = 124.4;
 
 /// The head-unit rows of the table.
 pub(super) fn rows() -> Vec<Body> {
@@ -120,9 +136,20 @@ pub(super) fn rows() -> Vec<Body> {
 
 /// A head unit with no row: the screen at its density in the same housing, keys, knob and dash.
 pub(super) fn generic(g: &Spec) -> Option<Body> {
-    Some(head_unit(g.id, &g.name, g.platform, Source::Generic(GENERIC), None, g.px, g.ppi, g.shape))
+    let ppi = if g.platform == Platform::Ios { CARPLAY_PPI } else { g.ppi };
+    Some(head_unit(g.id, &g.name, g.platform, Source::Generic(GENERIC), None, g.px, ppi, g.shape))
 }
 
+/// The even bezel round the display, mm: the glass border between the display's edge and the
+/// housing's, the same on all four sides.
+pub(super) const BEZEL: f32 = 4.5;
+/// The housing's depth, mm.
+const DEPTH: f32 = 30.0;
+
+/// A head unit: the display set in a thin even bezel of glass whose outer corner is the display's
+/// own radius plus the bezel (the two outlines concentric), in the cabin round it
+/// ([`super::interior`]). The opening in the glass is the display's rect exactly, so the screen
+/// fills it edge to edge at the aspect of its pixels.
 #[allow(clippy::too_many_arguments)]
 fn head_unit(
     id: &str,
@@ -134,66 +161,13 @@ fn head_unit(
     ppi: f32,
     shape: Shape,
 ) -> Body {
-    // Side and top bezel, the control strip under the screen, thickness, edge bevel.
-    let (side, top, strip, t, bevel) = (10.0, 8.0, 32.0, 36.0, 1.5);
     let spec = Spec { id, name: name.to_owned(), platform, form_factor: FormFactor::Auto, px, ppi, shape, image_tag: "" };
     let mut screen = spec.screen(2.0);
-    let [sw, sh] = screen.size();
-    let (w, h) = (sw + 2.0 * side, sh + top + strip);
-    // The screen sits above the strip: its centre is lifted by half the difference.
     screen.published = published;
-    screen.center = [0.0, (strip - top) / 2.0];
-    let strip_y = -h / 2.0 + strip / 2.0;
-    let round = |d: f32| Corner { radius: d / 2.0, exponent: 2.0 };
-    let soft = Corner { radius: 2.0, exponent: 2.0 };
-
-    let mut extras = Vec::new();
-    // Home, back and volume keys from the housing's left edge, 2.75 mm off the front face, and
-    // the rotary knob at the strip's right end. They need 78 mm between the side bezels; a
-    // narrower unit (a small CarPlay panel) shrinks them all so none touches another.
-    let f = ((w - 2.0 * side) / 78.0).min(1.0);
-    for i in 0..3 {
-        let x = -w / 2.0 + side + 7.0 * f + i as f32 * 18.0 * f;
-        extras.push(Block {
-            role: Role::Button,
-            center: [x, strip_y, t / 2.0 + 1.0],
-            size: [14.0 * f, 9.0 * f, 3.5],
-            corner: soft,
-            bevel: 0.8,
-            tilt: 0.0,
-        });
-    }
-    extras.push(Block {
-        role: Role::Knob,
-        center: [w / 2.0 - side - 11.0 * f, strip_y, t / 2.0 + 5.0],
-        size: [22.0 * f, 22.0 * f, 14.0],
-        corner: round(22.0 * f),
-        bevel: 1.5,
-        tilt: 0.0,
-    });
-    // The dash: a slab behind the unit's front, wider than it on every side, with three vent slots
-    // each side of the unit standing 1 mm off the dash.
-    let dash_z = t / 2.0 - 6.0 - 5.0;
-    extras.push(Block {
-        role: Role::Trim,
-        center: [0.0, 0.0, dash_z],
-        size: [w + 80.0, h + 60.0, 10.0],
-        corner: Corner { radius: 8.0, exponent: 2.0 },
-        bevel: 0.0,
-        tilt: 0.0,
-    });
-    for side_sign in [-1.0, 1.0] {
-        for row in [-1.0, 0.0, 1.0] {
-            extras.push(Block {
-                role: Role::Trim,
-                center: [side_sign * (w / 2.0 + 20.0), row * 9.0, dash_z + 5.0],
-                size: [24.0, 3.5, 2.0],
-                corner: round(3.5),
-                bevel: 0.5,
-                tilt: 0.0,
-            });
-        }
-    }
+    let [sw, sh] = screen.size();
+    let (w, h) = (sw + 2.0 * BEZEL, sh + 2.0 * BEZEL);
+    let radius = mesh::opening_radius(&screen, 2.0) + BEZEL;
+    let cabin = interior::cabin(w, h, DEPTH);
     Body {
         id: id.to_owned(),
         aliases: Vec::new(),
@@ -201,16 +175,17 @@ fn head_unit(
         platform,
         form_factor: FormFactor::Auto,
         source,
-        size: [w, h, t],
-        corner: Corner { radius: 6.0, exponent: 2.0 },
-        bevel,
+        size: [w, h, DEPTH],
+        corner: Corner { radius, exponent: 2.0 },
+        bevel: 1.5,
         screens: vec![screen],
         bump: None,
         buttons: Vec::new(),
         crown: None,
         fold: None,
-        extras,
-        // A moulded housing: gloss black round the screen, dark plastic behind.
+        extras: cabin.blocks,
+        rings: cabin.rings,
+        // Gloss black glass over the display and a dark moulded back.
         finish: Finish::new(Surface::Plastic, [0.016, 0.016, 0.018], Surface::Plastic, [0.02, 0.02, 0.022]),
     }
 }
@@ -276,47 +251,168 @@ mod tests {
     }
 
     #[test]
-    fn keys_and_knob_stand_outside_the_screen_on_the_front() {
+    fn keys_and_knob_stand_clear_of_the_screen_on_the_stack_below_it() {
         for b in all().iter().filter(|b| b.form_factor == FormFactor::Auto).cloned().chain(generic_units()) {
             let s = &b.screens[0];
             let count = |role| b.extras.iter().filter(|x| x.role == role).count();
             assert_eq!((count(Role::Button), count(Role::Knob)), (3, 1), "{}: home, back, volume and a knob", b.id);
+            let [_, _, bottom, _] = s.rect();
+            let controls: Vec<&Block> = b.extras.iter().filter(|x| x.role == Role::Button).collect();
+            // The stack's panel under the display: each control sits on its face and stands off it.
             for x in b.extras.iter().filter(|x| matches!(x.role, Role::Button | Role::Knob)) {
                 assert!(!overlaps(x, s), "{}: {:?} at {:?} is clear of the screen", b.id, x.role, x.center);
-                // On the front face, within the housing's outline, standing proud of it.
-                let [w, h, t] = b.size;
-                assert!(x.center[2] + x.size[2] / 2.0 > t / 2.0, "{}: {:?} stands off the front", b.id, x.role);
-                assert!(x.center[0].abs() + x.size[0] / 2.0 < w / 2.0 && x.center[1].abs() + x.size[1] / 2.0 < h / 2.0, "{}", b.id);
+                assert!(x.center[1] + x.size[1] / 2.0 < bottom, "{}: {:?} is under the display", b.id, x.role);
+                let on = |p: &&Block| {
+                    p.role == Role::Leather
+                        && (p.center[0] - x.center[0]).abs() + x.size[0] / 2.0 < p.size[0] / 2.0
+                        && (p.center[1] - x.center[1]).abs() + x.size[1] / 2.0 < p.size[1] / 2.0
+                };
+                let panel = b.extras.iter().filter(on).next().unwrap_or_else(|| panic!("{}: {:?} is on a panel", b.id, x.role));
+                let face = panel.center[2] + panel.size[2] / 2.0;
+                assert!(x.center[2] + x.size[2] / 2.0 > face && x.center[2] - x.size[2] / 2.0 < face, "{}: {:?} stands off the panel's face", b.id, x.role);
             }
             // No two controls touch, even on a narrow unit.
-            let controls: Vec<&Block> = b.extras.iter().filter(|x| matches!(x.role, Role::Button | Role::Knob)).collect();
+            let knob = b.extras.iter().find(|x| x.role == Role::Knob).expect("knob");
+            let controls: Vec<&Block> = controls.into_iter().chain([knob]).collect();
             for (i, a) in controls.iter().enumerate() {
                 for c in &controls[i + 1..] {
                     let apart = (a.center[0] - c.center[0]).abs() >= (a.size[0] + c.size[0]) / 2.0;
                     assert!(apart, "{}: {:?} at {:?} touches {:?} at {:?}", b.id, a.role, a.center, c.role, c.center);
                 }
             }
-            let knob = b.extras.iter().find(|x| x.role == Role::Knob).expect("knob");
             assert_eq!(knob.size[0], knob.size[1], "{}: the knob is round", b.id);
             assert_eq!(knob.corner.radius, knob.size[0] / 2.0);
         }
     }
 
+    /// The cabin: every layer a dash has, behind the unit's front, within a reach that keeps the
+    /// screen big in the 3D view's stage.
     #[test]
-    fn the_dash_is_a_trim_slab_behind_the_unit_with_vents() {
-        let b = unit("automotive_1024p_landscape");
-        let trims: Vec<&Block> = b.extras.iter().filter(|x| x.role == Role::Trim).collect();
-        let dash = trims[0];
-        assert!(dash.size[0] > b.size[0] && dash.size[1] > b.size[1], "the dash surrounds the unit");
-        assert!(dash.center[2] + dash.size[2] / 2.0 < b.size[2] / 2.0, "the dash is behind the unit's front");
-        let vents = &trims[1..];
-        assert_eq!(vents.len(), 6);
-        for v in vents {
-            // Each slot is clear of the unit's sides, on the dash's face, standing off it.
-            assert!(v.center[0].abs() - v.size[0] / 2.0 > b.size[0] / 2.0);
-            assert!(v.center[0].abs() + v.size[0] / 2.0 < dash.size[0] / 2.0);
-            assert!(v.center[2] + v.size[2] / 2.0 > dash.center[2] + dash.size[2] / 2.0);
+    fn the_cabin_has_a_dash_cluster_wheel_console_vents_trim_light_and_a_windshield() {
+        for b in all().iter().filter(|b| b.form_factor == FormFactor::Auto).cloned().chain(generic_units()) {
+            let has = |role| b.extras.iter().any(|x| x.role == role) || b.rings.iter().any(|r| r.role == role);
+            for (role, what) in [
+                (Role::Trim, "the dash"),
+                (Role::Leather, "leather"),
+                (Role::Wood, "wood trim"),
+                (Role::Metal, "aluminium trim"),
+                (Role::Light, "ambient light"),
+                (Role::Gauge, "the cluster"),
+                (Role::Window, "the windshield"),
+                (Role::Detail, "vent slats"),
+                (Role::Knob, "the knob"),
+            ] {
+                assert!(has(role), "{}: no {what}", b.id);
+            }
+            assert!(b.rings.iter().any(|r| r.role == Role::Leather && r.radius > 30.0), "{}: a steering wheel", b.id);
+            let wheel = b.rings.iter().find(|r| r.role == Role::Leather).expect("wheel");
+            let cluster = b.extras.iter().find(|x| x.role == Role::Gauge).expect("cluster");
+            assert!(cluster.center[0] < -b.size[0] / 2.0, "{}: the cluster is on the driver's side of the unit", b.id);
+            assert!(close(wheel.center[0], cluster.center[0], 0.01), "{}: the wheel is in front of the cluster", b.id);
+            assert!(wheel.center[2] > b.size[2] / 2.0, "{}: the wheel stands in front of the dash", b.id);
+            // The windshield is behind the unit and above the crown.
+            let glass = b.extras.iter().find(|x| x.role == Role::Window).expect("windshield");
+            assert!(glass.center[2] + glass.size[2] / 2.0 < 0.0 && glass.center[1] > b.size[1] / 2.0, "{}", b.id);
+            // The whole body stays within the reach the stage budgets for it.
+            let u = interior::unit(b.size[0], b.size[1]);
+            let reach = b.extras.iter().map(|x| x.center[0].abs() + x.size[0] / 2.0).fold(0.0, f32::max);
+            assert!(reach < b.size[0] / 2.0 + (interior::SIDE_REACH + 0.1) * u, "{}: {reach} mm to the side", b.id);
+            let (up, down) = b.extras.iter().fold((0.0f32, 0.0f32), |(up, down), x| {
+                let half = x.size[1] / 2.0 * x.tilt.cos() + x.size[2] / 2.0 * x.tilt.sin().abs();
+                (up.max(x.center[1] + half), down.min(x.center[1] - half))
+            });
+            assert!(up < b.size[1] / 2.0 + (interior::UP_REACH + 0.5) * u, "{}: {up} mm up", b.id);
+            assert!(down > -b.size[1] / 2.0 - (interior::DOWN_REACH + 0.1) * u, "{}: {down} mm down", b.id);
         }
+    }
+
+    /// The display's opening is the display: for each CarPlay size and each Android unit, the
+    /// screen part of the mesh covers the display's rect exactly, in a bezel of the same width on
+    /// all four sides whose outer corner is the display's own radius plus the bezel.
+    #[test]
+    fn the_opening_is_the_display_in_a_thin_even_bezel() {
+        let carplay = Kind::new(Platform::Ios, FormFactor::Auto).expect("carplay").profile();
+        let android = Kind::new(Platform::Android, FormFactor::Auto).expect("automotive").profile();
+        // CarPlay's standard, iOS 27's, a wide and a portrait display; every Android unit; and an
+        // Android display no row lists.
+        let mut bodies: Vec<(String, Arc<Body>)> = [(800, 480), (720, 480), (1920, 720), (480, 800), (1280, 480)]
+            .into_iter()
+            .map(|px| (format!("carplay {px:?}"), for_carplay(px).expect("a head unit")))
+            .collect();
+        bodies.extend(UNITS.iter().filter(|u| u.platform == Platform::Android).map(|u| (u.id.to_owned(), unit(u.id))));
+        bodies.push(("odd android".into(), for_profile(&android.with_screen(1920, 720, Density::Dpi(213))).expect("generic")));
+        bodies.push(("carplay at scale 3".into(), for_profile(&carplay.with_screen(1920, 720, Density::Scale(3))).expect("generic")));
+        for (what, b) in bodies {
+            let s = &b.screens[0];
+            let [w, h, _] = b.size;
+            let [l, r, bottom, t] = s.rect();
+            // The same bezel on the four sides, and a thin one: a few millimetres.
+            let sides = [l + w / 2.0, w / 2.0 - r, bottom + h / 2.0, h / 2.0 - t];
+            assert!(sides.iter().all(|d| close(*d, BEZEL, 1e-3)), "{what}: bezel {sides:?}");
+            assert!(BEZEL <= 5.0, "thin");
+            // The opening has the display's size: the screen part spans the rect, no more or less.
+            let m = mesh(&b);
+            let part = m.parts.iter().find(|p| p.role == Role::Screen(Display::Main)).expect("the screen");
+            let (lo, hi) = (0..2).fold(([f32::MAX; 2], [f32::MIN; 2]), |(mut lo, mut hi), k| {
+                for p in m.part_positions(part) {
+                    lo[k] = lo[k].min(p[k]);
+                    hi[k] = hi[k].max(p[k]);
+                }
+                (lo, hi)
+            });
+            assert!(close(lo[0], l, 1e-3) && close(hi[0], r, 1e-3) && close(lo[1], bottom, 1e-3) && close(hi[1], t, 1e-3), "{what}: {lo:?} {hi:?} vs {:?}", s.rect());
+            // Its aspect is the pixels' (never stretched).
+            assert!(close((hi[0] - lo[0]) / (hi[1] - lo[1]), s.px.0 as f32 / s.px.1 as f32, 1e-3), "{what}: aspect");
+            // The glass is flush with the screen: the screen face is the housing's front.
+            let z = m.part_positions(part).iter().map(|p| p[2]).fold(f32::MIN, f32::max);
+            assert!(close(z, b.size[2] / 2.0, 1e-4), "{what}: glass over the screen");
+            // The outer corner is the display's radius and the bezel: concentric outlines.
+            assert!(close(b.corner.radius, mesh::opening_radius(s, 2.0) + BEZEL, 1e-4), "{what}: corner {}", b.corner.radius);
+            assert_eq!(b.corner.exponent, 2.0);
+            // The screen is centred in its housing, not lifted over a strip.
+            assert_eq!(s.center, [0.0, 0.0], "{what}");
+        }
+    }
+
+    #[test]
+    fn carplay_sizes_get_the_row_or_a_head_unit_at_their_own_aspect() {
+        assert_eq!(for_carplay((800, 480)).expect("row").id, "CarPlay-800x480");
+        assert_eq!(for_carplay((720, 480)).expect("row").id, "CarPlay-720x480");
+        let wide = for_carplay((1920, 720)).expect("generic");
+        assert!(matches!(wide.source, Source::Generic(_)) && wide.platform == Platform::Ios);
+        // The nominal density, not the 2x scale's: a generic 800x480 is the row's 163 mm wide.
+        let row = for_carplay((800, 480)).expect("row");
+        assert!(close(for_carplay((800, 481)).expect("generic").screens[0].size()[0], row.screens[0].size()[0], 1e-3));
+        assert!(close(wide.screens[0].size()[0] / wide.screens[0].size()[1], 1920.0 / 720.0, 1e-3));
+        assert!(close(wide.screens[0].ppi, CARPLAY_PPI, 1e-4));
+        assert!(for_carplay((0, 480)).is_none(), "no pixels, no body");
+    }
+
+    /// The low-detail level keeps the glass, the screen and the big parts, and leaves out the
+    /// small ones: far fewer triangles for a scene of many devices or drawn in software.
+    #[test]
+    fn low_detail_is_a_fraction_of_the_triangles_with_the_same_screen() {
+        for b in all().iter().filter(|b| b.form_factor == FormFactor::Auto) {
+            let (high, low) = (mesh_at(b, Detail::High), mesh_at(b, Detail::Low));
+            assert!(high.indices.len() > 100_000 && high.indices.len() < 600_000, "{}: {} indices at high detail", b.id, high.indices.len());
+            assert!(low.indices.len() * 4 < high.indices.len(), "{}: {} vs {}", b.id, low.indices.len(), high.indices.len());
+            assert!(low.parts.iter().all(|p| p.role != Role::Detail), "{}: no small parts at low detail", b.id);
+            for role in [Role::Screen(Display::Main), Role::Glass, Role::Shell, Role::Window, Role::Gauge, Role::Leather, Role::Wood, Role::Light] {
+                assert!(low.parts.iter().any(|p| p.role == role), "{}: {role:?} stays at low detail", b.id);
+            }
+            // The screen is the same rect, UV for UV, at both levels.
+            let bounds = |m: &Mesh| {
+                let part = m.parts.iter().find(|p| p.role == Role::Screen(Display::Main)).expect("screen");
+                m.part_positions(part).iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |a, p| [a[0].min(p[0]), a[1].max(p[0]), a[2].min(p[1]), a[3].max(p[1])])
+            };
+            assert_eq!(bounds(&high), bounds(&low), "{}", b.id);
+            // Each level is built once and shared.
+            assert!(Arc::ptr_eq(&cached_mesh_at(b, Detail::Low), &cached_mesh_at(b, Detail::Low)));
+            assert!(!Arc::ptr_eq(&cached_mesh_at(b, Detail::Low), &cached_mesh_at(b, Detail::High)));
+        }
+        // A body with no small parts is the same at both levels.
+        let phone = get("pixel_9").expect("row");
+        assert_eq!(mesh_at(&phone, Detail::Low).indices.len() < mesh_at(&phone, Detail::High).indices.len(), true, "coarser corners");
     }
 
     #[test]
@@ -337,12 +433,12 @@ mod tests {
         assert!(matches!(g.source, Source::Generic(_)));
     }
 
-    /// Unlisted screens: a wide Android one, and the narrow one an iOS scale gives a small CarPlay
-    /// panel (800x480 at the 2x density a generic body assumes is 62 mm wide).
+    /// Unlisted screens: a wide Android one, a small one (640x360 at 320 dpi is 51 mm wide), and a
+    /// generic CarPlay display.
     fn generic_units() -> Vec<Arc<Body>> {
         let android = Kind::new(Platform::Android, FormFactor::Auto).expect("automotive").profile();
         let carplay = Kind::new(Platform::Ios, FormFactor::Auto).expect("carplay").profile();
-        [for_profile(&android.with_screen(1920, 720, Density::Dpi(213))), for_profile(&carplay.with_screen(800, 480, Density::Scale(2)))]
+        [for_profile(&android.clone().with_screen(1920, 720, Density::Dpi(213))), for_profile(&android.with_screen(640, 360, Density::Dpi(320))), for_profile(&carplay.with_screen(800, 480, Density::Scale(2)))]
             .into_iter()
             .flatten()
             .collect()

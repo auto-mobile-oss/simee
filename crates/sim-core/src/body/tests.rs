@@ -692,7 +692,7 @@ pub(super) fn fingerprint(b: &Body) -> u64 {
             h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3);
         }
     };
-    eat(format!("{b:?}").replace(", extras: []", "").as_bytes());
+    eat(format!("{b:?}").replace(", rings: []", "").replace(", extras: []", "").as_bytes());
     let m = mesh(b);
     for v in m.positions.iter().chain(&m.normals) {
         v.iter().for_each(|c| eat(&c.to_bits().to_le_bytes()));

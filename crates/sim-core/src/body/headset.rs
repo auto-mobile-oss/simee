@@ -125,6 +125,7 @@ fn headset(id: &str, name: String, platform: Platform, source: Source, size: [f3
         crown: None,
         fold: None,
         extras: headset_extras(size),
+        rings: Vec::new(),
         // A silver aluminium frame; the outside is the front glass block over it.
         finish: Finish::new(Surface::Aluminium, [0.62, 0.62, 0.63], Surface::Aluminium, [0.62, 0.62, 0.63]),
     }
@@ -205,6 +206,7 @@ fn ai_glasses(id: &str, name: String, platform: Platform, source: Source, px: (u
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         // Black acetate frames.
         finish: Finish::new(Surface::Plastic, [0.014, 0.014, 0.016], Surface::Plastic, [0.014, 0.014, 0.016]),
     }

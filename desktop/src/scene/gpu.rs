@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
-use sim_core::body::{self, Body, Bounds, Display, Face, HingeAxis, Mesh, Role};
+use sim_core::body::{self, Body, Bounds, Detail, Display, Face, HingeAxis, Mesh, Role};
 use sim_core::hinge::{face_source, rigid_inverse};
 use sim_core::screen_hold::{Hold, Show};
 
@@ -75,8 +75,8 @@ pub struct Mate {
 }
 
 impl Mate {
-    pub fn new(body: Arc<Body>, placement: Placement, aspect: f32) -> Mate {
-        let mesh = body::cached_mesh(&body);
+    pub fn new(body: Arc<Body>, placement: Placement, aspect: f32, detail: Detail) -> Mate {
+        let mesh = body::cached_mesh_at(&body, detail);
         Mate { back: facing_back(&body, &placement), body, mesh, placement, aspect }
     }
 }
@@ -158,7 +158,7 @@ impl Job {
     fn from_state(s: &State) -> Option<Job> {
         let body = super::active(s)?;
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
-        let mesh = sim_core::body::cached_mesh(&body);
+        let mesh = sim_core::body::cached_mesh_at(&body, super::detail(s));
         let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
@@ -685,6 +685,7 @@ fn flat(m: &Mat4) -> impl Iterator<Item = f32> + '_ {
 
 impl Gpu {
     fn new(device: &wgpu::Device, key: DeviceKey) -> Gpu {
+        super::set_software(device.adapter_info().device_type == wgpu::DeviceType::Cpu);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
@@ -1711,7 +1712,7 @@ mod tests {
         let head_unit = sim_core::body::get(super::super::CARPLAY_BODY).unwrap();
         let px = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
         let placement = super::super::place(&head_unit, px, Rotation::Deg0).unwrap();
-        let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32);
+        let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32, Detail::High);
         let (mut job, _) = shown("iPhone-17", (402, 874), Rotation::Deg0, slot);
         job.mate = Some(mate.clone());
         let [kl, kr, ky] = bleed(job.body.clone(), job.placement, Some(mate));

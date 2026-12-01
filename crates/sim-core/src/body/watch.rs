@@ -225,6 +225,7 @@ fn watch(p: &Watch) -> Body {
         crown: Some(Crown { side: Side::Right, at: 0.16 * h, diameter: p.crown, length: guard + 2.2 }),
         fold: None,
         extras: Vec::new(),
+        rings: Vec::new(),
         finish: p.finish,
     };
     body.extras = straps(&body, p.band);
@@ -301,6 +302,7 @@ fn wear_case(platform: Platform, id: &str, name: String, screen: Screen, source:
         crown: Some(crown),
         fold: None,
         extras: vec![back_crystal(t, 0.62 * w.min(h))],
+        rings: Vec::new(),
         finish: WEAR_CASE,
     }
 }

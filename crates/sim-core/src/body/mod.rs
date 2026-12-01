@@ -33,6 +33,7 @@
 mod arrange;
 mod car;
 mod headset;
+mod interior;
 mod mesh;
 mod table;
 #[cfg(test)]
@@ -44,7 +45,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use arrange::{Bounds, GAP as PAIR_GAP, beside, union};
-pub use mesh::{CUTOUT_LIFT, MIN_RADIUS, Mesh, Part, Role, cached_mesh, mesh};
+pub use interior::CLUSTER_ASPECT;
+pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
 
 use crate::device::DeviceTypeInfo;
 use crate::fold::Hinge;
@@ -417,6 +419,25 @@ impl Block {
     }
 }
 
+/// A torus on the body: a tube round a circle, standing in the x/y plane (a steering wheel's rim, a
+/// cup holder's ring, the bezel of a round vent). Drawn as a part of its own, before the
+/// [`Body::extras`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ring {
+    /// What it is, for its material: one of the solid roles.
+    pub role: Role,
+    /// The circle's centre, body coordinates, mm.
+    pub center: [f32; 3],
+    /// The circle's radius, mm, to the tube's middle.
+    pub radius: f32,
+    /// The tube's radius, mm.
+    pub tube: f32,
+    /// How far it leans back about its own x axis, radians (as [`Block::tilt`]).
+    pub tilt: f32,
+    /// [`Detail::Low`] leaves it out.
+    pub minor: bool,
+}
+
 /// A device type's body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body {
@@ -441,6 +462,8 @@ pub struct Body {
     pub fold: Option<FoldBody>,
     /// Parts beyond the above ([`Block`]): straps, a stand, a knob, lenses.
     pub extras: Vec<Block>,
+    /// Tori: a car interior's wheel and rings.
+    pub rings: Vec<Ring>,
     /// What it is made of.
     pub finish: Finish,
 }
@@ -567,6 +590,21 @@ pub fn for_android_image(device_name: &str, profile: &Profile, hinge: Option<&Hi
         }
     });
     known.or_else(|| generic_for(profile, hinge, image_tag))
+}
+
+/// The body of an iPhone's CarPlay display of `px` pixels (what the simulator's car screen reports:
+/// [`crate::carplay::plan`]): the table's row when it has one for that size (800x480; iOS 27's
+/// 720x480), else a head unit round a display of that size at CarPlay's nominal density, so the
+/// screen is drawn at its own aspect ratio, never stretched to another size.
+pub fn for_carplay(px: (u32, u32)) -> Option<Arc<Body>> {
+    all()
+        .iter()
+        .find(|b| b.platform == Platform::Ios && b.form_factor == FormFactor::Auto && b.shows(px))
+        .cloned()
+        .or_else(|| {
+            let profile = crate::form_factor::Kind::new(Platform::Ios, FormFactor::Auto).ok()?.profile();
+            for_profile(&profile.with_screen(px.0, px.1, Density::Scale(2)))
+        })
 }
 
 /// A generic body for a profile's screen (its density, shape and fold), cached by its key; the
