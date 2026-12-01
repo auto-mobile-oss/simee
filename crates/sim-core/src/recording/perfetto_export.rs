@@ -132,7 +132,7 @@ impl Range {
     }
 
     fn overlaps(&self, start: i64, end: i64) -> bool {
-        start < self.to_ns && end.max(start + 1) > self.from_ns
+        start < self.to_ns && end.max(start.saturating_add(1)) > self.from_ns
     }
 }
 
@@ -183,6 +183,7 @@ fn packet(timestamp: Option<u64>, body: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     out
 }
 
+/// `unit`: `Some` for a counter track (`""` when it has no unit), `None` for any other.
 fn descriptor(uuid: u64, name: &str, parent: Option<u64>, unit: Option<&str>) -> Vec<u8> {
     packet(None, |out| {
         let mut d = Vec::new();
@@ -198,9 +199,13 @@ fn descriptor(uuid: u64, name: &str, parent: Option<u64>, unit: Option<&str>) ->
         if let Some(parent) = parent {
             int(&mut d, DESC_PARENT, parent);
         }
+        // A counter track always has a CounterDescriptor (trace_processor rejects counter events
+        // on a track without one); the unit is in it when there is one.
         if let Some(unit) = unit {
             let mut c = Vec::new();
-            text(&mut c, COUNTER_UNIT_NAME, unit);
+            if !unit.is_empty() {
+                text(&mut c, COUNTER_UNIT_NAME, unit);
+            }
             bytes(&mut d, DESC_COUNTER, &c);
         }
         bytes(out, PACKET_TRACK_DESCRIPTOR, &d);
@@ -314,7 +319,7 @@ impl Packets {
 
     fn slice(&mut self, from: u64, to: u64, track: u64, category: &str, name: &str, args: Vec<(&str, Value)>) {
         // A zero-length slice would sort its end before its begin.
-        let to = to.max(from + 1);
+        let to = to.max(from.saturating_add(1));
         self.push(from, false, &Ev { kind: TYPE_BEGIN, track, name: Some(name), category, args, counter: None });
         self.push(to, true, &Ev { kind: TYPE_END, track, name: None, category: "", args: Vec::new(), counter: None });
     }
@@ -345,7 +350,7 @@ fn lanes(spans: &[(u64, u64)]) -> Vec<usize> {
             ends.push(0);
             ends.len() - 1
         });
-        ends[lane] = end.max(start + 1);
+        ends[lane] = end.max(start.saturating_add(1));
         lane_of[i] = lane;
     }
     lane_of
@@ -377,17 +382,13 @@ pub fn unit_of(metric: &str) -> Option<&'static str> {
 /// The trace of `input` restricted to `range`.
 pub fn write(input: &Input, range: Range) -> Vec<u8> {
     let mut p = Packets::default();
-    let root_name = if input.device.is_empty() { "simee recording" } else { &input.device };
-    let root = p.track(&format!("simee: {root_name}"), None, None);
-
+    // The snapshot is the first packet, so every timestamp after it resolves. Without a clock the
+    // recording clock is the boot clock from zero.
+    let (mono, unix) = input.clock.as_ref().map_or((0, 0), |c| (c.origin_mono_ns, c.origin_unix_ns));
+    let at_origin = [(RECORDING_CLOCK, 0), (CLOCK_BOOTTIME, mono), (CLOCK_MONOTONIC, mono), (CLOCK_REALTIME, unix)];
+    let at_origin: &[(u64, u64)] = if input.clock.is_some() { &at_origin } else { &at_origin[..2] };
+    p.head.push(clock_snapshot(at_origin, true));
     if let Some(clock) = &input.clock {
-        let at_origin = [
-            (RECORDING_CLOCK, 0),
-            (CLOCK_BOOTTIME, clock.origin_mono_ns),
-            (CLOCK_MONOTONIC, clock.origin_mono_ns),
-            (CLOCK_REALTIME, clock.origin_unix_ns),
-        ];
-        p.head.push(clock_snapshot(&at_origin, true));
         // Later snapshots: the same instant on the host's clocks; where they moved against the
         // first, the wall clock stepped (the recording clock has its own mapping of that).
         for s in clock.snapshots.iter().skip(1) {
@@ -396,6 +397,8 @@ pub fn write(input: &Input, range: Range) -> Vec<u8> {
             p.head.push(clock_snapshot(&at, false));
         }
     }
+    let root_name = if input.device.is_empty() { "simee recording" } else { &input.device };
+    let root = p.track(&format!("simee: {root_name}"), None, None);
 
     events(&mut p, root, &input.events, range);
     flows(&mut p, root, &input.flows, range);
@@ -417,11 +420,11 @@ pub fn write(input: &Input, range: Range) -> Vec<u8> {
 
 fn events(p: &mut Packets, root: u64, rows: &[Event], range: Range) {
     let mut by_track: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
-    for e in rows.iter().filter(|e| range.overlaps(e.t, e.t + e.d_ns.unwrap_or(0))) {
+    for e in rows.iter().filter(|e| range.overlaps(e.t, e.t.saturating_add(e.d_ns.unwrap_or(0)))) {
         by_track.entry(e.track.as_str()).or_default().push(e);
     }
     for (name, rows) in by_track {
-        let spans: Vec<(u64, u64)> = rows.iter().map(|e| (ns(e.t), ns(e.t + e.d_ns.unwrap_or(0).max(0)))).collect();
+        let spans: Vec<(u64, u64)> = rows.iter().map(|e| (ns(e.t), ns(e.t.saturating_add(e.d_ns.unwrap_or(0).max(0))))).collect();
         let lane_of = lanes(&spans);
         let mut tracks: Vec<u64> = Vec::new();
         for (e, lane) in rows.iter().zip(lane_of) {
@@ -508,7 +511,8 @@ fn logs(p: &mut Packets, root: u64, source: &str, rows: &[LogLine], range: Range
 fn perf(p: &mut Packets, root: u64, rows: &[Sample], range: Range) {
     let mut tracks: BTreeMap<&str, u64> = BTreeMap::new();
     for s in rows.iter().filter(|s| range.has(s.t) && s.v.is_finite()) {
-        let track = *tracks.entry(s.m.as_str()).or_insert_with(|| p.track(&format!("perf {}", s.m), Some(root), unit_of(&s.m)));
+        let track =
+            *tracks.entry(s.m.as_str()).or_insert_with(|| p.track(&format!("perf {}", s.m), Some(root), Some(unit_of(&s.m).unwrap_or(""))));
         p.counter(ns(s.t), track, s.v);
     }
 }

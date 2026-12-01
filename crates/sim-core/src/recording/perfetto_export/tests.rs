@@ -359,7 +359,7 @@ fn a_range_keeps_the_rows_inside_and_the_spans_that_overlap_it() {
 fn no_rows_still_make_a_trace_a_viewer_opens() {
     let bytes = write(&Input::default(), Range::default());
     let d = decode(&bytes);
-    assert_eq!((d.tracks.len(), d.events.len(), d.snapshots.len()), (1, 0, 0));
+    assert_eq!((d.tracks.len(), d.events.len(), d.snapshots.len()), (1, 0, 1));
     assert_eq!(d.tracks[0].1, "simee: simee recording");
 }
 
@@ -389,4 +389,59 @@ fn the_golden_trace_is_byte_for_byte() {
         std::fs::write(path, &bytes).unwrap();
     }
     assert_eq!(bytes, std::fs::read(path).expect("the golden file (SIMEE_UPDATE_GOLDEN=1 writes it)"));
+}
+
+/// Whether the track `name` has a `CounterDescriptor` (field 8 of its `TrackDescriptor`).
+fn has_counter_descriptor(trace: &[u8], name: &str) -> bool {
+    walk(trace).into_iter().any(|(_, v)| {
+        let Val::Bytes(packet) = v else { return false };
+        walk(packet).into_iter().any(|(f, v)| {
+            let (60, Val::Bytes(desc)) = (f, v) else { return false };
+            let fields = walk(desc);
+            fields.iter().any(|(f, v)| matches!((f, v), (2, Val::Bytes(n)) if n == &name.as_bytes())) && fields.iter().any(|(f, _)| *f == 8)
+        })
+    })
+}
+
+#[test]
+fn every_counter_track_has_a_counter_descriptor() {
+    let i = Input {
+        clock: Some(clock()),
+        samples: vec![Sample { t: 1, m: "frames.count".into(), v: 3.0 }, Sample { t: 2, m: "cpu.pct".into(), v: 1.0 }],
+        logs: vec![("logcat".into(), vec![log(1, "I", "a", "x")])],
+        ..Input::default()
+    };
+    let bytes = write(&i, Range::default());
+    // A metric with no recognised unit still gets one, with no unit name.
+    for name in ["perf frames.count", "perf cpu.pct", "logs logcat"] {
+        assert!(has_counter_descriptor(&bytes, name), "{name}");
+    }
+    let d = decode(&bytes);
+    assert_eq!(d.tracks.iter().find(|t| t.1 == "perf frames.count").unwrap().3, None);
+    assert!(!has_counter_descriptor(&bytes, "simee: simee recording"));
+}
+
+#[test]
+fn the_clock_snapshot_is_the_first_packet_even_without_a_clock() {
+    for clock in [Some(clock()), None] {
+        let bytes = write(&Input { clock, events: vec![event(5, None, "input", "tap", json!({}))], ..Input::default() }, Range::default());
+        let first = walk(&bytes).into_iter().next().map(|(_, v)| v);
+        let Some(Val::Bytes(packet)) = first else { panic!("a packet") };
+        let fields: Vec<u32> = walk(packet).iter().map(|(f, _)| *f).collect();
+        assert!(fields.contains(&6) && fields.contains(&13), "snapshot with state cleared first: {fields:?}");
+        // The reader resolves the events against it.
+        let trace = perfetto::read(&bytes).unwrap();
+        assert_eq!(trace.track_events.len(), 1);
+    }
+}
+
+#[test]
+fn a_span_that_would_overflow_is_clamped_not_a_panic() {
+    let i = Input {
+        events: vec![event(i64::MAX - 1, Some(i64::MAX), "input", "swipe", json!({}))],
+        flows: vec![flow(i64::MAX - 1, i64::MAX, "GET", "u")],
+        ..Input::default()
+    };
+    assert!(!write(&i, Range::default()).is_empty());
+    assert!(!write(&i, Range { from_ns: 5, to_ns: i64::MAX }).is_empty());
 }
