@@ -29,7 +29,7 @@ for entry in "${scenes[@]}"; do
     label=${angle%%:*}
     camera=${angle#*:}
     png=$work/$name-$label.png
-    SIMEE_VIEW=3d SIMEE_SCENE_CAMERA=$camera "$desktop_bin" --snap "$png" --scene "$scene" \
+    SIMEE_MEDIA=1 SIMEE_VIEW=3d SIMEE_SCENE_CAMERA=$camera "$desktop_bin" --snap "$png" --scene "$scene" \
       --scale "$scale" --crop scene-3d >/dev/null 2>"$work/err" || {
       cat "$work/err" >&2
       exit 1

@@ -17,7 +17,7 @@ timing is a single run.
 | `scripts/media/loops.sh` | the 15 s sources: `switch`, `tour` (headless), `boot` (a real window, needs a boot slot) |
 | `scripts/media/encode.sh` | every format below from one source, with size, SSIM and decode time; copies the chosen two into `website/assets/loops/` |
 
-Stills: `simee-desktop --snap` with `SIMEE_VIEW=3d` and `SIMEE_SCENE_CAMERA`, cropped to the 3D
+Stills: `simee-desktop --snap` with `SIMEE_MEDIA=1` (no hinge controls or HUD, #944), `SIMEE_VIEW=3d` and `SIMEE_SCENE_CAMERA`, cropped to the 3D
 stage (`--crop scene-3d`), 1.5x scale, then `cwebp -q 90`. The 18 scenes are the smoke lane's
 form-factor scenes: iPhone, iPad, Apple Watch, Apple TV, CarPlay head unit, Vision Pro, Android
 phone, foldable open and folded, tablet, Wear OS round, Android TV, Automotive head unit, XR

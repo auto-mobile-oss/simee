@@ -44,7 +44,7 @@ out = {"t": 0.3 + lead, "type": "drag", "x": 300, "y": 500, "dx": 320, "dur": ha
 back = {"t": 0.4 + lead + half, "type": "drag", "x": 840, "y": 500, "dx": -320, "dur": half}
 print(json.dumps([out, back, {"t": secs + lead, "type": "mark", "name": "end"}]))
 PY
-  SIMEE_VIEW=3d "$desktop_bin" --scene "$scene" --script "$work/script.json" --scale 2 --fps "$fps" \
+  SIMEE_MEDIA=1 SIMEE_VIEW=3d "$desktop_bin" --scene "$scene" --script "$work/script.json" --scale 2 --fps "$fps" \
     --duration "$(python3 -c "print($secs + $lead)")" --video "$work/raw.mp4" >/dev/null 2>"$work/err" || {
     cat "$work/err" >&2
     exit 1
