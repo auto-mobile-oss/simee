@@ -1880,7 +1880,7 @@ pub(crate) fn carplay_before_shutdown(device: &Device) {
     }
 }
 
-/// Shuts a device down the way `shutdown` does: CarPlay first ([`carplay_before_shutdown`]), so no
+/// Shuts a device down the way `shutdown` does: CarPlay first (`carplay_before_shutdown`), so no
 /// path leaves the SIGTERM-timeout crash report (#1180). The desktop's shut down button, a reboot
 /// for `network_shape` and deleting a parked device go through this too.
 pub fn shutdown_device(device: &Device) -> Result<(), String> {
