@@ -2002,7 +2002,7 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
 /// touch (#1220, #1134).
 fn spatial_press(s: &State, udid: Option<&str>, phase: Phase, x: f32, y: f32) -> bool {
     use sim_core::pointing::{Route, pointing, route};
-    match route(pointing(s.selected_info().and_then(DeviceInfo::kind)), phase, x, y) {
+    match route(pointing(s.selected_info().and_then(DeviceInfo::kind)), phase, x, y, s.screen_size()) {
         Route::Touch => false,
         Route::Vision(command) => {
             if let (Some(udid), Ok(mut params)) = (udid, serde_json::to_value(command)) {
@@ -2030,6 +2030,8 @@ fn apply(s: &State, input: Input) {
             s.live.iter().for_each(|l| l.strokes(&strokes));
             return;
         }
+        // A headset has no edge gestures: a press that began on the bezel is a press on the screen.
+        Input::Edge(x, y, phase, _) if spatial_press(s, s.live.as_ref().map(|l| l.udid.as_str()), phase, x, y) => return,
         Input::Edge(x, y, phase, edge) => return edge_touch(s, x, y, phase, edge),
         Input::Companion(x, y, phase) => return s.live.iter().for_each(|l| l.carplay_touch(x, y, phase)),
         Input::Key(_) | Input::Hover(..) | Input::Leave => return,
