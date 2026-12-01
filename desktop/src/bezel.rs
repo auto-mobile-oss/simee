@@ -60,6 +60,7 @@ pub struct Bezel {
 
 /// One touch sample on its way to the API, stamped when the window produced it.
 struct Sample {
+    method: &'static str,
     params: Value,
     at: Instant,
     phase: Phase,
@@ -100,6 +101,12 @@ impl Bezel {
     /// keeps the samples' spacing (a slow first call delays a gesture, it doesn't squeeze it into
     /// a burst); a failure goes to the status line.
     pub fn send(&self, udid: &str, at: (f32, f32), phase: Phase, edge: Option<ScreenEdge>) {
+        self.send_call("touch", touch_params(udid, at, phase, edge), phase);
+    }
+
+    /// Sends one API call of a gesture in progress down the same line as [`Bezel::send`]'s touches:
+    /// in order with them, spaced as they were made. A Vision Pro's pinch goes this way (`vision`).
+    pub fn send_call(&self, method: &'static str, params: Value, phase: Phase) {
         let line = self.line.get_or_init(|| {
             let (tx, rx) = mpsc::channel::<Sample>();
             let (call, outbox, pending) = (self.call, self.outbox.clone(), self.pending.clone());
@@ -115,8 +122,8 @@ impl Bezel {
                     if let Some(due) = due_at(prev, sample.at, sample.phase).filter(|d| *d > now) {
                         std::thread::sleep(due - now);
                     }
-                    if let Err(e) = call(&mut session, "touch", &sample.params) {
-                        outbox.post(format!("edge swipe: {e}"));
+                    if let Err(e) = call(&mut session, sample.method, &sample.params) {
+                        outbox.post(format!("{}: {e}", if sample.method == "touch" { "edge swipe" } else { sample.method }));
                     }
                     // Stamped after the call: a slow call (the connect) is part of getting this
                     // sample out, and the next one keeps its gap after it.
@@ -128,9 +135,8 @@ impl Bezel {
             spawned.ok().map(|_| tx)
         });
         if let Some(line) = line {
-            let params = touch_params(udid, at, phase, edge);
             self.pending.fetch_add(1, Ordering::AcqRel);
-            if line.send(Sample { params, at: Instant::now(), phase }).is_err() {
+            if line.send(Sample { method, params, at: Instant::now(), phase }).is_err() {
                 self.pending.fetch_sub(1, Ordering::Release);
             }
         }

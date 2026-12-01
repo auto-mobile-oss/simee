@@ -1996,6 +1996,30 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
     }
 }
 
+/// Sends a press on the screen as the selected device takes it when it isn't a touch: a Vision
+/// Pro's gaze and pinch (the API's `vision`, on the bezel's line so the samples keep their order),
+/// or an Android XR headset's hand ray (the console's `xr hand`). False for a device that takes a
+/// touch (#1220, #1134).
+fn spatial_press(s: &State, udid: Option<&str>, phase: Phase, x: f32, y: f32) -> bool {
+    use sim_core::pointing::{Route, pointing, route};
+    match route(pointing(s.selected_info().and_then(DeviceInfo::kind)), phase, x, y) {
+        Route::Touch => false,
+        Route::Vision(command) => {
+            if let (Some(udid), Ok(mut params)) = (udid, serde_json::to_value(command)) {
+                params["device"] = udid.into();
+                s.bezel.send_call("vision", params, phase);
+            }
+            true
+        }
+        Route::Xr(command) => {
+            if let Some(sc) = &s.screen {
+                sc.console(move |d| d.xr(&command).map(|_| None));
+            }
+            true
+        }
+    }
+}
+
 /// Sends one touch or keystroke input to the device on screen.
 fn apply(s: &State, input: Input) {
     let (x, y, phase) = match input {
@@ -2010,6 +2034,9 @@ fn apply(s: &State, input: Input) {
         Input::Companion(x, y, phase) => return s.live.iter().for_each(|l| l.carplay_touch(x, y, phase)),
         Input::Key(_) | Input::Hover(..) | Input::Leave => return,
     };
+    if spatial_press(s, s.live.as_ref().map(|l| l.udid.as_str()), phase, x, y) {
+        return;
+    }
     if let Some(live) = &s.live {
         let ((x, y), _) = s.live_point((x, y), None);
         // Edge touches go through the API's worker; while any are still on their way, this one
@@ -2179,6 +2206,8 @@ static SCENES: &[Scene] = &[
 ];
 
 fn main() {
+    // The window outlives a call, so a pinch held by `vision` can be let go by the next one.
+    sim_api::set_long_lived();
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
@@ -2365,6 +2394,41 @@ mod tests {
         press(&mut rt, "device-row:B2");
         // B2 is shut down: one click selects and boots it.
         assert_eq!(rt.state.actions, vec![Action::Select("B2".into()), Action::Boot("B2".into())]);
+    }
+
+    static VISION_CALLS: std::sync::Mutex<Vec<(String, serde_json::Value)>> = std::sync::Mutex::new(Vec::new());
+
+    fn recording_vision_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        VISION_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+        Ok(serde_json::Value::Null)
+    }
+
+    #[test]
+    fn a_press_on_a_vision_pro_is_a_pinch_in_order_and_a_phone_keeps_its_touch() {
+        let mut rt = polled_runtime(vision_pro_scene);
+        rt.state.bezel = bezel::Bezel::with_call(recording_vision_call);
+        let samples = [(Phase::Down, 100.0, 200.0), (Phase::Move, 150.0, 220.0), (Phase::Up, 150.0, 220.0)];
+        for (phase, x, y) in samples {
+            assert!(spatial_press(&rt.state, Some("G7"), phase, x, y), "a Vision Pro takes no touch");
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while VISION_CALLS.lock().expect("calls").len() < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let calls = VISION_CALLS.lock().expect("calls").clone();
+        let phases: Vec<_> = calls
+            .iter()
+            .map(|(m, p)| {
+                (m.as_str(), p["action"].as_str().unwrap_or(""), p["phase"].as_str().unwrap_or(""), p["device"].as_str().unwrap_or(""))
+            })
+            .collect();
+        assert_eq!(phases, [("vision", "pinch", "down", "G7"), ("vision", "pinch", "move", "G7"), ("vision", "pinch", "up", "G7")]);
+        assert_eq!(calls[1].1["x"], 150.0);
+
+        let phone = polled_runtime(demo);
+        assert!(!spatial_press(&phone.state, Some("A1"), Phase::Down, 1.0, 2.0), "a phone takes a touch");
+        let xr = polled_runtime(android_xr_scene);
+        assert!(spatial_press(&xr.state, None, Phase::Down, 1.0, 2.0), "an XR headset takes the hand ray");
     }
 
     /// A running iPhone 17 in the 3D view, from a tilted camera (#1220).

@@ -109,7 +109,13 @@ leaves the screen goes on in the plane of the face it began on, clamped to its e
 the flat view's bezel pulls a press onto the edge; a foldable's panels each have their own
 plane and hinge angle. On a pair the head unit's taps go to the iPhone's CarPlay display, at its
 own 800x480 pixels. With the stylus on, the pen hovers where the pointer is over the screen, and
-the ruler and the magnifier take the pointer from the device as they do flat. Hold ⌥ (or ⇧, which
+the ruler and the magnifier take the pointer from the device as they do flat. A Vision Pro and an
+Android XR headset take no touch, so a press there (flat or 3D) is what each takes instead
+(`sim_core::pointing`): on the Vision Pro a gaze and a pinch (`vision pinch` down, move, up, held
+in the window's process), on Android XR the hand ray (`xr hand` pressed from down to the last move,
+aiming again at the up). The XR guest must be in hand input mode (`xr input hand`); the window
+doesn't change it, and the AI glasses take the same events. Live drag checks on both are still to
+do (#1220). Hold ⌥ (or ⇧, which
 pans) to move the camera from the screen anyway. The pointer shows which is which: an open hand
 where a drag moves the camera (a closed one while it does), the arrow over the screen. Keys still
 go to the device: the view keys above are ⌘ shortcuts the device doesn't use. Scroll and pinch
