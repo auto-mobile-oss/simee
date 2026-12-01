@@ -41,7 +41,7 @@ fn emu() -> Option<PathBuf> {
     if p.components().count() > 1 {
         return p.is_file().then_some(p);
     }
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&p)).find(|c| c.is_file())
+    sim_core::exe::find(p.to_str()?)
 }
 
 /// Whether `emu` carries the hypervisor entitlement (`codesign -d --entitlements`); `None` when
