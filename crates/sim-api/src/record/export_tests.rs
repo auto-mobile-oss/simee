@@ -330,3 +330,38 @@ fn a_perfetto_export_counts_only_the_rows_in_the_range_against_the_cap() {
     assert_eq!(all["rows"]["events"], 5);
     assert!(all["warnings"][0].as_str().unwrap().starts_with("truncated:events"), "{all}");
 }
+
+#[test]
+fn one_overlap_rule_for_har_and_perfetto_keeps_instants_at_from_and_event_spans() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    write_track(
+        &dir.join("network/flows.jsonl"),
+        &[
+            flow(1_000, 1_000, "https://api.test/at-from", json!({})),
+            json!({"t": ms(1_500), "method": "GET", "url": "https://api.test/no-end", "headers": {}}),
+            flow(500, 600, "https://api.test/before", json!({})),
+        ],
+    );
+    // A swipe from 800 ms for 400 ms starts before the range and overlaps it.
+    let mut swipe = event(ms(800), "swipe", json!({}));
+    swipe["d"] = json!(ms(400));
+    write_track(&dir.join("events.jsonl"), &[swipe, event(ms(100), "tap", json!({}))]);
+    let range = json!({"range": {"from_ns": ms(1_000), "to_ns": ms(2_000)}});
+    let har = export(&rig, &id, &out_path(&rig, "inst.har"), range.clone()).unwrap();
+    assert_eq!(har["entries"], 2, "{har}");
+    let mut p = json!({"id": id, "format": "perfetto", "path": out_path(&rig, "inst.pftrace").to_str().unwrap()});
+    p.as_object_mut().unwrap().extend(range.as_object().unwrap().clone());
+    let out = rig.call("recording_export", p).unwrap();
+    assert_eq!((out["rows"]["events"].clone(), out["rows"]["flows"].clone()), (json!(1), json!(2)), "{out}");
+}
+
+#[test]
+fn rows_the_filter_refuses_are_still_counted_after_the_cap_is_hit() {
+    let rig = Rig::new();
+    let id = many(&rig, 10);
+    // 4 kept of the first 6 overlapping flows (cap 4), the other 4 outside the range.
+    let range = json!({"range": {"from_ns": ms(0), "to_ns": ms(6_000)}});
+    let out = capped(4, || export(&rig, &id, &out_path(&rig, "ref.har"), range)).unwrap();
+    assert_eq!(out["skipped"], 4, "{out}");
+}
