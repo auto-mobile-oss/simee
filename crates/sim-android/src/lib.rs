@@ -1761,21 +1761,23 @@ impl Device {
     }
 
     /// Whether the guest's keyboard layout maps Ctrl (not before API 34:
-    /// [`sim_core::goldfish::keyboard_has_ctrl`]).
-    fn keyboard_has_ctrl(&self) -> bool {
-        sim_core::goldfish::keyboard_has_ctrl(self.avd().ok().and_then(|a| a.api_level()))
+    /// [`sim_core::goldfish::keyboard_has_ctrl`]). The level is the AVD's image's; when that is
+    /// unknown, the running guest's `ro.build.version.sdk` over adb; with neither, no Ctrl.
+    fn keyboard_has_ctrl(&self, android: &Android) -> bool {
+        let level = self.avd().ok().and_then(|a| a.api_level()).or_else(|| self.adb(android).ok()?.api_level().ok());
+        sim_core::goldfish::keyboard_has_ctrl(level)
     }
 
     /// Empties the focused field: Ctrl+A, then Delete; before API 34, whose keyboard has no Ctrl,
     /// Alt+Down, Shift+Alt+Up, then Backspace ([`textedit::clear_events`]).
-    pub fn clear_text(&self) -> Result<(), String> {
-        self.key_events(&textedit::clear_events(self.keyboard_has_ctrl()))
+    pub fn clear_text(&self, android: &Android) -> Result<(), String> {
+        self.key_events(&textedit::clear_events(self.keyboard_has_ctrl(android)))
     }
 
     /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
     /// arrow keys; `all` is Ctrl+A; before API 34 the Alt forms of [`textedit::select_events`]).
-    pub fn select_text(&self, extent: Extent, count: u32) -> Result<(), String> {
-        self.key_events(&textedit::select_events(extent, count, self.keyboard_has_ctrl())?)
+    pub fn select_text(&self, android: &Android, extent: Extent, count: u32) -> Result<(), String> {
+        self.key_events(&textedit::select_events(extent, count, self.keyboard_has_ctrl(android))?)
     }
 
     /// Sends key reports in one console session, one `event send` per report, so a held
@@ -2484,9 +2486,11 @@ mod tests {
         // (104 bytes on macOS), and macOS's $TMPDIR alone takes about 50.
         let root = PathBuf::from("/tmp").join(format!("sa-{tag}-{}", std::process::id()));
         let sdk = root.join("sdk");
-        for (dir, api, image_tag) in
-            [("android-36/google_apis/arm64-v8a", 36, "google_apis"), ("android-34/android-wear/arm64-v8a", 34, "android-wear")]
-        {
+        for (dir, api, image_tag) in [
+            ("android-36/google_apis/arm64-v8a", 36, "google_apis"),
+            ("android-34/android-wear/arm64-v8a", 34, "android-wear"),
+            ("android-33/google_apis/arm64-v8a", 33, "google_apis"),
+        ] {
             let d = sdk.join("system-images").join(dir);
             std::fs::create_dir_all(&d).expect("image dir");
             std::fs::write(d.join("system.img"), b"s").expect("system.img");
@@ -2836,8 +2840,15 @@ mod tests {
         let f = fixture("runtimes");
         let rts = f.android.runtimes();
         let ids: Vec<&str> = rts.iter().map(|r| r.identifier.as_str()).collect();
-        assert_eq!(ids, ["system-images;android-34;android-wear;arm64-v8a", "system-images;android-36;google_apis;arm64-v8a"]);
-        assert_eq!((rts[1].name.as_str(), rts[1].version.as_str(), rts[1].platform), ("Android 36 (google_apis)", "36", Platform::Android));
+        assert_eq!(
+            ids,
+            [
+                "system-images;android-33;google_apis;arm64-v8a",
+                "system-images;android-34;android-wear;arm64-v8a",
+                "system-images;android-36;google_apis;arm64-v8a"
+            ]
+        );
+        assert_eq!((rts[2].name.as_str(), rts[2].version.as_str(), rts[2].platform), ("Android 36 (google_apis)", "36", Platform::Android));
     }
 
     #[test]
@@ -2944,17 +2955,81 @@ mod tests {
         assert_eq!(log, ["clipboard set-hex 6869", "clipboard status"]);
         assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         fake.console.lock().expect("log").clear();
-        d.clear_text().expect("clear");
+        d.clear_text(&f.android).expect("clear");
         let log = wait_for(&fake.console, 6);
         assert_eq!(log[0], "event send EV_KEY:29:1");
         assert_eq!(log[1], "event send EV_KEY:30:1");
         assert_eq!(log[5], "event send EV_KEY:111:0", "Delete");
         fake.console.lock().expect("log").clear();
-        d.select_text(Extent::Left, 2).expect("select");
+        d.select_text(&f.android, Extent::Left, 2).expect("select");
         let log = wait_for(&fake.console, 6);
         assert_eq!(log[0], "event send EV_KEY:42:1");
         assert_eq!(log[1], "event send EV_KEY:105:1", "left arrow");
         assert_eq!(log[5], "event send EV_KEY:42:0");
+    }
+
+    /// The Linux key codes `d.clear_text` and `d.select_text` sent, from the fake emulator's log.
+    fn sent_codes(log: &[String]) -> Vec<u16> {
+        log.iter().filter_map(|l| l.strip_prefix("event send EV_KEY:")?.split(':').next()?.parse().ok()).collect()
+    }
+
+    const KEY_CTRL: u16 = 29;
+    const KEY_ALT: u16 = 56;
+    const KEY_HOME: u16 = 102;
+    const KEY_END: u16 = 107;
+
+    #[test]
+    fn below_api_34_clear_and_select_take_the_alt_path() {
+        let f = fixture("alt-path");
+        f.android.create("old", "system-images;android-33;google_apis;arm64-v8a", None).expect("api 33");
+        let _adb = crate::testing::fake_adb(&f.android);
+        let fake = fake_emulator(&f.android, "old");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        d.clear_text(&f.android).expect("clear");
+        // Alt+Down, Shift+Alt+Up, Backspace: 3 + 5 + 2 reports... one `event send` each.
+        let log = wait_for(&fake.console, 12);
+        let codes = sent_codes(&log);
+        assert!(codes.contains(&KEY_ALT), "{codes:?}");
+        assert!(codes.contains(&14), "Backspace, not Delete: {codes:?}");
+        assert!(!codes.contains(&KEY_CTRL) && !codes.contains(&111), "{codes:?}");
+        fake.console.lock().expect("log").clear();
+        for extent in [Extent::All, Extent::LineStart, Extent::LineEnd] {
+            d.select_text(&f.android, extent, 1).expect("select");
+        }
+        let log = wait_for(&fake.console, 20);
+        let codes = sent_codes(&log);
+        assert!(codes.contains(&KEY_ALT), "{codes:?}");
+        assert!(!codes.contains(&KEY_CTRL) && !codes.contains(&KEY_HOME) && !codes.contains(&KEY_END), "{codes:?}");
+        assert!(d.select_text(&f.android, Extent::WordLeft, 1).expect_err("no Ctrl").contains("needs Ctrl"));
+    }
+
+    #[test]
+    fn an_unknown_image_level_asks_the_guest_and_without_an_answer_takes_the_alt_path() {
+        let f = fixture("alt-unknown");
+        f.android.create("odd", "system-images;android-36;google_apis;arm64-v8a", None).expect("avd");
+        let adb = crate::testing::fake_adb(&f.android);
+        let platform_tools = f.root.join("sdk/platform-tools");
+        // The image no longer says its level (a missing source.properties).
+        std::fs::remove_file(f.root.join("sdk/system-images/android-36/google_apis/arm64-v8a/source.properties")).expect("rm");
+        let fake = fake_emulator(&f.android, "odd");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        let clear_codes = |n: usize| {
+            fake.console.lock().expect("log").clear();
+            d.clear_text(&f.android).expect("clear");
+            sent_codes(&wait_for(&fake.console, n))
+        };
+        // The guest says API 33: no Ctrl.
+        std::fs::write(platform_tools.join("sdk"), "33\n").expect("sdk");
+        let codes = clear_codes(8);
+        assert!(!codes.contains(&KEY_CTRL), "{codes:?}");
+        assert!(adb.calls().iter().any(|c| c == "shell getprop ro.build.version.sdk"), "{:?}", adb.calls());
+        // The guest says API 36: Ctrl.
+        std::fs::write(platform_tools.join("sdk"), "36\n").expect("sdk");
+        assert!(clear_codes(4).contains(&KEY_CTRL));
+        // Neither knows: Alt, never a Ctrl chord that would type its letter.
+        std::fs::write(platform_tools.join("sdk"), "unknown\n").expect("sdk");
+        let codes = clear_codes(8);
+        assert!(!codes.contains(&KEY_CTRL) && codes.contains(&KEY_ALT), "{codes:?}");
     }
 
     #[test]

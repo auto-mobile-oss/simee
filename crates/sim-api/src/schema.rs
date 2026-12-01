@@ -517,6 +517,11 @@ fn property(method: &str, param: &Param) -> Value {
         }
     }
     let mut notes = Vec::new();
+    if method == "type" && param.name == "text" {
+        // A longer text is refused (#1420); a number in the schema lets a client check first.
+        prop.insert("maxLength".into(), sim_core::paste::MAX_TYPE_CHARS.into());
+        notes.push(format!("at most {} characters per call; send longer text in several calls", sim_core::paste::MAX_TYPE_CHARS));
+    }
     if param.name == "device" {
         notes.push("UDID, name or `booted`".to_owned());
     }
@@ -542,6 +547,13 @@ mod tests {
 
     fn schema(method: &str) -> Value {
         input_schema(method).unwrap_or_else(|| panic!("{method} is a method"))
+    }
+
+    #[test]
+    fn type_text_says_its_cap() {
+        let text = &schema("type")["properties"]["text"];
+        assert_eq!(text["maxLength"], 5000);
+        assert!(text["description"].as_str().expect("description").contains("5000 characters"));
     }
 
     #[test]

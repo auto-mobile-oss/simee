@@ -1809,6 +1809,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121).
         "type" => {
             let text = need_str(p, "text")?;
+            paste::check_length(text)?;
             let android_only = str_param(p, "mode").is_some_and(|m| m != "auto") || opt_bool(p, "clear")?.unwrap_or(false);
             let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
             let settle = opt_u64(p, "clipboard_settle_ms").map_or(paste::PASTE_SETTLE, Duration::from_millis);
