@@ -69,6 +69,8 @@ impl Head {
             let Some(q) = self.series.get(&rule.metric) else { continue };
             let lo = q.partition_point(|&(t, _)| t <= to - window_ms);
             let hi = q.partition_point(|&(t, _)| t <= to);
+            // A negative window is empty, not a reversed range.
+            let lo = lo.min(hi);
             let pts: Vec<Agg> = q.range(lo..hi).map(|&(t, v)| Agg::sample(t, v)).collect();
             out.insert(rule.metric.clone(), (pts, true));
         }
@@ -231,6 +233,13 @@ mod tests {
         let s = &spans[0];
         assert!(s.from >= 20_000 && s.to <= 50_000 && s.to - s.from >= 10_000, "{s:?}");
         assert_eq!(s.rule, "frames.fps p50 >= 55");
+    }
+
+    #[test]
+    fn a_negative_window_is_empty_not_a_panic() {
+        let rules = [parse_rule("frames.fps p50 >= 55").expect("rule")];
+        assert!(head().breaches(&rules, -5000, 1000, at()).is_empty());
+        let _ = head().report(&rules, -5000, FailOn::Error, at());
     }
 
     #[test]
