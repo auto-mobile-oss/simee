@@ -32,7 +32,7 @@ const WRITE_WITHIN: Duration = Duration::from_secs(2);
 const END_WITHIN: Duration = Duration::from_millis(500);
 
 /// A running hinge relay program on one iPhone Duo. Its stdin is written by a thread of its own,
-/// so a program that stops reading fails [`HingeRelay::set`] in [`WRITE_WITHIN`] instead of
+/// so a program that stops reading fails [`HingeRelay::set`] in `WRITE_WITHIN` instead of
 /// blocking the caller. Dropping it closes the program's stdin, and the program exits at EOF; one
 /// that isn't reading is killed.
 pub struct HingeRelay {
@@ -106,7 +106,7 @@ impl HingeRelay {
     }
 
     /// Moves the hinge to `angle` degrees (rounded, and clamped to closed..flat); returns the
-    /// whole degrees sent, once they are written to the program (within [`WRITE_WITHIN`]).
+    /// whole degrees sent, once they are written to the program (within `WRITE_WITHIN`).
     pub fn set(&self, angle: f64) -> Result<u32> {
         let degrees = hinge_relay::degrees(angle).map_err(Error::Invalid)?;
         let line = hinge_relay::line(f64::from(degrees)).map_err(Error::Invalid)?;

@@ -45,7 +45,8 @@ impl Tool {
         })
     }
 
-    fn name(self) -> &'static str {
+    /// The tool's name.
+    pub fn name(self) -> &'static str {
         match self {
             Tool::Leaks => "leaks",
             Tool::Heap => "heap",

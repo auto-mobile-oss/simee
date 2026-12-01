@@ -489,6 +489,74 @@ pub(crate) fn boot_around(
     Ok(result)
 }
 
+/// `delete` on the call's session, every link of the device removed first ([`delete_unlinking`]).
+/// A device that doesn't resolve goes straight to `delete`, which says why.
+pub(crate) fn delete(s: &mut Session, p: &Value, delete: impl FnOnce(&mut Session) -> Result<Value, String>) -> Result<Value, String> {
+    let Ok(device) = crate::methods::resolve(s, p) else { return delete(s) };
+    delete_unlinking(&mut Hosts(s), &device, |h| delete(h.0))
+}
+
+/// `delete` of `device` (owner decision 4, docs/design/device-links.md "Lifecycle"): every link
+/// it is in goes first, CoreSimulator's pairs and simee's records with each peer's copy, so no
+/// broken link is left behind; then `delete` runs. A device that runs, or that can't be read, goes
+/// straight to `delete` with its links as they are (a running device is refused there, and a
+/// broken AVD must stay deletable). An unlink that fails refuses the delete. When links were
+/// removed the result carries `unlinked` (their ids) and `teardown`, as `unlink` returns them.
+pub(crate) fn delete_unlinking<H: PairHost + RecordHost>(
+    h: &mut H,
+    device: &(Platform, String),
+    delete: impl FnOnce(&mut H) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let dev = match RecordHost::device(h, device.0, &device.1) {
+        Ok(Some(dev)) if !dev.running => dev,
+        _ => return delete(h),
+    };
+    let out = unlink_any(h, &json!({"device": dev.id}), Some(&(dev.platform, dev.id.clone())))
+        .map_err(|e| format!("{} wasn't deleted: removing its links failed: {e}", dev.name))?;
+    let unlinked: Vec<String> = out["unlinked"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    if let Some(e) = out["error"].as_str() {
+        let done = if unlinked.is_empty() { String::new() } else { format!("; it was unlinked from {} first", unlinked.join(", ")) };
+        return Err(format!("{} wasn't deleted: removing its links failed: {e}{done}", dev.name));
+    }
+    let mut result = delete(h)
+        .map_err(|e| if unlinked.is_empty() { e } else { format!("{e} (its links {} were removed first)", unlinked.join(", ")) })?;
+    if !unlinked.is_empty() {
+        if result.is_null() {
+            result = json!({});
+        }
+        if let Some(o) = result.as_object_mut() {
+            o.insert("unlinked".into(), out["unlinked"].clone());
+            o.insert("teardown".into(), out["teardown"].clone());
+        }
+    }
+    Ok(result)
+}
+
+/// `create {companion}`'s companion, resolved before anything is created.
+pub(crate) fn companion(s: &mut Session, query: &str, p: &Value) -> Result<(Platform, String), String> {
+    resolve(s, query, p).map_err(|e| format!("companion `{query}`: {e}; nothing was created"))
+}
+
+/// `create {companion}`'s link of the new device `made` and `companion`, on the call's session.
+pub(crate) fn link_new(s: &mut Session, made: &(Platform, String), companion: &(Platform, String), p: &Value) -> Result<Value, String> {
+    link_pair(&mut Hosts(s), made, companion, p)
+}
+
+/// `link {devices: [made, companion], kind?}`, the devices already resolved: the link object.
+fn link_pair<H: PairHost + RecordHost>(
+    h: &mut H,
+    made: &(Platform, String),
+    companion: &(Platform, String),
+    p: &Value,
+) -> Result<Value, String> {
+    let devices = [made.clone(), companion.clone()];
+    let mut q = json!({"devices": [made.1, companion.1]});
+    if let Some(kind) = p.get("kind").filter(|k| !k.is_null()) {
+        q["kind"] = kind.clone();
+    }
+    dispatch(h, "link", &q, &devices, None).map(|r| r["link"].clone())
+}
+
 /// The record device `(platform, id)`, or the error naming it.
 fn need_dev(h: &mut dyn RecordHost, (platform, id): &(Platform, String)) -> Result<Dev, String> {
     h.device(*platform, id)?.ok_or_else(|| format!("no device matches `{id}`"))
@@ -1359,6 +1427,94 @@ mod tests {
         assert_eq!(on(&mut h, "links", json!({"device": "xr"})).expect("of xr"), json!([link]));
         assert_eq!(on(&mut h, "links", json!({"device": "pixel2"})).expect("none"), json!([]));
         assert_eq!(on(&mut h, "links", json!({"kind": "watch-phone"})).expect("kind"), json!([]));
+    }
+
+    /// `delete` of `device` through [`delete_unlinking`], the deleter recording that it ran.
+    fn delete_on(h: &mut Both, device: (Platform, &str), deleted: &mut bool) -> Result<Value, String> {
+        delete_unlinking(h, &(device.0, device.1.to_owned()), |_| {
+            *deleted = true;
+            Ok(Value::Null)
+        })
+    }
+
+    #[test]
+    fn delete_unlinks_a_stopped_member_everywhere_first_and_reports_it() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked");
+        h.rec.dev_mut("pixel").running = false;
+        let mut deleted = false;
+        let r = delete_on(&mut h, (Platform::Android, "pixel"), &mut deleted).expect("deleted");
+        assert!(deleted);
+        assert_eq!(r["unlinked"], json!(["lnk-00000001"]), "{r}");
+        assert_eq!(r["teardown"][0]["id"], "lnk-00000001", "{r}");
+        assert!(h.rec.copy(Platform::Android, "xr").is_empty(), "the peer's copy went with it");
+        assert_eq!(on(&mut h, "links", json!({})).expect("links"), json!([]), "no broken link is left");
+    }
+
+    #[test]
+    fn delete_of_a_device_in_no_link_returns_what_delete_does() {
+        let mut h = both();
+        let mut deleted = false;
+        assert_eq!(delete_on(&mut h, (Platform::Android, "pixel2"), &mut deleted), Ok(Value::Null));
+        assert!(deleted);
+        // A device simee can't read (or doesn't know) goes straight to `delete`, which says why.
+        let mut deleted = false;
+        assert_eq!(delete_on(&mut h, (Platform::Android, "gone"), &mut deleted), Ok(Value::Null));
+        assert!(deleted);
+    }
+
+    #[test]
+    fn delete_of_a_running_member_keeps_its_links_for_delete_to_refuse() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect("linked");
+        let r = delete_unlinking(&mut h, &(Platform::Android, "pixel".into()), |_| Err("pixel is running; shut it down first".into()));
+        assert_eq!(r, Err("pixel is running; shut it down first".into()));
+        assert_eq!(h.rec.copy(Platform::Android, "pixel").len(), 1, "the link stays");
+    }
+
+    #[test]
+    fn delete_unpairs_an_ios_watch_and_refuses_when_coresimulator_wont() {
+        let mut h = both();
+        let pair = on(&mut h, "link", json!({"devices": [WATCH2, PHONE2]})).expect("paired")["link"]["id"].clone();
+        h.set.refuse_unpair = Some("busy".into());
+        let mut deleted = false;
+        let e = delete_on(&mut h, (Platform::Ios, WATCH2), &mut deleted).expect_err("refused");
+        assert!(e.starts_with("Apple Watch Ultra 3 wasn't deleted: removing its links failed: unlink failed:"), "{e}");
+        assert!(!deleted, "nothing was deleted");
+        assert_eq!(h.set.pairs.len(), 1);
+
+        h.set.refuse_unpair = None;
+        let r = delete_on(&mut h, (Platform::Ios, WATCH2), &mut deleted).expect("deleted");
+        assert!(deleted);
+        assert_eq!(r["unlinked"], json!([pair]), "{r}");
+        assert!(h.set.pairs.is_empty());
+    }
+
+    #[test]
+    fn a_delete_that_fails_after_unlinking_says_the_links_went() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"]})).expect("linked");
+        h.rec.dev_mut("xr").running = false;
+        let e = delete_unlinking(&mut h, &(Platform::Android, "xr".into()), |_| Err("the AVD is locked".into())).expect_err("failed");
+        assert_eq!(e, "the AVD is locked (its links lnk-00000001 were removed first)");
+    }
+
+    #[test]
+    fn a_new_device_links_to_its_companion_with_the_kind_inferred_or_given() {
+        let mut h = both();
+        let link = link_pair(&mut h, &(Platform::Ios, WATCH2.into()), &(Platform::Ios, PHONE2.into()), &json!({})).expect("paired");
+        assert_eq!(link["kind"], "watch-phone", "{link}");
+        assert_eq!(h.set.pairs.len(), 1);
+
+        let link =
+            link_pair(&mut h, &(Platform::Android, "xr".into()), &(Platform::Android, "pixel2".into()), &json!({"kind": "headset-phone"}))
+                .expect("linked");
+        assert_eq!((link["kind"].as_str(), link["mechanism"].as_str()), (Some("headset-phone"), Some("net-forward")));
+
+        // A pair the member rules refuse fails before anything changes; `create` then deletes the device.
+        let e = link_pair(&mut h, &(Platform::Ios, IPAD.into()), &(Platform::Ios, PHONE.into()), &json!({})).expect_err("refused");
+        assert!(!e.is_empty());
+        assert_eq!(h.set.pairs.len(), 1);
     }
 
     fn reconcile(h: &mut Both) -> Vec<String> {

@@ -35,9 +35,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
     let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading));
+    // A page of the left pane's bottom group takes the stage's place (#1348, `SIMEE_LAYOUT=placed`).
+    let stage = match s.layouts.page.filter(|_| s.layout == Layout::Placed) {
+        Some(pane) => crate::placement::page(s, pane, leading, t),
+        None => stage,
+    };
     // The prototype layouts (#281) replace the arrangement; the default is the panes as ever.
     let root = match s.layout {
         Layout::Panes => crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel),
+        Layout::Placed => crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel),
         Layout::Rail => {
             let root = crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel);
             if crate::panes::rail_shown(s) { root.child(crate::layouts::rail(s, t)) } else { root }
@@ -51,7 +57,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // The sidebar tab bar's … menu.
     let root = root.children(crate::sidebar::tab_menu::<State>(
-        &crate::sidebar::PaneId::ALL,
+        &crate::placement::offered(s),
         crate::sidebar::selected(s),
         tabs_w,
         s.sidebar.menu && crate::panes::shown(s, crate::panes::Side::Inspector),
@@ -437,7 +443,31 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         .child(text("API").font(type_::BODY).color(t.text).grow(1.0))
         .child(el().key("api-status-dot").size(7.0, 7.0).radius(3.5).fill(dot))
         .child(text(word).key("api-status-word").font(type_::MONO_CAPTION).color(t.text_secondary));
-    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).child(resources).child(api)
+    // The pages of what isn't about one device either (#1348): the Android SDK's Tooling.
+    let pages: Vec<El> = if s.layout == Layout::Placed {
+        crate::placement::pages()
+            .into_iter()
+            .map(|pane| {
+                let open = s.layouts.page == Some(pane);
+                nav_item(
+                    NavItem {
+                        key: "tooling-toggle",
+                        glyph: pane.icon(),
+                        label: pane.name(),
+                        hint: None,
+                        help: "The Android SDK: images, emulator, updates and cleanup, for every Android device",
+                    },
+                    open,
+                    s,
+                    t,
+                )
+                .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).child(resources).children(pages).child(api)
 }
 
 /// One device's row: its state mark (booting while a boot from here runs), name and platform. A

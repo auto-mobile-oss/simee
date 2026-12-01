@@ -36,6 +36,10 @@ pub const METHODS: &[&str] = &[
     "perf_check",
     "perf_baseline",
     "perf_baselines",
+    // The memory tools' kept dumps and reports, records of the same store (#686).
+    "mem_artifacts",
+    "mem_artifact",
+    "mem_artifact_delete",
 ];
 
 /// Points a series has when no `step_s` is given.
@@ -642,6 +646,7 @@ pub(crate) fn call_with_load(
             Ok(json!({"records": records}))
         }
         "perf_record" => Ok(record_json(store, &need_record(store, p)?)),
+        m if crate::mem_artifacts::METHODS.contains(&m) => crate::mem_artifacts::call_in(store, m, p),
         "perf_record_open" => {
             let m = need_record(store, p)?;
             let artifact = store.records().artifact(&m).map_err(err)?;

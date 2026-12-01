@@ -34,7 +34,7 @@ pub struct Source {
 pub struct Clock {
     /// `mach_continuous_time`.
     pub ticks: u64,
-    /// Unix nanoseconds at continuous-clock zero, fixed for the process (see [`clock`]), so a
+    /// Unix nanoseconds at continuous-clock zero, fixed for the process (see `clock`), so a
     /// flow's wall-clock time is the same on every call.
     pub epoch_ns: i128,
     /// Nanoseconds are ticks × numer / denom.
