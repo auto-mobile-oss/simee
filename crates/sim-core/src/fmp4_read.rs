@@ -248,7 +248,7 @@ pub fn read_segment(media: &[u8]) -> Result<Segment> {
         }
         samples.push(SampleRef { ticks, duration, keyframe: sample_flags & 0x1_0000 == 0, offset, size });
         offset += size;
-        ticks += u64::from(duration);
+        ticks = ticks.checked_add(u64::from(duration)).ok_or(Error("a sample's time overflows"))?;
     }
     Ok(Segment { tfdt_ticks, samples })
 }
@@ -334,6 +334,15 @@ mod tests {
         assert_eq!(seg.samples.iter().map(|s| s.keyframe).collect::<Vec<_>>(), [true, false, false]);
         assert_eq!(seg.time_ns(0, TIMESCALE, 400_000_000), Some(600_000_000), "the epoch's offset comes off");
         assert_eq!(seg.time_ns(0, TIMESCALE, 5_000_000_000), Some(0), "never below zero");
+    }
+
+    #[test]
+    fn a_decode_time_too_large_for_its_durations_is_an_error_not_a_wrap() {
+        let (_, mut media) = segment();
+        let at = media.windows(4).position(|w| w == b"tfdt").unwrap();
+        assert_eq!(media[at + 4], 1, "a 64-bit tfdt");
+        media[at + 8..at + 16].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert_eq!(read_segment(&media).unwrap_err(), Error("a sample's time overflows"));
     }
 
     #[test]

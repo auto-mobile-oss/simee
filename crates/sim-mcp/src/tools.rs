@@ -182,6 +182,15 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          screen as scanned out; screen: the size its guest lays out for)",
     ),
     (
+        "recording_frame",
+        "path",
+        "The screen at a time in a recording, as an image in the result: PNG by default (max_size, scale, format jpeg and quality \
+         shrink it, as for screenshot). `t_ns` is the time of the frame actually shown, the last one at or before the requested time \
+         (the first for an earlier time, the last for a later one); `requested_t_ns` and `source` (segments or webm) say where it came \
+         from. H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the \
+         host's ffmpeg; without one the answer is `unsupported` and says what to install",
+    ),
+    (
         "wait_idle",
         "path",
         "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
@@ -360,6 +369,14 @@ fn output(tool: &str) -> Value {
             "image_width": number, "image_height": number}, "required": ["width", "height"]}),
         _ => api_output(tool).unwrap_or_else(|| json!({})),
     };
+    if tool == "recording_frame"
+        && let Some(properties) = schema["properties"].as_object_mut()
+    {
+        // The frame is an image block, and `path` isn't offered.
+        properties.remove("png");
+        properties.remove("jpeg");
+        properties.remove("path");
+    }
     if tool == "contrast_check" {
         // Each PNG is an image block, which `image` (its place among them) and `image_of` name.
         if let Some(properties) = schema["properties"].as_object_mut() {
@@ -691,6 +708,18 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
             .into_iter()
             .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
             .collect();
+        let meta = Value::Object(meta);
+        return json!({"content": [{"type": "image", "data": data, "mimeType": mime},
+            {"type": "text", "text": meta.to_string()}], "structuredContent": meta});
+    }
+    if name == "recording_frame"
+        && let Some((data, mime)) = screenshot_image(&value)
+    {
+        let meta: serde_json::Map<String, Value> =
+            ["width", "height", "format", "image_width", "image_height", "t_ns", "requested_t_ns", "source"]
+                .into_iter()
+                .filter_map(|k| Some((k.to_owned(), value.get(k)?.clone())))
+                .collect();
         let meta = Value::Object(meta);
         return json!({"content": [{"type": "image", "data": data, "mimeType": mime},
             {"type": "text", "text": meta.to_string()}], "structuredContent": meta});

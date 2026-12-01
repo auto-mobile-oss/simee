@@ -152,6 +152,45 @@ fn a_page_can_start_from_the_playhead_either_way() {
 }
 
 #[test]
+fn a_search_over_a_long_track_stops_at_the_scan_limit_and_goes_on_from_its_cursor() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let total = super::read::MAX_SCAN + 10;
+    let rows: Vec<Value> = (0..total).map(|i| event(i as i64, if i == total - 1 { "needle" } else { "tap" }, json!({}))).collect();
+    write_track(&dir.join("events.jsonl"), &rows);
+    for reverse in [false, true] {
+        let mut want = rows.clone();
+        if reverse {
+            want.reverse();
+        }
+        let (mut found, mut cursor, mut calls) = (Vec::new(), None, 0);
+        loop {
+            let page = rig.events(json!({"id": id, "track": "events", "q": "needle", "reverse": reverse, "cursor": cursor}));
+            calls += 1;
+            found.extend(rows_of(&page));
+            match page["next_cursor"].as_str() {
+                Some(c) => cursor = Some(c.to_owned()),
+                None => break,
+            }
+            assert!(calls < 10, "the cursor must advance");
+        }
+        assert_eq!(found, [rows[total - 1].clone()], "reverse {reverse}");
+        assert_eq!(calls, 2, "one call stops at the limit, the next finishes (reverse {reverse})");
+    }
+}
+
+#[test]
+fn a_name_in_the_index_that_climbs_out_of_the_recording_is_refused() {
+    let (rig, id) = video_rig(0);
+    let dir = rig.rec.store.dir("pixel", &id).unwrap();
+    for init in ["../../escape.mp4", "/etc/passwd", ""] {
+        std::fs::write(dir.join("video/index.jsonl"), format!("{}\n", json!({"seq": 1, "t_ns": 0, "init": init}))).unwrap();
+        let err = rig.call("recording_frame", json!({"id": id, "t_ns": 0})).unwrap_err();
+        assert!(err.contains("isn't a file inside the recording"), "{init}: {err}");
+    }
+}
+
+#[test]
 fn q_is_a_case_insensitive_substring_and_pages_over_the_matches() {
     let rig = Rig::new();
     let (id, all) = events_fixture(&rig);
@@ -618,6 +657,24 @@ mod real {
                     "{what}: {name}'s picture is frame {n} but its time is {shown}"
                 );
             }
+        }
+    }
+
+    /// A time just before a frame's must show the frame before it, not one the decode window reaches.
+    #[test]
+    fn the_webm_never_shows_a_frame_after_the_time() {
+        let Ok(report) = sim_core::ffmpeg::status().require().cloned() else {
+            eprintln!("SKIP: no ffmpeg with libvpx on this host");
+            return;
+        };
+        let rig = Rig::new();
+        let (id, dir) = clip(&rig, &report.path);
+        std::fs::rename(dir.join("video"), rig.root.join("video-moved")).unwrap();
+        for n in [3u64, 14, 15] {
+            let (picture, shown, source) = shot(&rig, &id, time_of(n) - 500_000);
+            assert_eq!(source, "webm");
+            assert!(shown < time_of(n), "frame {n}: t={shown} is after the time asked");
+            assert_eq!(u64::from(picture), n - 1, "half a millisecond before frame {n} shows the one before");
         }
     }
 
