@@ -423,7 +423,10 @@ fn deleting_every_device_is_a_bulk_that_needs_its_own_confirmation() {
 fn naming_devices_without_the_flag_that_offers_them_is_an_error() {
     let err = options(&json!({"devices": ["pixel"]})).expect_err("refused");
     assert!(err.contains("include_devices"), "{err}");
-    assert!(options(&json!({"platform": "ios"})).expect_err("ios").contains("follow-up"));
+    assert!(options(&json!({"platform": "ios"})).expect("ios").ios);
+    assert!(options(&json!({"platform": "ios", "compact": true})).expect_err("compact").contains("Android"));
+    assert!(options(&json!({"platform": "ios", "devices": ["x"], "include_devices": true})).is_err());
+    assert!(options(&json!({"platform": "tvos"})).is_err());
 }
 
 #[test]

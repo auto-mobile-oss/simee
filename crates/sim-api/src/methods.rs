@@ -108,7 +108,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_cleanup",
-        "platform?(android), dry_run?(true), compact?, older_than_days?, include_devices?, plan_token?, only?, devices?, all_devices?, confirm?, confirm_all_devices?",
+        "platform?(android|ios), dry_run?(true), compact?, older_than_days?, include_devices?, plan_token?, only?, devices?, all_devices?, confirm?, confirm_all_devices?",
         "Clean up the Android SDK in two steps (#864, part of #834). The default is a dry run: it deletes nothing and returns the plan: \
          `candidates` (what, `path`, `bytes`, `reason`; least destructive first), `kept` (what it leaves and why: in use, referenced \
          by an AVD or golden in any scanned home, pinned, named by the lock file, the current renderer), `reclaimable_bytes` and \
@@ -127,7 +127,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          deleted by default: `devices` names the ones to delete, each its own confirmation; `all_devices` deletes every one the \
          plan lists and also needs `confirm_all_devices`. Per item `status`: `deleted`, `compacted`, `needs_confirmation`, \
          `refused`, `busy`, `unknown_use`, `skipped`, `gone`, `already_done`, `failed`, `cancelled`. The SDK's `emulator` package and \
-         `platform-tools` are never offered; iOS (device caches, unused runtimes) is not built yet",
+         `platform-tools` are never offered. \
+         `platform: ios` cleans simulator disk instead, with the same two steps, token and policy: `sim_cache` (one per device that isn't running: `Library/Caches` and `tmp` in each of its app, plugin and app-group containers are emptied and kept, status `cleared`; documents and preferences stay) and `sim_runtime` (a runtime disk image no device uses and no installed Xcode's SDK is paired with, removed with `simctl runtime delete`; kept when the inventory can't settle it); `older_than_days` limits both by last use; `compact`, `include_devices`, `devices` and `all_devices` are Android's and refused; macOS only",
     ),
     (
         "tooling_policy",
@@ -1240,6 +1241,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // device sets (#865), and their updates (#860).
     "tooling_inventory",
     "tooling_check",
+    // The plan, then the plan's token: cleanup of what the SDK and the simulators hold (#864).
+    "tooling_cleanup",
     "help",
     "identity",
     "host",
@@ -1397,8 +1400,6 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
-    // The plan, then the plan's token: cleanup of what the SDK holds (#864).
-    "tooling_cleanup",
 ];
 
 /// The notice a deprecated method's replies carry (the `warning` field), for one release before it

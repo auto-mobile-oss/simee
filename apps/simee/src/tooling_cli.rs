@@ -52,13 +52,18 @@ pub enum ToolingCmd {
     /// punched in idle images), what is kept and why, and a plan token. `clean --plan-token T`
     /// runs that reviewed plan and no other, checking each item again right before it is touched,
     /// and asks first (`--yes` answers). Devices (AVDs) go only by name
-    /// (`--device`), or all at once with `--all-devices --yes-all-devices`. iOS is not built yet.
+    /// (`--device`), or all at once with `--all-devices --yes-all-devices`. `--platform ios` plans
+    /// simulator disk instead: the caches of devices that aren't running and runtimes nothing needs.
     Clean(CleanArgs),
 }
 
 /// `simee tooling clean`'s arguments.
 #[derive(clap::Args)]
 pub struct CleanArgs {
+    /// `ios`: simulator device caches (`Library/Caches` and `tmp` in each app) and runtimes nothing
+    /// needs, instead of the Android SDK. Not with `--compact` or the device flags.
+    #[arg(long)]
+    pub platform: Option<String>,
     /// Also plan holes punched in the zero runs of idle images (reads every image once).
     #[arg(long)]
     pub compact: bool,
@@ -297,9 +302,24 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
 
 /// `tooling clean`: the plan, or with `--plan-token` that plan's run.
 fn clean(a: CleanArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
-    let CleanArgs { compact, older_than_days, include_devices, plan_token, only, devices, all_devices, yes, yes_all_devices, json } = a;
+    let CleanArgs {
+        platform,
+        compact,
+        older_than_days,
+        include_devices,
+        plan_token,
+        only,
+        devices,
+        all_devices,
+        yes,
+        yes_all_devices,
+        json,
+    } = a;
     let include_devices = include_devices || !devices.is_empty() || all_devices;
     let mut params = json!({"compact": compact, "older_than_days": older_than_days, "include_devices": include_devices});
+    if let Some(p) = platform {
+        params["platform"] = json!(p);
+    }
     let Some(token) = plan_token else {
         let r = call("tooling_cleanup", params)?;
         if json {
@@ -348,7 +368,11 @@ fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
     for c in r["candidates"].as_array().into_iter().flatten() {
         let bytes = c["bytes"].as_u64().map_or(String::new(), |b| format!("  {}", size(b)));
         let device = if c["device"] == true { "  [device: by name only]" } else { "" };
-        let verb = if c["step"] == "compact" { "compact" } else { "delete " };
+        let verb = match c["step"].as_str() {
+            Some("compact") => "compact",
+            Some("clear") => "clear  ",
+            _ => "delete ",
+        };
         writeln!(out, "{verb} {}  {}{bytes}{device}  {}", text(&c["kind"]), text(&c["id"]), text(&c["reason"]))?;
     }
     for k in r["kept"].as_array().into_iter().flatten() {
@@ -1134,6 +1158,7 @@ mod tests {
     }
     fn clean_args() -> CleanArgs {
         CleanArgs {
+            platform: None,
             compact: false,
             older_than_days: None,
             include_devices: false,
@@ -1165,6 +1190,17 @@ mod tests {
         assert!(out.contains("kept    system_image  system-images;android-36;google_apis;arm64-v8a  referenced by avd pixel"), "{out}");
         assert!(out.contains("would free 2.0 MB"), "{out}");
         assert!(out.contains("plan token: 0123456789abcdef  (simee tooling clean --plan-token 0123456789abcdef"), "{out}");
+    }
+
+    #[test]
+    fn clean_for_ios_names_the_platform_and_prints_what_it_clears() {
+        let reply = json!({"plan_token": "0123456789abcdef", "reclaimable_bytes": 3_000_000, "candidates": [
+            {"step": "clear", "kind": "sim_cache", "id": "U1", "bytes": 1_000_000, "device": false, "reason": "caches"},
+            {"step": "delete", "kind": "sim_runtime", "id": "rt", "bytes": 2_000_000, "device": false, "reason": "unused"}], "kept": []});
+        let args = CleanArgs { platform: Some("ios".into()), ..clean_args() };
+        let (out, calls) = printed(ToolingCmd::Clean(args), reply);
+        assert_eq!(calls[0].1["platform"], "ios");
+        assert!(out.contains("clear   sim_cache  U1  1.0 MB") && out.contains("delete  sim_runtime  rt  2.0 MB"), "{out}");
     }
 
     #[test]

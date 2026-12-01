@@ -4265,7 +4265,7 @@ mod tests {
                 // A bundle's manifest says whose it is; with none to read, `platform` does.
                 "import" => p["platform"] = json!("ios"),
                 // The host's tools: a platform they refuse stops them before they scan this host.
-                "tooling_inventory" | "tooling_check" => p["platform"] = json!("none"),
+                "tooling_inventory" | "tooling_check" | "tooling_cleanup" => p["platform"] = json!("none"),
                 _ => {}
             }
             let result = crate::methods::call(&mut s, method, &p);
@@ -4285,6 +4285,7 @@ mod tests {
         // The host's tools (#865): files and simctl in subprocesses, never the service.
         "tooling_inventory",
         "tooling_check",
+        "tooling_cleanup",
         "admission_check",
         // The farm's ceiling: a file on the host (#207).
         "farm_ceiling",

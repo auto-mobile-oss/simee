@@ -29,6 +29,7 @@ pub mod apple;
 pub mod change;
 pub mod check;
 pub mod cleanup;
+pub mod cleanup_ios;
 pub mod policy;
 pub mod registry;
 
@@ -131,6 +132,18 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
         }
         "tooling_cleanup" => {
             let o = cleanup::options(p)?;
+            if o.ios {
+                return cleanup_ios::cleanup(
+                    &cleanup_ios::AppleView {
+                        state: &state_dir()?,
+                        inventory: Box::new(|sizes| apple::inventory(None, sizes)),
+                        delete_runtime: &apple::delete_runtime,
+                        minute: change::local_minute(),
+                        now: std::time::SystemTime::now(),
+                    },
+                    &o,
+                );
+            }
             let (view, sdk, _) = changing(s)?;
             let Some(sdk) = sdk else { return Ok(no_sdk("tooling_cleanup")) };
             let env = view.env.clone();

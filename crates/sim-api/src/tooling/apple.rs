@@ -2,8 +2,9 @@
 //! (`simctl runtime list -j`, `simctl runtime match list -j` with each installed Xcode, `simctl
 //! list devices -j` in every known device set, `xcodes list|runtimes` for the check) and hands
 //! their output to `sim_core::apple_tooling`, which does the parsing and judging (tested on every
-//! host from fixtures). macOS only: elsewhere both answer that Apple's tools need macOS. It changes
-//! nothing: a device set that doesn't exist isn't listed, since simctl would create it.
+//! host from fixtures). macOS only: elsewhere both answer that Apple's tools need macOS. They change
+//! nothing (`delete_runtime`, for `tooling_cleanup`, is the one change). A device set that doesn't
+//! exist isn't listed: simctl would create it.
 
 #[cfg(not(target_os = "macos"))]
 use serde_json::Value;
@@ -25,8 +26,14 @@ pub fn check(_offline: bool) -> Result<Value, String> {
     Err(NOT_HERE.to_owned())
 }
 
+/// `simctl runtime delete <image id>`: the one change this module makes (`tooling_cleanup`).
+#[cfg(not(target_os = "macos"))]
+pub fn delete_runtime(_image_id: &str) -> Result<(), String> {
+    Err(NOT_HERE.to_owned())
+}
+
 #[cfg(target_os = "macos")]
-pub use mac::{check, inventory};
+pub use mac::{check, delete_runtime, inventory};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -59,6 +66,15 @@ mod mac {
         };
         out["xcode_select"] = json!(select_link());
         Ok(out)
+    }
+
+    /// Deletes one runtime disk image. `image_id` is a UUID from the inventory, checked here too:
+    /// it becomes an argument of `simctl`.
+    pub fn delete_runtime(image_id: &str) -> Result<(), String> {
+        if image_id.is_empty() || !image_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+            return Err(format!("'{image_id}' isn't a runtime image identifier"));
+        }
+        simctl(&[], &["runtime", "delete", image_id]).map(|_| ())
     }
 
     pub fn check(offline: bool) -> Result<Value, String> {
