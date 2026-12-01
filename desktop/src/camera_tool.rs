@@ -581,12 +581,15 @@ impl Model {
     fn ask(&mut self, reset: Option<String>) {
         let (answered, waker, refusal) = (self.answered.clone(), self.waker.clone(), self.refusal.clone());
         let asked = std::thread::Builder::new().name("simee-camera-access".into()).spawn(move || {
+            let was_reset = reset.is_some();
             let mut why = reset.and_then(|id| reset_grant(&id).err());
             if why.is_none() {
                 why = match sim_camera::tcc::request_access() {
                     Err(e) => Some(e.to_string()),
                     // Still denied after a reset: this process read the old grant; a new one asks.
-                    Ok(sim_camera::Authorization::Denied) => {
+                    // A plain Allow the user answered Don't Allow to stays denied: the next tick
+                    // shows the denied advice (System Settings) instead.
+                    Ok(sim_camera::Authorization::Denied) if was_reset => {
                         Some("camera access is still denied: quit and reopen simee to be asked again".into())
                     }
                     Ok(_) => None,
