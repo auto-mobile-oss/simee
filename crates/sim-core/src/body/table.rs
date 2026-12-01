@@ -352,6 +352,7 @@ fn iphone(p: &Phone) -> Body {
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         finish: p.finish,
     }
 }
@@ -494,6 +495,7 @@ fn pixel(p: &Pixel) -> Body {
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         finish: p.finish,
     }
 }
@@ -649,6 +651,7 @@ fn ipad(p: &Tablet) -> Body {
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         finish: p.finish,
     }
 }
@@ -688,6 +691,7 @@ fn pixel_tablet() -> Body {
         crown: None,
         fold: None,
         extras: vec![Block::on_back(Role::Camera, c, -t / 2.0 - 0.5, 7.4, 0.1, 0.3)],
+        rings: Vec::new(),
         // Porcelain: a matte coated aluminium shell.
         finish: finish(Surface::MatteGlass, [0.66, 0.63, 0.57], Surface::MatteGlass, [0.70, 0.67, 0.61]),
     }
@@ -794,6 +798,7 @@ fn book(
         crown: None,
         fold: Some(FoldBody { panels, hinge: axis, screen_gap }),
         extras: Vec::new(),
+        rings: Vec::new(),
         finish: Finish::GRAPHITE,
     }
 }
@@ -1131,6 +1136,7 @@ fn generic_slab(g: &Spec) -> Body {
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         finish: Finish::GRAPHITE,
     }
 }

@@ -985,6 +985,57 @@ fn carplay_scene(s: &mut State) {
     show_offline_carplay(s, true);
 }
 
+/// The 3D view on from `preset`, as a headless scene starts it.
+fn view_3d(s: &mut State, preset: scene::Preset) {
+    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.view3d.view = scene::View::new(preset);
+}
+
+/// The iPhone's CarPlay display, 800x480, as a head unit in its cabin in the 3D view (#1376).
+fn carplay_3d_scene(s: &mut State) {
+    carplay_scene(s);
+    view_3d(s, scene::Preset::ThreeQuarter);
+}
+
+/// [`carplay_3d_scene`] straight at the screen: the bezel round the picture, and the cabin as the
+/// default framing shows it.
+fn carplay_3d_face_scene(s: &mut State) {
+    carplay_scene(s);
+    view_3d(s, scene::Preset::Front);
+}
+
+/// An iOS 27 runtime's CarPlay display, 720x480: its own head unit, the picture never stretched.
+fn carplay_27_3d_scene(s: &mut State) {
+    carplay_scene(s);
+    gradient(s, sim_core::carplay::IOS27_WIDTH, sim_core::carplay::HEIGHT);
+    view_3d(s, scene::Preset::Front);
+}
+
+/// A wide CarPlay display, 1920x720, in the 3D view.
+fn carplay_wide_3d_scene(s: &mut State) {
+    carplay_scene(s);
+    gradient(s, 1920, 720);
+    view_3d(s, scene::Preset::Front);
+}
+
+/// The Android Automotive head unit, 1024x768, in the 3D view.
+fn auto_3d_scene(s: &mut State) {
+    auto_scene(s);
+    view_3d(s, scene::Preset::Front);
+}
+
+/// [`auto_3d_scene`] from the default three-quarter view.
+fn auto_3d_angle_scene(s: &mut State) {
+    auto_scene(s);
+    view_3d(s, scene::Preset::ThreeQuarter);
+}
+
+/// [`carplay_3d_face_scene`] at the low level of detail: what many devices or software rendering get.
+fn carplay_3d_low_scene(s: &mut State) {
+    carplay_3d_face_scene(s);
+    s.view3d.detail = Some(sim_core::body::Detail::Low);
+}
+
 /// A headless scene's CarPlay display on (the synthetic car display) or off (the iPhone's
 /// screen it showed before).
 fn show_offline_carplay(s: &mut State, on: bool) {
@@ -2142,6 +2193,14 @@ static SCENES: &[Scene] = &[
     ("auto", auto_scene),
     ("carplay", carplay_scene),
     ("carplay-pair", scene::carplay_pair_scene),
+    // The head unit and its cabin in 3D (#1376).
+    ("carplay-3d", carplay_3d_scene),
+    ("carplay-3d-face", carplay_3d_face_scene),
+    ("carplay-3d-low", carplay_3d_low_scene),
+    ("carplay-27-3d", carplay_27_3d_scene),
+    ("carplay-wide-3d", carplay_wide_3d_scene),
+    ("android-auto-3d", auto_3d_scene),
+    ("android-auto-3d-angle", auto_3d_angle_scene),
     ("vision-pro", vision_pro_scene),
     ("android-xr", android_xr_scene),
     ("glasses", glasses_scene),

@@ -51,7 +51,7 @@ use rune::{
     Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent, col, el,
     row, text,
 };
-use sim_core::body::{self, Body, Display, Face};
+use sim_core::body::{self, Body, Detail, Display, Face};
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
@@ -79,8 +79,8 @@ pub const ON: &str = "3D view on: drag beside the device to orbit, ⇧-drag to p
 /// drawn while the display shows ([`body_for`]). Without that row the view stays flat.
 pub const CARPLAY_BODY: &str = "CarPlay-800x480";
 /// The id of the head unit that stands beside an iPhone in the `carplay-pair` scene (#506): the
-/// same row as [`CARPLAY_BODY`].
-pub const PAIR_BODY: &str = CARPLAY_BODY;
+/// [`CARPLAY_BODY`]'s unit without its cabin, which would make the phone a speck beside it.
+pub const PAIR_BODY: &str = body::PAIR_UNIT;
 /// What ⌘3 says for a device with no body: the form factors that have one ([`body::has_body`]).
 pub static NO_BODY: LazyLock<String> = LazyLock::new(|| no_body(body::has_body));
 
@@ -114,6 +114,30 @@ pub fn set_supported(on: bool) {
     SUPPORTED.store(on, Ordering::Relaxed);
 }
 
+/// Whether the compositor found it is drawing in software (a CPU adapter: Mesa's lavapipe, WARP),
+/// set when the GPU side starts. Software gets [`Detail::Low`] unless asked otherwise.
+static SOFTWARE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_software(on: bool) {
+    SOFTWARE.store(on, Ordering::Relaxed);
+}
+
+/// How finely the scene meshes its bodies: what was asked for (`SIMEE_SCENE_DETAIL=low|high`, or a
+/// scene's own), else [`Detail::Low`] when drawing in software and [`Detail::High`] on a GPU. A
+/// car interior is a hundred parts: a GPU draws them at 60 fps, a CPU does not.
+pub fn detail(s: &State) -> Detail {
+    s.view3d.detail.unwrap_or(if SOFTWARE.load(Ordering::Relaxed) { Detail::Low } else { Detail::High })
+}
+
+/// `SIMEE_SCENE_DETAIL`: `low` or `high`; anything else leaves it to the renderer.
+pub fn parse_detail(v: Option<&str>) -> Option<Detail> {
+    match v?.trim().to_ascii_lowercase().as_str() {
+        "low" => Some(Detail::Low),
+        "high" => Some(Detail::High),
+        _ => None,
+    }
+}
+
 /// The 3D view's switch, and the view itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Toggle {
@@ -125,6 +149,8 @@ pub struct Toggle {
     pub preset: Preset,
     /// The camera and the device's turn, kept while the view is off.
     pub view: View,
+    /// How finely bodies are meshed, when asked for (`SIMEE_SCENE_DETAIL`); else [`detail`] chooses.
+    pub detail: Option<Detail>,
 }
 
 impl Toggle {
@@ -132,14 +158,16 @@ impl Toggle {
     pub fn from_env(view: Option<&str>, camera: Option<&str>, supported: bool) -> (Toggle, Option<String>) {
         let asked = view.is_some_and(|v| v.trim().eq_ignore_ascii_case("3d"));
         let preset = Preset::parse(camera);
-        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset) };
+        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None };
         (t, (asked && !supported).then(|| UNAVAILABLE.to_string()))
     }
 
     /// The process's own settings.
     pub fn from_process() -> (Toggle, Option<String>) {
         let var = |k| std::env::var(k).ok();
-        Toggle::from_env(var("SIMEE_VIEW").as_deref(), var("SIMEE_SCENE_CAMERA").as_deref(), SUPPORTED.load(Ordering::Relaxed))
+        let (toggle, status) =
+            Toggle::from_env(var("SIMEE_VIEW").as_deref(), var("SIMEE_SCENE_CAMERA").as_deref(), SUPPORTED.load(Ordering::Relaxed));
+        (Toggle { detail: parse_detail(var("SIMEE_SCENE_DETAIL").as_deref()), ..toggle }, status)
     }
 
     /// ⌘3: turns it on or off, or says why it can't.
@@ -376,6 +404,13 @@ impl View {
     }
 }
 
+/// The head unit round an iPhone's CarPlay display of `size` pixels: the row for that size, or a
+/// head unit built for it (an iOS 27 runtime's 720x480 is not the 800x480 row's screen: drawn on
+/// it, the picture would stretch). A size no body fits (zero pixels) gets the standard unit.
+fn carplay_body(size: (u32, u32)) -> Option<Arc<Body>> {
+    body::for_carplay(size).or_else(|| body::get(CARPLAY_BODY))
+}
+
 /// The selected device's body: the table's row for its device type (an Apple identifier, an
 /// AVD's `hw.device.name`) when it has one, else a generic body for its screen. An Android
 /// device not running here gets the reference screen of its system image (AI glasses' own). While
@@ -384,7 +419,7 @@ impl View {
 pub fn body_for(s: &State) -> Option<Arc<Body>> {
     let d = s.selected_info()?;
     if s.carplay_shown() {
-        return body::get(CARPLAY_BODY);
+        return carplay_body(s.screen_size());
     }
     match d.platform {
         Platform::Ios => body::get(&d.device_type_id).or_else(|| body::for_profile(&d.kind()?.profile())),
@@ -633,7 +668,7 @@ fn mate(s: &State) -> Option<Mate> {
     active(s)?;
     let body = body::get(c.body)?;
     let placement = place(&body, c.size, Rotation::Deg0)?;
-    Some(Mate::new(body, placement, aspect(c.size)))
+    Some(Mate::new(body, placement, aspect(c.size), detail(s)))
 }
 
 /// The flat screen inside a slot at `rect` (`[x, y, w, h]`, device pixels) with `scale` device
@@ -1376,7 +1411,7 @@ mod tests {
         let still = |p| View::new(p);
         assert_eq!(
             Toggle::from_env(None, None, true),
-            (Toggle { on: false, supported: true, preset: Preset::ThreeQuarter, view: still(Preset::ThreeQuarter) }, None)
+            (Toggle { on: false, supported: true, preset: Preset::ThreeQuarter, view: still(Preset::ThreeQuarter), detail: None }, None)
         );
         assert!(Toggle::from_env(Some("3d"), None, true).0.on);
         assert!(Toggle::from_env(Some("3D"), Some("side"), true).0.on);
