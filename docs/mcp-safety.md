@@ -155,7 +155,9 @@ How `devices` is applied:
   sim-api boots them; a `link` argument doesn't choose which link (and `boot` refuses it, below).
 - A client under a policy (a device list or `--read-only`) may send a tool only the arguments it
   lists, plus `set`, `confirm`, and paging's `limit` and `cursor`; any other is refused, since it
-  could steer the check without steering the call.
+  could steer the check without steering the call. `platform` is one of them: a device tool takes
+  it to pick between an iOS device and an AVD of the same name, and the check resolves `device`
+  (and the links of a `boot` with `companions`) with the same `platform` the call carries.
 - The check is in the backend every tool, resource and subscription reads through, so
   `simee://devices/...` resources and change notifications hide a device the same way `devices` does.
 - A long list a client pages through (`processes`, `logs`, `connections`, `devices_usage`) is

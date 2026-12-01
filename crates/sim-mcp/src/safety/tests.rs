@@ -568,3 +568,48 @@ fn installing_or_removing_a_ca_is_confirmed() {
         assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
     }
 }
+
+/// An iOS device and an AVD both named `x`, as `info` answers by `platform`; the iOS device is
+/// linked to a watch the AVD has no counterpart of.
+struct SameName;
+
+impl Backend for SameName {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        match method {
+            "links" => Ok(json!([{"id": "PAIR", "members": [
+                {"device": "IOS-X", "name": "x", "running": false},
+                {"device": "IOS-WATCH", "name": "watch", "running": false},
+            ]}])),
+            "info" => {
+                let udid = if params["platform"] == "ios" { "IOS-X" } else { "AVD-X" };
+                Ok(json!({"device": {"udid": udid, "name": "x", "state": "Shutdown"}}))
+            }
+            other => Err(format!("unexpected {other}")),
+        }
+    }
+}
+
+#[test]
+fn a_policy_judges_the_device_the_platform_picks_when_an_ios_device_and_an_avd_share_a_name() {
+    let guard = |devices: &str| {
+        let policy = Policy::parse(&format!(r#"{{"default": {{"devices": [{devices}]}}}}"#)).expect("policy");
+        Arc::new(Safety::new(policy, None)).guard(Arc::new(SameName), "agent")
+    };
+    // `platform` reaches the check: the same `device` is IOS-X or AVD-X by it.
+    let only_avd = guard(r#""AVD-X""#);
+    let refused = only_avd.call("boot", &json!({"device": "x", "platform": "ios"})).expect_err("the iOS device isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("IOS-X"), "{refused}");
+    assert_eq!(only_avd.call("boot", &json!({"device": "x", "platform": "android"})), Err("unexpected boot".into()), "the AVD is");
+    // The companions are the picked device's links: the iOS device's watch is unlisted, the AVD has none.
+    let both = guard(r#""AVD-X", "IOS-X""#);
+    let refused = both.call("boot", &json!({"device": "x", "platform": "ios", "companions": true})).expect_err("the watch isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("IOS-WATCH"), "{refused}");
+    assert_eq!(
+        both.call("boot", &json!({"device": "x", "platform": "android", "companions": true})),
+        Err("unexpected boot".into()),
+        "the AVD's links are read, and it has none"
+    );
+    // A device tool's schema lists `platform`, so a guarded client may send it.
+    assert_eq!(tools::unknown_arguments("boot", &json!({"device": "x", "platform": "ios"})), None);
+    assert_eq!(tools::unknown_arguments("shutdown", &json!({"device": "x", "platform": "ios"})), None);
+}
