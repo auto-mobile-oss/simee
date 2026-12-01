@@ -971,8 +971,7 @@ fn main() -> Result<()> {
     transport.verbose = cli.verbose || flag("SIMEE_VERBOSE");
     transport.require = flag("SIMEE_REQUIRE_SERVER");
     transport.set = set;
-    let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
-    let ran = run(cli.command, &mut transport, &mut stdout.lock(), &mut stderr.lock());
+    let ran = with_std_streams(|out, err| run(cli.command, &mut transport, out, err));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
     match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
         Err(Ok(exit)) => {
@@ -982,6 +981,14 @@ fn main() -> Result<()> {
         Err(Err(e)) => Err(e),
         Ok(()) => Ok(()),
     }
+}
+
+/// Runs `f` with the process's stdout and stderr, locked per write. A command must never hold
+/// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
+/// threads that print too (`xcode_host::probe`'s note), and block forever on a lock the main thread
+/// keeps while it waits for them (#1276).
+fn with_std_streams<R>(f: impl FnOnce(&mut dyn Write, &mut dyn Write) -> R) -> R {
+    f(&mut std::io::stdout(), &mut std::io::stderr())
 }
 
 /// `simee mcp` on SIGINT or SIGTERM: the servers stop taking tool calls (each is answered
@@ -2330,6 +2337,24 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    /// #1276: a worker thread writing to stderr while the command runs must not wait on the main
+    /// thread. Written through `Stderr` directly: `eprintln!` is captured by the test harness.
+    #[test]
+    fn worker_can_write_stderr_while_command_runs() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            super::with_std_streams(|_, _| {
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = std::io::Write::write_all(&mut std::io::stderr(), b"");
+                    let _ = done_tx.send(());
+                });
+                let _ = tx.send(done_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok());
+            });
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).expect("test finished"), "worker blocked on stderr");
+    }
+
     use super::*;
 
     #[test]
