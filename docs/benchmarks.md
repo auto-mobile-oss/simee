@@ -653,7 +653,7 @@ scripts/bench/cloud-host.sh            # host-profile.sh, soft-host.sh --build-q
 Start it as one background command and leave the VM alone until it exits: the agent's own work is
 the load the quiet-host gate refuses.
 
-| Fingerprint (`scripts/bench/host-profile.sh`) | Claude Code cloud session | Hive worker |
+| Fingerprint (`scripts/bench/host-profile.sh`) | Claude Code cloud session | Hive worker (by hand) |
 | --- | --- | --- |
 | Date, simee | 2026-11-30, f9a5f75 and f79ff0c | 2026-11-28, 9f53227 |
 | CPU | 4 vCPUs, Intel Xeon at 2.3 GHz (`avx512f`; no `vmx`/`svm`) | 4 vCPUs, Intel Xeon at 2.4 GHz (`avx512f`; no `vmx`/`svm`) |
@@ -662,8 +662,12 @@ the load the quiet-host gate refuses.
 | Disk | 270.6 GB virtio-blk, ext4, 64 GB free | 10.5 GB virtio-blk, ext4, 4.2 GB free |
 | `/dev/kvm`, GPU | absent; software rendering only | absent; software rendering only |
 | Container backend (#210) | overlayfs, user namespaces, memfd; no binder, cgroup v1: can't run | cgroup v2, overlayfs, user namespaces; no binder: can't run |
-| Network | the pinned QEMU tarball (141.8 MB, SHA-256 checked): 33.9 and 93.6 MB/s in two runs | image and platform-tools in 82 s |
-| Session length | 1 h 51 min of benchmarks in two runs, not stopped; the limit is not known | 1 h 43 min, not stopped; the limit is not known |
+
+The Claude column is `host-profile.sh`'s output from the `cloud-host.sh` runs. The Hive column
+was read by hand on 2026-11-28, before the script existed, so it carries no host record. Network
+speed and session length are not rows here: a single download is not a gated measure, and neither
+number is quoted anywhere (they are in [research/cloud-hosts.md](research/cloud-hosts.md), marked
+unpublishable).
 
 **No software-mode number from either host is publishable yet.** The Claude session ran the
 script twice (3 rounds, then 5), both under the quiet gate with the agent idle, and

@@ -130,7 +130,7 @@ the ends of the runs.
 | GPU | no render node, no PCI GPU, no Vulkan ICD: software rendering only |
 | Container backend (#210) | overlayfs, user namespaces and memfd present; cgroup v1, no binderfs, no `/dev/binder*`: the backend can't run |
 | Steal | 0.24 to 0.39% of CPU time over a run; up to 0.57% during a warm boot |
-| Network | the pinned QEMU 11.1.3 tarball (141.8 MB, SHA-256 matched): 4.19 s (33.9 MB/s), then 1.51 s (93.6 MB/s); image and platform-tools in 23.0 s. Outbound HTTPS goes through the session's proxy |
+| Network (single downloads, ungated, **not publishable**) | the pinned QEMU 11.1.3 tarball (141.8 MB, SHA-256 matched): 4.19 s (33.9 MB/s), then 1.51 s (93.6 MB/s); image and platform-tools in 23.0 s. Outbound HTTPS goes through the session's proxy |
 | Session | 1 h 51 min of benchmarks, not stopped. The VM's uptime was 181 s when the first run began, though the session had been working for several minutes: uptime is not the session's age here |
 
 Software-mode results, the 5-round run (the 3-round run's medians are in parentheses after the

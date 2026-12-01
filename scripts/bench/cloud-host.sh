@@ -30,7 +30,10 @@
 # The VM's load is the agent's own: start this as one background command and do nothing else in
 # the VM until it exits. Each benchmark waits for the quiet-host gate (scripts/bench/quiet.sh)
 # before every phase and exits 4 when the host stays busy; this script then stops and exits 4.
-# It exits 1 when a result is not publishable (docs/research/bench-protocol.md), else 0.
+# It exits 1 when a result is not publishable (docs/research/bench-protocol.md), 3 when soft-host.sh
+# skips (it says why; nothing was measured), soft-host.sh's or encode-linux.sh's own code when one
+# fails (2: usage or a build, boot or provisioning error), else 0. The Network row of summary.md is
+# one ungated download: it says the host reaches the network, and is not a publishable number.
 # A full run (3 rounds) takes about two hours on 4 vCPUs and needs about 20 GB free.
 set -uo pipefail
 dir=$(cd "$(dirname "$0")" && pwd)
@@ -157,6 +160,13 @@ log "soft-host: ${soft_cmd[*]}"
 rc_soft=${PIPESTATUS[0]}
 if [ "$rc_soft" = 4 ]; then
   log "soft-host.sh refused: the host stayed busy (exit 4)"
+elif [ "$rc_soft" = 3 ]; then
+  log "soft-host.sh SKIPPED (exit 3): it could not run on this host; see its output above"
+elif [ "$rc_soft" != 0 ] && [ "$rc_soft" != 1 ]; then
+  log "soft-host.sh FAILED (exit $rc_soft); see its output above"
+fi
+if [ "$rc_soft" = 4 ]; then
+  :
 elif [ "$skip_encode" = 0 ]; then
   log "encode: ${enc_cmd[*]}"
   "${enc_cmd[@]}" | tee "$run/encode-linux.out"
@@ -216,7 +226,7 @@ rows = [
     ('GPU', 'software only' if g('gpu', 'software_only') else json.dumps(g('gpu'))),
     ('Container backend (#210)', ', '.join(f"{k} {'yes' if v else 'no'}" for k, v in cont.items())),
     ('Steal', f"{g('steal', 'since_boot', 'steal_pct')}% since boot, {g('steal', 'window', 'steal_pct')}% over {g('steal', 'window_s')} s"),
-    ('Network', f"{net.get('mb')} MB (QEMU {qver}) in {net.get('seconds')} s, {net.get('mb_per_s')} MB/s, SHA-256 {'matched' if net['sha256_ok'] else 'did not match'}" if 'seconds' in net else f"failed: {net.get('error')}"),
+    ('Network (one ungated download, not publishable)', f"{net.get('mb')} MB (QEMU {qver}) in {net.get('seconds')} s, {net.get('mb_per_s')} MB/s, SHA-256 {'matched' if net['sha256_ok'] else 'did not match'}" if 'seconds' in net else f"failed: {net.get('error')}"),
     ('Session', f"host up {int(up0)} s at the start, {int(up1)} s at the end; this run took {int(t1) - int(t0)} s"),
 ]
 lines = [f'# simee on a cloud agent host: {kind}', '', '| | |', '| --- | --- |']
@@ -231,6 +241,13 @@ lines += ['', '## Publishable (summarize.py check)', '', '```text', verdict, '``
 open(os.path.join(run, 'summary.md'), 'w').write('\n'.join(lines))
 PY
 log "summary: $run/summary.md"
-[ "$rc_soft" = 4 ] || [ "${rc_enc:-0}" = 4 ] && exit 4
+if [ "$rc_soft" = 4 ] || [ "${rc_enc:-0}" = 4 ]; then exit 4; fi
+# A skipped (3) or failed (2, ...) benchmark is not a clean run, whatever the other one wrote.
+if [ "$rc_soft" = 3 ]; then
+  log "exit 3: soft-host.sh skipped, no software-mode result"
+  exit 3
+fi
+if [ "$rc_soft" != 0 ] && [ "$rc_soft" != 1 ]; then exit "$rc_soft"; fi
+if [ -n "$rc_enc" ] && [ "$rc_enc" != 0 ] && [ "$rc_enc" != 1 ]; then exit "$rc_enc"; fi
 [ "$rc_check" = 0 ] || exit 1
 exit 0
