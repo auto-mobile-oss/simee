@@ -176,6 +176,7 @@ fn status(s: &mut Session) -> Result<Value, String> {
         "queue": queue,
         "headroom": headroom,
         "dir": farm.as_ref().map(|f| f.dir().display().to_string()),
+        "recordings": crate::record::host_usage(),
     }))
 }
 

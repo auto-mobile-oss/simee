@@ -663,6 +663,9 @@ enum Cmd {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
+    /// Drains the host's transcode queue in this process (what a foreground `record start` starts, detached, when it stops).
+    #[command(hide = true)]
+    TranscodeWorker,
     /// Serve the JSON-lines API on a unix socket, or a named pipe on Windows (default `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock` or `\\.\pipe\simee-<sid>`).
     Serve {
         #[arg(long)]
@@ -907,6 +910,10 @@ fn main() -> Result<()> {
             let code = sim_api::serve(&path)?;
             std::process::exit(code);
         }
+        Cmd::TranscodeWorker => {
+            let code = sim_api::run_transcode_worker().map_err(anyhow::Error::msg)?;
+            std::process::exit(code);
+        }
         Cmd::McpAudit(audit) => {
             audit.run(&mut std::io::stdout().lock())?;
             return Ok(());
@@ -1089,6 +1096,15 @@ impl Transport {
         result.map_err(anyhow::Error::msg)
     }
 
+    /// [`Transport::call`] that always goes to the server (after `connected` said one answers).
+    fn call_server(&mut self, method: &str, params: Value) -> Result<Value> {
+        let params = with_set(params, self.set.as_deref());
+        let Some(client) = self.server.as_mut() else { anyhow::bail!("no server answered") };
+        let result = client.call(method, &params);
+        warn_deprecated(method);
+        result.map_err(anyhow::Error::msg)
+    }
+
     fn call_binary(&mut self, method: &str, params: Value) -> Result<(Value, Option<Vec<u8>>)> {
         self.route(method, params, true)
     }
@@ -1186,6 +1202,14 @@ impl record_cli::Api for RecordApi<'_> {
 
     fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
         self.0.call_here(method, params)
+    }
+
+    fn call_server(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.0.call_server(method, params)
+    }
+
+    fn transcode_worker(&mut self) -> Result<bool> {
+        Ok(sim_api::spawn_transcode_worker(&std::env::current_exe()?)?)
     }
 
     fn server(&mut self) -> Result<()> {
@@ -1719,7 +1743,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
-        Cmd::Serve { .. } | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) => {
+        Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) => {
             anyhow::bail!("`serve`, `call`, `mcp` and `mcp-audit` don't run through a transport")
         }
         Cmd::Exec { device, env, program, args } => {

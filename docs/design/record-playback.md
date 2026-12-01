@@ -570,8 +570,9 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
   `lease_token`; **only `record_status {id, lease_token}` renews it** (`record_status {device}` and any
   call without the token read and never renew; see Ownership), so a client that crashed does not record
   forever and a poller cannot keep a take alive. A recording with `lease_s: 0`
-  (the desktop's button, the CLI's foreground `simee record`) has no lease and ends on `record_stop`
-  or the process's exit. A ring has no lease; it runs until `record_ring {seconds: 0}` or its owner exits.
+  (the desktop's button) has no lease and ends on `record_stop` or the process's exit. The CLI's
+  foreground `simee record start` takes a 30 s lease and renews it every 10 s, so when another
+  process owns the device and the take runs there, a killed CLI leaves it for 30 s at most. A ring has no lease; it runs until `record_ring {seconds: 0}` or its owner exits.
 - **What `device` addresses.** A device can have a ring and any number of takes at once. Takes are
   addressed by **`id`** (`record_stop`, `record_status {id}`); the ring by **`device`**
   (`record_ring`, `record_save`); `record_status {device}` and `record_mark {device}` cover both.

@@ -20,7 +20,7 @@ use super::tests::CountingMedia;
 use super::*;
 
 struct Rig {
-    rec: Recorders,
+    rec: Arc<Recorders>,
     root: PathBuf,
 }
 
@@ -40,6 +40,7 @@ impl Rig {
             Arc::new(crate::stream::SystemClock),
             Arc::new(CountingMedia::default()),
             Arc::new(Hubs::new()),
+            Arc::new(|_, _| Err("no device".into())),
         );
         Rig { rec, root }
     }
@@ -438,8 +439,8 @@ fn frame_at(rig: &Rig, id: &str, t_ns: u64) -> Shown {
 }
 
 fn video_rig(base_ns: u64) -> (Rig, String) {
-    let mut rig = Rig::new();
-    rig.rec.decode = fake_decode;
+    let rig = Rig::new();
+    *rig.rec.decode.lock().unwrap() = fake_decode;
     let id = video_fixture(&rig, base_ns);
     (rig, id)
 }
@@ -502,8 +503,8 @@ fn the_frame_can_be_shrunk_like_a_screenshot() {
 
 #[test]
 fn a_decoder_this_host_lacks_answers_unsupported() {
-    let mut rig = Rig::new();
-    rig.rec.decode = |init, aus, keep| {
+    let rig = Rig::new();
+    *rig.rec.decode.lock().unwrap() = |init, aus, keep| {
         super::frame::decode_with_ffmpeg(&sim_core::ffmpeg::Status::Missing { why: "ffmpeg isn't installed".into() }, init, aus, keep)
     };
     let id = video_fixture(&rig, 0);
@@ -689,9 +690,10 @@ mod real {
     #[test]
     fn ffmpeg_decodes_the_segments_too() {
         let Some(report) = ffmpeg_or_skip() else { return };
-        let mut rig = Rig::new();
+        let rig = Rig::new();
         let (id, _) = clip(&rig, &report.path);
-        rig.rec.decode = |init, aus, keep| super::super::frame::decode_with_ffmpeg(&sim_core::ffmpeg::status(), init, aus, keep);
+        *rig.rec.decode.lock().unwrap() =
+            |init, aus, keep| super::super::frame::decode_with_ffmpeg(&sim_core::ffmpeg::status(), init, aus, keep);
         // A GOP of five, the last two kept: stepping back to 13 then needs no second decode.
         let (n, t, source) = shot(&rig, &id, time_of(14) + 5);
         assert_eq!((n, t, source.as_str()), (14, time_of(14), "segments"));

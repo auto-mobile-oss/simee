@@ -58,8 +58,13 @@ pub const IN_CALLER: &[&str] = &[
 ];
 
 /// Whether a client may send `method` to a server whose identity matches its own.
+///
+/// The recorder's methods (`crate::record::OWNER_ROUTED`) are not in [`IN_CALLER`] and still never
+/// use this handshake: a device has one recorder owner process, found through its
+/// `recordings/<device>/owner.lock`, and a call runs there (locally when the caller is it, on its
+/// `owner.sock` otherwise). A matching server is just one process that may be the owner.
 pub fn forwards(method: &str) -> bool {
-    !IN_CALLER.contains(&method)
+    !IN_CALLER.contains(&method) && !crate::record::OWNER_ROUTED.contains(&method)
 }
 
 /// The environment variables a method's result can depend on, besides every `ANDROID_*`, `EMU_*`
@@ -346,6 +351,28 @@ mod tests {
         for m in ["identity", "devices", "tap", "screenshot", "launch", "exec", "create", "shutdown"] {
             assert!(forwards(m), "{m}");
         }
+    }
+
+    #[test]
+    fn the_recorders_methods_never_use_the_server_handshake_and_are_not_in_caller() {
+        // They resolve the device's owner through its lock (`record::OWNER_ROUTED`), whichever
+        // process that is: forwarding them to "a matching server" would start a second recorder.
+        assert_eq!(
+            crate::record::OWNER_ROUTED,
+            ["record_start", "record_stop", "record_status", "record_mark", "recording_delete"],
+            "the owner's methods are pinned"
+        );
+        for m in crate::record::OWNER_ROUTED {
+            assert!(METHODS.iter().any(|(name, ..)| *name == m), "`{m}` is a method");
+            assert!(!forwards(m), "`{m}` resolves its owner, not a server");
+            assert!(!IN_CALLER.contains(&m), "`{m}` is not run in the caller either");
+        }
+        // The file-reading ones stay in the caller's hands: any matching server answers them the same.
+        for m in ["recordings", "recording"] {
+            assert!(forwards(m), "{m}");
+        }
+        // The owner's internal call is not a method at all.
+        assert!(!METHODS.iter().any(|(name, ..)| *name == crate::record::FEED));
     }
 
     #[test]

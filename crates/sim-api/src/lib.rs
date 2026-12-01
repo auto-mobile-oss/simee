@@ -441,6 +441,35 @@ impl Threads {
     }
 }
 
+/// The startup scan of a long-lived front end (`simee serve`, the desktop): recordings waiting for
+/// the transcode (`segments`, or `transcoding` from a crash; never `transcode_off`) get a worker
+/// thread when no process holds the host's `recordings/transcode.lock`. Doesn't wait.
+pub fn record_startup_scan() {
+    record::startup_scan();
+}
+
+/// Gives a line this process saw (`track`: `events`) to whoever records `device`: this process's
+/// recorders, or the owner's in another process (`record_feed`, through a bounded queue that never
+/// makes the caller wait; a full one drops its oldest line and the recording says `gap:<track>`).
+/// `line` is the line's object without `t`; `mono_ns` is when it happened on the host's monotonic
+/// clock (`sim_hostclock::mono_ns`), which each recording maps to its own time. Whether anyone
+/// records the device.
+pub fn feed_recording(device: &str, track: &str, mono_ns: u64, line: Value) -> bool {
+    record::feed_line(device, track, mono_ns, line)
+}
+
+/// `simee transcode-worker` (hidden): drains the host's transcode queue in this process.
+pub fn run_transcode_worker() -> Result<i32, String> {
+    record::run_transcode_worker()
+}
+
+/// Starts `exe transcode-worker` detached, at background priority, when recordings wait and no
+/// worker holds the lock: what the foreground `simee record start` does after it stops its take.
+/// Whether a worker was started.
+pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
+    record::spawn_transcode_worker(exe)
+}
+
 /// Stops every running stream, each sending its WHIP DELETE, and every recording, finishing its
 /// files: call it before the process exits.
 pub fn stop_streams() {
@@ -468,6 +497,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
     tooling::check::start_daily();
     perf::start_sampler();
+    record::startup_scan();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
 }
 

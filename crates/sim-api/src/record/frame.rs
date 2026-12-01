@@ -21,7 +21,7 @@ use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -292,9 +292,10 @@ impl Cache {
     }
 }
 
-fn cache() -> std::sync::MutexGuard<'static, Cache> {
-    static CACHE: Mutex<Cache> = Mutex::new(Cache { frames: VecDeque::new() });
-    CACHE.lock().unwrap_or_else(|p| p.into_inner())
+impl Recorders {
+    fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
+        self.frames.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 impl Recorders {
@@ -343,7 +344,7 @@ impl Recorders {
         // The last sample at or before the time; an earlier time shows the first.
         let target = (0..segment.samples.len()).rev().find(|&i| time(i) <= t_ns).unwrap_or(0);
         let shown = time(target);
-        if let Some(frame) = cache().get(id, shown) {
+        if let Some(frame) = self.cache().get(id, shown) {
             return Ok((frame, shown));
         }
         let key = (0..=target).rev().find(|&i| segment.samples[i].keyframe).unwrap_or(0);
@@ -351,7 +352,8 @@ impl Recorders {
             .map(|i| fmp4_read::access_unit(&init, &media, &segment.samples[i]).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
         let keep = aus.len().min(CACHE_FRAMES);
-        let mut frames = (self.decode)(&init, &aus, keep)?;
+        let decode = *self.decode.lock().unwrap_or_else(|p| p.into_inner());
+        let mut frames = decode(&init, &aus, keep)?;
         if frames.len() != keep {
             return Err(format!("the decoder gave {} frames for {keep} asked", frames.len()));
         }
@@ -360,7 +362,7 @@ impl Recorders {
             shared.push(Arc::new(f));
         }
         shared.reverse();
-        let mut cache = cache();
+        let mut cache = self.cache();
         for (n, frame) in shared.iter().enumerate() {
             cache.put(id, time(target + 1 - keep + n), frame.clone());
         }
@@ -375,7 +377,7 @@ impl Recorders {
         let (frame, shown_pts) = webm_frame(&(self.ffmpeg)(), file, &info, pts)?;
         let shown = webm::recording_time(shown_pts, video.offset_ns);
         let frame = Arc::new(frame);
-        cache().put(id, shown, frame.clone());
+        self.cache().put(id, shown, frame.clone());
         Ok((frame, shown))
     }
 }

@@ -13,8 +13,9 @@
 //! doesn't wait forever and doesn't count against the backlog. The WebM and its directory entry
 //! are fsynced before the manifest says `webm`, and `video/` goes only after that.
 //!
-//! The host lock is [`host_lock`]: #1064 owns it (and the startup scan and the detached worker);
-//! this is a placeholder with the same name and shape, an exclusive `recordings/transcode.lock`.
+//! The host lock is [`host_lock`] (`recordings/transcode.lock`, [`sim_core::recording::queue`]);
+//! who starts a worker (the startup scan, the detached child of the foreground `simee record
+//! start`) is `record/worker.rs`.
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use sim_core::ffmpeg::{self, Report};
 use sim_core::hostfs::CommandExt;
+use sim_core::recording::queue::{self, TranscodeLock};
 use sim_core::recording::{Manifest, RecordingStore, Transcode, VideoState};
 use sim_core::webm;
 
@@ -75,15 +77,9 @@ impl Preset {
 }
 
 /// Takes the host's transcode lock, or `None` when another process holds it (it runs the queue).
-/// Released when the file is dropped, or by the kernel if the process dies.
-pub(crate) fn host_lock(root: &Path) -> io::Result<Option<File>> {
-    fs::create_dir_all(root)?;
-    let file = sim_core::perf::private_file().write(true).create(true).truncate(false).open(root.join(LOCK))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(e)) => Err(e),
-    }
+/// Released when it is dropped, or by the kernel if the process dies.
+pub(crate) fn host_lock(root: &Path) -> io::Result<Option<TranscodeLock>> {
+    queue::try_transcode_lock(&RecordingStore::new(root))
 }
 
 static HOST_LOAD: AtomicUsize = AtomicUsize::new(0);
@@ -228,17 +224,16 @@ pub(crate) fn progress_of(id: &str) -> Option<f64> {
     progress_map().get(id).copied()
 }
 
-/// Bytes of segments waiting for a transcode (#1064 refuses new takes over its ceiling with it).
-#[allow(dead_code, reason = "the backlog ceiling is #1064's; this is its input")]
+/// Bytes of video waiting for a transcode. The backlog ceiling counts whole directories
+/// (`queue::backlog`), so this is for the tests that say what is queued.
+#[allow(dead_code, reason = "read by this module's tests")]
 pub(crate) fn pending_bytes(store: &RecordingStore) -> io::Result<u64> {
     Ok(store.list(None)?.iter().filter(|m| is_pending(m)).filter_map(|m| m.video.as_ref()).map(|v| v.bytes).sum())
 }
 
 /// Whether the manifest is in the queue.
 pub(crate) fn is_pending(m: &Manifest) -> bool {
-    !m.state.is_live()
-        && !m.transcode_off
-        && m.video.as_ref().is_some_and(|v| matches!(v.state, VideoState::Segments | VideoState::Transcoding))
+    queue::is_pending(m)
 }
 
 /// How a job ended.

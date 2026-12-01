@@ -99,6 +99,9 @@ pub(super) struct Take {
     /// Tests: the next tick fails as a full disk would.
     #[cfg(test)]
     pub fail_tick: AtomicBool,
+    /// Tests: the final segment fails to seal.
+    #[cfg(test)]
+    pub fail_seal: AtomicBool,
     /// The lock that says a process is writing this recording: held while the take runs, and released
     /// by the kernel if the process dies, which is how another one tells a crash from a live owner.
     live: Mutex<Option<std::fs::File>>,
@@ -155,6 +158,8 @@ impl Take {
             stop: AtomicBool::new(false),
             #[cfg(test)]
             fail_tick: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_seal: AtomicBool::new(false),
             live: Mutex::new(setup.live),
             progress: Mutex::default(),
             events: Mutex::new(setup.events),
@@ -246,6 +251,27 @@ impl Take {
         Ok(t)
     }
 
+    /// Appends a line a process fed (`record_feed`) to `track` at the recording's time for
+    /// `mono_ns`: `{"t": …}` first, then `body`'s fields.
+    pub fn feed(&self, track: &str, mono_ns: u64, body: &serde_json::Value) -> Result<(), String> {
+        if track != "events" {
+            return Err(format!("track `{track}` isn't fed to recordings: `events` is"));
+        }
+        let t = i64::try_from(mono_ns.saturating_sub(self.origin_mono_ns)).unwrap_or(i64::MAX);
+        let rest = serde_json::to_string(body).map_err(|e| e.to_string())?;
+        // `t` must be the line's first key: the track's index reads it without parsing the rest.
+        let line = match rest.strip_prefix('{').filter(|r| r.len() > 1) {
+            Some(fields) => format!("{{\"t\":{t},{fields}"),
+            None => format!("{{\"t\":{t}}}"),
+        };
+        let mut sink = self.events();
+        sink.append(t, line.as_bytes());
+        match sink.error() {
+            Some(e) => Err(format!("events.jsonl: {e}")),
+            None => Ok(()),
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut sim_core::recording::Manifest)) -> Result<(), String> {
         self.store.update(&self.device, &self.id, change).map_err(|e| format!("manifest: {e}"))
     }
@@ -264,10 +290,12 @@ impl Take {
             let _ = ready.send(Err(why));
         }
         drop(sub);
-        self.progress().ended = true;
+        // The lock goes before `ended` says so: whoever sees the take over finds no holder.
         *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.progress().ended = true;
         // After the live lock: the worker skips a recording someone is still writing.
-        if self.transcode_worker && self.preset != Preset::Off {
+        // A short-lived process (the foreground CLI) can't finish a job: it hands it to a detached worker.
+        if self.transcode_worker && self.preset != Preset::Off && crate::holds_across_calls() {
             crate::transcode::kick(self.store.root().to_owned());
         }
     }
@@ -437,7 +465,11 @@ impl Take {
         let mut tail = None;
         if let Some(mut seg) = segmenter {
             let end = seg.last_t_ns().map_or(seg.end_ns, |t| seg.final_end(t));
-            match seg.seal(end) {
+            #[cfg(test)]
+            let sealed = if self.fail_seal.load(Ordering::SeqCst) { Err("injected seal failure".to_owned()) } else { seg.seal(end) };
+            #[cfg(not(test))]
+            let sealed = seg.seal(end);
+            match sealed {
                 Ok(lines) if !lines.is_empty() => {
                     result = self.sealed(&seg);
                     tail = Some(seg.end_ns);
@@ -445,6 +477,11 @@ impl Take {
                 Ok(_) => {}
                 Err(e) => result = Err(e),
             }
+        }
+        // A final segment that didn't land (a full disk) ends the take `partial`, saying why.
+        if let Err(e) = &result {
+            self.warn(format!("error: {e}"));
+            self.progress().error.get_or_insert_with(|| e.clone());
         }
         let count = {
             let mut sink = self.events();
