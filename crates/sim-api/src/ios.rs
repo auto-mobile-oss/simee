@@ -1674,11 +1674,23 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
     let (method, params) = (method.to_owned(), p.clone());
-    let result = INPUT.run(&udid.clone(), move |input| {
+    let extra = input_allowance(p);
+    let result = INPUT.run_within(&udid.clone(), extra, move |input| {
         input.on_set(set, open);
         sim_coresim::autoreleasepool(|| input_method(input, &udid, &method, &params))
     })?;
     result.map_err(|e| as_typed(e, p))
+}
+
+/// How long an input call may legitimately take beyond the worker's reply timeout: every `*_ms`
+/// parameter (`hold_ms`, `duration_ms`, `clipboard_settle_ms`, ...) it names, and a pause per
+/// character of `text`. `hold_ms` and `duration_ms` have no upper bound, so the wait follows them.
+fn input_allowance(p: &Value) -> Duration {
+    let ms: u64 = p
+        .as_object()
+        .map_or(0, |o| o.iter().filter(|(k, _)| k.ends_with("_ms")).filter_map(|(_, v)| v.as_u64()).fold(0, u64::saturating_add));
+    let typed = str_param(p, "text").map_or(0, |t| t.chars().count() as u64 * 50);
+    Duration::from_millis(ms.saturating_add(typed))
 }
 
 fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
@@ -5352,6 +5364,16 @@ mod tests {
         ));
         assert!(!launchctl_refused(""));
         assert!(launchctl_refused("Could not find service \"x\" in domain for system\n"));
+    }
+
+    #[test]
+    fn a_long_input_gets_a_wait_that_follows_its_own_duration() {
+        let allow = |v: serde_json::Value| super::input_allowance(&v);
+        assert_eq!(allow(serde_json::json!({"x": 1})), Duration::ZERO);
+        assert_eq!(allow(serde_json::json!({"hold_ms": 600_000})), Duration::from_secs(600));
+        assert_eq!(allow(serde_json::json!({"duration_ms": 1000, "clipboard_settle_ms": 500})), Duration::from_millis(1500));
+        assert_eq!(allow(serde_json::json!({"text": "abcd"})), Duration::from_millis(200));
+        assert_eq!(allow(serde_json::json!({"hold_ms": u64::MAX, "duration_ms": 5})), Duration::from_millis(u64::MAX));
     }
 
     #[test]

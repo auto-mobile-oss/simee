@@ -5,10 +5,15 @@
 //! run one at a time, in order; different keys run in parallel. A worker idle for its timeout
 //! exits and drops its state; a job that panics fails its caller and resets its worker's state.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// A job's stage, shared by its caller and its worker.
+const QUEUED: u8 = 0;
+const STARTED: u8 = 1;
+const ABANDONED: u8 = 2;
 
 type Job<S> = Box<dyn FnOnce(&mut S) + Send>;
 
@@ -43,29 +48,42 @@ where
     /// Runs `job` on `key`'s worker (starting one if needed) and waits for its result. A worker
     /// that doesn't answer within the reply timeout is an error naming the stage: the job still
     /// queued behind another (the worker is stuck on an earlier job), or started and not finished.
+    /// A job whose caller gave up while it was queued never runs: a retry doesn't double it.
     pub fn run<R: Send + 'static>(&'static self, key: &K, job: impl FnOnce(&mut S) -> R + Send + 'static) -> Result<R, String> {
+        self.run_within(key, Duration::ZERO, job)
+    }
+
+    /// [`Workers::run`] for a job that legitimately takes up to `extra` on top of the reply
+    /// timeout (a gesture held for its own duration).
+    pub fn run_within<R: Send + 'static>(
+        &'static self,
+        key: &K,
+        extra: Duration,
+        job: impl FnOnce(&mut S) -> R + Send + 'static,
+    ) -> Result<R, String> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let started = Arc::new(AtomicBool::new(false));
-        let flag = started.clone();
+        let stage = Arc::new(AtomicU8::new(QUEUED));
+        let seen = stage.clone();
         let queued = Instant::now();
         self.queue(
             key,
             Box::new(move |state| {
-                flag.store(true, Ordering::Release);
-                tx.send(job(state)).ok();
+                // The caller abandoned the job while it waited: nothing runs.
+                if seen.compare_exchange(QUEUED, STARTED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    tx.send(job(state)).ok();
+                }
             }),
         )?;
-        rx.recv_timeout(self.reply).map_err(|e| match e {
+        let wait = self.reply.saturating_add(extra);
+        rx.recv_timeout(wait).map_err(|e| match e {
             RecvTimeoutError::Disconnected => format!("the {} worker's job panicked", self.name),
-            RecvTimeoutError::Timeout if started.load(Ordering::Acquire) => {
-                format!("the {} worker started the job but gave no reply within {:?}: the job is stuck", self.name, queued.elapsed())
-            }
             RecvTimeoutError::Timeout => {
-                format!(
-                    "the {} worker never started the job within {:?}: an earlier job on the same worker is stuck",
-                    self.name,
-                    queued.elapsed()
-                )
+                let waited = queued.elapsed();
+                if stage.compare_exchange(QUEUED, ABANDONED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    format!("the {} worker never started the job within {waited:?}: an earlier job on the same worker is stuck; this one is dropped", self.name)
+                } else {
+                    format!("the {} worker started the job but gave no reply within {waited:?}: the job is stuck", self.name)
+                }
             }
         })
     }
@@ -236,26 +254,57 @@ mod tests {
         Box::leak(Box::new(Workers::new("test-worker", Duration::from_secs(60)).with_reply_timeout(reply)))
     }
 
-    #[test]
-    fn a_job_that_never_finishes_is_an_error_naming_the_running_stage() {
-        let w = quick(Duration::from_millis(50));
+    /// Holds a worker inside a job until the returned sender is used.
+    fn wedge(w: &'static Workers<String, Count>, key: &str) -> (mpsc::Sender<()>, std::thread::JoinHandle<Result<(), String>>) {
         let (release, hold) = mpsc::channel::<()>();
         let (began, wait_began) = mpsc::channel::<()>();
+        let key = key.to_owned();
         let stuck = std::thread::spawn(move || {
-            w.run(&"s".to_owned(), move |_| {
+            w.run(&key, move |_| {
                 began.send(()).ok();
                 hold.recv().ok();
             })
         });
         wait_began.recv().expect("job began");
+        (release, stuck)
+    }
+
+    #[test]
+    fn a_job_that_never_finishes_is_an_error_naming_the_running_stage() {
+        let w = quick(Duration::from_millis(500));
+        let (release, stuck) = wedge(w, "s");
         let err = stuck.join().expect("thread").expect_err("timed out");
         assert!(err.contains("started the job") && err.contains("stuck"), "{err}");
-        // A second caller queues behind the stuck job and names the other stage.
-        let err = w.run(&"s".to_owned(), |c: &mut Count| c.0).expect_err("queued behind it");
-        assert!(err.contains("never started"), "{err}");
         // Neighbour: another key's worker is unaffected.
         assert_eq!(w.run(&"other".to_owned(), |c: &mut Count| c.0).expect("other key"), 0);
         release.send(()).ok();
+    }
+
+    #[test]
+    fn a_job_abandoned_while_queued_never_runs_when_the_worker_unsticks() {
+        let w = quick(Duration::from_millis(500));
+        let (release, stuck) = wedge(w, "q");
+        let ran = &*Box::leak(Box::new(AtomicU32::new(0)));
+        let err = w.run(&"q".to_owned(), move |_: &mut Count| ran.fetch_add(1, Ordering::SeqCst)).expect_err("queued behind it");
+        assert!(err.contains("never started"), "{err}");
+        // The retry queues behind the abandoned copy.
+        let retry = std::thread::spawn(move || {
+            w.run_within(&"q".to_owned(), Duration::from_secs(30), move |_: &mut Count| ran.fetch_add(1, Ordering::SeqCst))
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        release.send(()).ok();
+        stuck.join().expect("thread").ok();
+        retry.join().expect("thread").expect("retry ran");
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "only the retry ran");
+    }
+
+    #[test]
+    fn extra_time_lets_a_long_job_finish_past_the_reply_timeout() {
+        let w = quick(Duration::from_millis(20));
+        let slow = |_: &mut Count| std::thread::sleep(Duration::from_millis(150));
+        assert!(w.run(&"l".to_owned(), slow).is_err(), "too slow for the default wait");
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(w.run_within(&"l".to_owned(), Duration::from_secs(30), slow).is_ok());
     }
 
     #[test]
