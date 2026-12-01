@@ -217,6 +217,39 @@ images: a scan of the API 34 to 37 system images found none that ships a guest r
 stock 37.2.13 reports "the system image does not support guest rendering" and falls back to
 lavapipe for an AVD configured for it. `emu` does the same and prints that notice once.
 
+## Typing non-ASCII text: device check
+
+[#1120](https://github.com/kaeawc/simee/issues/1120)'s device check, 2026-12-01: `simee call type` on an
+Apple silicon Mac, simee's `emu` (main at 69f444a3), one fresh AVD per level from the installed
+`google_apis` arm64 image, the text read back from the focused `EditText` with `uiautomator dump` and compared
+exactly. Fields: Contacts' new-contact First name (its Gboard auto-capitalizes, so those rows compare after
+that) and Settings' search bar. Not checked: a Compose field, a WebView, the "pasted from clipboard" toast.
+It does not pass: [#1410](https://github.com/kaeawc/simee/issues/1410).
+
+| API | Image | Ctrl and paste keys in the layout | `héllo wörld` | `日本語テキスト` | `emoji 😀👍🏽` | `mixed ASCII then ünïcödé` | `restore_clipboard: true` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 31 | google_apis | no (`qwerty.kl`: scan 29 and 135 are keycode 0) | fail (`ahvllo wvrld`) | fail (letters only) | fail | fail | clip restored; no paste landed |
+| 32 | google_apis | no (same) | fail | fail | fail | fail | clip restored; no paste landed |
+| 33 | google_apis | no (same) | fail | fail | fail | fail | clip restored; no paste landed |
+| 34 | google_apis | yes | fail (`höllo wörld`) | pass | pass | fail (` then ünïcödé`) | pass |
+| 35 | google_apis | yes (`qwerty2.kl`) | fail (`höllo wörld`) | pass | pass | fail (` then ünïcödé`) | pass |
+| 36 | google_apis | yes (`qwerty2.kl`) | fail (`höllo wörld`; Settings: `öhlloö wrld`) | pass | pass in Contacts; Settings gave `emoji😀👍🏽 ` | fail (Settings: ` thenünïcödé `) | pass |
+
+What the rows say:
+
+- API 31 to 33: Ctrl+V does nothing. `dumpsys input` shows `keyCode=0, scanCode=29` and `metaState=0x0`, so
+  the `v` is typed as a letter and the `clear`'s Ctrl+A as `a`. `adb shell input keycombination 113 50` does
+  the same, so it is the guest's layout, not the event path.
+- API 34 to 36: one paste works. Two pastes in one call race: `clipboard status` says `delivered` when the
+  bytes reach the guest, not when the app has read them, and the next `set-hex` replaces the clip first, so
+  the first paste inserts the second text. On API 36 a paste can land after later keys.
+- Independent of the paste: on API 34 to 36 the ASCII `mixed ASCII then ` types as ` then ` (the field ends
+  empty for `mixed ASCII`) in `mode: keys`, with or without `clear`. The `mixed ASCII` part of that last
+  column is this, not the paste.
+- `restore_clipboard: true` put the old clip back on every level, and without it the pasted text stays on the
+  clipboard, as designed.
+- The earlier "not yet checked" list in the Input table above still holds for Compose, WebView and the toast.
+
 ## Benchmarks
 
 `scripts/android-bench.sh` boots an AVD the same way under either emulator and measures it. The
