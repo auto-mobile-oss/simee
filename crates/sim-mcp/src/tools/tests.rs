@@ -514,7 +514,17 @@ fn toolsets_pick_the_tools_and_a_hidden_one_says_where_it_is() {
 #[test]
 fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
     let core = list(&Toolsets::default(), &modern());
-    let record = ["record_start", "record_stop", "record_status", "record_mark", "recordings", "recording", "recording_delete"];
+    let record = [
+        "record_start",
+        "record_stop",
+        "record_status",
+        "record_mark",
+        "recordings",
+        "recording",
+        "recording_events",
+        "recording_frame",
+        "recording_delete",
+    ];
     for method in record {
         assert_eq!(catalog::group(method), Some(Group::Record), "{method}");
         assert!(!catalog::CORE.contains(&method), "{method} stays out of core");

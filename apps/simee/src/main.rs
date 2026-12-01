@@ -651,7 +651,7 @@ enum Cmd {
     },
     /// The recordings on this host, newest first.
     Recordings(record_cli::ListArgs),
-    /// One recording: show its manifest, delete it, pin or unpin it.
+    /// One recording: show its manifest, read its rows (`events`) or a frame (`frame`), delete it, pin or unpin it.
     Recording {
         #[command(subcommand)]
         command: record_cli::RecordingCmd,

@@ -581,6 +581,8 @@ fn a_recording_is_judged_by_the_device_it_records() {
         ("record_status", json!({"id": id})),
         ("record_stop", json!({"id": id})),
         ("record_mark", json!({"id": id, "label": "x"})),
+        ("recording_events", json!({"id": id, "track": "events"})),
+        ("recording_frame", json!({"id": id, "t_ns": 0})),
         ("recording_delete", json!({"id": id, "confirm": true})),
     ] {
         let refused = call(&rig, tool, args);
@@ -588,9 +590,13 @@ fn a_recording_is_judged_by_the_device_it_records() {
         assert!(rig.fake.called(tool).is_empty(), "{tool} never reached the API");
     }
     rig.fake.answer("recording", manifest(CI_2, "ci-2"));
-    for (tool, args) in
-        [("record_status", json!({"id": id})), ("record_stop", json!({"id": id})), ("record_mark", json!({"id": id, "label": "x"}))]
-    {
+    for (tool, args) in [
+        ("record_status", json!({"id": id})),
+        ("record_stop", json!({"id": id})),
+        ("record_mark", json!({"id": id, "label": "x"})),
+        ("recording_events", json!({"id": id, "track": "events"})),
+        ("recording_frame", json!({"id": id, "t_ns": 0})),
+    ] {
         assert!(!is_error(&call(&rig, tool, args)), "{tool}");
     }
     // A listing shows only the recordings of devices the client may touch.

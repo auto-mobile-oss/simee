@@ -178,7 +178,7 @@ pub struct Video {
     /// The first sample's `t`: the WebM's presentation time is `t - offset_ns`.
     #[serde(default)]
     pub offset_ns: u64,
-    /// Added to the segments' `tfdt` to get `t` (0 for takes).
+    /// Taken off the segments' `tfdt` to get `t`: a ring save's epoch is this far from its new origin (0 for takes).
     #[serde(default)]
     pub tfdt_base_ns: u64,
     #[serde(default)]

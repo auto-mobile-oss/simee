@@ -118,6 +118,61 @@ pub enum RecordingCmd {
         #[arg(long)]
         unpin: bool,
     },
+    /// A page of one track's rows (redacted unless `--reveal`), a JSON object a line.
+    Events(EventsArgs),
+    /// The screen at a time in a recording, written as a PNG.
+    Frame(FrameArgs),
+}
+
+/// `simee recording events`'s arguments (their own type, so clap builds them in a frame of their own).
+#[derive(clap::Args, Debug)]
+pub struct EventsArgs {
+    id: String,
+    /// events, logs, network or perf.
+    #[arg(long, value_parser = ["events", "logs", "network", "perf"])]
+    track: String,
+    /// The log file, when the recording has several (logs only).
+    #[arg(long)]
+    source: Option<String>,
+    /// From this time (nanoseconds on the recording clock), inclusive.
+    #[arg(long)]
+    from_ns: Option<u64>,
+    /// Until this time, exclusive.
+    #[arg(long)]
+    to_ns: Option<u64>,
+    /// Only rows whose text has this (case-insensitive).
+    #[arg(short, long)]
+    query: Option<String>,
+    #[arg(long)]
+    limit: Option<u64>,
+    /// The `more:` cursor a page printed.
+    #[arg(long)]
+    cursor: Option<String>,
+    /// The newest rows before the cursor (or `--to-ns`), to page back.
+    #[arg(long)]
+    reverse: bool,
+    /// Rows as recorded, not redacted (a person's call: secrets and typed text).
+    #[arg(long)]
+    reveal: bool,
+    /// The whole answer, not a row a line.
+    #[arg(long)]
+    json: bool,
+}
+
+/// `simee recording frame`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct FrameArgs {
+    id: String,
+    /// The time, in nanoseconds on the recording clock: the frame at or before it.
+    t_ns: u64,
+    /// Where to write the PNG (default `<id>-<t_ns>.png` here).
+    #[arg(short, long)]
+    out: Option<std::path::PathBuf>,
+    /// The longest side, in pixels.
+    #[arg(long)]
+    max_size: Option<u32>,
+    #[arg(long)]
+    json: bool,
 }
 
 /// Runs a `record` command. `wait` sleeps up to a duration and says whether the foreground
@@ -280,7 +335,64 @@ pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) 
             let r = api.call("recording", json!({"id": id, "keep": !unpin}))?;
             writeln!(out, "{} is {}", text(&r["id"]), if unpin { "unpinned" } else { "pinned" })?;
         }
+        RecordingCmd::Events(args) => events(args, api, out)?,
+        RecordingCmd::Frame(args) => frame(args, api, out)?,
     }
+    Ok(())
+}
+
+/// `simee recording events`: the rows as JSON lines, then the cursor for the next page.
+fn events(args: EventsArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let EventsArgs { id, track, source, from_ns, to_ns, query, limit, cursor, reverse, reveal, json } = args;
+    let mut params = json!({"id": id, "track": track});
+    for (key, value) in [
+        ("source", json!(source)),
+        ("from_ns", json!(from_ns)),
+        ("to_ns", json!(to_ns)),
+        ("q", json!(query)),
+        ("limit", json!(limit)),
+        ("cursor", json!(cursor)),
+    ] {
+        if !value.is_null() {
+            params[key] = value;
+        }
+    }
+    if reverse {
+        params["reverse"] = json!(true);
+    }
+    if reveal {
+        params["reveal"] = json!(true);
+    }
+    let r = api.call("recording_events", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    for row in items(&r["rows"]) {
+        writeln!(out, "{row}")?;
+    }
+    if let Some(next) = r["next_cursor"].as_str() {
+        writeln!(out, "more: --cursor {next}{}", if reverse { " --reverse" } else { "" })?;
+    }
+    Ok(())
+}
+
+/// `simee recording frame`: the PNG goes to a file (an absolute path: the server writes it).
+fn frame(args: FrameArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let FrameArgs { id, t_ns, out: path, max_size, json } = args;
+    let path = match path {
+        Some(p) => p,
+        None => std::path::PathBuf::from(format!("{id}-{t_ns}.png")),
+    };
+    let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
+    let mut params = json!({"id": id, "t_ns": t_ns, "path": path.to_string_lossy()});
+    if let Some(max_size) = max_size {
+        params["max_size"] = json!(max_size);
+    }
+    let r = api.call("recording_frame", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    writeln!(out, "{} (the frame at {} ns of {} ns asked, from {})", path.display(), number(&r["t_ns"]) as u64, t_ns, text(&r["source"]))?;
     Ok(())
 }
 
@@ -377,6 +489,8 @@ mod tests {
                     json!({"recordings": [{"id": "rec-1", "device": "pixel", "state": "complete", "keep": false, "span": {"t1_ns": 2_000_000_000u64}, "video": {"bytes": 4096}, "markers": 0}], "next_cursor": "rec-1"})
                 }
                 "recording" => json!({"id": "rec-1"}),
+                "recording_events" => json!({"rows": [{"t": 1, "type": "tap"}, {"t": 2, "type": "swipe"}], "next_cursor": "2:0"}),
+                "recording_frame" => json!({"t_ns": 1_900_000_000u64, "requested_t_ns": 1_950_000_000u64, "source": "segments"}),
                 "recording_delete" => json!({"deleted": "rec-1"}),
                 _ => Value::Null,
             }
@@ -485,5 +599,35 @@ mod tests {
         recording(RecordingCmd::Rm { id: "rec-1".into() }, &mut api, &mut out).unwrap();
         assert_eq!(api.calls[1].2, json!({"id": "rec-1", "keep": false}));
         assert_eq!(String::from_utf8(out).unwrap(), "rec-1 is unpinned\ndeleted rec-1\n");
+    }
+
+    #[test]
+    fn events_print_a_row_a_line_with_the_cursor_to_go_on_and_frames_go_to_an_absolute_path() {
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        let args = EventsArgs {
+            id: "rec-1".into(),
+            track: "events".into(),
+            source: None,
+            from_ns: Some(5),
+            to_ns: None,
+            query: Some("tap".into()),
+            limit: Some(2),
+            cursor: None,
+            reverse: true,
+            reveal: false,
+            json: false,
+        };
+        recording(RecordingCmd::Events(args), &mut api, &mut out).unwrap();
+        assert_eq!(api.calls[0].2, json!({"id": "rec-1", "track": "events", "from_ns": 5, "q": "tap", "limit": 2, "reverse": true}));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "{\"t\":1,\"type\":\"tap\"}\n{\"t\":2,\"type\":\"swipe\"}\nmore: --cursor 2:0 --reverse\n"
+        );
+        let mut out = Vec::new();
+        let args = FrameArgs { id: "rec-1".into(), t_ns: 1_950_000_000, out: Some("/tmp/f.png".into()), max_size: Some(400), json: false };
+        recording(RecordingCmd::Frame(args), &mut api, &mut out).unwrap();
+        assert_eq!(api.calls[1].2, json!({"id": "rec-1", "t_ns": 1_950_000_000u64, "path": "/tmp/f.png", "max_size": 400}));
+        assert_eq!(String::from_utf8(out).unwrap(), "/tmp/f.png (the frame at 1900000000 ns of 1950000000 ns asked, from segments)\n");
     }
 }

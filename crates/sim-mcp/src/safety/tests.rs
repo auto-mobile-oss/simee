@@ -391,6 +391,26 @@ fn deleting_performance_history_is_confirmed() {
     assert!(!tools::read_only("perf_retention") && !tools::read_only("perf_record_delete"));
 }
 
+/// `recording_events` reads redacted rows like any read; `reveal: true` returns what was typed and
+/// sent, so it confirms and a read-only client is refused it, as `network_flows {reveal}` is.
+#[test]
+fn revealing_a_recordings_rows_is_confirmed_and_not_a_read() {
+    let id = "rec-20261130T121500-a3f9";
+    let safety = Arc::new(Safety::default());
+    let rows = json!({"id": id, "track": "events"});
+    assert!(matches!(safety.check(&TwoSets, "agent", "recording_events", &rows), Verdict::Go(..)));
+    let revealed = json!({"id": id, "track": "logs", "reveal": true});
+    let Verdict::Confirm(c, _) = safety.check(&TwoSets, "agent", "recording_events", &revealed) else { panic!("reveal must be confirmed") };
+    assert!(c.message.contains("unredacted") && c.message.contains("`logs`") && c.message.contains(id), "{}", c.message);
+    assert!(may_confirm("recording_events") && confirm_sentence("recording_events").contains("reveal: true"));
+    assert!(tools::read_only("recording_events") && !tools::read_only_call("recording_events", &revealed));
+    assert!(tools::read_only_call("recording_frame", &json!({"id": id, "t_ns": 0})));
+    let ro = Arc::new(Safety::new(Policy::default().with_default(|p| p.read_only = true), None));
+    assert!(matches!(ro.check(&TwoSets, "bot", "recording_events", &rows), Verdict::Go(..)));
+    let Verdict::Refuse(why) = ro.check(&TwoSets, "bot", "recording_events", &revealed) else { panic!("refused") };
+    assert!(why.starts_with(REFUSED) && why.contains("read-only"), "{why}");
+}
+
 /// HTTPS inspection (#182): turning it on (or off) is confirmed for every client, a read-only
 /// client may list flows but not ask for their secrets, and any other client confirms that.
 #[test]

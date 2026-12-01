@@ -230,6 +230,8 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `record_mark` | Android, iOS | id \| device, label; iOS: set? | Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with `device`); returns its t_ns |
 | `recordings` | Android, iOS | device?, limit?, cursor? | The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, span, video and markers each. device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page |
 | `recording` | Android, iOS | id, keep? | A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false) |
+| `recording_events` | Android, iOS | id, track(events\|logs\|network\|perf), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal? | A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, markers), logs (`source` picks one log file when there are several), network (flows) or perf (samples). from_ns is inclusive and to_ns exclusive, in nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a flow's method and URL, a sample's metric). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) unless reveal is true, which a read-only client can't ask for and everyone else confirms |
+| `recording_frame` | Android, iOS | id, t_ns, max_size?, scale?, format?(png\|jpeg), quality?, path? | The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`), with `t_ns` of the frame actually shown: the last one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is `unsupported` and says what to install. The last 8 decoded frames are kept in this process |
 | `recording_delete` | Android, iOS | id | Delete a recording and its files; one that is still running is refused (stop it first) |
 | `perf_series` | Android, iOS | device, metrics, from?, to?, last_s?, step_s? | A device's recorded metrics over `[from, to]` (Unix ms; default the last `last_s`, 900, seconds to now) at `step_s` seconds a point (default: about 600 points), from the tier that step picks, and the records that overlap the window. See "Performance store" |
 | `perf_metrics` | Android, iOS | device? | Each device's recorded metrics (or one device's), with what each tier holds (`from`, `to`, `points`), its record count, the store's root and the retention |
@@ -1298,7 +1300,7 @@ encoded and the WHIP session is connected (the shape below; the values are place
   `touch`, `key`, `type`, `button`, `rotate`, `fold` and `swipe`, mapped from the stream frame to
   device pixels. docs/streaming.md, "Streams from the API", has the mapping and the limits.
 
-## Recordings (`record_*`, `recordings`, `recording`, `recording_delete`)
+## Recordings (`record_*`, `recordings`, `recording`, `recording_events`, `recording_frame`, `recording_delete`)
 
 `record_start` records a device's screen (#1040, epic #1031; the design is
 [design/record-playback.md](design/record-playback.md)). A recording is one directory,
@@ -1355,6 +1357,37 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   then stops and deletes like any other. One whose lock is held is another process's, live. A take
   that cannot write its manifest (a full disk) finishes as `partial` with its error in
   `warnings`, sealing the segment it holds.
+- **Events.** `recording_events {id, track, ...}` pages one track (#1050): `events` (`events.jsonl`),
+  `logs` (`source` names the file when the recording has several), `network` (flows) or `perf`
+  (samples), through the track's seek index, so a page is a binary search and a short read, not a
+  scan. Rows come back in time order as they were written, in `rows`, with `next_cursor`
+  (`<t_ns>:<line>`: the row's time and its place among rows of that time) or `null` at the end;
+  `from_ns` is inclusive, `to_ns` exclusive, both on the recording clock. `q` is a
+  case-insensitive substring of the row's text (an event's type, source and arguments; a log's tag
+  and message; a flow's method, URL and status; a sample's metric), applied before `limit`
+  (default 100, at most 1000), so a page holds that many matches whenever the track has them.
+  `reverse: true` returns the newest `limit` rows before `cursor` (or `to_ns`), still oldest
+  first, with a `next_cursor` that goes further back: a pane pages both ways from the playhead.
+  Rows are redacted as they leave (`redacted: true`): an event's arguments through
+  `sim_core::redact`, a log's message, a flow's credential headers and secret query values (as
+  `network_har` writes them); `q` searches what is returned, so it can't confirm a secret's value.
+  `reveal: true` returns them as recorded and is `Danger`: a read-only MCP client is refused it and
+  every other confirms it, as with `network_flows {reveal}`. A track the recording doesn't have is
+  an error naming it; a recording being written is read as far as it has been flushed.
+- **Frames.** `recording_frame {id, t_ns, max_size?, path?}` answers as `screenshot` does (written
+  to `path`, else base64 in `png`; `scale`, `format` and `quality` work too) with the frame at or
+  before `t_ns` (the first for an earlier time, the last for a later one): `t_ns` is the frame
+  shown, `requested_t_ns` the one asked for and `source` says `segments` or `webm`. From segments
+  it takes the one whose first sample is the last at or before the time, decodes from the keyframe
+  before the frame wanted and maps a sample's time as `tfdt - video.tfdt_base_ns`; from
+  `video.webm` it follows the Cues to the Cluster at or before `t_ns - video.offset_ns`
+  (`sim_core::webm::time_of`) and has the host's ffmpeg decode from there. H.264 decodes in
+  process with OpenH264 in a Linux build with `--features openh264`, else through the host's
+  ffmpeg (VideoToolbox's decoder here reports a picture's size, not its pixels); a host with
+  neither answers `unsupported: ...` and says what to install. The last 8 decoded frames are kept
+  in the process, so stepping through a GOP decodes it once. A one-shot call costs a GOP's decode
+  (up to a second of frames), plus an ffmpeg start for a WebM; a viewer that scrubs keeps its own
+  decoder.
 - **Markers.** `record_mark {id | device, label}` appends `{"track": "marker", "type": "marker",
   "args": {"label": …}}` to `events.jsonl` at the recording clock's now and returns `t_ns`; with
   `device` every recording of this process on the device gets it.
@@ -1369,7 +1402,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   failure keeps the segments, sets `video.state: "failed"` and adds `transcode_failed:<reason>` to
   `warnings`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
   H.264 and `segments`; a later `simee` with ffmpeg picks it up once #1064's startup scan lands.
-- **Not yet.** Audio (so the transcode is video only), logs, network, perf and input tracks, the
+- **Not yet.** Audio (so the transcode is video only), logs, network, perf and input tracks (the readers are there; nothing writes them yet), the
   always-on ring, quotas, the transcode's startup scan and cross-process ownership are the epic's
   later issues; today a recording is its video, its markers and its manifest.
 - **Errors.** A device that isn't booted, an iOS device on a host with no simulators, a build with

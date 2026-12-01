@@ -354,6 +354,14 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("record_mark", "{t_ns: number, marked?: [{id: string, t_ns: number}]}"),
     ("recordings", "{recordings: [@recording_summary], next_cursor: string|null}"),
     ("recording", "object"),
+    (
+        "recording_events",
+        "{id: string, track: \"events\"|\"logs\"|\"network\"|\"perf\", source?: string, rows: [object], next_cursor: string|null, redacted: boolean}",
+    ),
+    (
+        "recording_frame",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, t_ns: number, requested_t_ns: number, source: \"segments\"|\"webm\"}",
+    ),
     ("recording_delete", "{deleted: string}"),
     (
         "contrast_check",
