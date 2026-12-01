@@ -343,7 +343,8 @@ A simulator has no camera of its own: simee injects its capture shim (`shims/ios
   a running server of the same build, or fails naming `simee serve` and saves nothing. Linking a
   shut-down simulator only saves the link, so it needs no server.
 - **The desktop owns a feed it serves.** The desktop window serves the API on
-  `$TMPDIR/simee-desktop.sock`, so a feed linked through it lives in the window. A command outside
+  `$TMPDIR/simee-desktop.sock` (`/tmp/simee-desktop-<hash>.sock` when that path is too long for a
+  socket), so a feed linked through it lives in the window. A command outside
   a server hands its call to `simee serve`, else to the desktop. A `simee serve` that finds the
   device's `cam.sock` served by another process fails with "the simee desktop serves this device's
   camera: change it there, or quit it"; its `camera unlink` asks the desktop to unlink (stopping

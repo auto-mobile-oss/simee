@@ -31,6 +31,7 @@ me="$0"
 for last; do :; done
 echo "start nice=$(ps -o ni= -p $$ | tr -d " ") $*" >> "$me.log"
 echo "out_time_us=500000"
+echo $$ > "$me.pid"
 if [ -f "$me.gate" ]; then
   while [ ! -f "$me.go" ]; do sleep 0.05; done
 fi
@@ -73,6 +74,7 @@ impl Rig {
             busy: || false,
             sync: |_| Ok(()),
             verify: accept,
+            stop: || false,
         };
         Rig { store: RecordingStore::new(tmp.0.join("recordings")), _tmp: tmp, script, env }
     }
@@ -435,7 +437,7 @@ fn the_real_ffmpeg_makes_a_webm_the_check_accepts() {
     fs::write(dir.join("video/index.jsonl"), "{\"seq\":0}\n").unwrap();
     fs::write(dir.join("video/seg-000000.m4s"), b"").unwrap();
     rig.store.update("dev", &id, |m| m.span.t1_ns = 2_000_000_000).unwrap();
-    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify };
+    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify, stop: || false };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
 }
 
@@ -473,20 +475,126 @@ fn ffmpeg_runs_in_its_own_process_group() {
 }
 
 #[test]
-fn an_ffmpeg_a_signal_ended_is_requeued_not_failed() {
+fn an_ffmpeg_that_crashed_on_a_signal_is_failed_with_the_signal_not_retried() {
     let rig = Rig::new();
     let id = rig.recording("dev", VideoState::Segments);
     rig.flag("die");
-    let Outcome::Interrupted(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("not interrupted") };
-    assert!(why.starts_with("ffmpeg_killed"), "{why}");
+    let Outcome::Failed(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("not failed") };
+    assert!(why.starts_with("ffmpeg_signal_9"), "{why}");
     let m = rig.manifest("dev", &id);
-    assert!(is_pending(&m) && m.warnings.is_empty(), "{m:?}");
+    assert!(!is_pending(&m), "a crash must not go back to the queue: {m:?}");
+    assert_eq!(m.video.unwrap().state, VideoState::Failed);
+    assert!(m.warnings.iter().any(|w| w.starts_with("transcode_failed:ffmpeg_signal_9")), "{:?}", m.warnings);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert!(dir.join("video/init.mp4").exists() && !dir.join(PART).exists() && !dir.join(WORK).exists());
+}
+
+/// Holds ffmpeg at its gate, so the shutdown (the `stop` function) is what ends it.
+fn shutdown_rig() -> (Rig, String) {
+    let mut rig = Rig::new();
+    rig.env.stop = || true;
+    let id = rig.recording("dev", VideoState::Segments);
+    rig.flag("gate");
+    (rig, id)
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("ps").args(["-p", pid]).output().unwrap().status.success()
+}
+
+#[test]
+fn a_shutdown_kills_ffmpegs_group_and_requeues_the_recording() {
+    let (rig, id) = shutdown_rig();
+    let Outcome::Interrupted(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("not interrupted") };
+    assert!(why.starts_with("ffmpeg_stopped_by_shutdown"), "{why}");
+    let pid = fs::read_to_string(format!("{}.pid", rig.script.display())).unwrap();
+    assert!(!alive(pid.trim()), "ffmpeg is still running");
+    let m = rig.manifest("dev", &id);
+    assert!(is_pending(&m), "{m:?}");
     assert_eq!(m.video.unwrap().state, VideoState::Segments);
+    assert_eq!(m.warnings.len(), 1);
+    assert!(m.warnings[0].starts_with(INTERRUPTED), "{:?}", m.warnings);
     let dir = rig.store.dir("dev", &id).unwrap();
     assert!(dir.join("video/init.mp4").exists() && !dir.join(PART).exists() && !dir.join(WORK).exists());
     // The next worker finishes it.
-    fs::remove_file(format!("{}.die", rig.script.display())).unwrap();
-    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    let next = Rig { env: Env { stop: || false, ..rig.env }, ..rig };
+    fs::remove_file(format!("{}.gate", next.script.display())).unwrap();
+    assert_eq!(run_job(&next.store, &next.env, "dev", &id).unwrap(), Outcome::Committed);
+}
+
+#[test]
+fn an_ffmpeg_that_died_in_a_shutdown_before_the_watcher_looked_is_requeued() {
+    let mut rig = Rig::new();
+    rig.env.stop = || true;
+    let id = rig.recording("dev", VideoState::Segments);
+    // It exits non-zero at once, as ffmpeg does on the SIGTERM a service stop sends it directly.
+    rig.flag("fail");
+    assert!(matches!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Interrupted(_)));
+    assert!(is_pending(&rig.manifest("dev", &id)));
+}
+
+#[test]
+fn a_recording_interrupted_too_often_is_failed() {
+    let (rig, id) = shutdown_rig();
+    for _ in 1..MAX_INTERRUPTS {
+        assert!(matches!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Interrupted(_)));
+        assert!(is_pending(&rig.manifest("dev", &id)));
+    }
+    let Outcome::Failed(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("retried forever") };
+    assert!(why.starts_with("interrupted_5_times"), "{why}");
+    let m = rig.manifest("dev", &id);
+    assert!(!is_pending(&m) && m.video.unwrap().state == VideoState::Failed);
+}
+
+#[test]
+fn a_worker_stops_the_ffmpeg_a_killed_predecessor_left_behind() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    let work = dir.join(WORK);
+    fs::create_dir_all(&work).unwrap();
+    // A stand-in for the orphan: its own group, this recording's directory on its command line.  `; true` keeps the shell from exec-ing sleep (macOS), which would drop that argument.
+    let mut orphan = Command::new("sh")
+        .args(["-c", "sleep 60; true", &dir.join("video.webm.part").display().to_string()])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    fs::write(work.join(PGID_FILE), orphan.id().to_string()).unwrap();
+    // An unrelated process reusing the id is left alone.
+    let mut other = Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+    let stale_other = tempdir_with_pgid(&rig, other.id());
+    reap_stale(&stale_other);
+    assert!(other.try_wait().unwrap().is_none(), "killed a process that isn't this recording's ffmpeg");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    reap_stale(&dir);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while orphan.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            orphan.kill().unwrap();
+            orphan.wait().unwrap();
+            panic!("the orphan's group was not stopped");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn tempdir_with_pgid(rig: &Rig, pgid: u32) -> PathBuf {
+    let dir = rig._tmp.0.join("other-recording");
+    fs::create_dir_all(dir.join(WORK)).unwrap();
+    fs::write(dir.join(WORK).join(PGID_FILE), pgid.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn a_process_with_no_ffmpeg_leaves_what_another_process_is_transcoding_alone() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Transcoding);
+    let held = host_lock(rig.store.root()).unwrap().expect("the lock is free");
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 0);
+    assert!(!rig.manifest("dev", &id).transcode_off);
+    drop(held);
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg").unwrap(), 1);
 }
 
 static SYNCED: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());

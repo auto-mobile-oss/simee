@@ -7,8 +7,12 @@
 //! `video.webm.part`, checks it ([`sim_core::webm::check`]), renames it to `video.webm`, sets
 //! `video.state: "webm"` through [`RecordingStore::update`] and only then removes `video/`. A
 //! failure keeps the segments, sets `video.state: "failed"` and adds `transcode_failed:<reason>`.
-//! An ffmpeg that a signal ended (or that ended with the process shutting down) isn't the
-//! recording's failure: it goes back to `segments` and the next worker retries it. A host with no
+//! An ffmpeg that simee itself stopped because the process is shutting down (SIGINT or SIGTERM:
+//! the group is killed) isn't the recording's failure: it goes back to `segments` with a
+//! `transcode_interrupted` warning and the next worker retries it, up to [`MAX_INTERRUPTS`] times.
+//! An ffmpeg that a signal ended on its own (a segfault, an abort, the out-of-memory killer) is a
+//! crash: `failed`, with the signal named. A worker that finds the process-group id of an ffmpeg
+//! its predecessor left behind (killed without a shutdown) stops that group first. A host with no
 //! usable ffmpeg marks what is queued `transcode_off` with `transcode_off:<install hint>`, so it
 //! doesn't wait forever and doesn't count against the backlog. The WebM and its directory entry
 //! are fsynced before the manifest says `webm`, and `video/` goes only after that.
@@ -22,7 +26,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -41,6 +45,15 @@ const PART: &str = "video.webm.part";
 const WORK: &str = "video.tmp";
 /// How long a job waits between looks at a busy host.
 const BUSY_POLL: Duration = Duration::from_secs(2);
+/// The process-group id of the running ffmpeg, in [`WORK`]: how a worker finds one its
+/// predecessor left behind.
+const PGID_FILE: &str = "ffmpeg.pgid";
+/// How many shutdowns a recording's transcode survives before it is `failed`.
+const MAX_INTERRUPTS: usize = 5;
+/// The warning an interrupted transcode leaves; its count is the retry count.
+const INTERRUPTED: &str = "transcode_interrupted:";
+/// How often the watcher looks for a shutdown while ffmpeg runs.
+const STOP_POLL: Duration = Duration::from_millis(50);
 
 /// What the transcode asks of ffmpeg.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +139,8 @@ pub(crate) struct Env {
     pub sync: fn(&Path) -> io::Result<()>,
     /// Whether a finished file is the recording's WebM: `(file, span_ns, offset_ns, frame_interval_ns)`.
     pub verify: fn(&Path, u64, u64, u64) -> Result<(), String>,
+    /// Whether simee is shutting down: the running ffmpeg's group is killed and the job retried.
+    pub stop: fn() -> bool,
 }
 
 impl Env {
@@ -138,6 +153,7 @@ impl Env {
             busy: host_busy,
             sync: sync_path,
             verify,
+            stop: crate::shutdown::shutting_down,
         })
     }
 }
@@ -310,7 +326,10 @@ fn work(root: &Path) {
 
 /// With no usable ffmpeg, what is queued stays H.264: `transcode_off`, with the reason (the
 /// install hint) in `warnings`, so it isn't pending forever or counted in the backlog. Returns how many.
+/// It takes the host lock (the transcoding process owns what it is encoding); another process
+/// holding it runs the queue, so nothing is marked then.
 pub(crate) fn mark_unavailable(store: &RecordingStore, why: &str) -> io::Result<usize> {
+    let Some(_lock) = host_lock(store.root())? else { return Ok(0) };
     let mut marked = 0;
     for m in store.list(None)?.into_iter().filter(is_pending) {
         if crate::record::has_live_owner(store, &m.device.id, &m.id) {
@@ -426,21 +445,34 @@ pub(crate) fn run_job(store: &RecordingStore, env: &Env, device: &str, id: &str)
             Ok(Outcome::Committed)
         }
         Err(Stop::Interrupted(reason)) => {
-            store.update(device, id, |m| set_state(m, VideoState::Segments)).map_err(|e| e.to_string())?;
-            Ok(Outcome::Interrupted(reason))
+            let tries = store.open(device, id).map_or(0, |r| r.manifest.warnings.iter().filter(|w| w.starts_with(INTERRUPTED)).count());
+            if tries + 1 < MAX_INTERRUPTS {
+                let warning = format!("{INTERRUPTED}{reason}");
+                store
+                    .update(device, id, |m| {
+                        set_state(m, VideoState::Segments);
+                        m.warnings.push(warning);
+                    })
+                    .map_err(|e| e.to_string())?;
+                return Ok(Outcome::Interrupted(reason));
+            }
+            fail(store, device, id, &dir, format!("interrupted_{MAX_INTERRUPTS}_times: {reason}"))
         }
-        Err(Stop::Failed(reason)) => {
-            let _ = fs::remove_file(dir.join(WEBM).with_extension("webm.part"));
-            let warning = format!("transcode_failed:{reason}");
-            store
-                .update(device, id, |m| {
-                    set_state(m, VideoState::Failed);
-                    m.warnings.push(warning);
-                })
-                .map_err(|e| e.to_string())?;
-            Ok(Outcome::Failed(reason))
-        }
+        Err(Stop::Failed(reason)) => fail(store, device, id, &dir, reason),
     }
+}
+
+/// Keeps the segments and records why the transcode failed.
+fn fail(store: &RecordingStore, device: &str, id: &str, dir: &Path, reason: String) -> Result<Outcome, String> {
+    let _ = fs::remove_file(dir.join(WEBM).with_extension("webm.part"));
+    let warning = format!("transcode_failed:{reason}");
+    store
+        .update(device, id, |m| {
+            set_state(m, VideoState::Failed);
+            m.warnings.push(warning);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Outcome::Failed(reason))
 }
 
 fn set_state(m: &mut Manifest, state: VideoState) {
@@ -451,6 +483,7 @@ fn set_state(m: &mut Manifest, state: VideoState) {
 
 /// Builds the inputs, runs the passes, checks and renames the output: the committed file's size.
 fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Result<u64, Stop> {
+    reap_stale(dir);
     let _ = fs::remove_file(dir.join(PART));
     let _ = fs::remove_dir_all(dir.join(WORK));
     let work = dir.join(WORK);
@@ -473,7 +506,8 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
         let argv = command_line(env, args(&plan, pass));
         run_ffmpeg(
             &argv,
-            &work.join("stderr.log"),
+            &work,
+            env.stop,
             |frac| {
                 progress_map().insert(id.to_owned(), ((f64::from(pass) - 1.0 + frac) / f64::from(preset.passes())).clamp(0.0, 1.0));
             },
@@ -530,37 +564,126 @@ fn concat_runs(video: &Path, work: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// Runs `argv`, feeding `-progress`'s `out_time_us` to `progress` as a fraction of `span_ns`;
 /// stderr goes to a file so a full pipe can't stall ffmpeg, and its last line is the reason a
-/// failure gives.
-fn run_ffmpeg(argv: &[String], stderr_log: &Path, progress: impl Fn(f64), span_ns: u64) -> Result<(), Stop> {
+/// failure gives. When `stop` turns true the ffmpeg's whole group is killed and the job is
+/// interrupted (retried); a signal that ends ffmpeg any other way is its crash.
+fn run_ffmpeg(argv: &[String], work: &Path, stop: fn() -> bool, progress: impl Fn(f64), span_ns: u64) -> Result<(), Stop> {
     let (program, rest) = argv.split_first().ok_or_else(|| Stop::Failed("empty command".into()))?;
-    let stderr = File::create(stderr_log).map_err(|e| format!("stderr.log: {e}"))?;
+    let stderr_log = work.join("stderr.log");
+    let stderr = File::create(&stderr_log).map_err(|e| format!("stderr.log: {e}"))?;
     let mut child = Command::new(program)
         .args(rest)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(stderr)
-        // Its own group: a Ctrl-C at the terminal reaches simee, not this child.
+        // Its own group: a Ctrl-C at the terminal reaches simee, not this child, and the whole
+        // group (the priority wrappers, ffmpeg's helpers) can be stopped at once.
         .process_group(0)
         .spawn()
         .map_err(|e| format!("ffmpeg_spawn: {e}"))?;
-    if let Some(out) = child.stdout.take() {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<u64>().ok()) {
-                progress((us as f64 * 1000.0 / span_ns as f64).min(1.0));
+    let group = child.id();
+    let _ = fs::write(work.join(PGID_FILE), group.to_string());
+    // Whether the child has been reaped. The watcher signals the group only under this lock and
+    // only while the child is still unreaped, so the id (a zombie holds it) can't have been reused.
+    let reaped = Mutex::new(false);
+    let killed = AtomicBool::new(false);
+    let waited = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            loop {
+                std::thread::sleep(STOP_POLL);
+                let reaped = reaped.lock().unwrap_or_else(|p| p.into_inner());
+                if *reaped {
+                    return;
+                }
+                // Asked again until the signal is delivered: the group may not exist yet in the
+                // instant after the spawn.
+                if stop() && kill_group(group) {
+                    killed.store(true, Ordering::Release);
+                    return;
+                }
+            }
+        });
+        if let Some(out) = child.stdout.take() {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<u64>().ok()) {
+                    progress((us as f64 * 1000.0 / span_ns as f64).min(1.0));
+                }
             }
         }
-    }
-    let status = child.wait().map_err(|e| format!("ffmpeg_wait: {e}"))?;
+        // Reaps under the lock, polling so a child that closed its output but runs on can still be
+        // stopped by the watcher meanwhile.
+        loop {
+            let mut reaped = reaped.lock().unwrap_or_else(|p| p.into_inner());
+            match child.try_wait() {
+                Ok(None) => {}
+                done => {
+                    *reaped = true;
+                    return done.map(|s| s.unwrap_or_default());
+                }
+            }
+            drop(reaped);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let _ = fs::remove_file(work.join(PGID_FILE));
+    let status = waited.map_err(|e| format!("ffmpeg_wait: {e}"))?;
     if status.success() {
         return Ok(());
     }
-    let reason = last_line(stderr_log);
+    let reason = last_line(&stderr_log);
     let suffix = if reason.is_empty() { String::new() } else { format!(": {reason}") };
-    Err(match status.code() {
-        Some(c) if !crate::shutdown::shutting_down() => Stop::Failed(format!("ffmpeg_exit_{c}{suffix}")),
-        Some(c) => Stop::Interrupted(format!("ffmpeg_exit_{c}{suffix}")),
-        None => Stop::Interrupted(format!("ffmpeg_killed{suffix}")),
-    })
+    // Also an ffmpeg a SIGTERM to the whole process tree (a service stop, a host shutdown) ended
+    // before the watcher's next look: it's the shutdown's, not the recording's.
+    if killed.load(Ordering::Acquire) || stop() {
+        return Err(Stop::Interrupted(format!("ffmpeg_stopped_by_shutdown{suffix}")));
+    }
+    Err(Stop::Failed(match exit_signal(&status) {
+        Some(sig) => format!("ffmpeg_signal_{sig}{suffix}"),
+        None => format!("ffmpeg_exit_{}{suffix}", status.code().unwrap_or(-1)),
+    }))
+}
+
+/// The signal that ended a process, on hosts that have them.
+#[cfg(unix)]
+fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+/// Kills the process group `group` (an ffmpeg started with `process_group(0)`: its id is its pid);
+/// whether the signal was delivered.
+#[cfg(unix)]
+fn kill_group(group: u32) -> bool {
+    i32::try_from(group)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL).is_ok())
+}
+
+#[cfg(not(unix))]
+fn kill_group(_: u32) -> bool {
+    false
+}
+
+/// Stops an ffmpeg a worker that was killed without a shutdown left running in this job's
+/// [`WORK`], so it doesn't keep encoding beside this one. The group id is only trusted while the
+/// process still has this recording's directory on its command line (an id can be reused); `-ww`,
+/// because macOS's `ps` cuts a command at 80 columns without a terminal.
+fn reap_stale(dir: &Path) {
+    let Some(group) = fs::read_to_string(dir.join(WORK).join(PGID_FILE)).ok().and_then(|t| t.trim().parse::<u32>().ok()) else {
+        return;
+    };
+    let Ok(ps) =
+        Command::new("ps").args(["-ww", "-o", "command=", "-p", &group.to_string()]).stdin(Stdio::null()).stderr(Stdio::null()).output()
+    else {
+        return;
+    };
+    if String::from_utf8_lossy(&ps.stdout).contains(&dir.display().to_string()) {
+        let _ = kill_group(group);
+    }
 }
 
 /// The last non-empty line of the tail of `path`.

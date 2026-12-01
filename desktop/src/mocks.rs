@@ -50,6 +50,9 @@ pub struct Mocks {
     pub file: Option<String>,
     /// Why the listing or the last save failed.
     pub error: Option<String>,
+    /// Why the last save was refused when no form was open (Remove): kept until the next save,
+    /// since the listing it asks for answers over `error`.
+    pub refused: Option<String>,
     /// What the last save did.
     pub notice: Option<String>,
     pub editor: Option<Editor>,
@@ -109,6 +112,7 @@ impl Mocks {
     /// follows `expect`, the listing they were built from.
     pub fn apply(&mut self, rules: Vec<Value>, expect: Vec<Value>) {
         self.notice = None;
+        self.refused = None;
         self.want_set = Some((rules, expect));
     }
 
@@ -135,6 +139,7 @@ impl Mocks {
         let n = v["rules"].as_u64().unwrap_or(0);
         self.notice = Some(format!("{n} mock rule{} set", if n == 1 { "" } else { "s" }));
         self.error = None;
+        self.refused = None;
         self.editor = None;
         self.stale = true;
         // What was listed is what this save replaced.
@@ -153,7 +158,7 @@ impl Mocks {
         match self.editor.as_mut() {
             // On the form, where the next listing's answer doesn't clear it.
             Some(form) => form.error = Some(e),
-            None => self.error = Some(e),
+            None => self.refused = Some(e),
         }
         self.loaded = false;
         self.stale = true;
@@ -491,6 +496,9 @@ pub fn view<S: Streams>(m: &Mocks, t: Theme) -> El {
                 .wrap_anywhere(),
         );
     }
+    if let Some(e) = &m.refused {
+        c = c.child(text(format!("Mock rules: {e}")).key("mocks-refused").font(type_::LABEL).color(tok::accent(2, true)).wrap());
+    }
     if let Some(e) = &m.error {
         c = c.child(text(format!("Mock rules: {e}")).key("mocks-error").font(type_::LABEL).color(tok::accent(2, true)).wrap());
     }
@@ -658,6 +666,19 @@ mod tests {
         assert!(m.loaded && m.rules.len() == 1);
         m.applied(&json!({"rules": 2}));
         assert!(!m.loaded, "what was listed is what the save replaced");
+    }
+
+    #[test]
+    fn a_refused_remove_keeps_its_error_through_the_listing_that_follows() {
+        let mut m = Mocks::default();
+        m.listed(&json!({"rules": [{"id": "a"}]}));
+        m.apply(vec![], vec![json!({"id": "a"})]);
+        m.set_failed("the mock rules changed since they were read".into());
+        assert!(m.editor.is_none());
+        m.listed(&json!({"rules": [{"id": "a"}, {"id": "b"}]}));
+        assert!(m.refused.as_deref().is_some_and(|e| e.contains("changed since")), "the next poll cleared the refusal");
+        m.apply(vec![], vec![]);
+        assert!(m.refused.is_none(), "a new save clears it");
     }
 
     #[test]

@@ -61,6 +61,12 @@ fn check_frame_size(width: u32, height: u32) -> Result<usize, String> {
     }
 }
 
+/// How many frames of this size may be held at once, at most `most` and at least one: the
+/// refusal when a single frame is over [`MAX_FRAME_BYTES`].
+fn held_frames(width: u32, height: u32, most: usize) -> Result<usize, String> {
+    Ok((MAX_HELD_BYTES / check_frame_size(width, height)?).clamp(1, most))
+}
+
 /// A WebM's own clock, in nanoseconds: its timestamps are whole milliseconds, so a frame the
 /// muxer rounded up to the millisecond after its true time is still the one asked for by that time.
 fn webm_clock(ns: u64) -> u64 {
@@ -236,7 +242,7 @@ fn webm_frame(status: &ffmpeg::Status, file: &Path, info: &webm::Info, pts_ns: u
         .args(["-t", &format!("{}.{:09}", span / 1_000_000_000, span % 1_000_000_000), "-an", "-vf", "showinfo"])
         .args(passthrough(version))
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
-    let keep = (MAX_HELD_BYTES / check_frame_size(video.width, video.height)?).clamp(1, WEBM_WINDOW);
+    let keep = held_frames(video.width, video.height, WEBM_WINDOW)?;
     let (mut frames, total, log) = run_ffmpeg(command, None, (video.width, video.height), keep)?;
     if frames.is_empty() {
         return Err("ffmpeg decoded no frame at that time".into());
@@ -281,9 +287,14 @@ impl Cache {
     pub(super) fn put(&mut self, id: &str, t_ns: u64, frame: Arc<Frame>) {
         self.frames.retain(|(k, _)| !(k.0 == id && k.1 == t_ns));
         self.frames.push_back(((id.to_owned(), t_ns), frame));
-        while self.frames.len() > CACHE_FRAMES {
+        // The newest frame stays however large it is; older ones go while the cache is over its bytes.
+        while self.frames.len() > CACHE_FRAMES || (self.frames.len() > 1 && self.bytes() > MAX_HELD_BYTES) {
             self.frames.pop_front();
         }
+    }
+
+    fn bytes(&self) -> usize {
+        self.frames.iter().map(|(_, f)| f.rgba.len()).sum()
     }
 
     #[cfg(test)]
@@ -351,7 +362,8 @@ impl Recorders {
         let aus = (key..=target)
             .map(|i| fmp4_read::access_unit(&init, &media, &segment.samples[i]).map_err(|e| e.to_string()))
             .collect::<Result<Vec<_>, _>>()?;
-        let keep = aus.len().min(CACHE_FRAMES);
+        // Large frames keep fewer, as a WebM seek's do: a size from the file is checked before a decode.
+        let keep = aus.len().min(held_frames(init.width, init.height, CACHE_FRAMES)?);
         let decode = *self.decode.lock().unwrap_or_else(|p| p.into_inner());
         let mut frames = decode(&init, &aus, keep)?;
         if frames.len() != keep {
@@ -456,6 +468,23 @@ mod tests {
         assert!(c.get("a", 1).is_none(), "the least recently used went");
         assert!(c.get("a", 0).is_some() && c.get("a", 8).is_some());
         assert!(c.get("b", 0).is_none(), "another recording's time is another frame");
+    }
+
+    #[test]
+    fn large_frames_keep_the_cache_and_a_gop_under_the_byte_cap() {
+        // 1080 x 2400 RGBA is 9.9 MB: 25 fit in 256 MiB, so a GOP keeps all 8; 4096 x 4096 is 64 MiB: 4.
+        assert_eq!(held_frames(1080, 2400, CACHE_FRAMES).unwrap(), 8);
+        assert_eq!(held_frames(4096, 4096, CACHE_FRAMES).unwrap(), 4);
+        assert_eq!(held_frames(8192, 4096, CACHE_FRAMES).unwrap(), 2);
+        assert!(held_frames(8192, 4097, CACHE_FRAMES).unwrap_err().contains("larger than"));
+        assert!(held_frames(0, 4, CACHE_FRAMES).unwrap_err().contains("unknown"));
+        let big = || Arc::new(Frame { width: 4096, height: 4096, rgba: vec![0; 4096 * 4096 * 4] });
+        let mut c = Cache::default();
+        for t in 0..8 {
+            c.put("a", t, big());
+        }
+        assert_eq!(c.len(), 4, "the cache holds at most {} MiB of pixels", MAX_HELD_BYTES >> 20);
+        assert!(c.get("a", 7).is_some() && c.get("a", 3).is_none());
     }
 
     #[test]
