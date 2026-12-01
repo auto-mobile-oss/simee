@@ -1071,6 +1071,9 @@ shell)
       echo "Broadcasting: Intent { act=com.google.android.gms.wearable.EMULATOR flg=0x400000 (has extras) }"
       # Wakes Play services: with the flag set the table exists, and with the row too it listens.
       # `wear.needsrestart`: Wear reads the flag only when Play services starts (a force-stop first).
+      if [ -e "$d/wear.upgrading.$serial" ] && [ ! -e "$d/wear.upgrade.stuck.$serial" ]; then
+        rm -f "$d/wear.upgrading.$serial"; touch "$d/wear.upgraded.$serial"
+      fi
       if [ -e "$d/wear.flag.$serial" ] && [ ! -e "$d/wear.needsrestart.$serial" ]; then
         rm -f "$d/wear.nodb.$serial"
         [ -e "$d/wear.row.$serial" ] && touch "$d/wear.gms.listen.$serial"
@@ -1095,6 +1098,7 @@ shell)
     # `wear.nosqlite`, `wear.nomodule`, `wear.nodb` (no connection table until the first nudge with
     # the flag set), `wear.dump` (the WearableService dump).
     "pm path com.android.vending")
+      if [ -e "$d/wear.pmfail.$serial" ]; then echo "Error: system server is busy" >&2; exit 1; fi
       if [ -e "$d/wear.stub.$serial" ]; then echo package:/product/app/LicenseChecker/LicenseChecker.apk
       else echo package:/product/priv-app/Phonesky/Phonesky.apk; fi;;
     "su 0 id -u")
@@ -1114,10 +1118,19 @@ shell)
         *"insert into"*) touch "$d/wear.row.$serial";;
       esac;;
     "su 0 sh -c 'am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE "*)
-      case "$2" in *"values false"*) rm -f "$d/wear.flag.$serial";; *) touch "$d/wear.flag.$serial";; esac
+      # `wear.upgrade`: the first override on a fresh Play services starts a Phenotype upgrade that
+      # a nudge finishes (`wear.upgrade.stuck`: never) and the override is lost with it.
+      if [ -e "$d/wear.upgrade.$serial" ] && [ ! -e "$d/wear.flag.$serial" ] && [ ! -e "$d/wear.upgraded.$serial" ]; then
+        touch "$d/wear.upgrading.$serial"
+      else
+        case "$2" in *"values false"*) rm -f "$d/wear.flag.$serial";; *) touch "$d/wear.flag.$serial";; esac
+      fi
       printf 'Broadcasting: Intent { act=com.google.android.gms.phenotype.FLAG_OVERRIDE }\nBroadcast completed: result=0\n';;
     "am force-stop com.google.android.gms") rm -f "$d/wear.gms.listen.$serial" "$d/wear.needsrestart.$serial";;
     "su 0 sh -c 'if [ -f "*"then sqlite3 "*)
+      case "$2" in *pragma_table_info*)
+        if [ -e "$d/wear.upgrading.$serial" ]; then echo 0; else echo 1; fi; exit 0;;
+      esac
       if [ -e "$d/wear.nodb.$serial" ]; then echo "Error: unable to open database file"; exit 0; fi
       case "$2" in
         *"count(*)"*) if [ -e "$d/wear.row.$serial" ]; then echo 1; else echo 0; fi;;

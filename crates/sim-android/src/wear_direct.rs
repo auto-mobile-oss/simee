@@ -60,7 +60,12 @@ impl Adb {
         if !self.package_version(PLAY_STORE)?.installed() {
             return Ok(false);
         }
-        let path = self.run(&["shell", "pm path com.android.vending"], self.deadlines.query).map(|(_, text)| text).unwrap_or_default();
+        let (ok, path) = self
+            .run(&["shell", "pm path com.android.vending"], self.deadlines.query)
+            .map_err(|e| format!("reading the Play Store's path on {}: {e}", self.serial))?;
+        if !ok {
+            return Err(format!("reading the Play Store's path on {}: `pm path` failed: {}", self.serial, path.trim()));
+        }
         Ok(!path.contains(PLAY_STORE_STUB))
     }
 
@@ -127,6 +132,12 @@ fn wait_for(phone: &Adb, pace: Pace, what: &str, mut done: impl FnMut() -> bool)
     }
 }
 
+/// Whether Play services has finished upgrading its Phenotype database (see [`prepare_as`]).
+fn phenotype_ready(phone: &Adb, tools: Tools) -> bool {
+    let command = direct::phenotype_ready_command_as(tools.root, tools.sqlite);
+    phone.shell(&command, phone.deadlines.query).is_ok_and(|out| direct::parse_count(&out).is_some_and(|n| n > 0))
+}
+
 fn listens(phone: &Adb) -> bool {
     phone.listening().is_ok_and(|ports| ports.contains(&COMPANION_PORT))
 }
@@ -155,6 +166,10 @@ pub fn prepare_as(phone: &Adb, pace: Pace, tools: Tools) -> Result<Prepared, Str
         // On a phone whose Phenotype database is new (a fresh Play image, GMS 25.08.34), the first
         // override makes Play services upgrade that database and is lost with it: the same
         // broadcast again, once the upgrade is done, is the one that holds (seen on a device).
+        // The wait for the upgrade is a quarter of `pace.wait`, and a schema that never shows
+        // (it is a GMS internal) doesn't fail the setup: the broadcast goes out when it ends.
+        let quarter = Pace { wait: pace.wait / 4, ..pace };
+        let _ = wait_for(phone, quarter, "finish upgrading its Phenotype database", || phenotype_ready(phone, tools));
         phone
             .shell(&direct::flag_command_as(tools.root, true), query)
             .map_err(|e| format!("setting the Wear flag on {}: {e}", phone.serial))?;
@@ -275,6 +290,46 @@ mod tests {
         assert!(phone.has_play_store().expect("store"), "Phonesky is the store");
         rig.fake.wear("stub", PHONE, "");
         assert!(!phone.has_play_store().expect("stub"), "LicenseChecker is not");
+    }
+
+    #[test]
+    fn a_failed_pm_path_is_an_error_not_a_play_store() {
+        let (rig, phone) = rig("direct-pmfail");
+        rig.fake.wear("pkg.com.android.vending", PHONE, "    versionCode=1801 minSdk=34\n");
+        rig.fake.wear("pmfail", PHONE, "");
+        let e = phone.has_play_store().expect_err("pm path failed");
+        assert!(e.contains("pm path") && e.contains(PHONE), "{e}");
+        assert!(phone.direct_facts().is_err());
+    }
+
+    #[test]
+    fn the_flag_is_broadcast_again_once_the_phenotype_upgrade_is_done() {
+        let (rig, phone) = rig("direct-upgrade");
+        rig.fake.wear("nodb", PHONE, "");
+        rig.fake.wear("upgrade", PHONE, "");
+        let done = prepare(&phone, FAST).expect("prepare");
+        assert!(done.row_added);
+        let calls = shell_calls(&rig, 0);
+        let broadcasts: Vec<usize> = calls.iter().enumerate().filter(|(_, c)| c.contains("FLAG_OVERRIDE")).map(|(i, _)| i).collect();
+        assert_eq!(broadcasts.len(), 2, "the flag is set, then set again: {calls:?}");
+        let looks: Vec<usize> = calls.iter().enumerate().filter(|(_, c)| c.contains("pragma_table_info")).map(|(i, _)| i).collect();
+        assert!(looks.len() >= 2, "it looked until the upgrade was done: {calls:?}");
+        let last_look = *looks.last().expect("a look");
+        let nudge = calls.iter().position(|c| c.contains("get-pairing-status")).expect("a nudge");
+        assert!(broadcasts[0] < looks[0] && nudge < last_look, "{calls:?}");
+        assert!(last_look < broadcasts[1], "the second broadcast waited for the upgrade: {calls:?}");
+        assert!(broadcasts[1] < calls.iter().position(|c| c.contains("force-stop")).expect("a stop"), "{calls:?}");
+    }
+
+    #[test]
+    fn an_upgrade_that_never_shows_does_not_stop_the_second_broadcast() {
+        let (rig, phone) = rig("direct-noupgrade");
+        rig.fake.wear("nodb", PHONE, "");
+        rig.fake.wear("upgrade", PHONE, "");
+        rig.fake.wear("upgrade.stuck", PHONE, "");
+        let _ = prepare(&phone, Pace { wait: Duration::from_millis(200), poll: Duration::from_millis(5) });
+        let calls = shell_calls(&rig, 0);
+        assert_eq!(calls.iter().filter(|c| c.contains("FLAG_OVERRIDE")).count(), 2, "{calls:?}");
     }
 
     #[test]
