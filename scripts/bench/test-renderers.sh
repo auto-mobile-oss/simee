@@ -173,7 +173,7 @@ check "and leaves no waiter to signal at exit" "$([ "${#GATE_SLOTS[@]}" = 0 ] &&
 # --- The arms' environments ---
 
 lib64=/sdk/lib64
-env_has() { case ",$(arm_env "$1")," in *",$2,"*) echo ok ;; *) ;; esac }
+env_has() { case ",$(arm_env "$1")," in *",$2,"*) echo ok ;; *) ;; esac; }
 for arm in mvk-metal mvk-swangle; do
   check "$arm names the MoltenVK ICD explicitly" "$(env_has "$arm" ANDROID_EMU_VK_ICD=moltenvk)"
   check "$arm doesn't point the loader at another manifest" "$([ -z "$(env_has "$arm" "VK_DRIVER_FILES=$lib64/vulkan/libkosmickrisp_icd.json")" ] && echo ok)"

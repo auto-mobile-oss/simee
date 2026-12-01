@@ -155,7 +155,7 @@ marker=$(mktemp "${TMPDIR:-/tmp}/run-all-marker.XXXXXX")
 trap 'rm -f "$marker"' EXIT
 while IFS='|' read -r name k cmd section; do
   [ -n "$kind" ] && [ "$k" != "$kind" ] && continue
-  if [ -n "$only" ]; then case ",$only," in *",$name,"*) ;; *) continue ;; esac fi
+  if [ -n "$only" ]; then case ",$only," in *",$name,"*) ;; *) continue ;; esac; fi
   echo "== $name ($section): scripts/bench/$cmd ${pass[*]-}" >&2
   # The registry's commands are plain words and double-quoted --arms values.
   eval "set -- $cmd"
