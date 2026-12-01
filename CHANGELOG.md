@@ -4,6 +4,8 @@ Notable changes to simee. The format follows [Keep a Changelog](https://keepacha
 and versions follow [Semantic Versioning](https://semver.org/). Add entries under
 `## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
 ### Added
 
 - `park` and `unpark` (iOS, #653, #696, #786): a settled spare's processes under its `launchd_sim` stopped
