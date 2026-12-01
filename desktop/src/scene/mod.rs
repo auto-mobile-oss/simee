@@ -445,8 +445,7 @@ pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
         .on_layout(|s: &mut State, r: [f32; 4]| s.view3d.view.slot = [r[2], r[3]])
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| on_drag(s, d, tx.mods(), tx.clock()))
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, tx: &mut Tx| {
-            // The loupe is drawn by the view, so a move it follows is not live-only.
-            if on_pointer(s, [p.x, p.y], p.pressing) && !crate::overlays::follows_pointer(s) {
+            if on_pointer(s, [p.x, p.y], p.pressing) {
                 tx.live_only();
             }
         })
@@ -569,6 +568,7 @@ fn on_pointer(s: &mut State, at: [f32; 2], pressing: bool) -> bool {
     let same = over == s.view3d.view.over_screen;
     s.view3d.view.over_screen = over;
     // The magnifier's loupe follows the pointer over the drawn screen, and goes with it.
+    let loupe = s.overlays.pointer;
     match hit.filter(|h| h.target == Target::Device) {
         Some(h) => crate::overlays::on_hover(s, pick::pixel(h.uv, s.screen_size())),
         None => crate::overlays::on_leave(s),
@@ -584,7 +584,8 @@ fn on_pointer(s: &mut State, at: [f32; 2], pressing: bool) -> bool {
             None => leave_pen(s),
         }
     }
-    same
+    // The loupe moving is drawn by the view: only then is the frame not live-only.
+    same && s.overlays.pointer == loupe
 }
 
 /// The pointer left the slot or the screen: the pen goes out of range.

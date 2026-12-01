@@ -248,9 +248,8 @@ pub fn tools(ctx: &Context) -> Vec<Tool> {
     let tool = |id: &str, label: &str, about: &str, icon: &'static Icon, c: Command| {
         let mut t = Tool::new(format!("overlay:{id}"), format!("tool-overlay-{id}"), label).about(about).section(SECTION, icon);
         t.does = Does::Act(Action::Overlay(c));
-        if !matches!(c, Command::Zoom | Command::Clear) {
-            t.look = Look::Pressed(Switch::Dev(c));
-        }
+        // Zoom and Clear never read on, but share the row with the switches.
+        t.look = Look::Pressed(Switch::Dev(c));
         t
     };
     vec![
@@ -1130,7 +1129,8 @@ mod tests {
         }
         for (id, c) in [("grid", Command::Grid), ("safe-area", Command::SafeArea), ("ruler", Command::Ruler), ("loupe", Command::Loupe)] {
             click(&mut rt, &format!("tool-overlay-{id}"));
-            assert!(rt.state.overlays.on(c) || c == Command::Ruler, "{id} on");
+            assert!(rt.state.overlays.on(c), "{id} on");
+            assert!(pressed(&rt, &format!("tool-overlay-{id}")), "{id} reads pressed right after its click");
         }
         // One drag mode at a time: the magnifier replaced the ruler.
         for (id, want) in [("grid", true), ("safe-area", true), ("ruler", false), ("loupe", true), ("grid-unit", false)] {
@@ -1148,6 +1148,37 @@ mod tests {
         }
         assert_eq!(keys(&rt, "overlay-grid-"), 0, "toggling off clears the drawing");
         assert!(info(&rt, READOUT).is_none());
+    }
+
+    #[test]
+    fn a_tool_that_is_on_but_not_shown_reads_dimmed() {
+        // The section's body over a state with the ruler on: where nothing is drawn (no screen
+        // here, or the device popped out) the button is dimmed, with the reason in its tooltip.
+        fn body_of(s: State) -> Runtime<State> {
+            fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+                let ctx = Context { platform: Some(Platform::Ios), ..Context::default() };
+                crate::tools::body(&tools(&ctx), s, rune::tok::theme(true))
+            }
+            let mut rt = Runtime::new(s, view, (600.0, 400.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            rt
+        }
+        let accent = rune::tok::accent(0, true);
+        let mut s = crate::init();
+        s.overlays.mode = Mode::Ruler;
+        assert!(!shown(&s), "no screen");
+        let rt = body_of(s);
+        let dimmed = info(&rt, "tool-overlay-ruler").expect("the ruler").fill;
+        assert_ne!(dimmed, accent, "not the full pressed look");
+        assert_ne!(Some(dimmed), info(&rt, "tool-overlay-grid").map(|e| e.fill), "and not idle either");
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        s.overlays.mode = Mode::Ruler;
+        assert!(shown(&s));
+        assert_eq!(info(&body_of(s), "tool-overlay-ruler").map(|e| e.fill), Some(accent), "shown: fully pressed");
     }
 
     #[test]
