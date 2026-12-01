@@ -107,9 +107,8 @@ impl Side {
 /// The device list's default width.
 pub const SIDEBAR_DEFAULT: f32 = 240.0;
 
-/// The right sidebar's default width (#662): the Network table's Time to Path columns, and every
-/// pane's tab (one more tab, 32 points, with the Recordings pane, #1065).
-pub const INSPECTOR_DEFAULT: f32 = 472.0;
+/// The right sidebar's default width (#662): the Network table's Time to Path columns.
+pub const INSPECTOR_DEFAULT: f32 = 440.0;
 
 /// The narrowest the stage between the panes gets from a drag: the toolbar still fits.
 pub const STAGE_MIN: f32 = 420.0;

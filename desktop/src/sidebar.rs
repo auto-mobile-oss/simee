@@ -384,7 +384,8 @@ impl Host for State {
 /// A tab's height and its icon-only width; the gap between tabs; a name's width per character
 /// (an estimate of the label font that errs wide, so a name fits the width it is given).
 pub const TAB_H: f32 = 28.0;
-pub const ICON_TAB_W: f32 = 30.0;
+/// 27 so the twelve panes' tabs (the Recordings pane, #1065) still fit the default width.
+pub const ICON_TAB_W: f32 = 27.0;
 pub const TAB_GAP: f32 = 2.0;
 const CHAR_W: f32 = 8.5;
 /// The … button's width.

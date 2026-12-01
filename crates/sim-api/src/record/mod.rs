@@ -813,9 +813,9 @@ impl Recorders {
         let (device, mut manifest) = self.read(id)?;
         let keep = opt_bool(p, "keep")?;
         // An empty label clears it.
-        let label = match str_param(p, "label") {
+        let label = match str_param(p, "label").map(str::trim) {
             Some(l) if l.len() > MAX_LABEL => return Err(format!("`label` is at most {MAX_LABEL} bytes of text")),
-            Some(l) => Some(Some(l.trim().to_owned()).filter(|l| !l.is_empty())),
+            Some(l) => Some(Some(l.to_owned()).filter(|l| !l.is_empty())),
             None => None,
         };
         if keep.is_some() || label.is_some() {

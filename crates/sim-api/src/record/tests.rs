@@ -759,6 +759,9 @@ fn recording_label_names_and_clears_and_lists() {
     assert_eq!(rig.manifest(&id).label.as_deref(), Some("checkout crash"));
     assert_eq!(rig.call("recordings", json!({})).unwrap()["recordings"][0]["label"], "checkout crash");
     assert!(rig.manifest(&id).keep, "naming leaves the pin alone");
+    let padded = format!("  {}  ", "y".repeat(1000));
+    assert!(rig.call("recording", json!({"id": id, "label": padded})).is_ok(), "the limit counts the trimmed text");
+    rig.call("recording", json!({"id": id, "label": "checkout crash"})).unwrap();
     let err = rig.call("recording", json!({"id": id, "label": "x".repeat(1001)})).unwrap_err();
     assert!(err.contains("at most 1000"), "{err}");
     assert_eq!(rig.manifest(&id).label.as_deref(), Some("checkout crash"), "a refused label changes nothing");
