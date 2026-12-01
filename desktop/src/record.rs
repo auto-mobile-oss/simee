@@ -303,6 +303,7 @@ impl Rec {
                 Done::Started(r) => {
                     self.starting = false;
                     match r {
+                        Ok(_) if self.device.as_deref().is_some_and(|d| d != device) => {}
                         Ok(v) => {
                             let id = v["id"].as_str().unwrap_or_default().to_owned();
                             self.status.take = Some(Take { id, t_ns: 0 });
@@ -591,6 +592,7 @@ pub fn poll_main(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.devices.iter().filter(|d| d.state == sim_core::device::DeviceState::Booted).map(|d| d.udid.clone()).collect()
     };
     s.rec.sync_rings(&want, &booted);
+    s.popouts.hub.borrow_mut().kept.clone_from(&want);
     let device = stage_device(s);
     let keep = device.as_deref().is_some_and(|u| keeping(s, u));
     let on = s.visible && shown(s);
@@ -618,7 +620,7 @@ pub fn keeping(s: &State, udid: &str) -> bool {
 
 /// A press or key in the main window.
 pub fn apply_main(s: &mut State, op: Op) {
-    let Some(udid) = s.selected.clone() else { return };
+    let Some(udid) = stage_device(s) else { return };
     match op {
         Op::Toggle => s.rec.toggle(&udid),
         Op::Save => s.rec.save(&udid),
@@ -658,6 +660,21 @@ pub fn note_touch(device: &str, x: f32, y: f32, phase: sim_core::gesture::Phase)
 /// Tells the recorder of `device` of a key or button the window sent by itself.
 pub fn note_key(device: &str, name: &str) {
     sim_api::note_input(device, "key", json!({"key": name}), sim_hostclock::mono_ns(), 0);
+}
+
+/// Tells the recorder of `device` of a hardware button the window sent by itself: once per press.
+/// A release (the second call of every press) is the same key, not another.
+#[cfg(any(target_os = "macos", test))]
+pub fn note_button(device: &str, name: &str, direction: sim_core::hid::Direction) {
+    if reports(direction) {
+        note_key(device, name);
+    }
+}
+
+/// Whether a button's `direction` is reported to the recorder: the press only.
+#[cfg(any(target_os = "macos", test))]
+fn reports(direction: sim_core::hid::Direction) -> bool {
+    direction == sim_core::hid::Direction::Down
 }
 
 // ----- the palette and the Tools pane ------------------------------------------------------------
@@ -1160,5 +1177,29 @@ mod tests {
         // With nothing recording the device, noting input is a no-op.
         note_touch("A1", 1.0, 2.0, Phase::Down);
         note_key("A1", "home");
+    }
+
+    #[test]
+    fn a_button_is_reported_once_per_press_not_again_on_its_release() {
+        use sim_core::hid::Direction;
+        assert!(reports(Direction::Down));
+        assert!(!reports(Direction::Up));
+        note_button("A1", "home", Direction::Up);
+    }
+
+    #[test]
+    fn a_take_started_for_another_device_is_not_this_devices() {
+        let mut r = Rec::default();
+        r.start_with(Arc::new(|| {}), fake);
+        r.device = Some("A1".into());
+        r.starting = true;
+        let w = r.worker.as_ref().expect("a worker");
+        w.results.lock().expect("lock").push(("B2".into(), Done::Started(Ok(json!({"id": "x"})))));
+        r.drain();
+        assert!(!r.starting && r.status.take.is_none(), "B2's take isn't A1's");
+        let w = r.worker.as_ref().expect("a worker");
+        w.results.lock().expect("lock").push(("A1".into(), Done::Started(Ok(json!({"id": "y"})))));
+        r.drain();
+        assert_eq!(r.status.take.map(|t| t.id), Some("y".into()), "its own is");
     }
 }
