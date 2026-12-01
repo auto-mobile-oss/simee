@@ -96,8 +96,9 @@ fn store_rows(store: &Store, device: &str, map: &ClockMap, origin_mono_ns: u64, 
 }
 
 /// Writes `rows` as the track file at `path` with its index, replacing what is there: both are
-/// written beside it first and renamed over, so a reader never sees half.
-fn rewrite(path: &Path, rows: &[Sample]) -> std::io::Result<()> {
+/// written beside it first, then the data is renamed over and the index after it, so a reader
+/// never sees half (see below for the index).
+pub(super) fn rewrite(path: &Path, rows: &[Sample]) -> std::io::Result<()> {
     let dir = path.parent().ok_or_else(|| std::io::Error::other("no directory"))?;
     let tmp = dir.join(".fill");
     let _ = std::fs::remove_dir_all(&tmp);
@@ -111,8 +112,12 @@ fn rewrite(path: &Path, rows: &[Sample]) -> std::io::Result<()> {
         }
         w.flush()?;
     }
-    std::fs::rename(index_path(&staged), index_path(path))?;
+    // The index is dropped before the data is replaced, and the new one put back after it: a
+    // reader that finds none scans the data for its own, and never meets offsets that belong to
+    // other data. (The readers open the fixed names, so a generation in the name would change them all.)
+    let _ = std::fs::remove_file(index_path(path));
     std::fs::rename(&staged, path)?;
+    std::fs::rename(index_path(&staged), index_path(path))?;
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }

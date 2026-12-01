@@ -16,6 +16,7 @@ use sim_core::recording::{State, Video, VideoState};
 
 use super::read_tests::Rig;
 use super::*;
+use super::{attach, perf_window};
 
 const ORIGIN_UNIX_MS: i64 = 1_700_000_000_000;
 
@@ -121,6 +122,7 @@ fn a_directory_is_copied_as_a_tree_and_a_link_inside_it_is_left_out() {
 fn a_name_that_could_leave_the_directory_is_refused_and_nothing_is_written() {
     let rig = Rig::new();
     let (id, dir) = rig.make();
+    rig.rec.store.update("pixel", &id, |m| m.span.t1_ns = 9_000_000_000).unwrap();
     let file = host_file(&rig, "x.bin", "X");
     for bad in ["../x", "a/b", "..", ".hidden", "a\\b", ""] {
         let err = rig.call("recording_attach", json!({"id": id, "path": file, "kind": "other", "name": bad})).unwrap_err();
@@ -157,6 +159,7 @@ fn a_name_that_could_leave_the_directory_is_refused_and_nothing_is_written() {
 fn a_perf_record_is_attached_with_its_range_mapped_through_the_clock_and_the_store_is_left_alone() {
     let rig = Rig::new();
     let (id, dir) = rig.make();
+    rig.rec.store.update("pixel", &id, |m| m.span.t1_ns = 20_000_000_000).unwrap();
     let r = record(&rig, "pixel", "trace", "perfetto-trace", "capture.perfetto-trace", ORIGIN_UNIX_MS + 3_000, ORIGIN_UNIX_MS + 8_000);
     let index = std::fs::read(rig.root.join("records/index.jsonl")).unwrap();
     let out = rig.call("recording_attach", json!({"id": id, "record_id": r.id})).unwrap();
@@ -187,6 +190,7 @@ fn a_perf_record_is_attached_with_its_range_mapped_through_the_clock_and_the_sto
 fn a_record_kind_and_a_range_the_caller_names_win_over_the_records() {
     let rig = Rig::new();
     let (id, _) = rig.make();
+    rig.rec.store.update("pixel", &id, |m| m.span.t1_ns = 20_000_000_000).unwrap();
     let r = record(&rig, "pixel", "hang", "json", "hang.json", ORIGIN_UNIX_MS + 1_000, ORIGIN_UNIX_MS + 2_000);
     let out = rig.call("recording_attach", json!({"id": id, "record_id": r.id})).unwrap();
     assert_eq!(out["attached"]["kind"], "hang", "a record with no attachment kind of its own keeps its kind");
@@ -437,4 +441,105 @@ fn with_no_samples_anywhere_there_is_no_track_and_with_only_the_store_there_is_o
     let track = perf_window::close(&dir, "pixel", &store, &map, 0, (ORIGIN_UNIX_MS, ORIGIN_UNIX_MS + 5_000)).unwrap().unwrap();
     assert_eq!(track.metrics, ["cpu.pct"]);
     assert_eq!(std::fs::read_to_string(dir.join("perf/samples.jsonl")).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn a_copy_over_the_caps_is_refused_and_leaves_nothing_behind() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    // A sparse file over the byte cap: refused from its size, before a byte is read.
+    let big = rig.root.join("big.bin");
+    std::fs::File::create(&big).unwrap().set_len(attach::MAX_BYTES + 1).unwrap();
+    let err = rig.call("recording_attach", json!({"id": id, "path": big, "kind": "other"})).unwrap_err();
+    assert!(err.contains("over the 256 MiB"), "{err}");
+    // A file at the cap goes in (sparse, so cheap to make but it is read: keep the cap test to the size above).
+    // A tree over the entry cap.
+    let tree = rig.root.join("many");
+    std::fs::create_dir_all(&tree).unwrap();
+    for i in 0..=attach::MAX_ENTRIES {
+        std::fs::write(tree.join(format!("f{i}")), "").unwrap();
+    }
+    let err = rig.call("recording_attach", json!({"id": id, "path": tree, "kind": "other"})).unwrap_err();
+    assert!(err.contains("files and directories"), "{err}");
+    let left: Vec<_> =
+        std::fs::read_dir(dir.join("attachments")).map(|rd| rd.map(|e| e.unwrap().file_name()).collect()).unwrap_or_default();
+    assert!(left.is_empty(), "no part file stays: {left:?}");
+    assert!(manifest(&rig, &id).attachments.is_empty());
+}
+
+#[test]
+fn the_byte_allowance_bounds_the_read_not_the_size_first_seen() {
+    let rig = Rig::new();
+    let src = rig.root.join("grows.bin");
+    std::fs::write(&src, vec![7u8; 4096]).unwrap();
+    let mut budget = attach::Budget { bytes: 1000, entries: 5 };
+    let err = attach::copy_file(&src, &rig.root.join("out"), &mut budget).unwrap_err();
+    assert!(err.contains("over the"), "{err}");
+    let mut budget = attach::Budget { bytes: 4096, entries: 5 };
+    attach::copy_file(&src, &rig.root.join("out2"), &mut budget).unwrap();
+    assert_eq!((budget.bytes, budget.entries), (0, 4));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_source_that_is_a_link_is_not_opened() {
+    let rig = Rig::new();
+    let real = host_file(&rig, "real", "x");
+    let link = rig.root.join("lnk");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(attach::open_plain(&link).unwrap_err().contains("not a link"));
+    assert!(attach::open_plain(&real).is_ok());
+}
+
+#[test]
+fn a_range_past_the_recording_is_cut_or_refused() {
+    let rig = Rig::new();
+    let (id, _) = rig.make();
+    rig.rec.store.update("pixel", &id, |m| m.span.t1_ns = 9_000_000_000).unwrap();
+    let file = host_file(&rig, "r.bin", "R");
+    let out =
+        rig.call("recording_attach", json!({"id": id, "path": file, "kind": "other", "t0_ns": 1, "t1_ns": 99_000_000_000u64})).unwrap();
+    assert_eq!(out["attached"]["t1_ns"], 9_000_000_000u64);
+    let err = rig.call("recording_attach", json!({"id": id, "path": file, "kind": "other", "t0_ns": 10_000_000_000u64})).unwrap_err();
+    assert!(err.contains("after the end"), "{err}");
+    assert_eq!(manifest(&rig, &id).attachments.len(), 1, "the refused one left no entry");
+}
+
+#[test]
+fn a_stray_file_or_a_failed_attach_never_blocks_a_name() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    rig.rec.store.update("pixel", &id, |m| m.span.t1_ns = 9_000_000_000).unwrap();
+    std::fs::create_dir_all(dir.join("attachments")).unwrap();
+    std::fs::write(dir.join("attachments/t.bin"), "stray from a crash").unwrap();
+    let file = host_file(&rig, "t.bin", "T");
+    let out = rig.call("recording_attach", json!({"id": id, "path": file, "kind": "other"})).unwrap();
+    assert_eq!(out["attached"]["name"], "t-2.bin", "the directory counts as taken");
+    // A refusal under the lock (a start after the end) leaves neither the entry nor the file.
+    let err = rig.call("recording_attach", json!({"id": id, "path": file, "kind": "other", "name": "u.bin", "t0_ns": 99_000_000_000u64}));
+    assert!(err.is_err());
+    assert!(!dir.join("attachments/u.bin").exists());
+    let names: Vec<_> =
+        std::fs::read_dir(dir.join("attachments")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(names.iter().all(|n| !n.starts_with('.')), "no part file stays: {names:?}");
+}
+
+#[test]
+fn a_rewritten_samples_file_reads_whole_with_or_without_its_index() {
+    let rig = Rig::new();
+    let path = rig.root.join("perf/samples.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let rows: Vec<sim_core::recording::events::Sample> =
+        (0..50).map(|i| sim_core::recording::events::Sample { t: i * 1_000_000_000, m: "frames.fps".into(), v: 60.0 }).collect();
+    // An old pair whose index is for other data.
+    super::read_tests::write_track(&path, &[json!({"t": 1, "m": "frames.fps", "v": 1.0})]);
+    perf_window::rewrite(&path, &rows).unwrap();
+    let mut r = sim_core::recording::track::TrackReader::open(&path).unwrap();
+    assert_eq!(r.count().unwrap(), 50);
+    assert_eq!(r.range(40_000_000_000, i64::MAX, 100, None).unwrap().rows.len(), 10);
+    // Without the index the data still reads: it is rebuilt by a scan, never read at stale offsets.
+    std::fs::remove_file(sim_core::recording::track::index_path(&path)).unwrap();
+    let mut r = sim_core::recording::track::TrackReader::open(&path).unwrap();
+    assert_eq!(r.range(40_000_000_000, i64::MAX, 100, None).unwrap().rows.len(), 10);
+    assert!(!path.parent().unwrap().join(".fill").exists());
 }
