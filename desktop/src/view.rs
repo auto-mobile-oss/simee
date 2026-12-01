@@ -540,18 +540,7 @@ pub fn platform_badge(d: &DeviceInfo, t: Theme) -> El {
     text(name).font(type_::MONO_CAPTION).color(t.text_secondary)
 }
 
-/// `com.apple.CoreSimulator.SimRuntime.iOS-26-5` → `iOS 26.5`;
-/// `system-images;android-36;google_apis;arm64-v8a` → `Android 36 · google_apis`.
-pub fn runtime_label(id: &str) -> String {
-    if let Some(["system-images", platform, tag, _abi]) = id.contains(';').then(|| id.split(';').collect::<Vec<_>>()).as_deref() {
-        return format!("Android {} · {tag}", platform.trim_start_matches("android-"));
-    }
-    let tail = id.rsplit('.').next().unwrap_or(id);
-    match tail.split_once('-') {
-        Some((platform, version)) => format!("{platform} {}", version.replace('-', ".")),
-        None => tail.to_owned(),
-    }
-}
+pub use sim_core::runtime_label::runtime_label;
 
 /// The stage (#607): from the window's top edge, its toolbar floating in its top area (with a
 /// closed pane's toggle docked at either end, [`crate::panes::stage_bar`]), and the device centred
