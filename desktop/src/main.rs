@@ -3241,6 +3241,25 @@ mod tests {
         assert!(rt.find("hinge-controls").is_none() && rt.find(scene::environment::HUD_KEY).is_some());
     }
 
+    /// #1485: the record button sits above a foldable's hinge controls in 3D, and at its own inset
+    /// where there are none.
+    #[test]
+    fn the_record_button_clears_the_hinge_controls() {
+        let bottom = |rt: &Runtime<State>, key: &str| {
+            let e = hinge_el(rt, key).target;
+            e[1] + e[3]
+        };
+        let mut rt = polled_runtime(fold_3d);
+        rt.frame(1.0 / 60.0);
+        let (bar, hinge) = (hinge_el(&rt, record::BAR_KEY).target, hinge_el(&rt, "hinge-controls").target);
+        assert!(bar[1] + bar[3] <= hinge[1], "the record bar {bar:?} is above the hinge controls {hinge:?}");
+        let mut rt = polled_runtime(iphone_3d);
+        rt.frame(1.0 / 60.0);
+        let stage = hinge_el(&rt, "stage-area").target;
+        assert!(rt.find("hinge-controls").is_none());
+        assert!(stage[1] + stage[3] - bottom(&rt, record::BAR_KEY) <= record::INSET + 0.5, "a phone keeps the plain inset");
+    }
+
     /// One hinge path for every foldable (#154): the toggle and the slider set one target, and the
     /// drawn hinge sweeps there on its profile's curve along the body's own hinge, for the iPhone
     /// Duo and the Pixel Fold alike.
