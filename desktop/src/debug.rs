@@ -262,6 +262,8 @@ impl Tag {
             Tag::Certs | Tag::CertChange => "Certificates",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::RecordStarted => "recording",
+            Tag::Replay(_) => "Replay",
+            Tag::Mocks | Tag::MockSet => "Network mocks",
         }
     }
 

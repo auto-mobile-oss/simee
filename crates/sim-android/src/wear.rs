@@ -1016,7 +1016,8 @@ mod tests {
             let seen = seen.clone();
             move || seen.get() >= 2
         });
-        let h = handshake(&p.phone, &p.watch, "Wear Small", crate::clock::LIMIT, |_| seen.set(seen.get() + 1)).expect("handshake");
+        let h =
+            handshake(&p.phone, "Pixel 9", &p.watch, "Wear Small", crate::clock::LIMIT, |_| seen.set(seen.get() + 1)).expect("handshake");
         assert_eq!(h.end, End::Deadline);
         assert_eq!(h.progress, [PairingProgress::Started, PairingProgress::Pairing]);
         // A companion that logs nothing at all ends the same way, once it has been started.
