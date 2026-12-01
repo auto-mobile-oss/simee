@@ -234,7 +234,7 @@ pub fn preset(name: &str) -> Option<&'static Preset> {
 }
 
 /// What a device was asked to have: a preset and the overrides on it. Saved per device
-/// ([`Store`]), so the API and the desktop agree.
+/// (`sim-api`'s `Store`), so the API and the desktop agree.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     /// A preset's name; [`OFF`] or empty is no environment.
