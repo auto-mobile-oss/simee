@@ -8,8 +8,10 @@
 //!    fails, the device's hello goes to a fresh connection and the tunnel passes through, so the
 //!    device sees the origin's real certificate and decides for itself.
 //! 3. The device gets a certificate for the host it named, signed by the simee CA, and the
-//!    origin's ALPN choice. When it refuses (pinning) or the handshake fails, the host is marked
-//!    pinned: this connection fails once, and later ones to the host pass through.
+//!    origin's ALPN choice. When the device answers with a TLS alert (it refuses the certificate:
+//!    pinning), the host is marked pinned: this connection fails once, and later ones to the host
+//!    pass through. A connection that closes without an alert, before or after the handshake
+//!    (Chrome's speculative preconnect), is not evidence of pinning and marks nothing.
 //! 4. The decrypted bytes are relayed both ways, shaped, while the HTTP/1.1 or HTTP/2 watcher
 //!    logs each request.
 
@@ -31,9 +33,6 @@ use crate::proxy::{Flow, Later, Mocking, Shared, Watch, dial, turnaround};
 const HANDSHAKE: Duration = Duration::from_secs(15);
 /// The most hello bytes read before giving up on finding a ClientHello.
 const MAX_HELLO: usize = 64 * 1024;
-/// A device that closes a decrypted connection this soon after its handshake, with no request,
-/// is taken to have refused the certificate after the handshake (as OkHttp's pinner does).
-const PIN_CLOSE: Duration = Duration::from_secs(2);
 
 const PROTOCOLS: [&[u8]; 2] = [b"h2", b"http/1.1"];
 
@@ -148,15 +147,14 @@ pub(crate) fn intercept(
         Ok(c) => c,
         Err((e, mut alert)) => {
             let _ = alert.write_all(&mut client);
-            return refused(s, ins, started, flow, &e.to_string());
+            return refused(s, ins, started, flow, &e.to_string(), false);
         }
     };
     while conn.is_handshaking() {
         if let Err(e) = conn.complete_io(&mut client) {
-            return refused(s, ins, started, flow, &e.to_string());
+            return refused(s, ins, started, flow, &e.to_string(), is_alert(&e));
         }
     }
-    let shook = Instant::now();
     let _ = client.set_read_timeout(None);
     let _ = up_tcp.set_read_timeout(None);
     // 4. The relay, ended (both sockets shut) when inspection goes off.
@@ -179,21 +177,14 @@ pub(crate) fn intercept(
         })
     });
     let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch, mocking.as_ref());
-    let now = Instant::now();
-    if watch.finish(s, now) > 0 || watch.stale(s) {
+    if watch.finish(s, Instant::now()) > 0 || watch.stale(s) {
         return;
     }
     let mut flow = flow;
     (flow.bytes_up, flow.bytes_down, flow.millis) = (up, down, started.elapsed().as_millis() as u64);
-    if up == 0 && now.duration_since(shook) < PIN_CLOSE {
-        ins.pin(&host);
-        flow.outcome = "failed: the app closed the connection right after the TLS handshake".into();
-        flow.inspect = Some("pinned".into());
-        flow.inspect_note =
-            Some(format!("the app closed the connection without a request (pinning?): later tunnels to {host} pass through"));
-    } else {
-        flow.inspect = Some("decrypted".into());
-        flow.inspect_note = Some("no HTTP request was read on this connection".into());
+    flow.inspect = Some("decrypted".into());
+    if up == 0 {
+        flow.inspect_note = Some("no HTTP request was read on this connection (a speculative preconnect closes like this)".into());
     }
     s.record(flow);
 }
@@ -248,17 +239,27 @@ fn closed(s: &Shared, started: Instant, mut flow: Flow, why: &str) {
     s.record(flow);
 }
 
-/// The device's handshake with simee failed: the host passes through from now on.
-fn refused(s: &Shared, ins: &Inspector, started: Instant, mut flow: Flow, why: &str) {
+/// Whether a handshake error is the device's own TLS alert (it refused simee's certificate), as
+/// opposed to a connection that merely ended.
+fn is_alert(e: &io::Error) -> bool {
+    matches!(e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()), Some(rustls::Error::AlertReceived(_)))
+}
+
+/// The device's handshake with simee failed. Only when it sent a TLS `alert` does the host pass
+/// through from now on; a connection that just closed (a speculative preconnect) pins nothing.
+fn refused(s: &Shared, ins: &Inspector, started: Instant, mut flow: Flow, why: &str, alert: bool) {
     let host = flow.host.clone();
-    ins.pin(&host);
-    let lower = why.to_ascii_lowercase();
-    let certificate =
-        ["certificate", "unknownca", "unknown_ca", "unknownissuer", "eof", "closed", "reset"].iter().any(|w| lower.contains(w));
-    flow.outcome = format!("failed: the app refused simee's certificate ({why})");
     flow.millis = started.elapsed().as_millis() as u64;
-    flow.inspect = Some(if certificate { "pinned" } else { "passthrough" }.into());
-    flow.inspect_note = Some(format!("the TLS handshake with the app failed ({why}): later tunnels to {host} pass through undecrypted"));
+    if alert {
+        ins.pin(&host);
+        flow.outcome = format!("failed: the app refused simee's certificate ({why})");
+        flow.inspect = Some("pinned".into());
+        flow.inspect_note = Some(format!("the app sent a TLS alert ({why}): later tunnels to {host} pass through undecrypted"));
+    } else {
+        flow.outcome = format!("failed: the TLS handshake with the app didn't finish ({why})");
+        flow.inspect = Some("passthrough".into());
+        flow.inspect_note = Some(format!("the handshake ended without a TLS alert ({why}), so {host} isn't taken for pinned"));
+    }
     s.record(flow);
 }
 
@@ -972,6 +973,36 @@ mod tests {
         drop(tls);
         let flows = settle(&r.proxy, 2);
         assert_eq!((flows[1].method.as_str(), flows[1].inspect.as_deref(), flows[1].status), ("CONNECT", Some("pinned"), None));
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    #[test]
+    fn a_preconnect_closed_without_a_request_pins_nothing_and_a_later_request_is_decrypted() {
+        let r = rig("preconnect", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        // Closed before any hello: the tunnel opens and the app goes away.
+        let mut raw = TcpStream::connect(("127.0.0.1", r.proxy.port)).expect("proxy");
+        raw.write_all(format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).expect("connect");
+        let mut head = [0u8; 39];
+        raw.read_exact(&mut head).expect("head");
+        drop(raw);
+        // Closed right after a finished handshake, with no data (Chrome's speculative preconnect).
+        let tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("handshake");
+        drop(tls);
+        let flows = settle(&r.proxy, 2);
+        assert_eq!(flows.len(), 2, "{flows:?}");
+        assert!(r.proxy.pinned().is_empty(), "no alert, no pin: {:?}", r.proxy.pinned());
+        assert!(flows.iter().all(|f| f.inspect.as_deref() != Some("pinned")), "{flows:?}");
+        // The next tunnel to the host is still decrypted and its request logged.
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
+        tls.write_all(b"GET /later HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").expect("request");
+        let mut got = String::new();
+        let _ = tls.read_to_string(&mut got);
+        assert!(got.contains(r#"{"path":"/later"}"#), "{got}");
+        drop(tls);
+        let flows = settle(&r.proxy, 4);
+        assert!(flows.iter().any(|f| f.path.as_deref() == Some("/later") && f.inspect.as_deref() == Some("decrypted")), "{flows:?}");
+        assert!(r.proxy.pinned().is_empty());
         std::fs::remove_dir_all(&r.dir).ok();
     }
 
