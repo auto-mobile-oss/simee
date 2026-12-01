@@ -10,6 +10,10 @@ use sim_core::scene::{Edit, Scene, View};
 
 use crate::params::{opt_bool, str_param};
 
+/// The state is the process's: tests that set it take this, and start from the default.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: Mutex<()> = Mutex::new(());
+
 pub const METHODS: &[&str] = &["scene_get", "scene_set"];
 
 pub fn is_method(method: &str) -> bool {
@@ -86,12 +90,23 @@ pub fn publish_if(revision: u64, e: &Edit) -> Result<Scene, Refused> {
     publish_at(Some(revision), e)
 }
 
-pub fn call(method: &str, p: &Value) -> Result<Value, String> {
+/// `device`: the UDID the call's `device` resolved to (the dispatcher resolves it against the
+/// backends' real devices; a name or `booted` is never stored).
+pub fn call(method: &str, p: &Value, device: Option<String>) -> Result<Value, String> {
     match method {
         "scene_get" => Ok(snapshot().to_json()),
-        "scene_set" => publish(&edit(p)?).map(|s| s.to_json()),
+        "scene_set" => {
+            let mut e = edit(p)?;
+            e.device = device;
+            publish(&e).map(|s| s.to_json())
+        }
         other => Err(format!("unknown scene method `{other}`")),
     }
+}
+
+/// Whether `p` turns a device (`flip` or `spin`): the call then names one, to resolve.
+pub(crate) fn turns_device(p: &Value) -> bool {
+    ["flip", "spin"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
 }
 
 /// A finite number parameter: absent or null is `None`.
@@ -131,7 +146,7 @@ fn edit(p: &Value) -> Result<Edit, String> {
         pan_x: num(p, "pan_x")?,
         pan_y: num(p, "pan_y")?,
         one_to_one: num(p, "one_to_one")?,
-        device: str_param(p, "device").or_else(|| str_param(p, "udid")).map(str::to_owned),
+        device: None,
         flip: opt_bool(p, "flip")?,
         spin: whole(p, "spin")?,
         duration_ms,
@@ -143,21 +158,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The state is the process's: tests that set it take this, and start from the default.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    /// A call whose `device` is already a UDID (resolving is the dispatcher's, tested in `methods`).
+    fn run(method: &str, p: &Value) -> Result<Value, String> {
+        call(method, p, p["device"].as_str().map(str::to_owned))
+    }
 
     fn fresh() -> MutexGuard<'static, ()> {
-        let g = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // A reset leaves the revision counting, so a test compares against the one it started at.
-        call("scene_set", &json!({"reset": true})).expect("reset");
+        run("scene_set", &json!({"reset": true})).expect("reset");
         g
     }
 
     #[test]
     fn set_then_get_round_trips() {
         let _g = fresh();
-        let set = call("scene_set", &json!({"view": "side", "zoom": 1.0, "device": "A", "flip": true, "spin": 3})).expect("set");
-        assert_eq!(call("scene_get", &json!({})).expect("get"), set);
+        let set = run("scene_set", &json!({"view": "side", "zoom": 1.0, "device": "A", "flip": true, "spin": 3})).expect("set");
+        assert_eq!(run("scene_get", &json!({})).expect("get"), set);
         assert_eq!(set["camera"]["yaw"], 105.0);
         assert_eq!(set["camera"]["zoom"], 1.0);
         assert_eq!(set["devices"]["A"], json!({"flip": true, "spin": 3}));
@@ -167,9 +184,9 @@ mod tests {
     fn a_follower_sees_each_change_in_the_revision() {
         let _g = fresh();
         let before = revision();
-        call("scene_set", &json!({"yaw": 40})).expect("set");
+        run("scene_set", &json!({"yaw": 40})).expect("set");
         assert_eq!(revision(), before + 1);
-        call("scene_set", &json!({"yaw": 40})).expect("same again");
+        run("scene_set", &json!({"yaw": 40})).expect("same again");
         assert_eq!(revision(), before + 1, "nothing changed");
         assert_eq!(snapshot().camera.yaw, 40.0);
     }
@@ -178,7 +195,7 @@ mod tests {
     fn publish_is_the_same_state() {
         let _g = fresh();
         publish(&udid_turn()).expect("publish");
-        assert_eq!(call("scene_get", &json!({})).expect("get")["devices"]["W"]["spin"], 1);
+        assert_eq!(run("scene_get", &json!({})).expect("get")["devices"]["W"]["spin"], 1);
     }
 
     fn udid_turn() -> Edit {
@@ -198,7 +215,7 @@ mod tests {
             (json!({"duration_ms": -5}), "must not be negative"),
             (json!({"duration_ms": 99999}), "at most"),
         ] {
-            let e = call("scene_set", &p).expect_err("refused");
+            let e = run("scene_set", &p).expect_err("refused");
             assert!(e.contains(want), "{p}: {e}");
         }
         assert_eq!(snapshot(), before, "nothing changed");
@@ -208,7 +225,7 @@ mod tests {
     fn a_write_back_against_an_old_revision_is_refused_and_changes_nothing() {
         let _g = fresh();
         let read = revision();
-        call("scene_set", &json!({"yaw": 90})).expect("a client's change lands first");
+        run("scene_set", &json!({"yaw": 90})).expect("a client's change lands first");
         let stale = publish_if(read, &Edit { yaw: Some(10.0), ..Edit::default() });
         assert_eq!(stale, Err(Refused::Stale));
         assert_eq!(snapshot().camera.yaw, 90.0);
@@ -217,11 +234,29 @@ mod tests {
     }
 
     #[test]
-    fn device_is_the_parameter_and_udid_still_works() {
+    fn a_device_turn_needs_a_resolved_device() {
         let _g = fresh();
-        call("scene_set", &json!({"device": "A", "flip": true})).expect("set");
-        call("scene_set", &json!({"udid": "B", "spin": 1})).expect("alias");
-        let got = call("scene_get", &json!({})).expect("get");
-        assert_eq!((got["devices"]["A"]["flip"].clone(), got["devices"]["B"]["spin"].clone()), (json!(true), json!(1)));
+        assert!(turns_device(&json!({"device": "x", "flip": true})) && !turns_device(&json!({"device": "x", "flip": null})));
+        let e = call("scene_set", &json!({"flip": true}), None).expect_err("no device");
+        assert!(e.contains("say which one"), "{e}");
+        let set = call("scene_set", &json!({"flip": true}), Some("UDID-1".into())).expect("set");
+        assert_eq!(set["devices"]["UDID-1"]["flip"], true, "what the dispatcher resolved is what is stored");
+    }
+
+    #[test]
+    fn a_change_wakes_the_window_and_a_no_op_does_not() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        static WOKEN: AtomicUsize = AtomicUsize::new(0);
+        let _g = fresh();
+        on_change(|| {
+            WOKEN.fetch_add(1, Relaxed);
+        });
+        let before = WOKEN.load(Relaxed);
+        run("scene_set", &json!({"yaw": 77})).expect("set");
+        assert_eq!(WOKEN.load(Relaxed), before + 1);
+        run("scene_set", &json!({"yaw": 77})).expect("same again");
+        assert_eq!(WOKEN.load(Relaxed), before + 1, "nothing changed: nothing to draw");
+        assert!(run("scene_set", &json!({"yaw": "left"})).is_err());
+        assert_eq!(WOKEN.load(Relaxed), before + 1, "a refused call wakes nobody");
     }
 }

@@ -125,7 +125,7 @@ pub const PITCH_LIMIT: f32 = 80.0 * PI / 180.0;
 pub const ZOOM_LIMIT: f32 = 2.0;
 /// How far a pan may take the look-at point from the framing's, in slot heights at zoom 0
 /// (half the slot: the body's centre stays on screen).
-pub const PAN_LIMIT: f32 = 0.5;
+pub const PAN_LIMIT: f32 = sim_core::scene::PAN_LIMIT_Y;
 /// Orbit per point dragged, radians: a drag across a 400-point stage turns the body ~230°.
 pub const ORBIT_PER_POINT: f32 = 0.01;
 
