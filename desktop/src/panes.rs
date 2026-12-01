@@ -1049,6 +1049,8 @@ mod tests {
     /// change, as the admission sheet's demo device list) without it.
     fn runtime_with(scene: fn(&mut State), polled: bool) -> Runtime<State> {
         let mut s = crate::init();
+        // These tests are of the panes themselves; the rail layout (the default) adds its own column.
+        s.layout = crate::layouts::Layout::Panes;
         scene(&mut s);
         let mut rt = Runtime::new(s, crate::admission::view, (1240.0, 870.0), Env::new(true, 2.0));
         if polled {

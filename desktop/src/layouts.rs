@@ -1,9 +1,9 @@
 //! Prototype window layouts for a host with many devices (#281, #272), behind `SIMEE_LAYOUT`.
 //!
-//! The default is today's three panes ([`Layout::Panes`]) and nothing here runs for it. The
-//! prototypes, for the owner to pick from (docs/design/desktop-layouts.md):
+//! The default is (a), the rail ([`Layout::Rail`], the owner's pick on #281); `SIMEE_LAYOUT=panes`
+//! is the window as it was, with nothing here running. The layouts (docs/design/desktop-layouts.md):
 //!
-//! - `SIMEE_LAYOUT=rail` (a): the same three panes, and the inspector, when it is closed,
+//! - `SIMEE_LAYOUT=rail` (a), the default: the same three panes, and the inspector, when it is closed,
 //!   leaves a rail of its panes' icons instead of nothing; a click opens that pane.
 //! - `SIMEE_LAYOUT=grid` (b): no list. Every device is a tile in a grid, and the inspector is
 //!   a card floating over its right edge, holding the selected device's screen and panes.
@@ -25,10 +25,10 @@ use crate::{Scene, State};
 /// Which layout the window has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Layout {
-    /// Today's list, stage and inspector.
-    #[default]
+    /// The list, stage and inspector as they were before the rail.
     Panes,
-    /// (a) The panes, with a rail where the closed inspector was.
+    /// (a) The panes, with a rail where the closed inspector was. The default.
+    #[default]
     Rail,
     /// (b) A grid of devices and a floating inspector.
     Grid,
@@ -37,18 +37,21 @@ pub enum Layout {
 }
 
 impl Layout {
-    /// What `SIMEE_LAYOUT` says (`rail`/`a`, `grid`/`b`, `tabs`/`c`); anything else is today's.
+    /// What `SIMEE_LAYOUT` says (`panes`, `rail`/`a`, `grid`/`b`, `tabs`/`c`); an empty or unknown
+    /// name is the default.
     pub fn named(name: &str) -> Layout {
         match name.trim().to_ascii_lowercase().as_str() {
-            "rail" | "a" => Layout::Rail,
+            "panes" => Layout::Panes,
             "grid" | "b" => Layout::Grid,
             "tabs" | "c" => Layout::Tabs,
-            _ => Layout::Panes,
+            _ => Layout::default(),
         }
     }
 
+    /// The layout `SIMEE_LAYOUT` names. Only the binary's startup calls this: `init()` never reads
+    /// the environment, so no test sees the host's.
     pub fn from_env() -> Layout {
-        std::env::var("SIMEE_LAYOUT").map_or(Layout::Panes, |v| Layout::named(&v))
+        std::env::var("SIMEE_LAYOUT").map_or_else(|_| Layout::default(), |v| Layout::named(&v))
     }
 }
 
@@ -257,9 +260,12 @@ pub fn open_tab<'a>(s: &State, groups: &'a [Group]) -> Option<&'a Group> {
     s.layouts.tab.as_deref().and_then(|id| groups.iter().find(|g| g.id == id)).or(groups.first())
 }
 
-fn tab_strip(s: &State, groups: &[Group], t: Theme) -> El {
+fn tab_strip(s: &State, groups: &[Group], t: Theme, leading: f32) -> El {
     let open = open_tab(s, groups).map(|g| g.id.clone());
-    let mut strip = row().key("group-tabs").w_full().h(34.0).min_h(34.0).px(12.0).gap(4.0).center_y().fill(t.bg);
+    // A top area like the panes' (`panes::TITLE_H`): past the traffic lights, and blank parts move the window.
+    let strip =
+        row().key("group-tabs").w_full().h(TITLE_H).min_h(TITLE_H).pl(leading.max(0.0) + 12.0).pr(12.0).gap(4.0).center_y().fill(t.bg);
+    let mut strip = crate::panes::drag_band(strip);
     for g in groups {
         let on = open.as_deref() == Some(g.id.as_str());
         let id = g.id.clone();
@@ -306,7 +312,7 @@ pub fn tabs(s: &State, t: Theme, clock: Option<f32>, leading: f32, reduce_motion
     let groups = groups(s);
     let list = group_list(s, open_tab(s, &groups), t, clock, leading);
     let panes = crate::panes::layout(s, t, leading, reduce_motion, list, stage, panel);
-    col().key("tabbed-window").w_full().h_full().fill(t.bg).child(tab_strip(s, &groups, t)).child(panes.grow(1.0).min_h(0.0))
+    col().key("tabbed-window").w_full().h_full().fill(t.bg).child(tab_strip(s, &groups, t, leading)).child(panes.grow(1.0).min_h(0.0))
 }
 
 // ----- scenes ---------------------------------------------------------------------------------
@@ -356,8 +362,43 @@ mod tests {
         assert_eq!(Layout::named("rail"), Layout::Rail);
         assert_eq!(Layout::named(" B "), Layout::Grid);
         assert_eq!(Layout::named("tabs"), Layout::Tabs);
-        assert_eq!(Layout::named(""), Layout::Panes);
-        assert_eq!(Layout::named("nonsense"), Layout::Panes);
+        assert_eq!(Layout::named("panes"), Layout::Panes);
+        assert_eq!(Layout::named("a"), Layout::Rail);
+        assert_eq!(Layout::named("grid"), Layout::Grid);
+        assert_eq!(Layout::named("c"), Layout::Tabs);
+        assert_eq!(Layout::named(""), Layout::Rail);
+        assert_eq!(Layout::named("nonsense"), Layout::Rail);
+    }
+
+    /// #1251 item 6: with no `SIMEE_LAYOUT` the window is the rail layout.
+    #[test]
+    fn no_flag_is_the_rail() {
+        assert_eq!(Layout::default(), Layout::Rail);
+        assert_eq!(crate::init().layout, Layout::Rail);
+    }
+
+    /// #1251 item 7: `init()` ignores the host's `SIMEE_LAYOUT`; only `from_env` reads it.
+    #[test]
+    fn init_never_reads_the_environment() {
+        let src = include_str!("main.rs");
+        let init = src.split("fn init() -> State {").nth(1).and_then(|r| r.split("\nfn ").next()).unwrap();
+        assert!(!init.contains("from_env"), "init() reads the environment");
+    }
+
+    /// The tab strip sits past the traffic lights and moves the window from its blank part.
+    #[test]
+    fn the_tab_strip_clears_the_traffic_lights_and_drags() {
+        let mut s = crate::init();
+        populate(&mut s, Layout::Tabs, 30);
+        let mut rt = Runtime::new(s, crate::admission::view, (1340.0, 870.0), Env::new(true, 2.0));
+        rt.set_titlebar_inset(crate::panes::CHROME.titlebar_inset());
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        let lights = crate::panes::CHROME.titlebar_inset();
+        let tab = rt.elements().iter().find(|e| e.key.as_deref() == Some("group-tab:booted")).map(|e| e.rect).expect("the first tab");
+        assert!(tab[0] >= lights, "the first tab starts past the traffic lights: {tab:?} vs {lights}");
+        crate::panes::assert_top_area_moves_window(&mut rt, "group-tabs");
     }
 
     fn window(scene: Scene) -> Runtime<State> {

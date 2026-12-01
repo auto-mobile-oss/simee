@@ -318,7 +318,7 @@ pub struct State {
     pub palette: palette::Palette,
     /// The Tools pane's Customize popover and a section drag in progress ([`registry`]).
     pub tool_ui: registry::Ui,
-    /// The window's layout: today's panes unless `SIMEE_LAYOUT` picks a prototype ([`layouts`]).
+    /// The window's layout: the rail unless `SIMEE_LAYOUT` picks another ([`layouts`]).
     pub layout: layouts::Layout,
     /// What the prototype layouts keep.
     pub layouts: layouts::Ui,
@@ -686,7 +686,7 @@ fn init() -> State {
         device_menu: device_menu::DeviceMenu::default(),
         palette: palette::Palette::default(),
         tool_ui: registry::Ui::default(),
-        layout: layouts::Layout::from_env(),
+        layout: layouts::Layout::default(),
         layouts: layouts::Ui::default(),
     }
 }
@@ -731,10 +731,19 @@ impl State {
     }
 }
 
+/// `init()` for the binary's startup: the layout `SIMEE_LAYOUT` names. `init()` itself never reads
+/// the environment, so tests don't see the host's.
+fn init_startup() -> State {
+    let mut s = init();
+    s.layout = layouts::Layout::from_env();
+    s
+}
+
 /// The window's state from its saved settings.
 #[cfg_attr(feature = "hot", allow(dead_code))]
 fn init_with(store: settings::Store) -> State {
     let mut s = init();
+    s.layout = layouts::Layout::from_env();
     panes::restore(&mut s, store);
     s.prefs.current.tool_layout.tidy();
     s
@@ -2174,7 +2183,7 @@ fn main() {
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some(panes::MIN_WINDOW),
-        ..AppSpec::new("simee", (1340.0, 870.0), init, admission::view)
+        ..AppSpec::new("simee", (1340.0, 870.0), init_startup, admission::view)
     };
     // Live Rust editing runs the spec its own way, without the visibility hook.
     #[cfg(feature = "hot")]

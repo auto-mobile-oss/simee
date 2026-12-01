@@ -1,8 +1,9 @@
 # Desktop layouts for many devices
 
 Prototypes for #281 (part of #272): three arrangements of the desktop window, compared with 5, 30
-and 100 devices. The default window is unchanged; each prototype is behind `SIMEE_LAYOUT`
-(`rail` or `a`, `grid` or `b`, `tabs` or `c`). The code is `desktop/src/layouts.rs`; it reuses the
+and 100 devices. The owner picked (a) on #281, so the rail is the default window.
+`SIMEE_LAYOUT=panes` keeps the window as it was before the rail; `grid` or `b` and `tabs` or `c` select the other
+two (`rail` or `a` is the default). The code is `desktop/src/layouts.rs`; it reuses the
 window's own device rows, stage and sidebar panes, so a prototype costs the arrangement only.
 
 Every screenshot is a headless scene (`layout-<panes|rail|grid|tabs>-<5|30|100>`), rendered on
@@ -96,4 +97,5 @@ Keep (b) as a separate fleet overview, not the main window: it is the only layou
 devices' state together, which is what #701's resource mode and #277 want, and it can open a
 device into the three-pane window.
 
-This is a recommendation only. The owner picks; the pick is recorded on #281.
+Decision (owner, #281): (a) is the default window. Build toward (c), and keep (b) as a fleet
+overview. The stage toolbar gap noted under (a) remains.
