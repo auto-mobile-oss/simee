@@ -1,9 +1,10 @@
 //! Text entry: which characters go as key events and which as a paste, on both platforms.
 //!
 //! The key map types US ASCII. Any other character is put on the device's clipboard and pasted.
-//! Android pastes with Ctrl+V through emu's clipboard pipe: the console's `clipboard set` joins
+//! Android sets the clipboard through emu's clipboard pipe (the console's `clipboard set` joins
 //! its words with single spaces, so the exact text travels hex-encoded on `clipboard set-hex` /
-//! `clipboard get-hex`. iOS pastes with Cmd+V from the device pasteboard (`simctl pbcopy`), a
+//! `clipboard get-hex`), pastes with KEYCODE_PASTE over adb, and pastes such text whole
+//! ([`split_runs_whole`]). iOS pastes with Cmd+V from the device pasteboard (`simctl pbcopy`), a
 //! whole word at a time ([`split_runs_by_word`]) because of UIKit's smart insert.
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -52,6 +53,23 @@ pub fn split_runs_by_word(text: &str) -> Vec<Run> {
             pasted[start..i].fill(true);
         }
     }
+    join(&clusters, &pasted)
+}
+
+/// Android's split (#1410): text the US layout types whole is typed; text with any other
+/// character is pasted whole, except its control keys (Return, Tab, Escape, Backspace), which
+/// only a key event enters. A key typed just before a paste can land after it: Gboard commits a
+/// hardware key's character to the field asynchronously, and the app pastes as soon as the Paste
+/// key reaches it (API 36, Settings' search: `héllo wörld` split into keys and pastes came out
+/// `héllo öwrld` in 2 of 10 runs, pasted whole in none of 10). A paste is finished when the next
+/// key is sent, so keys after it are safe.
+pub fn split_runs_whole(text: &str) -> Vec<Run> {
+    let clusters: Vec<&str> = text.graphemes(true).collect();
+    let typeable = |g: &str| g.chars().all(|c| keystroke(c).is_some());
+    if clusters.iter().all(|g| typeable(g)) {
+        return join(&clusters, &vec![false; clusters.len()]);
+    }
+    let pasted: Vec<bool> = clusters.iter().map(|g| !(typeable(g) && g.chars().any(char::is_control))).collect();
     join(&clusters, &pasted)
 }
 
@@ -166,6 +184,22 @@ mod tests {
         for c in ['\u{8}', '\u{7f}', '\u{1b}', '\t', '\r'] {
             assert!(keystroke(c).is_some());
         }
+    }
+
+    #[test]
+    fn android_pastes_text_with_any_untypeable_character_whole_but_presses_control_keys() {
+        assert_eq!(split_runs_whole("Hello, world!\n"), [t("Hello, world!\n")]);
+        assert!(split_runs_whole("").is_empty());
+        assert_eq!(split_runs_whole("h\u{e9}llo w\u{f6}rld"), [p("h\u{e9}llo w\u{f6}rld")]);
+        assert_eq!(split_runs_whole("mixed ASCII then \u{fc}n\u{ef}c\u{f6}d\u{e9}"), [p("mixed ASCII then \u{fc}n\u{ef}c\u{f6}d\u{e9}")]);
+        assert_eq!(split_runs_whole("emoji \u{1f600}\u{1f44d}\u{1f3fd}"), [p("emoji \u{1f600}\u{1f44d}\u{1f3fd}")]);
+        assert_eq!(
+            split_runs_whole("ol\u{e9}\nna\u{ef}ve\t\u{1b}x\r\n"),
+            [p("ol\u{e9}"), t("\n"), p("na\u{ef}ve"), t("\t\u{1b}"), p("x"), t("\r\n")],
+            "CR LF is one cluster, and every character of it has a key"
+        );
+        // A control character with no key is pasted like any other.
+        assert_eq!(split_runs_whole("\u{e9}\u{7}"), [p("\u{e9}\u{7}")]);
     }
 
     #[test]
