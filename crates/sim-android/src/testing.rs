@@ -630,6 +630,12 @@ impl FakeAdb {
         std::fs::write(self.log.with_file_name(format!("wear.{what}.{serial}")), text).expect("wear flag");
     }
 
+    /// Whether `wear.<what>.<serial>` exists: a switch a test set, or a state the fake's guest made
+    /// (`flag`, `row`, `gms.listen`).
+    pub fn wear_has(&self, what: &str, serial: &str) -> bool {
+        self.log.with_file_name(format!("wear.{what}.{serial}")).exists()
+    }
+
     /// [`FakeAdb::wear`]`("status", ..)` as Play services prints it: the guest's own node (none
     /// when `local` is `None`: Play services isn't ready) and its peers `(node, connected,
     /// enabled)`.
@@ -1051,6 +1057,11 @@ shell)
     # files beside the script (FakeAdb::wear). Text here is spelled out, not shared with the code.
     "am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation get-pairing-status")
       echo "Broadcasting: Intent { act=com.google.android.gms.wearable.EMULATOR flg=0x400000 (has extras) }"
+      # Wakes Play services: with the flag set the table exists, and with the row too it listens.
+      if [ -e "$d/wear.flag.$serial" ]; then
+        rm -f "$d/wear.nodb.$serial"
+        [ -e "$d/wear.row.$serial" ] && touch "$d/wear.gms.listen.$serial"
+      fi
       if [ -e "$d/wear.status.$serial" ]; then cat "$d/wear.status.$serial"
       else echo "Broadcast completed: result=1, data=\"Local:[node-$serial]\""; fi;;
     "am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation refresh-emulator-connection")
@@ -1064,6 +1075,31 @@ shell)
       if [ -e "$d/wear.pkg.$pkg.$serial" ]; then cat "$d/wear.pkg.$pkg.$serial"
       elif [ "$pkg" = com.google.android.gms ]; then printf '    versionCode=240000000 minSdk=26 targetSdk=34\n    versionName=24.00.00 (190400-1)\n'
       else exit 1; fi;;
+    # sim_android::wear_direct: a rooted google_apis phone that serves a watch itself. The flag, the
+    # server row and whether Play services listens are files beside the script (`wear.flag`,
+    # `wear.row`, `wear.gms.listen`, per serial); the flag and the row make it listen once Play
+    # services is nudged (the pairing-status broadcast) after a stop. Switches: `wear.noroot`,
+    # `wear.nosqlite`, `wear.nomodule`, `wear.nodb` (no connection table until the first nudge with
+    # the flag set), `wear.dump` (the WearableService dump).
+    "su 0 id -u")
+      if [ -e "$d/wear.noroot.$serial" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi
+      echo 0;;
+    "command -v sqlite3") if [ -e "$d/wear.nosqlite.$serial" ]; then exit 1; fi; echo /system/bin/sqlite3;;
+    "dumpsys package com.google.android.gms | grep -c WearableService")
+      if [ -e "$d/wear.nomodule.$serial" ]; then echo 0; exit 1; fi; echo 3;;
+    "su 0 sh -c 'am broadcast -a com.google.android.gms.phenotype.FLAG_OVERRIDE "*)
+      case "$2" in *"values false"*) rm -f "$d/wear.flag.$serial";; *) touch "$d/wear.flag.$serial";; esac
+      printf 'Broadcasting: Intent { act=com.google.android.gms.phenotype.FLAG_OVERRIDE }\nBroadcast completed: result=0\n';;
+    "am force-stop com.google.android.gms") rm -f "$d/wear.gms.listen.$serial";;
+    "su 0 sh -c 'sqlite3 "*)
+      if [ -e "$d/wear.nodb.$serial" ]; then echo "Error: unable to open database file"; exit 0; fi
+      case "$2" in
+        *"count(*)"*) if [ -e "$d/wear.row.$serial" ]; then echo 1; else echo 0; fi;;
+        *"insert into"*) touch "$d/wear.row.$serial";;
+        *"delete from"*) rm -f "$d/wear.row.$serial" "$d/wear.gms.listen.$serial";;
+      esac;;
+    "dumpsys activity service com.google.android.gms/com.google.android.gms.wearable.service.WearableService")
+      if [ -e "$d/wear.dump.$serial" ]; then cat "$d/wear.dump.$serial"; else echo "No services match"; fi;;
     "pm clear "*) echo Success;;
     "am start -n "*"/.EmulatorActivity --es emulator-name "*)
       comp=${2#am start -n }; comp=${comp%%/*}
@@ -1287,7 +1323,11 @@ shell)
       case "$2" in *"echo @net:ss;"*) ss=1;; *) ss=0;; esac
       net_sockets;;
     # sim_android::net's listening ports: the same tables (8080 listens on IPv6).
-    "echo @net:tcp; cat /proc/net/tcp; "*) net_sockets;;
+    "echo @net:tcp; cat /proc/net/tcp; "*)
+      # wear.gms.listen: Play services listens on 5601 (0x15E1), as `wear_direct` waits for.
+      if [ -e "$d/wear.gms.listen.$serial" ]; then
+        net_sockets | awk '{print} /^@net:tcp$/ {print "   9: 0100007F:15E1 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10170        0 18009 1 0"}'
+      else net_sockets; fi;;
     *"mAppUidStatsMap"*) net_traffic;;
     # exec's argv line runs on the host's sh, as the guest's would run it, in a child that outlives
     # this adb (as adbd's shell outlives an adb client that is stopped). With `exec.slow` beside the

@@ -220,6 +220,41 @@ screen on the phone may stay manual. Two mechanisms:
      `params.removed`, the next `rev`): it outranks every older copy, is never listed or linked,
      and the next boot of that device applies it (takes its half down) and deletes it. Its port
      stays reserved until then.
+   **Account-free pairing** (#1230, from #424's device research; `sim_core::wear_direct`,
+   `sim_android::wear_direct`): on a phone with no Play Store, `link` doesn't need a companion
+   app, a Google account or the Play Store. The phone's Play services refuse to start Wear
+   without a companion unless its Phenotype flag `may_run_without_wearable_app` (package
+   `com.google.android.gms.wearable`) is true; with it set, a server row in the Wearable
+   module's `connectionconfig.db` (`connectionType=2` network, `role=2` server,
+   `connectionEnabled=1`) makes it listen on 127.0.0.1:5601, and the watch's own Play services
+   dials through the same bridge as above (a free host port, `wear::bridge`).
+
+   - Chosen when the phone has no Play Store and the preflight passes: `su 0` gives root (as
+     `google_apis` images do; no `adb root` restart, which would drop the adb server's
+     forwards), the guest has `sqlite3`, and Play services has the Wearable service. Otherwise
+     `link` takes the companion path, and its error adds why the account-free one isn't
+     available ("without a companion: ..."). A phone with the Play Store never takes it.
+   - Once per phone, each step looking first so a second run changes nothing: the override
+     broadcast (always the same value), then, unless the row is there and the phone listens,
+     `am force-stop` of Play services, the row inserted `where not exists` one, and Play services
+     nudged to start until 5601 is open (about 40 s).
+   - The bridge, and `verify`: the phone's WearableService dump lists the watch's node connected,
+     and the watch's lists a connected peer. `link_status` reads the same dumps (`watch connected`),
+     there is no `companion installed` check, and the link JSON says `"pairing": "account-free"`
+     (the record has `params.direct`, and no `companion`). A failed verify takes the new bridge
+     down and saves nothing; the flag and row stay, which are once per phone and harmless.
+   - After a phone reboot the flag and row survive, so the reconciler only re-adds the forward:
+     nothing is rooted or written again.
+   - `unlink` takes the bridge down as above and, for the last account-free pair on the phone,
+     removes the server row (a stopped phone's tombstone does it at its next boot). The flag
+     stays: it only lets Play services run Wear, and `sim_android::wear_direct::remove` can reset
+     it. Clearing a companion's data is skipped: there is none.
+   - Risks: the flag name and the table's schema are private to GMS, so a GMS update, or a
+     server-side flag sync, can undo or break this, and the WearableService dump's `IsConnected`
+     and `PeerNodeId` lines are read as #424 saw them on GMS 25.26.35. Play images can't be
+     rooted, so they never take this path. Companion-only features (notification bridging, the
+     companion's settings and the Play Store's install of apps on the watch) are likely absent.
+     Not yet run on a device: see "Device checks" below.
 2. **`bt-netsim`** (later): a real Bluetooth link, not needed for Wear OS pairing but required for
    AAOS below. emu's controller answers the stack but has no peers (`crates/emu-vmm/src/bt/mod.rs`:
    "Neither radio has peers yet"). The next step in [research/bluetooth.md](../research/bluetooth.md)
@@ -507,6 +542,17 @@ Device checks after merge, each with the result expected:
   companion app shows the watch connected, and a Data Layer message reaches the watch (#424,
   #446). Restart the adb server: the next `link_status` re-adds both and the link returns to
   `active`.
+- Wear OS, account-free (#1230; needs a device): a `google_apis` phone (no Play Store) and a Wear
+  OS AVD. `simee link <phone> <watch>` reports `"pairing": "account-free"`, both WearableService
+  dumps (`adb -s <serial> shell dumpsys activity service
+  com.google.android.gms/com.google.android.gms.wearable.service.WearableService`) show
+  `IsConnected=true` and a PeerNodeId, `link_status` is `active`, and a Data Layer round trip
+  works: a message (or RPC) from a test app on the phone is answered by one on the watch. Then a
+  second `link` changes nothing, a phone reboot plus `link_status` re-adds the forward without
+  rooting again, and `unlink` removes the row (`sqlite3 .../connectionconfig.db 'select * from
+  connectionConfigurations'`) when it was the last pair. Check the dump's `IsConnected` and
+  `PeerNodeId` spelling and the `dumpsys package` check for the Wearable module on the GMS in
+  use: both are read from #424's notes, not from a guest's output here.
 - Network: two Android AVDs and one iPhone simulator in one `network` link with a listener on one
   AVD: the other AVD connects to 10.0.2.2:<port> and the iPhone to 127.0.0.1:<port>.
 - Farm: `boot_many` over two watch pairs with `admission: "wait"`: each group starts whole.

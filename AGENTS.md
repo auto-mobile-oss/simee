@@ -156,7 +156,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `xcode.rs` (which Xcode simee uses: the pure choice among `DEVELOPER_DIR`, the selection and installed apps, ties to the non-beta then the smaller path) and `xcode_host.rs` (its filesystem probe, once per process, and `xcrun()`/`apply` giving children `DEVELOPER_DIR`; the same order lives in `scripts/xcode-env.sh`, which the scripts source),
   `clock.rs` (the recording clock, #1034: `Instant` and wall-time mappings, the Android guest's adb pair and HVF vtimer; the raw reading is injected, callers pass `sim_hostclock::mono_ns`), `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host:
   std's on unix, stand-ins on Windows), `ffmpeg.rs` (the host's own ffmpeg for recordings, never provisioned: `SIMEE_FFMPEG` then `PATH`, probed once for version and the VP9/Opus encoders, install hints per host, #1047), `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere), `pipe.rs` (Windows named-pipe names, the SID-based default name and the owner-only SDDL: text only, tested everywhere), `entropy.rs` (OS random bytes: tokens, ids, the guest's
-  rng; Windows has no `/dev/urandom`), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
+  rng; Windows has no `/dev/urandom`), `wear_direct.rs` (account-free Wear OS pairing on a rooted `google_apis` phone, #1230: the GMS flag broadcast, the connection-table SQL, the WearableService dump parser, the preflight), `wear.rs` (Wear OS pairing: the `get-pairing-status` and
   `[EMULATOR_PAIRING:*]` parsers, companion choice, Play services gates, preflight, pair state),
   `recording/` (recordings on disk, #1035: the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`; every rewrite of an existing manifest goes through `update` under `manifest.lock` (`create` and `recover` write under it too, `delete` and `prune` re-check under it); `track.rs`: track files and their 16-byte seek index, `TrackWriter`/`TrackReader`, cursors, `TrackSink` with `DiskSink` and the ring's `RingSink`, #1036; `events.rs`: the typed lines `Event`, `LogLine`, `Flow`, `Sample`; with `perf/`, the modules that do file I/O), `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
@@ -219,7 +219,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-android` — the Android backend's client: AVDs as labelled devices, system images as
   runtimes, AVD creation shaped by form factor, starting `emu` and waiting for boot, the console
   client (`console.rs`) and the display socket client (`display.rs`), `forward.rs` (`adb forward`
-  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `mem.rs` (one app's smaps,
+  and `reverse`), `wear.rs` (the Wear OS adb bridge, companion handshake and unbridge), `wear_direct.rs` (the account-free pairing's steps: flag, server row, restart, verify, remove; #1230), `mem.rs` (one app's smaps,
   meminfo, unreachable scan and `am dumpheap` over adb),
   `compose_inspector.rs` (the Compose inspector: `native/compose_inspector.c`, a freestanding JVMTI agent
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's

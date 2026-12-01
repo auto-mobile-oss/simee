@@ -1,0 +1,313 @@
+//! Account-free Wear OS pairing on a rooted `google_apis` phone (#1230, docs/design/device-links.md
+//! "Wear OS without a companion"): what runs over adb. The commands, the SQL and what the
+//! WearableService dump says are `sim_core::wear_direct`.
+//!
+//! The phone is made to serve the watch itself, once: the Phenotype override that lets Play
+//! services run Wear without a companion app, Play services stopped, the server row written into
+//! its connection table, and Play services started again until it listens on 5601. Each step looks
+//! first and does nothing that is already done, so a second [`prepare`] (a second watch on the
+//! phone, a retry after a failure) changes nothing. The bridge ([`crate::wear::bridge_with`]) and
+//! the watch are as with the companion; [`verify`] reads both WearableService dumps.
+
+use std::time::Duration;
+
+use sim_core::wear::{self, COMPANION_PORT, PairingStatus};
+use sim_core::wear_direct::{self as direct, Facts};
+
+use crate::apps::Adb;
+use crate::clock::{self, Scope};
+
+/// The Play Store: when it is there the image can't be rooted.
+const PLAY_STORE: &str = "com.android.vending";
+
+/// How long [`prepare`] and [`verify`] wait for Play services by default: a restart takes about 40 s.
+pub const WAIT: Duration = Duration::from_secs(60);
+/// How often they look.
+const POLL: Duration = Duration::from_millis(500);
+
+/// How long to wait and how often to look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    pub wait: Duration,
+    pub poll: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace { wait: WAIT, poll: POLL }
+    }
+}
+
+impl Adb {
+    /// What the phone has for the account-free pairing (`sim_core::wear_direct::preflight` decides).
+    pub fn direct_facts(&self) -> Result<Facts, String> {
+        let query = self.deadlines.query;
+        let gms = self.package_version(wear::GMS_PACKAGE)?;
+        let root = self.run(&["shell", direct::ROOT_COMMAND], query).is_ok_and(|(ok, text)| ok && text.trim() == "0");
+        let sqlite = self.run(&["shell", direct::SQLITE_COMMAND], query).is_ok_and(|(ok, text)| ok && !text.trim().is_empty());
+        // `grep -c` exits 1 on a count of 0, so the number is read, not the status.
+        let module =
+            self.run(&["shell", direct::MODULE_COMMAND], query).is_ok_and(|(_, text)| text.trim().parse::<u32>().is_ok_and(|n| n > 0));
+        Ok(Facts { play_store: self.package_version(PLAY_STORE)?.installed(), gms: gms.installed(), root, sqlite, wearable_module: module })
+    }
+
+    /// The number of server rows in the phone's connection table; an error when it can't be read
+    /// (Play services hasn't made the table yet).
+    fn server_rows(&self) -> Result<u32, String> {
+        let command = direct::sqlite_command(&direct::count_sql());
+        let (_, text) = self.run(&["shell", &command], self.deadlines.query)?;
+        direct::parse_count(&text).ok_or_else(|| format!("the connection table can't be read: {}", text.trim()))
+    }
+
+    /// The Wearable service's dump, as the connections it lists.
+    pub fn wearable_dump(&self) -> Result<direct::WearableDump, String> {
+        Ok(direct::parse_dump(&self.shell(&direct::dump_command(), self.deadlines.query)?))
+    }
+
+    /// The pairing status the Wearable dump amounts to.
+    pub fn wearable_status(&self) -> Result<PairingStatus, String> {
+        Ok(self.wearable_dump()?.status())
+    }
+}
+
+/// What [`prepare`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Prepared {
+    /// The phone already served: the row was there and Play services listened. Nothing was stopped.
+    pub already: bool,
+    /// The server row was added.
+    pub row_added: bool,
+    /// Play services was stopped and left to start again.
+    pub restarted: bool,
+}
+
+/// Waits until `done` holds, nudging Play services between looks (a broadcast it receives starts
+/// it). `what` says what was waited for, in the error.
+fn wait_for(phone: &Adb, pace: Pace, what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
+    let deadline = clock::now(Scope::Wait).checked_add(pace.wait).ok_or_else(|| format!("a wait of {:?} is too long", pace.wait))?;
+    loop {
+        if done() {
+            return Ok(());
+        }
+        if clock::now(Scope::Wait) >= deadline {
+            clock::expired();
+            return Err(format!("{} didn't {what} within {:?}", phone.serial, pace.wait));
+        }
+        let _ = phone.shell(wear::STATUS_COMMAND, phone.deadlines.query);
+        std::thread::sleep(pace.poll);
+    }
+}
+
+fn listens(phone: &Adb) -> bool {
+    phone.listening().is_ok_and(|ports| ports.contains(&COMPANION_PORT))
+}
+
+/// Makes the phone's Play services serve a watch on 5601: the flag, the row, a restart. The
+/// caller has run the preflight. Idempotent: with the row in place and the port open it only
+/// repeats the flag's override.
+pub fn prepare(phone: &Adb, pace: Pace) -> Result<Prepared, String> {
+    let query = phone.deadlines.query;
+    let mut done = Prepared::default();
+    phone.shell(&direct::flag_command(true), query).map_err(|e| format!("setting the Wear flag on {}: {e}", phone.serial))?;
+    // The table is Play services' own: until Wear has run once it may not exist.
+    let mut rows = 0;
+    wait_for(phone, pace, "make its connection table", || phone.server_rows().map(|n| rows = n).is_ok())?;
+    if rows > 0 && listens(phone) {
+        done.already = true;
+        return Ok(done);
+    }
+    // Stopped while the row is written, so Play services reads it at its next start.
+    phone.shell(&direct::stop_gms_command(), query)?;
+    done.restarted = true;
+    if rows == 0 {
+        let out = phone.shell(&direct::sqlite_command(&direct::insert_sql()), query)?;
+        if !out.trim().is_empty() {
+            return Err(format!("writing the server row on {}: {}", phone.serial, out.trim()));
+        }
+        done.row_added = true;
+    }
+    wait_for(phone, pace, &format!("listen on port {COMPANION_PORT}"), || listens(phone))?;
+    Ok(done)
+}
+
+/// Waits for both guests' Wearable dumps to say they are connected, the phone listing the watch's
+/// `node` and the watch listing a peer: what `link_status` reads afterwards.
+pub fn verify(phone: &Adb, phone_name: &str, watch: &Adb, watch_name: &str, node: &str, pace: Pace) -> Result<(), String> {
+    let mut last = String::new();
+    let result = wait_for(phone, pace, "connect", || {
+        let (p, w) = (phone.wearable_dump(), watch.wearable_dump());
+        last = match (&p, &w) {
+            (Ok(p), Ok(w)) if p.has_connected(node) && w.connected && !w.peers.is_empty() => return true,
+            (Ok(p), Ok(w)) => format!(
+                "{phone_name} lists {} peer(s) (connected: {}), {watch_name} {} (connected: {})",
+                p.peers.len(),
+                p.connected,
+                w.peers.len(),
+                w.connected
+            ),
+            (Err(e), _) | (_, Err(e)) => e.clone(),
+        };
+        false
+    });
+    result.map_err(|e| format!("{e} ({last})"))
+}
+
+/// What [`remove`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    pub row_removed: bool,
+    pub flag_reset: bool,
+}
+
+/// Takes the phone's serving away: the server row, and with `reset_flag` the flag's override.
+/// Only for the last account-free pair on the phone. The row is removed with Play services
+/// stopped, as it was added; Play services is not started again, it starts by itself.
+pub fn remove(phone: &Adb, reset_flag: bool) -> Result<Removed, String> {
+    let query = phone.deadlines.query;
+    let mut done = Removed::default();
+    // A table that can't be read has no row of ours to remove.
+    if phone.server_rows().is_ok_and(|n| n > 0) {
+        phone.shell(&direct::stop_gms_command(), query)?;
+        let out = phone.shell(&direct::sqlite_command(&direct::delete_sql()), query)?;
+        if !out.trim().is_empty() {
+            return Err(format!("removing the server row on {}: {}", phone.serial, out.trim()));
+        }
+        done.row_removed = true;
+    }
+    if reset_flag {
+        phone.shell(&direct::flag_command(false), query)?;
+        done.flag_reset = true;
+    }
+    Ok(done)
+}
+
+/// Run against `testing`'s fake adb, which is unix only.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::testing::AdbRig;
+
+    const PHONE: &str = "emulator-5554";
+    const WATCH: &str = "emulator-5556";
+    const FAST: Pace = Pace { wait: Duration::from_secs(5), poll: Duration::from_millis(5) };
+
+    /// A phone without the Play Store, as a google_apis image has it.
+    fn rig(tag: &str) -> (AdbRig, Adb) {
+        let rig = AdbRig::new(tag);
+        let phone = rig.adb(PHONE);
+        (rig, phone)
+    }
+
+    fn flag(rig: &AdbRig, what: &str, serial: &str) -> bool {
+        rig.fake.wear_has(what, serial)
+    }
+
+    /// The calls after `from`, shell commands only.
+    fn shell_calls(rig: &AdbRig, from: usize) -> Vec<String> {
+        rig.fake.calls()[from..].iter().filter_map(|c| c.strip_prefix("shell ").map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn a_rooted_google_apis_phone_has_what_the_pairing_needs() {
+        let (rig, phone) = rig("direct-facts");
+        // The fake's guests have no Play Store unless `wear.pkg` says so.
+        let facts = phone.direct_facts().expect("facts");
+        assert_eq!(facts, Facts { play_store: false, gms: true, root: true, sqlite: true, wearable_module: true });
+        assert!(direct::preflight("Pixel", &facts).is_empty());
+        drop(rig);
+    }
+
+    #[test]
+    fn facts_report_each_piece_that_is_missing() {
+        let (rig, phone) = rig("direct-nofacts");
+        for what in ["noroot", "nosqlite", "nomodule"] {
+            rig.fake.wear(what, PHONE, "");
+        }
+        rig.fake.wear("pkg.com.android.vending", PHONE, "    versionCode=1 minSdk=26\n");
+        let facts = phone.direct_facts().expect("facts");
+        assert_eq!(facts, Facts { play_store: true, gms: true, root: false, sqlite: false, wearable_module: false });
+        assert_eq!(direct::preflight("Pixel", &facts).len(), 4);
+    }
+
+    #[test]
+    fn prepare_sets_the_flag_stops_play_services_writes_the_row_and_waits_for_the_port() {
+        let (rig, phone) = rig("direct-prepare");
+        let done = prepare(&phone, FAST).expect("prepare");
+        assert_eq!(done, Prepared { already: false, row_added: true, restarted: true });
+        assert!(flag(&rig, "flag", PHONE) && flag(&rig, "row", PHONE) && flag(&rig, "gms.listen", PHONE));
+        let calls = shell_calls(&rig, 0);
+        let at = |needle: &str| calls.iter().position(|c| c.contains(needle)).unwrap_or_else(|| panic!("no {needle} in {calls:?}"));
+        assert!(at("FLAG_OVERRIDE") < at("count(*)") && at("count(*)") < at("force-stop") && at("force-stop") < at("insert into"));
+        assert!(at("insert into") < at("get-pairing-status"), "{calls:?}");
+    }
+
+    #[test]
+    fn a_second_prepare_changes_nothing() {
+        let (rig, phone) = rig("direct-again");
+        prepare(&phone, FAST).expect("first");
+        let before = rig.fake.calls().len();
+        let done = prepare(&phone, FAST).expect("second");
+        assert_eq!(done, Prepared { already: true, row_added: false, restarted: false });
+        let calls = shell_calls(&rig, before);
+        assert!(calls.iter().all(|c| !c.contains("force-stop") && !c.contains("insert into") && !c.contains("delete from")), "{calls:?}");
+        assert!(flag(&rig, "row", PHONE) && flag(&rig, "gms.listen", PHONE));
+    }
+
+    #[test]
+    fn a_row_without_a_listening_phone_restarts_play_services_but_adds_no_second_row() {
+        let (rig, phone) = rig("direct-row");
+        rig.fake.wear("row", PHONE, "");
+        rig.fake.wear("flag", PHONE, "");
+        let done = prepare(&phone, FAST).expect("prepare");
+        assert_eq!(done, Prepared { already: false, row_added: false, restarted: true });
+        assert!(shell_calls(&rig, 0).iter().all(|c| !c.contains("insert into")));
+        assert!(flag(&rig, "gms.listen", PHONE));
+    }
+
+    #[test]
+    fn prepare_waits_for_the_table_play_services_makes_when_wear_starts() {
+        let (rig, phone) = rig("direct-nodb");
+        rig.fake.wear("nodb", PHONE, "");
+        let done = prepare(&phone, FAST).expect("prepare");
+        assert!(done.row_added);
+        let nudges = shell_calls(&rig, 0).iter().filter(|c| c.contains("get-pairing-status")).count();
+        assert!(nudges >= 2, "the table's wait nudged Play services before the row went in");
+    }
+
+    #[test]
+    fn prepare_says_what_it_waited_for_when_the_port_never_opens() {
+        let (_rig, phone) = rig("direct-timeout");
+        let e = prepare(&phone, Pace { wait: Duration::ZERO, poll: Duration::from_millis(1) }).expect_err("no time");
+        assert!(e.contains("emulator-5554 didn't") && e.contains("within"), "{e}");
+    }
+
+    fn connected(rig: &AdbRig, serial: &str, peer: &str) {
+        rig.fake.wear("dump", serial, &format!("WearableService\n  Connection[IsConnected=true, PeerNodeId={peer}]\n"));
+    }
+
+    #[test]
+    fn verify_wants_both_dumps_connected_and_the_phone_to_list_the_watch() {
+        let (rig, phone) = rig("direct-verify");
+        let watch = rig.adb(WATCH);
+        connected(&rig, PHONE, "watch-node");
+        connected(&rig, WATCH, "phone-node");
+        verify(&phone, "Pixel", &watch, "Wear", "watch-node", FAST).expect("both connected");
+        let e = verify(&phone, "Pixel", &watch, "Wear", "other-node", Pace { wait: Duration::ZERO, ..FAST }).expect_err("not listed");
+        assert!(e.contains("Pixel lists 1 peer(s) (connected: true)"), "{e}");
+        rig.fake.wear("dump", WATCH, "IsConnected=false\n");
+        assert!(verify(&phone, "Pixel", &watch, "Wear", "watch-node", Pace { wait: Duration::ZERO, ..FAST }).is_err());
+    }
+
+    #[test]
+    fn remove_takes_the_row_once_and_resets_the_flag_on_request() {
+        let (rig, phone) = rig("direct-remove");
+        prepare(&phone, FAST).expect("prepare");
+        let done = remove(&phone, false).expect("remove");
+        assert_eq!(done, Removed { row_removed: true, flag_reset: false });
+        assert!(!flag(&rig, "row", PHONE) && flag(&rig, "flag", PHONE));
+        let before = rig.fake.calls().len();
+        assert_eq!(remove(&phone, true).expect("again"), Removed { row_removed: false, flag_reset: true });
+        assert!(!flag(&rig, "flag", PHONE));
+        assert!(shell_calls(&rig, before).iter().all(|c| !c.contains("delete from") && !c.contains("force-stop")));
+    }
+}

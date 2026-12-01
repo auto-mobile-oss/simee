@@ -36,6 +36,7 @@ pub mod state;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod testing;
 pub mod wear;
+pub mod wear_direct;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
