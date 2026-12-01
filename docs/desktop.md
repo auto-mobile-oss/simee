@@ -6,7 +6,7 @@ One window for iOS and Android devices.
 
 ```bash
 cd desktop
-cargo run --release                     # SIMEE_DEVICE=<udid|name|booted> preselects a device
+cargo run --release                     # SIMEE_DEVICE=<udid|name|serial|booted> preselects a device
 cargo run -- --snap shot.png --scene demo   # headless render (add --settle so the tab bar is laid out)
 cargo run --release --features tooling -- --snap shot.png --scene demo   # the same, optimized
 cargo run -- --list-scenes                  # every scene: one per form factor, each pane, menus, sheets
