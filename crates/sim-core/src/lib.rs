@@ -71,6 +71,7 @@ pub mod pixels;
 pub mod platform;
 pub mod plist;
 pub mod pointer;
+pub mod pointing;
 pub mod r8;
 // Not on wasm: the store is files on the host.
 #[cfg(not(target_family = "wasm"))]
