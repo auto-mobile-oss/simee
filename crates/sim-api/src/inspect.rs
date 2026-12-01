@@ -163,7 +163,7 @@ pub(crate) fn har(key: &str, device: &str, p: &Value, missing: &str) -> Result<V
     // The bodies are held once more by the proxy's export and by the HAR: free the export, and
     // serialize into the file instead of a third copy in memory.
     drop(flows);
-    let bytes = write_owner_only(std::path::Path::new(path), &har)?;
+    let bytes = write_owner_only(std::path::Path::new(path), &har, true)?;
     let s = &har.log.simee;
     let mut out = json!({
         "path": path, "bytes": bytes, "entries": s.entries, "tunnels_skipped": s.tunnels_skipped,
@@ -287,7 +287,7 @@ pub(crate) fn mock(key: &str, p: &Value, missing: &str) -> Result<Value, String>
                 std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
             }
             // Rules can carry credentials in their answers: owner-only, like a HAR file.
-            write_owner_only(path, &checked.rules)?;
+            write_owner_only(path, &checked.rules, true)?;
         }
         let rules = px.set_mocks(path.clone())?;
         let mut out = json!({"rules": rules.rules.len(), "file": path, "inspecting": px.inspecting()});
@@ -390,19 +390,40 @@ fn mocks_path(key: &str) -> Result<PathBuf, String> {
 /// Writes `data` to `path` through a new file only its owner can read (0600), renamed into place:
 /// a file already at `path` is replaced, never written through with its own (wider) mode, and
 /// a reader never sees half a file. `value` is serialized straight into the file; the result is
-/// the file's size. Windows has no creation modes ([`sim_core::hostfs`]): there the file has the
-/// access its directory gives new files.
-pub(crate) fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Result<u64, String> {
-    write_file_owner_only(path, |w| serde_json::to_writer_pretty(w, value).map_err(std::io::Error::from))
+/// the file's size. With `replace: false` a file already at `path` is refused (`already exists`),
+/// never renamed over, even when it appears while this one is written. Windows has no creation
+/// modes ([`sim_core::hostfs`]): there the file has the access its directory gives new files.
+pub(crate) fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize, replace: bool) -> Result<u64, String> {
+    write_file_owner_only(path, replace, |w| serde_json::to_writer_pretty(w, value).map_err(std::io::Error::from))
 }
 
 /// [`write_owner_only`] for bytes already built.
-pub(crate) fn write_bytes_owner_only(path: &std::path::Path, bytes: &[u8]) -> Result<u64, String> {
-    write_file_owner_only(path, |w| std::io::Write::write_all(w, bytes))
+pub(crate) fn write_bytes_owner_only(path: &std::path::Path, bytes: &[u8], replace: bool) -> Result<u64, String> {
+    write_file_owner_only(path, replace, |w| std::io::Write::write_all(w, bytes))
+}
+
+/// Puts the finished `tmp` at `path`: renamed over what is there, or with `replace: false` linked
+/// there (which fails if anything is, atomically) and `tmp` removed.
+pub(crate) fn publish(tmp: &std::path::Path, path: &std::path::Path, replace: bool) -> std::io::Result<()> {
+    if replace {
+        return std::fs::rename(tmp, path);
+    }
+    std::fs::hard_link(tmp, path)?;
+    let _ = std::fs::remove_file(tmp);
+    Ok(())
+}
+
+/// Refuses an existing `path` for a write that must not replace it.
+pub(crate) fn refuse_existing(path: &std::path::Path, replace: bool) -> Result<(), String> {
+    if !replace && path.symlink_metadata().is_ok() {
+        return Err(format!("{} already exists: pick another name, or pass `replace: true`", path.display()));
+    }
+    Ok(())
 }
 
 fn write_file_owner_only(
     path: &std::path::Path,
+    replace: bool,
     fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
 ) -> Result<u64, String> {
     use sim_core::hostfs::OpenOptionsExt as _;
@@ -410,6 +431,7 @@ fn write_file_owner_only(
     if path.is_dir() {
         return Err(format!("{} is a directory: name the file to write", path.display()));
     }
+    refuse_existing(path, replace)?;
     let mut name = path.file_name().ok_or_else(|| format!("{}: name the file to write", path.display()))?.to_os_string();
     name.push(format!(".{}.tmp", std::process::id()));
     let tmp = path.with_file_name(name);
@@ -427,11 +449,16 @@ fn write_file_owner_only(
             f.sync_all()?;
             f.metadata().map(|m| m.len())
         })
-        .and_then(|len| std::fs::rename(&tmp, path).map(|()| len));
+        .and_then(|len| publish(&tmp, path, replace).map(|()| len));
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    done.map_err(|e| format!("writing {}: {e}", path.display()))
+    done.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists if !replace => {
+            format!("{} already exists: pick another name, or pass `replace: true`", path.display())
+        }
+        _ => format!("writing {}: {e}", path.display()),
+    })
 }
 
 /// Stops inspecting on `key`'s proxy (its decrypted connections close, its bodies and its mock

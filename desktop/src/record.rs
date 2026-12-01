@@ -300,6 +300,9 @@ impl Rec {
                         self.status = Status::parse(&v);
                     }
                 }
+                // Another device's start says nothing about this one's: leave `starting` and the
+                // take alone (switching devices already cleared them).
+                Done::Started(_) if !ours => {}
                 Done::Started(r) => {
                     self.starting = false;
                     match r {
@@ -830,6 +833,7 @@ mod tests {
     fn started() -> Rec {
         let mut r = Rec::default();
         r.start_with(Arc::new(|| {}), fake);
+        r.device = Some("A1".to_owned());
         r
     }
 
@@ -904,6 +908,24 @@ mod tests {
         assert_eq!(calls()[1], ("record_stop".to_owned(), json!({"device": "A1", "id": "take-1"})));
         assert!(!rec.recording());
         assert_eq!(rec.take_note().as_deref(), Some("Recording saved: take-1"));
+    }
+
+    #[test]
+    fn another_devices_start_result_leaves_this_devices_start_pending() {
+        let _g = serial();
+        let mut rec = started();
+        rec.starting = true;
+        let worker = rec.worker.as_ref().expect("worker");
+        worker.results.lock().unwrap().push(("B2".to_owned(), Done::Started(Ok(json!({"id": "take-b"})))));
+        assert!(rec.drain());
+        assert!(rec.starting, "A1's start is still in flight");
+        assert_eq!(rec.status().take, None, "B2's take is not A1's");
+        assert_eq!(rec.take_note(), None);
+        let worker = rec.worker.as_ref().expect("worker");
+        worker.results.lock().unwrap().push(("A1".to_owned(), Done::Started(Ok(json!({"id": "take-a"})))));
+        rec.drain();
+        assert!(!rec.starting);
+        assert_eq!(rec.status().take.as_ref().map(|t| t.id.as_str()), Some("take-a"));
     }
 
     #[test]
