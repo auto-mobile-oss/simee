@@ -13,7 +13,9 @@
 //!
 //! **Series** (#664): [`install_series_sink`] is the seam the time-series store plugs into, and
 //! [`record_series`] writes one pass of every booted device's last second to it; a store's
-//! recorder calls it once a second. Until a sink is installed nothing polls.
+//! recorder calls it once a second, with the host's `host.load_per_cpu` beside each device's
+//! samples ([`crate::StoreSink`] is the store's sink; no process installs it yet). Until a sink
+//! is installed nothing polls.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -141,10 +143,31 @@ pub fn install_series_sink(store: Arc<dyn SeriesSink>) -> bool {
 /// skipped; the next pass tries again.
 pub fn record_series(s: &mut crate::Session, unix_ms: u64) -> usize {
     let Some(sink) = sink().get().cloned() else { return 0 };
-    record_into(s, unix_ms, &*sink)
+    record_into(s, unix_ms, host_load(), &*sink)
 }
 
-fn record_into(s: &mut crate::Session, unix_ms: u64, sink: &dyn SeriesSink) -> usize {
+/// The host's 1-minute load over its CPUs, now: what each device's pass records as
+/// `host.load_per_cpu`, the series `perf_check` reads to tell a window recorded under load.
+fn host_load() -> Option<f64> {
+    let h = sim_host::sample();
+    h.load.map(|l| l.one / h.cpus.max(1) as f64)
+}
+
+/// A sink that keeps the host's load over CPUs with every device's samples (none when the host
+/// can't say), so Android's and iOS's passes both record `host.load_per_cpu`.
+struct WithLoad<'a>(Option<f64>, &'a dyn SeriesSink);
+
+impl SeriesSink for WithLoad<'_> {
+    fn append(&self, device: &str, unix_ms: u64, samples: &[(&'static str, f64)]) {
+        let mut all = samples.to_vec();
+        all.extend(self.0.map(|l| (sim_core::perf::budget::HOST_LOAD_METRIC, l)));
+        self.1.append(device, unix_ms, &all);
+    }
+}
+
+/// A pass at `unix_ms`; `load` is the host's load over CPUs, recorded with each device's samples.
+fn record_into(s: &mut crate::Session, unix_ms: u64, load: Option<f64>, sink: &dyn SeriesSink) -> usize {
+    let sink = &WithLoad(load, sink);
     let mut written = 0;
     let backend = s.android.backend().clone();
     for info in backend.devices().into_iter().filter(|d| d.state == sim_core::device::DeviceState::Booted) {
@@ -355,12 +378,15 @@ mod tests {
         assert_eq!(record_series(&mut s, 1), 0);
         assert!(!fake.console.lock().expect("log").iter().any(|c| c.starts_with("frames stats")));
         let sink = Recorded::default();
-        assert_eq!(record_into(&mut s, 1_700_000_000_000, &sink), 1);
+        assert_eq!(record_into(&mut s, 1_700_000_000_000, Some(2.5), &sink), 1);
         let got = lock(&sink.0);
         let (device, at, samples) = &got[0];
         assert_eq!((device.as_str(), *at), ("phone", 1_700_000_000_000));
         let names: Vec<&str> = samples.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, sim_core::frames::METRICS);
+        let mut expected = sim_core::frames::METRICS.to_vec();
+        expected.push("host.load_per_cpu");
+        assert_eq!(names, expected, "the host's load rides with each device's samples");
+        assert_eq!(samples.last().map(|s| s.1), Some(2.5));
         assert_eq!(samples[0].1, 59.8);
         assert!(fake.console.lock().expect("log").iter().any(|c| c == "frames stats 1"), "a 1 s window per pass");
         let _ = std::fs::remove_dir_all(root);

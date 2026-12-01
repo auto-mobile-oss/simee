@@ -54,8 +54,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // perf_check, perf_baseline, perf_baselines (#670)
         "budget" => Doc,
         "baseline" => Str,
-        "tolerance" | "weight" => Num,
-        "ttl_d" => Int,
+        "tolerance" | "weight" | "max_host_load" => Num,
+        "ttl_d" | "min_samples" => Int,
+        "allow_inexact" => Bool,
+        "replace" if method == "perf_baseline" => Bool,
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
@@ -706,6 +708,7 @@ mod tests {
                 p
             })),
             (_, "network_replay") => text(crate::inspect::replay_options(p)),
+            (_, "perf_check") => text(crate::perf::check_options(p)),
             #[cfg(target_os = "macos")]
             (Platform::Ios, "boot") => text(crate::ios::boot_plan_text(p, false)),
             #[cfg(target_os = "macos")]
