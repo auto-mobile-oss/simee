@@ -2,13 +2,13 @@
 //! and never in emu. `sim_camera::device` has the id, the crop and the source over a `Screen`; this
 //! module has what posts to that screen, which links the device's platform stack:
 //!
-//! - **Android** (an AVD name): emu's display socket and shared frame ring
+//! - **Android** (an AVD name, saved as `android:<avd>`): emu's display socket and shared frame ring
 //!   (`sim_android::display`), asked for only what the camera needs: `fps <camera rate>`, and
 //!   `hello <width>` with the smallest whole downscale of the screen that keeps the region at the
 //!   camera's resolution ([`sim_camera::device::needed_width`]), asked again when the device turns
 //!   or a larger (or faster) camera joins the capture: one capture serves the largest subscriber,
 //!   scaled down for the others.
-//! - **iOS** (a simulator's UDID or name, macOS only): the framebuffer `IOSurface`'s frame
+//! - **iOS** (a simulator's UDID or name, saved as `ios:<udid>`; macOS only): the framebuffer `IOSurface`'s frame
 //!   callback, then one copy out of the locked surface (`sim_coresim::Display::capture`) when its
 //!   seed says the contents changed, at most at the camera's rate.
 //!
@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use sim_camera::device::{DeviceSource, DeviceSpec, Screen};
+use sim_camera::device::{DeviceKind, DeviceSource, DeviceSpec, Screen, split_kind};
 use sim_camera::{Error, FrameSpec, HostOpener, Opener, Result, Source, SourceSpec};
 
 /// The simee server's camera opener: `device:` sources read here, the rest as `HostOpener` does.
@@ -44,26 +44,34 @@ impl Opener for DeviceOpener {
     }
 }
 
-/// Opens `device:` `device` for a capture that starts at `spec`: an AVD of that name, else (macOS)
-/// a simulator by UDID, name or `booted`.
+/// Opens `device:` `device` for a capture that starts at `spec`: the kind it was saved with
+/// (`android:<avd>`, `ios:<udid>`) and only that kind; written without one, an AVD of that name,
+/// else (macOS) a simulator by UDID, name or `booted`, the order `describe` and the MCP policy use.
 fn open(device: &DeviceSpec, spec: FrameSpec) -> Result<Box<dyn Source>> {
     let screen = Arc::new(Screen::default());
     let reader = start(device, screen.clone(), spec)?;
     Ok(Box::new(DeviceSource::new(&device.device, device.region, screen).reading(reader)))
 }
 
+/// What a saved `device:` name opens: `kind` when it has one, else an AVD when one has that name
+/// (never for `booted`), else a simulator.
+fn plan(kind: Option<DeviceKind>, name: &str, has_avd: impl Fn(&str) -> bool) -> DeviceKind {
+    kind.unwrap_or(if !name.eq_ignore_ascii_case("booted") && has_avd(name) { DeviceKind::Android } else { DeviceKind::Ios })
+}
+
 #[cfg(unix)]
 fn start(device: &DeviceSpec, screen: Arc<Screen>, spec: FrameSpec) -> Result<sim_camera::device::Reader> {
-    let name = &device.device;
+    let (kind, name) = split_kind(&device.device);
     let env = sim_android::Env::from_env();
-    // A saved UDID is a simulator's identity: an AVD created under the same string can't take the
-    // link over (links saved by name or AVD id open as before).
-    if env.has_avd(name) && !(sim_core::device::is_udid(name) && ios_has(name)) {
-        let avd = env.load(name).map_err(|e| Error::Io(format!("device:{name}: {e}")))?;
-        let lcd = lcd(|key| avd.get(key));
-        return Ok(Box::new(android::Reader::start(&avd.dir, name, screen, android::Want { region: device.region, spec, lcd })?));
+    if plan(kind, name, |n| env.has_avd(n)) == DeviceKind::Ios {
+        return ios(name, screen, spec);
     }
-    ios(name, screen, spec)
+    if !env.has_avd(name) {
+        return Err(Error::Missing(format!("{}: no AVD is named {name:?}", device.device)));
+    }
+    let avd = env.load(name).map_err(|e| Error::Io(format!("device:{name}: {e}")))?;
+    let lcd = lcd(|key| avd.get(key));
+    Ok(Box::new(android::Reader::start(&avd.dir, name, screen, android::Want { region: device.region, spec, lcd })?))
 }
 
 #[cfg(not(unix))]
@@ -79,17 +87,6 @@ fn lcd<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Option<(u32, u32)> {
     Some((side("hw.lcd.width")?, side("hw.lcd.height")?))
 }
 
-/// Whether a simulator answers to `name` (never on a host without the simulator service).
-#[cfg(all(unix, target_os = "macos"))]
-fn ios_has(name: &str) -> bool {
-    matches!(ios_describe(name), Ok(Some(_)))
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn ios_has(_name: &str) -> bool {
-    false
-}
-
 #[cfg(target_os = "macos")]
 fn ios(name: &str, screen: Arc<Screen>, spec: FrameSpec) -> Result<sim_camera::device::Reader> {
     Ok(Box::new(ios::Reader::start(name, screen, spec)?))
@@ -103,8 +100,9 @@ fn ios(name: &str, _screen: Arc<Screen>, _spec: FrameSpec) -> Result<sim_camera:
 }
 
 /// A `device:` source's device as `camera_link` checks it: the names it goes by, the first being
-/// its identity, which the link saves (an AVD's id; a simulator's UDID, then its name, which `booted` resolves to) and its screen size now, when it is
-/// running.
+/// its identity with its kind (`android:<avd>`, `ios:<udid>`), which the link saves, then the
+/// names a feedback check compares (an AVD's id; a simulator's UDID and name; `booted` resolved)
+/// and its screen size now, when it is running.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SourceDevice {
     pub names: Vec<String>,
@@ -113,21 +111,56 @@ pub(crate) struct SourceDevice {
 
 /// Finds the device `query` names (`None`: no device of that name now, which the link saves for
 /// when there is one). `booted` must resolve: it is the booted simulator, and an error otherwise.
+/// A query with a kind (`android:`, `ios:`) looks only among that kind's devices; without one, an
+/// AVD and a simulator both answering to it is an error, since either could be the one meant.
 pub(crate) fn describe(query: &str) -> std::result::Result<Option<SourceDevice>, String> {
-    let booted = query.eq_ignore_ascii_case("booted");
-    #[cfg(unix)]
-    if !booted {
-        let env = sim_android::Env::from_env();
-        if env.has_avd(query) {
-            let screen = env.load(query).ok().and_then(|avd| android::screen_size(&avd.dir));
-            return Ok(Some(SourceDevice { names: vec![query.to_owned()], screen }));
+    let (kind, name) = split_kind(query);
+    let booted = name.eq_ignore_ascii_case("booted");
+    let avd = avd_screen(kind, name, booted);
+    let ios = if kind == Some(DeviceKind::Android) { None } else { ios_describe(name)? };
+    classify(kind, name, booted, avd, ios)
+}
+
+/// The AVD named `name`, as its screen size now (`Some(None)`: no size known), when the query
+/// doesn't ask for a simulator.
+#[cfg(unix)]
+fn avd_screen(kind: Option<DeviceKind>, name: &str, booted: bool) -> Option<Option<(u32, u32)>> {
+    if booted || kind == Some(DeviceKind::Ios) {
+        return None;
+    }
+    let env = sim_android::Env::from_env();
+    env.has_avd(name).then(|| env.load(name).ok().and_then(|avd| android::screen_size(&avd.dir)))
+}
+
+#[cfg(not(unix))]
+fn avd_screen(_kind: Option<DeviceKind>, _name: &str, _booted: bool) -> Option<Option<(u32, u32)>> {
+    None
+}
+
+/// `describe`'s decision over what was found: the AVD (its screen) and the simulator `name` names.
+fn classify(
+    kind: Option<DeviceKind>,
+    name: &str,
+    booted: bool,
+    avd: Option<Option<(u32, u32)>>,
+    ios: Option<SourceDevice>,
+) -> std::result::Result<Option<SourceDevice>, String> {
+    match (avd, ios) {
+        (Some(_), Some(_)) if kind.is_none() => Err(format!(
+            "device:{name}: both an AVD and an iOS simulator answer to {name:?}; write device:android:{name} or device:ios:{name}"
+        )),
+        (Some(screen), _) => Ok(Some(SourceDevice { names: vec![DeviceKind::Android.tag(name), name.to_owned()], screen })),
+        (None, Some(found)) => {
+            // The identity (the UDID) with its kind first, then every name the device goes by.
+            let mut names = vec![DeviceKind::Ios.tag(found.names.first().map_or(name, String::as_str))];
+            names.extend(found.names);
+            Ok(Some(SourceDevice { names, screen: found.screen }))
         }
+        (None, None) if booted && kind != Some(DeviceKind::Android) => {
+            Err("device:booted names the booted iOS simulator, and none is booted: name the device (its UDID or name)".into())
+        }
+        (None, None) => Ok(None),
     }
-    let found = ios_describe(query)?;
-    if booted && found.is_none() {
-        return Err("device:booted names the booted iOS simulator, and none is booted: name the device (its UDID or name)".into());
-    }
-    Ok(found)
 }
 
 #[cfg(target_os = "macos")]
@@ -443,7 +476,57 @@ mod tests {
     use sim_camera::{Error, FrameSpec};
     use sim_core::stream::FrameHeader;
 
-    use super::android;
+    use super::{DeviceKind, SourceDevice, android, classify, plan};
+
+    fn sim(udid: &str, name: &str) -> Option<SourceDevice> {
+        Some(SourceDevice { names: vec![udid.into(), name.into()], screen: None })
+    }
+
+    /// Two simulators called alike, one allowed and one not: the link saves the UDID of the one
+    /// the name found, tagged as a simulator, and it opens that kind whichever device the name
+    /// finds after the booted one changes.
+    #[test]
+    fn a_simulators_link_saves_its_udid_with_its_kind() {
+        let found = classify(None, "iPhone", false, None, sim("UDID-A", "iPhone")).expect("found").expect("device");
+        assert_eq!(found.names, ["ios:UDID-A", "UDID-A", "iPhone"]);
+        // The booted one changes: the saved name finds A, not whichever the name finds now.
+        let saved = &found.names[0];
+        let again = classify(Some(DeviceKind::Ios), "UDID-A", false, None, sim("UDID-A", "iPhone")).expect("found").expect("device");
+        assert_eq!(&again.names[0], saved);
+        assert_eq!(plan(Some(DeviceKind::Ios), "UDID-A", |_| true), DeviceKind::Ios);
+    }
+
+    /// An AVD named after a simulator's UDID: linking the bare string is refused (the policy
+    /// judged one and the feed would open the other); each kind is still reachable by its prefix.
+    #[test]
+    fn an_avd_and_a_simulator_answering_to_one_string_are_refused_unless_the_kind_is_written() {
+        let both = |kind| classify(kind, "UDID-A", false, Some(None), sim("UDID-A", "iPhone"));
+        let err = both(None).expect_err("ambiguous");
+        assert!(err.contains("both an AVD and an iOS simulator") && err.contains("device:android:UDID-A"), "{err}");
+        // A prefix looks only at that kind (describe doesn't look up the other).
+        let avd = classify(Some(DeviceKind::Android), "UDID-A", false, Some(Some((1080, 2400))), None).expect("avd").expect("device");
+        assert_eq!((avd.names[0].as_str(), avd.screen), ("android:UDID-A", Some((1080, 2400))));
+        let ios = classify(Some(DeviceKind::Ios), "UDID-A", false, None, sim("UDID-A", "iPhone")).expect("ios").expect("device");
+        assert_eq!(ios.names[0], "ios:UDID-A");
+        // An AVD alone saves as an AVD.
+        assert_eq!(classify(None, "Pixel", false, Some(None), None).expect("avd").expect("device").names, ["android:Pixel", "Pixel"]);
+    }
+
+    /// A link saved as a simulator never opens an AVD created later under its UDID (the simulator
+    /// was deleted); a link saved before kinds existed keeps opening by the one precedence, AVD first.
+    #[test]
+    fn a_deleted_simulators_link_isnt_taken_over_by_an_avd_of_that_name() {
+        let has = |n: &str| n == "UDID-A";
+        assert_eq!(plan(Some(DeviceKind::Ios), "UDID-A", has), DeviceKind::Ios);
+        assert_eq!(plan(Some(DeviceKind::Android), "UDID-A", |_| false), DeviceKind::Android);
+        // Written without a kind: an AVD of that name, else a simulator; never `booted`.
+        assert_eq!(plan(None, "UDID-A", has), DeviceKind::Android);
+        assert_eq!(plan(None, "UDID-B", has), DeviceKind::Ios);
+        assert_eq!(plan(None, "booted", |_| true), DeviceKind::Ios);
+        // A name nothing has yet is looked up again when opened, as before.
+        assert_eq!(classify(None, "later", false, None, None), Ok(None));
+        assert!(classify(None, "booted", true, None, None).is_err());
+    }
 
     /// An AVD directory with a fake display socket, under /tmp (a socket path must fit 104 bytes).
     struct FakeDisplay {

@@ -51,6 +51,36 @@ pub struct DeviceSpec {
 
 const EXAMPLE: &str = "device:Pixel_9 or device:<udid>:0,0,540,960";
 
+/// Which kind of device a `device:` source names: what `camera_link` saves in front of the identity
+/// it resolved (`android:<avd>`, `ios:<udid>`), so the feed opens that kind and no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceKind {
+    Android,
+    Ios,
+}
+
+impl DeviceKind {
+    /// `id` written in front of an identity of this kind.
+    pub fn tag(self, id: &str) -> String {
+        match self {
+            DeviceKind::Android => format!("android:{id}"),
+            DeviceKind::Ios => format!("ios:{id}"),
+        }
+    }
+}
+
+/// Splits a saved `device:` name into its kind (`None`: written without one, as before) and the
+/// name. An AVD's name can't hold a `:`, so the prefix is never part of one.
+pub fn split_kind(device: &str) -> (Option<DeviceKind>, &str) {
+    if let Some(rest) = device.strip_prefix("android:") {
+        (Some(DeviceKind::Android), rest)
+    } else if let Some(rest) = device.strip_prefix("ios:") {
+        (Some(DeviceKind::Ios), rest)
+    } else {
+        (None, device)
+    }
+}
+
 impl DeviceSpec {
     /// Parses what follows `device:`. A last `:x,y,w,h` (four numbers) is the region; anything
     /// else after a `:` belongs to the name.
