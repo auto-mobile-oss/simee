@@ -155,6 +155,18 @@ mod mac {
         if let Ok(Some(set)) = crate::default_device_set() {
             add(set, "env");
         }
+        // Xcode's own sets: a test run and a SwiftUI preview keep devices (and their runtimes in
+        // use) there. Only those that exist: simctl would create the rest.
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = Path::new(&home);
+            for (rel, source) in
+                [("Library/Developer/XCTestDevices", "xctest"), ("Library/Developer/Xcode/UserData/Previews/Simulator Devices", "previews")]
+            {
+                if home.join(rel).is_dir() {
+                    add(home.join(rel).display().to_string(), source);
+                }
+            }
+        }
         if let Some(reg) = crate::state_dir().and_then(|d| super::super::registry::read(&d).ok()) {
             for e in reg.device_sets {
                 add(e.path.display().to_string(), "registry");

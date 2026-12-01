@@ -251,6 +251,17 @@ impl Safety {
                 "{REFUSED}`tooling_cleanup` with `all_devices` deletes every device the plan lists, which this client's device policy doesn't allow: name the devices in `devices` (docs/mcp-safety.md)"
             ));
         }
+        // An iOS cleanup clears the caches of every simulator that isn't running and deletes
+        // runtimes the whole host shares: it names no device a limit could be checked against.
+        if tool == "tooling_cleanup"
+            && policy.devices.is_some()
+            && sim_api::cleanup_executes(args)
+            && args.get("platform").and_then(Value::as_str) == Some("ios")
+        {
+            return Verdict::Refuse(format!(
+                "{REFUSED}`tooling_cleanup` with `platform: ios` clears the caches of every simulator that isn't running and deletes runtimes every device shares, which this client's device policy doesn't allow (docs/mcp-safety.md)"
+            ));
+        }
         let mut changed: Option<Value> = None;
         if ADMITTED.contains(&tool)
             && let Err(refusal) = self.admit(&policy, tool, args, &mut changed)
@@ -724,6 +735,19 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "tooling_cleanup" if args.get("platform").and_then(Value::as_str) == Some("ios") => {
+            let only = match args.get("only").and_then(Value::as_array) {
+                Some(o) if !o.is_empty() => format!("the planned items {}", text("only")),
+                Some(_) => "none of the plan's items".to_owned(),
+                None => "everything in that plan".to_owned(),
+            };
+            format!(
+                "run the iOS cleanup plan with token `{}`: delete {only}: the caches (`Library/Caches` and `tmp` in each app container) of \
+                 simulator devices that aren't running, and simulator runtimes no device or installed Xcode needs (`simctl runtime delete`, \
+                 gigabytes each). Documents and preferences stay. Nothing runs if the plan changed since it was reviewed",
+                text("plan_token")
+            )
+        }
         "tooling_cleanup" => {
             let devices = sim_api::cleanup_devices(args);
             let which = if args.get("all_devices") == Some(&Value::Bool(true)) {
