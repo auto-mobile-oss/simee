@@ -190,7 +190,8 @@ codesign -s - -f --entitlements scripts/hypervisor.entitlements ~/.cargo/bin/emu
 
 Or a binary archive from the [GitHub releases](https://github.com/kaeawc/simee/releases):
 `simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` for `aarch64-apple-darwin` (emu already
-signed), `x86_64-apple-darwin` (iOS devices, the CLI and the API; `emu` lists, creates and
+signed), `x86_64-apple-darwin` (the CLI and the API build and start; iOS devices on Intel are
+unverified, [#241](https://github.com/kaeawc/simee/issues/241); `emu` lists, creates and
 provisions AVDs but can't boot one on an Intel Mac yet), `x86_64-unknown-linux-gnu` and
 `aarch64-unknown-linux-gnu`.
 
