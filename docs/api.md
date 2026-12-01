@@ -1516,8 +1516,10 @@ rules = [
   report gives `host_load`, `host_loaded`, `max_host_load` (the threshold that applied) and
   `host_load_source`; an absolute rule is still judged on a loaded host, and its breach's `reason`
   says the host was loaded. The load is the peak of the window's `host.load_per_cpu` series (the
-  1-minute load over CPUs, which the series pass records beside the device's metrics: `StoreSink`
-  is its writer, but no process installs it yet, so nothing records the series today), so a window
+  1-minute load over CPUs, which the series pass records beside the device's metrics: `simee serve`
+  installs `StoreSink` over the host's store and runs a pass a second, so each booted device's
+  series gets it; a process that isn't `simee serve` records nothing, and a store with no
+  `HOME` or `SIMEE_PERF_DIR` is skipped silently), so a window
   recorded during a build is loaded however quiet the host is when it is checked, and a clean
   window is judged on a host that is busy now (`host_load_source: "window"`). With no such series
   in the window, the load when the call runs stands in (`"now"`): it describes a `last_s` check
