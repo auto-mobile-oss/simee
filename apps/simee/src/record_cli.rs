@@ -127,7 +127,7 @@ pub enum RecordingCmd {
     Events(EventsArgs),
     /// The screen at a time in a recording, written as a PNG.
     Frame(FrameArgs),
-    /// Write a recording out in another format (`har`: its network flows).
+    /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline).
     Export(ExportArgs),
 }
 
@@ -135,8 +135,8 @@ pub enum RecordingCmd {
 #[derive(clap::Args, Debug)]
 pub struct ExportArgs {
     id: String,
-    /// The format: `har` (the network flows as HAR 1.2).
-    #[arg(long, value_parser = ["har"])]
+    /// The format: `har` (the network flows as HAR 1.2) or `perfetto` (the timeline, for ui.perfetto.dev).
+    #[arg(long, value_parser = ["har", "perfetto"])]
     format: String,
     /// Where to write the file (replaced if there; readable by you only).
     #[arg(short, long)]

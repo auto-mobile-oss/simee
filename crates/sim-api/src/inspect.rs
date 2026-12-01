@@ -393,6 +393,18 @@ fn mocks_path(key: &str) -> Result<PathBuf, String> {
 /// the file's size. Windows has no creation modes ([`sim_core::hostfs`]): there the file has the
 /// access its directory gives new files.
 pub(crate) fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Result<u64, String> {
+    write_file_owner_only(path, |w| serde_json::to_writer_pretty(w, value).map_err(std::io::Error::from))
+}
+
+/// [`write_owner_only`] for bytes already built.
+pub(crate) fn write_bytes_owner_only(path: &std::path::Path, bytes: &[u8]) -> Result<u64, String> {
+    write_file_owner_only(path, |w| std::io::Write::write_all(w, bytes))
+}
+
+fn write_file_owner_only(
+    path: &std::path::Path,
+    fill: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> Result<u64, String> {
     use sim_core::hostfs::OpenOptionsExt as _;
     use std::io::Write as _;
     if path.is_dir() {
@@ -409,7 +421,7 @@ pub(crate) fn write_owner_only(path: &std::path::Path, value: &impl serde::Seria
         .open(&tmp)
         .and_then(|f| {
             let mut w = std::io::BufWriter::new(f);
-            serde_json::to_writer_pretty(&mut w, value).map_err(std::io::Error::from)?;
+            fill(&mut w)?;
             w.flush()?;
             let f = w.into_inner().map_err(std::io::IntoInnerError::into_error)?;
             f.sync_all()?;
