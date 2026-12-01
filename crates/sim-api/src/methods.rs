@@ -552,8 +552,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "type",
-        "device, text, restore_clipboard?, clipboard_settle_ms?; iOS: set?",
-        "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard",
+        "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?",
+        "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses what the US layout has and pastes the rest; clear first empties the focused field (Ctrl+A, Delete)",
     ),
     ("key", "device, usage; iOS: set?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
@@ -1128,6 +1128,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Android XR: turn (radians) or move (metres) the head, recenter, set the room and passthrough, the input mode, aim or pinch the hand ray and look or select with gaze at pixels (stock's gRPC hand and eye events), a hand gesture, or point the dual-mode mouse",
     ),
     (
+        "select",
+        "device, extent?(all|left|right|up|down|word_left|word_right|line_start|line_end), count?",
+        "Android: select text in the focused field with key presses: Ctrl+A for all, else Shift (and Ctrl for words) with the arrow, Home or End keys, `count` steps (default 1, at most 1000). `type` with `clear` empties the field first",
+    ),
+    (
         "touchpad",
         "device, x, y, phase?(down|move|up|tap) | x, y, to_x, to_y, duration_ms? (a swipe)",
         "Touch or swipe the touchpad beside the screen, in touchpad units (Android XR display glasses: `hw.touchpad0`)",
@@ -1387,6 +1392,7 @@ const ANDROID_ONLY: &[&str] = &[
     "xr",
     "vehicle",
     "touchpad",
+    "select",
     "car_start",
     "car_stop",
     "mem_meminfo",
@@ -4987,6 +4993,7 @@ pub(crate) mod tests {
             "button",
             "type",
             "key",
+            "select",
             "location",
             "rotate",
             "rotary",

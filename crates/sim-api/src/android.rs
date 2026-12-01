@@ -10,6 +10,7 @@ use sim_core::device::DeviceInfo;
 use sim_core::fold::StockPosture;
 use sim_core::form_factor::Posture;
 use sim_core::hid::Direction;
+use sim_core::textedit::{self, Extent, TypeMode};
 use sim_core::xr::XrCommand;
 
 use crate::params::{
@@ -524,7 +525,13 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "type" => {
             let settle = opt_u64(p, "clipboard_settle_ms").map_or(sim_android::PASTE_SETTLE, Duration::from_millis);
-            let restored = d.type_text(need_str(p, "text")?, opt_bool(p, "restore_clipboard")?.unwrap_or(false), settle)?;
+            let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
+            let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
+            let text = need_str(p, "text")?;
+            if opt_bool(p, "clear")?.unwrap_or(false) {
+                d.clear_text()?;
+            }
+            let restored = d.type_text_as(text, mode, restore, settle)?;
             Ok(if restored {
                 json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64, "note": "the old clipboard was put back after settle_ms; an app that reads the clip later would paste the old text"})
             } else {
@@ -607,6 +614,11 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "rotary" => {
             let ticks = p.get("ticks").and_then(Value::as_i64).ok_or("missing number parameter `ticks`")?;
             null(d.rotary(i32::try_from(ticks).map_err(|e| e.to_string())?))
+        }
+        "select" => {
+            let extent = Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
+            let count = opt_u64(p, "count").unwrap_or(1).min(u64::from(textedit::MAX_SELECT_COUNT)) as u32;
+            null(d.select_text(extent, count))
         }
         "touchpad" => {
             let coord = |k: &str| -> Result<Option<u32>, String> {

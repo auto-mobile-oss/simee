@@ -58,11 +58,12 @@ use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeI
 use sim_core::form_factor::{FormFactor, InputMethod, Kind, Profile, android_profile};
 use sim_core::frame::Frame;
 use sim_core::gesture::{Phase, Sample, pace, pace_samples};
-use sim_core::hid::{Button, Direction, KEY_LEFT_SHIFT, KeyStroke, keystroke, linux_keycode};
+use sim_core::hid::{Button, Direction, KEY_LEFT_SHIFT, KeyEvent, KeyStroke, keystroke, linux_keycode};
 use sim_core::paste::{self, Run};
 use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 use sim_core::rotation::Rotation;
 use sim_core::stream::Input;
+use sim_core::textedit::{self, Extent, TypeMode};
 use sim_core::vhal;
 use sim_core::xr::XrCommand;
 
@@ -1619,15 +1620,53 @@ impl Device {
     /// slow app (which then pastes the old contents). Pasting needs simee's emu and a focused
     /// field that takes a paste.
     pub fn type_text(&self, text: &str, restore_clipboard: bool, settle: Duration) -> Result<bool, String> {
-        self.type_text_within(text, restore_clipboard, settle, CLIP_WAIT)
+        self.type_text_as(text, TypeMode::Auto, restore_clipboard, settle)
     }
 
-    fn type_text_within(&self, text: &str, restore_clipboard: bool, settle: Duration, wait: Duration) -> Result<bool, String> {
-        let runs = paste::split_runs(text);
+    /// [`Self::type_text`] with `mode` choosing the way in: `keys` presses every character (a
+    /// character with no US key is an error before anything is sent), `paste` pastes all of it,
+    /// `auto` presses what the US layout covers and pastes the rest.
+    pub fn type_text_as(&self, text: &str, mode: TypeMode, restore_clipboard: bool, settle: Duration) -> Result<bool, String> {
+        self.type_text_within(text, mode, restore_clipboard, settle, CLIP_WAIT)
+    }
+
+    /// Empties the focused field: Ctrl+A, then Delete.
+    pub fn clear_text(&self) -> Result<(), String> {
+        self.key_events(&textedit::clear_events())
+    }
+
+    /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
+    /// arrow keys; `all` is Ctrl+A).
+    pub fn select_text(&self, extent: Extent, count: u32) -> Result<(), String> {
+        self.key_events(&textedit::select_events(extent, count))
+    }
+
+    /// Sends key reports in one console session, one `event send` per report, so a held
+    /// modifier stays down across the keys after it.
+    fn key_events(&self, events: &[KeyEvent]) -> Result<(), String> {
+        let commands = events
+            .iter()
+            .map(|e| {
+                let code = linux_keycode(e.usage).ok_or_else(|| format!("HID usage {:#x} has no Android key", e.usage))?;
+                Ok(format!("event send EV_KEY:{code}:{}", u8::from(e.direction == Direction::Down)))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        self.console(&commands).map(drop)
+    }
+
+    fn type_text_within(
+        &self,
+        text: &str,
+        mode: TypeMode,
+        restore_clipboard: bool,
+        settle: Duration,
+        wait: Duration,
+    ) -> Result<bool, String> {
+        let runs = mode.runs(text);
         if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
             return self.type_keys(text).map(|()| false);
         }
-        self.running_simee("pasting non-ASCII text")?;
+        self.running_simee("pasting text")?;
         let saved = if restore_clipboard { Some(self.clipboard_hex()?) } else { None };
         let mut result = Ok(());
         for (done, run) in runs.iter().enumerate() {
@@ -2626,6 +2665,35 @@ mod tests {
     }
 
     #[test]
+    fn mode_chooses_keys_or_paste_and_clear_and_select_send_chords() {
+        let f = fixture("type-mode");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let fake = fake_emulator(&f.android, "fold");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        // keys: a character with no key fails before anything is sent.
+        let err = d.type_text_as("a\u{e9}", TypeMode::Keys, false, Duration::ZERO).expect_err("no key");
+        assert!(err.contains("no key for"), "{err}");
+        assert!(fake.console.lock().expect("log").is_empty());
+        // paste: ASCII goes through the clipboard too.
+        assert_eq!(d.type_text_as("hi", TypeMode::Paste, false, Duration::ZERO), Ok(false));
+        let log = wait_for(&fake.console, 3);
+        assert_eq!(log[0], "clipboard set-hex 6869");
+        assert!(log[2].contains("EV_KEY:47"));
+        fake.console.lock().expect("log").clear();
+        d.clear_text().expect("clear");
+        let log = wait_for(&fake.console, 6);
+        assert_eq!(log[0], "event send EV_KEY:29:1");
+        assert_eq!(log[1], "event send EV_KEY:30:1");
+        assert_eq!(log[5], "event send EV_KEY:111:0", "Delete");
+        fake.console.lock().expect("log").clear();
+        d.select_text(Extent::Left, 2).expect("select");
+        let log = wait_for(&fake.console, 6);
+        assert_eq!(log[0], "event send EV_KEY:42:1");
+        assert_eq!(log[1], "event send EV_KEY:105:1", "left arrow");
+        assert_eq!(log[5], "event send EV_KEY:42:0");
+    }
+
+    #[test]
     fn restore_clipboard_puts_the_old_contents_back_after_the_paste() {
         let f = fixture("paste-restore");
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
@@ -2655,7 +2723,7 @@ mod tests {
         let short = Duration::from_millis(100);
         for (status, why) in [("pending", "the guest hasn't taken it"), ("no-guest", "clipboard agent isn't connected")] {
             *fake.clipboard_status.lock().expect("status") = status.into();
-            let err = d.type_text_within("\u{e9}", true, Duration::ZERO, short).expect_err("not delivered");
+            let err = d.type_text_within("\u{e9}", TypeMode::Auto, true, Duration::ZERO, short).expect_err("not delivered");
             assert!(err.contains("wasn't delivered") && err.contains(why) && err.contains("wasn't pasted"), "{err}");
             // The paste never happened, and the old clipboard went back.
             let log = fake.console.lock().expect("log").clone();
@@ -2670,7 +2738,7 @@ mod tests {
             sleep(Duration::from_millis(80));
             *flip.lock().expect("status") = "delivered".into();
         });
-        d.type_text_within("\u{e9}", false, Duration::ZERO, Duration::from_secs(5)).expect("delivered in time");
+        d.type_text_within("\u{e9}", TypeMode::Auto, false, Duration::ZERO, Duration::from_secs(5)).expect("delivered in time");
         assert!(fake.console.lock().expect("log").iter().any(|l| l.contains("EV_KEY:47")), "then it pasted");
     }
 
@@ -2682,7 +2750,7 @@ mod tests {
         let d = f.android.device("booted").expect("the running device is `booted`");
         *fake.clipboard_status.lock().expect("status") = "pending".into();
         fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
-        let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_millis(50)).expect_err("both fail");
+        let err = d.type_text_within("\u{e9}", TypeMode::Auto, true, Duration::ZERO, Duration::from_millis(50)).expect_err("both fail");
         assert!(err.contains("wasn't delivered") && err.contains("also, the clipboard wasn't restored"), "{err}");
     }
 
@@ -2693,9 +2761,11 @@ mod tests {
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         *fake.clipboard_status.lock().expect("status") = "pending".into();
-        let err = d.type_text_within("a\u{e9}", false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
+        let err =
+            d.type_text_within("a\u{e9}", TypeMode::Auto, false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
         assert!(err.contains("the first 1 of 2 parts were already typed"), "{err}");
-        let err = d.type_text_within("\u{e9}", false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
+        let err =
+            d.type_text_within("\u{e9}", TypeMode::Auto, false, Duration::ZERO, Duration::from_millis(50)).expect_err("not delivered");
         assert!(!err.contains("already typed"), "nothing was typed before: {err}");
     }
 
@@ -2706,7 +2776,7 @@ mod tests {
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         fake.clipboard_fails_after.store(1, std::sync::atomic::Ordering::SeqCst);
-        let err = d.type_text_within("\u{e9}", true, Duration::ZERO, Duration::from_secs(5)).expect_err("restore fails");
+        let err = d.type_text_within("\u{e9}", TypeMode::Auto, true, Duration::ZERO, Duration::from_secs(5)).expect_err("restore fails");
         assert!(err.starts_with("the text was typed, but the clipboard wasn't restored"), "{err}");
     }
 
@@ -2716,7 +2786,7 @@ mod tests {
         f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
         let _fake = fake_stock_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
-        assert!(d.type_text("\u{e9}", false, Duration::ZERO).expect_err("refused").contains("pasting non-ASCII text needs simee's emu"));
+        assert!(d.type_text("\u{e9}", false, Duration::ZERO).expect_err("refused").contains("pasting text needs simee's emu"));
         assert!(d.type_text("\u{e9}", true, Duration::ZERO).expect_err("refused").contains("needs simee's emu"));
         d.type_text("ok", false, Duration::ZERO).expect("ASCII needs no clipboard");
     }

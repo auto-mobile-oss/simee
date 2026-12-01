@@ -1767,6 +1767,9 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121).
         "type" => {
             let text = need_str(p, "text")?;
+            if str_param(p, "mode").is_some_and(|m| m != "auto") || opt_bool(p, "clear")?.unwrap_or(false) {
+                return Err("`mode` (other than auto) and `clear` are Android's: iOS pastes by word and has no clear chord".into());
+            }
             let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
             let settle = opt_u64(p, "clipboard_settle_ms").map_or(paste::PASTE_SETTLE, Duration::from_millis);
             let set = input.set.clone();

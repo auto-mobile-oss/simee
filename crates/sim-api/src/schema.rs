@@ -73,8 +73,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
         "ui_trace" => Bool,
-        // type (#1120): put the guest clipboard back after a paste.
-        "restore_clipboard" => Bool,
+        // type (#1120): put the guest clipboard back after a paste; empty the field first.
+        "restore_clipboard" | "clear" => Bool,
+        // select (#1120): what to extend the selection over, and by how many steps.
+        "extent" => Str,
         // camera_* and boot's camera links (#323)
         "facing" | "source" | "kind" | "camera_back" | "camera_front" => Str,
         // ui_updates on Android (#743): the app's R8 mapping.txt on the host; the window and how

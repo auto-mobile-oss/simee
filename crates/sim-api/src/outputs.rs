@@ -585,6 +585,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("xr", "[string]"),
     ("touchpad", "null"),
+    ("select", "null"),
     ("stylus", "null"),
     ("rotary", "null|{delta: number}"),
     ("vehicle", "null|[@reading]|@reading"),
