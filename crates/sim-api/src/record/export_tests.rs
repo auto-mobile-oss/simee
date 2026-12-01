@@ -215,6 +215,8 @@ fn a_perfetto_export_holds_no_secret_unless_revealed_and_opens_with_the_reader()
             event(ms(1), "type", json!({"text": "hunter2"})),
             event(ms(2), "launch", json!({"bundle_id": "com.app", "token": "tok-9"})),
             event(ms(3), "key", json!({"usage": 4})),
+            event(ms(4), "sms", json!({"from": "+15550100", "text": "otp-482913"})),
+            event(ms(5), "console", json!({"command": "sms send 555 otp-771155"})),
         ],
     );
     write_track(
@@ -229,7 +231,7 @@ fn a_perfetto_export_holds_no_secret_unless_revealed_and_opens_with_the_reader()
         p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         rig.call("recording_export", p)
     };
-    let secrets = ["hunter2", "tok-9", "KEY123", "sekrit"];
+    let secrets = ["hunter2", "tok-9", "KEY123", "sekrit", "otp-482913", "otp-771155"];
 
     let answer = export(json!({})).unwrap();
     let bytes = std::fs::read(&out).unwrap();
@@ -250,7 +252,10 @@ fn a_perfetto_export_holds_no_secret_unless_revealed_and_opens_with_the_reader()
     assert_eq!(answer["redacted"], false);
     let bytes = std::fs::read(&out).unwrap();
     // Flow headers aren't in the trace (the URL, its query secrets, typed text and arguments are).
-    assert!(["hunter2", "tok-9", "KEY123"].iter().all(|s| contains(&bytes, s)), "revealed: the secrets in the trace are as recorded");
+    assert!(
+        ["hunter2", "tok-9", "KEY123", "otp-482913"].iter().all(|s| contains(&bytes, s)),
+        "revealed: the secrets in the trace are as recorded"
+    );
     assert!(export(json!({"redact": false})).unwrap_err().contains("reveal"));
 }
 

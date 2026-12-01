@@ -287,9 +287,8 @@ pub(crate) struct Recorders {
     /// Who owns a device that this process doesn't, for the events it feeds.
     owners: OwnerCache,
     feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
-    /// Whether a recorder existed when `seen_until` (host monotonic ns) was set: see `any_recorder`.
-    seen: std::sync::atomic::AtomicBool,
-    seen_until: std::sync::atomic::AtomicU64,
+    /// Whether a recorder exists, remembered for a moment, with its epoch: see `any_recorder`.
+    seen: std::sync::atomic::AtomicU64,
 }
 
 /// A device this process owns.
@@ -366,7 +365,6 @@ impl Recorders {
             owners: OwnerCache::new(OWNER_TTL),
             feeders: Mutex::default(),
             seen: Default::default(),
-            seen_until: Default::default(),
         })
     }
 

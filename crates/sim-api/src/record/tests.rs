@@ -1726,7 +1726,7 @@ mod flows {
 mod events_hook {
     #![allow(clippy::unwrap_used)]
 
-    use super::events::{Note, track_of};
+    use super::events::{self, Note, track_of};
     use super::*;
 
     fn rows(rig: &Rig, id: &str) -> Vec<Value> {
@@ -1874,5 +1874,61 @@ mod events_hook {
         rig.call("record_stop", json!({"id": id})).unwrap();
         let src: Vec<String> = rows(&rig, &id).iter().map(|r| r["src"].as_str().unwrap().to_owned()).collect();
         assert_eq!(src, ["mcp", "api"]);
+    }
+
+    #[test]
+    fn a_recorder_that_starts_while_a_scan_is_out_is_not_overwritten_by_its_stale_no() {
+        let rig = Rig::new();
+        assert!(!rig.rec.any_recorder(), "cached: nobody records");
+        // A recording starting here is seen at once, not after the cache's 250 ms.
+        let id = id_of(&rig.start(json!({})));
+        assert!(rig.rec.any_recorder());
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        // The scan's store is conditional on the word it began with: an epoch bump in between fails it.
+        let word = rig.rec.seen.load(Ordering::Acquire);
+        rig.rec.recorder_started();
+        let stale = events::pack(events::unpack(word).0, false, u64::MAX >> 9);
+        assert!(rig.rec.seen.compare_exchange(word, stale, Ordering::AcqRel, Ordering::Acquire).is_err());
+        assert_eq!(events::unpack(events::pack(7, true, 99)), (7, true, 99));
+    }
+
+    /// The dispatcher itself: a real `tap` on a fake running device, with a fake take on it.
+    #[test]
+    fn the_dispatcher_writes_the_event_of_a_real_call_and_nothing_for_a_read_or_another_device() {
+        use sim_android::testing::fake_emulator;
+        use sim_core::form_factor::FormFactor;
+
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-ev-{}", std::process::id()));
+        let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(sdk.join("system.img"), b"s").unwrap();
+        std::fs::write(sdk.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").unwrap();
+        let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
+        let mut android = sim_android::Android::new(env);
+        android.running_dir = Some(root.join("running"));
+        android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).unwrap();
+        let _fake = fake_emulator(&android, "fold");
+        let mut session = crate::methods::Session::with_android(android);
+
+        let rig = Rig::new();
+        let mut fold = |_: &Value, _: bool| Ok(target("fold", Platform::Android, DeviceState::Booted));
+        let id = id_of(&rig.rec.call("record_start", &json!({}), &mut fold).unwrap());
+        events::REGISTRY.with(|r| *r.borrow_mut() = Some(rig.rec.clone()));
+        let call = |s: &mut crate::methods::Session, m: &str, p: Value| crate::methods::call(s, m, &p);
+        call(&mut session, "tap", json!({"device": "fold", "x": 10, "y": 20})).unwrap();
+        call(&mut session, "screen", json!({"device": "fold"})).unwrap();
+        let failed = call(&mut session, "tap", json!({"device": "no-such-device", "x": 1, "y": 1}));
+        assert!(failed.is_err());
+        events::REGISTRY.with(|r| *r.borrow_mut() = None);
+        rig.rec.call("record_stop", &json!({"id": id}), &mut fold).unwrap();
+        let rows: Vec<Value> = std::fs::read_to_string(rig.dir("fold", &id).join("events.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let seen: Vec<(&str, Option<bool>)> = rows.iter().map(|r| (r["type"].as_str().unwrap(), r["ok"].as_bool())).collect();
+        assert_eq!(seen, [("tap", Some(true))], "the tap on the recorded device only: {rows:?}");
+        assert_eq!(rows[0]["args"], json!({"device": "fold", "x": 10, "y": 20}));
+        std::fs::remove_dir_all(root).ok();
     }
 }
