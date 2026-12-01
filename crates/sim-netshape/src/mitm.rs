@@ -11,7 +11,8 @@
 //!    origin's ALPN choice. When the device answers with a TLS alert (it refuses the certificate:
 //!    pinning), the host is marked pinned: this connection fails once, and later ones to the host
 //!    pass through. A connection that closes without an alert, before or after the handshake
-//!    (Chrome's speculative preconnect), is not evidence of pinning and marks nothing.
+//!    (Chrome's speculative preconnect), marks nothing by itself; a host whose connections keep
+//!    closing right after the handshake with no request (OkHttp's pinner) is pinned after a few.
 //! 4. The decrypted bytes are relayed both ways, shaped, while the HTTP/1.1 or HTTP/2 watcher
 //!    logs each request.
 
@@ -33,6 +34,12 @@ use crate::proxy::{Flow, Later, Mocking, Shared, Watch, dial, turnaround};
 const HANDSHAKE: Duration = Duration::from_secs(15);
 /// The most hello bytes read before giving up on finding a ClientHello.
 const MAX_HELLO: usize = 64 * 1024;
+
+/// A device that closes a decrypted connection this soon after its handshake, with no request,
+/// may have refused the certificate after the handshake (as OkHttp's pinner does): a strike
+/// against the host, which is pinned after [`Inspector::strike`]'s threshold. One alone is a
+/// speculative preconnect.
+const PIN_CLOSE: Duration = Duration::from_secs(2);
 
 const PROTOCOLS: [&[u8]; 2] = [b"h2", b"http/1.1"];
 
@@ -176,14 +183,25 @@ pub(crate) fn intercept(
             _ => Box::new(crate::mock_h1::MockH1::with_breakpoints(bps)),
         })
     });
+    let shook = Instant::now();
     let (up, down) = relay(s, &host, Connection::Server(conn), client, Connection::Client(up_conn), up_tcp, &watch, mocking.as_ref());
-    if watch.finish(s, Instant::now()) > 0 || watch.stale(s) {
+    let now = Instant::now();
+    if watch.finish(s, now) > 0 {
+        ins.forgive(&host);
+        return;
+    }
+    if watch.stale(s) {
         return;
     }
     let mut flow = flow;
     (flow.bytes_up, flow.bytes_down, flow.millis) = (up, down, started.elapsed().as_millis() as u64);
     flow.inspect = Some("decrypted".into());
-    if up == 0 {
+    if up == 0 && now.duration_since(shook) < PIN_CLOSE && ins.strike(&host, now) {
+        flow.outcome = "failed: the app closed the connection right after the TLS handshake".into();
+        flow.inspect = Some("pinned".into());
+        flow.inspect_note =
+            Some(format!("the app closed several connections without a request (pinning?): later tunnels to {host} pass through"));
+    } else if up == 0 {
         flow.inspect_note = Some("no HTTP request was read on this connection (a speculative preconnect closes like this)".into());
     }
     s.record(flow);
@@ -992,6 +1010,10 @@ mod tests {
         let flows = settle(&r.proxy, 2);
         assert_eq!(flows.len(), 2, "{flows:?}");
         assert!(r.proxy.pinned().is_empty(), "no alert, no pin: {:?}", r.proxy.pinned());
+        // Another early close is still short of the threshold.
+        drop(tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("handshake"));
+        settle(&r.proxy, 3);
+        assert!(r.proxy.pinned().is_empty());
         assert!(flows.iter().all(|f| f.inspect.as_deref() != Some("pinned")), "{flows:?}");
         // The next tunnel to the host is still decrypted and its request logged.
         let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("tls");
@@ -1000,9 +1022,34 @@ mod tests {
         let _ = tls.read_to_string(&mut got);
         assert!(got.contains(r#"{"path":"/later"}"#), "{got}");
         drop(tls);
-        let flows = settle(&r.proxy, 4);
+        let flows = settle(&r.proxy, 5);
         assert!(flows.iter().any(|f| f.path.as_deref() == Some("/later") && f.inspect.as_deref() == Some("decrypted")), "{flows:?}");
+        // The request cleared the strikes: two more early closes still pin nothing.
+        for _ in 0..2 {
+            drop(tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("handshake"));
+        }
+        settle(&r.proxy, 7);
         assert!(r.proxy.pinned().is_empty());
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    #[test]
+    fn an_app_that_keeps_closing_right_after_the_handshake_is_pinned_after_a_few() {
+        let r = rig("postpin", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        for n in 1..=3 {
+            drop(tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("handshake"));
+            settle(&r.proxy, n);
+            assert_eq!(r.proxy.pinned().len(), usize::from(n == 3), "after {n}");
+        }
+        let flows = settle(&r.proxy, 3);
+        assert_eq!(flows[2].inspect.as_deref(), Some("pinned"), "{:?}", flows[2]);
+        // Now the host passes through: the app sees the origin's own certificate.
+        let mut tls = tunnel_tls(r.proxy.port, port, std::slice::from_ref(&r.origin.root), &[b"http/1.1"]).expect("passes through");
+        tls.write_all(b"GET /p HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").expect("request");
+        let mut got = String::new();
+        let _ = tls.read_to_string(&mut got);
+        assert!(got.contains(r#"{"path":"/p"}"#), "{got}");
         std::fs::remove_dir_all(&r.dir).ok();
     }
 

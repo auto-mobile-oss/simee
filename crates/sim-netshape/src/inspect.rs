@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
@@ -45,6 +45,10 @@ const RENEW_DAYS: i64 = 30;
 const LEAF_DAYS: i64 = 397;
 /// Leaf certificates cached before the cache starts over.
 const LEAF_CACHE: usize = 512;
+/// Connections that close right after their handshake with no request, in [`STRIKE_WINDOW`] and
+/// with no decrypted request between, before the host is taken for pinned.
+const STRIKES: usize = 3;
+const STRIKE_WINDOW: Duration = Duration::from_secs(60);
 
 /// This host's simee CA.
 pub struct Ca {
@@ -213,6 +217,8 @@ pub struct Inspector {
     pub(crate) provider: Arc<CryptoProvider>,
     pub(crate) roots: Arc<RootCertStore>,
     pinned: Mutex<HashSet<String>>,
+    /// Per host, when recent connections closed right after the handshake with no request.
+    strikes: Mutex<HashMap<String, Vec<Instant>>>,
     /// Bytes kept of each request and response body.
     pub body_limit: usize,
 }
@@ -239,6 +245,7 @@ impl Inspector {
             provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
             roots: Arc::new(roots),
             pinned: Mutex::new(HashSet::new()),
+            strikes: Mutex::new(HashMap::new()),
             body_limit: body_limit.max(1),
         }
     }
@@ -277,6 +284,36 @@ impl Inspector {
 
     pub(crate) fn is_pinned(&self, host: &str) -> bool {
         self.pinned.lock().is_ok_and(|s| s.contains(&host.to_ascii_lowercase()))
+    }
+
+    /// Notes a connection to `host` that closed right after its handshake with no request, at
+    /// `now`. A host that does it [`STRIKES`] times within [`STRIKE_WINDOW`], with no request
+    /// decrypted in between, is pinned (OkHttp's pinner checks after the handshake and closes);
+    /// returns whether it is now. One such close alone is a speculative preconnect.
+    pub(crate) fn strike(&self, host: &str, now: Instant) -> bool {
+        let host = host.to_ascii_lowercase();
+        let hit = {
+            let Ok(mut m) = self.strikes.lock() else { return false };
+            let v = m.entry(host.clone()).or_default();
+            v.retain(|t| now.saturating_duration_since(*t) < STRIKE_WINDOW);
+            v.push(now);
+            let hit = v.len() >= STRIKES;
+            if hit {
+                m.remove(&host);
+            }
+            hit
+        };
+        if hit {
+            self.pin(&host);
+        }
+        hit
+    }
+
+    /// A request was decrypted on `host`: its earlier early closes were preconnects.
+    pub(crate) fn forgive(&self, host: &str) {
+        if let Ok(mut m) = self.strikes.lock() {
+            m.remove(&host.to_ascii_lowercase());
+        }
     }
 
     pub(crate) fn pin(&self, host: &str) {
