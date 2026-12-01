@@ -80,7 +80,9 @@ impl Extent {
             "line_start" => Self::LineStart,
             "line_end" => Self::LineEnd,
             other => {
-                return Err(format!("`extent` is all, left, right, up, down, word_left, word_right, line_start or line_end, not {other:?}"));
+                return Err(format!(
+                    "`extent` is all, left, right, up, down, word_left, word_right, line_start or line_end, not {other:?}"
+                ));
             }
         })
     }
