@@ -29,7 +29,7 @@ to use fewer resources.
 | Graphics | Home screen and apps render. virtio-gpu with gfxstream contexts on the host GPU: the guest's GLES through ANGLE on its Vulkan and, on images that map it (API 36 and newer, `VulkanVirtualQueue`), its UI and SurfaceFlinger drawn with Skia on that Vulkan, as stock's `GuestAngle` mode does, so the renderer runs without a GL backend (see "Vulkan-only renderer" below); Vulkan on MoltenVK (lavapipe fallback), Vulkan composition. Host-visible memory via blob mapping; goldfish address space (PCIe, shared-slot allocator) and goldfish pipe (refcounted color buffers) for the ranchu gralloc; guest `screencap` and host screenshots both work |
 | Input & sensors | `type_text` types US ASCII as key events, one every 5 ms, and pastes text with any other character whole (its control keys still pressed): it sets the guest clipboard to the exact text (`clipboard set-hex`), waits until `clipboard status` says the guest has taken it (the pipe counts the bytes the transport wrote into the guest; `no-guest` while no agent is connected), then presses Paste with `adb shell input keyevent 279`, which returns once the app has handled it. Images before API 34 map no Ctrl or Paste key (`qwerty2.idc` picks `qwerty.kl`), so `clear` there is Alt+Down, Shift+Alt+Up, Backspace (#1410, "Typing non-ASCII text: device check"). The clipboard keeps the pasted text; only with `restore_clipboard` does it save the old contents first and put them back after `clipboard_settle_ms` (default 500). Nothing tells the host when the app has read the clip, so a slow app can still paste the old text after a restore: raise the wait. Not yet checked on a device: a paste in a Compose field and in a WebView, the clipboard pipe reaching the guest on API 31 and 32, and whether the "pasted from clipboard" toast shows. virtio-input touchscreen, keyboard and rotary, plus stock's dual-mode mouse on XR images. The keyboard is stock's `qwerty2` (0627:0001, stock's key set), so goldfish's `qwerty2.kl` applies: HOME, D-pad center (`KEY_CENTER`), Recents (580), media and stem keys arrive. The console takes every stock `KEY_*` name and numeric codes. `qemud:sensors` lists the AVD's sensors by stock's rules (`hw.sensor*` flags; heart rate and wrist tilt on Wear OS API 28+; the hinge on foldables) with live values, sent every `set-delay` tick as stock does, or with `-sensors-on-change` once on enable and then only on a change (at most once per `set-delay`; opt-in: the audit in #204 found the every-tick feed at 65–75 host wakeups a second on an idle phone, not yet re-measured with the flag). The flag needs API 31+: those images' multihal sensors HAL replays each continuous sensor (accelerometer, gyroscope, magnetometer) from its last value at the app's rate and already drops repeated on-change values, so apps see little change. API 29's and 30's HALs pass on only what the host sends, so continuous sensors would stop streaming; below API 31 emu prints a notice and keeps the stock feed; GNSS over `qemud:gps`; goldfish battery; fingerprint; clipboard |
 | Telephony | AT modem on a virtio-console `modem` port: the radio HAL registers on LTE with a loaded SIM; incoming SMS and calls from the console |
-| Bluetooth & UWB | A built-in Bluetooth 4.2 controller on stock's `bluetooth` port and a UCI responder on its `uwb` port (a named console, the guest's `hvc2`), with no peers: the stack starts at boot and stays up, `cmd bluetooth_manager disable`/`enable` both work, UWB reports READY, and `IUwb` is looked up once instead of about once a second (API 36, 5 minutes of logcat, 2026-11-25). Discovery finds nothing; pairing needs netsim ([research](research/bluetooth.md), [#31](https://github.com/kaeawc/simee/issues/31)) |
+| Bluetooth & UWB | A built-in Bluetooth 4.2 controller on stock's `bluetooth` port and a UCI responder on its `uwb` port (a named console, the guest's `hvc2`), with no peers: the stack starts at boot and stays up, `cmd bluetooth_manager disable`/`enable` both work, UWB reports READY, and `IUwb` is looked up once instead of about once a second (API 36, 5 minutes of logcat, 2026-11-25). Discovery finds nothing by default; with a netsim group (`-bt-netsim`, a `bt-netsim` link) devices discover and bond through netsimd ([Bluetooth and netsimd](#bluetooth-and-netsimd), [research](research/bluetooth.md), [#31](https://github.com/kaeawc/simee/issues/31), [#435](https://github.com/kaeawc/simee/issues/435)) |
 | Audio | virtio-snd as ALSA card 0 (one playback and one capture stream; S16/S24/S32/float, 8–48 kHz, mono or stereo), on images that enable `VirtioSndCard` (phone, Wear, TV, XR) and on Automotive, like stock. The ranchu audio HAL plays through it: guest output reaches the host's default output device through CoreAudio, resampled to the device's own rate. A host stream is open only while the guest's PCM stream runs, so a device that plays nothing opens no host audio. Capture is silence unless `-allow-host-audio`, which records the host's default microphone, as stock; `-no-audio` keeps the card but opens no host device. Devices simee starts (`simee boot`, `boot_many`, the API) are silent (`-no-audio`) unless booted with `audio` (`simee boot --audio`); the desktop app boots with audio, since a person is watching. Booted with the card on phone API 35, 36, 37, Wear (API 37) and TV (API 36) |
 | Network | virtio-net at stock's net slot (26, MAC `52:54:00:12:34:56`), so the guest has the `eth0` the radio HAL configures from the modem's `+CGCONTRDP` reply (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3). Behind it, a user-mode NAT in the emu process (`crates/emu-vmm/src/net`, smoltcp for TCP; no root, entitlement or host interface): TCP, UDP and ping (unprivileged ICMP sockets) to anywhere the host reaches; 10.0.2.2 is the host's loopback and 10.0.2.3 forwards to the host's resolver (`/etc/resolv.conf`), as on stock. The cellular network validates (NetworkMonitor's HTTPS probe returns 204). The guest is untrusted, so its flows are capped by emu's open-file limit (raised at start to 10240 on macOS): 1024 TCP connections (256 still connecting; a SYN past that is reset), 512 UDP and 64 ICMP flows, with 128 descriptors kept for the console, adb bridge and display; a DNS flow closes at its last answer. `EMU_NET=link` keeps the link and drops the NAT (for `scripts/net-bench.sh`). Not yet: IPv6, inbound port forwarding (`redir`), IP fragments from the guest, VPN-scoped resolvers |
 | Wi-Fi | Images that enable `VirtioWifi` (API 31 and later), with `EMU_VIRTIO_WIFI=1`: a virtio mac80211_hwsim radio (slot 13; stock's `virtio-wifi` on PCI), so the guest's `wlan0` (`02:<port>:00:00:00`) associates with an open access point in emu, "AndroidWifi" (stock's BSSID, channel 6, legacy rates to 54 Mbps), and gets 10.0.2.16/24 from the AP's DHCP server; its traffic goes through a second NAT with eth0's limits split between the two and the console's `network` conditions applied to both. Android saves the network at every boot (`googlesdksetup`) and makes it the validated default network, as on stock; `svc wifi disable` falls back to `eth0`. Code: `crates/emu-vmm/src/net/wifi/` (802.11, hwsim's netlink messages, DHCP; unit-tested on any host) and `virtio/wifi.rs`. Stock comparison: `docs/reference/stock-board.md` "Wi-Fi". Not yet: on by default, WPA networks, more than one station, IPv6, Wi-Fi between devices |
@@ -666,6 +666,76 @@ so far, and what it doesn't:
   input or console for it, no cgroup limits, and no `docs/benchmarks.md` row (nothing measured). `SIMEE_E2E_CONTAINER=1 cargo
   nextest run -p simee-emu-container` runs the namespace tests against the host's kernel;
   `cargo run -p simee-emu-container --example probe` prints what a host offers.
+
+## Bluetooth and netsimd
+
+By default each emu device's `bluetooth` port is a built-in controller with no peers
+([research/bluetooth.md](research/bluetooth.md)). With a netsim group the port is bridged to a
+netsimd instead, and devices in one group discover, page and bond with each other through
+rootcanal, as stock emulators on one host do (#435, #1454).
+
+- **Opt in**: `emu -bt-netsim GROUP`, or `SIMEE_BT_NETSIM=GROUP`, or a `bt-netsim` link (the link's
+  id is the group; emu reads `<avd>/simee/links.json` at boot). Glasses and their phone get one from
+  `simee link <glasses> <phone>` (#1455). No group: the built-in controller, no netsimd.
+- **One netsimd per group** and host user: instance `1000 + hash(group) % 9000`, its ini file
+  `$TMPDIR/netsim_<N>.ini`. emu joins a running one or starts the SDK's `emulator/netsimd`
+  (`SIMEE_NETSIMD` names another) in its own process group, with its log `<N>.log` in the user's
+  own `~/.simee/run/netsim` (`$XDG_RUNTIME_DIR/simee/netsim` when set; `0700`, appended, never
+  opened through a link). A stale ini file (its netsimd's PID gone) is ignored. Each member records
+  the netsimd it joined (PID, instance, port, its address) in `<avd>/simee/netsim.json`. netsimd stops itself 15 s after its last device left
+  (`--idle-shutdown-timeout`): an emu's connection closes when its process exits, however it exits,
+  so nothing has to signal it. A different group is a different netsimd, so unlinked devices never
+  see each other, and stock's shared netsimd (`netsim.ini`) is never joined.
+- **Transport**: netsimd's TCP packet stream (`--tcp-port`), not stock's gRPC. Every frame is a
+  big-endian `u32` length and its bytes; the first is a JSON `InitInfo` (the device, its Bluetooth
+  chip and its address), each one after it an H4 packet (`sim_core::netsim`, `emu_vmm::bt::netsim`).
+  The address is `BB:BB:BB` and three bytes hashed from the AVD's directory, stable across boots so
+  bonds survive; netsimd takes it least significant byte first. `avd_path` is sent empty: netsimd
+  writes the address into the file it names (stock's `<avd>/netsim.ini`), and simee never writes
+  stock files in an AVD directory.
+- **Failure**: a group whose netsimd can't be started or reached prints why and boots with the
+  built-in controller. A link that drops (netsimd restarted) reconnects every 500 ms and sends the
+  device again; the guest's stack restarts its controller as it does on stock.
+
+### What stock does (evidence, 2026-12-01)
+
+SDK emulator 37.2.13 with netsimd 1.0.23 on this Mac: the stock `qemu-system-aarch64` links netsim's
+`packet_streamer_client` and calls gRPC `/netsim.packet.PacketStreamer/StreamPackets`, finding
+netsimd through `$TMPDIR/netsim.ini` (`grpc.port`, `pid`, `hci.port`, `tcp.port`). The protos,
+decoded from the descriptors embedded in that binary: `PacketRequest {initial_info: ChipInfo, hci_packet:
+HCIPacket, packet}`, `ChipInfo {name, chip: Chip {kind, id, manufacturer, product_name, ..., address},
+device_info}`. netsimd gives gRPC devices addresses from `BB:BB:BB:00:00:01` up. It also serves the
+same devices over the TCP packet stream above (found by probing: a JSON line is "frame size too big",
+a length-prefixed JSON missing a field names it), which is what emu uses: no gRPC client in emu.
+netsimd's raw HCI port (`--hci-port`) also links devices, but it names them `00:00:00:00:00:0N` in
+connect order (the first gets the empty address, and bonds break when the order changes), so emu
+doesn't use it.
+
+### Device check (#435, #1455)
+
+2026-12-01, release emu, this Mac (M-series, heavily loaded by other lanes): `d435-phone`
+(android-37.0 `google_apis`, tag `ai_glasses_compatible`, no Play Store) and `d435-glasses`
+(android-36 `ai-glasses`), both `-bt-netsim d435-test`:
+
+- Both stacks came up on rootcanal (`dumpsys bluetooth_manager`: ON); the glasses advertised (LE
+  extended advertising) and showed "Pair phone to this pair of glasses".
+- The phone's Settings → Pair new device listed **Glasses Emulator**.
+- The phone's Glasses app (`com.google.android.glasses.companion`, on the image; no Google account,
+  no Play) → Set up glasses → permissions → Begin pairing → Glasses Emulator → two association
+  requests allowed: both devices list the bond (`Bonded devices: 1`, BR/EDR, 16-byte key) and the
+  phone has both companion associations (`COMPANION_DEVICE_GLASSES` for the Glasses app,
+  `COMPANION_DEVICE_NEARBY_DEVICE_STREAMING` for Glasses Core).
+- Through the link API instead of the flag: `simee link d435-glasses d435-phone` (both shut down)
+  made a `bt-netsim` link `lnk-27f6c726`; both then booted with no flag and joined its netsimd from
+  `links.json`; `simee link-status` said `active` with `paired: false` and the Glasses app steps in
+  `needs`; after the Glasses app flow (glasses wiped first, to forget a bond made under the old byte
+  order) both list the bond, the phone's association names the glasses' address, and `link-status`
+  says `paired: true`, `needs: null`. netsimd stayed up through the glasses' reboot.
+- netsimd stopped itself 15 s after both emus exited.
+- Not working yet: once Glasses Core starts streaming, the phone's surfaceflinger aborts in
+  RenderEngine ("Failed to create a valid texture ... [24,24] ... format:5") and system_server
+  restarts, about every 15 s: a renderer gap on the phone side, not Bluetooth (the bond and the
+  associations survive the restarts). The glasses' display stays black meanwhile.
 
 ## Automotive
 

@@ -2,7 +2,9 @@
 //! iOS watch pair, which is CoreSimulator's. Today that is `headset-phone` (#535): on iOS a record
 //! with roles and no transport (`network`: simulators already share the host's network), for an
 //! Android XR headset and a phone `net-forward` (the ports the members listen on, forwarded to the
-//! host with `adb forward`). Android XR glasses pair over Bluetooth and are refused until #435.
+//! host with `adb forward`). Android XR glasses and their phone get `bt-netsim` (#1455): each
+//! member's emu bridges its Bluetooth to the link's own netsimd at boot (the link's id is the
+//! netsim group), and the phone's Glasses app pairs them over it.
 //!
 //! Each member keeps a copy in its `links.json` (Android: `<avd>/simee/`; iOS: `<data>/simee/`),
 //! written under the file's lock (`sim_android::StateLock`) to a temp file and renamed. Of copies
@@ -122,6 +124,15 @@ pub(crate) trait RecordHost {
     /// Takes a bridge down on the devices given (`sim_android::wear::unbridge`).
     fn wear_unbridge(&mut self, _: Option<&Dev>, _: Option<&Dev>, _: u16, _: &str, _: &[u16]) -> Result<Unbridged, String> {
         Err(NO_WEAR.into())
+    }
+    /// Which netsim group the running Android `dev`'s Bluetooth joined at this boot
+    /// (`<avd>/simee/netsim.json`); `None` for the built-in controller, or a device that isn't running.
+    fn bt_joined(&mut self, _: &Dev) -> Option<sim_core::netsim::Joined> {
+        None
+    }
+    /// The running phone's `dumpsys companiondevice`: its Glasses app's associations.
+    fn companion_dump(&mut self, _: &Dev) -> Result<String, String> {
+        Err("reading a phone's companion associations runs adb on Android devices".into())
     }
     /// A new link id: `lnk-` and 8 hex digits.
     fn new_id(&mut self) -> Result<String, String>;
@@ -301,6 +312,15 @@ pub(crate) fn link_json_with(
             needs = n;
             (state, reason)
         }
+        None if r.mechanism == link::BT_NETSIM => {
+            let (state, reason) = link::record_state(&states, &unforwarded);
+            if state == LinkState::Active {
+                let (s, why) = bt_state(host, r, &members);
+                (s, why.unwrap_or(reason))
+            } else {
+                (state, reason)
+            }
+        }
         None => link::record_state(&states, &unforwarded),
     };
     let json_members: Vec<Value> = members
@@ -329,6 +349,11 @@ pub(crate) fn link_json_with(
     if r.mechanism == link::NET_FORWARD {
         out["forwards"] = json!(r.params.forwards);
     }
+    if r.mechanism == link::BT_NETSIM {
+        let bt = bluetooth_json(host, r, &members, state);
+        out["needs"] = bt["needs"].clone();
+        out["bluetooth"] = bt;
+    }
     if r.mechanism == link::ADB_FORWARD {
         out["needs"] = json!(needs);
         out["phone_port"] = json!(r.params.phone_port);
@@ -337,6 +362,44 @@ pub(crate) fn link_json_with(
         }
     }
     Ok(out)
+}
+
+/// A `bt-netsim` link whose members all run: `active` once each one's Bluetooth joined the link's
+/// group ([`link::bt_netsim_state`]).
+fn bt_state(host: &mut dyn RecordHost, r: &Record, members: &[(RecordMember, Option<Dev>)]) -> (LinkState, Option<String>) {
+    let joined: Vec<(String, bool, Option<String>)> =
+        members.iter().filter_map(|(_, d)| d.as_ref()).map(|d| (d.name.clone(), d.running, host.bt_joined(d).map(|j| j.group))).collect();
+    let bt: Vec<link::BtMember<'_>> =
+        joined.iter().map(|(name, running, group)| link::BtMember { name, running: *running, group: group.as_deref() }).collect();
+    link::bt_netsim_state(&r.id, &bt)
+}
+
+/// What a `bt-netsim` link's `bluetooth` says: the group, each member's address in it, whether the
+/// phone's Glasses app has paired them, and what a person still has to do.
+fn bluetooth_json(host: &mut dyn RecordHost, r: &Record, members: &[(RecordMember, Option<Dev>)], state: LinkState) -> Value {
+    let mut each = Vec::new();
+    let mut glasses: Option<(String, Option<String>)> = None;
+    let mut phone: Option<Dev> = None;
+    for (m, d) in members {
+        let j = d.as_ref().filter(|d| d.running).and_then(|d| host.bt_joined(d)).filter(|j| j.group == r.id);
+        if m.role == Role::Phone.as_str() {
+            phone = d.clone();
+        } else if let Some(d) = d {
+            glasses = Some((d.name.clone(), j.as_ref().map(|j| j.address.clone())));
+        }
+        each.push(json!({"device": m.device, "joined": j.is_some(), "address": j.as_ref().map(|j| j.address.clone())}));
+    }
+    let paired = match (state, &phone, &glasses) {
+        (LinkState::Active, Some(p), Some((_, Some(addr)))) => {
+            host.companion_dump(p).ok().map(|dump| link::glasses_associated(&dump, addr))
+        }
+        _ => None,
+    };
+    let needs = match (state, paired, &glasses) {
+        (LinkState::Active, Some(false), Some((name, _))) => json!(link::glasses_pairing_steps(name)),
+        _ => Value::Null,
+    };
+    json!({"group": r.id, "members": each, "paired": paired, "needs": needs})
 }
 
 /// `link` for devices whose kind `plan` found is one simee keeps (`headset-phone`): the link the
@@ -352,6 +415,9 @@ pub(crate) fn link(host: &mut dyn RecordHost, kind: LinkKind, devs: &[Dev], role
     let glasses = devs.iter().find(|d| d.glasses).map(|d| d.name.as_str());
     let mechanism = link::headset_mechanism(devs[0].platform, glasses)?;
     let wanted = wanted_ports(p, devs)?;
+    if mechanism == link::BT_NETSIM && wanted.as_ref().is_some_and(|w| !w.is_empty()) {
+        return Err("Android XR glasses and their phone share Bluetooth (bt-netsim), not forwarded ports: leave out `ports`".into());
+    }
     if mechanism == link::HOST_NETWORK && wanted.as_ref().is_some_and(|w| !w.is_empty()) {
         return Err("iOS simulators share the host's network, so there is nothing to forward: a port one listens on is \
                     127.0.0.1:<port> in the other. `ports` is for Android members"
@@ -776,6 +842,22 @@ pub(crate) fn status(host: &mut dyn RecordHost, r: &Record) -> Result<Value, Str
     }
     let mut failed: Option<String> = None;
     let mut broken = false;
+    if r.mechanism == link::BT_NETSIM {
+        for (_, d) in &members {
+            let Some(d) = d.as_ref().filter(|d| d.running) else { continue };
+            let (ok, detail) = match host.bt_joined(d) {
+                Some(j) if j.group == r.id => {
+                    (true, format!("{} is {} on netsimd pid {} (instance {}, port {})", d.name, j.address, j.pid, j.instance, j.tcp_port))
+                }
+                Some(j) => (false, format!("{} joined netsim group {}, not this link's: restart it to join {}", d.name, j.group, r.id)),
+                None => (false, format!("{} runs with the built-in controller: restart it to join netsim group {}", d.name, r.id)),
+            };
+            if !ok && failed.is_none() {
+                failed = Some(detail.clone());
+            }
+            checks.push(check(format!("{} on the link's Bluetooth", d.name), ok, detail));
+        }
+    }
     if r.mechanism == link::HOST_NETWORK {
         checks.push(check(
             "host network".into(),
@@ -875,6 +957,10 @@ pub(crate) mod fake {
         pub refuse_hold: Vec<String>,
         /// Host ports some program other than adb listens on.
         pub taken: Vec<u16>,
+        /// Which netsim group each device's Bluetooth joined, by id.
+        pub joined: BTreeMap<String, sim_core::netsim::Joined>,
+        /// Each phone's `dumpsys companiondevice`, by id.
+        pub companion: BTreeMap<String, String>,
         /// The devices whose `adb forward --list` fails.
         pub refuse_list: Vec<String>,
         /// What adding a forward fails with.
@@ -1140,6 +1226,12 @@ pub(crate) mod fake {
                 self.reverses.retain(|(d, _)| *d != w.id);
             }
             Ok(Unbridged::default())
+        }
+        fn bt_joined(&mut self, dev: &Dev) -> Option<sim_core::netsim::Joined> {
+            dev.running.then(|| self.joined.get(&dev.id).cloned()).flatten()
+        }
+        fn companion_dump(&mut self, phone: &Dev) -> Result<String, String> {
+            self.companion.get(&phone.id).cloned().ok_or_else(|| format!("{} has no companion dump", phone.id))
         }
         fn new_id(&mut self) -> Result<String, String> {
             self.next_id += 1;

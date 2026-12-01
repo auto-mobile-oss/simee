@@ -105,12 +105,19 @@ HAL opened, a reset response and a ready notification). `IUwb` was looked up onc
    and stock emulators on one host would see and pair with each other, with the same controller
    features stock reports. UWB would need netsim's packet stream (or gRPC) for pica. Costs: emu
    starts or finds a netsimd (its lifetime, its version, its idle shutdown), one TCP connection
-   per device, and netsimd's CPU, which is not measured. Not verified yet: that a raw HCI
-   connection becomes a netsim device that other devices see, and how netsimd assigns its
-   address.
+   per device, and netsimd's CPU, which is not measured. Answered on 2026-12-01 (#435): a raw HCI
+   connection does become a device others see, but netsimd names it `00:00:00:00:00:0N` in
+   connect order; its TCP packet stream (`--tcp-port`) takes the device's own address, so emu uses
+   that ([android.md](../android.md#bluetooth-and-netsimd)). Two emu devices on one netsimd found
+   each other from Settings and bonded (BR/EDR, Secure Simple Pairing).
 3. **Pairing between emu devices without netsim.** A host-side "air" shared by emu processes,
    with inquiry results, paging, ACL relay and LE advertising reports in emu's controller: in
    effect a second rootcanal. Large, and option 2 gives the same thing with stock's model.
+
+## Status
+
+Option 2 is built, opt-in (#435): `emu -bt-netsim GROUP` or a `bt-netsim` link
+([android.md](../android.md#bluetooth-and-netsimd)). Option 1 stays the default.
 
 ## Recommendation
 

@@ -61,6 +61,7 @@ mod ios;
 mod jobs;
 mod keys;
 mod layouts;
+mod link_control;
 mod list;
 mod mark;
 mod mocks;
@@ -136,6 +137,9 @@ pub enum Action {
     /// iPhones on iOS 26 or earlier: the CarPlay display on (the API's `carplay`, then the view
     /// shows it in the iPhone's place) or off (the iPhone's screen again).
     ToggleCarPlay,
+    /// The Link control of Android XR glasses and their phone (#1451): open its picker, link,
+    /// unlink, through the API ([`link_control`]).
+    Link(link_control::Op),
     /// ⌘3: the 3D device view on or off ([`scene`]).
     ToggleView3d,
     /// The record button, the ring dot and the ring setting ([`record`], #1053).
@@ -199,6 +203,8 @@ pub struct State {
     /// What boots a device: the live window's backends, or a test's stand-in; `None` in headless
     /// scenes, which boot nothing.
     pub booter: Option<jobs::Booter>,
+    /// The Link control's links, refusals and picker ([`link_control`], #1451).
+    pub links: link_control::Links,
     /// The API calls the toolbar's device jobs make (an iPhone Duo's `fold`, `carplay`): the
     /// method table in a live window, a test's stand-in.
     pub api: admission::Call,
@@ -671,6 +677,7 @@ fn init() -> State {
         connect_pending: false,
         outbox: work::Outbox::default(),
         waker: None,
+        links: Default::default(),
         sized_for: None,
         drawn_turn: Rotation::Deg0,
         fitted_bleed: [0.0; 2],
@@ -1101,6 +1108,45 @@ fn glasses_scene(s: &mut State) {
     say_if_no_body(s);
 }
 
+/// Glasses with a phone running: the Link control offers it.
+fn glasses_unlinked_scene(s: &mut State) {
+    glasses_scene(s);
+    s.devices.push(android_info("pixel_9_glasses_host", FormFactor::Phone, "android-37.0;google_apis", DeviceState::Booted));
+}
+
+/// Glasses while their `link` runs.
+fn glasses_linking_scene(s: &mut State) {
+    glasses_unlinked_scene(s);
+    s.links.busy.push("ai_glasses".into());
+}
+
+/// Glasses linked with their phone, both on the link's Bluetooth, waiting for the Glasses app.
+fn glasses_linked_scene(s: &mut State) {
+    glasses_unlinked_scene(s);
+    s.links.known.insert(
+        "ai_glasses".into(),
+        link_control::Known {
+            id: "lnk-0000abcd".into(),
+            peer: "pixel_9_glasses_host".into(),
+            peer_name: "pixel_9_glasses_host".into(),
+            state: "active".into(),
+            reason: "both run".into(),
+            needs: Some(sim_core::link::glasses_pairing_steps("ai_glasses")),
+        },
+    );
+}
+
+/// Glasses with no phone running: the control stays, dimmed, and says why.
+fn glasses_unavailable_scene(s: &mut State) {
+    glasses_scene(s);
+}
+
+/// An Android phone while glasses run: Link glasses.
+fn phone_link_glasses_scene(s: &mut State) {
+    select_running(s, "pixel_9", (360, 800), Shape::Rounded);
+    s.devices.push(android_info("ai_glasses", FormFactor::Vision, "android-36;ai-glasses", DeviceState::Booted));
+}
+
 /// An iPhone 17 Pro: the camera plateau across its back (the 3D view's back and side views).
 fn iphone_pro_scene(s: &mut State) {
     let pro = info("P1", "iPhone 17 Pro", "iPhone-17-Pro", "iOS-26-5", DeviceState::Booted);
@@ -1487,6 +1533,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = admission::poll(s);
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
+    changed |= link_control::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1507,6 +1554,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         if action == Action::ToggleCarPlay {
             toggle_carplay(s);
+            continue;
+        }
+        if let Action::Link(op) = action {
+            link_control::perform(s, op);
             continue;
         }
         if let Action::View3d(c) = action {
@@ -1644,7 +1695,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
             Action::ToggleStylus => toggle_stylus(s),
-            Action::ToggleView3d | Action::ToggleCarPlay | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
+            Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
             Action::Debug(a) => {
                 if let Some((udid, android)) = s.debug_target() {
@@ -2288,6 +2339,12 @@ static SCENES: &[Scene] = &[
     ("vision-pro", vision_pro_scene),
     ("android-xr", android_xr_scene),
     ("glasses", glasses_scene),
+    // The Link control of glasses and their phone (#1451).
+    ("glasses-unlinked", glasses_unlinked_scene),
+    ("glasses-linking", glasses_linking_scene),
+    ("glasses-linked", glasses_linked_scene),
+    ("glasses-unavailable", glasses_unavailable_scene),
+    ("phone-link-glasses", phone_link_glasses_scene),
     ("iphone-pro", iphone_pro_scene),
     ("pixel-pro", pixel_pro_scene),
     // Each Pixel from behind (#1469).
@@ -2521,6 +2578,30 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn the_link_control_shows_on_glasses_and_their_phone_in_each_state() {
+        // The control's label and tooltip (a dimmed one's tooltip is its reason).
+        let label = |scene: fn(&mut State)| {
+            let rt = runtime(scene);
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(link_control::KEY))
+                .map(|e| (e.label.unwrap_or_default(), e.help.unwrap_or_default()))
+        };
+        let (l, _) = label(glasses_unlinked_scene).expect("unlinked");
+        assert!(l.starts_with("Link phone (pixel_9_glasses_host)"), "{l}");
+        let (l, help) = label(glasses_linking_scene).expect("linking");
+        assert!(l.starts_with("Linking phone") && help == "Linking…", "{l} / {help}");
+        let (l, _) = label(glasses_linked_scene).expect("linked");
+        assert!(l.starts_with("Unlink phone pixel_9_glasses_host (active: both run); on the phone, open the Glasses app"), "{l}");
+        let (l, help) = label(glasses_unavailable_scene).expect("unavailable: shown, not hidden");
+        assert_eq!(l, "Link phone");
+        assert!(help.starts_with("No Android phone is running"), "{help}");
+        let (l, _) = label(phone_link_glasses_scene).expect("a phone while glasses run");
+        assert!(l.starts_with("Link glasses (ai_glasses)"), "{l}");
+        assert!(label(android_scene).is_none(), "a phone with no glasses running has no Link control");
     }
 
     #[test]

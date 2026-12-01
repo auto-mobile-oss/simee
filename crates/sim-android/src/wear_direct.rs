@@ -54,6 +54,12 @@ impl Adb {
         Ok(Facts { play_store: self.has_play_store()?, gms: gms.installed(), root, sqlite, wearable_module: module })
     }
 
+    /// `dumpsys companiondevice`: the phone's companion associations (a Glasses app's pairing,
+    /// `sim_core::link::glasses_associated`).
+    pub fn companion_dump(&self) -> Result<String, String> {
+        self.shell("dumpsys companiondevice", self.deadlines.query)
+    }
+
     /// Whether the phone has the Play Store. A `google_apis` image carries a stub under the Play
     /// Store's package name (`LicenseChecker`), which is not the store and doesn't stop root.
     pub fn has_play_store(&self) -> Result<bool, String> {
