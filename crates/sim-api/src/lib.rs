@@ -38,6 +38,7 @@ mod certs;
 mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;
+mod environment;
 mod farm;
 mod forward;
 pub mod frames;

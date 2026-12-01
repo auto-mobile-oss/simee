@@ -206,6 +206,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
         "intensity" => Num,
+        // environment (#1378)
+        "time_of_day" | "brightness" | "heading" => Num,
+        "weather" | "coating" | "render_quality" => Str,
         "values" => Numbers,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,

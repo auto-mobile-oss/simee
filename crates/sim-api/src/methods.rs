@@ -1083,6 +1083,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          device and at every boot",
     ),
     (
+        "environment",
+        "device?, name?(daylight|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
+         coating?(glossy|anti_reflective|matte), brightness?(0-1), heading?(-180-180), render_quality?(low|medium|high|auto)",
+        "The environment the desktop's 3D view lights the device with, saved per device (#1378): glare, reflections and motion over \
+         the screen's glass, as it looks outdoors in the sun. With no parameters, reads it. `name` sets a place (`off` clears it) and \
+         starts from its own time and weather; the rest override the saved one: `time_of_day` (hours) sets the sun's place and \
+         light, `weather` the sky and rain on the glass, `intensity` scales every light, `coating` the cover glass (glossy, \
+         anti_reflective or matte), `brightness` the screen's own light against it (0-1), `heading` which way the user faces (degrees: the sun moves round the sky), `render_quality` pins the cost \
+         (`auto` follows the frame time). Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
+         `screen_nits`) and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
+         and recordings stay the device's own, and taps and overlays work through the glass",
+    ),
+    (
         "camera_links",
         "device?; iOS: set?",
         "Each linked device camera (one device, or every device): facing, source (and a host camera's name), live (what the running \
@@ -1436,6 +1449,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "camera_link",
     "camera_unlink",
     "camera_links",
+    // The 3D view's environment, kept per device (`environment.rs`, #1378).
+    "environment",
     // Android: an FCM message, a broadcast and the fingerprint sensor (`android_notify.rs`, #419).
     "push",
     "notify",
@@ -2689,6 +2704,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        // The device's own id keys its saved environment: resolved there.
+        m if crate::environment::is_method(m) => crate::environment::call(s, m, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),

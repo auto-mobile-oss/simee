@@ -13,6 +13,11 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
   links `simee` and `emu` on a hosted Intel runner (`lint-intel`), and releases carry an
   `x86_64-apple-darwin` archive. `emu` on an Intel Mac lists, creates and provisions AVDs, and
   says it can't boot one yet; it has no hypervisor backend there.
+- Environment effects in the desktop's 3D view (#1378): `environment` (API and MCP) sets, per device,
+  a lit setting (the starter is `daylight`, with `time_of_day`, `weather`, `intensity`, `heading`,
+  `coating`, `brightness` and `render_quality`) that the glass over the live screen reflects with
+  Fresnel, sun glare that washes out contrast, rain and the hand's sway, at three quality levels
+  with a frame-time HUD and a governor that holds 60 fps. The device's own frames are untouched.
 
 ## [0.3.0] - 2026-12-01
 

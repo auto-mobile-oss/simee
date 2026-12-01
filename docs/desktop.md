@@ -348,6 +348,58 @@ about it that is data is a pane of the [right sidebar](#the-right-sidebar): its 
 (the same on iOS and Android), its log, its [network](#network-requests), storage,
 processes, preferences, databases, certificates and memory.
 
+## Environment effects
+
+The 3D view can light the device's glass the way a real setting does (#1378): the sun, the sky and
+the ground reflected in the cover glass, the sun's glint washing out contrast where it lands, rain
+on the glass, and the hand's slow sway moving all of it. The live frame stays the device's own
+under the glass: `screenshot`, streams and recordings never have the effect, and taps and the dev
+overlays work through it (below). With no environment the glass is what it always was, and a face-on
+view is still the flat view's pixels.
+
+Set one with the API's `environment` (the CLI, MCP and the desktop all read the same saved
+setting, `<state dir>/environment/<device>.json`; the window picks a change up within half a
+second):
+
+```json
+{"method": "environment", "params": {"device": "A1B2…", "name": "daylight", "time_of_day": 16.2, "heading": 31, "coating": "anti_reflective", "brightness": 0.4}}
+```
+
+`name` sets a place (`daylight`; `off` clears it) with its own time and weather; the other
+parameters override the saved one. `time_of_day` is hours, `weather` `clear`, `overcast` or `rain`,
+`intensity` scales every light, `heading` turns the user from facing away from the sun (degrees),
+`coating` is the cover glass (`glossy`, `anti_reflective`, `matte`), `brightness` the screen's own
+light (0 to 1) and `render_quality` pins `low`, `medium` or `high` (`auto`: follow the frame time).
+`--scene environment`, `environment-glare`, `environment-coated`, `environment-rain` and
+`environment-low` render headless snapshots of them.
+
+**The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
+physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
+the sky and ground in cd/m², the screen's own light in cd/m² too (2 to 1000 nits by brightness), so
+"the screen at 40% in full sun" is a contrast ratio, `(white + reflected) / (black + reflected)`,
+not a look. The glass reflects with Schlick's Fresnel term: F0 = 0.04 for bare glass (refractive
+index 1.5), 0.01 for an anti-reflective stack. A glass's roughness blurs the sun's 0.53° disk into
+a Gaussian lobe, so a glossy screen has a hard glint and a matte one a broad haze. The user's body
+hides the face-on direction from the glass (a head and shoulders at reading distance), as it does
+outdoors. The device is held leaned back 25°, and a sum of slow sines sways it; the sway turns the
+glass in the fixed world, never the drawn body, so `pick` and the overlays, which are Rune layers
+over the slot, stay exact. Not modeled yet: the eye adapting to a bright scene, the body's own reflections and a background beyond a sky-tinted
+stage (each later environment, #1379-#1383, adds its own).
+
+**Quality and the budget.** `low` draws the sun and a sky gradient, `medium` adds lamps and rain
+on the glass, `high` a smoother lobe and drops that slide. The governor (`sim_core::environment::Governor`)
+steps down at once when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10%
+slack, since a display's refresh rounds a frame up) and up only after 300 calm frames, never right
+after a step down. A pinned `render_quality` is never moved. A small HUD in the stage's bottom-left
+corner, while an environment is on in the 3D view, shows the frame time (average, p95, fps), the
+quality and the CPU time to encode the scene. The frame time is the gap between the scene's draws,
+so it reads only while something animates (the hand's sway does); a still scene draws nothing.
+Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
+
+**Adding an environment** is a row in `sim_core::environment::PRESETS` (its time, weather, coating,
+lamps and motion) with a test, plus a `--scene`. Add what it needs to `environment.wgsl` behind the
+quality levels, and measure it against the budget before it merges.
+
 ## Window layout
 
 The window is seamless, as Claude desktop is (`desktop/src/panes.rs`, #607). There is no title
