@@ -36,11 +36,15 @@ struct Job<'a> {
 /// What a writer reports beyond the common `{path, bytes, redacted, warnings}`.
 struct Report {
     bytes: u64,
-    warnings: Vec<&'static str>,
+    warnings: Vec<String>,
     extra: Value,
 }
 
 type Writer = fn(&Job<'_>) -> Result<Report, String>;
+
+/// The most rows of one track an export holds in memory; a track with more is cut here and the
+/// export says so in `warnings` (`truncated:<track>`).
+pub(super) const MAX_ROWS: usize = 2_000_000;
 
 /// The formats `recording_export` writes, by `format` name.
 const FORMATS: &[(&str, Writer)] = &[("har", write_har)];
@@ -81,6 +85,9 @@ impl Recorders {
         let range = range(p)?;
         let id = need_id(p)?;
         let (device, manifest) = self.read(id)?;
+        if manifest.state.is_live() {
+            return Err(format!("recording {id} is still being recorded ({:?}): stop it before exporting it", manifest.state));
+        }
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
         let job = Job { manifest: &manifest, dir: &dir, out: Path::new(path), range, reveal };
         let report = write(&job)?;
@@ -101,37 +108,45 @@ impl Recorders {
 
 fn write_har(job: &Job<'_>) -> Result<Report, String> {
     let file = job.dir.join("network/flows.jsonl");
-    let mut reader = match TrackReader::open(&file) {
-        Ok(reader) => reader,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("the recording has no network track".into()),
-        Err(e) => return Err(format!("{}: {e}", file.display())),
-    };
-    // Every row: a flow is written at completion, so one that overlaps the range can start well before it.
-    let mut flows: Vec<Flow> = Vec::new();
-    let mut at = None;
-    loop {
-        let page = reader.range(i64::MIN, i64::MAX, 1024, at).map_err(|e| format!("{}: {e}", file.display()))?;
-        for row in &page.rows {
-            let Ok(mut value) = row.parse::<Value>() else { continue };
-            if !job.reveal {
-                value = redact_flow_row(&value);
-            }
-            if let Ok(flow) = serde_json::from_value(value) {
-                flows.push(flow);
-            }
-        }
-        match page.next {
-            Some(next) => at = Some(next),
-            None => break,
-        }
+    if !file.is_file() {
+        return Err("the recording has no network track".into());
+    }
+    let (rows, truncated) = read_rows(&file, MAX_ROWS)?;
+    let flows: Vec<Flow> = rows
+        .into_iter()
+        .map(|row| if job.reveal { row } else { redact_flow_row(&row) })
+        .filter_map(|row| serde_json::from_value(row).ok())
+        .collect();
+    let mut warnings = Vec::new();
+    if truncated {
+        warnings.push(format!("truncated:network: only the first {MAX_ROWS} rows are in the file"));
     }
     let opts = har::Options { redacted: !job.reveal, range: job.range };
     let device = &job.manifest.device.id;
     let (file, report) = har::build(&flows, &job.manifest.clock, device, env!("CARGO_PKG_VERSION"), &opts);
     let bytes = crate::inspect::write_owner_only(job.out, &file)?;
-    Ok(Report {
-        bytes,
-        warnings: Vec::new(),
-        extra: json!({"entries": report.entries, "clipped": report.clipped, "skipped": report.skipped}),
-    })
+    Ok(Report { bytes, warnings, extra: json!({"entries": report.entries, "clipped": report.clipped, "skipped": report.skipped}) })
+}
+
+/// Every row of a track file as JSON, at most `max`; the flag says the track had more. Rows that
+/// aren't JSON are skipped. A flow is written at completion, so a format that clips by time reads
+/// them all and filters itself.
+pub(super) fn read_rows(file: &Path, max: usize) -> Result<(Vec<Value>, bool), String> {
+    let mut reader = TrackReader::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let (mut rows, mut at) = (Vec::new(), None);
+    loop {
+        let page = reader.range(i64::MIN, i64::MAX, 1024, at).map_err(|e| format!("{}: {e}", file.display()))?;
+        for row in &page.rows {
+            if rows.len() == max {
+                return Ok((rows, true));
+            }
+            if let Ok(value) = row.parse::<Value>() {
+                rows.push(value);
+            }
+        }
+        match page.next {
+            Some(next) => at = Some(next),
+            None => return Ok((rows, false)),
+        }
+    }
 }

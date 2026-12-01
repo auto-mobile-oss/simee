@@ -1511,7 +1511,11 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `recording_events` uses (`network_har`'s); `reveal: true` writes them as recorded, is `Danger`
   and confirms over MCP, and `redact: false` is refused (it names `reveal`). The file is
   replaced atomically and readable by its owner only. A recording without a network track is an
-  error. The answer is `{id, format, path, bytes, redacted, warnings}` and, for `har`,
+  error, and so is one still being recorded (stop it first). A track is read to at most 2,000,000 rows
+  (`record/export.rs`' `MAX_ROWS`); a longer one is cut and `warnings` has `truncated:network`.
+  `export.rs` is the shared framework for every format: dispatch by `format`, the `redact: false`
+  refusal, the live-recording refusal, `read_rows` with the cap, and flow redaction.
+  The answer is `{id, format, path, bytes, redacted, warnings}` and, for `har`,
   `entries`, `clipped` and `skipped` (flows outside the range or without a URL). Over MCP the
   tool is a task. CLI: `simee recording export <id> --format har -o out.har [--from-ns N --to-ns N] [--reveal]`.
   The other formats the design lists (`bundle`, `webm`, `perfetto`, `automobile_plan`) add a row
