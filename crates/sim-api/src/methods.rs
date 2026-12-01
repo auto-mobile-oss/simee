@@ -1084,7 +1084,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "fold",
-        "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent|laptop); iOS: motion?(sweep|hand), duration?(0-10), profile?(continuous|fade|default), band?(fast|medium|slow|any), orientation?(portrait|landscape-right|portrait-upside-down|landscape-left), set?",
+        "device, folded(true|false) | angle(0-180; 0-360 dual-screen) | posture(closed|half-opened|opened|flipped|tent|laptop); iOS: continuous?, motion?(sweep|hand), duration?(0-10), profile?(continuous|fade|default), band?(fast|medium|slow|any), orientation?(portrait|landscape-right|portrait-upside-down|landscape-left), set?",
         "Set a foldable's hinge. Android: as the console's fold, unfold and posture do (the hinge sensor, the posture and, folded, \
          the outer screen). iOS: an iPhone Duo's (0-180°, inward only: closed, half-opened is the 100° book posture, laptop the book \
          turned hinge-level, tent 70° hinge-level, on the cover screen when it comes from closed and the inner one from open, opened), which SpringBoard moves to, moving the \
@@ -1096,7 +1096,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          is told with the fold (laptop and tent: landscape-right, the hinge on top). Returns angle (where SpringBoard left the hinge \
          when it says, named in angle_source, else the target), target, posture (Android: closed, half-opened, opened, flipped or tent, or unknown when the guest reports none of them; iOS: closed, half-opened, opened, and laptop and tent by name unless an orientation other than the hinge-level one turns them into the book, half-opened; iOS only: springboard_posture, SpringBoard's own name for the angle), folded, the size the guest lays out for (iOS: of \
          the screen in use, named in display), and on iOS motion, profile, band, duration, orientation and seconds (the fold's time). iOS: a new set of fold options first parses SpringBoard's settings, about 4 s once \
-         before the hinge moves and not in seconds; the 32 most recent sets are kept",
+         before the hinge moves and not in seconds; the 32 most recent sets are kept. iOS continuous (with angle alone, iOS 27.2) moves the hinge as \
+         Xcode's hinge slider does, through the runtime's device-state relay, which takes it there over 0.3 s while SpringBoard's \
+         continuous fold follows; it returns once the angle is sent, with angle (the whole degrees sent, 0-180), target and posture. \
+         Send angles as a slider moves, every 1/30 s or so: SpringBoard settles a hinge held mid-way to one screen. The first call \
+         starts the device's relay program, kept until shutdown, erase or delete",
     ),
     (
         "xr",

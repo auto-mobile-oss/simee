@@ -153,14 +153,21 @@ One oddity: at the end of the 120→0° sweep, SpringBoard went fullyClosed, bri
   every IOKit symbol with `dlsym` (a missing one prints `unavailable: <name>`). It makes a simple
   event system client and a virtual service with usage 0xff61/0x5b; IOKit reads its callbacks
   without a version field, and property queries come back through `copyProperty`. Then it posts
-  one vendor-defined event per line until EOF. Its entitlements (HID admin, event dispatch,
-  protected services) go in `__TEXT,__entitlements`, like the display tool's.
+  one vendor-defined event per line until EOF, answering each with `ok` once it is dispatched. Its
+  one entitlement (the HID admin client; event dispatch and protected services turned out
+  unneeded, checked on a live Duo on 2026-11-30) goes in `__TEXT,__entitlements`, like the display tool's.
+- **The first event needs an opened service.** An event dispatched right after the virtual
+  service is made is dropped: from a fresh program, 0 of 10 first events reached the relay. The
+  event system opens the service about 3 ms after it is made (`setProperty
+  DeviceOpenedByEventSystem`); waiting for that before `ready` delivered 30 of 30 (with no settle,
+  30 ms and 100 ms after it). The program waits for it, plus 30 ms of margin.
 
-Not done: building the program from `sim-api`, the way the display tool is built with
-`sim_netshape::objc_tool`; a session per device on the API's device worker (`Device` isn't
-`Send`); the `continuous` parameter in `schema.rs` and docs/mcp.md; the desktop's switch to
-`Sync::Angles` for the Duo. Also unchecked: whether a display tool sweep right after relay angles
-starts from the relay's angle.
+Wired in #1193: `fold {angle, continuous: true}` builds the program with
+`sim_netshape::objc_tool` (cached by source hash) and keeps one relay per device on its input
+worker, ended on `shutdown`, `erase` or `delete`; the desktop slider sends angles as it drags on a
+Duo of a verified runtime (`hinge::profile_on`). A display tool fold (`opened`) right after relay
+angles completed (opened, inner 2853x2007); whether its sweep starts from the relay's angle is
+still unchecked.
 
 ## Reproduce
 
