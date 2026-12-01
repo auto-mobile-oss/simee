@@ -26,6 +26,7 @@ simee create "Watch" "Apple Watch Series 10 (46mm)" "watchOS 26.0" --form-factor
 simee create "TV" "Apple TV 4K (3rd generation)" "tvOS 26.0" --form-factor tv
 simee create "Vision" "Apple Vision Pro" "visionOS 26.0" --form-factor vision
 simee boot <device>                          # waits until the device finishes booting
+simee boot Watch --companions                # also boots its linked phone first (and a phone's watches and headsets after it)
 simee rotate Phone --orientation landscape-left   # or 90° clockwise without --orientation
 simee carplay Phone on                       # CarPlay display on a booted iPhone
 simee tap Phone 400 240 --display carplay    # ...then touch and screenshot it
@@ -99,8 +100,8 @@ simee camera links                           # every link and its state (source 
 simee camera unlink Pixel                    # both cameras back to the AVD's own (--back, --front)
 simee link Pixel Wear                        # pair a Wear OS watch with its phone (both running, phone first)
 simee links                                  # every link, its state and what a person has to do (`needs`)
-simee link-status Wear                       # probe the pair; a lost bridge is rebuilt first
-simee unlink Wear                            # take the bridge down and remove the pair from both AVDs
+simee link-status --device Wear              # probe the pair; a lost bridge is rebuilt first
+simee unlink --device Wear                   # take the bridge down and remove the pair from both AVDs
 simee boot Pixel --camera-back pattern:testcard --camera-front image:face.png
 simee shutdown Pixel
 ```
@@ -130,7 +131,7 @@ simee button <device> home|lock              # iOS: side|siri|apple-pay|action; 
                                               # select|play-pause (menu|back on the Siri Remote)
 simee rotate <device>                        # 90° clockwise (iOS: --orientation too)
 simee rotary <device> 3                      # a watch's crown (Wear OS or Apple Watch)
-simee type <device> 'Hello, World!'          # hardware keyboard, US layout, on both platforms; on Android other text is pasted (see docs/android.md)
+simee type <device> 'Hello, World!'          # hardware keyboard, US layout, on both platforms; other text is pasted (docs/api.md)
 simee key <device> 40                        # HID usage (40 = Return)
 simee location <device> 37.33 -122.03
 simee shutdown|delete <device>
@@ -165,6 +166,32 @@ refuse (also with `--in-process`) when none answers. `start` prints the `stream_
 when its lease lapses. Give the bearer token with `--token-file` (the file's trimmed contents) or
 `SIMEE_STREAM_TOKEN`: `--token` puts it in the process list. The token is never printed. Every
 command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
+
+## Recordings
+
+```bash
+simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--no-keep]   # records here until Ctrl-C, then stops and prints the id
+simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
+simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
+simee record status --device booted            # every recording running on the device (in the process asked)
+simee record mark <label> --id <id>            # a marker at the recording clock's now (or --device to mark every one on it)
+simee record stop <id>                         # seals the last segment, completes the manifest
+simee recordings [device] [--limit N] [--cursor C]   # newest first
+simee recording show <id>                      # the manifest, as JSON
+simee recording keep <id> [--unpin]            # pin against pruning, or not
+simee recording rm <id>                        # delete (a running one is refused)
+```
+
+A recording is a directory under `~/.simee/perf/recordings/<device>/<id>/` (`$SIMEE_PERF_DIR`):
+H.264 segments in `video/`, markers in `events.jsonl`, a `manifest.json` ([api.md](api.md#recordings-record_-recordings-recording-recording_delete)).
+The foreground `start` is the recording's owner: it ends with the command, so Ctrl-C (or the
+process dying) is what stops it, and its lease is none. `--detach` hands it to a `simee serve` of
+this build and refuses when none answers; the server holds it until `record stop`, its lease
+(`--lease`, 120 s by default, renewed only by `record status <id> --lease-token`) or its exit.
+`record stop`, `mark` and `status` reach a take through a running server and otherwise this process
+only (which holds none): a recording another process is writing is read, never controlled. On
+Linux the recorder needs a build with `--features openh264`. The token is printed once by
+`--detach`, so a script keeps it; `--lease-token` is also read from `SIMEE_LEASE_TOKEN`.
 
 ## Socket API
 

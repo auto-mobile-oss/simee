@@ -1,6 +1,6 @@
 //! `video:<path>` on hosts without AVFoundation (Linux): the movie's first video track, demuxed by
 //! [`crate::mp4`] and decoded here, played by the same looping [`Player`] macOS uses. Frames are
-//! turned upright (the track's rotation) as they are copied out.
+//! mirrored and turned upright (the track's matrix) as they are copied out.
 //!
 //! What plays: uncompressed 24-bit RGB (`raw `) and Motion JPEG (`jpeg`) always (the JPEG decoder is
 //! already a dependency, for webcams), and H.264 (`avc1`, `avc3`) in a build with the `openh264`
@@ -31,6 +31,7 @@ pub(crate) fn open(path: &Path) -> Result<Box<dyn Source>> {
     let movie = Movie::open(path).map_err(|e| match e {
         Error::Invalid(m) => Error::Invalid(format!("video:{m}")),
         Error::Io(m) => Error::Io(format!("video:{m}")),
+        Error::Unsupported(m) => Error::Unsupported(format!("video:{m}")),
         other => other,
     })?;
     let decoder = MovieDecoder::new(&name, movie, h264_decoder)?;
@@ -90,13 +91,19 @@ struct Avc {
     config: AvcConfig,
     /// The next sample to feed, in decoding order.
     feed: usize,
+    /// One past the last sample (decoding order) shown: the samples after it only show after
+    /// the edit list's end, so the stream ends here.
+    feed_end: usize,
+    /// Pictures from this time on are past the edit list's end and dropped.
+    end: i64,
     /// The parameter sets have been fed since the last reset.
     primed: bool,
     /// Presentation times of the samples fed and not yet shown; a picture released is the
     /// earliest of them.
     waiting: BinaryHeap<Reverse<i64>>,
     ready: VecDeque<(i64, Yuv)>,
-    /// Pictures before this time are decoded (they are references) and dropped unseen.
+    /// Pictures before this time are decoded (they are references) and dropped unseen: a seek's
+    /// time, or the start of the edit list.
     skip_before: i64,
     flushed: bool,
     /// Samples fed since the last picture came out.
@@ -129,6 +136,8 @@ impl MovieDecoder {
     pub(crate) fn new(name: &str, movie: Movie, h264: impl FnOnce() -> Result<Box<dyn H264>>) -> Result<MovieDecoder> {
         let track = &movie.track;
         let refuse = |why: String| Error::Unsupported(format!("{name}: {why}"));
+        // The frames shown, by index: those the edit list keeps.
+        let shown = |f: &crate::mp4::Entry| f.pts >= track.shown_from && f.pts < track.end;
         let mode = match &track.codec {
             Codec::Raw24 | Codec::Jpeg => Mode::Intra { next: 0 },
             Codec::Avc(config) => {
@@ -136,10 +145,13 @@ impl MovieDecoder {
                     Error::Unsupported(m) => refuse(m),
                     other => other,
                 })?;
+                let feed_end = track.frames.iter().rposition(shown).map_or(0, |i| i + 1);
                 Mode::Avc(Box::new(Avc {
                     h264,
                     config: config.clone(),
                     feed: 0,
+                    feed_end,
+                    end: track.end,
                     primed: false,
                     waiting: BinaryHeap::new(),
                     ready: VecDeque::new(),
@@ -156,13 +168,18 @@ impl MovieDecoder {
             return Err(Error::Invalid(format!("{name}: its video track has no size")));
         }
         check_size_of("video", track.width, track.height).map_err(|e| Error::Invalid(format!("{name}: {e}")))?;
-        let mut order: Vec<u32> = (0..track.frames.len() as u32).collect();
+        let mut order: Vec<u32> = (0..track.frames.len() as u32).filter(|&i| shown(&track.frames[i as usize])).collect();
         if track.reorders {
             order.sort_by_key(|&i| (track.frames[i as usize].pts, i));
         }
-        let each = (track.end / i64::try_from(track.frames.len()).unwrap_or(1).max(1)).max(1);
+        let each = (track.end / i64::try_from(order.len()).unwrap_or(1).max(1)).max(1);
         let interval = track.time(each).max(Duration::from_millis(1));
-        Ok(MovieDecoder { movie, order, interval, mode })
+        let mut decoder = MovieDecoder { movie, order, interval, mode };
+        if track_is_cut(&decoder.movie.track) {
+            // H.264 starts at the keyframe before the edit and drops the pictures before it.
+            decoder.seek(Duration::ZERO)?;
+        }
+        Ok(decoder)
     }
 
     /// A sample's size as shown, after the track's rotation.
@@ -174,6 +191,11 @@ impl MovieDecoder {
         let (width, height) = self.shown(width, height);
         Sample { pts: self.movie.track.time(pts), width, height, data }
     }
+}
+
+/// The edit list cuts frames from the start: decoding starts at a keyframe before the first shown.
+fn track_is_cut(track: &crate::mp4::Track) -> bool {
+    track.frames.iter().any(|f| f.pts < track.shown_from)
 }
 
 fn unsupported_codec(code: &str) -> String {
@@ -190,6 +212,13 @@ fn unsupported_codec(code: &str) -> String {
     format!(
         "its video is {what} ({code}), which this host doesn't decode; it plays H.264 (in a build with the openh264 feature), Motion JPEG and uncompressed movies. Re-encode it as H.264 in an MP4 or MOV"
     )
+}
+
+/// Reverses each row of tight BGRA pixels `width` wide: a mirrored track shown as recorded.
+fn mirror(bgra: &mut [u8], width: usize) {
+    for row in bgra.chunks_exact_mut(width * 4) {
+        row.as_chunks_mut::<4>().0.reverse();
+    }
 }
 
 /// Length-prefixed NAL units (an MP4 sample) as Annex B, with `sets` (SPS and PPS) first when
@@ -236,7 +265,7 @@ impl Avc {
     fn release(&mut self, yuv: Yuv, fed: Option<i64>) {
         self.silent = 0;
         let pts = if self.in_order { fed } else { self.waiting.pop().map(|Reverse(pts)| pts) };
-        if let Some(pts) = pts.filter(|&pts| pts >= self.skip_before) {
+        if let Some(pts) = pts.filter(|&pts| pts >= self.skip_before && pts < self.end) {
             self.ready.push_back((pts, yuv));
         }
     }
@@ -244,7 +273,7 @@ impl Avc {
     /// Feeds the next sample, or at the end of the file flushes what the decoder holds.
     fn advance(&mut self, movie: &Movie) -> Result<()> {
         let frames = &movie.track.frames;
-        let Some(entry) = frames.get(self.feed) else {
+        let Some(entry) = frames.get(self.feed).filter(|_| self.feed < self.feed_end) else {
             if !self.flushed {
                 self.flushed = true;
                 let tail = self.h264.flush()?;
@@ -315,7 +344,7 @@ impl Decode for MovieDecoder {
             Frame::I420(ref yuv) => (yuv.width, yuv.height),
             Frame::Encoded(_) => (track.width, track.height),
         };
-        let bgra = match &sample.data {
+        let mut bgra = match &sample.data {
             Frame::I420(yuv) => convert::planar_to_bgra(
                 &yuv.data,
                 yuv.width,
@@ -344,6 +373,9 @@ impl Decode for MovieDecoder {
                 bytes.as_chunks::<3>().0.iter().flat_map(|p| [p[2], p[1], p[0], 0xff]).collect()
             }
         };
+        if track.mirror {
+            mirror(&mut bgra, width as usize);
+        }
         match track.quarter_turns % 4 {
             0 => Ok(bgra),
             turns => turn(&bgra, width as usize * 4, width, height, turns)
@@ -363,7 +395,7 @@ impl Decode for MovieDecoder {
             Mode::Intra { next } => *next = if past { self.order.len() } else { position },
             Mode::Avc(avc) => {
                 if past {
-                    avc.restart(track.frames.len(), i64::MIN);
+                    avc.restart(avc.feed_end, i64::MIN);
                     avc.flushed = true;
                 } else {
                     let target = self.order[position] as usize;
@@ -372,7 +404,7 @@ impl Decode for MovieDecoder {
                     // tick's work that is done here and the first picture is the target's; beyond
                     // it the first picture is the keyframe's and the player catches up over its
                     // next ticks, as it does with any decoder that seeks to a keyframe.
-                    let skip_before = if target - keyframe <= DECODES_PER_TICK { track.frames[target].pts } else { i64::MIN };
+                    let skip_before = if target - keyframe <= DECODES_PER_TICK { track.frames[target].pts } else { track.shown_from };
                     avc.restart(keyframe, skip_before);
                 }
             }
@@ -395,7 +427,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::frame::{FrameSpec, Tick};
-    use crate::mp4::build::{Build, matrix};
+    use crate::mp4::build::{Build, Edit, matrix};
 
     pub(super) const W: u16 = 64;
     pub(super) const H: u16 = 48;
@@ -473,6 +505,49 @@ pub(crate) mod tests {
             };
             assert_eq!(at(red[0]), [0, 0, 255, 255], "{turns} turns: red side");
             assert_eq!(at(grey[0]), [128, 128, 128, 255], "{turns} turns: grey side");
+        }
+    }
+
+    #[test]
+    fn a_mirrored_track_plays_as_recorded() {
+        // Red over the left half, grey over the right.
+        let frame: Vec<u8> = (0..H).flat_map(|_| (0..W).flat_map(|x| if x < W / 2 { [255, 0, 0] } else { [128; 3] })).collect();
+        for (turns, red_at) in [(0u8, "right"), (1, "bottom"), (2, "left"), (3, "top")] {
+            let mut b = Build::new(b"raw ", W, H, vec![frame.clone()]);
+            b.matrix = matrix(turns, true);
+            let (_clip, source) = open_clip(&b, "raw-mirror");
+            let mut source = source.unwrap_or_else(|e| panic!("{e}"));
+            let (w, h) = if turns % 2 == 1 { (u32::from(H), u32::from(W)) } else { (u32::from(W), u32::from(H)) };
+            let f = play(&mut *source, w, h, 0);
+            let (red, grey) = match red_at {
+                "right" => ([w - 2, h / 2], [1, h / 2]),
+                "left" => ([1, h / 2], [w - 2, h / 2]),
+                "bottom" => ([w / 2, h - 2], [w / 2, 1]),
+                _ => ([w / 2, 1], [w / 2, h - 2]),
+            };
+            assert_eq!(f.pixel(red[0], red[1]), [0, 0, 255, 255], "{turns} turns, mirrored: red on the {red_at}");
+            assert_eq!(f.pixel(grey[0], grey[1]), [128, 128, 128, 255], "{turns} turns, mirrored: grey opposite");
+        }
+    }
+
+    #[test]
+    fn an_edited_movie_plays_and_loops_only_its_edit() {
+        // The raw clip's four frames, 100 ms each; the edit plays 200 ms from 100 ms: frames 1 and 2.
+        let mut b = raw_clip();
+        b.edits = Some(vec![Edit::new(200, 100)]);
+        let (_clip, source) = open_clip(&b, "raw-edit");
+        let mut source = source.unwrap_or_else(|e| panic!("{e}"));
+        for (ms, want) in [(0, 1), (99, 1), (100, 2), (199, 2), (200, 1), (300, 2), (400, 1)] {
+            assert_eq!(which(play(&mut *source, u32::from(W), u32::from(H), ms).pixel(1, 1)), Some(want), "at {ms} ms");
+        }
+        // Starting inside frame 0: it shows first, for what is left of it. (The pass then lasts
+        // as the player measures every file's: the last frame shows for the gap before it.)
+        let mut b = raw_clip();
+        b.edits = Some(vec![Edit::new(200, 50)]);
+        let (_clip, source) = open_clip(&b, "raw-edit-mid");
+        let mut source = source.unwrap_or_else(|e| panic!("{e}"));
+        for (ms, want) in [(0, 0), (49, 0), (50, 1), (149, 1), (150, 2)] {
+            assert_eq!(which(play(&mut *source, u32::from(W), u32::from(H), ms).pixel(1, 1)), Some(want), "at {ms} ms");
         }
     }
 
@@ -660,6 +735,29 @@ pub(crate) mod tests {
                 Frame::Encoded(_) => panic!("an H.264 movie gave an intra frame"),
             })
             .collect()
+    }
+
+    #[test]
+    fn an_edit_list_starts_h264_at_the_keyframe_before_it_and_stops_feeding_after_it() {
+        // Eight frames in order, keyframes 0 and 4 (1-based 1 and 5); the edit shows 2, 3 and 4.
+        let mut b = Build::new(b"avc1", W, H, (0..8).map(nal).collect());
+        b.avcc = Some(avcc(&[0x67, 1], &[0x68, 2]));
+        b.sync = Some(vec![1, 5]);
+        b.edits = Some(vec![Edit::new(300, 200)]);
+        let clip = b.write("avc-edit");
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let fake = Fake { display: (0..8).collect(), delay: 0, fed: Vec::new(), out: 0, hold_from: u8::MAX, seen: seen.clone() };
+        let movie = Movie::open(&clip.0).unwrap_or_else(|e| panic!("{e}"));
+        let mut d = MovieDecoder::new("video:test", movie, || Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shown(&mut d, 10), [(0, 2), (100, 3), (200, 4)]);
+        let fed: Vec<u8> = seen.lock().map(|s| s.units.iter().map(|u| *u.last().unwrap_or(&0)).collect()).unwrap_or_default();
+        assert_eq!(fed, [0, 1, 2, 3, 4], "from the keyframe before the edit, and nothing after it");
+        // A jump back to the start decodes from frame 0 again and shows frame 2 first.
+        d.seek(Duration::ZERO).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shown(&mut d, 1), [(0, 2)]);
+        // The interval is the edit's: three frames over 300 ms.
+        assert_eq!(d.interval(), Duration::from_millis(100));
+        assert_eq!(d.end(), Some(Duration::from_millis(300)));
     }
 
     #[test]

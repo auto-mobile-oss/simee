@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["ios", "simulator", "coresimulator", "macos", "mobile"]
 categories = ["development-tools::testing", "os::macos-apis", "simulation"]
-include = ["/Cargo.toml", "/LICENSE", "/examples", "/src"]
+include = ["/Cargo.toml", "/LICENSE", "/examples", "/native", "/src"]
 
 [lib]
 doctest = false

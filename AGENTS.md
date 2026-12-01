@@ -161,7 +161,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `recording/` (recordings on disk, #1035: the versioned manifest and `RecordingStore` over `recordings/<device>/<id>/`; every rewrite of an existing manifest goes through `update` under `manifest.lock` (`create` and `recover` write under it too, `delete` and `prune` re-check under it); `track.rs`: track files and their 16-byte seek index, `TrackWriter`/`TrackReader`, cursors, `TrackSink` with `DiskSink` and the ring's `RingSink`, #1036; `events.rs`: the typed lines `Event`, `LogLine`, `Flow`, `Sample`; with `perf/`, the modules that do file I/O), `perf/` (the performance store, #664: Gorilla-style blocks in `codec.rs`, tiers, rollups and
   retention in `tier.rs`, segment files, the one writer's lock and torn-tail recovery in
   `store.rs`, record manifests and their index in `record.rs`; the one module here that does file
-  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change; #1037), `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap), `agtrace.rs` (AttributeGraph trace
+  I/O; `examples/perf_bench.rs`, docs/research/perf-store.md), `fmp4.rs` (a fragmented-MP4 muxer for live H.264: `init` and per-segment `moof`/`mdat`, Annex B in, length-prefixed samples out, a new init when the SPS/PPS change, and `sps_size`: the picture size an SPS says; #1037), `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap), `agtrace.rs` (AttributeGraph trace
   files: SwiftUI view body evaluations per view, passes and time), `xctrace.rs` (xctrace's record
   and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's), `compose_inspector.rs` (the Compose
   inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
@@ -176,7 +176,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-coresim` — the service boundary: `Context` (service + device set), `Device`
   (lifecycle, apps, settings, orientation, CarPlay), `Display` (framebuffer surface, capture; main
   or external), `Hid` (touch, buttons, keyboard, the Digital Crown, watch gestures, the Siri
-  Remote's touch surface, CarPlay touches), `carplay.rs` (attaching the CarPlay display). `rt.rs`
+  Remote's touch surface, CarPlay touches), `carplay.rs` (attaching the CarPlay display), `nstat.rs`
+  (NetworkStatistics, what `nettop` reads: when each TCP flow was opened). `rt.rs`
   holds the Objective-C runtime helpers.
 - `crates/sim-debug` — host-side introspection (no FFI): the device's process tree and sockets
   from libproc data the caller reads (`sim_coresim::procs`) and passes in, traffic (`nettop`),
@@ -224,7 +225,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   built on demand with a host clang and `ld.lld` and cached by source hash, attached to an app's
   processes for one window of recomposition and skip counts; docs/research/compose-inspector.md),
   `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers
-  started and stopped by broadcast, `perfetto` over `adb exec-out`). No FFI.
+  started and stopped by broadcast, `perfetto` over `adb exec-out`), `clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
   `SharedMap` (a file mapped shared: the display server's frame ring). `GuestRam`, `SharedMap` and
   `host` (thread QoS, process liveness) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
@@ -277,7 +278,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher
   (`methods.rs`), parameter parsing (`params.rs`), the performance store's `perf_*` (`perf.rs`), `tooling_policy` and `tooling_pin` (`tooling/policy.rs`: `<state dir>/tooling.json`, the lock file), `tooling_stage`, `tooling_apply` and `tooling_rollback` (`tooling/change.rs`: stage and switch packages through the policy and the in-use check, `when: idle` waiting inside the call; the files are `emu-sdk`'s `stage.rs`), `tooling_cleanup` (`tooling/cleanup.rs`: the dry-run plan and its `plan_token`, then only that plan's candidates, each re-checked before it goes; compaction punches holes through `emu-sparse`; the plan's data and token are `sim_core::tooling_cleanup`; iOS is #864's follow-up), `tooling_check` (`tooling/check.rs`: installed against the SDK manifests per install channel, `last-check.json` and the daily background check; the comparison is `emu-sdk`'s `update.rs`, and its install marker `local.rs`' `.simee-install.json`), `tooling_inventory` (`tooling.rs`: the SDK's packages, simee's renderer, every known AVD home's AVDs, orphans and goldens; `tooling/registry.rs`: the AVD homes and device sets simee has used, #834), the iOS backend's methods (`ios.rs`; on
-  non-macOS hosts `ios_unavailable.rs`), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections), the `tooling_*` methods (`tooling.rs`, `tooling/`; Apple's half in `apple.rs`), server
+  non-macOS hosts `ios_unavailable.rs`), `record/` (`record_*`, `recordings`, `recording` and `recording_delete`, #1040: `mod.rs` the process's take registry, leases and the methods; `take.rs` one take's worker on a subscription to the device's shared encoder (`sim_encode::hub`); `segments.rs` the 2 s fMP4 segments, `init.mp4` and `index.jsonl`; `status.rs`; tests on fake media everywhere unix and, with `--features openh264`, on the real encoder and `simee-whep-tests`' synthetic display), the Android backend's methods (`android.rs`; the memory tools and their perf-store records in `android_mem.rs`; `android_ui_updates.rs`: `ui_updates` from the Compose inspector, or with `source: "trace"` from a Compose app's own trace sections), the `tooling_*` methods (`tooling.rs`, `tooling/`; Apple's half in `apple.rs`), server
   and client (`lib.rs`), `ui_trace.rs` (`ui_updates` on iOS: the files it shares with `native/uitrace.c`, the library `launch {ui_trace}` inserts so SwiftUI traces its own updates), `xctrace.rs` (running xctrace with a deadline), `transport.rs` (the `Stream` and `Listener` the server and client use: a Unix socket, or a named pipe only its owner can open on Windows, whose server a client checks; docs/api.md "Transport"). The CLI, the socket and the
   desktop panel all go through it; add a capability here once and every surface gets it.
 - `crates/sim-mcp` — the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no
@@ -292,7 +293,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   threads). Agent safety (docs/mcp-safety.md): `safety.rs` (confirmations,
   the policy's guarded backend, which devices a call names), `policy.rs`, `audit.rs`, `drain.rs` (stop
   taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. `tests/conformance.rs` pins the protocol revisions and checks negotiation on both transports (the `MCP conformance` workflow; docs/mcp.md "Conformance"). Docs: `docs/mcp.md`, `docs/mcp-clients.md` (`simee mcp install`).
-- `apps/simee` — CLI: argument parsing and output formatting over `sim-api`'s methods;
+- `apps/simee` — CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cli.rs`: `record`, `recordings` and `recording`, the foreground `record start` being the owner of its take);
   `tests/e2e.rs` runs against a booted iOS device when `SIMEE_E2E_UDID` is set,
   `tests/e2e_android.rs` against a running AVD when `SIMEE_E2E_AVD` is; `tests/mcp.rs` runs
   `simee mcp` as a subprocess against a fake emulator.
@@ -313,7 +314,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `registry.rs` (the panel's panes, the Tools pane's sections and tools as data, and the saved
   layout: add a pane, section or tool there), `tools.rs` (the Tools pane: iOS's controls and the
   method table as `Tool`s, in sections you collapse, move, hide and pin from), `palette.rs` (⌘⇧P:
-  tools, panes, sections and devices by name; destructive tools ask first), `overlays.rs` (dev overlays over the screen, #190: grid, safe area, ruler, magnifier and colour picker; their tools and readout), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
+  tools, panes, sections and devices by name; destructive tools ask first), `overlays.rs` (dev overlays over the screen, #190: grid, safe area, ruler, magnifier and colour picker; their tools and readout), `mocks.rs` (the Network pane's mock editor, #708: the device's rules, a form over `network_mock`, rules kept as JSON so an edit changes only the form's fields), `tooling_pane.rs` (the sidebar's Tooling pane, #868: the SDK's inventory, updates with stage/apply progress and Cancel, and the cleanup plan with a check box per candidate; its own worker, the `tooling_*` methods, every change through the confirmation sheet; scenes `pane-tooling`, `tooling-running`, `tooling-confirm`), `camera_tool.rs` (the sidebar's Camera pane: catalog, links,
   previews over `simee-camera`'s hub, thumbnail and file drops), `icons.rs` (SVG
   icons), `keys.rs` (host keys → HID), `view.rs`, `main.rs` (state, actions, poll, tests).
   Headless `--snap` works in debug builds, and in release with the `tooling` feature (Rune's

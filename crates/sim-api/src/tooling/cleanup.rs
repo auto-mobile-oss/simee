@@ -507,6 +507,13 @@ pub fn cleanup(v: &CleanView, o: &Options) -> Result<Value, String> {
     out["candidates"] = json!(reviewed);
     // Offered now but not reviewed: never run by this call.
     out["new_since_plan"] = json!(p.candidates.iter().filter(|c| !reviewed_lines.contains(&c.line())).map(|c| &c.path).collect::<Vec<_>>());
+    // A device name two homes share would delete both: it must be named by its path.
+    for name in &o.devices {
+        let same: Vec<&str> = reviewed.iter().filter(|c| c.device && c.id == *name).map(|c| c.path.as_str()).collect();
+        if same.len() > 1 {
+            return Err(format!("`{name}` names {} devices ({}): name the one to delete by its path", same.len(), same.join(", ")));
+        }
+    }
     let (picked, unknown) = plan::select(&reviewed, o.only.as_deref(), &o.devices, o.all_devices);
     if !unknown.is_empty() {
         return Err(format!("not in the plan: {} (the plan's `candidates` give ids and paths)", unknown.join(", ")));

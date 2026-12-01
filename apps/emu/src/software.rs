@@ -152,6 +152,7 @@ pub fn boot(
             stop: stop.clone(),
             display: inst.display.clone(),
             inputs: inst.inputs.clone(),
+            pointer: Default::default(),
             sensors: inst.sensors.clone(),
             clipboard: inst.clipboard.clone(),
             fingerprint: inst.fingerprint.clone(),

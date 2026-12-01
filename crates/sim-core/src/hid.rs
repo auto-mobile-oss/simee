@@ -210,6 +210,8 @@ pub enum Direction {
 pub const KEY_LEFT_SHIFT: u32 = 0xe1;
 /// Return usage.
 pub const KEY_RETURN: u32 = 0x28;
+/// Left Command (GUI) usage: held around V for a paste on iOS.
+pub const KEY_LEFT_GUI: u32 = 0xe3;
 
 /// The Linux input keycode (`KEY_*`, what Android's virtio keyboard takes) for a HID keyboard usage,
 /// so one key map ([`keystroke`]) types on both platforms. `None` for usages without one.

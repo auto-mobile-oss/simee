@@ -11,6 +11,7 @@ mod doctor;
 mod mcp_install;
 mod mcp_safety;
 mod perf_cli;
+mod record_cli;
 mod stream_cli;
 mod tooling_cli;
 
@@ -50,6 +51,14 @@ struct Cli {
 enum SettleCpu {
     All,
     Foreground,
+}
+
+/// `simee vision`'s arguments, a struct of their own for the reason `UiUpdatesArgs` gives.
+#[derive(clap::Args)]
+struct VisionArgs {
+    device: String,
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+    command: Vec<String>,
 }
 
 /// `simee ui-updates`'s arguments. A struct of their own, not fields of a `Cmd` variant: clap
@@ -244,6 +253,10 @@ enum Cmd {
         /// Android: link the front camera to this source first, as `camera link --front` does.
         #[arg(long, value_name = "SOURCE")]
         camera_front: Option<String>,
+        /// Also boot the devices it is linked to (`simee links`): its phone first, then its watches
+        /// and headsets. A companion that fails to boot is reported, not fatal.
+        #[arg(long)]
+        companions: bool,
     },
     /// Boot several devices of one platform, a few at a time, and print each one's timings.
     /// Exits non-zero only when a device failed to boot (one that booted but didn't settle in
@@ -493,6 +506,10 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },
+    /// Apple Vision Pro: gaze X Y, pinch X Y \[click|down|move|up\] (the screenshot's pixels),
+    /// look YAW PITCH (degrees: positive turns left and looks up), move DX DY DZ (metres: right,
+    /// up, back), recenter. Prints the head: yaw, pitch and position.
+    Vision(VisionArgs),
     /// Touch the touchpad beside the screen (Android XR display glasses), in touchpad units: X Y
     /// [down|move|up|tap], or swipe with --to X2 Y2.
     Touchpad {
@@ -625,6 +642,20 @@ enum Cmd {
     Stream {
         #[command(subcommand)]
         command: stream_cli::StreamCmd,
+    },
+    /// Record a device's screen (H.264 segments, markers and a manifest in a directory per recording):
+    /// `start` records in the foreground until Ctrl-C, `start --detach` hands the recording to a
+    /// running `simee serve`.
+    Record {
+        #[command(subcommand)]
+        command: record_cli::RecordCmd,
+    },
+    /// The recordings on this host, newest first.
+    Recordings(record_cli::ListArgs),
+    /// One recording: show its manifest, delete it, pin or unpin it.
+    Recording {
+        #[command(subcommand)]
+        command: record_cli::RecordingCmd,
     },
     /// Send commands to an Android device's emulator console (`adb emu`'s protocol).
     Console {
@@ -1046,6 +1077,18 @@ impl Transport {
 
     /// [`Transport::call`] taking a result's bytes raw (a PNG), on the server (a binary reply)
     /// or here: the result and those bytes.
+    /// [`Transport::call`] that never goes to a server: for what lives and dies with this process.
+    fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
+        let params = with_set(params, self.set.as_deref());
+        if self.verbose {
+            eprintln!("simee: `{method}` runs in this process (a take of this command)");
+        }
+        let session = self.local.get_or_insert_with(Box::default);
+        let result = sim_api::call_method(session, method, &params);
+        warn_deprecated(method);
+        result.map_err(anyhow::Error::msg)
+    }
+
     fn call_binary(&mut self, method: &str, params: Value) -> Result<(Value, Option<Vec<u8>>)> {
         self.route(method, params, true)
     }
@@ -1113,6 +1156,43 @@ impl stream_cli::Api for ServerOnly<'_> {
             );
         }
         self.0.call(method, params)
+    }
+}
+
+/// `simee record ...`, in a frame of its own: the dispatcher's holds every arm's locals at once, and a
+/// debug test thread's stack (Windows: 1 MiB) has little to spare.
+#[inline(never)]
+fn record(transport: &mut Transport, command: record_cli::RecordCmd, out: &mut dyn Write) -> Result<()> {
+    let mut wait = match &command {
+        record_cli::RecordCmd::Start(args) if !args.detach() => Some(record_cli::ctrl_c_to_stop()?),
+        _ => None,
+    };
+    let mut api = RecordApi(transport);
+    let mut never = |_: Duration| true;
+    match wait.as_mut() {
+        Some(wait) => record_cli::run(command, &mut api, wait, out),
+        None => record_cli::run(command, &mut api, &mut never, out),
+    }
+}
+
+/// The record commands' view of the transport: a take of the foreground `record start` runs in this
+/// process; everything else goes where any method goes (a matching server, else here).
+struct RecordApi<'a>(&'a mut Transport);
+
+impl record_cli::Api for RecordApi<'_> {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.0.call(method, params)
+    }
+
+    fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.0.call_here(method, params)
+    }
+
+    fn server(&mut self) -> Result<()> {
+        if self.0.connected() {
+            return Ok(());
+        }
+        anyhow::bail!("{}", self.0.unused.as_deref().unwrap_or("no server answered"))
     }
 }
 
@@ -1239,7 +1319,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::Delete { device } => drop(call("delete", json!({"device": device}))?),
-        Cmd::Boot { device, timeout, env, shaped, settle, settle_timeout, settle_cpu, profile, audio, camera_back, camera_front } => {
+        Cmd::Boot {
+            device,
+            timeout,
+            env,
+            shaped,
+            settle,
+            settle_timeout,
+            settle_cpu,
+            profile,
+            audio,
+            camera_back,
+            camera_front,
+            companions,
+        } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
             let mut params = json!({"device": device, "timeout_s": timeout, "env": env, "shaped": shaped});
@@ -1260,12 +1353,21 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if audio {
                 params["audio"] = json!(true);
             }
+            if companions {
+                params["companions"] = json!(true);
+            }
             for (key, source) in [("camera_back", camera_back), ("camera_front", camera_front)] {
                 if let Some(source) = source {
                     params[key] = json!(camera_source(&source));
                 }
             }
             let timed = call("boot", params)?;
+            for c in timed["companions"].as_array().into_iter().flatten() {
+                match c["error"].as_str() {
+                    Some(why) => writeln!(err, "companion {} ({}) did not boot: {why}", text(&c["name"]), text(&c["role"]))?,
+                    None => writeln!(err, "companion {} ({}) booted", text(&c["name"]), text(&c["role"]))?,
+                }
+            }
             // Without settle or a profile there are no timings, only the admission (#275).
             if timed.get("device").is_some() {
                 writeln!(out, "{}", boot_line(&timed))?;
@@ -1535,6 +1637,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", fold_line(&call("fold", params)?))?;
         }
         Cmd::Xr { device, command } => lines(out, &call("xr", xr_params(&device, &command)?)?)?,
+        Cmd::Vision(VisionArgs { device, command }) => {
+            let head = call("vision", vision_params(&device, &command)?)?;
+            writeln!(out, "{}", vision_line(&head))?;
+            input = true;
+        }
         Cmd::Touchpad { device, x, y, phase, to, duration_ms } => {
             let params = match to.as_deref() {
                 Some([tx, ty]) => json!({"device": device, "x": x, "y": y, "to_x": tx, "to_y": ty, "duration_ms": duration_ms}),
@@ -1608,6 +1715,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let mut stop = stream_cli::enter_to_stop();
             stream_cli::run(command, &mut api, &mut stop, out)?;
         }
+        Cmd::Record { command } => record(transport, command, out)?,
+        Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
+        Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
         Cmd::Serve { .. } | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) => {
             anyhow::bail!("`serve`, `call`, `mcp` and `mcp-audit` don't run through a transport")
@@ -2152,6 +2262,24 @@ fn fold_line(r: &Value) -> String {
     }
 }
 
+/// The `vision` method's parameters for `simee vision DEVICE WORDS...` (`look 30 0`).
+fn vision_params(device: &str, words: &[String]) -> Result<Value> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let command = sim_core::vision::VisionCommand::parse(&words).map_err(anyhow::Error::msg)?;
+    let mut params = serde_json::to_value(command)?;
+    params["device"] = Value::from(device);
+    Ok(params)
+}
+
+/// The head `vision` returns, on one line: `yaw 30 pitch 0 position 0 0 0`, and `pinching` while
+/// a pinch is held.
+fn vision_line(head: &Value) -> String {
+    let num = |v: &Value| v.as_f64().map_or_else(|| "?".to_owned(), |n| format!("{}", (n * 1000.0).round() / 1000.0));
+    let position: Vec<String> = items(&head["position"]).iter().map(num).collect();
+    let pinching = if head["pinching"].as_bool() == Some(true) { "  pinching" } else { "" };
+    format!("yaw {}  pitch {}  position {}{pinching}", num(&head["yaw"]), num(&head["pitch"]), position.join(" "))
+}
+
 /// The `xr` method's parameters for `simee xr DEVICE WORDS...` (the console's `xr` syntax).
 fn xr_params(device: &str, words: &[String]) -> Result<Value> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -2351,6 +2479,7 @@ mod tests {
             "remote_swipe",
             "carplay",
             "xr",
+            "vision",
             "vehicle",
             "touchpad",
             "stylus",
@@ -2372,6 +2501,21 @@ mod tests {
         ] {
             assert!(sim_api::METHODS.iter().any(|(name, ..)| *name == m), "{m}");
         }
+    }
+
+    #[test]
+    fn vision_words_become_the_methods_params_and_the_head_one_line() {
+        let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let p = vision_params("V", &words("look -30 5")).expect("look");
+        assert_eq!(p, json!({"device": "V", "action": "look", "yaw": -30.0, "pitch": 5.0}));
+        let p = vision_params("V", &words("pinch 1920 1210")).expect("pinch");
+        assert_eq!(p, json!({"device": "V", "action": "pinch", "x": 1920.0, "y": 1210.0, "phase": "click"}));
+        assert_eq!(vision_params("V", &words("recenter")).expect("recenter"), json!({"device": "V", "action": "recenter"}));
+        assert!(vision_params("V", &words("spin 3")).is_err());
+        let head = json!({"yaw": 30.0, "pitch": -0.5, "position": [0.0, 0.1234567, -1.0], "pinching": false});
+        assert_eq!(vision_line(&head), "yaw 30  pitch -0.5  position 0 0.123 -1");
+        let held = json!({"yaw": 0.0, "pitch": 0.0, "position": [0.0, 0.0, 0.0], "pinching": true});
+        assert!(vision_line(&held).ends_with("  pinching"));
     }
 
     #[test]
@@ -2823,6 +2967,8 @@ mod tests {
         // Android devices boot silent unless `--audio`.
         assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { audio: false, .. })));
         assert!(matches!(parse(&["boot", "a", "--audio"]), Ok(Cmd::Boot { audio: true, .. })));
+        assert!(matches!(parse(&["boot", "a"]), Ok(Cmd::Boot { companions: false, .. })), "linked devices stay as they are");
+        assert!(matches!(parse(&["boot", "a", "--companions"]), Ok(Cmd::Boot { companions: true, .. })));
     }
 
     #[test]

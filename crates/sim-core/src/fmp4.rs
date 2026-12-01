@@ -331,6 +331,130 @@ fn moof(seq: u32, base_ticks: u64, entries: &[(u32, u32, u32)]) -> Vec<u8> {
     build(len as u32 + 8)
 }
 
+/// The picture size (after cropping) an SPS NAL unit says, or `None` for one this can't read
+/// (truncated, or a feature it doesn't know). The recorder needs it before the first segment:
+/// `Fmp4Muxer::new` takes the track's size.
+pub fn sps_size(sps: &[u8]) -> Option<(u32, u32)> {
+    let mut r = Bits::new(sps.get(1..)?);
+    let profile = r.bits(8)?;
+    r.bits(16)?; // constraint flags, level_idc
+    r.golomb()?; // seq_parameter_set_id
+    let mut chroma = 1;
+    if [100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].contains(&profile) {
+        chroma = r.golomb()?;
+        if chroma == 3 {
+            r.bits(1)?; // separate_colour_plane_flag
+        }
+        r.golomb()?; // bit_depth_luma_minus8
+        r.golomb()?; // bit_depth_chroma_minus8
+        r.bits(1)?; // qpprime_y_zero_transform_bypass_flag
+        if r.bits(1)? == 1 {
+            for i in 0..if chroma == 3 { 12 } else { 8 } {
+                if r.bits(1)? == 1 {
+                    let (mut last, mut next) = (8i64, 8i64);
+                    for _ in 0..if i < 6 { 16 } else { 64 } {
+                        if next != 0 {
+                            next = (last + r.signed_golomb()? + 256).rem_euclid(256);
+                        }
+                        if next != 0 {
+                            last = next;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    r.golomb()?; // log2_max_frame_num_minus4
+    match r.golomb()? {
+        0 => {
+            r.golomb()?; // log2_max_pic_order_cnt_lsb_minus4
+        }
+        1 => {
+            r.bits(1)?; // delta_pic_order_always_zero_flag
+            r.signed_golomb()?;
+            r.signed_golomb()?;
+            for _ in 0..r.golomb()? {
+                r.signed_golomb()?;
+            }
+        }
+        _ => {}
+    }
+    r.golomb()?; // max_num_ref_frames
+    r.bits(1)?; // gaps_in_frame_num_value_allowed_flag
+    let width_mbs = r.golomb()?.checked_add(1)?;
+    let height_units = r.golomb()?.checked_add(1)?;
+    let frame_mbs_only = r.bits(1)?;
+    if frame_mbs_only == 0 {
+        r.bits(1)?; // mb_adaptive_frame_field_flag
+    }
+    r.bits(1)?; // direct_8x8_inference_flag
+    let (mut left, mut right, mut top, mut bottom) = (0, 0, 0, 0);
+    if r.bits(1)? == 1 {
+        (left, right, top, bottom) = (r.golomb()?, r.golomb()?, r.golomb()?, r.golomb()?);
+    }
+    let (unit_x, unit_y) = match chroma {
+        0 => (1, 2 - frame_mbs_only),
+        1 => (2, 2 * (2 - frame_mbs_only)),
+        2 => (2, 2 - frame_mbs_only),
+        _ => (1, 2 - frame_mbs_only),
+    };
+    let width = (width_mbs * 16).checked_sub(unit_x * (left + right))?;
+    let height = ((2 - frame_mbs_only) * height_units * 16).checked_sub(unit_y * (top + bottom))?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// A bit reader over an RBSP: emulation prevention bytes (`00 00 03`) are dropped as it is built.
+struct Bits {
+    data: Vec<u8>,
+    at: usize,
+}
+
+impl Bits {
+    fn new(nal_payload: &[u8]) -> Bits {
+        let mut data = Vec::with_capacity(nal_payload.len());
+        let mut zeros = 0;
+        for &b in nal_payload {
+            if zeros >= 2 && b == 3 {
+                zeros = 0;
+                continue;
+            }
+            zeros = if b == 0 { zeros + 1 } else { 0 };
+            data.push(b);
+        }
+        Bits { data, at: 0 }
+    }
+
+    fn bit(&mut self) -> Option<u32> {
+        let byte = *self.data.get(self.at / 8)?;
+        let bit = u32::from(byte >> (7 - self.at % 8) & 1);
+        self.at += 1;
+        Some(bit)
+    }
+
+    fn bits(&mut self, n: u32) -> Option<u32> {
+        (0..n).try_fold(0u32, |acc, _| Some(acc << 1 | self.bit()?))
+    }
+
+    /// An unsigned Exp-Golomb code.
+    fn golomb(&mut self) -> Option<u32> {
+        let mut zeros = 0;
+        while self.bit()? == 0 {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        let rest = if zeros == 0 { 0 } else { self.bits(zeros)? };
+        ((1u64 << zeros) - 1 + u64::from(rest)).try_into().ok()
+    }
+
+    /// A signed Exp-Golomb code.
+    fn signed_golomb(&mut self) -> Option<i64> {
+        let k = i64::from(self.golomb()?);
+        Some(if k % 2 == 1 { (k + 1) / 2 } else { -(k / 2) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -670,5 +794,58 @@ mod tests {
         let out = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&mp4).args(["-f", "null", "-"]).output().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(out.status.success() && out.stderr.is_empty(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// x264's 1080p High profile SPS: 1088 coded rows cropped to 1080.
+    #[test]
+    fn an_sps_says_its_size_with_cropping() {
+        let high = [
+            0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40, 0x78, 0x02, 0x27, 0xe5, 0xc0, 0x44, 0x00, 0x00, 0x03, 0x00, 0x04, 0x00, 0x00, 0x03,
+            0x00, 0xf0, 0x3c, 0x60, 0xc6, 0x58,
+        ];
+        assert_eq!(sps_size(&high), Some((1920, 1080)));
+        // Constrained baseline, 96x160 (6 by 10 macroblocks), no cropping: what the tests' display encodes.
+        let mut w = BitWriter::default();
+        w.bits(0x42, 8);
+        w.bits(0xc0, 8);
+        w.bits(0x1e, 8);
+        w.golomb(0); // sps id
+        w.golomb(0); // log2_max_frame_num_minus4
+        w.golomb(2); // poc type 2
+        w.golomb(1); // max_num_ref_frames
+        w.bits(0, 1);
+        w.golomb(5);
+        w.golomb(9);
+        w.bits(1, 1); // frame_mbs_only
+        w.bits(1, 1); // direct_8x8
+        w.bits(0, 1); // no cropping
+        let mut sps = vec![0x67];
+        sps.extend(w.finish());
+        assert_eq!(sps_size(&sps), Some((96, 160)));
+        assert_eq!(sps_size(&sps[..4]), None, "truncated");
+        assert_eq!(sps_size(&[]), None);
+    }
+
+    #[derive(Default)]
+    struct BitWriter {
+        bits: Vec<bool>,
+    }
+
+    impl BitWriter {
+        fn bits(&mut self, v: u32, n: u32) {
+            self.bits.extend((0..n).rev().map(|i| v >> i & 1 == 1));
+        }
+
+        fn golomb(&mut self, v: u32) {
+            let x = v + 1;
+            let len = 32 - x.leading_zeros();
+            self.bits(0, len - 1);
+            self.bits(x, len);
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            self.bits.push(true);
+            self.bits.chunks(8).map(|c| c.iter().enumerate().fold(0u8, |b, (i, &x)| b | u8::from(x) << (7 - i))).collect()
+        }
     }
 }

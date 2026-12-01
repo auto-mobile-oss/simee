@@ -1,0 +1,470 @@
+//! One take: a live subscription to the device's shared encoder, muxed into `video/` segments
+//! by [`Segmenter`], with its manifest kept current and its events written beside them.
+//!
+//! The worker thread owns the subscription and the segmenter; everything else (the registry, a
+//! `record_status` or `record_mark` from another thread) reaches the take through its [`Progress`]
+//! and its events sink, both behind locks held for a moment.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use sim_core::clock::{ClockMap, SNAPSHOT_EVERY_NS, Snapshot};
+use sim_core::recording::events::Event;
+use sim_core::recording::track::{DiskSink, TrackSink, append_row};
+use sim_core::recording::{EventsTrack, RecordingStore, State, Video, VideoState};
+use sim_encode::hub::{RecvError, Subscription};
+use sim_encode::stream::AccessUnit;
+
+use super::segments::Segmenter;
+
+/// How long the worker waits for a unit before looking at its stop flag and its clocks.
+const POLL: Duration = Duration::from_millis(50);
+
+/// What the take has done, for `record_status`; the worker writes it.
+#[derive(Default)]
+pub(super) struct Progress {
+    pub width: u32,
+    pub height: u32,
+    /// Units taken, keyframes among them, and re-encodes of a still screen among them.
+    pub units: u64,
+    pub keyframes: u64,
+    pub heartbeats: u64,
+    pub segments: u32,
+    /// Bytes of video written.
+    pub bytes: u64,
+    /// The newest sample's time and the end of the last sealed segment.
+    pub t_ns: u64,
+    pub end_ns: u64,
+    /// Units the shared encoder dropped from this take's queue.
+    pub dropped: u64,
+    pub markers: u64,
+    pub warnings: Vec<String>,
+    /// Why the take ended early, when it did.
+    pub error: Option<String>,
+    pub ended: bool,
+}
+
+/// What a take is made from; the registry fills it in.
+pub(super) struct Setup {
+    pub id: String,
+    pub device: String,
+    pub name: String,
+    pub dir: PathBuf,
+    pub token: String,
+    pub lease: Option<Duration>,
+    pub lease_until: Option<Instant>,
+    pub keep: bool,
+    pub origin_mono_ns: u64,
+    pub clock: ClockMap,
+    pub mono: fn() -> u64,
+    pub wall: fn() -> u64,
+    pub store: RecordingStore,
+    pub shared_encoder: bool,
+    pub fps: u32,
+    pub max_size_in_force: Option<u32>,
+    pub max_size_requested: u32,
+    pub events: DiskSink,
+    pub live: Option<std::fs::File>,
+}
+
+pub(super) struct Take {
+    pub id: String,
+    pub device: String,
+    pub name: String,
+    pub dir: PathBuf,
+    pub lease: Option<Duration>,
+    pub keep: bool,
+    pub origin_mono_ns: u64,
+    pub shared_encoder: bool,
+    pub fps: u32,
+    pub max_size: Option<u32>,
+    max_size_requested: u32,
+    token: String,
+    lease_until: Mutex<Option<Instant>>,
+    mono: fn() -> u64,
+    wall: fn() -> u64,
+    store: RecordingStore,
+    clock: Mutex<ClockMap>,
+    stop: AtomicBool,
+    /// Tests: the next tick fails as a full disk would.
+    #[cfg(test)]
+    pub fail_tick: AtomicBool,
+    /// The lock that says a process is writing this recording: held while the take runs, and released
+    /// by the kernel if the process dies, which is how another one tells a crash from a live owner.
+    live: Mutex<Option<std::fs::File>>,
+    progress: Mutex<Progress>,
+    events: Mutex<DiskSink>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// The name of the lock file a take holds in its directory.
+pub(super) const LIVE_LOCK: &str = "live.lock";
+
+/// Takes the lock that marks `dir` as being written by this process.
+pub(super) fn hold_live(dir: &Path) -> std::io::Result<std::fs::File> {
+    let file = sim_core::perf::private_file().write(true).create(true).truncate(false).open(dir.join(LIVE_LOCK))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Whether some process holds `dir`'s live lock (or the lock can't be read: then assume so).
+pub(super) fn has_live_owner(dir: &Path) -> bool {
+    let Ok(file) = sim_core::perf::private_file().write(true).create(true).truncate(false).open(dir.join(LIVE_LOCK)) else {
+        return true;
+    };
+    !matches!(file.try_lock(), Ok(()))
+}
+
+/// Compares in time that doesn't depend on where the tokens first differ.
+fn same_token(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+impl Take {
+    pub fn new(setup: Setup) -> Take {
+        Take {
+            id: setup.id,
+            device: setup.device,
+            name: setup.name,
+            dir: setup.dir,
+            lease: setup.lease,
+            keep: setup.keep,
+            origin_mono_ns: setup.origin_mono_ns,
+            shared_encoder: setup.shared_encoder,
+            fps: setup.fps,
+            max_size: setup.max_size_in_force,
+            max_size_requested: setup.max_size_requested,
+            token: setup.token,
+            lease_until: Mutex::new(setup.lease_until),
+            mono: setup.mono,
+            wall: setup.wall,
+            store: setup.store,
+            clock: Mutex::new(setup.clock),
+            stop: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_tick: AtomicBool::new(false),
+            live: Mutex::new(setup.live),
+            progress: Mutex::default(),
+            events: Mutex::new(setup.events),
+            worker: Mutex::default(),
+        }
+    }
+
+    pub fn progress(&self) -> MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn events(&self) -> MutexGuard<'_, DiskSink> {
+        self.events.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The recording clock now: nanoseconds from the take's origin.
+    pub fn now_ns(&self) -> u64 {
+        (self.mono)().saturating_sub(self.origin_mono_ns)
+    }
+
+    pub fn adopt(&self, handle: JoinHandle<()>) {
+        *self.worker.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
+    }
+
+    pub fn lease_until(&self) -> Option<Instant> {
+        *self.lease_until.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn set_lease_until(&self, at: Option<Instant>) {
+        *self.lease_until.lock().unwrap_or_else(|p| p.into_inner()) = at;
+    }
+
+    /// The token `record_start` answers with, once.
+    pub fn lease_token(&self) -> &str {
+        &self.token
+    }
+
+    /// Whether `token` is the one `record_start` answered with.
+    pub fn token_matches(&self, token: &str) -> bool {
+        same_token(&self.token, token)
+    }
+
+    pub fn warn(&self, warning: String) {
+        let mut p = self.progress();
+        if !p.warnings.contains(&warning) {
+            p.warnings.push(warning);
+        }
+    }
+
+    /// Asks the worker to finish; [`Take::join`] waits for it.
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn join(&self) {
+        let handle = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
+    }
+
+    /// Appends a marker to `events.jsonl` at the recording clock's now; its time.
+    pub fn mark(&self, label: &str, src: &str) -> Result<u64, String> {
+        let t = self.now_ns();
+        let event = Event {
+            t: i64::try_from(t).unwrap_or(i64::MAX),
+            d_ns: None,
+            track: "marker".into(),
+            kind: "marker".into(),
+            src: src.into(),
+            args: serde_json::json!({"label": label}),
+            ok: None,
+        };
+        let count = {
+            let mut sink = self.events();
+            append_row(&mut *sink, &event).map_err(|e| e.to_string())?;
+            sink.mark(event.t);
+            sink.flush();
+            if let Some(e) = sink.error() {
+                return Err(format!("events.jsonl: {e}"));
+            }
+            sink.lines()
+        };
+        self.progress().markers += 1;
+        self.update(|m| {
+            m.markers += 1;
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+        })?;
+        Ok(t)
+    }
+
+    fn update(&self, change: impl FnOnce(&mut sim_core::recording::Manifest)) -> Result<(), String> {
+        self.store.update(&self.device, &self.id, change).map_err(|e| format!("manifest: {e}"))
+    }
+
+    /// The worker: takes units until stopped, the encoder ends or a write fails, then finishes
+    /// the files. `ready` hears of the first init segment, or why there will be none.
+    pub fn run(self: Arc<Take>, sub: Subscription, ready: SyncSender<Result<(), String>>) {
+        let mut ready = Some(ready);
+        let outcome = self.pump(&sub, &mut ready);
+        if let Err(e) = &outcome {
+            self.warn(format!("error: {e}"));
+            self.progress().error = Some(e.clone());
+        }
+        if let Some(ready) = ready.take() {
+            let why = outcome.err().unwrap_or_else(|| "the take ended before the encoder's first frame".into());
+            let _ = ready.send(Err(why));
+        }
+        drop(sub);
+        self.progress().ended = true;
+        *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    fn pump(&self, sub: &Subscription, ready: &mut Option<SyncSender<Result<(), String>>>) -> Result<(), String> {
+        let mut segmenter: Option<Segmenter> = None;
+        let mut timeline: Option<(Duration, u64)> = None;
+        let mut last_tick = Instant::now();
+        let mut result = Ok(());
+        loop {
+            let stopping = self.stop.load(Ordering::SeqCst);
+            match sub.recv_timeout(if stopping { Duration::ZERO } else { POLL }) {
+                Ok(unit) => {
+                    if let Err(e) = self.unit(unit, &mut segmenter, &mut timeline, ready) {
+                        result = Err(e);
+                        break;
+                    }
+                }
+                Err(RecvError::Timeout) if stopping => break,
+                Err(RecvError::Timeout) => {}
+                Err(RecvError::Ended(why)) => {
+                    self.warn(format!("encoder_ended: {why}"));
+                    break;
+                }
+            }
+            if last_tick.elapsed() >= Duration::from_secs(1) {
+                last_tick = Instant::now();
+                self.progress().dropped = sub.dropped();
+                if let Err(e) = self.tick() {
+                    // The files can't be written (a full disk): finish what is on hand rather than leave a
+                    // take that is `recording` for good.
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        if let Err(e) = &result {
+            self.warn(format!("error: {e}"));
+            self.progress().error = Some(e.clone());
+        }
+        self.progress().dropped = sub.dropped();
+        let finished = self.finish(segmenter);
+        result.and(finished)
+    }
+
+    fn unit(
+        &self,
+        unit: Arc<AccessUnit>,
+        segmenter: &mut Option<Segmenter>,
+        timeline: &mut Option<(Duration, u64)>,
+        ready: &mut Option<SyncSender<Result<(), String>>>,
+    ) -> Result<(), String> {
+        let t_ns = match timeline {
+            Some((pts0, t0)) => *t0 + u64::try_from(unit.pts.saturating_sub(*pts0).as_nanos()).unwrap_or(u64::MAX),
+            None => {
+                if !unit.keyframe {
+                    return Ok(());
+                }
+                // It was captured `encode_time` before it reached us.
+                let t = self.now_ns().saturating_sub(u64::try_from(unit.encode_time.as_nanos()).unwrap_or(0));
+                *timeline = Some((unit.pts, t));
+                t
+            }
+        };
+        if segmenter.is_none() {
+            let (seg, (width, height)) = Segmenter::create(&self.dir, &unit)?;
+            *segmenter = Some(seg);
+            self.first_frame(width, height, t_ns)?;
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(Ok(()));
+            }
+        }
+        {
+            let mut p = self.progress();
+            p.units += 1;
+            p.keyframes += u64::from(unit.keyframe);
+            p.heartbeats += u64::from(unit.heartbeat);
+            p.t_ns = t_ns;
+        }
+        let sealed = segmenter.as_mut().map(|s| s.push(unit, t_ns)).transpose()?.unwrap_or_default();
+        if let (false, Some(seg)) = (sealed.is_empty(), segmenter.as_ref()) {
+            self.sealed(seg)?;
+        }
+        Ok(())
+    }
+
+    /// The init segment is down: the manifest's `video` becomes real.
+    fn first_frame(&self, width: u32, height: u32, t_ns: u64) -> Result<(), String> {
+        {
+            let mut p = self.progress();
+            p.width = width;
+            p.height = height;
+        }
+        let (fps, requested) = (self.fps, self.max_size_requested);
+        let shared = self.shared_encoder;
+        self.update(|m| {
+            m.video = Some(Video {
+                state: VideoState::Segments,
+                codec: "h264".into(),
+                file: None,
+                width,
+                height,
+                max_size: width.max(height),
+                max_size_requested: requested,
+                offset_ns: t_ns,
+                tfdt_base_ns: 0,
+                fps_max: fps,
+                keyframe_interval_ms: 1000,
+                bitrate_min_bps: None,
+                bytes: 0,
+                shared_encoder: shared,
+                transcode: None,
+                extra: Default::default(),
+            });
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 0 });
+        })
+    }
+
+    fn sealed(&self, segmenter: &Segmenter) -> Result<(), String> {
+        let (bytes, end) = (segmenter.bytes, segmenter.end_ns);
+        {
+            let mut p = self.progress();
+            p.segments = segmenter.sealed;
+            p.bytes = bytes;
+            p.end_ns = end;
+        }
+        self.update(|m| {
+            m.span.t1_ns = end;
+            if let Some(v) = m.video.as_mut() {
+                v.bytes = bytes;
+            }
+        })
+    }
+
+    /// Once a second: flushes a quiet events track and keeps the clock's snapshots.
+    fn tick(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.fail_tick.load(Ordering::SeqCst) {
+            return Err("manifest: injected write failure".into());
+        }
+        self.events().tick(i64::try_from(self.now_ns()).unwrap_or(i64::MAX));
+        let (mono, unix) = ((self.mono)(), (self.wall)());
+        let changed = {
+            let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
+            if map.observe(unix, mono).is_some() {
+                true
+            } else if map.due(mono, SNAPSHOT_EVERY_NS) {
+                map.add_snapshot(Snapshot { mono_ns: mono, unix_ns: unix });
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            let snapshots = self.clock.lock().unwrap_or_else(|p| p.into_inner()).snapshots.clone();
+            self.update(|m| m.clock.snapshots = snapshots)?;
+        }
+        Ok(())
+    }
+
+    /// Seals the open segment, closes the events and completes the manifest.
+    fn finish(&self, segmenter: Option<Segmenter>) -> Result<(), String> {
+        let _ = self.update(|m| m.state = State::Finalizing);
+        let mut result = Ok(());
+        let mut tail = None;
+        if let Some(mut seg) = segmenter {
+            let end = seg.last_t_ns().map_or(seg.end_ns, |t| seg.final_end(t));
+            match seg.seal(end) {
+                Ok(lines) if !lines.is_empty() => {
+                    result = self.sealed(&seg);
+                    tail = Some(seg.end_ns);
+                }
+                Ok(_) => {}
+                Err(e) => result = Err(e),
+            }
+        }
+        let count = {
+            let mut sink = self.events();
+            sink.flush();
+            sink.lines()
+        };
+        let (mono, unix) = ((self.mono)(), (self.wall)());
+        let snapshots = {
+            let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
+            map.add_snapshot(Snapshot { mono_ns: mono, unix_ns: unix });
+            map.snapshots.clone()
+        };
+        let (warnings, bytes, markers) = {
+            let p = self.progress();
+            (p.warnings.clone(), p.bytes, p.markers)
+        };
+        let failed = self.progress().error.is_some();
+        let done = self.update(|m| {
+            m.state = if failed { State::Partial } else { State::Complete };
+            if let Some(end) = tail {
+                m.span.t1_ns = m.span.t1_ns.max(end);
+            }
+            if let Some(v) = m.video.as_mut() {
+                v.bytes = bytes;
+            }
+            m.markers = m.markers.max(markers);
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            m.clock.snapshots = snapshots;
+            for w in warnings {
+                if !m.warnings.contains(&w) {
+                    m.warnings.push(w);
+                }
+            }
+        });
+        result.and(done)
+    }
+}

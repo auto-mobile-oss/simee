@@ -46,6 +46,8 @@ emu-sdk = { package = "simee-emu-sdk", path = "crates/emu-sdk", version = "=0.2.
 emu-vmm = { package = "simee-emu-vmm", path = "crates/emu-vmm", version = "=0.2.0" }
 sim-hostclock = { package = "simee-hostclock", path = "crates/sim-hostclock", version = "=0.2.0" }
 sim-winpipe = { package = "simee-winpipe", path = "crates/sim-winpipe", version = "=0.2.0" }
+# Not published: the synthetic device display and Chromium harness; `sim-api`'s record tests use its display.
+sim-whep-tests = { package = "simee-whep-tests", path = "crates/sim-whep-tests" }
 
 anyhow = "1"
 base64 = "0.23"
@@ -103,6 +105,10 @@ lz4_flex = { version = "0.14", default-features = false, features = ["safe-encod
 # Bundle tree paths compared as a case- and normalization-insensitive volume (APFS's default)
 # compares names (sim-bundle). Pure Rust tables.
 unicode-normalization = { version = "0.1", default-features = false }
+# `type`'s text splitting (sim-core `paste`): a key/paste boundary never falls inside an
+# extended grapheme cluster (UAX #29: a decomposed accent, a keycap, an emoji ZWJ sequence). Pure
+# Rust tables, no dependencies.
+unicode-segmentation = { version = "1", default-features = false }
 # Host audio for emu's virtio-snd card (CoreAudio on macOS; emu-vmm only, macOS only).
 cpal = { version = "0.18", default-features = false }
 # Linux KVM (emu-kvm only): the rust-vmm ioctl wrappers Firecracker and Cloud Hypervisor use,

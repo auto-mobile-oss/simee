@@ -1433,7 +1433,9 @@ Claims that would belong in the README once someone runs them:
   26 ms wall and 0.02 s CPU for one pid, 34 ms and 0.03 s for four, on top of the 2.5 ms,
   spawn-free call in the introspection table above; the desktop's Network requests stream asks
   every 2 seconds, about 1.5% of a core per window with the stream in front. On Android `ss -tine`
-  as root adds about 0.00 s inside the one adb call.
+  as root adds about 0.00 s inside the one adb call. iOS `opened` (the kernel's flow statistics,
+  read in-process with no spawn) adds one NetworkStatistics query: 0.9 to 5.3 ms for the host's
+  129 to 192 TCP sources in a smoke probe (2026-11-30, M3 Max, not a quiet-host run).
 - The idle cost of a `net-segment` (#539): host CPU and resident memory of an emu process with a
   second NIC joined to a segment of two and of four members, against the same AVD with none, on a
   quiet host after boot (`emu -avd <avd> -net-segment dir=<dir>,subnet=1,member=<k>`, then

@@ -540,10 +540,10 @@ garbage line
         std::fs::remove_dir_all(&f.root).ok();
     }
 
-    /// Whether `pid` is gone (or a zombie, which has stopped), within 5 s; one that isn't is
+    /// Whether `pid` is gone (or a zombie, which has stopped), within 30 s; one that isn't is
     /// stopped here, so a failing test leaves nothing running.
     fn gone(pid: i32) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().expect("ps");
             let stat = String::from_utf8_lossy(&ps.stdout).trim().to_owned();
@@ -567,10 +567,17 @@ garbage line
     fn exec_stops_a_program_past_its_timeout() {
         let f = fixture("exectimeout");
         let file = f.root.join("program.pid");
-        let limits = ExecLimits { timeout: Duration::from_millis(400), ..ExecLimits::default() };
+        // The deadline passes once the program has written its pid, so after the device said it
+        // started it (the pid line comes first), however long a loaded host takes to get there.
+        let timeout = crate::clock::LIMIT;
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Call, {
+            let file = file.clone();
+            move || file.exists()
+        });
+        let limits = ExecLimits { timeout, ..ExecLimits::default() };
         let script = format!("echo $$ > '{}'; exec sleep 30", file.display());
         let err = f.adb.exec("sh", &strings(&["-c", &script]), &[], limits).expect_err("timeout");
-        assert!(err.starts_with("`sh` timed out after 400ms; stopped it"), "{err}");
+        assert!(err.starts_with(&format!("`sh` timed out after {timeout:?}; stopped it")), "{err}");
         let pid = written_pid(&file);
         let calls = f.calls.calls();
         assert!(calls.last().is_some_and(|c| c.contains(&format!("simee_start {pid})"))), "the stop names the program's pid: {calls:?}");

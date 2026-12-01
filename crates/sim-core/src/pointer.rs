@@ -177,7 +177,7 @@ pub fn check(action: PointerAction, drag: bool, held: Held, lasting: bool) -> Re
     }
     match (action, held) {
         (PointerAction::Down, _) if !lasting => Err("`down` keeps the button held for later calls, which only a server \
-             (`simee serve`) remembers; this call runs in its own process. Use `click`, or a drag (`to_x`, `to_y`)"),
+             (`simee serve`, or `simee mcp`) remembers; this call runs in its own process. Use `click`, or a drag (`to_x`, `to_y`)"),
         (PointerAction::Up, Held::Nothing) => {
             Err("no pointer button is held: a `down` on this server holds one (a reboot or a failed call lets it go)")
         }

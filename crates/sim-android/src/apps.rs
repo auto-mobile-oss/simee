@@ -267,7 +267,9 @@ pub(crate) fn capture(
 ) -> Result<Captured, String> {
     /// How often a quiet command is checked for having exited.
     const TICK: Duration = Duration::from_millis(20);
-    let deadline = Instant::now().checked_add(limit).ok_or_else(|| format!("`{what}`: a time limit of {limit:?} is too long"))?;
+    let deadline = crate::clock::now(crate::clock::Scope::Call)
+        .checked_add(limit)
+        .ok_or_else(|| format!("`{what}`: a time limit of {limit:?} is too long"))?;
     let mut child = command
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
@@ -313,7 +315,7 @@ pub(crate) fn capture(
         bytes.len() > room
     };
     let status = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Call));
         if open > 0 && !left.is_zero() {
             match rx.recv_timeout(left.min(TICK)) {
                 Ok((i, Some(bytes))) => {
@@ -337,7 +339,8 @@ pub(crate) fn capture(
         if let Some(status) = child.try_wait().map_err(|e| format!("`{what}`: {e}"))? {
             break Some(status);
         }
-        if Instant::now() >= deadline {
+        if crate::clock::now(crate::clock::Scope::Call) >= deadline {
+            crate::clock::expired();
             ran.timed_out = true;
             break None;
         }
@@ -662,12 +665,20 @@ mod tests {
     #[test]
     fn an_adb_call_past_its_deadline_is_killed_and_named() {
         let mut f = fixture("hang");
-        f.adb.deadlines.query = Duration::from_millis(300);
-        let started = Instant::now();
+        // The deadline passes once the fake adb has written its pid and hung: not before, however
+        // long a loaded host takes to start it.
+        let pid_file = f.root.join("sdk/platform-tools/hang.pid");
+        f.adb.deadlines.query = crate::clock::LIMIT;
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Call, {
+            let pid_file = pid_file.clone();
+            move || pid_file.exists()
+        });
         let err = f.adb.terminate("com.example.hang").expect_err("wedged");
-        assert!(started.elapsed() < Duration::from_secs(5), "it waited {:?}", started.elapsed());
-        assert_eq!(err, format!("`adb -s {} shell am force-stop com.example.hang` timed out after 300ms; stopped it", f.adb.serial));
-        let pid = std::fs::read_to_string(f.root.join("sdk/platform-tools/hang.pid")).expect("hang.pid");
+        assert_eq!(
+            err,
+            format!("`adb -s {} shell am force-stop com.example.hang` timed out after {:?}; stopped it", f.adb.serial, crate::clock::LIMIT)
+        );
+        let pid = std::fs::read_to_string(&pid_file).expect("hang.pid");
         let alive = Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().expect("kill -0");
         assert!(!alive.success(), "adb {} was killed", pid.trim());
         // The deadline is per call: the next one runs normally.

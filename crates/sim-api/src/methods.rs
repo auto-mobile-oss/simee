@@ -11,7 +11,7 @@ use sim_core::platform::Platform;
 use sim_host::Verdict;
 use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Step, SystemClock, Wait, admit, pace, verdict_name};
 
-use crate::params::{need_str, opt_form_factor, opt_platform, str_param};
+use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
 use crate::progress::{BootHook, Handoff, call_cancelled, call_progress, call_step, has_call_hooks, interruptible, interruptible_watching};
 
@@ -169,9 +169,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("delete", "device; iOS: set?", "Delete a device"),
     (
         "boot",
-        "device, timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
+        "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission; the result's `companions` lists each with `booted` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -443,6 +443,49 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("stream_stop", "stream_id", "Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted"),
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
+        "record_start",
+        "device, video?, lease_s?(120), keep?; iOS: set?",
+        "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
+         `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
+         other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
+         uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
+         and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
+         renews it; keep (default true) pins it against pruning. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
+         ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by \
+         OpenH264 in a build with `--features openh264` (Android devices only)",
+    ),
+    (
+        "record_stop",
+        "id",
+        "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
+         recording returns it again)",
+    ),
+    (
+        "record_status",
+        "id | device, lease_token?; iOS: set?",
+        "A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the \
+         lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only \
+         reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest",
+    ),
+    (
+        "record_mark",
+        "id | device, label; iOS: set?",
+        "Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with \
+         `device`); returns its t_ns",
+    ),
+    (
+        "recordings",
+        "device?, limit?, cursor?",
+        "The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, span, video and markers each. \
+         device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page",
+    ),
+    (
+        "recording",
+        "id, keep?",
+        "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false)",
+    ),
+    ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
+    (
         "contrast_check",
         "device, region?, scale?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
@@ -474,8 +517,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "type",
-        "device, text; Android: restore_clipboard?, clipboard_settle_ms?; iOS: set?",
-        "Type on the hardware keyboard (iOS: a key report every 3 ms; Android: other text is pasted, replacing the clipboard unless restore_clipboard)",
+        "device, text, restore_clipboard?, clipboard_settle_ms?; iOS: set?",
+        "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard",
     ),
     ("key", "device, usage; iOS: set?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
@@ -593,7 +636,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for \
          one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the \
          counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and \
-         sockets the platform doesn't list have none. opened (unix ms) is set where a platform reports it",
+         sockets the platform doesn't list have none. With bytes, iOS TCP rows also get opened (unix ms): when the kernel created \
+         the flow, from the network statistics nettop reads (NetworkStatistics' startAbsoluteTime, in this process, no spawn). \
+         Android rows have no opened: neither ss's tcp_info, /proc/net/tcp nor the socket inode's times (sockfs leaves them 0) \
+         record when a socket was opened",
     ),
     (
         "traffic",
@@ -1084,8 +1130,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, x, y, action?(move|click|down|up), button?(primary|secondary), hold_ms? | x, y, to_x, to_y, button? (a drag), set?",
         "The iPad's pointer (a mouse, as Simulator.app's pointer capture connects): move it to the screenshot's pixels and hover there, click, \
          press or release a button there, or drag to to_x, to_y. Exact on iOS 26.5, within ~20 pt on 27.2. A button held by \
-         `down` keeps the pointer's place for the next calls on a server (`simee serve`) until a reboot; `down` without a \
-         server, `up` with nothing held, and `move`/`up` after a failed call lost the held button are refused",
+         `down` keeps the pointer's place for the next calls on a server (`simee serve`, or `simee mcp`) until a reboot; `down` \
+         without one, `up` with nothing held, and `move`/`up` after a failed call lost the held button are refused",
+    ),
+    (
+        "vision",
+        "device, action(gaze|pinch: x, y, phase?(click|down|move|up) | look: yaw, pitch | move: dx, dy, dz | recenter), set?",
+        "Apple Vision Pro only (visionOS 26.5 and 27.2): rest the gaze on the screenshot's pixels (gaze), look and pinch there \
+         (pinch: a click, or down, move and up for a drag, which holds the pinch on a server, `simee serve` or `simee mcp`), turn the head by \
+         yaw (positive turns left) and pitch (positive looks up) degrees (look; pitch stops at ±89), move it by metres in its \
+         level frame, x right, y up, z back (move), or put it back (recenter). The head is held per device and boot in the \
+         process that runs the call, so on a server or `simee mcp` turns and moves add up; a CLI call without a server starts \
+         from recentered. Returns \
+         the head: yaw, pitch, position [x, y, z] and pinching",
     ),
     (
         "carplay",
@@ -1176,6 +1233,13 @@ const ALL_PLATFORMS: &[&str] = &[
     "stream_status",
     "stream_stop",
     "streams",
+    "record_start",
+    "record_stop",
+    "record_status",
+    "record_mark",
+    "recordings",
+    "recording",
+    "recording_delete",
     "contrast_check",
     "tap",
     "swipe",
@@ -1685,6 +1749,9 @@ fn progress(method: &str, step: &Step) {
 /// reports its start and end as steps; a cancelled `boot` shuts down the device it was booting,
 /// and a `create` or `clone` cancelled while it ran deletes the device it made.
 fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    if method == "boot" && opt_bool(p, "companions")?.unwrap_or(false) {
+        return boot_with_companions(s, p);
+    }
     let mode = admission_mode(method, p)?;
     if method == "boot_many" {
         return boot_many_admitted(s, p, mode);
@@ -1768,6 +1835,37 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
     }
     Ok(with_admission(result, &a, pacing))
+}
+
+/// `boot {companions: true}`: the device and the devices it is linked to (kept links and iOS
+/// pairs), phone first, each through `boot` as the caller asked for it. A companion that fails to
+/// boot is reported in `companions`, not an error.
+fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let main = resolve(s, p)?;
+    let (before, after) = crate::links::companions_of(s, &main)?;
+    let mut own = p.clone();
+    if let Some(fields) = own.as_object_mut() {
+        fields.remove("companions");
+    }
+    // A companion boots with the caller's timeout and admission, not the main device's own settings.
+    let mut theirs = json!({});
+    for key in ["timeout_s", "admission", "admission_timeout_s"] {
+        if let Some(v) = p.get(key) {
+            theirs[key] = v.clone();
+        }
+    }
+    let s = std::cell::RefCell::new(s);
+    crate::links::boot_around(
+        &before,
+        &after,
+        |c| {
+            let mut q = theirs.clone();
+            q["device"] = json!(c.id);
+            q["platform"] = json!(c.platform.as_str());
+            dispatch(&mut s.borrow_mut(), "boot", &q)
+        },
+        || dispatch(&mut s.borrow_mut(), "boot", &own),
+    )
 }
 
 /// `boot_many` with its admission. `wait` boots the devices in chunks as the host admits them,
@@ -2281,6 +2379,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        // Recordings outlive the call: the process's own registry, which resolves `device` itself.
+        m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         "help" => Ok(METHODS
@@ -4259,6 +4359,10 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
+        (
+            "record_start",
+            "starts an encoder on the device's frames and writes a recording: record.rs runs it on fakes and on the synthetic display",
+        ),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),

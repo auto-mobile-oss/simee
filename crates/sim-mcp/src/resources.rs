@@ -401,6 +401,24 @@ fn hash_of(text: &str) -> u64 {
     h.finish()
 }
 
+/// A device's network feed past `cursor`, the newest `seq` already seen: `Some((new cursor,
+/// whether a newer request was logged))`, or `None` when the flows can't be read (no proxy:
+/// inspection is off). With no cursor the whole log is read once, to learn where it ends, and
+/// nothing counts as new; with one, only the flows after it are asked for.
+pub fn network_poll(backend: &dyn Backend, device: &str, cursor: Option<u64>) -> Option<(u64, bool)> {
+    let mut params = json!({"device": device});
+    if let Some(seen) = cursor {
+        params["since"] = json!(seen);
+    }
+    let flows = passive_call(backend, "network_flows", params).ok()?;
+    let newest = flows.as_array().and_then(|rows| rows.iter().filter_map(|f| f["seq"].as_u64()).max());
+    match (cursor, newest) {
+        (Some(seen), Some(n)) if n > seen => Some((n, true)),
+        (Some(seen), _) => Some((seen, false)),
+        (None, n) => Some((n.unwrap_or(0), false)),
+    }
+}
+
 /// A resource's contents as a number that changes when what a subscriber cares about does
 /// (`None` when it can't be read). Most resources change with their bytes. The others skip what
 /// moves without meaning: a screen is compared as the device made it, so an unchanged frame is
@@ -410,12 +428,8 @@ pub fn fingerprint(backend: &dyn Backend, uri: &str) -> Option<u64> {
     match parse(uri)? {
         Target::Screen(d) | Target::Screenshot(d) => screenshot_png(backend, uri, &d).ok().map(|png| hash_of(&png)),
         Target::Logs(d) => log_tail(backend, uri, &d).ok().map(|text| hash_of(text.lines().rev().find(|l| !l.is_empty()).unwrap_or(""))),
-        Target::Network(d) => {
-            // The newest request's `seq` and how many are held: a flow logged is a change; the log aging is not.
-            let flows = passive_call(backend, "network_flows", json!({"device": d})).ok()?;
-            let newest = flows.as_array().and_then(|rows| rows.iter().filter_map(|f| f["seq"].as_u64()).max());
-            Some(hash_of(&format!("{newest:?}")))
-        }
+        // A feed is watched through `network_poll`'s cursor; with none, the newest request.
+        Target::Network(d) => network_poll(backend, &d, None).map(|(cursor, _)| hash_of(&format!("{cursor:?}"))),
         Target::Processes(d) => {
             let list = passive_call(backend, "processes", json!({"device": d})).ok()?;
             let Some(rows) = list.as_array() else { return Some(hash_of(&list.to_string())) };
@@ -786,6 +800,23 @@ mod tests {
         assert!(list(&fake, &Toolsets::all()).iter().any(|r| r["uri"] == uri));
         let core = Toolsets::default();
         assert_eq!(canonical(uri, &core).is_some(), core.contains("network_flows"));
+    }
+
+    #[test]
+    fn a_network_poll_reports_only_flows_past_its_cursor() {
+        let fake = Fake::with_devices();
+        fake.answer("network_flows", Ok(json!([{"seq": 3}, {"seq": 5}])));
+        assert_eq!(network_poll(&fake, "phone", None), Some((5, false)));
+        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
+        assert_eq!(network_poll(&fake, "phone", Some(3)), Some((5, true)));
+        fake.answer("network_flows", Ok(json!([])));
+        assert_eq!(network_poll(&fake, "phone", None), Some((0, false)));
+        assert_eq!(network_poll(&fake, "phone", Some(5)), Some((5, false)));
+        fake.answer("network_flows", Err("no shaping proxy for this device".into()));
+        assert_eq!(network_poll(&fake, "phone", Some(5)), None);
+        let asked = fake.called("network_flows");
+        assert_eq!(asked[1]["since"], 5);
+        assert!(asked[0].get("since").is_none());
     }
 
     #[test]

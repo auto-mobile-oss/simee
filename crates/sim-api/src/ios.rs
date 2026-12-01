@@ -15,12 +15,13 @@ use sim_core::form_factor::FormFactor;
 use sim_core::frame::encode_png;
 use sim_core::geometry::{Point, Size};
 use sim_core::gesture::{Sample, ScreenEdge, pace, pace_samples};
-use sim_core::hid::{Button, KeyEvent, key_events};
+use sim_core::hid::{Button, KeyEvent};
 use sim_core::indigo::PointerButton;
 use sim_core::pointer::{self, Held, HeldPointer, PointerAction};
 use sim_core::reuse::{BootKey, Reuse};
 use sim_core::rotation::Rotation;
 use sim_core::shot::{Lookup, ShotCache};
+use sim_core::vision::{self, VisionCommand, VisionState};
 use sim_core::worker::Workers;
 use sim_coresim::{Appearance, Context, Device, Direction, Display, Hid, Orientation, StateWatch, StatusBar, WatchGesture};
 
@@ -34,6 +35,7 @@ pub(crate) use crate::settle::options as settle_options;
 use crate::settle::{not_settled, put_load, round, rule as settle_rule};
 
 mod park;
+mod paste;
 pub(crate) use park::{ensure_unparked, parked_states, sweep as sweep_parked};
 #[cfg(test)]
 pub(crate) use park::{park_options, unpark_options};
@@ -513,13 +515,35 @@ fn connections_in(tree: &[i32], bytes: bool) -> Vec<sim_debug::net::Connection> 
             opened: None,
         }));
     }
-    if bytes && sockets.iter().any(|s| !s.remote.ip().is_unspecified()) {
-        let pids: Vec<i32> = sockets.iter().map(|s| s.pid).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-        if let Ok(flows) = sim_debug::net::flows(&pids) {
-            sim_debug::net::attach_flows(&mut sockets, &flows);
-        }
+    let pids: Vec<i32> = sockets.iter().map(|s| s.pid).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    if bytes
+        && sockets.iter().any(|s| !s.remote.ip().is_unspecified())
+        && let Ok(flows) = sim_debug::net::flows(&pids)
+    {
+        sim_debug::net::attach_flows(&mut sockets, &flows);
+    }
+    if bytes && sockets.iter().any(|s| s.protocol == IPPROTO_TCP) {
+        attach_opened(&mut sockets, &pids);
     }
     sim_debug::net::connections(&sockets)
+}
+
+const IPPROTO_TCP: i32 = 6;
+
+/// How long `connections {bytes}` waits for the kernel's flow statistics (they answer in a few
+/// milliseconds); past it the rows have no `opened`.
+const NSTAT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Gives each TCP socket of `pids` the time the kernel created its flow (#649), from the network
+/// statistics `nettop` reads; a host where they can't be read leaves the rows without it.
+fn attach_opened(sockets: &mut [sim_debug::net::Socket], pids: &[i32]) {
+    let Ok((sources, clock)) = sim_coresim::nstat::tcp_sources(pids, NSTAT_TIMEOUT) else { return };
+    let starts: Vec<sim_debug::net::FlowStart> = sources
+        .into_iter()
+        .map(|s| sim_debug::net::FlowStart { pid: s.pid, protocol: IPPROTO_TCP, local: s.local, remote: s.remote, start: s.start })
+        .collect();
+    let clock = sim_debug::net::HostClock { epoch_ns: clock.epoch_ns, numer: clock.numer, denom: clock.denom };
+    sim_debug::net::attach_opened(sockets, &starts, &clock);
 }
 
 /// `kill`: sends `signal` to `pid` if it is one of `tree`'s processes.
@@ -897,7 +921,7 @@ pub const KEY_GAP: Duration = Duration::from_millis(3);
 
 /// The methods that send input, each run on its device's input worker.
 const INPUT_METHODS: &[&str] =
-    &["tap", "swipe", "touch", "rotary", "watch_gesture", "remote_swipe", "button", "type", "key", "pointer", "stylus"];
+    &["tap", "swipe", "touch", "rotary", "watch_gesture", "remote_swipe", "button", "type", "key", "pointer", "stylus", "vision"];
 
 /// One input worker per device (by UDID), shared by every API connection. A worker keeps its
 /// device's HID client and display between calls (the service's objects stay on the thread that
@@ -1093,6 +1117,19 @@ impl Input {
     fn boot(&mut self, udid: &str) -> Result<Option<BootKey>, String> {
         let Self { set, open, ctx, device, changes, watch, .. } = self;
         let result = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid).map(|(_, key)| key);
+        if result.is_err() {
+            self.device = None;
+            self.watch = None;
+        }
+        result
+    }
+
+    /// The device's boot by when it began alone ([`vision_boot`]): a key that stays the same for a
+    /// worker made again in the same boot.
+    fn lasting_boot(&mut self, udid: &str) -> Result<Option<BootKey>, String> {
+        let Self { set, open, ctx, device, changes, watch, .. } = self;
+        let result = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)
+            .map(|(device, _)| vision_boot(device.state() == DeviceState::Booted, device.last_booted_at()));
         if result.is_err() {
             self.device = None;
             self.watch = None;
@@ -1663,6 +1700,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             }))
         }
         "pointer" => pointer_on(input, udid, p),
+        "vision" => vision_on(input, udid, p),
         "rotary" => {
             let delta = crown_delta(p)?;
             input.run(udid, false, |hid, _| hid.crown(delta).map_err(err)).map(|()| json!({"delta": delta}))
@@ -1685,10 +1723,28 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 hid.button(button, Direction::Up).map_err(err)
             }))
         }
+        // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121).
         "type" => {
             let text = need_str(p, "text")?;
-            let keys = key_events(text).map_err(|c| format!("no key for {c:?} on the US layout; nothing was typed"))?;
-            null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))
+            let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
+            let settle = opt_u64(p, "clipboard_settle_ms").map_or(paste::PASTE_SETTLE, Duration::from_millis);
+            let set = input.set.clone();
+            let board = paste::Simctl { set: set.as_deref(), udid };
+            let restored = input.run(udid, false, |hid, _| {
+                paste::type_text(text, restore, &mut || std::thread::sleep(settle), &board, &mut |keys| send_keys(hid, keys))
+            })?;
+            Ok(match restored {
+                None => Value::Null,
+                Some(lost) if lost.is_empty() => {
+                    json!({"clipboard_restored": true, "settle_ms": settle.as_millis() as u64, "note": "the old pasteboard was put back after settle_ms; an app that reads it later would paste the old text"})
+                }
+                Some(lost) => json!({
+                    "clipboard_restored": true,
+                    "settle_ms": settle.as_millis() as u64,
+                    "not_restored": lost,
+                    "note": "only the old pasteboard's text was put back: the items in not_restored held no text (an image) and are gone",
+                }),
+            })
         }
         "key" => {
             let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
@@ -1704,8 +1760,20 @@ fn carplay_screen(plan: sim_core::carplay::Plan) -> Size {
     Size::new(f64::from(plan.width), f64::from(plan.height))
 }
 
+/// Whether `carplay on` (or `off`) on `device` puts in (or takes out) the CarPlayApp shim. `on`
+/// refuses a device CarPlay can't attach to before anything is built or injected, so an iPad on
+/// iOS 27 hears that CarPlay needs an iPhone instead of a shim or SDK error. `off` doesn't refuse:
+/// detaching says so, and a shim left in launchd still comes out.
+fn carplay_needs_shim(device: &sim_core::device::DeviceInfo, on: bool) -> Result<bool, String> {
+    if on {
+        return sim_core::carplay::device_plan(device).map(|plan| plan.shim);
+    }
+    Ok(sim_core::carplay::plan(&device.runtime_id).is_ok_and(|plan| plan.shim))
+}
+
 /// Puts the CarPlayApp shim an iOS 27 runtime needs ([`crate::carplay_shim`]) into the device, or
-/// takes it out, holding the device's launchd environment lock ([`crate::launchd_env::hold`]).
+/// takes it out (stopping the CarPlayApp still running: [`crate::carplay_shim::detached`]), holding
+/// the device's launchd environment lock ([`crate::launchd_env::hold`]).
 fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     use crate::carplay_shim as shim;
     let mut launchctl = |args: &[String], env: &[(String, String)]| {
@@ -1723,7 +1791,7 @@ fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
             shim::prune(&mut launchctl, Path::new(&device.data_path()), staged);
             Ok(())
         }
-        None => shim::uninject(&mut launchctl),
+        None => shim::detached(&mut launchctl),
     })
 }
 
@@ -1765,19 +1833,91 @@ fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: O
     played.map(|()| Value::Null)
 }
 
+/// `vision`'s state per device (by device set and UDID) in this process: the head the camera
+/// message last put (it is absolute, so turns and moves compose onto it) and a held pinch. Kept
+/// apart from the input worker, which lets go of an idle device while the device keeps its head.
+type VisionKey = (Option<String>, String);
+static VISION: std::sync::Mutex<Option<std::collections::HashMap<VisionKey, VisionState>>> = std::sync::Mutex::new(None);
+
+fn vision_state(key: &VisionKey) -> VisionState {
+    VISION.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|m| m.get(key).copied()).unwrap_or_default()
+}
+
+fn keep_vision(key: VisionKey, state: VisionState) {
+    VISION.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(key, state);
+}
+
+/// Forgets `vision`'s state for a device that shut down, was erased or deleted (in any device set:
+/// a UDID names one device), so the map holds only devices that may still be looked through.
+fn forget_vision(udid: &str) {
+    if let Some(map) = VISION.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_mut() {
+        map.retain(|(_, kept), _| kept != udid);
+    }
+}
+
+/// The boot `vision`'s state is kept for: when the device's boot began, which outlives the input
+/// worker (as the log streams' key does). The worker's count of state changes starts over when an
+/// idle worker is let go and made again, so it would forget the head in the same boot.
+fn vision_boot(booted: bool, booted_at: Option<f64>) -> Option<BootKey> {
+    BootKey::of(booted, None, booted_at)
+}
+
+/// visionOS input (#1134): gaze and pinch at the screenshot's pixels, and turns and moves of the
+/// head, composed onto the head this process holds for the device's boot.
+fn vision_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
+    let command: VisionCommand = serde_json::from_value(p.clone()).map_err(|e| format!("vision: {e} ({})", vision::USAGE))?;
+    command.check()?;
+    let boot = input.lasting_boot(udid)?;
+    let key = (input.set.clone(), udid.to_owned());
+    let kept = vision_state(&key).in_boot(boot);
+    let sent = input.run(udid, true, |hid, screen| {
+        let size = screen.ok_or("no screen size")?.size();
+        let (sends, next) = match kept.plan(command, size, crate::holds_across_calls()) {
+            Ok(planned) => planned,
+            Err(refused) => return Ok(Err(refused)),
+        };
+        for (i, send) in sends.iter().enumerate() {
+            if i > 0 {
+                sleep(vision::PINCH_GAP);
+            }
+            match *send {
+                vision::Send::Camera(pose) => hid.vision_camera(pose),
+                vision::Send::Manipulator { gaze, left, right } => hid.vision_manipulator(gaze, left, right),
+            }
+            .map_err(err)?;
+        }
+        Ok(Ok(next))
+    });
+    let next = match sent {
+        Ok(Ok(next)) => next,
+        // Refused before anything was sent: the state stays.
+        Ok(Err(refused)) => return Err(refused),
+        Err(failed) => {
+            // A failed send may have left a pinch down or not: nothing is held from here, and a
+            // `pinch` (a click) starts over. The head is where the last good call put it.
+            let mut kept = kept;
+            kept.pinch = None;
+            keep_vision(key, kept);
+            return Err(failed);
+        }
+    };
+    keep_vision(key, next);
+    Ok(json!({"yaw": next.head.yaw, "pitch": next.head.pitch, "position": next.head.position, "pinching": next.pinch.is_some()}))
+}
+
 /// `pointer`: brings the iPad's pointer to a point (pixels) and hovers, clicks, presses or releases
 /// a button there, or drags from it to another. The pointer only moves relatively, so it moves on
 /// from where the last call on this server in this boot left it, or from where a held button
 /// (`down`) keeps it, and is homed against the screen's edges first (`sim_core::pointer`) when
 /// neither is known: the first call, after a failure or a rotation, and every
 /// [`pointer::REHOME_EVERY`] calls (touches, the only other input, don't move the pointer). A
-/// `down` that no later call could see (an in-process run), an `up` with nothing held, and a
+/// `down` that no later call could see (a CLI call run in its own process), an `up` with nothing held, and a
 /// `move` or `up` after a failed call lost what was held are refused ([`pointer::check`]).
 fn pointer_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let PointerRequest { at, action, button, hold, drag_to } = pointer_request(p)?;
     let boot = input.boot(udid)?;
     let held = input.pointer.get(boot);
-    pointer::check(action, drag_to.is_some(), held, crate::serving())?;
+    pointer::check(action, drag_to.is_some(), held, crate::holds_across_calls())?;
     let turns = TURNS.load(Ordering::Acquire);
     let from = input.pointer.start(boot, turns);
     let result = input.run(udid, true, |hid, screen| {
@@ -2873,6 +3013,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let udid = d.info().udid;
             s.ctx()?.delete(&d).map_err(err)?;
             crate::camera::ios_stopped(&udid);
+            forget_vision(&udid);
             // The service leaves launchd_sim's directory (its log, ~1-3 MB, and the disables)
             // behind, and the one it wrote a boot's `disabled_jobs` to (launchd's own on iOS
             // 18.0); both are keyed by the UDID, so nothing reads them again.
@@ -2985,6 +3126,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             done?;
             crate::camera::ios_stopped(&d.info().udid);
+            forget_vision(&d.info().udid);
             Ok(Value::Null)
         }
         "screen" => {
@@ -3028,9 +3170,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "carplay" => {
             let on = need_bool(p, "on")?;
             let device = s.device(p)?;
-            let shim = sim_core::carplay::plan(&device.info().runtime_id).is_ok_and(|plan| plan.shim);
+            let shim = carplay_needs_shim(&device.info(), on)?;
             if !on {
                 // The shim comes out even when detaching fails part way (#1060): the first error wins.
+                // CarPlayApp is stopped after the display is gone, so it isn't killed later on its
+                // exit timeout with a crash report (#1084).
                 let detached = device.set_carplay(false).map_err(err);
                 let removed = if shim { carplay_shim(&device, false) } else { Ok(()) };
                 return detached.and(removed).map(|_| Value::Null);
@@ -3722,6 +3866,45 @@ fn read_log(reader: Box<dyn std::io::Read + Send>, tail: &SharedTail, clock: &dy
 mod tests {
     use std::time::Duration;
 
+    /// The head turned in one worker is still the head when the idle worker is let go and made
+    /// again in the same boot (its count of state changes starts over), and a new boot recenters.
+    #[test]
+    fn vision_keeps_the_head_for_a_worker_made_again_in_the_same_boot() {
+        use sim_core::vision::VisionCommand;
+        let screen = sim_core::geometry::Size::new(3840.0, 2160.0);
+        let boot = super::vision_boot(true, Some(1000.5));
+        let key = (None, "vision-same-boot".to_owned());
+        let (_, turned) =
+            super::vision_state(&key).in_boot(boot).plan(VisionCommand::Look { yaw: 60.0, pitch: 0.0 }, screen, false).expect("look");
+        super::keep_vision(key.clone(), turned);
+        // A new worker reads the same boot from when it began, not from its own counter.
+        let again = super::vision_state(&key).in_boot(super::vision_boot(true, Some(1000.5)));
+        assert_eq!(again.head.yaw, 60.0, "the head survives a worker made again");
+        let (_, next) = again.plan(VisionCommand::Look { yaw: 10.0, pitch: 0.0 }, screen, false).expect("look");
+        assert_eq!(next.head.yaw, 70.0, "turns compose onto the kept head");
+        let rebooted = super::vision_state(&key).in_boot(super::vision_boot(true, Some(2000.0)));
+        assert_eq!(rebooted.head.yaw, 0.0, "a new boot starts recentered");
+        assert_eq!(super::vision_boot(false, Some(1000.5)), None, "not booted: no boot to keep");
+    }
+
+    /// A device that shuts down or is deleted takes its `vision` state with it, in every set, and
+    /// leaves other devices' alone.
+    #[test]
+    fn forgetting_a_device_drops_only_its_vision_state() {
+        use sim_core::vision::VisionState;
+        let gone = |set: Option<&str>| (set.map(str::to_owned), "vision-forget-gone".to_owned());
+        let other = (None, "vision-forget-other".to_owned());
+        let mut turned = VisionState::default();
+        turned.head.yaw = 30.0;
+        for key in [gone(None), gone(Some("/set")), other.clone()] {
+            super::keep_vision(key, turned);
+        }
+        super::forget_vision("vision-forget-gone");
+        assert_eq!(super::vision_state(&gone(None)).head.yaw, 0.0);
+        assert_eq!(super::vision_state(&gone(Some("/set"))).head.yaw, 0.0);
+        assert_eq!(super::vision_state(&other).head.yaw, 30.0);
+    }
+
     /// The trust store is read and written waiting out trustd's lock (a booted device holds it), and
     /// reads open it read-only.
     #[test]
@@ -3734,6 +3917,34 @@ mod tests {
         };
         assert_eq!(args(true), ["-readonly", "-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
         assert_eq!(args(false), ["-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
+    }
+
+    /// `carplay on` refuses an iPad before it builds or injects the shim its iOS 27 runtime would
+    /// need (#1084); `off` still takes a shim out on any iOS 27 device.
+    #[test]
+    fn carplay_on_an_ipad_is_refused_before_the_shim() {
+        use sim_core::device::{DeviceInfo, DeviceState};
+        use sim_core::form_factor::FormFactor;
+        use sim_core::platform::{AppleOs, Platform, SubPlatform};
+        let device = |form_factor, os, runtime: &str| DeviceInfo {
+            udid: "U".into(),
+            name: "d".into(),
+            state: DeviceState::Booted,
+            runtime_id: format!("com.apple.CoreSimulator.SimRuntime.{runtime}"),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: Some(form_factor),
+            sub_platform: Some(SubPlatform::Apple(os)),
+            runner: None,
+        };
+        let ipad = device(FormFactor::Tablet, AppleOs::IpadOs, "iOS-27-2");
+        let e = super::carplay_needs_shim(&ipad, true).expect_err("an iPad");
+        assert!(e.contains("CarPlay attaches to an iPhone"), "{e}");
+        assert_eq!(super::carplay_needs_shim(&ipad, false), Ok(true));
+        let iphone = |runtime| device(FormFactor::Phone, AppleOs::Ios, runtime);
+        assert_eq!(super::carplay_needs_shim(&iphone("iOS-27-2"), true), Ok(true));
+        assert_eq!(super::carplay_needs_shim(&iphone("iOS-26-5"), true), Ok(false));
     }
 
     #[test]
@@ -3901,6 +4112,7 @@ mod tests {
                 "contrast_check" => p["appearance"] = json!("both"),
                 "watch_gesture" => p["gesture"] = json!("double-tap"),
                 "privacy" => p["action"] = json!("grant"),
+                "vision" => p["action"] = json!("recenter"),
                 // A link joins two devices; `links`' state is a link state's name.
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),
                 "links" => p["state"] = json!("active"),
@@ -3943,6 +4155,11 @@ mod tests {
         "perf_baselines",
         "stream_status",
         "stream_stop",
+        // Recordings named by their id, and the listing of what is on disk (#1040).
+        "record_stop",
+        "recordings",
+        "recording",
+        "recording_delete",
         "audio_capture_stop",
         "camera_sources",
     ];
@@ -3995,6 +4212,7 @@ mod tests {
             ("scope", "output"),
             ("address", "0x1"),
             ("size", "large"),
+            ("label", "mark"),
         ];
         let numbers: &[(&str, i64)] = &[
             ("x", 1),
@@ -5006,7 +5224,7 @@ mod tests {
         ("appearance", &["com.apple.SpringBoard", "com.apple.backboardd", "com.apple.cfprefsd.xpc.daemon"]),
         ("keyboard_language", &["com.apple.TextInput.kbd", "com.apple.InputUI", "com.apple.cfprefsd.xpc.daemon"]),
         ("hardware_keyboard", &["com.apple.InputUI", "com.apple.backboardd"]),
-        ("type", &["com.apple.InputUI", "com.apple.TextInput.kbd", "com.apple.backboardd"]),
+        ("type", &["com.apple.InputUI", "com.apple.TextInput.kbd", "com.apple.backboardd", "com.apple.pasteboard.pasted"]),
         ("open_url", &["com.apple.lsd", "com.apple.WebBookmarks.webbookmarksd", "com.apple.SpringBoard"]),
         ("biometric", &["com.apple.notifyd", "com.apple.CoreAuthentication.daemon", "com.apple.SpringBoard"]),
         ("status_bar", &["com.apple.SpringBoard", "com.apple.systemstatusd"]),

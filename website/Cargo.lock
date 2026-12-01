@@ -3217,6 +3217,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "toml_edit",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -24,7 +24,7 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
-//! network-inspected, network-replay, network-replay-confirm,
+//! network-inspected, network-replay, network-replay-confirm, network-mocks,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
@@ -42,8 +42,8 @@
 //! The canvas shows the device alone (#662). Everything about the device that is data is a pane of
 //! the right sidebar ([`sidebar`]): Tools, Logs, Network, Storage, Processes, Preferences,
 //! Database, Certificates and Memory, one at a time under an animated tab bar (⌘⌥1…⌘⌥9; ⌘⌥L
-//! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R shows the resource panel in the
-//! sidebar's place.
+//! Logs, ⌘⌥N Network). Resources is not a pane (#701): ⌘⌥R turns the device list into resource
+//! mode.
 
 mod admission;
 mod android;
@@ -62,6 +62,7 @@ mod jobs;
 mod keys;
 mod list;
 mod mark;
+mod mocks;
 mod new_device;
 mod overlays;
 mod palette;
@@ -80,6 +81,7 @@ mod signals;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
+mod tooling_pane;
 mod tools;
 mod view;
 mod work;
@@ -113,6 +115,8 @@ pub enum Action {
     Shutdown,
     /// Stop the stock emulator running this AVD and boot it with simee (asked first).
     RestartWithSimee(String),
+    /// A resource-mode row's Shut down, once confirmed: the device's UDID, platform and name.
+    ShutdownRow(String, String, String),
     Button(Button),
     ToggleAppearance,
     Screenshot,
@@ -144,6 +148,8 @@ pub enum Action {
     TogglePane(sidebar::PaneId),
     /// The dev overlays: grid, safe area, ruler, magnifier ([`overlays`], #190).
     Overlay(overlays::Command),
+    /// A Tooling pane change the confirmation sheet said yes to ([`tooling_pane`], #868).
+    Tooling(tooling_pane::Op),
 }
 
 /// Device input, in device pixels.
@@ -281,8 +287,10 @@ pub struct State {
     /// The saved settings ([`settings`]) and the panes' own state ([`panes`]).
     pub prefs: settings::Store,
     pub panes: panes::Panes,
-    /// The resource panel's samples and its line to the API ([`resources`]).
+    /// Resource mode's samples and its line to the API ([`resources`]).
     pub resources: resources::Resources,
+    /// The Tooling pane: the SDK's inventory, updates and cleanup plan ([`tooling_pane`]).
+    pub tooling: tooling_pane::Tooling,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
     /// The check before a boot and its warning sheet ([`admission`]).
@@ -653,6 +661,7 @@ fn init() -> State {
         prefs: settings::Store::default(),
         panes: panes::Panes::default(),
         resources: resources::Resources::default(),
+        tooling: tooling_pane::Tooling::default(),
         popouts: popout::Popouts::default(),
         admission: admission::Gate::default(),
         new_device: new_device::NewDevice::default(),
@@ -1116,6 +1125,20 @@ fn network_replay_confirm_scene(s: &mut State) {
     crate::palette::confirm(s, &requests::replay_tool(&post));
 }
 
+/// `network-mocks`: the mock editor (#708) open on a decrypted request, one rule listed and the
+/// form filled from the request.
+fn network_mocks_scene(s: &mut State) {
+    network_inspected_scene(s);
+    let st = &mut s.debug.requests;
+    st.mocks.listed(&serde_json::json!({
+        "rules": [{"id": "slow-login", "match": {"method": "POST", "host": "api.example.com", "path": "/v1/login"},
+                   "respond": {"status": 503, "headers": [["retry-after", "5"]], "body": "busy"}, "delay_ms": 800}],
+    }));
+    let row = st.selection().cloned();
+    st.mocks.create(row.as_ref());
+    let _ = st.mocks.take_list_request();
+}
+
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
 fn android_light_scene(s: &mut State) {
     android_scene(s);
@@ -1168,6 +1191,7 @@ fn setup(s: &mut State, waker: Waker) {
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
         s.resources.connect(w.clone());
+        s.tooling.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
         s.admission.connect(w);
@@ -1408,6 +1432,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
                 s.sized_for = None;
             }
+            Action::ShutdownRow(udid, platform, name) => resources::shut_down(s, &udid, &platform, &name),
             Action::RestartWithSimee(udid) => {
                 if let Some(backend) = s.android_backend.clone() {
                     s.run_job(&udid.clone(), jobs::BOOTING, move || {
@@ -1448,6 +1473,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
             Action::ToggleStylus => toggle_stylus(s),
             Action::ToggleView3d | Action::ToggleCarPlay | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
+            Action::Tooling(op) => s.tooling.perform(op),
             Action::Debug(a) => {
                 if let Some((udid, android)) = s.debug_target() {
                     s.debug.aim(&udid, android);
@@ -1619,6 +1645,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64(secs));
     }
     changed |= resources::poll(s, t, tx);
+    changed |= tooling_pane::poll(s, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
@@ -1718,7 +1745,7 @@ fn toggle_carplay(s: &mut State) {
 /// Window shortcuts the focused control left alone: ⌘3 toggles the 3D view; while it shows, ⌘0,
 /// ⌘1 ⌘2 ⌘4 ⌘5, ⌘F and ⌘[ ⌘] move it ([`scene::Command::for_key`]). ⌘S saves a screenshot
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
-/// ⌘⌥R the resource panel ([`resources`]).
+/// ⌘⌥R resource mode ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if new_device::on_key(s, k, tx)
         || panes::on_key(s, k, tx)
@@ -2089,6 +2116,7 @@ static SCENES: &[Scene] = &[
     ("network-inspected", network_inspected_scene),
     ("network-replay", network_replay_scene),
     ("network-replay-confirm", network_replay_confirm_scene),
+    ("network-mocks", network_mocks_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),
@@ -2098,6 +2126,8 @@ static SCENES: &[Scene] = &[
     ("tool-confirm", palette::confirm_scene),
     // The sidebar's panes, each on both platforms and in both themes (#662).
     ("camera-blocked", camera_tool::blocked_scene),
+    ("tooling-running", tooling_pane::running_scene),
+    ("tooling-confirm", tooling_pane::confirm_scene),
     ("sidebar-narrow", sidebar::narrow_scene),
     ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
     ("sidebar-wide", sidebar::wide_scene),
@@ -4620,13 +4650,13 @@ mod tests {
         assert!(err.contains("SIMEE_GPU_BACKEND") && err.contains("vulkan"), "{err}");
     }
 
-    /// What the panes show: the list, the panel, and the resource panel in it.
+    /// What the panes show: the list, the panel, and resource mode in the list.
     fn panes_shown(rt: &Runtime<State>) -> (bool, bool, bool) {
         let on = |k: &str| rt.find(k).is_some();
-        (on("device-list"), on("inspector-bar"), on("resources-panel"))
+        (on("device-list"), on("inspector-bar"), on("resources-host"))
     }
 
-    /// #559, #560, #561: with the list hidden and the resource panel open, a selection change, a
+    /// #559, #560, #561: with the panel hidden and the list in resource mode, a selection change, a
     /// boot from here finishing (and the rescan after it), a periodic scan and an admission
     /// check that asks change neither, and log nothing.
     #[test]
@@ -4634,17 +4664,17 @@ mod tests {
         let boots = FakeBoots::default();
         let mut rt = booting_runtime(&boots, hold);
         rt.on_key = Some(on_key);
-        rt.key(KeyEvent { key: Key::Command('s'), mods: rune::Mods { cmd: true, alt: true, ..rune::Mods::default() } });
+        rt.key(KeyEvent { key: Key::Command('i'), mods: rune::Mods { cmd: true, alt: true, ..rune::Mods::default() } });
         rt.key(KeyEvent { key: Key::Command('r'), mods: rune::Mods { cmd: true, alt: true, ..rune::Mods::default() } });
         rt.frame(1.0 / 60.0);
-        assert_eq!(panes_shown(&rt), (false, true, true), "list hidden, resource panel open");
+        assert_eq!(panes_shown(&rt), (true, false, true), "panel hidden, resource mode on");
         let logged = rt.state.panes.changes.clone();
         assert_eq!(logged.len(), 2, "{logged:?}");
         assert!(logged.iter().all(|c| c.cause == panes::Cause::Key));
         // A selection change, to a device with no screen.
         rt.state.actions.push(Action::Select("B2".into()));
         rt.frame(1.0 / 60.0);
-        assert_eq!(panes_shown(&rt), (false, true, true), "a selection");
+        assert_eq!(panes_shown(&rt), (true, false, true), "a selection");
         // A periodic scan that changes the list.
         let mut devices = rt.state.devices.clone();
         devices.push(android_info("lane-x-1", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown));
@@ -4652,12 +4682,12 @@ mod tests {
             s.apply_scan(scan::Scan { devices, ..scan::Scan::default() });
         });
         rt.frame(1.0 / 60.0);
-        assert_eq!(panes_shown(&rt), (false, true, true), "a rescan");
+        assert_eq!(panes_shown(&rt), (true, false, true), "a rescan");
         // An admission check that holds: its sheet asks, and is cancelled.
         rt.state.admission = admission::Gate::with_call(hold);
         rt.state.actions.push(Action::Boot("B2".into()));
         until(&mut rt, "the sheet", |rt| rt.state.admission.sheet.is_some());
-        assert_eq!(panes_shown(&rt), (false, true, true), "the admission sheet");
+        assert_eq!(panes_shown(&rt), (true, false, true), "the admission sheet");
         admission::choose(&mut rt.state, admission::Choice::BootAnyway);
         rt.frame(1.0 / 60.0);
         // A boot from here finishing, and the rescan after it.
@@ -4665,13 +4695,13 @@ mod tests {
         rt.update(|s, _| s.devices.iter_mut().filter(|d| d.udid == "B2").for_each(|d| d.state = DeviceState::Booted));
         boots.release("B2", Ok(()));
         until(&mut rt, "booted", |rt| !rt.state.jobs.any());
-        assert_eq!(panes_shown(&rt), (false, true, true), "a boot finishing");
+        assert_eq!(panes_shown(&rt), (true, false, true), "a boot finishing");
         assert_eq!(rt.state.panes.changes, logged, "nothing but the two keys changed the panes");
-        assert!(!rt.state.prefs.current.sidebar.visible && panes::ViewItem::Resources.on(&rt.state));
+        assert!(!rt.state.prefs.current.inspector.visible && panes::ViewItem::Resources.on(&rt.state));
     }
 
     /// The panel shows whether or not a screen does: selecting a shut-down device keeps it, with
-    /// a note, and the gauge button to the resource panel stays in reach. Its tab bar stays too
+    /// a note, and the Resources toggle stays in reach. Its tab bar stays too
     /// (#662): each pane says why it's empty.
     #[test]
     fn the_panel_stays_with_no_device_on_screen() {

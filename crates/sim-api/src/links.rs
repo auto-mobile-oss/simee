@@ -274,8 +274,8 @@ impl RecordHost for Hosts<'_> {
         sim_android::wear::bridge_with(&phone, &watch, saved, taken)
     }
     fn wear_handshake(&mut self, phone: &Dev, watch: &Dev, wait: std::time::Duration) -> Result<sim_android::wear::Handshake, String> {
-        let (name, phone, watch_adb) = (watch.name.clone(), self.adb(phone)?, self.adb(watch)?);
-        sim_android::wear::handshake(&phone, &watch_adb, &name, wait, |_| {})
+        let (phone_adb, watch_adb) = (self.adb(phone)?, self.adb(watch)?);
+        sim_android::wear::handshake(&phone_adb, &phone.name, &watch_adb, &watch.name, wait, |_| {})
     }
     fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16) -> Result<wear::WearSeen, String> {
         let (phone, watch) = (self.adb(phone)?, self.adb(watch)?);
@@ -341,6 +341,98 @@ pub(crate) fn dispatch<H: PairHost + RecordHost>(
         "link_status" => status_any(h, p, device),
         other => Err(format!("unknown link method `{other}`")),
     }
+}
+
+/// A device linked to the one a `boot {companions}` boots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Companion {
+    pub platform: Platform,
+    pub id: String,
+    pub name: String,
+    pub role: String,
+}
+
+/// The devices linked to `main`, split by dependency order: the phones it depends on boot
+/// `before` it, everything else (a phone's watches and headsets) `after`. Each device is listed
+/// once, in the order its links are kept. Reads kept links and CoreSimulator's pairs.
+pub(crate) fn companions<H: PairHost + RecordHost>(
+    h: &mut H,
+    main: &(Platform, String),
+) -> Result<(Vec<Companion>, Vec<Companion>), String> {
+    // (platform, id, role) of every peer, and `main`'s own role in the link it shares with it.
+    let mut peers: Vec<(Platform, String, String, bool)> = Vec::new();
+    if let Some(dev) = RecordHost::device(h, main.0, &main.1)? {
+        for r in records::of_device(h, &dev)? {
+            let own_phone = r.members.iter().any(|m| {
+                m.role == Role::Phone.as_str() && Platform::parse(&m.platform) == Some(main.0) && m.device.eq_ignore_ascii_case(&main.1)
+            });
+            for m in r.members.iter().filter(|m| !(Platform::parse(&m.platform) == Some(main.0) && m.device.eq_ignore_ascii_case(&main.1)))
+            {
+                if let Some(p) = Platform::parse(&m.platform) {
+                    peers.push((p, m.device.clone(), m.role.clone(), own_phone));
+                }
+            }
+        }
+    }
+    if main.0 == Platform::Ios {
+        for pair in PairHost::pairs(h)?.into_iter().filter(|q| q.has(&main.1)) {
+            let own_phone = pair.phone.eq_ignore_ascii_case(&main.1);
+            let (peer, role) = if own_phone { (pair.watch, Role::Watch) } else { (pair.phone, Role::Phone) };
+            peers.push((Platform::Ios, peer, role.as_str().to_owned(), own_phone));
+        }
+    }
+    let (mut before, mut after) = (Vec::<Companion>::new(), Vec::<Companion>::new());
+    for (platform, id, role, own_phone) in peers {
+        if before.iter().chain(after.iter()).any(|c| c.platform == platform && c.id.eq_ignore_ascii_case(&id)) {
+            continue;
+        }
+        let name = RecordHost::device(h, platform, &id)?.map_or_else(|| id.clone(), |d| d.name);
+        let first = role == Role::Phone.as_str() && !own_phone;
+        (if first { &mut before } else { &mut after }).push(Companion { platform, id, name, role });
+    }
+    Ok((before, after))
+}
+
+/// [`companions`] of `main` on the call's session.
+pub(crate) fn companions_of(s: &mut Session, main: &(Platform, String)) -> Result<(Vec<Companion>, Vec<Companion>), String> {
+    companions(&mut Hosts(s), main)
+}
+
+/// `boot` with its companions, in dependency order: `before` first, then `main`, then `after`
+/// (not at all when `main` failed: they depend on it). A companion that fails is reported in the
+/// result's `companions` and never fails the boot.
+pub(crate) fn boot_around(
+    before: &[Companion],
+    after: &[Companion],
+    mut boot: impl FnMut(&Companion) -> Result<Value, String>,
+    main: impl FnOnce() -> Result<Value, String>,
+) -> Result<Value, String> {
+    let mut report = Vec::new();
+    let mut one = |c: &Companion, boot: &mut dyn FnMut(&Companion) -> Result<Value, String>| {
+        let mut r = json!({"device": c.id, "name": c.name, "platform": c.platform.as_str(), "role": c.role});
+        match boot(c) {
+            Ok(_) => r["booted"] = json!(true),
+            Err(e) => {
+                r["booted"] = json!(false);
+                r["error"] = json!(e);
+            }
+        }
+        report.push(r);
+    };
+    for c in before {
+        one(c, &mut boot);
+    }
+    let mut result = main()?;
+    for c in after {
+        one(c, &mut boot);
+    }
+    if result.is_null() {
+        result = json!({});
+    }
+    if let Some(o) = result.as_object_mut() {
+        o.insert("companions".into(), Value::Array(report));
+    }
+    Ok(result)
 }
 
 /// The record device `(platform, id)`, or the error naming it.
@@ -1712,5 +1804,69 @@ mod tests {
         // Not in `core` yet: the design puts `links` and `link_status` there, but their schemas
         // grow the default tools/list past the MCP evals' 10% budget (+21.7%).
         assert!(METHODS.iter().all(|m| !crate::catalog::CORE.contains(m)));
+    }
+
+    fn ids(list: &[Companion]) -> Vec<&str> {
+        list.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn companions_split_into_the_phone_before_and_the_rest_after() {
+        let mut h = both();
+        on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("headset");
+        on(&mut h, "link", json!({"devices": [WATCH, PHONE]})).expect("pair");
+        on(&mut h, "link", json!({"devices": [VISION, PHONE]})).expect("ios headset");
+        let of = |h: &mut Both, p: Platform, id: &str| companions(h, &(p, id.to_owned())).expect("companions");
+        // The headset depends on its phone; the phone's own companions come after it.
+        let (before, after) = of(&mut h, Platform::Android, "xr");
+        assert_eq!((ids(&before), ids(&after)), (vec!["pixel"], Vec::<&str>::new()));
+        assert_eq!(before[0].role, "phone");
+        let (before, after) = of(&mut h, Platform::Android, "pixel");
+        assert_eq!((ids(&before), ids(&after)), (Vec::<&str>::new(), vec!["xr"]));
+        // iOS: a watch pair (CoreSimulator's) and a headset record around one phone.
+        let (before, after) = of(&mut h, Platform::Ios, WATCH);
+        assert_eq!((ids(&before), ids(&after)), (vec![PHONE], Vec::<&str>::new()));
+        let (before, after) = of(&mut h, Platform::Ios, PHONE);
+        assert!(before.is_empty());
+        assert_eq!(ids(&after), [VISION, WATCH]);
+        assert_eq!(after[1].name, "Apple Watch Series 11");
+        let (before, after) = of(&mut h, Platform::Ios, IPAD);
+        assert!(before.is_empty() && after.is_empty(), "an unlinked device has none");
+    }
+
+    #[test]
+    fn boot_around_boots_in_dependency_order_and_reports_failures() {
+        let c = |id: &str, role: &str| Companion { platform: Platform::Android, id: id.into(), name: id.into(), role: role.into() };
+        let (phone, watch, headset) = (c("pixel", "phone"), c("wear", "watch"), c("xr", "headset"));
+        let log = std::cell::RefCell::new(Vec::<String>::new());
+        let boot = |x: &Companion| {
+            log.borrow_mut().push(x.id.clone());
+            if x.id == "wear" { Err("no space".to_owned()) } else { Ok(Value::Null) }
+        };
+        let main = || {
+            log.borrow_mut().push("main".into());
+            Ok(Value::Null)
+        };
+        let r = boot_around(std::slice::from_ref(&phone), &[watch.clone(), headset], boot, main).expect("main booted");
+        assert_eq!(*log.borrow(), ["pixel", "main", "wear", "xr"], "the phone, then the device, then the rest");
+        let report = r["companions"].as_array().expect("report");
+        assert_eq!((report[0]["device"].as_str(), report[0]["booted"].as_bool()), (Some("pixel"), Some(true)));
+        assert_eq!((report[1]["device"].as_str(), report[1]["booted"].as_bool()), (Some("wear"), Some(false)));
+        assert_eq!(report[1]["error"], "no space", "a companion that failed is reported, not fatal");
+        assert_eq!(report[2]["booted"], true);
+
+        // The device itself failing is the call's error, and nothing depending on it boots.
+        log.borrow_mut().clear();
+        let e = boot_around(
+            &[phone],
+            &[watch],
+            |x| {
+                log.borrow_mut().push(x.id.clone());
+                Ok(Value::Null)
+            },
+            || Err("boom".into()),
+        )
+        .expect_err("main failed");
+        assert_eq!((e.as_str(), log.borrow().as_slice()), ("boom", ["pixel".to_owned()].as_slice()));
     }
 }

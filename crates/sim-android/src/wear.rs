@@ -32,6 +32,8 @@ const BRIDGE_TRIES: usize = 64;
 /// anyway: `logcat -T 1` prints the last line at once, so a reader that is silent this long is
 /// broken, and the deadline will say so.
 const LISTEN_WAIT: Duration = Duration::from_secs(3);
+/// How often the handshake looks at its deadline while the log is quiet.
+const TICK: Duration = Duration::from_millis(20);
 
 /// How long a [`handshake`] waits for the companion to finish by default: Studio waits a minute
 /// before it looks at the status again.
@@ -206,6 +208,7 @@ pub struct Handshake {
 /// is up first, and the caller has run `sim_core::wear::preflight`.
 pub fn handshake(
     phone: &Adb,
+    phone_name: &str,
     watch: &Adb,
     watch_name: &str,
     wait: Duration,
@@ -214,22 +217,22 @@ pub fn handshake(
     let name = wear::emulator_name(watch_name)?;
     let node = watch.pairing_status()?.local.ok_or_else(|| {
         format!(
-            "the watch {} has no Data Layer node yet: Google Play services isn't ready (wait for the device to finish booting), \
+            "the watch {watch_name} has no Data Layer node yet: Google Play services isn't ready (wait for the device to finish booting), \
              or is older than {} (the pairing status)",
-            watch.serial,
             wear::Feature::PairingStatus.min_version()
         )
     })?;
     let companion = watch.companion()?.package;
     let installed = phone.package_version(&companion)?;
     if !installed.installed() {
-        let problem = wear::companion_check(&phone.serial, &companion, &installed, &phone.abis()?).err();
-        return Err(problem.map_or_else(|| format!("{companion} isn't installed on {}", phone.serial), |p| p.to_string()));
+        let problem = wear::companion_check(phone_name, &companion, &installed, &phone.abis()?).err();
+        return Err(problem.map_or_else(|| format!("{companion} isn't installed on {phone_name}"), |p| p.to_string()));
     }
-    wear::companion_check(&phone.serial, &companion, &installed, &[]).map_err(|p| p.to_string())?;
+    wear::companion_check(phone_name, &companion, &installed, &[]).map_err(|p| p.to_string())?;
     let command = emulator_activity_command(&companion, name, &node)?;
 
-    let deadline = Instant::now().checked_add(wait).ok_or_else(|| format!("a wait of {wait:?} is too long"))?;
+    let deadline =
+        crate::clock::now(crate::clock::Scope::Wait).checked_add(wait).ok_or_else(|| format!("a wait of {wait:?} is too long"))?;
     let logcat = Logcat::start(phone)?;
     // `logcat -T 1` prints a divider and the last line the log ended with, whatever it was: an
     // earlier pairing's marker, say. Once the reader has shown it is listening, everything it has
@@ -239,16 +242,20 @@ pub fn handshake(
     let started = phone.shell(&command, phone.deadlines.start)?;
     if let Some(error) = am_error(&started) {
         return Err(if error.contains("does not exist") || error.contains("not found") {
-            wear::no_emulator_activity(&phone.serial, &companion).to_string()
+            wear::no_emulator_activity(phone_name, &companion).to_string()
         } else {
-            format!("starting {companion}/{EMULATOR_ACTIVITY} on {}: {error}", phone.serial)
+            format!("starting {companion}/{EMULATOR_ACTIVITY} on {phone_name}: {error}")
         });
     }
 
     let mut progress = Vec::new();
     let end = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match logcat.lines.recv_timeout(left) {
+        let left = deadline.saturating_duration_since(crate::clock::now(crate::clock::Scope::Wait));
+        if left.is_zero() {
+            crate::clock::expired();
+            break End::Deadline;
+        }
+        match logcat.lines.recv_timeout(left.min(TICK)) {
             Ok(line) => {
                 let Some(state) = wear::parse_progress_line(&line) else { continue };
                 report(&state);
@@ -260,9 +267,9 @@ pub fn handshake(
                     break End::Consent;
                 }
             }
-            Err(RecvTimeoutError::Timeout) => break End::Deadline,
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(format!("`adb logcat` on {} ended before the companion finished (is the device still running?)", phone.serial));
+                return Err(format!("`adb logcat` on {phone_name} ended before the companion finished (is the device still running?)"));
             }
         }
     };
@@ -506,7 +513,7 @@ mod tests {
         }
 
         fn handshake(&self, wait: Duration) -> Result<Handshake, String> {
-            handshake(&self.phone, &self.watch, "Wear Small", wait, |_| {})
+            handshake(&self.phone, "Pixel 9", &self.watch, "Wear Small", wait, |_| {})
         }
     }
 
@@ -945,7 +952,8 @@ mod tests {
         let p = Pair::ready("shake");
         p.rig.fake.wear_logcat(PHONE, &["STARTED", "PAIRING", "SUCCESS"]);
         let mut seen = Vec::new();
-        let h = handshake(&p.phone, &p.watch, "Wear Small", Duration::from_secs(10), |s| seen.push(s.clone())).expect("handshake");
+        let h =
+            handshake(&p.phone, "Pixel 9", &p.watch, "Wear Small", Duration::from_secs(10), |s| seen.push(s.clone())).expect("handshake");
         assert_eq!(
             p.calls(),
             [
@@ -1001,14 +1009,21 @@ mod tests {
     fn handshake_ends_at_its_deadline_with_what_it_saw() {
         let p = Pair::ready("deadline");
         p.rig.fake.wear_logcat(PHONE, &["STARTED", "PAIRING"]);
-        let started = Instant::now();
-        let h = p.handshake(SHORT).expect("handshake");
+        // The deadline passes once both states have been reported, however long a loaded host
+        // takes to deliver them; and the wait is never cut short before.
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, {
+            let seen = seen.clone();
+            move || seen.get() >= 2
+        });
+        let h =
+            handshake(&p.phone, "Pixel 9", &p.watch, "Wear Small", crate::clock::LIMIT, |_| seen.set(seen.get() + 1)).expect("handshake");
         assert_eq!(h.end, End::Deadline);
         assert_eq!(h.progress, [PairingProgress::Started, PairingProgress::Pairing]);
-        assert!(started.elapsed() < Duration::from_secs(10));
-        // A companion that logs nothing at all ends the same way.
+        // A companion that logs nothing at all ends the same way, once it has been started.
         let quiet = Pair::ready("quiet");
-        let h = quiet.handshake(SHORT).expect("handshake");
+        let _jump = crate::clock::jump_when(crate::clock::Scope::Wait, quiet.rig.fake.has_call("am start -n", false));
+        let h = quiet.handshake(crate::clock::LIMIT).expect("handshake");
         assert_eq!((h.end, h.progress.len()), (End::Deadline, 0));
     }
 
@@ -1018,7 +1033,7 @@ mod tests {
         p.rig.fake.wear_logcat(PHONE, &["STARTED"]);
         p.rig.fake.wear("logcat.exit", PHONE, "");
         let err = p.handshake(Duration::from_secs(10)).expect_err("log ended");
-        assert!(err.contains("`adb logcat` on emulator-5554 ended before the companion finished"), "{err}");
+        assert!(err.contains("`adb logcat` on Pixel 9 ended before the companion finished"), "{err}");
         // A log that ends after a finished state is not an error: the state came first.
         let p = Pair::ready("logend-done");
         p.rig.fake.wear_logcat(PHONE, &["STARTED", "SUCCESS"]);
@@ -1077,6 +1092,7 @@ mod tests {
         p.rig.fake.wear("noactivity", PHONE, "");
         let err = p.handshake(SHORT).expect_err("no activity");
         assert!(err.contains("pair the watch by hand") && err.contains(PIXEL_COMPANION), "{err}");
+        assert!(err.contains("Pixel 9") && !err.contains(PHONE), "the AVD, not the serial: {err}");
     }
 
     #[test]
@@ -1085,6 +1101,7 @@ mod tests {
         p.rig.fake.wear_status(WATCH, None, &[]);
         let err = p.handshake(SHORT).expect_err("no node");
         assert!(err.contains("isn't ready") && err.contains("214412000"), "{err}");
+        assert!(err.contains("the watch Wear Small") && !err.contains(WATCH), "the AVD, not the serial: {err}");
         assert_eq!(p.calls(), [STATUS], "nothing else ran");
     }
 
@@ -1104,7 +1121,7 @@ mod tests {
         assert!(p.calls().iter().any(|c| c.contains(LEGACY_COMPANION)), "{:?}", p.calls());
         // A watch name with a newline never reaches adb.
         let p = Pair::ready("hostile-name");
-        assert!(handshake(&p.phone, &p.watch, "a\nb", SHORT, |_| {}).is_err());
+        assert!(handshake(&p.phone, "Pixel 9", &p.watch, "a\nb", SHORT, |_| {}).is_err());
         assert!(p.calls().is_empty());
     }
 

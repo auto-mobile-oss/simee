@@ -57,7 +57,10 @@ fn the_pane_table_is_in_order_and_complete() {
         assert_eq!(pane.digit(), char::from_digit(i as u32 + 1, 10));
     }
     let names: Vec<&str> = PaneId::ALL.map(PaneId::name).to_vec();
-    assert_eq!(names, ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory", "Camera"]);
+    assert_eq!(
+        names,
+        ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory", "Camera", "Tooling"]
+    );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
     assert_eq!(PaneId::Network.shortcuts(), "⌘⌥3, ⌘⌥N");
     assert_eq!(PaneId::named("resources"), None, "Resources isn't a pane (#701)");
@@ -158,6 +161,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Memory, false) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifacts"],
             (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
             (PaneId::Camera, _) => &["panel-camera", "camera-link-back", "camera-sources", "camera-thumb:pattern:testcard"],
+            (PaneId::Tooling, _) => &["panel-tooling", "tooling-inventory", "tooling-updates", "tooling-cleanup", "tooling-cand-0"],
         }
     };
     for pane in PaneId::ALL {
@@ -224,8 +228,7 @@ fn the_canvas_never_hosts_data_views() {
 }
 
 /// ⌘⌥1…⌘⌥9 pick a pane by its place and ⌘⌥L and ⌘⌥N pick Logs and Network, showing the sidebar if
-/// hidden; ⌘⌥R is still the resource panel, in the sidebar's place, and a pane's key puts the
-/// panes back.
+/// hidden; ⌘⌥R is resource mode, in the device list, and leaves the panel's pane on screen.
 #[test]
 fn the_keys_pick_panes() {
     let mut rt = runtime(crate::demo, (1340.0, 870.0));
@@ -247,11 +250,12 @@ fn the_keys_pick_panes() {
     assert_eq!(on_screen(&rt.state), Some(PaneId::Logs), "a pane's key selects it; it doesn't close it");
     rt.key(cmd_alt('r'));
     settle(&mut rt);
-    assert!(crate::panes::ViewItem::Resources.on(&rt.state) && on_screen(&rt.state).is_none(), "Resources in the sidebar's place");
-    assert!(info(&rt, "resources-panel").is_some() && info(&rt, "pane-host").is_none());
+    assert!(crate::panes::ViewItem::Resources.on(&rt.state), "resource mode, in the device list (#701)");
+    assert_eq!(on_screen(&rt.state), Some(PaneId::Logs), "the panel keeps its pane");
+    assert!(info(&rt, "resources-host").is_some() && info(&rt, "pane-host").is_some());
     rt.key(cmd_alt('3'));
     settle(&mut rt);
-    assert!(!crate::panes::ViewItem::Resources.on(&rt.state) && on_screen(&rt.state) == Some(PaneId::Network));
+    assert!(crate::panes::ViewItem::Resources.on(&rt.state) && on_screen(&rt.state) == Some(PaneId::Network), "a pane leaves the mode on");
     assert!(rt.state.actions.is_empty(), "no key reached the device: {:?}", rt.state.actions);
     // ⌘⌥0 isn't a pane's; nothing changes.
     assert_eq!(for_key(&cmd_alt('0')), None);
@@ -359,10 +363,10 @@ fn polling_stops_when_the_pane_is_not_on_screen() {
     rt.key(cmd_alt('n'));
     settle(&mut rt);
     assert_eq!(rt.state.debug.pane, Some(PaneId::Network));
-    // Resources in the sidebar's place: no pane is on screen.
+    // Resource mode is the device list's: the panel's pane keeps loading.
     rt.key(cmd_alt('r'));
     settle(&mut rt);
-    assert_eq!(rt.state.debug.pane, None);
+    assert_eq!(rt.state.debug.pane, Some(PaneId::Network));
 }
 
 /// #718: a hidden or minimised window loads nothing, as a closed sidebar doesn't: its pane is let
@@ -436,7 +440,7 @@ fn old_split_settings_migrate_to_the_selected_pane() {
     assert_eq!(restore(r#"{"pane": "memory", "last_tab": "storage"}"#).prefs.current.pane, Some(PaneId::Memory));
     assert_eq!(restore(r#"{"pane": "resources"}"#).prefs.current.pane, Some(PaneId::Tools));
     assert_eq!(restore(r#"{"pane": "a-later-pane"}"#).prefs.current.pane, Some(PaneId::Tools));
-    // The resource panel the user left open stays (#701): it isn't a pane.
+    // Resource mode the user left on stays (#701): it isn't a pane.
     let s = restore(r#"{"resources": {"visible": true}, "split": {"tabs": ["logs"]}}"#);
     assert!(s.prefs.current.resources.visible && s.prefs.current.pane == Some(PaneId::Logs));
 }

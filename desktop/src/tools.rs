@@ -111,6 +111,15 @@ pub fn restart_with_simee(udid: &str, name: &str) -> Tool {
     t
 }
 
+/// A resource-mode row's Shut down: it asks first, so a click that lands on a row that moved
+/// doesn't stop the wrong device.
+pub fn shut_down_row(udid: &str, platform: &str, name: &str) -> Tool {
+    let mut t = Tool::new("shutdown_row", "shutdown-row", "Shut down").about(format!("Shut down {name}"));
+    t.does = Does::Act(Action::ShutdownRow(udid.to_owned(), platform.to_owned(), name.to_owned()));
+    (t.destructive, t.consequence) = (true, "Its apps quit and unsaved state in the guest is lost.");
+    t
+}
+
 /// What the question says of a tool that destroys something.
 pub const UNDONE: &str = "This can't be undone.";
 /// What the question says before Run sends a request that isn't safe to repeat again (#648).
@@ -194,6 +203,7 @@ pub fn does(method: &str) -> Does {
         "connections" | "traffic" | "network_state" | "network_shape" => Does::Pane(PaneId::Network),
         "containers" | "ls" | "read" | "du" | "rm" | "write" | "clear_container" => Does::Pane(PaneId::Storage),
         "console" => Does::Pane(PaneId::Logs),
+        "tooling_inventory" | "tooling_check" | "tooling_stage" | "tooling_apply" | "tooling_cleanup" => Does::Pane(PaneId::Tooling),
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Does::Pane(PaneId::Camera),
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Does::Pane(PaneId::Preferences),
         "screenshot" => Does::Act(Action::Screenshot),

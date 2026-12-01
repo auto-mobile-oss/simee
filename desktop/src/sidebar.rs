@@ -12,9 +12,10 @@
 //!   menu at the bar's end, and the selected tab always stays on the bar.
 //! - **Choosing a pane:** a tab, the … menu, ⌘⌥1…⌘⌥9 (in order), ⌘⌥L and ⌘⌥N (Logs and Network),
 //!   the View menu, Android's tool chips and the stage toolbar's Logs button. Choosing shows the
-//!   sidebar if it is hidden, in the resource panel's place if that was showing.
-//! - **Resources** is not a pane (#701): its toggle at the bottom of the device list and ⌘⌥R show
-//!   the resource panel in the sidebar's place, as before ([`crate::resources`]).
+//!   sidebar if it is hidden.
+//! - **Resources** is not a pane, nor in this panel at all (#701): its toggle at the bottom of the
+//!   device list and ⌘⌥R turn the list into resource mode ([`crate::resources`]), and leave this
+//!   panel as it is.
 //! - **Per window:** the main window's choice is [`crate::settings::Settings::pane`], its width
 //!   the inspector's ([`crate::panes`]); each pop-out has a sidebar of its own, closed until its
 //!   user opens it ([`Popout`], by device in [`crate::settings::Settings::popout_panes`]).
@@ -57,11 +58,13 @@ pub enum PaneId {
     Memory,
     /// Each camera's linked source, with previews (#324, [`crate::camera_tool`]).
     Camera,
+    /// The Android SDK's inventory, updates and cleanup plan (#868, [`crate::tooling_pane`]).
+    Tooling,
 }
 
 impl PaneId {
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 10] = [
+    pub const ALL: [PaneId; 11] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -72,6 +75,7 @@ impl PaneId {
         PaneId::Certificates,
         PaneId::Memory,
         PaneId::Camera,
+        PaneId::Tooling,
     ];
 
     /// Its registration in [`PANES`].
@@ -156,7 +160,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 10] = [
+pub static PANES: [Pane; 11] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -209,6 +213,7 @@ pub static PANES: [Pane; 10] = [
         body: camera_body,
         popout: Some(crate::camera_tool::popout_body),
     },
+    Pane { pane: PaneId::Tooling, id: "tooling", name: "Tooling", icon: &icons::SLIDERS, body: tooling_body, popout: None },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -290,10 +295,9 @@ pub fn selected(s: &State) -> PaneId {
     s.prefs.current.pane.unwrap_or_default()
 }
 
-/// The pane on screen in the main window: the selected one while the sidebar shows, and the
-/// resource panel isn't in its place.
+/// The pane on screen in the main window: the selected one while the sidebar shows.
 pub fn on_screen(s: &State) -> Option<PaneId> {
-    (crate::panes::shown(s, Side::Inspector) && !s.prefs.current.resources.visible).then(|| selected(s))
+    crate::panes::shown(s, Side::Inspector).then(|| selected(s))
 }
 
 /// The pane whose data loads now: the one on screen. Nothing loads while the sidebar is closed
@@ -303,8 +307,8 @@ pub fn loading(s: &State) -> Option<PaneId> {
     on_screen(s).filter(|_| s.visible)
 }
 
-/// Selects `pane` for `cause` and shows the sidebar, in the resource panel's place if that was
-/// showing (logged as the panel's mode change).
+/// Selects `pane` for `cause` and shows the sidebar. Resource mode, in the device list, stays as
+/// it is.
 pub fn select(s: &mut State, pane: PaneId, cause: Cause) {
     let before = selected(s);
     if before != pane {
@@ -312,7 +316,6 @@ pub fn select(s: &mut State, pane: PaneId, cause: Cause) {
         s.prefs.current.pane = Some(pane);
     }
     s.sidebar.menu = false;
-    crate::panes::set(s, crate::panes::Target::Resources, false, cause);
     crate::panes::show(s, Side::Inspector, cause);
 }
 
@@ -770,6 +773,10 @@ fn memory_body(s: &State, t: Theme) -> El {
     col().w_full().gap(6.0).child(header(PaneId::Memory, reload::<State>(&s.debug, t), t)).child(crate::data::memory(&s.debug, t))
 }
 
+fn tooling_body(s: &State, t: Theme) -> El {
+    crate::tooling_pane::body(s, t)
+}
+
 fn camera_body(s: &State, t: Theme) -> El {
     crate::camera_tool::main_body(s, why_empty(s, PaneId::Camera), t)
 }
@@ -789,6 +796,9 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     s.prefs.current.pane = Some(pane);
     s.debug.pane = Some(pane);
     crate::data::demo(&mut s.debug, pane, on_android);
+    if pane == PaneId::Tooling {
+        crate::tooling_pane::demo(&mut s.tooling);
+    }
 }
 
 macro_rules! pane_scenes {
@@ -803,7 +813,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 40] = pane_scenes![
+pub static SCENES: [crate::Scene; 44] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -814,6 +824,7 @@ pub static SCENES: [crate::Scene; 40] = pane_scenes![
     Certificates "certificates",
     Memory "memory",
     Camera "camera",
+    Tooling "tooling",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.

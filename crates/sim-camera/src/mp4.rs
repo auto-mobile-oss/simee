@@ -5,9 +5,12 @@
 //! ([`Movie::read`]).
 //!
 //! The file is untrusted: every count is checked against the box it sits in before anything is
-//! allocated, every sample must lie inside the file, and the number of frames is capped. Not
-//! read: fragmented files (`moof`: a live recording's, a stream's; refused by name), edit lists
-//! (the track plays from its first frame), more than one video track (the first plays).
+//! allocated, every sample must lie inside the file, and the number of frames is capped. An edit
+//! list (`elst`) of one segment, or of segments that follow on from each other, picks the part of
+//! the media that plays (a trimmed clip's, an encoder's B-frame delay); empty edits before it are
+//! dropped. Refused by name: fragmented files (`mvex`, `moof`: a live recording's, a stream's), an
+//! edit list that splices, holds a frame or changes the rate, and WebM, Matroska and AVI files.
+//! Not read: more than one video track (the first plays).
 //! Specs: ISO/IEC 14496-12 (the box structure and sample tables), ISO/IEC 14496-15 (`avcC`) and
 //! Apple's QuickTime File Format Specification (`raw ` and `jpeg` sample descriptions).
 
@@ -55,7 +58,8 @@ pub(crate) struct AvcConfig {
 pub(crate) struct Entry {
     pub offset: u64,
     pub size: u32,
-    /// When it shows, in the track's time scale, the earliest frame at 0.
+    /// When it shows, in the track's time scale, the start of the edit (or with no edit list the
+    /// earliest frame) at 0; a frame cut by the edit list is before 0.
     pub pts: i64,
     pub sync: bool,
 }
@@ -67,12 +71,19 @@ pub(crate) struct Track {
     pub width: u32,
     pub height: u32,
     pub codec: Codec,
-    /// Quarter turns clockwise the track's matrix turns the picture by.
+    /// Quarter turns clockwise the track's matrix turns the picture by, after `mirror`.
     pub quarter_turns: u8,
+    /// The matrix mirrors the picture (a front camera's recording): each row is reversed before
+    /// the turn.
+    pub mirror: bool,
     pub frames: Vec<Entry>,
-    /// Where the track ends, in the time scale: the last frame to finish showing, the earliest
-    /// frame being at 0.
+    /// Where the track ends, in the time scale: the last frame to finish showing, or the end of
+    /// the edit list's segment. Frames from here on are not shown.
     pub end: i64,
+    /// The earliest presentation time shown: frames before it (cut by the edit list) are decoded
+    /// as references and never shown. At most 0: the frame showing when the edit starts is
+    /// stamped 0 when shown.
+    pub shown_from: i64,
     /// Some frame shows before one decoded earlier (B-frames), so presentation order differs.
     pub reorders: bool,
 }
@@ -102,9 +113,16 @@ impl Movie {
         let name = path.display();
         let file = File::open(path).map_err(|e| Error::Io(format!("{name}: {e}")))?;
         let len = file.metadata().map_err(|e| Error::Io(format!("{name}: {e}")))?.len();
+        let mut magic = [0u8; 12];
+        let take = usize::try_from(len).unwrap_or(12).min(12);
+        file.read_exact_at(&mut magic[..take], 0).map_err(|e| Error::Io(format!("{name}: {e}")))?;
+        if let Some(why) = other_container(&magic) {
+            return Err(Error::Unsupported(format!("{name}: {why}")));
+        }
         let moov = find_moov(&file, len, &name.to_string())?;
         let track = parse_moov(&moov, len).map_err(|e| match e {
             Error::Invalid(m) => Error::Invalid(format!("{name}: {m}")),
+            Error::Unsupported(m) => Error::Unsupported(format!("{name}: {m}")),
             other => other,
         })?;
         Ok(Movie { file, track })
@@ -116,6 +134,22 @@ impl Movie {
         let mut bytes = vec![0; entry.size as usize];
         self.file.read_exact_at(&mut bytes, entry.offset).map_err(|e| Error::Io(format!("reading frame {index}: {e}")))?;
         Ok(bytes)
+    }
+}
+
+/// Containers this demuxer doesn't read, by their first bytes: what the file is and what to do.
+fn other_container(magic: &[u8; 12]) -> Option<&'static str> {
+    if magic[..4] == [0x1a, 0x45, 0xdf, 0xa3] {
+        // EBML's header: WebM is Matroska with a document type of its own.
+        Some(
+            "it is a WebM or Matroska file, which this host doesn't read; it reads MP4, M4V and MOV. Remux it (ffmpeg -i in.mkv -c copy out.mp4) when its video is H.264, or re-encode it as H.264 in an MP4",
+        )
+    } else if &magic[..4] == b"RIFF" && &magic[8..12] == b"AVI " {
+        Some(
+            "it is an AVI file, which this host doesn't read; it reads MP4, M4V and MOV. Remux or re-encode it as an MP4 (ffmpeg -i in.avi out.mp4)",
+        )
+    } else {
+        None
     }
 }
 
@@ -266,23 +300,23 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track> {
     let Some((track_box, mdia)) = video else {
         return Err(invalid("it has no video track"));
     };
-    let quarter_turns = rotation(need(track_box, b"tkhd", "the video track")?)?;
-    let mdhd = Be(need(mdia, b"mdhd", "the video track's media")?, "mdhd");
-    let timescale = if mdhd.bytes::<1>(0)?[0] == 1 { mdhd.u32(20)? } else { mdhd.u32(12)? };
-    if timescale == 0 {
-        return Err(invalid("its video track has a time scale of 0"));
+    if child(moov, b"mvex")?.is_some() {
+        return Err(invalid(
+            "it is a fragmented movie (moof boxes: a live recording's or a stream's), which isn't read; remux it as a plain MP4 (ffmpeg -i in.mp4 -c copy out.mp4)",
+        ));
     }
+    let (quarter_turns, mirror) = orientation(need(track_box, b"tkhd", "the video track")?)?;
+    let timescale = time_scale(need(mdia, b"mdhd", "the video track's media")?, "mdhd")?;
+    let edit = match child(track_box, b"edts")?.map(|edts| child(edts, b"elst")).transpose()?.flatten() {
+        Some(elst) => edit(elst, time_scale(need(moov, b"mvhd", "the movie")?, "mvhd")?, timescale)?,
+        None => None,
+    };
     let stbl = need(need(mdia, b"minf", "the video track's media")?, b"stbl", "the video track")?;
     let (codec, width, height) = sample_description(need(stbl, b"stsd", "the sample table")?)?;
 
     let sizes = sample_sizes(need(stbl, b"stsz", "the sample table")?)?;
     if sizes.is_empty() {
-        let fragmented = child(moov, b"mvex")?.is_some();
-        return Err(invalid(if fragmented {
-            "it is a fragmented movie (moof boxes), which isn't read; remux it as a plain MP4"
-        } else {
-            "its video track has no frames"
-        }));
+        return Err(invalid("its video track has no frames"));
     }
     let offsets = chunk_offsets(stbl, &sizes)?;
     let durations = durations(need(stbl, b"stts", "the sample table")?, sizes.len())?;
@@ -305,37 +339,121 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track> {
         if size > MAX_SAMPLE_BYTES {
             return Err(invalid(format!("frame {i} is {size} bytes")));
         }
-        let pts = dts + composition.as_ref().map_or(0, |c| i64::from(c[i]));
+        let too_long = || invalid(format!("frame {i}'s time overflows"));
+        let pts = dts.checked_add(composition.as_ref().map_or(0, |c| i64::from(c[i]))).ok_or_else(too_long)?;
+        let frame_end = pts.checked_add(i64::from(durations[i])).ok_or_else(too_long)?;
         earliest = earliest.min(pts);
-        latest = latest.max(pts + i64::from(durations[i]));
+        latest = latest.max(frame_end);
         let sync = syncs.as_ref().is_none_or(|s| s.binary_search(&(i as u32)).is_ok());
         frames.push(Entry { offset, size, pts, sync });
-        dts += i64::from(durations[i]);
+        dts = dts.checked_add(i64::from(durations[i])).ok_or_else(too_long)?;
     }
+    // The edit's start is time 0, or with no edit list the earliest frame.
+    let (start, length) = edit.unwrap_or((earliest, None));
+    let past = |start: i64| {
+        invalid(format!(
+            "its edit list plays from {} s, after the last frame",
+            Duration::from_nanos(u64::try_from(i128::from(start) * 1_000_000_000 / i128::from(timescale)).unwrap_or(0)).as_secs_f64()
+        ))
+    };
+    // Refuse a start past the last frame before any subtraction from it.
+    if start >= latest {
+        return Err(past(start));
+    }
+    let available = latest - start;
+    let end = length.map_or(available, |l| l.min(available));
     for f in &mut frames {
-        f.pts -= earliest;
+        f.pts = f.pts.checked_sub(start).ok_or_else(|| invalid("its edit list starts too far from its frames"))?;
+    }
+    // The frame showing when the edit starts: the last to start at or before it, else the first after.
+    let shown_from = frames.iter().map(|f| f.pts).filter(|&p| p <= 0).max().unwrap_or(0);
+    if end <= 0 || !frames.iter().any(|f| f.pts >= shown_from && f.pts < end) {
+        return Err(past(start));
     }
     let reorders = frames.windows(2).any(|w| w[1].pts < w[0].pts);
-    Ok(Track { timescale, width, height, codec, quarter_turns, frames, end: latest - earliest, reorders })
+    Ok(Track { timescale, width, height, codec, quarter_turns, mirror, frames, end, shown_from, reorders })
 }
 
-/// `tkhd`'s matrix as quarter turns clockwise: a portrait recording's, say. The nearest quarter
-/// turn to the matrix's first column; a flip, a scale or an unusable matrix (all zeros) doesn't
-/// stop the file playing, and a flip isn't applied, as on macOS.
-fn rotation(tkhd: &[u8]) -> Result<u8> {
+/// `mvhd`'s or `mdhd`'s time scale: units a second, never 0.
+fn time_scale(header: &[u8], kind: &'static str) -> Result<u32> {
+    let b = Be(header, kind);
+    let scale = if b.bytes::<1>(0)?[0] == 1 { b.u32(20)? } else { b.u32(12)? };
+    if scale == 0 {
+        return Err(invalid(format!("its {kind} box has a time scale of 0")));
+    }
+    Ok(scale)
+}
+
+/// The part of the media an edit list (`elst`) plays: where it starts and, unless it runs to the
+/// media's end, how long it is, both in the media's time scale. Segment lengths are in the
+/// movie's (`mvhd`) time scale. Empty edits at the start (a delay before the video) are dropped:
+/// a looping camera has nothing to show then. Segments that follow on from each other in the
+/// media are one; anything else (a splice, a held frame, another rate, an empty edit after the
+/// video starts) is refused, naming it. `None` when the list holds only empty edits.
+fn edit(elst: &[u8], movie_scale: u32, media_scale: u32) -> Result<Option<(i64, Option<i64>)>> {
+    let b = Be(elst, "elst");
+    let wide = b.bytes::<1>(0)?[0] == 1;
+    let entry = if wide { 20 } else { 12 };
+    let refuse = |what: &str| {
+        Err(Error::Unsupported(format!(
+            "its edit list {what}, which this host doesn't play; export it again (flattened), or re-encode it as H.264 in an MP4"
+        )))
+    };
+    let mut span: Option<(i64, Option<i64>)> = None;
+    for i in 0..b.count(4, entry)? {
+        let at = 8 + entry * i;
+        let (duration, media_time, rate) = if wide {
+            (b.u64(at)?, b.bytes::<8>(at + 8).map(i64::from_be_bytes)?, b.i32(at + 16)?)
+        } else {
+            (u64::from(b.u32(at)?), i64::from(b.i32(at + 4)?), b.i32(at + 8)?)
+        };
+        // A length of 0 runs to the end of the media.
+        let length = (duration > 0)
+            .then(|| i64::try_from(i128::from(duration) * i128::from(media_scale) / i128::from(movie_scale)).unwrap_or(i64::MAX));
+        if media_time == -1 {
+            if span.is_some() {
+                return refuse("leaves a gap after the video starts");
+            }
+            continue;
+        }
+        if media_time < 0 {
+            return refuse(&format!("starts at {media_time}"));
+        }
+        if rate != 0x0001_0000 {
+            return refuse(if rate == 0 { "holds a frame (a dwell)" } else { "changes the playback rate" });
+        }
+        span = match span {
+            None => Some((media_time, length)),
+            Some((start, Some(len))) if start.checked_add(len) == Some(media_time) => Some((start, length.map(|l| len.saturating_add(l)))),
+            Some(_) => return refuse("splices segments together"),
+        };
+    }
+    Ok(span)
+}
+
+/// `tkhd`'s matrix as quarter turns clockwise and whether it mirrors: a portrait recording's
+/// turn, a front camera's mirror. A mirrored matrix (negative determinant) is a mirror of x
+/// followed by the turn, which is the nearest quarter turn to the matrix's first column with the
+/// mirror taken out. A scale or an unusable matrix (all zeros, no turn and no mirror) doesn't
+/// stop the file playing.
+fn orientation(tkhd: &[u8]) -> Result<(u8, bool)> {
     let b = Be(tkhd, "tkhd");
     // Version 0 has 32-bit times, version 1 64-bit ones; then the track's layer, group and volume.
     let at = if b.bytes::<1>(0)?[0] == 1 { 52 } else { 40 };
     // The matrix (a b u c d v x y w) is 16.16 fixed point but for its last column; `x' = a x + c y`
     // and `y' = b x + d y` on screen coordinates, so a clockwise quarter turn is (0, 1, -1, 0).
-    let (a, bb) = (b.i32(at)?, b.i32(at + 4)?);
-    Ok(match (a.unsigned_abs() >= bb.unsigned_abs(), a > 0, bb > 0) {
+    let (a, bb, c, d) = (b.i32(at)?, b.i32(at + 4)?, b.i32(at + 12)?, b.i32(at + 16)?);
+    let mirror = i64::from(a) * i64::from(d) < i64::from(bb) * i64::from(c);
+    // `M = R H` with `H` mirroring x, so `R`'s first column is `M`'s negated.
+    let (a, bb) = if mirror { (a.saturating_neg(), bb.saturating_neg()) } else { (a, bb) };
+    let turns = match (a.unsigned_abs() >= bb.unsigned_abs(), a > 0, bb > 0) {
         _ if a == 0 && bb == 0 => 0,
         (true, true, _) => 0,
         (true, false, _) => 2,
         (false, _, true) => 1,
         (false, _, false) => 3,
-    })
+    };
+    Ok((turns, mirror))
 }
 
 /// The first sample entry of `stsd`: its codec, width and height.
@@ -479,7 +597,7 @@ pub(crate) mod build;
 
 #[cfg(test)]
 mod tests {
-    use super::build::{Build, matrix};
+    use super::build::{Build, Edit, matrix};
     use super::*;
 
     fn frames(n: u8) -> Vec<Vec<u8>> {
@@ -559,15 +677,23 @@ mod tests {
         assert_eq!(m.track.end, 400);
     }
 
+    fn orientation_of(m: &Movie) -> (u8, bool) {
+        (m.track.quarter_turns, m.track.mirror)
+    }
+
     #[test]
-    fn rotation_comes_from_the_matrix() {
+    fn rotation_and_mirror_come_from_the_matrix() {
         for turns in 0..4 {
-            for flip in [false, true] {
+            for mirror in [false, true] {
                 let mut b = Build::new(b"raw ", 64, 48, frames(1));
-                b.matrix = matrix(turns, flip);
-                assert_eq!(ok(open(&b, "turn")).track.quarter_turns, turns, "{turns} turns, flipped {flip}");
+                b.matrix = matrix(turns, mirror);
+                assert_eq!(orientation_of(&ok(open(&b, "turn"))), (turns, mirror), "{turns} turns, mirrored {mirror}");
             }
         }
+        // A vertical flip (y negated) is a mirror of x turned upside down.
+        let mut b = Build::new(b"raw ", 64, 48, frames(1));
+        b.matrix = [0x0001_0000, 0, 0, 0, -0x0001_0000, 0, 0, 0, 0x4000_0000];
+        assert_eq!(orientation_of(&ok(open(&b, "vflip"))), (2, true));
         // A matrix that isn't exactly a quarter turn still plays: its nearest quarter turn, and no
         // turn for one that says nothing.
         for (matrix, turns) in [
@@ -579,7 +705,7 @@ mod tests {
         ] {
             let mut b = Build::new(b"raw ", 64, 48, frames(1));
             b.matrix = matrix;
-            assert_eq!(ok(open(&b, "odd-matrix")).track.quarter_turns, turns, "{matrix:?}");
+            assert_eq!(orientation_of(&ok(open(&b, "odd-matrix"))), (turns, false), "{matrix:?}");
         }
     }
 
@@ -685,9 +811,13 @@ mod tests {
         let mut b = Build::new(b"raw ", 64, 48, frames(2));
         b.handler = *b"soun";
         assert!(invalid(&b, "audio").contains("no video track"));
-        let mut b = Build::new(b"raw ", 64, 48, frames(0));
-        b.fragmented = true;
-        assert!(invalid(&b, "fragmented").contains("fragmented"));
+        for n in [0, 2] {
+            // With no frames in the movie header or some: the fragments hold the rest.
+            let mut b = Build::new(b"raw ", 64, 48, frames(n));
+            b.fragmented = true;
+            let m = invalid(&b, "fragmented");
+            assert!(m.contains("fragmented") && m.contains("remux"), "{m}");
+        }
         assert!(invalid(&Build::new(b"raw ", 64, 48, frames(0)), "empty").contains("no frames"));
 
         // The media data cut short: the last frame lies past the end.
@@ -702,6 +832,83 @@ mod tests {
         // A missing file is an I/O error naming it.
         let err = Movie::open(Path::new("/nonexistent/clip.mp4")).err();
         assert!(matches!(&err, Some(Error::Io(m)) if m.contains("/nonexistent/clip.mp4")), "{err:?}");
+    }
+
+    #[test]
+    fn webm_matroska_and_avi_files_are_refused_by_name() {
+        let clip = Build::new(b"raw ", 64, 48, frames(1)).write("container");
+        let webm = [&[0x1a, 0x45, 0xdf, 0xa3][..], &[0x9f, 0x42, 0x86, 0x81, 0x01], b"webm"].concat();
+        let avi = [&b"RIFF"[..], &1000u32.to_le_bytes(), b"AVI LIST"].concat();
+        for (bytes, what) in [(webm, "WebM or Matroska"), (avi, "AVI")] {
+            std::fs::write(&clip.0, &bytes).unwrap_or_default();
+            let err = Movie::open(&clip.0).err();
+            assert!(
+                matches!(&err, Some(Error::Unsupported(m)) if m.contains(what) && m.contains("MP4, M4V and MOV") && m.contains(&clip.0.display().to_string())),
+                "{err:?}"
+            );
+        }
+        // A RIFF file that isn't AVI (a WAV) is just not a movie.
+        std::fs::write(&clip.0, [&b"RIFF"[..], &4u32.to_le_bytes(), b"WAVE"].concat()).unwrap_or_default();
+        assert!(matches!(Movie::open(&clip.0).err(), Some(Error::Invalid(m)) if m.contains("no movie header")));
+    }
+
+    /// Five 100-unit frames with the edit list `edits`.
+    fn edited(edits: Vec<Edit>) -> Build {
+        let mut b = Build::new(b"raw ", 64, 48, frames(5));
+        b.edits = Some(edits);
+        b
+    }
+
+    /// The (first shown, end) of a track and its frames' times.
+    fn span(m: &Movie) -> (i64, i64, Vec<i64>) {
+        (m.track.shown_from, m.track.end, pts(m))
+    }
+
+    #[test]
+    fn an_edit_list_picks_the_part_of_the_media_that_plays() {
+        // A trimmed clip: 200 units from media time 150. Frame 1 (100..200) shows at the start.
+        let m = ok(open(&edited(vec![Edit::new(200, 150)]), "trim"));
+        assert_eq!(span(&m), (-50, 200, vec![-150, -50, 50, 150, 250]));
+        // Version 1, in a movie time scale of its own: 120 units of 600 a second are 200 of 1000.
+        let mut b = edited(vec![Edit::new(120, 100)]);
+        (b.edits_v1, b.movie_timescale) = (true, Some(600));
+        assert_eq!(span(&ok(open(&b, "trim-v1"))), (0, 200, vec![-100, 0, 100, 200, 300]));
+        // Empty edits before it (a delay) are dropped; a length of 0 runs to the media's end.
+        let m = ok(open(&edited(vec![Edit::new(500, -1), Edit::new(0, 200)]), "delay"));
+        assert_eq!(span(&m), (0, 300, vec![-200, -100, 0, 100, 200]));
+        // Segments that follow on in the media are one.
+        let m = ok(open(&edited(vec![Edit::new(100, 100), Edit::new(200, 200)]), "joined"));
+        assert_eq!(span(&m), (0, 300, vec![-100, 0, 100, 200, 300]));
+        // A segment longer than the media ends with it.
+        assert_eq!(ok(open(&edited(vec![Edit::new(10_000, 0)]), "long")).track.end, 500);
+        // An edit list of empty edits only says nothing: the earliest frame is time 0.
+        assert_eq!(span(&ok(open(&edited(vec![Edit::new(100, -1)]), "empty-only"))), (0, 500, vec![0, 100, 200, 300, 400]));
+        // An edit starting before the first frame: it shows first, at its own time.
+        let mut b = edited(vec![Edit::new(0, 0)]);
+        b.composition = Some(vec![50; 5]);
+        assert_eq!(span(&ok(open(&b, "early"))), (0, 550, vec![50, 150, 250, 350, 450]));
+    }
+
+    #[test]
+    fn edit_lists_this_host_does_not_play_are_refused_by_what_they_do() {
+        let dwell = Edit { rate: 0, ..Edit::new(100, 100) };
+        let fast = Edit { rate: 0x0002_0000, ..Edit::new(100, 100) };
+        for (edits, what) in [
+            (vec![Edit::new(100, 300), Edit::new(100, 0)], "splices"),
+            (vec![dwell], "holds a frame"),
+            (vec![fast], "rate"),
+            (vec![Edit::new(100, 0), Edit::new(100, -1), Edit::new(100, 100)], "gap"),
+            (vec![Edit::new(100, -2)], "starts at -2"),
+        ] {
+            let err = open(&edited(edits), "edit-refused").err();
+            assert!(
+                matches!(&err, Some(Error::Unsupported(m)) if m.contains(what) && m.contains("edit list") && m.contains(".mp4")),
+                "{what}: {err:?}"
+            );
+        }
+        // An edit after the last frame leaves nothing to show.
+        let err = open(&edited(vec![Edit::new(100, 900)]), "edit-past").err();
+        assert!(matches!(&err, Some(Error::Invalid(m)) if m.contains("after the last frame")), "{err:?}");
     }
 
     /// The size of the `moov` box at the end of a file `Build` wrote.
@@ -748,5 +955,58 @@ mod tests {
         assert_eq!(boxes(&[0, 0, 0, 0]).map(|b| b.len()), Ok(0), "QuickTime's zero terminator");
         assert_eq!(boxes(&[&small[..], &[0; 4]].concat()).map(|b| b.len()), Ok(1), "after a box too");
         assert_eq!(boxes(&[&small[..], &[0; 20]].concat()).map(|b| b.len()), Ok(1), "and padding of any length");
+    }
+
+    fn wide(edits: Vec<Edit>, composition: Option<Vec<i32>>) -> Build {
+        let mut b = edited(edits);
+        b.edits_v1 = true;
+        b.composition = composition;
+        b
+    }
+
+    #[test]
+    fn crafted_edit_lists_and_offsets_fail_instead_of_overflowing() {
+        // media_time near i64::MAX with a negative ctts offset: refused before the subtraction.
+        for media_time in [i64::MAX, i64::MAX - 1, i64::MAX / 2, 1 << 62] {
+            let b = wide(vec![Edit::new(100, media_time)], Some(vec![-5; 5]));
+            let err = open(&b, "huge-media-time").err();
+            assert!(matches!(&err, Some(Error::Invalid(m)) if m.contains("after the last frame")), "{media_time}: {err:?}");
+        }
+        // A negative ctts offset alone shifts every frame; the edit still plays.
+        let m = ok(open(&wide(vec![Edit::new(0, 0)], Some(vec![-5; 5])), "negative-ctts"));
+        assert_eq!(pts(&m), vec![-5, 95, 195, 295, 395]);
+        // A huge segment_duration runs to the media's end, and doesn't overflow the join of segments.
+        let m = ok(open(&wide(vec![Edit::new(u64::MAX, 0)], None), "huge-duration"));
+        assert_eq!(m.track.end, 500);
+        let b = wide(vec![Edit::new(u64::MAX, 0), Edit::new(u64::MAX, i64::MAX)], None);
+        // The segments join (0 + i64::MAX) and the saturated length is cut to the media.
+        assert_eq!(ok(open(&b, "huge-join")).track.end, 500);
+        let b = wide(vec![Edit::new(u64::MAX, 100), Edit::new(u64::MAX, i64::MAX)], Some(vec![i32::MIN; 5]));
+        assert!(open(&b, "huge-both").is_err());
+    }
+
+    #[test]
+    fn random_edit_lists_and_offsets_never_panic() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let pick = |r: u64| match r % 5 {
+            0 => i64::MAX,
+            1 => i64::MIN,
+            2 => (r >> 8) as i64,
+            3 => ((r >> 8) % 1000) as i64,
+            _ => -(((r >> 8) % 1000) as i64),
+        };
+        for _ in 0..200 {
+            let edits = (0..=next() % 3).map(|_| Edit::new(next() >> (next() % 64), pick(next()))).collect();
+            let composition = (0..5).map(|_| pick(next()) as i32).collect();
+            let mut b = wide(edits, Some(composition));
+            b.edits_v1 = next() % 4 != 0;
+            let _ = open(&b, "fuzz");
+        }
     }
 }

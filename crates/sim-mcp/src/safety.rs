@@ -54,6 +54,7 @@ pub const CONFIRM: &[&str] = &[
     "cert_remove",
     "network_replay",
     "perf_record_delete",
+    "recording_delete",
     "perf_retention",
     "tooling_stage",
     "tooling_apply",
@@ -992,6 +993,16 @@ impl Guard {
                 self.permit(method, device, set)?;
             }
         }
+        // A recording is named by its id too, and judged by the device it records, which its manifest
+        // says. One that can't be read can't be checked, so the call is refused.
+        if self.policy.devices.is_some()
+            && matches!(method, "record_status" | "record_stop" | "record_mark" | "recording" | "recording_delete")
+            && let Some(id) = params.get("id").and_then(Value::as_str)
+        {
+            let manifest = self.inner.call("recording", &json!({"id": id}))?;
+            let device = manifest["device"]["id"].as_str().unwrap_or("");
+            self.permit(method, device, set)?;
+        }
         Ok(())
     }
 }
@@ -1011,6 +1022,11 @@ impl Backend for Guard {
                 "devices_usage" => {
                     if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
                         rows.retain(|r| self.visible(r, "id"));
+                    }
+                }
+                "recordings" => {
+                    if let Some(rows) = result.get_mut("recordings").and_then(Value::as_array_mut) {
+                        rows.retain(|r| self.visible(r, "device"));
                     }
                 }
                 // The farm's devices as `devices_usage`'s, and a queued boot only when the client

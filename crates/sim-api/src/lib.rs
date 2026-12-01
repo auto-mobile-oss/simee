@@ -60,6 +60,7 @@ mod park;
 mod perf;
 pub mod prefs;
 mod progress;
+mod record;
 mod schema;
 pub mod settle;
 mod shrink;
@@ -418,9 +419,11 @@ impl Threads {
     }
 }
 
-/// Stops every running stream, each sending its WHIP DELETE: call it before the process exits.
+/// Stops every running stream, each sending its WHIP DELETE, and every recording, finishing its
+/// files: call it before the process exits.
 pub fn stop_streams() {
     stream::stop_all();
+    record::stop_all();
 }
 
 /// How long a shutdown gives the calls in flight to finish, or to stop at a safe point, before it
@@ -513,6 +516,7 @@ fn shut_down(drain: Duration) {
         shutdown::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
     }
     stream::stop_all();
+    record::stop_all();
     shutdown::remove_sockets();
 }
 
@@ -569,6 +573,24 @@ static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn serving() -> bool {
     SERVING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether this process runs calls in process and outlives each one (an MCP server's backend),
+/// though it serves no socket: what one call holds for the next (a pinch held by `vision`, a
+/// pointer button held by `pointer`) means something here too. Set by [`set_long_lived`].
+static LONG_LIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says this process outlives each call it runs in process (an MCP server), so a held pinch or
+/// pointer button may wait for the next call, as on a server.
+pub fn set_long_lived() {
+    LONG_LIVED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether input one call holds (a pinch, a pointer button) can be let go by a later call: a
+/// server, or a long-lived in-process caller ([`set_long_lived`]).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn holds_across_calls() -> bool {
+    serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn bind(path: &Path) -> std::io::Result<Listener> {

@@ -39,6 +39,14 @@ test-group = 'compute'
 filter = 'package(simee-core) & (test(=body::tests::meshes_are_well_formed) | test(=contrast::tests::what_a_border_shadow_and_text_sweep_finds_is_what_the_text_says))'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# The Compose inspector agent's build test compiles the JVMTI agent for both ABIs with the host's
+# clang and lld, and under `cargo llvm-cov` on a loaded runner it passed the default profile's 30 s
+# (#1153): a minute before it counts as slow, like the others. Overrides in the default profile
+# apply to every profile.
+[[profile.default.overrides]]
+filter = 'package(simee-android) & test(=compose_inspector::tests::the_agent_builds_for_both_abis_where_the_host_has_the_tools)'
+slow-timeout = { period = "60s", terminate-after = 3 }
+
 [profile.ci]
 fail-fast = false
 retries = 1

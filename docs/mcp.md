@@ -151,7 +151,7 @@ crate:
   required, choices (`display?(main|carplay)`), ranges (`level(0-100)`), defaults
   (`settle_foreground?(true)`), which platform reads a parameter (`iOS: device_type`), and its unit
   from its name (`_ms` milliseconds, `_s` seconds, `_pct` percent; `x`/`y` device pixels on `tap`,
-  `swipe`, `touch`, `stylus` and `pointer`). Choices on an optional parameter have no default unless
+  `swipe`, `touch`, `stylus`, `pointer` and `vision`). Choices on an optional parameter have no default unless
   one is written: leaving `profile?(slim|automobile)` out applies none (a quoted single value,
   `kind?("x")`, is the one value an optional parameter takes, likewise with no default). A test
   checks every advertised `default` against what the dispatchers do without the key (the options
@@ -181,14 +181,14 @@ crate:
   things, change what the device trusts, write a file, or send the screen elsewhere), and so are
   `delete`, `erase`, `shutdown`, `rm`, `uninstall`, `terminate`, `clear_container`,
   `reset_keychain`, `cert_remove`, `write`, `defaults_write`, `prefs_write`, `prefs_delete`, `prefs_batch`,
-  `unlink`, `perf_baseline`, `perf_record_delete`, `perf_retention`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup` (`perf_retention`: a shorter retention deletes history). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
+  `unlink`, `perf_baseline`, `perf_record_delete`, `perf_retention`, `recording_delete`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup` (`perf_retention`: a shorter retention deletes history). (A test checks both ways: this list names every tool whose `destructiveHint` is true, and every tool it names has the hint.) A call's arguments can raise it: `network_flows` is read-only, but with
   `reveal: true` (decrypted bodies and credential headers as sent) it isn't, so a read-only client
   is refused it and any other confirms it, as `network_har` does with `bodies: true` or `reveal: true` ([mcp-safety.md](mcp-safety.md)). `openWorldHint` is true for `open_url` (the device may fetch the URL
   from anywhere) and `stream_start` (it publishes to a WHIP server you name), `tooling_check` (it fetches Google's SDK manifests), `tooling_stage` (it downloads Google's archives) and `tooling_apply` (it fetches the renderer's archive when named). A method nobody has classified gets the specification's defaults (writes, may
   destroy), not a claim of safety.
-- `processes`, `logs`, `connections` and `devices_usage` (its `devices`) page: with `limit` (1 to
-  1000) the result is a page, `{items, next_cursor, total}` (`devices_usage` keeps its shape, with
-  `devices` cut to the page and `next_cursor` and `total` beside it); pass `next_cursor` back as
+- `processes`, `logs`, `connections`, `devices_usage` (its `devices`) and `recordings` (its `recordings`) page: with `limit` (1 to
+  1000) the result is a page, `{items, next_cursor, total}` (`devices_usage` and `recordings` keep their shape, with
+  their list cut to the page and `next_cursor` and `total` beside it); pass `next_cursor` back as
   `cursor` for the next page, until it is `null`. The pages after the first come from a snapshot
   of the first call's list, kept 10 minutes (4 at most, and 32 MiB of JSON in all: the oldest go first, and a first page that holds the whole list keeps none), so a process list or a log window doesn't
   shift between pages. Without `limit` or `cursor` the result is the whole list, as before.
@@ -219,7 +219,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `core` (the default) | `devices`, `boot`, `shutdown`, `info`, `screen`, `screenshot`, `tap`, `swipe`, `type`, `key`, `button`, `rotate`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `logs`, `appearance`, `location`, `device_view` |
 | `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
 | `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
-| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `biometric`, `sensor`, `shake` |
+| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake` |
 | `observe` | `screen`, `screenshot`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `logs`, `ui_updates`, `device_view` |
 | `settings` | `appearance`, `location`, `status_bar`, `clear_status_bar`, `content_size`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms` |
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
@@ -231,14 +231,16 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
 | `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `tooling_inventory`, `tooling_check`, `tooling_policy`, `tooling_pin`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup` |
 | `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines` |
+| `record` | `record_start`, `record_stop`, `record_status`, `record_mark`, `recordings`, `recording`, `recording_delete` |
 | `all` | Every tool |
 
 ```json
 {"mcpServers": {"simee": {"command": "simee", "args": ["mcp"], "env": {"SIMEE_MCP_TOOLSETS": "core,debug,prefs"}}}}
 ```
 
-`type` pastes text the US keyboard lacks through the device's clipboard on Android, which then
-holds that text unless `restore_clipboard` is set (see `docs/api.md`).
+`type` pastes text the US keyboard lacks through the device's clipboard (emu's clipboard pipe and
+Ctrl+V on Android, the pasteboard and Cmd+V on iOS), which then holds that text unless
+`restore_clipboard` is set (see `docs/api.md`).
 
 Every method is in one group (`sim_api::catalog::group`, a test fails for one that isn't), and
 `core` is a list there too. `tools/list` holds what was picked; a call to a tool that isn't served
@@ -264,6 +266,7 @@ reverse):
 | `export`, `import` | Android, iOS (Android: an AVD's simee disks; iOS: a simulator's data directory, without its caches; `import` follows the bundle's platform) |
 | `car_start`, `car_stop` | Android (Android Auto: Google's Desktop Head Unit against the phone, then `display: "car"` on `screenshot`, `tap` and `swipe`, and `vehicle` for speed, gear, night and parking-brake; see [research/car-pairing.md](research/car-pairing.md)) |
 | `stream_start`, `stream_status`, `stream_stop`, `streams` | Android, iOS (macOS: VideoToolbox, both platforms; Linux: Android only, in a build with `--features openh264`) |
+| `record_start`, `record_stop`, `record_status`, `record_mark`, `recordings`, `recording`, `recording_delete` | Android, iOS (a recording of the screen: H.264 in 2 s fMP4 segments with a manifest, in a directory per recording under the performance store's; macOS: VideoToolbox, both platforms; Linux: Android only, in a build with `--features openh264`. It shares the device's one encode with a stream. `record_start` returns once the first segment's init is written and answers a `lease_token`: only `record_status` with it renews the lease, and a status by device or without the token never does. A recording lives in the process that started it, so over MCP it ends with the server or its lease; `recording_delete` always confirms. Not in `core`: add the `record` toolset. See [api.md](api.md#recordings-record_-recordings-recording-recording_delete)) |
 | `frames`, `frame_stats` | Android, iOS (`frames`: the host-side frame monitor, emu's on Android, the frame callback on iOS; `frame_stats`: Android's `dumpsys gfxinfo`, iOS unavailable until #676) |
 | `network_inspect`, `network_flows`, `network_har`, `network_replay` | Android, iOS (HTTPS inspection, in a default build (the `inspect` feature): the device trusts the host's simee CA while it is on; iOS through its keychain, Android through its system, APEX and user CA stores on a google_apis image (Chrome reads only the user store), or with `trust: "manual"` a CA the person installs on a Play Store image (refused without it; `trust: "manual"` is refused on an image with root), with the guest's HTTP proxy at the host. Android lists flows only while inspecting. `network_flows` redacts credential headers and leaves bodies out unless `reveal: true`, which a read-only client is refused and any other confirms; `network_inspect` and `network_replay` (it sends a captured request again through the device's proxy) always confirm; `network_har` writes a HAR 1.2 file, without bodies or credentials unless `bodies: true` or `reveal: true`, either of which confirms) |
 | `network_mock`, `network_mocks` | Android, iOS (mock rules in the inspecting proxy (#708): answer, delay or rewrite requests that match by method, host, path, query and headers, over HTTP/1.1 and HTTP/2; each flow a rule decided carries `mocked`. They act on what `network_inspect` decrypts or watches; `network_mock` is destructive, like `network_shape` (it changes what apps receive, and `body_file`s and a rules `file` are read from the host: regular files only, at most 16 MiB), and `network_mocks` reads ([api.md](api.md) "Mock rules")) |
@@ -277,8 +280,9 @@ reverse):
 | `erase`, `status_bar`, `clear_status_bar`, `increase_contrast`, `hardware_keyboard`, `memory_warning` | Android, iOS (Android: SystemUI's demo mode, settings and `am send-trim-memory` over adb; `erase` on the AVD's disks) |
 | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container` | Android, iOS (Android: in an app's container, through `run-as` for a debuggable app, root otherwise; `adb root` only with `root: true`, `pm clear` only with `pm_clear: true`) |
 | `push`, `notify`, `biometric` | Android, iOS (Android: an FCM message to the app's Firebase receiver, sent as root; an `am broadcast`; the fingerprint sensor through the console's `finger touch`. `reset_keychain` has no Android counterpart; see [android-notify-biometric.md](research/android-notify-biometric.md)) |
-| `wait_idle`, `appearance`, `privacy`, `content_size`, `dynamic_island`, `backlight`, `keyboard_language`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `logs`, `defaults_read`, `defaults_write`, `crash_reports`, `network_env`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `watch_gesture`, `remote_swipe`, `pointer`, `carplay` | iOS |
+| `wait_idle`, `appearance`, `privacy`, `content_size`, `dynamic_island`, `backlight`, `keyboard_language`, `ca_debug`, `ca_debug_state`, `reset_keychain`, `logs`, `defaults_read`, `defaults_write`, `crash_reports`, `network_env`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `carplay` | iOS |
 | `link`, `unlink`, `links`, `link_status` | Android, iOS (watch-phone: CoreSimulator's device pairs, iOS; headset-phone: on the host network on iOS, `net-forward` on Android; Wear OS watch-phone: `adb-forward`, saved in both AVDs and rebuilt on boot, see [design/device-links.md](design/device-links.md)) |
+| `boot` with `companions` | Android, iOS (also boots the devices it is linked to, the phone first, each as `boot`; the result's `companions` lists each with `booted` or its `error`, and a companion that fails doesn't fail the call; it is the same task as `boot`) |
 | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention` | Android, iOS (the performance store in `~/.simee/perf`, by device id: history outlives a device; `perf_record_open` opens the artifact on the host running the server; `perf_record_delete` and `perf_retention` always confirm, as `perf_retention` deletes what a shorter retention drops; see [research/perf-store.md](research/perf-store.md)) |
 | `perf_check`, `perf_baseline`, `perf_baselines` | Android, iOS (budgets and baselines over the same store, the same rules and verdicts on both platforms; a metric a platform doesn't record is `not_evaluated` with the reason; a failed check is kept as a `budget_breach` record; `perf_baseline` overwrites a baseline of the same name; see [api.md](api.md#budgets-and-regression-checks-perf_check) and [research/perf-budgets.md](research/perf-budgets.md)) |
 | `mem_leaks`, `mem_heap`, `mem_vmmap` | Android, iOS (iOS: the host's memory tools on one app. Android: libmemunreachable's scan, the class histogram of an `am dumpheap` hprof, and `/proc/<pid>/smaps` by kind of mapping, as root; see [api.md](api.md#memory-tools-mem_)) |
@@ -400,6 +404,7 @@ context.
 | --- | --- | --- | --- |
 | `boot-and-install` | `platform` (`ios` or `android`), `form_factor`, `app_path` | `devices`; if none, `form_factors`, `runtimes`, `device_types` (iOS), `create`; `boot` with `admission: "wait"`; `install`, `apps`, `launch`; `screenshot` | A booted device of that form factor running the app in front |
 | `reproduce-bug` | `device?`, `steps`, `capture` (`logs`, `recording` or `both`) | `devices` (no `device`); `screen`, `screenshot`; `logs` with `stream` (logs); `tap`, `swipe`, `type`, `key`, `button`, a `screenshot` after each step (recording); `logs`, `crash_reports` | Whether it reproduced, the steps as run, the screenshots and log lines |
+| `capture-bug` | `device?`, `steps` | `devices` (no `device`); `record_start`, `screenshot`, then `tap`, `swipe`, `type`, `key`, `button` with a `record_mark` on each step, `record_status` with the lease token to keep the recording alive, `record_stop`, `recording` | The recording's id and directory, whether it reproduced, the markers with their times, and the manifest's warnings (needs the `record` toolset, which the text says) |
 | `audit-contrast` | `device?`, `screen_description?` | `devices` (no `device`); `screenshot`, then `tap`, `swipe`, `button` to reach the screen (at the screenshot's upright pixels); `contrast_check` with `appearance: "both"` | Each finding with its element, box (upright pixels, as the screenshot), colours and ratio, worst first |
 | `find-slowness` | `device` | `host`, `devices_usage`, `processes`, then `mem_vmmap`, `mem_heap`, `mem_leaks` on the app's process | The cause with its numbers: the host, the device's share, or a process |
 | `across-form-factors` | `app_path`, `form_factors` (separated by commas) | `form_factors`, `devices`, `create`; `boot_many` with `admission: "wait"`; per device `install`, `apps`, `launch`, `screenshot`; `shutdown` when done | A screenshot per form factor with its layout problems |

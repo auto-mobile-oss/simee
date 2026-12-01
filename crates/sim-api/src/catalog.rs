@@ -74,6 +74,12 @@ pub fn effect(method: &str) -> Option<Effect> {
         "stream_start" => Danger,
         "stream_status" | "streams" => Read,
         "stream_stop" => Destroy,
+        // A recording writes files under the state directory and encodes the screen (#1040); stopping
+        // it twice changes nothing more; `recording` with `keep` sets a flag (`call_effect`).
+        "record_start" | "record_mark" => Act,
+        "record_stop" => Set,
+        "record_status" | "recordings" | "recording" => Read,
+        "recording_delete" => Destroy,
         // The performance store: reads, opening a record on the host, and deleting. Retention reads
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
         // deletes every record), so it is a deletion like `perf_record_delete`.
@@ -132,7 +138,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "phone_call" | "sms" | "shake" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url"
         | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr" | "touchpad"
-        | "stylus" | "pointer" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
+        | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
         // Runs programs, starts apps with an environment, replaces a network profile (inject "boot"
         // reboots the device), delivers a payload, writes a recording or a bundle to a path, drives
         // the console, signals a process. `notify` is here for Android, where it is an `am broadcast`
@@ -182,6 +188,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
         return Some(Effect::Read);
     }
+    // `recording` reads a manifest; with `keep` it pins or unpins the recording.
+    if method == "recording" && params.get("keep").is_some_and(|v| !v.is_null()) {
+        return Some(Effect::Set);
+    }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
@@ -228,10 +238,12 @@ pub enum Group {
     Host,
     /// Performance history: series, records and their retention.
     Perf,
+    /// Recording a device: takes, markers and the recordings on disk.
+    Record,
 }
 
 impl Group {
-    pub const ALL: [Group; 14] = [
+    pub const ALL: [Group; 15] = [
         Group::Lifecycle,
         Group::Apps,
         Group::Input,
@@ -246,6 +258,7 @@ impl Group {
         Group::Camera,
         Group::Host,
         Group::Perf,
+        Group::Record,
     ];
 
     /// The name a client picks it by.
@@ -265,6 +278,7 @@ impl Group {
             Group::Camera => "camera",
             Group::Host => "host",
             Group::Perf => "perf",
+            Group::Record => "record",
         }
     }
 
@@ -285,7 +299,7 @@ pub fn group(method: &str) -> Option<Group> {
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs" | "ui_updates" => Observe,
         "tap" | "swipe" | "touch" | "button" | "type" | "key" | "rotate" | "fold" | "xr" | "touchpad" | "stylus" | "rotary"
-        | "watch_gesture" | "remote_swipe" | "pointer" | "biometric" | "sensor" | "shake" => Input,
+        | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"
@@ -314,6 +328,7 @@ pub fn group(method: &str) -> Option<Group> {
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
         m if crate::perf::is_method(m) => Perf,
+        m if crate::record::is_method(m) => Record,
         _ => return None,
     })
 }

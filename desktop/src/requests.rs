@@ -32,6 +32,9 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+/// How far apart two readings of one socket's open time may be and still be that socket.
+const OPENED_TOLERANCE_MS: u64 = 5;
+
 use crate::debug::{DebugAction, Queue, act, bytes};
 use crate::icons;
 
@@ -161,6 +164,8 @@ pub struct Request {
     /// How inspection saw it (`decrypted`, `plain`, `pinned`, `passthrough`), and why.
     pub inspect: Option<String>,
     pub inspect_note: Option<String>,
+    /// The id of the mock rule that answered or changed it (`network_mock`, #708).
+    pub mocked: Option<String>,
     /// The bodies, once the row's selection loaded them.
     pub request_body: Option<Body>,
     pub response_body: Option<Body>,
@@ -372,6 +377,8 @@ pub struct Stream {
     pub replay: Option<Replay>,
     /// The proxy sequence number the next poll sends again.
     want_replay: Option<u64>,
+    /// The device's mock rules and their editor (#708).
+    pub mocks: crate::mocks::Mocks,
 }
 
 /// A Run of a captured request, shown under the original in its detail.
@@ -486,6 +493,7 @@ impl Stream {
         self.error = None;
         self.replay = None;
         self.want_replay = None;
+        self.mocks = crate::mocks::Mocks::default();
     }
 
     fn next(&mut self) -> u64 {
@@ -566,6 +574,7 @@ impl Stream {
                 ttfb_ms: f.ttfb_ms,
                 inspect: f.inspect.clone(),
                 inspect_note: f.inspect_note.clone(),
+                mocked: f.mocked.clone(),
                 request_body: None,
                 response_body: None,
                 bodies,
@@ -599,8 +608,9 @@ impl Stream {
                 && r.method == c.protocol
                 && r.local.as_deref() == Some(c.local.as_str())
                 && r.remote.as_deref() == Some(c.remote.as_str())
-                // The same ends opened again are another socket, when the device times them apart.
-                && r.opened_ms.zip(c.opened).is_none_or(|(a, b)| a == b)
+                // The same ends opened again are another socket, when the device times them apart
+                // by more than the rounding of two readings of one open time.
+                && r.opened_ms.zip(c.opened).is_none_or(|(a, b)| a.abs_diff(b) <= OPENED_TOLERANCE_MS)
         };
         for r in self.rows.iter_mut().filter(|r| r.source == Source::Socket && r.outcome == Outcome::Open) {
             if !live.iter().any(|c| same(r, c)) {
@@ -648,6 +658,7 @@ impl Stream {
                 ttfb_ms: None,
                 inspect: None,
                 inspect_note: None,
+                mocked: None,
                 request_body: None,
                 response_body: None,
                 bodies: Bodies::None,
@@ -958,6 +969,7 @@ pub fn outcome_color(r: &Request, t: Theme) -> Color {
 fn cells(r: &Request, utc_offset: i64, android: bool) -> [(String, Option<&'static str>); 10] {
     let gap = |g: Gap| (DASH.to_owned(), Some(g.why(r.source, android)));
     let status = match r.status {
+        Some(code) if r.mocked.is_some() => (format!("{code} mock"), Some("Answered or changed by a mock rule")),
         Some(code) => (code.to_string(), None),
         // The proxy says how it ended; a socket says it's open or closed.
         None => (r.outcome.label().to_owned(), Some(Gap::Status.why(r.source, android))),
@@ -1281,6 +1293,20 @@ pub fn har_saved(v: &Value) -> String {
 
 /// The Export button: the proxied requests as a HAR file (`network_har`, #710), without bodies or
 /// credentials, which stay in memory unless asked for from the API.
+/// The Mocks toggle beside the search: the section of mock rules under the toolbar, with how
+/// many there are in its tooltip.
+fn mocks_button<S: Streams>(st: &Stream, t: Theme) -> El {
+    let n = st.mocks.rules.len();
+    let help = match n {
+        0 => "Mock rules: list, add, edit and remove the rules that answer the device's requests".to_owned(),
+        n => format!("Mock rules ({n}): list, add, edit and remove the rules that answer the device's requests"),
+    };
+    crate::view::toggle_button("requests-mocks", &icons::PEN, "Mock rules", st.mocks.open, None, t)
+        .help(help)
+        .h(24.0)
+        .on_press(|s: &mut S| s.requests().mocks.toggle())
+}
+
 fn export_button<S: Streams>(t: Theme) -> El {
     crate::debug::icon_button("requests-export", &icons::EXPORT, "Export HAR", false, t, act::<S>(DebugAction::ExportHar)).help(
         "Save the proxied requests to a HAR file on the Desktop, which a browser's network panel opens. Credential headers read \
@@ -1307,7 +1333,6 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
         .single_line()
         .placeholder("Search host, app, method or status", t.text_secondary)
         .color(t.text)
-        .w_full()
         .px(8.0)
         .py(4.0)
         .radius(radius::SM)
@@ -1319,7 +1344,15 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
         .h_full()
         .gap(6.0)
         .child(note("requests-coverage", coverage(android), t).font(type_::LABEL))
-        .child(search)
+        .child(
+            row()
+                .key("requests-search-row")
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(search.grow(1.0).min_w(0.0))
+                .child(mocks_button::<S>(st, t)),
+        )
         .child(
             row()
                 .key("requests-toolbar")
@@ -1328,6 +1361,9 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
                 .child(filter_tabs::<S>(st, t).grow(1.0).min_w(0.0))
                 .child(export_button::<S>(t)),
         );
+    if st.mocks.open {
+        c = c.child(crate::mocks::view::<S>(&st.mocks, t));
+    }
     if let Some(e) = &st.error {
         return c.child(
             col()
@@ -1531,7 +1567,20 @@ fn detail<S: Streams>(
         }
         Err(why) => crate::view::toggle_button("detail-run", &icons::PLAY, "Run (replay)", false, Some(why), t),
     };
-    let tabs = row().key("detail-tabs").w_full().gap(4.0).child(list).child(run).child(
+    let mock = match replayable(r) {
+        Ok(_) => {
+            let id = r.id;
+            crate::view::toggle_button("detail-mock", &icons::PEN, "Mock", false, None, t)
+                .help("Make a mock rule that answers requests like this one with this response: status, headers, body and delay".to_owned())
+                .on_press(move |s: &mut S| {
+                    let st = s.requests();
+                    let row = st.rows.iter().find(|r| r.id == id).cloned();
+                    st.mocks.create(row.as_ref());
+                })
+        }
+        Err(why) => crate::view::toggle_button("detail-mock", &icons::PEN, "Mock", false, Some(why), t),
+    };
+    let tabs = row().key("detail-tabs").w_full().gap(4.0).child(list).child(run).child(mock).child(
         row()
             .key("detail-close")
             .role("button")
@@ -1554,6 +1603,7 @@ fn detail<S: Streams>(
                 .child(field("method", "Method", Some(r.method.clone()), "", t))
                 .child(field("status", "Status", status, why(Gap::Status), t))
                 .child(field("outcome", "Outcome", Some(r.outcome.label().to_owned()), "", t))
+                .child(field("mocked", "Mocked by", r.mocked.as_ref().map(|id| format!("rule {id}")), "No mock rule decided it", t))
                 .child(field("url", "URL", Some(r.url()), "", t))
                 .child(field("host", "Host", Some(r.host.clone()), "", t))
                 .child(field("path", "Path", r.path.clone(), why(Gap::Path), t))
@@ -1829,6 +1879,17 @@ mod tests {
         let (text, why) = cells(&udp.rows[0], 0, false)[5].clone();
         assert_eq!(text, DASH);
         assert!(why.is_some_and(|w| w.contains("UDP")));
+    }
+
+    #[test]
+    fn a_socket_whose_open_time_reads_a_millisecond_apart_stays_one_row() {
+        let open = |opened| Connection { opened, ..sock(7, "TCP", "1.2.3.4:443") };
+        let mut st = Stream::default();
+        st.merge_sockets(&[open(Some(4_000))], 10_000);
+        st.merge_sockets(&[open(Some(4_001))], 12_000);
+        st.merge_sockets(&[open(Some(3_999))], 14_000);
+        assert_eq!(st.rows.len(), 1);
+        assert_eq!(st.rows[0].outcome, Outcome::Open);
     }
 
     #[test]
@@ -2587,6 +2648,111 @@ mod tests {
             let id = rt.state.debug.requests.selected.expect("selected");
             rt.update(|s, _| s.debug.requests.run(id));
             assert_eq!(rt.state.debug.requests.take_replay_request(), None);
+        }
+
+        /// Mock (#708) on a decrypted request opens the editor filled from it: its method, host and
+        /// path (without the query), the status and headers it got, and its body.
+        #[test]
+        fn mock_fills_the_form_from_the_selected_request() {
+            let mut rt = runtime(crate::network_inspected_scene);
+            assert!(rt.find("mocks").is_none(), "closed until asked for");
+            press(&mut rt, "detail-mock");
+            let e = rt.state.debug.requests.mocks.editor.as_ref().expect("the form is open");
+            let rule = e.rule().expect("a rule");
+            assert_eq!(rule["match"]["path"], "/v1/feed", "the query is left out");
+            assert_eq!(rule["match"]["method"], "GET");
+            assert!(rule["match"]["host"].as_str().is_some_and(|h| !h.is_empty()));
+            assert_eq!(rule["respond"]["status"], 200);
+            assert!(rule["respond"]["body"].as_str().is_some_and(|b| b.contains("Ferry times")), "{rule}");
+            assert!(rt.find("mock-form").is_some() && rt.find("mock-field-status").is_some());
+            assert!(rt.state.debug.requests.mocks.take_list_request(), "opening lists the rules");
+        }
+
+        /// A tunnel can't be mocked from: Mock stays dimmed and says why.
+        #[test]
+        fn mock_stays_dimmed_for_what_wasnt_decrypted() {
+            let mut rt = runtime(crate::network_scene);
+            assert!(help(&rt, "detail-mock").is_some_and(|h| h.contains("Not decrypted")));
+            press(&mut rt, "detail-mock");
+            assert!(rt.state.debug.requests.mocks.editor.is_none());
+        }
+
+        /// Save and Remove change what the device's apps are answered, so each asks first: Cancel
+        /// sets nothing, Yes queues the whole list for `network_mock`.
+        #[test]
+        fn saving_and_removing_a_rule_ask_first() {
+            use crate::debug::DebugAction::MockSet;
+            let mut rt = runtime(crate::network_inspected_scene);
+            let existing = serde_json::json!({"id": "old", "match": {"host": "x.com"}, "respond": {"status": 404}});
+            rt.update(|s, _| s.debug.requests.mocks.listed(&serde_json::json!({"rules": [existing.clone()]})));
+            press(&mut rt, "detail-mock");
+            rt.poll = None;
+            press(&mut rt, "mock-save");
+            assert!(rt.find("tool-confirm-sheet").is_some(), "asked");
+            assert!(rt.state.actions.is_empty() && rt.state.debug.requests.mocks.take_set_request().is_none());
+            press(&mut rt, "tool-confirm-cancel");
+            assert!(rt.state.actions.is_empty());
+            press(&mut rt, "mock-save");
+            press(&mut rt, "tool-confirm-yes");
+            let [crate::Action::Debug(MockSet(rules))] = rt.state.actions.as_slice() else { panic!("{:?}", rt.state.actions) };
+            assert_eq!((rules.len(), rules[0]["id"].as_str()), (2, Some("old")), "the new rule joins the list");
+            assert_eq!(rules[1]["match"]["path"], "/v1/feed");
+            // Remove asks the same way and sends the list without the rule.
+            rt.state.actions.clear();
+            rt.update(|s, _| s.debug.requests.mocks.editor = None);
+            settle(&mut rt);
+            press(&mut rt, "mock-remove-0");
+            assert!(rt.find("tool-confirm-sheet").is_some() && rt.state.actions.is_empty());
+            press(&mut rt, "tool-confirm-yes");
+            assert_eq!(rt.state.actions, [crate::Action::Debug(MockSet(vec![]))]);
+        }
+
+        /// A bad form says why and asks nothing.
+        #[test]
+        fn a_bad_form_says_why_and_asks_nothing() {
+            let mut rt = runtime(crate::network_inspected_scene);
+            press(&mut rt, "detail-mock");
+            rt.update(|s, _| {
+                if let Some(e) = s.debug.requests.mocks.editor.as_mut() {
+                    e.status = rune::TextEdit::new("700");
+                }
+            });
+            settle(&mut rt);
+            press(&mut rt, "mock-save");
+            assert!(rt.find("tool-confirm-sheet").is_none() && rt.find("mock-form-error").is_some());
+        }
+
+        /// A rule listed is shown with Edit and Remove, a flow a rule decided says which, and Edit
+        /// opens the form on that rule.
+        #[test]
+        fn rules_and_mocked_responses_are_shown() {
+            let mut rt = runtime(crate::network_inspected_scene);
+            rt.update(|s, _| {
+                s.debug.requests.mocks.open = true;
+                s.debug.requests.mocks.listed(&serde_json::json!({
+                    "rules": [{"id": "slow", "match": {"host": "a.com"}, "respond": {"status": 503}, "delay_ms": 40}],
+                }));
+                let id = s.debug.requests.selected.expect("selected");
+                if let Some(r) = s.debug.requests.rows.iter_mut().find(|r| r.id == id) {
+                    r.mocked = Some("slow".into());
+                }
+            });
+            settle(&mut rt);
+            let text_of =
+                |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text);
+            assert!(rt.find("mock-rule-0").is_some() && rt.find("mock-edit-0").is_some() && rt.find("mock-remove-0").is_some());
+            assert!(rt.find("requests-mocks").is_some());
+            rt.update(|s, _| s.debug.requests.selected = None);
+            rt.update(|s, _| {
+                let id = s.debug.requests.rows.iter().find(|r| r.mocked.is_some()).expect("mocked").id;
+                s.debug.requests.select(id);
+                s.debug.requests.detail = crate::requests::Detail::Overview;
+            });
+            settle(&mut rt);
+            assert_eq!(text_of(&rt, "detail-mocked").as_deref(), Some("rule slow"));
+            press(&mut rt, "mock-edit-0");
+            let e = rt.state.debug.requests.mocks.editor.as_ref().expect("form");
+            assert_eq!((e.id.text.as_str(), e.status.text.as_str(), e.delay.text.as_str()), ("slow", "503", "40"));
         }
 
         /// Nothing captured yet, and a listing that failed: each says so, the failure with Retry.

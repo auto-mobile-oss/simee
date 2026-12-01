@@ -9,7 +9,7 @@
 //! - **Capture runs only while the pane is visible:** [`Model::set_visible`] is the one thing
 //!   that starts and stops the previews' captures, and [`crate::debug::Debug::camera_tick`] calls
 //!   it on every poll with whether the pane is the one on screen in a visible window with a
-//!   device running. Another pane, a closed sidebar, the resource panel in its place, a hidden
+//!   device running. Another pane, a closed sidebar, a hidden
 //!   or minimised window or no device releases every camera.
 //! - The catalog is `camera_sources` (the host's cameras, virtual ones badged, and the synthetic
 //!   kinds that need no argument), shown as thumbnails. The links are `camera_links` for the
@@ -1503,7 +1503,7 @@ mod tests {
             (reg.id, reg.name, reg.pane) == ("camera", "Camera", PaneId::Camera) && reg.popout.is_some(),
             "one row, with its pop-out body"
         );
-        assert!(std::ptr::eq(reg, &PANES[PaneId::ALL.len() - 1]), "the last row");
+        assert!(std::ptr::eq(reg, &PANES[PaneId::Camera as usize]), "its row");
         assert_eq!(PaneId::Camera.digit(), None, "the tenth pane has no digit chord");
         let rt = runtime(scene);
         assert!(rt.find("sidebar-tab-camera").is_some(), "its tab is on the bar (selected, so it is named)");

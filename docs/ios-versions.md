@@ -67,9 +67,16 @@ things in the runtime:
   calls it; the runtime's CarKit lacks it). That is an Apple bug. `carplay on` builds a small
   shim (`crates/sim-api/native/carplay_shim.c`, with the simulator SDK, cached like the network
   shaper), puts it in the device launchd's `DYLD_INSERT_LIBRARIES` (another inserted library
-  stays) and restarts `com.apple.CarPlayApp`; the shim adds the method, returning 0, only in
+  stays) and stops a `com.apple.CarPlayApp` running without it; the shim adds the method, returning 0, only in
   CarPlayApp and only where the class lacks it, so a fixed runtime is untouched. `carplay off`
   takes it out of launchd's environment.
+- CarPlayApp keeps running after the display detaches and `enableCarPlay:NO` (in either order),
+  and ignores SIGTERM (still running 30 s after one). launchd's own stop, at the next
+  `kickstart -k` or the device's shutdown, kills it after the job's 3 s exit timeout, and the host
+  writes a CarPlay crash report (`XPC_EXIT_REASON_SIGTERM_TIMEOUT`). A SIGKILL sent with
+  `launchctl kill` writes none, so `carplay off` ends with one, and `carplay on` stops a
+  CarPlayApp running without the shim the same way, for the attach to launch it with the shim
+  (#1084).
 
 The experiment behind it (2026-11-30, Xcode 27.2, iOS 27.2 24B8117, iPhone 17, headless):
 
@@ -118,9 +125,11 @@ The iPhone Duo (`iPhone19,4`) is iOS's foldable: simee lists it as `form_factor:
 sub-platform `ios` ([form-factors.md](form-factors.md)). It has two built-in screens: the outer one (`LCD`, 1398×2034, the
 device type's main screen) and the inner one (`LCD-1`, 2007×2853, a landscape panel its
 framebuffer holds a quarter turn from upright). SpringBoard shows the device on one at a time and
-leaves the other black. Neither Xcode 26.6's Simulator.app nor Xcode 27.2 (whose DeviceHub replaces
-it) has a fold control, and the simulator has no hinge sensor: the guest boots closed, on the outer
-screen.
+leaves the other black. Xcode 26.6's Simulator.app has no fold control, and the simulator has no
+hinge sensor: the guest boots closed, on the outer screen. The `iOS-27-2-iPhone19-4` runtime does
+take a continuous hinge angle through `locationd`'s device-state relay, the route Xcode 27.2's
+hinge slider uses ([the spike](research/duo-continuous-hinge.md); simee has a prototype, not yet
+an API).
 
 - **Fold and unfold.** SpringBoard's display tool service (`SBSDisplayToolService`, which its
   internal `suiatool display swap` drives) sweeps a synthetic hinge to a position and moves the

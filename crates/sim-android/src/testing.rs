@@ -548,6 +548,25 @@ pub struct FakeAdb {
 }
 
 impl FakeAdb {
+    /// A closure that holds once a call starting with (`prefix`) or holding (`!prefix`) `needle`
+    /// has been made since now, reading the log afresh each time: a trigger for
+    /// [`crate::clock::jump_when`]. Calls made before don't count: a deadline starts on a clock
+    /// that hasn't jumped.
+    pub fn has_call(&self, needle: &'static str, prefix: bool) -> impl Fn() -> bool + 'static {
+        let log = self.log.clone();
+        let count = move || {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            text.lines()
+                .filter(|l| {
+                    let call = l.split_once(' ').and_then(|(_, rest)| rest.split_once(' ')).map_or(*l, |(_, r)| r);
+                    if prefix { call.starts_with(needle) } else { call.contains(needle) }
+                })
+                .count()
+        };
+        let before = count();
+        move || count() > before
+    }
+
     /// Android Auto on the phone at `version` (`None`: not installed), as `dumpsys package` says.
     pub fn android_auto(&self, version: Option<&str>) {
         let flag = self.log.with_file_name("gearhead");

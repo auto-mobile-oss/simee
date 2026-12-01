@@ -111,6 +111,8 @@ struct Item {
     period: Duration,
     due: Instant,
     seen: Option<Option<u64>>,
+    /// A network feed's newest `seq` seen; `None` until read, and again while it can't be.
+    cursor: Option<u64>,
 }
 
 /// What is watched and when each is next read, apart from any thread or clock: the schedule is
@@ -149,7 +151,7 @@ impl Schedule {
                 continue;
             }
             let period = key.as_deref().map_or(self.pace.state, |u| self.pace.of(u));
-            self.items.push(Item { uri: key, names, period, due: now, seen: None });
+            self.items.push(Item { uri: key, names, period, due: now, seen: None, cursor: None });
         }
     }
 
@@ -163,11 +165,27 @@ impl Schedule {
     pub fn step(&mut self, clock: &dyn Fn() -> Instant, backend: &dyn Backend, emit: &mut dyn FnMut(&str, Value)) {
         let now = clock();
         for item in self.items.iter_mut().filter(|item| item.due <= now) {
-            let print = match &item.uri {
-                Some(uri) => resources::fingerprint(backend, uri),
-                None => list_fingerprint(backend),
+            let feed = item.uri.as_deref().and_then(|uri| match resources::parse(uri) {
+                Some(Target::Network(device)) => Some(device),
+                _ => None,
+            });
+            let changed = if let Some(device) = feed {
+                // Only a request logged after the last one seen is a change: inspection turning on
+                // or off, and the log aging, say nothing. Unreadable drops the cursor, so the
+                // log read when it comes back is a new baseline.
+                let polled = resources::network_poll(backend, &device, item.cursor);
+                item.cursor = polled.map(|(cursor, _)| cursor);
+                polled.is_some_and(|(_, newer)| newer)
+            } else {
+                let print = match &item.uri {
+                    Some(uri) => resources::fingerprint(backend, uri),
+                    None => list_fingerprint(backend),
+                };
+                let changed = item.seen.is_some_and(|before| before != print);
+                item.seen = Some(print);
+                changed
             };
-            if item.seen.is_some_and(|before| before != print) {
+            if changed {
                 if item.uri.is_none() {
                     emit("notifications/resources/list_changed", json!({}));
                 }
@@ -175,7 +193,6 @@ impl Schedule {
                     emit("notifications/resources/updated", json!({"uri": name}));
                 }
             }
-            item.seen = Some(print);
             item.due = clock() + item.period;
         }
     }
@@ -377,6 +394,27 @@ mod tests {
         });
         assert_eq!(run.updates(NETWORK), [1000]);
         assert_eq!(fake.called("network_flows").len(), 4, "once a second");
+    }
+
+    #[test]
+    fn inspection_turning_on_or_off_is_no_notification_and_a_tick_asks_only_for_newer_flows() {
+        let fake = Fake::with_devices();
+        fake.answer("network_flows", Err("no shaping proxy for this device".into()));
+        let mut run = Stepped::new(Pace::default(), spec(&[NETWORK], false));
+        run.run(&fake, 6000, |t| match t {
+            // On with two flows already logged, off again, then on with one more than before.
+            1500 => fake.answer("network_flows", Ok(json!([{"seq": 1}, {"seq": 2}]))),
+            2500 => fake.answer("network_flows", Err("no shaping proxy for this device".into())),
+            3500 => fake.answer("network_flows", Ok(json!([{"seq": 1}, {"seq": 2}, {"seq": 3}]))),
+            // A flow logged while it is watched is announced.
+            4500 => fake.answer("network_flows", Ok(json!([{"seq": 4}]))),
+            _ => {}
+        });
+        assert_eq!(run.updates(NETWORK), [5000]);
+        // The first read of a feed takes the whole log; a read after it asks past the last `seq` seen.
+        let calls = fake.called("network_flows");
+        assert!(calls[0].get("since").is_none(), "{calls:?}");
+        assert_eq!(calls.last().expect("a read")["since"], 4);
     }
 
     #[test]

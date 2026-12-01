@@ -1,7 +1,7 @@
 //! The window's side panes: the device list on the left and the platform panel (the inspector)
 //! on the right. Each has a drag handle on its inner edge (double-click puts the default width
 //! back) and shows and hides from its toggle ([`pane_toggle`]), the View menu (macOS) or a
-//! shortcut: ⌘⌥S the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it. The inspector is
+//! shortcut: ⌘⌥S the sidebar, ⌘⌥I the inspector, ⌘⌥R the sidebar's resource mode. The inspector is
 //! the right sidebar's pane host ([`crate::sidebar`], #662). Their widths and visibility, the
 //! selected device and pane, and the window's frame persist through [`crate::settings`].
 //!
@@ -236,7 +236,7 @@ impl Cause {
     }
 }
 
-/// What changed: a pane, or the panel's mode (the resource panel in place of the sidebar's panes).
+/// What changed: a pane, or the device list's mode (resource mode, #701).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Sidebar,
@@ -249,7 +249,7 @@ impl Target {
         match self {
             Target::Sidebar => "device list",
             Target::Inspector => "panel",
-            Target::Resources => "resource panel",
+            Target::Resources => "resource mode",
         }
     }
 }
@@ -452,7 +452,9 @@ pub fn layout(s: &State, t: Theme, leading: f32, reduce_motion: bool, sidebar: E
     root = root.child(stage.key("stage").h_full());
     if shown(s, Side::Inspector) {
         let w = shown_width(s, Side::Inspector);
-        let panel = crate::resources::inspector(s, t, platform);
+        // The panel runs to the window's top edge, its toggle at the top-right over its first
+        // [`TITLE_H`] points (#601).
+        let panel = platform.pt(TITLE_H).child(inspector_bar().pin(Some(0.0), Some(0.0), Some(0.0), None));
         let pane = panel.w(w).min_w(w).child(handle(Side::Inspector, t).pin(Some(-HANDLE / 2.0), Some(0.0), None, Some(0.0)));
         root = root.child(motion(pane, Edge::Trailing));
     }
@@ -644,7 +646,7 @@ pub fn set(s: &mut State, target: Target, visible: bool, cause: Cause) -> bool {
     let field = match target {
         Target::Sidebar => &mut c.sidebar.visible,
         Target::Inspector => &mut c.inspector.visible,
-        // In the sidebar's place, as before #603 (#641).
+        // A mode of the device list (#701).
         Target::Resources => &mut c.resources.visible,
     };
     if *field == visible {
@@ -674,7 +676,7 @@ pub fn show(s: &mut State, side: Side, cause: Cause) {
     }
 }
 
-/// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the resource panel in it, ⌘⌥F the
+/// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the sidebar's resource mode, ⌘⌥F the
 /// framerate HUD; ⌘⌥L and ⌘⌥N pick the sidebar's Logs and Network panes.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = ViewItem::for_key(k) else { return false };
@@ -690,7 +692,7 @@ pub enum ViewItem {
     Sidebar,
     /// ⌘⌥I.
     Inspector,
-    /// ⌘⌥R: the resource panel, in the sidebar's place.
+    /// ⌘⌥R: resource mode, in the device list (#701).
     Resources,
     /// ⌘⌥L, ⌘⌥N: the sidebar's Logs and Network panes (#662).
     Data(PaneId),
@@ -744,13 +746,13 @@ impl ViewItem {
         }
     }
 
-    /// Whether what it shows is on screen: a pane shown, the resource panel in the sidebar's
-    /// place, a sidebar pane on screen.
+    /// Whether what it shows is on screen: a pane shown, resource mode in a shown device list, a
+    /// sidebar pane on screen.
     pub fn on(self, s: &State) -> bool {
         match self {
             ViewItem::Sidebar => shown(s, Side::Sidebar),
             ViewItem::Inspector => shown(s, Side::Inspector),
-            ViewItem::Resources => shown(s, Side::Inspector) && s.prefs.current.resources.visible,
+            ViewItem::Resources => shown(s, Side::Sidebar) && s.prefs.current.resources.visible,
             ViewItem::Data(v) => crate::sidebar::on_screen(s) == Some(v),
             ViewItem::FrameRate => s.prefs.current.frame_rate,
         }
@@ -1259,25 +1261,22 @@ mod tests {
             rt.update(move |s, tx| item.pick(s, tx));
         }
         settle(&mut rt);
-        assert!(target(&rt, "device-list").is_none(), "Hide Device List");
-        // Hide Panel, then Resources: the resource panel, with its sidebar shown again (#641).
-        assert!(target(&rt, "resources-panel").is_some());
-        assert_eq!(titles(&rt)[..3], ["Show Device List", "Hide Panel", "Resources"]);
+        // Hide Device List, then Resources: resource mode, with its list shown again (#701).
+        assert!(target(&rt, "device-list").is_some() && target(&rt, "resources-host").is_some());
+        assert!(target(&rt, "pane-host").is_none(), "Hide Panel");
+        assert_eq!(titles(&rt)[..3], ["Hide Device List", "Show Panel", "Resources"]);
         assert!(ViewItem::Resources.on(&rt.state));
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Menu), "{:?}", rt.state.panes.changes);
-        // Logs' item selects the sidebar's Logs pane, which takes the resource panel's place.
+        // Logs' item selects the sidebar's Logs pane; resource mode, in the list, stays.
         rt.update(|s, tx| ViewItem::Data(PaneId::Logs).pick(s, tx));
         settle(&mut rt);
-        assert!(ViewItem::Data(PaneId::Logs).on(&rt.state) && !ViewItem::Resources.on(&rt.state));
-        assert!(target(&rt, "resources-panel").is_none() && target(&rt, "pane-host").is_some());
+        assert!(ViewItem::Data(PaneId::Logs).on(&rt.state) && ViewItem::Resources.on(&rt.state));
+        assert!(target(&rt, "resources-host").is_some() && target(&rt, "pane-host").is_some());
         assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs);
         rt.update(|s, tx| ViewItem::Resources.pick(s, tx));
         settle(&mut rt);
-        assert!(ViewItem::Resources.on(&rt.state) && target(&rt, "resources-panel").is_some());
-        rt.update(|s, tx| ViewItem::Resources.pick(s, tx));
-        settle(&mut rt);
-        assert!(target(&rt, "resources-panel").is_none() && target(&rt, "pane-host").is_some(), "back to the sidebar's panes");
-        assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs, "on the pane it was on");
+        assert!(!ViewItem::Resources.on(&rt.state) && target(&rt, "resources-host").is_none(), "the plain list");
+        assert!(target(&rt, "pane-host").is_some() && crate::sidebar::selected(&rt.state) == PaneId::Logs, "the panel as it was");
         assert_eq!(
             ViewItem::ALL.map(ViewItem::id),
             ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate"]
@@ -1641,21 +1640,21 @@ mod tests {
         }
     }
 
-    /// #602, #641: the Resources toggle at the bottom of the list opens the resource view in the
-    /// panel (showing the panel if it was closed), never in the canvas, and closes it, pressed
-    /// while it shows.
+    /// #602, #701: the Resources toggle at the bottom of the list turns the list into resource
+    /// mode, never the canvas or the right panel (which stays closed), and back, pressed while
+    /// the mode is on.
     #[test]
     fn the_resources_toggle_opens_and_closes_the_resource_view() {
         let mut rt = mac_runtime(inspector_hidden_scene, (1240.0, 870.0));
         let pressed = |rt: &Runtime<State>| info(rt, "resources-toggle").fill.a > 0.0;
-        assert!(!pressed(&rt) && rt.find("resources-panel").is_none());
+        assert!(!pressed(&rt) && rt.find("resources-host").is_none());
         press(&mut rt, "resources-toggle");
-        assert!(rt.find("resources-panel").is_some() && shown(&rt.state, Side::Inspector), "the panel opens with it");
-        let (stage, panel) = (info(&rt, "stage").rect, info(&rt, "resources-panel").rect);
-        assert!(panel[0] >= stage[0] + stage[2] - 0.5, "beside the canvas, never in it: {panel:?} {stage:?}");
+        assert!(rt.find("resources-host").is_some() && !shown(&rt.state, Side::Inspector), "in the list; the panel stays closed");
+        let (stage, host, list) = (info(&rt, "stage").rect, info(&rt, "resources-host").rect, info(&rt, "sidebar").rect);
+        assert!(host[0] + host[2] <= stage[0] + 0.5 && host[0] >= list[0], "in the left pane, never the canvas: {host:?} {stage:?}");
         assert!(pressed(&rt), "pressed while it shows");
         press(&mut rt, "resources-toggle");
-        assert!(rt.find("resources-panel").is_none() && rt.find("pane-host").is_some(), "the sidebar's panes are back");
+        assert!(rt.find("resources-host").is_none() && rt.find("device-list").is_some(), "the plain list is back");
         assert!(!pressed(&rt));
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Button));
         assert!(rt.find("resources-button").is_none(), "no gauge button left in the panel");
@@ -1954,30 +1953,19 @@ mod tests {
     }
 
     /// #846: every way to show a hidden pane slides it with the stage, not only the toggles and
-    /// ⌘⌥S/⌘⌥I: ⌘⌥L and ⌘⌥N, the list's Resources item, the admission sheet's "why", the
-    /// palette, and a queued `Action::Pane`.
+    /// ⌘⌥S/⌘⌥I: ⌘⌥L and ⌘⌥N, the palette, and a queued `Action::Pane`. (The list's Resources
+    /// item and the admission sheet's "why" open resource mode in the list, not this panel: #701.)
     #[test]
     fn every_way_to_show_a_pane_slides_it() {
         fn hidden(s: &mut State) {
             crate::demo(s);
             s.prefs.current.inspector.visible = false;
         }
-        fn admission_hidden(s: &mut State) {
-            crate::admission::scene(s);
-            s.prefs.current.inspector.visible = false;
-        }
-        fn press(rt: &mut Runtime<State>, key: &str) {
-            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
-        }
         type Act = fn(&mut Runtime<State>);
         type Scene = fn(&mut State);
-        let ways: [(&str, Scene, bool, Act); 6] = [
+        let ways: [(&str, Scene, bool, Act); 4] = [
             ("⌘⌥L", hidden, true, |rt| rt.key(cmd_alt('l'))),
             ("⌘⌥N", hidden, true, |rt| rt.key(cmd_alt('n'))),
-            ("the Resources item", hidden, true, |rt| press(rt, "resources-toggle")),
-            ("the admission sheet's why", admission_hidden, false, |rt| press(rt, "admission-why")),
             ("the palette", hidden, true, |rt| {
                 rt.key(KeyEvent { key: Key::Command('p'), mods: Mods { cmd: true, shift: true, ..Mods::default() } });
                 settle(rt);

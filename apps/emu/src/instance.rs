@@ -603,20 +603,26 @@ pub const LOGCAT_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_mi
 #[cfg_attr(not(boots), allow(dead_code))]
 pub fn flush_output(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool) {
     use std::io::Write as _;
-    flush_output_with(logcat, forced, || {
+    flush_output_with(logcat, forced, LOGCAT_DRAIN_LIMIT, || {
         let _ = std::io::stdout().flush();
     });
 }
 
-/// [`flush_output`] with the stdout flush injected, so a test can see whether it was asked for.
-fn flush_output_with(logcat: Option<&emu_vmm::virtio::console::Spool>, forced: bool, flush_stdout: impl FnOnce()) {
+/// [`flush_output`] with the drain bound and the stdout flush injected, so a test can see whether
+/// the flush was asked for, and wait out a host too loaded to run the writer within the real bound.
+fn flush_output_with(
+    logcat: Option<&emu_vmm::virtio::console::Spool>,
+    forced: bool,
+    bound: std::time::Duration,
+    flush_stdout: impl FnOnce(),
+) {
     use std::io::Write as _;
-    if logcat.is_none_or(|spool| spool.drain(LOGCAT_DRAIN_LIMIT)) {
+    if logcat.is_none_or(|spool| spool.drain(bound)) {
         if !forced {
             flush_stdout();
         }
     } else {
-        eprintln!("emu: logcat's output was still behind after {} ms; its queued tail is lost", LOGCAT_DRAIN_LIMIT.as_millis());
+        eprintln!("emu: logcat's output was still behind after {} ms; its queued tail is lost", bound.as_millis());
     }
     let _ = std::io::stderr().flush();
 }
@@ -864,6 +870,14 @@ impl BootPlan {
             // 02:<prefix>:00:00:00, and stock's prefix is the console port (the instance sets it).
             bc.set("androidboot.qemu.virtiowifi", "1");
             plan.boot_props.push((WIFI_MAC_PREFIX.to_string(), opts.port.unwrap_or(5554).to_string()));
+        }
+        if plan.dual_mode_mouse {
+            // Stock 37.2.13 gives an XR headset both (`getprop` on a stock-booted google-xr
+            // API 34 AVD). Without the driver flag the guest's compositor takes the mouse's
+            // absolute moves as relative motion: the cursor travels about a quarter of the way to
+            // each `xr pointer` target, and clicks land near the middle of the view (#1137).
+            bc.set("androidboot.qemu.dual_mode_mouse_driver", "1");
+            bc.set("androidboot.qemu.dual_mode_mouse_hide_guest_cursor", "1");
         }
         if takes_bootconfig(avd) {
             plan.bootconfig = bc;
@@ -1833,6 +1847,17 @@ mod tests {
         assert!(glasses.contains("virtio-input: touchpad") && !glasses.contains("dual-mode mouse"), "{glasses}");
         assert!(plan(&s, "car").devices().contains(&"qemud:car (vehicle HAL)"));
         assert!(plan(&s, "headset").devices().contains(&"qemud:xr_service"));
+
+        // Stock's bootconfig for the dual-mode mouse: the guest positions its cursor absolutely
+        // only with the driver flag (#1137). Devices without the mouse don't get it.
+        let mouse = |n: &str| {
+            let p = plan(&s, n);
+            ["androidboot.qemu.dual_mode_mouse_driver", "androidboot.qemu.dual_mode_mouse_hide_guest_cursor"]
+                .map(|k| p.bootconfig.get(k).map(str::to_owned))
+        };
+        assert_eq!(mouse("headset"), [Some("1".to_owned()), Some("1".to_owned())]);
+        assert_eq!(mouse("glasses"), [None, None], "a touchpad, no mouse");
+        assert_eq!(mouse("phone"), [None, None]);
     }
 
     #[test]
@@ -1973,7 +1998,9 @@ mod tests {
             spool.send(line.as_bytes());
             want.push_str(&line);
         }
-        flush_output(Some(&spool), false);
+        // The writer runs at utility priority: on a loaded host it can take longer than the real
+        // bound to get a turn, so wait for it as long as it needs, not the exit's 500 ms.
+        flush_output_with(Some(&spool), false, std::time::Duration::from_secs(120), || {});
         assert_eq!(spool.dropped(), 0);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1986,7 +2013,7 @@ mod tests {
         let mut asked = Vec::new();
         for forced in [true, false] {
             let mut flushed = false;
-            flush_output_with(None, forced, || flushed = true);
+            flush_output_with(None, forced, LOGCAT_DRAIN_LIMIT, || flushed = true);
             asked.push(flushed);
         }
         assert_eq!(asked, [false, true], "forced, then orderly");

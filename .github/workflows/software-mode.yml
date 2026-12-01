@@ -43,6 +43,7 @@ on:
       - "crates/sim-debug/**"
       - "crates/sim-encode/**"
       - "crates/sim-host/**"
+      - "crates/sim-hostclock/**"
       - "crates/sim-mcp/**"
       - "crates/sim-netshape/**"
       - "crates/sim-rtc/**"
@@ -217,7 +218,8 @@ jobs:
           adb="$ANDROID_HOME/platform-tools/adb"
           "$adb" start-server
           # The KVM run lets emu choose (auto) and checks it chose KVM; the TCG run turns KVM off.
-          if [ "$ACCEL" = kvm ]; then accel=(); else accel=(-accel off); fi
+          # The TCG run also streams logcat to a file, for the forced exit's tail check below.
+          if [ "$ACCEL" = kvm ]; then accel=(); else accel=(-accel off -logcat-output "$RUNNER_TEMP/logcat.txt"); fi
           start=$(date +%s.%N)
           target/release/emu -avd ci -verbose "${accel[@]}" > emu.log 2>&1 &
           pid=$!
@@ -239,9 +241,39 @@ jobs:
           done
           test -n "$drawn"
           target/release/simee tap ci 360 600
-          "$adb" -s emulator-5554 emu kill
+          # QEMU must be running now, or the orphan check below proves nothing.
+          pgrep -f qemu-system
+          if [ "$ACCEL" = kvm ]; then
+            "$adb" -s emulator-5554 emu kill
+          else
+            # #967: a second SIGINT, a second after the first, takes the forced path: the logcat
+            # tail drained, the advertisement removed, exit 130, and QEMU (SIGKILLed through its
+            # parent-death signal, #1116) gone with it.
+            ad="$HOME/Library/Caches/TemporaryItems/avd/running/pid_$pid.ini"
+            test -f "$ad"
+            kill -INT "$pid"
+            sleep 1
+            kill -INT "$pid"
+          fi
           for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-          ! kill -0 "$pid" 2>/dev/null
+          if kill -0 "$pid" 2>/dev/null; then echo "::error::emu is still running"; exit 1; fi
+          # A bounded wait for QEMU to die; the job fails if it orphans.
+          for _ in $(seq 1 10); do pgrep -f qemu-system >/dev/null || break; sleep 1; done
+          if pgrep -f qemu-system; then
+            echo "::error::QEMU outlived emu"
+            pgrep -af qemu-system
+            exit 1
+          fi
+          if [ "$ACCEL" = tcg ]; then
+            rc=0
+            wait "$pid" || rc=$?
+            test "$rc" = 130
+            grep "a second signal" emu.log
+            test ! -e "$ad"
+            # -logcat-output's tail is whole lines: it is not empty and ends in a newline.
+            test -s "$RUNNER_TEMP/logcat.txt"
+            test -z "$(tail -c 1 "$RUNNER_TEMP/logcat.txt")"
+          fi
       # emu against the stock emulator on the same runner and KVM (scripts/bench/android-boot.sh):
       # each round a new AVD, both cold and warm boots to `sys.boot_completed`, peak RSS and the
       # guest microbenchmarks, the order alternating. A pull request runs one round (--quick, a
