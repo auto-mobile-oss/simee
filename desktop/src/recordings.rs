@@ -77,10 +77,17 @@ pub fn kind_ok(kind: &str) -> bool {
     !kind.is_empty() && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// Where an export is written: the file's name on the Desktop under `home`, else the temp directory.
+/// Where an export is written: the file's name on the Desktop under `home`, else the temp
+/// directory; a name an earlier export took gets `-2`, `-3`… so one never replaces another.
 pub fn export_path(home: Option<std::path::PathBuf>, id: &str, format: ExportFormat) -> std::path::PathBuf {
     let dir = home.map(|h| h.join("Desktop")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
-    dir.join(listing::export_file_name(id, format))
+    let name = listing::export_file_name(id, format);
+    let first = dir.join(&name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+    (2..).map(|n| dir.join(format!("{stem}-{n}.{ext}"))).find(|p| !p.exists()).unwrap_or(first)
 }
 
 fn home() -> Option<std::path::PathBuf> {
@@ -1104,5 +1111,19 @@ mod tests {
         rt.poll = None;
         assert!(texts(&rt, "recordings-empty").contains("No recordings yet"));
         assert!(info(&rt, "recordings-search").is_some(), "the search stays");
+    }
+
+    #[test]
+    fn an_export_never_replaces_an_earlier_one() {
+        let home = std::env::temp_dir().join(format!("simee-export-name-{}", std::process::id()));
+        let desk = home.join("Desktop");
+        std::fs::create_dir_all(&desk).expect("desktop");
+        let at = |h: &std::path::Path| export_path(Some(h.to_owned()), "r1", ExportFormat::Har);
+        assert_eq!(at(&home), desk.join("simee-recording-r1.har"));
+        std::fs::write(desk.join("simee-recording-r1.har"), b"x").expect("first");
+        assert_eq!(at(&home), desk.join("simee-recording-r1-2.har"));
+        std::fs::write(desk.join("simee-recording-r1-2.har"), b"x").expect("second");
+        assert_eq!(at(&home), desk.join("simee-recording-r1-3.har"));
+        std::fs::remove_dir_all(&home).ok();
     }
 }
