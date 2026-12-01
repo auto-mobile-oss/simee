@@ -2017,11 +2017,19 @@ fn turn_lock(udid: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
     locks.get_or_insert_with(Default::default).entry(udid.to_owned()).or_default().clone()
 }
 
+/// The orientation one step clockwise of `read` (the device's own report); when that is unavailable
+/// (an error, or lying face up or down), of `cached` (what simee last set), else of portrait.
+fn next_step(read: Option<Orientation>, cached: Option<Orientation>) -> Orientation {
+    read.or(cached).unwrap_or(Orientation::Portrait).clockwise()
+}
+
 fn rotate(device: &Device, wanted: Option<Orientation>) -> Result<Value, String> {
     let info = device.info();
     let lock = turn_lock(&info.udid);
     let _turning = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let next = wanted.unwrap_or_else(|| known_orientation(&info.udid).unwrap_or(Orientation::Portrait).clockwise());
+    // Without an orientation, one step from where the device is now: backboardd's own (a turn
+    // made by another process or tool counts), simee's cache only when that can't be read.
+    let next = wanted.unwrap_or_else(|| next_step(device.orientation().ok().flatten(), known_orientation(&info.udid)));
     // Counted before and after: a pointer call that starts while the device turns, or reads the
     // count before it, doesn't move on from where the pointer was before.
     TURNS.fetch_add(1, Ordering::AcqRel);
@@ -3937,6 +3945,16 @@ mod tests {
         let iphone = |runtime| device(FormFactor::Phone, AppleOs::Ios, runtime);
         assert_eq!(super::carplay_needs_shim(&iphone("iOS-27-2"), true), Ok(true));
         assert_eq!(super::carplay_needs_shim(&iphone("iOS-26-5"), true), Ok(false));
+    }
+
+    #[test]
+    fn a_bare_rotate_turns_from_the_devices_own_orientation_not_the_cache() {
+        use super::Orientation as O;
+        // Turned elsewhere since simee's last turn: the read wins.
+        assert_eq!(super::next_step(Some(O::LandscapeRight), Some(O::Portrait)), O::LandscapeRight.clockwise());
+        // The read is unavailable: the cache, then portrait.
+        assert_eq!(super::next_step(None, Some(O::LandscapeLeft)), O::LandscapeLeft.clockwise());
+        assert_eq!(super::next_step(None, None), O::Portrait.clockwise());
     }
 
     #[test]

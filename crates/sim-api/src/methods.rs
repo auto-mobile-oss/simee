@@ -1076,7 +1076,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); iOS: set?",
-        "Rotate the device 90° clockwise, or to an orientation (iOS). An iPhone Duo's orientation goes with a sweep to where \
+        "Rotate the device 90° clockwise, or to an orientation (iOS). Without one, iOS turns one step from the orientation the device reports now (so a turn made elsewhere counts), from simee's last turn only when that can't be read. An iPhone Duo's orientation goes with a sweep to where \
          the hinge rests, so the hinge stays and both screens turn. That pose is, in order: where simee left it (unless the lit \
          screen or a newer logged pose disagrees), else SpringBoard's last pose in the hour (about 3.5 s), else in its whole \
          log (about 6 s a day of uptime), else the lit screen, else refused. Log reads try the hour first. A new angle \
