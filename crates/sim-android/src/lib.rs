@@ -993,6 +993,13 @@ fn boot_blocker(os: &str, arch: &str, x86_guest: bool, api: Option<u32>) -> Opti
     }
 }
 
+/// The boots ([`Device::boot_key`]) whose guest this process has run
+/// [`sim_core::memory::LOAD_DRIVER`] on, and so set the reporting order of.
+fn ordered_boots() -> std::sync::MutexGuard<'static, Vec<String>> {
+    static BOOTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    BOOTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl Device {
     /// Why simee's `emu` can't boot this device on this host (its image's architecture or API
     /// level against the host's); `None` when it can, or when its image can't be read (the boot
@@ -1071,7 +1078,8 @@ impl Device {
     /// `virtio_balloon` themselves, so this loads it over adb as root
     /// ([`sim_core::memory::LOAD_DRIVER`]) once the guest has booted, and waits up to
     /// [`BALLOON_START`] for the driver to start the device. A guest that can't load it (no root
-    /// shell, no module) reports `no_driver` rather than waiting for good.
+    /// shell, no module) reports `no_driver` rather than waiting for good. A balloon that is
+    /// active already gets the same command once per boot, for the reporting order (#997).
     pub fn memory(&self, android: &Android, target_mib: Option<u64>) -> Result<sim_core::memory::Report, String> {
         use sim_core::memory::{Balloon, DriverLoad, LOAD_DRIVER};
         let command = match target_mib {
@@ -1079,11 +1087,26 @@ impl Device {
             None => "memory".to_owned(),
         };
         let mut report = self.memory_report(command)?;
-        if report.balloon != Balloon::Waiting {
-            return Ok(report);
+        match report.balloon {
+            Balloon::Waiting => {}
+            // A driver bound before this boot's first look (loaded by the image or an earlier
+            // simee) still gets the reporting order, once per boot.
+            Balloon::Active => {
+                if let Some(key) = self.boot_key().filter(|k| !ordered_boots().contains(k))
+                    && let Ok(adb) = self.adb(android)
+                    && adb.run(&["shell", LOAD_DRIVER], adb.deadlines.query).is_ok_and(|(_, out)| DriverLoad::parse(&out).is_some())
+                {
+                    ordered_boots().push(key);
+                }
+                return Ok(report);
+            }
+            _ => return Ok(report),
         }
         let Ok(adb) = self.adb(android) else { return Ok(report) };
         let Ok((_, out)) = adb.run(&["shell", LOAD_DRIVER], adb.deadlines.query) else { return Ok(report) };
+        if let (Some(key), Some(DriverLoad::Bound | DriverLoad::Loaded)) = (self.boot_key(), DriverLoad::parse(&out)) {
+            ordered_boots().push(key);
+        }
         match DriverLoad::parse(&out) {
             Some(load) if load.should_poll() => {
                 let deadline = Instant::now() + BALLOON_START;
@@ -1096,6 +1119,11 @@ impl Device {
             None => {}
         }
         Ok(report)
+    }
+
+    /// Names this boot of the device: its emu process, ports and AVD.
+    fn boot_key(&self) -> Option<String> {
+        Some(format!("{:?}", self.running().ok()?))
     }
 
     /// One console `memory` (or `memory target`) and its report.
@@ -2982,14 +3010,18 @@ esac
     }
 
     #[test]
-    fn memory_of_a_running_balloon_never_reaches_adb() {
+    fn memory_of_a_running_balloon_sets_the_reporting_order_once_per_boot() {
         let f = fixture("balloonup");
         f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         let _fake = fake_emulator(&f.android, "phone");
-        balloon_adb(&f, "loaded");
+        balloon_adb(&f, "bound");
         let d = f.android.device("phone").expect("running");
-        assert_eq!(d.memory(&f.android, None).expect("memory").balloon, sim_core::memory::Balloon::Active);
-        assert!(!f.root.join("adb-log").exists(), "adb isn't run for a balloon that runs");
+        for _ in 0..3 {
+            assert_eq!(d.memory(&f.android, None).expect("memory").balloon, sim_core::memory::Balloon::Active);
+        }
+        let log = std::fs::read_to_string(f.root.join("adb-log")).expect("adb ran for the order");
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("page_reporting_order"), "{log}");
     }
 
     fn adb_runs(counter: &Path) -> usize {
