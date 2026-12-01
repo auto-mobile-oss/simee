@@ -70,6 +70,8 @@ tools=(
   "pressButton --button home"
   "swipeOn --direction up"
   "pressButton --button home"
+  # AutoMobile refuses a coordinate tap on a stale frame context: observe the home screen first.
+  "observe"
   "tapAt --x 540 --y 1200"
   "launchApp --appId com.android.settings"
   "swipeOn --direction up"
