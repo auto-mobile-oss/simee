@@ -2523,7 +2523,13 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// rebuilt bridge when its peer already runs, and a headset link its dropped forwards
 /// (`links::reconcile`).
 fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
-    let result = dispatch_method(s, method, p)?;
+    // The events track (#1041): a stamp only when some device is recorded and the call is an event.
+    let started = crate::record::events::begin(method);
+    let outcome = dispatch_method(s, method, p);
+    if let Some(started) = started {
+        crate::record::events::end(s, method, p, started, outcome.is_ok());
+    }
+    let result = outcome?;
     if matches!(method, "boot" | "boot_many") {
         crate::links::reconcile(s);
     }
