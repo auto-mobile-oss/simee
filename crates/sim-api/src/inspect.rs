@@ -241,17 +241,25 @@ fn replay_json(seq: u64, req: &sim_netshape::replay::Request, got: &sim_netshape
 /// `network_mock` for the proxy at `key`: `rules` (a list, `[]` clears) are checked and written
 /// to simee's own file for the device, or `file` names one the caller keeps; the proxy follows it
 /// from now on. Connections open now close when there are rules, so the app meets them.
+///
+/// `expect` (with `rules`) makes the set a compare-and-set: the rules the caller built its list
+/// from. When the proxy follows other rules by now (another client changed them, or the caller's
+/// listing was stale), nothing is written and the answer says to list them again.
 pub(crate) fn mock(key: &str, p: &Value, missing: &str) -> Result<Value, String> {
     let file = p.get("file").and_then(Value::as_str);
     let rules = p.get("rules").filter(|v| !v.is_null());
-    let path = match (file, rules) {
+    let expect = p.get("expect").filter(|v| !v.is_null());
+    if expect.is_some() && rules.is_none() {
+        return Err("`expect` goes with `rules`: the rules the new list was built from".into());
+    }
+    let (path, checked) = match (file, rules) {
         (Some(_), Some(_)) => return Err("give `rules` or `file`, not both".into()),
         (Some(f), None) => {
             let path = PathBuf::from(f);
             if !path.is_absolute() {
                 return Err(format!("file must be an absolute path: `{f}`"));
             }
-            Some(path)
+            (Some(path), None)
         }
         (None, Some(v)) => {
             let list: Vec<sim_netshape::mock::Rule> =
@@ -260,22 +268,26 @@ pub(crate) fn mock(key: &str, p: &Value, missing: &str) -> Result<Value, String>
             if let Some(r) = checked.rules.iter().find(|r| mock_files(r).any(|f| f.is_relative())) {
                 return Err(format!("rule `{}`: a body_file given inline must be an absolute path", r.id));
             }
-            if checked.is_empty() {
-                None
-            } else {
-                let path = mocks_path(key)?;
-                if let Some(d) = path.parent() {
-                    std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-                }
-                // Rules can carry credentials in their answers: owner-only, like a HAR file.
-                write_owner_only(&path, &checked.rules)?;
-                Some(path)
-            }
+            let path = if checked.is_empty() { None } else { Some(mocks_path(key)?) };
+            (path, Some(checked))
         }
         (None, None) => return Err("give `rules` (a list of mock rules; [] clears them) or `file` (a rules file simee follows)".into()),
     };
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
+        // Under the proxies' lock, so the check and the write see the same rules.
+        if let Some(want) = expect
+            && serde_json::to_value(&px.mocks().0.rules).map_err(|e| e.to_string())? != *want
+        {
+            return Err("the mock rules changed since they were read: list them again (network_mocks) and redo the change".into());
+        }
+        if let (Some(path), Some(checked)) = (&path, &checked) {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            }
+            // Rules can carry credentials in their answers: owner-only, like a HAR file.
+            write_owner_only(path, &checked.rules)?;
+        }
         let rules = px.set_mocks(path.clone())?;
         let mut out = json!({"rules": rules.rules.len(), "file": path, "inspecting": px.inspecting()});
         if !px.inspecting() && !rules.is_empty() {
@@ -874,6 +886,16 @@ pub(crate) mod tests {
         let out = super::mock("mock-dev", &json!({"rules": []}), "no proxy").expect("clear");
         assert_eq!((out["rules"].as_u64(), out["file"].is_null()), (Some(0), true));
         assert_eq!(super::mocks("mock-dev", "no proxy").expect("list")["rules"], json!([]));
+        // `expect` is a compare-and-set: a list built from rules the proxy no longer follows is
+        // refused and writes nothing, one built from the current rules goes through.
+        let seen = super::mocks("mock-dev", "no proxy").expect("list")["rules"].clone();
+        let a = json!({"id": "a", "respond": {"status": 500}});
+        super::mock("mock-dev", &json!({"rules": [a], "expect": seen}), "no proxy").expect("fresh listing");
+        let stale = super::mock("mock-dev", &json!({"rules": [], "expect": seen}), "no proxy").expect_err("stale listing");
+        assert!(stale.contains("changed since"), "{stale}");
+        assert_eq!(super::mocks("mock-dev", "no proxy").expect("list")["rules"], json!([a]), "a refused set leaves the rules");
+        assert!(err(json!({"expect": []})).contains("goes with `rules`"));
+        super::mock("mock-dev", &json!({"rules": [], "expect": [a]}), "no proxy").expect("clear against what is there");
         // `/dev/zero` as the rules file is refused, not read without end.
         #[cfg(unix)]
         {

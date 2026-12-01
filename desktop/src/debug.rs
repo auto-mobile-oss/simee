@@ -126,7 +126,7 @@ pub enum DebugAction {
     Replay(u64),
     /// Sets the device's mock rules (`network_mock`, #708) once the person said yes: it changes what
     /// the device's apps are answered.
-    MockSet(Vec<Value>),
+    MockSet(Vec<Value>, Vec<Value>),
 }
 
 /// Everything the device panes show.
@@ -603,8 +603,8 @@ impl Debug {
                 if let Some(seq) = self.requests.take_replay_request() {
                     self.submit(udid, Tag::Replay(seq), "network_replay", json!({"flow": seq, "reveal": true}));
                 }
-                if let Some(rules) = self.requests.mocks.take_set_request() {
-                    self.submit(udid, Tag::MockSet, "network_mock", json!({"rules": rules}));
+                if let Some((rules, expect)) = self.requests.mocks.take_set_request() {
+                    self.submit(udid, Tag::MockSet, "network_mock", json!({"rules": rules, "expect": expect}));
                 }
                 if self.requests.mocks.take_list_request() {
                     self.submit(udid, Tag::Mocks, "network_mocks", json!({}));
@@ -717,7 +717,7 @@ impl Debug {
                 }
             },
             DebugAction::Replay(id) => self.requests.run(id),
-            DebugAction::MockSet(rules) => self.requests.mocks.apply(rules),
+            DebugAction::MockSet(rules, expect) => self.requests.mocks.apply(rules, expect),
             DebugAction::ExportHar => {
                 let path = crate::requests::har_path(std::env::var_os("HOME").map(std::path::PathBuf::from), crate::requests::now_ms());
                 self.submit(udid, Tag::Har, "network_har", json!({"path": path.to_string_lossy()}));
@@ -904,7 +904,11 @@ impl Debug {
                     }
                     continue;
                 }
-                Err(e) if matches!(tag, Tag::Mocks | Tag::MockSet) => {
+                Err(e) if tag == Tag::MockSet => {
+                    self.requests.mocks.set_failed(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::Mocks => {
                     self.requests.mocks.failed(e);
                     continue;
                 }
@@ -2141,6 +2145,40 @@ mod tests {
         }
     }
 
+    /// The proxy refuses a set built from rules it no longer follows: the form stays as typed, the
+    /// error says why, and the rules are listed again (#1209).
+    #[test]
+    fn a_refused_mock_save_lists_the_rules_again() {
+        fn conflicting(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "network_mocks" => Ok(json!({"rules": [{"id": "theirs", "respond": {"status": 500}}], "file": null, "error": null})),
+                "network_mock" => Err("the mock rules changed since they were read: list them again".into()),
+                _ => Ok(json!([])),
+            }
+        }
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), conflicting);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        d.requests.mocks.toggle();
+        d.due("A", 0.0);
+        wait_idle(&mut d);
+        d.requests.mocks.create(None);
+        d.due("A", 50.0);
+        wait_idle(&mut d);
+        d.perform("A", DebugAction::MockSet(vec![], vec![]));
+        d.due("A", 100.0);
+        wait_idle(&mut d);
+        let m = &d.requests.mocks;
+        assert!(m.editor.as_ref().is_some_and(|e| e.error.as_deref().is_some_and(|e| e.contains("changed since"))));
+        assert!(!m.loaded && m.notice.is_none());
+        d.due("A", 200.0);
+        wait_idle(&mut d);
+        assert!(d.requests.mocks.loaded, "the new listing is a basis again");
+        assert_eq!(d.requests.mocks.rules[0]["id"], "theirs", "and shows what the other client set");
+    }
+
     /// #708: opening the mock section lists the rules (`network_mocks`); a confirmed save sets
     /// them (`network_mock {rules}`), and its answer closes the form and lists again.
     #[test]
@@ -2156,11 +2194,11 @@ mod tests {
         assert_eq!(d.requests.mocks.rules.len(), 1);
         d.requests.mocks.create(None);
         let rules = vec![json!({"id": "mock-test", "respond": {"status": 418}})];
-        d.perform("A", DebugAction::MockSet(rules.clone()));
+        d.perform("A", DebugAction::MockSet(rules.clone(), d.requests.mocks.rules.clone()));
         d.due("A", 100.0);
         wait_idle(&mut d);
         let calls = MOCK_CALLS.lock().expect("calls").clone();
-        assert!(calls.iter().any(|(m, p)| m == "network_mock" && p["rules"] == json!(rules)), "{calls:?}");
+        assert!(calls.iter().any(|(m, p)| m == "network_mock" && p["rules"] == json!(rules) && p["expect"].is_array()), "{calls:?}");
         assert!(d.requests.mocks.editor.is_none(), "the answer closes the form");
         assert_eq!(d.requests.mocks.notice.as_deref(), Some("1 mock rule set"));
         d.due("A", 200.0);
