@@ -452,6 +452,7 @@ fn a_child_recorder_for_the_crash_test() {
 /// A child process that is killed and reaped when this drops, so a failed assert leaves none behind.
 struct Child(std::process::Child);
 
+#[cfg(unix)]
 impl Drop for Child {
     fn drop(&mut self) {
         let _ = self.0.kill();
