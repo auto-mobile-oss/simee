@@ -30,7 +30,7 @@
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
-//! overlays-android); a release
+//! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -61,6 +61,7 @@ mod ios;
 mod jobs;
 mod keys;
 mod layouts;
+mod link_control;
 mod list;
 mod mark;
 mod mocks;
@@ -70,6 +71,7 @@ mod palette;
 mod panes;
 mod placement;
 mod popout;
+mod record;
 mod registry;
 mod requests;
 mod resources;
@@ -138,8 +140,13 @@ pub enum Action {
     /// iPhones on iOS 26 or earlier: the CarPlay display on (the API's `carplay`, then the view
     /// shows it in the iPhone's place) or off (the iPhone's screen again).
     ToggleCarPlay,
+    /// The Link control of Android XR glasses and their phone (#1451): open its picker, link,
+    /// unlink, through the API ([`link_control`]).
+    Link(link_control::Op),
     /// ⌘3: the 3D device view on or off ([`scene`]).
     ToggleView3d,
+    /// The record button, the ring dot and the ring setting ([`record`], #1053).
+    Record(record::Op),
     /// A change of the 3D view: face on, a saved view, flip, spin ([`scene::Command`]).
     View3d(scene::Command),
     Debug(debug::DebugAction),
@@ -199,6 +206,8 @@ pub struct State {
     /// What boots a device: the live window's backends, or a test's stand-in; `None` in headless
     /// scenes, which boot nothing.
     pub booter: Option<jobs::Booter>,
+    /// The Link control's links, refusals and picker ([`link_control`], #1451).
+    pub links: link_control::Links,
     /// The API calls the toolbar's device jobs make (an iPhone Duo's `fold`, `carplay`): the
     /// method table in a live window, a test's stand-in.
     pub api: admission::Call,
@@ -236,6 +245,8 @@ pub struct State {
     android_backend: Option<sim_android::Android>,
     /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
     pub hud: hud::Hud,
+    /// The record button and the ring indicator ([`record`], #1053).
+    pub rec: record::Rec,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -660,6 +671,7 @@ fn init() -> State {
         ctx: None,
         android_backend: None,
         hud: hud::Hud::default(),
+        rec: record::Rec::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scanner: None,
@@ -670,6 +682,7 @@ fn init() -> State {
         connect_pending: false,
         outbox: work::Outbox::default(),
         waker: None,
+        links: Default::default(),
         sized_for: None,
         drawn_turn: Rotation::Deg0,
         fitted_bleed: [0.0; 2],
@@ -1102,6 +1115,45 @@ fn glasses_scene(s: &mut State) {
     say_if_no_body(s);
 }
 
+/// Glasses with a phone running: the Link control offers it.
+fn glasses_unlinked_scene(s: &mut State) {
+    glasses_scene(s);
+    s.devices.push(android_info("pixel_9_glasses_host", FormFactor::Phone, "android-37.0;google_apis", DeviceState::Booted));
+}
+
+/// Glasses while their `link` runs.
+fn glasses_linking_scene(s: &mut State) {
+    glasses_unlinked_scene(s);
+    s.links.busy.push("ai_glasses".into());
+}
+
+/// Glasses linked with their phone, both on the link's Bluetooth, waiting for the Glasses app.
+fn glasses_linked_scene(s: &mut State) {
+    glasses_unlinked_scene(s);
+    s.links.known.insert(
+        "ai_glasses".into(),
+        link_control::Known {
+            id: "lnk-0000abcd".into(),
+            peer: "pixel_9_glasses_host".into(),
+            peer_name: "pixel_9_glasses_host".into(),
+            state: "active".into(),
+            reason: "both run".into(),
+            needs: Some(sim_core::link::glasses_pairing_steps("ai_glasses")),
+        },
+    );
+}
+
+/// Glasses with no phone running: the control stays, dimmed, and says why.
+fn glasses_unavailable_scene(s: &mut State) {
+    glasses_scene(s);
+}
+
+/// An Android phone while glasses run: Link glasses.
+fn phone_link_glasses_scene(s: &mut State) {
+    select_running(s, "pixel_9", (360, 800), Shape::Rounded);
+    s.devices.push(android_info("ai_glasses", FormFactor::Vision, "android-36;ai-glasses", DeviceState::Booted));
+}
+
 /// An iPhone 17 Pro: the camera plateau across its back (the 3D view's back and side views).
 fn iphone_pro_scene(s: &mut State) {
     let pro = info("P1", "iPhone 17 Pro", "iPhone-17-Pro", "iOS-26-5", DeviceState::Booted);
@@ -1112,6 +1164,72 @@ fn iphone_pro_scene(s: &mut State) {
 fn pixel_pro_scene(s: &mut State) {
     let pro = android_info("pixel_9_pro", FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
     select_added(s, pro, (320, 714), Shape::Rounded);
+}
+
+/// The 3D view from behind and to the left (the right rail, as seen from the front), a little above: a body's back, its camera and the
+/// rail its keys are on in one view (#1469).
+fn back_angle(s: &mut State) {
+    view_3d(s, scene::Preset::Back);
+    let camera = scene::Camera { yaw: 152f32.to_radians(), pitch: 10f32.to_radians(), ..scene::Camera::default() };
+    s.view3d.view.camera = scene::Motion::still(camera);
+}
+
+/// [`android_scene`]'s Pixel 9 from behind: its visor, matte back and keys.
+fn android_back_scene(s: &mut State) {
+    android_scene(s);
+    back_angle(s);
+}
+
+/// An Android phone no row knows (no hardware definition) from behind: its generic body wears a
+/// Pixel 9's visor and finish.
+fn android_generic_back_scene(s: &mut State) {
+    let phone = android_info("generic_phone", FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, phone, (360, 800), Shape::Rounded);
+    back_angle(s);
+}
+
+/// [`pixel_pro_scene`]'s Pixel 9 Pro from behind: three lenses and a polished band.
+fn pixel_pro_back_scene(s: &mut State) {
+    pixel_pro_scene(s);
+    back_angle(s);
+}
+
+/// The Pixel Fold unfolded, from behind: the cover screen on one half, the visor on the other.
+fn foldable_back_scene(s: &mut State) {
+    foldable_scene(s);
+    back_angle(s);
+}
+
+/// A Pixel 9 Pro Fold (an AVD made for the `pixel_9_pro_fold` hardware definition) unfolded, at a
+/// quarter size of its 2076x2152 inner screen.
+fn pro_fold_scene(s: &mut State) {
+    let fold = android_info("pixel_9_pro_fold", FormFactor::Foldable, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, fold, (519, 538), Shape::Rectangle);
+}
+
+/// [`pro_fold_scene`] folded: its 1080x2424 outer screen, at a quarter.
+fn pro_fold_folded_scene(s: &mut State) {
+    let fold = android_info("pixel_9_pro_fold", FormFactor::Foldable, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, fold, (270, 606), Shape::Rounded);
+}
+
+/// [`pro_fold_folded_scene`] from behind: the camera block.
+fn pro_fold_back_scene(s: &mut State) {
+    pro_fold_folded_scene(s);
+    back_angle(s);
+}
+
+/// [`pro_fold_scene`] half folded, from the three-quarter view.
+fn pro_fold_half_scene(s: &mut State) {
+    pro_fold_scene(s);
+    view_3d(s, scene::Preset::ThreeQuarter);
+    scene::rest_hinge(s, 100.0);
+}
+
+/// [`tablet_scene`]'s Pixel Tablet from behind: the camera and the dock's pins.
+fn tablet_back_scene(s: &mut State) {
+    tablet_scene(s);
+    back_angle(s);
 }
 
 /// An Apple Watch Ultra 3: the flat crystal, the crown guard and the Action button.
@@ -1285,6 +1403,7 @@ fn setup(s: &mut State, waker: Waker) {
     }
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
+        s.rec.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.new_device.connect(w.clone());
@@ -1422,6 +1541,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = admission::poll(s);
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
+    changed |= link_control::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1444,6 +1564,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             toggle_carplay(s);
             continue;
         }
+        if let Action::Link(op) = action {
+            link_control::perform(s, op);
+            continue;
+        }
         if let Action::View3d(c) = action {
             s.view3d.view.back = scene::shows_back(s);
             s.view3d.view.command(c, t);
@@ -1459,6 +1583,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         if let Action::Overlay(c) = action {
             overlays::apply(s, c);
+            continue;
+        }
+        if let Action::Record(op) = action {
+            record::apply_main(s, op);
             continue;
         }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
@@ -1581,7 +1709,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
             Action::ToggleStylus => toggle_stylus(s),
-            Action::ToggleView3d | Action::ToggleCarPlay | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
+            Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
             Action::Debug(a) => {
                 if let Some((udid, android)) = s.debug_target() {
@@ -1596,7 +1724,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
@@ -1771,6 +1899,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= resources::poll(s, t, tx);
     changed |= tooling_pane::poll(s, tx);
     changed |= hud::poll_main(s, t, tx);
+    changed |= record::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed |= split_view::poll(s, t, tx);
@@ -1882,7 +2011,9 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     {
         return true;
     }
-    let action = if k.key == rune::Key::Command('3') && !k.mods.shift {
+    let action = if record::is_key(k) {
+        Action::Record(record::Op::Toggle)
+    } else if k.key == rune::Key::Command('3') && !k.mods.shift {
         Action::ToggleView3d
     } else if keys::map(k) == KeyAction::Screenshot {
         Action::Screenshot
@@ -2226,8 +2357,24 @@ static SCENES: &[Scene] = &[
     ("vision-pro", vision_pro_scene),
     ("android-xr", android_xr_scene),
     ("glasses", glasses_scene),
+    // The Link control of glasses and their phone (#1451).
+    ("glasses-unlinked", glasses_unlinked_scene),
+    ("glasses-linking", glasses_linking_scene),
+    ("glasses-linked", glasses_linked_scene),
+    ("glasses-unavailable", glasses_unavailable_scene),
+    ("phone-link-glasses", phone_link_glasses_scene),
     ("iphone-pro", iphone_pro_scene),
     ("pixel-pro", pixel_pro_scene),
+    // Each Pixel from behind (#1469).
+    ("android-back", android_back_scene),
+    ("android-generic-back", android_generic_back_scene),
+    ("pixel-pro-back", pixel_pro_back_scene),
+    ("foldable-back", foldable_back_scene),
+    ("tablet-back", tablet_back_scene),
+    ("pro-fold", pro_fold_scene),
+    ("pro-fold-folded", pro_fold_folded_scene),
+    ("pro-fold-back", pro_fold_back_scene),
+    ("pro-fold-half", pro_fold_half_scene),
     ("watch-ultra", watch_ultra_scene),
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
@@ -2326,7 +2473,7 @@ fn main() {
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
         scenes: Box::leak(
-            [SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..], &split_view::SCENES[..]]
+            [SCENES, record::SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..], &split_view::SCENES[..]]
                 .concat()
                 .into_boxed_slice(),
         ),
@@ -2457,6 +2604,30 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn the_link_control_shows_on_glasses_and_their_phone_in_each_state() {
+        // The control's label and tooltip (a dimmed one's tooltip is its reason).
+        let label = |scene: fn(&mut State)| {
+            let rt = runtime(scene);
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(link_control::KEY))
+                .map(|e| (e.label.unwrap_or_default(), e.help.unwrap_or_default()))
+        };
+        let (l, _) = label(glasses_unlinked_scene).expect("unlinked");
+        assert!(l.starts_with("Link phone (pixel_9_glasses_host)"), "{l}");
+        let (l, help) = label(glasses_linking_scene).expect("linking");
+        assert!(l.starts_with("Linking phone") && help == "Linking…", "{l} / {help}");
+        let (l, _) = label(glasses_linked_scene).expect("linked");
+        assert!(l.starts_with("Unlink phone pixel_9_glasses_host (active: both run); on the phone, open the Glasses app"), "{l}");
+        let (l, help) = label(glasses_unavailable_scene).expect("unavailable: shown, not hidden");
+        assert_eq!(l, "Link phone");
+        assert!(help.starts_with("No Android phone is running"), "{help}");
+        let (l, _) = label(phone_link_glasses_scene).expect("a phone while glasses run");
+        assert!(l.starts_with("Link glasses (ai_glasses)"), "{l}");
+        assert!(label(android_scene).is_none(), "a phone with no glasses running has no Link control");
     }
 
     #[test]
@@ -4315,15 +4486,16 @@ mod tests {
         let ([x, y, w, h], _) = rt.presented("device-screen").expect("screen drawn");
         let (dw, dh) = rt.state.screen_size();
         let near = |a: f32, b: f32| (a - b).abs() < 2.0;
-        rt.pointer_down(x + w * 0.5, y + h + bezel::BAND * 0.5);
+        // A quarter along the edge: the record bar (#1053) covers the middle of the stage's bottom.
+        rt.pointer_down(x + w * 0.25, y + h + bezel::BAND * 0.5);
         rt.frame(1.0 / 60.0);
-        rt.pointer_move(x + w * 0.5, y + h * 0.5);
+        rt.pointer_move(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
-        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
         let inputs = std::mem::take(&mut rt.state.inputs);
         assert!(
-            matches!(inputs.first(), Some(Input::Edge(px, py, Phase::Down, ScreenEdge::Bottom)) if near(*px, dw as f32 * 0.5) && near(*py, dh as f32 - 1.0)),
+            matches!(inputs.first(), Some(Input::Edge(px, py, Phase::Down, ScreenEdge::Bottom)) if near(*px, dw as f32 * 0.25) && near(*py, dh as f32 - 1.0)),
             "{inputs:?}"
         );
         assert!(
@@ -4342,9 +4514,9 @@ mod tests {
         assert!(matches!(inputs.first(), Some(Input::Edge(_, py, Phase::Down, ScreenEdge::Top)) if *py == 0.0), "{inputs:?}");
 
         // On the screen it's a touch; far outside the bezel, nothing.
-        rt.pointer_down(x + w * 0.5, y + h - 2.0);
+        rt.pointer_down(x + w * 0.25, y + h - 2.0);
         rt.frame(1.0 / 60.0);
-        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
         let inputs = std::mem::take(&mut rt.state.inputs);
         assert!(matches!(inputs.first(), Some(Input::Down(..))), "{inputs:?}");

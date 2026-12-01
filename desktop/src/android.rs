@@ -267,11 +267,13 @@ impl Screen {
 
     /// A touch at device pixels.
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
+        crate::record::note_touch(&self.udid, x, y, phase);
         self.send(&Input::Touch { x, y, phase });
     }
 
     /// Presses and releases a key by console name or Linux keycode.
     pub fn key(&self, name: &str) {
+        crate::record::note_key(&self.udid, name);
         self.send(&Input::Key(name.to_owned()));
     }
 

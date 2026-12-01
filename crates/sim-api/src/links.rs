@@ -264,6 +264,18 @@ impl RecordHost for Hosts<'_> {
     fn listening(&mut self, dev: &Dev) -> Result<Vec<u16>, String> {
         self.adb(dev)?.listening()
     }
+    fn bt_joined(&mut self, dev: &Dev) -> Option<sim_core::netsim::Joined> {
+        if dev.platform != Platform::Android || !dev.running {
+            return None;
+        }
+        // emu removes the file at every boot and writes it when it joins, so a running device's
+        // file is this boot's.
+        let dir = self.state_dir(dev).ok()?;
+        sim_core::netsim::parse_joined(&std::fs::read_to_string(dir.join(sim_core::netsim::JOINED_FILE)).ok()?)
+    }
+    fn companion_dump(&mut self, phone: &Dev) -> Result<String, String> {
+        self.adb(phone)?.companion_dump()
+    }
     fn wear_facts(&mut self, dev: &Dev) -> Result<wear::WearFacts, String> {
         let adb = self.adb(dev)?;
         let play_store = adb.has_play_store()?;
@@ -1298,6 +1310,12 @@ mod tests {
         fn wear_facts(&mut self, dev: &Dev) -> Result<wear::WearFacts, String> {
             self.rec.wear_facts(dev)
         }
+        fn bt_joined(&mut self, dev: &Dev) -> Option<sim_core::netsim::Joined> {
+            self.rec.bt_joined(dev)
+        }
+        fn companion_dump(&mut self, phone: &Dev) -> Result<String, String> {
+            self.rec.companion_dump(phone)
+        }
         fn wear_bridge(&mut self, phone: &Dev, watch: &Dev, saved: Option<u16>, taken: &[u16]) -> Result<u16, String> {
             self.rec.wear_bridge(phone, watch, saved, taken)
         }
@@ -1780,13 +1798,52 @@ mod tests {
     }
 
     #[test]
-    fn glasses_are_refused_until_the_bluetooth_bridge() {
+    fn glasses_link_over_bluetooth_once_both_join_the_links_netsim_group() {
         let mut h = both();
-        let e = on(&mut h, "link", json!({"devices": ["glasses", "pixel"]})).expect_err("glasses");
-        assert!(e.starts_with("glasses is a pair of Android XR glasses") && e.contains("#435"), "{e}");
-        let e = on(&mut h, "link", json!({"devices": ["pixel", "glasses"], "kind": "headset-phone"})).expect_err("glasses");
-        assert!(e.contains("#435"), "{e}");
-        assert!(h.rec.calls.is_empty() && h.rec.files.is_empty(), "nothing changed");
+        let e = on(&mut h, "link", json!({"devices": ["glasses", "pixel"], "ports": {"glasses": [8080]}})).expect_err("ports");
+        assert!(e.contains("leave out `ports`"), "{e}");
+        let l = on(&mut h, "link", json!({"devices": ["glasses", "pixel"]})).expect("link")["link"].clone();
+        let id = l["id"].as_str().expect("test").to_string();
+        assert_eq!((l["kind"].as_str(), l["mechanism"].as_str()), (Some("headset-phone"), Some("bt-netsim")));
+        // Both were running with the built-in controller: they restart to join.
+        assert_eq!(l["state"], "pending");
+        assert_eq!(
+            l["reason"],
+            format!("pixel and glasses run without the link's Bluetooth: restart them to join netsim group {id} (emu joins at boot)")
+        );
+        assert_eq!(l["bluetooth"]["group"], id.as_str());
+        assert!(h.rec.forwards.is_empty(), "nothing is forwarded");
+        // After the restarts both joined; the phone hasn't paired yet.
+        let joined = |addr: &str| sim_core::netsim::Joined {
+            group: id.clone(),
+            instance: sim_core::netsim::instance_for_group(&id),
+            pid: 42,
+            tcp_port: 6000,
+            address: addr.into(),
+            emu_pid: 7,
+            started: false,
+        };
+        h.rec.joined.insert("pixel".into(), joined("BB:BB:BB:00:00:01"));
+        h.rec.joined.insert("glasses".into(), joined("BB:BB:BB:00:00:02"));
+        h.rec.companion.insert("pixel".into(), "Companion Device Associations: \n".into());
+        let l = on(&mut h, "links", json!({"device": "glasses"})).expect("links")[0].clone();
+        assert_eq!(l["state"], "active");
+        assert_eq!(l["bluetooth"]["paired"], false);
+        assert!(l["needs"].as_str().expect("test").contains("open the Glasses app"), "{}", l["needs"]);
+        assert_eq!(l["bluetooth"]["members"][1]["address"], "BB:BB:BB:00:00:02");
+        // The Glasses app paired them.
+        h.rec.companion.insert(
+            "pixel".into(),
+            "  Association{mId=1, mDeviceMacAddress=bb:bb:bb:00:00:02, mDeviceProfile='android.app.role.COMPANION_DEVICE_GLASSES', mRevoked=false}\n".into(),
+        );
+        let s = on(&mut h, "link_status", json!({"link": id})).expect("status");
+        assert_eq!(s["link"]["bluetooth"]["paired"], true);
+        assert!(s["link"]["needs"].is_null());
+        assert!(s["checks"].as_array().expect("test").iter().any(|c| c["name"] == "glasses on the link's Bluetooth" && c["ok"] == true));
+        // A member that comes back without the group says so.
+        h.rec.joined.remove("pixel");
+        let s = on(&mut h, "link_status", json!({"link": id})).expect("status");
+        assert_eq!(s["link"]["state"], "pending");
     }
 
     #[test]

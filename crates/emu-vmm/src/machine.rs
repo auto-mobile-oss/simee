@@ -374,6 +374,8 @@ pub struct MachineConfig {
     pub battery: Arc<devices::goldfish_battery::Battery>,
     /// The modem on the `modem` vport (console `sms`, `gsm`).
     pub telephony: Arc<telephony::Telephony>,
+    /// The `bluetooth` port's bridge to a netsimd (#435); `None` for the built-in controller.
+    pub bt_netsim: Option<Arc<crate::bt::netsim::Link>>,
     /// The console's network conditions: the guest's NAT shapes its traffic by them, live.
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection through the guest's NATs started: the console's `network flows`.
@@ -654,16 +656,20 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
             PortSpec { name: String::new(), backend: logcat },
             // A named console port, so the guest's third console (hvc2), where the UWB HAL looks.
             PortSpec { name: "uwb".into(), backend: Box::new(crate::bt::UwbPort::default()) },
-            // Stable per AVD: its disks' paths.
+            // Stable per AVD: its disks' paths. Bridged to netsimd when the device joined one.
             PortSpec {
                 name: "bluetooth".into(),
-                backend: Box::new(crate::bt::BluetoothPort::new(crate::bt::address_for(
-                    cfg.disks.iter().map(|d| d.path.as_os_str().as_encoded_bytes()).collect::<Vec<_>>().concat().as_slice(),
-                ))),
+                backend: crate::bt::bluetooth_backend(
+                    cfg.bt_netsim.as_ref(),
+                    crate::bt::address_for_disks(cfg.disks.iter().map(|d| d.path.as_path())),
+                ),
             },
         ]);
         if let Some(h) = handles.get(1) {
             cfg.telephony.attach(h.clone());
+        }
+        if let (Some(link), Some(h)) = (&cfg.bt_netsim, handles.get(4)) {
+            link.attach(Arc::new(h.clone()));
         }
         slots[slots::VPORTS as usize] = Some(Box::new(vcon));
     }

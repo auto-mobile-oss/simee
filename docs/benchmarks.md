@@ -1408,17 +1408,18 @@ and read the "frames at 60 fps" line (delete `/tmp/frames` after: it holds a PNG
 
 Claims that would belong in the README once someone runs them:
 
+- netsimd's idle cost per device (#435): CPU and resident memory of a group's netsimd with two idle
+  emu devices joined (`-bt-netsim`), against the built-in controller (no netsimd), under the
+  quiet-host protocol. Not measured: the only device run so far shared the host with other lanes
+  (load above 100).
+
 - Environment effects at 60 fps or more (#1378, #1384): the 3D view with one device and an
   environment on, at the default window on an Apple M1, frame time p50 and p95 at each quality
   level with the frame-time HUD and the governor's steps, under the quiet-host protocol. Only the
-<<<<<<< HEAD
-  Linux lavapipe smoke run above exists.
+  Linux lavapipe smoke run above exists, and it can't show a shader's cost (see its note).
 - Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
   scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
   a Mac yet.
-=======
-  Linux lavapipe smoke run above exists, and it can't show a shader's cost (see its note).
->>>>>>> d1b0b332 (desktop 3D: environment governor meters render time, resets, no per-frame rebuild; quality sheds work; HUD clears hinge; pixel checks (#1440))
 
 - Linux with KVM on a GitHub-hosted runner (#453): boot, memory and idle CPU of emu, from
   `scripts/bench/linux-kvm.sh` in `.github/workflows/bench-linux.yml` (nightly, `ubuntu-latest`,

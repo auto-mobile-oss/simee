@@ -28,7 +28,8 @@ struct Draw {
     model: mat4x4f,
     // rgb: linear base color; a: 0 a lit surface, 1 the live screen, 2 the floor's shadow,
     // 3 a camera lens (a lit surface whose UVs run 0..1 across the lens), 4 a light that shines,
-    // 5 an instrument cluster's dials, 6 the sky seen through a windshield, 7 wood with a grain.
+    // 5 an instrument cluster's dials, 6 the sky seen through a windshield, 7 wood with a grain,
+    // 8 knit fabric.
     base: vec4f,
     // x: metallic, y: roughness, z: a dielectric's reflectance at normal incidence,
     // w: the shadow's blur (mm).
@@ -159,6 +160,16 @@ fn grain(uv: vec2f) -> f32 {
     return clamp(0.62 + 0.55 * streak + 0.22 * pores - 0.2, 0.45, 1.25);
 }
 
+// Knit fabric (a headset's light seal and band; u along it, v across): wales along u, stitches
+// across them and a little fuzz, as a gain on the base.
+fn knit(uv: vec2f) -> f32 {
+    let p = uv * vec2f(150.0, 14.0);
+    let wale = 0.5 + 0.5 * cos(p.x * 6.2831853);
+    let stitch = 0.5 + 0.5 * cos((p.y + 0.25 * wale) * 6.2831853 * 2.0);
+    let fuzz = value_noise(p * vec2f(0.7, 3.0));
+    return clamp(0.82 + 0.16 * wale * stitch + 0.1 * fuzz, 0.7, 1.15);
+}
+
 // The soft environment beyond the windshield (v grows down): a deep sky into a hazy horizon, a
 // dark ground and a low sun.
 fn environment(uv: vec2f) -> vec3f {
@@ -226,6 +237,7 @@ fn gauges(uv: vec2f) -> vec3f {
     var base = dr.base.rgb;
     var reflectance = dr.params.z;
     if (abs(dr.base.a - 7.0) < 0.5) { base = base * grain(v.uv); }
+    if (abs(dr.base.a - 8.0) < 0.5) { base = base * knit(v.uv); }
     if (abs(dr.base.a - 3.0) < 0.5) {
         // A lens: its front element bulges, so what it mirrors bends across it; a dark barrel
         // round a coated element, with a faint ring where the two meet.

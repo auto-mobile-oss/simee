@@ -122,6 +122,9 @@ pub struct Settings {
     pub frame_rate: bool,
     /// Each pop-out's framerate HUD, by the device's UDID or AVD name (absent: off).
     pub popout_frame_rate: BTreeMap<String, bool>,
+    /// Devices that keep their last 60 s in a ring while booted ([`crate::record`], #1053), by
+    /// UDID or AVD name. Absent: off.
+    pub keep_ring: BTreeMap<String, bool>,
     /// The Tools pane's organization, the same on iOS and Android (#279): the order of its
     /// sections, which are collapsed or hidden, and the pinned tools ([`crate::registry::Prefs`]).
     pub tool_layout: crate::registry::Prefs,
@@ -163,6 +166,7 @@ impl Default for Settings {
             legacy_popout_splits: BTreeMap::new(),
             frame_rate: false,
             popout_frame_rate: BTreeMap::new(),
+            keep_ring: BTreeMap::new(),
             tool_layout: crate::registry::Prefs::default(),
             stage_splits: BTreeMap::new(),
             popout_windows: BTreeMap::new(),
@@ -185,6 +189,7 @@ impl Settings {
         self.popouts.retain(|u, _| exists(u));
         self.popout_panes.retain(|u, _| exists(u));
         self.popout_frame_rate.retain(|u, _| exists(u));
+        self.keep_ring.retain(|u, _| exists(u));
     }
 }
 

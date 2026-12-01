@@ -32,6 +32,7 @@
 
 mod arrange;
 mod car;
+mod colors;
 mod headset;
 mod interior;
 mod mesh;
@@ -39,6 +40,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 mod tv;
+mod vision;
 mod watch;
 
 use std::collections::HashMap;
@@ -46,6 +48,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub use arrange::{Bounds, GAP as PAIR_GAP, beside, union};
 pub use car::PAIR_UNIT;
+pub use colors::{Colorway, colorways};
 pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
 
@@ -483,7 +486,8 @@ impl Body {
     /// blocks (a car interior). A phone's Low differs only in corner points, which a software
     /// renderer doesn't need dropped.
     pub fn has_small_parts(&self) -> bool {
-        !self.rings.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail)
+        // The Vision Pro's crown, button, vents and Fit Dial, and its band's knit ribs.
+        !self.rings.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail) || vision::draws(self)
     }
 
     /// The rigid parts: a foldable's two panels, else the whole body.

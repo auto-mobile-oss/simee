@@ -34,7 +34,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading));
+    // The record bar centers on the stage's width as the last layout gave it.
+    let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
+    let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
     // A page of the left pane's bottom group takes the stage's place (#1348, `SIMEE_LAYOUT=placed`).
     let stage = match s.layouts.page.filter(|_| s.layout == Layout::Placed) {
         Some(pane) => crate::placement::page(s, pane, leading, t),
@@ -52,6 +54,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Layout::Tabs => crate::layouts::tabs(s, t, clock, leading, reduced, stage, panel),
     };
     let root = match tools.menu(s, t) {
+        Some(menu) => root.child(menu),
+        None => root,
+    };
+    // The Link control's picker of phones or glasses (#1451).
+    let root = match crate::link_control::picker(s, t) {
         Some(menu) => root.child(menu),
         None => root,
     };
@@ -151,6 +158,8 @@ struct Tool {
     glyph: &'static Icon,
     label: String,
     action: Action,
+    /// Why it can't be pressed now: dimmed, with this as its tooltip.
+    why: Option<String>,
 }
 
 /// A device button and the gap before it, in points: the icon (15) and its padding (7 each side),
@@ -181,13 +190,30 @@ impl Toolbar {
         let device = s.selected_info().filter(|_| s.showing_screen() && !popped);
         if let Some(d) = device {
             for c in crate::controls::for_device(d) {
-                tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action });
+                tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action, why: None });
+            }
+            // Android XR glasses and their phone (#1451): beside the device's own, before Shut Down
+            // and the screenshot, as CarPlay sits on an iPhone.
+            if let Some(v) = crate::link_control::view(d, &s.devices, &s.links) {
+                let b = crate::link_control::button(&d.udid, &v);
+                let at = tools.iter().position(|t| t.key == "screenshot-button").unwrap_or(tools.len());
+                let action = b.action.unwrap_or(Action::Link(crate::link_control::Op::Picker(String::new())));
+                tools.insert(
+                    at,
+                    Tool { key: crate::link_control::KEY.into(), glyph: crate::link_control::icon(&v), label: b.label, action, why: b.why },
+                );
             }
             if d.state == DeviceState::Booted {
                 // The sidebar's Logs pane, and back (#662). Popping out is the title menu's Open
                 // In (#608), and ⌘⇧O.
                 let logs = crate::sidebar::PaneId::Logs;
-                tools.push(Tool { key: "logs-button".into(), glyph: logs.icon(), label: logs.help(), action: Action::TogglePane(logs) });
+                tools.push(Tool {
+                    key: "logs-button".into(),
+                    glyph: logs.icon(),
+                    label: logs.help(),
+                    action: Action::TogglePane(logs),
+                    why: None,
+                });
             }
         }
         // The 3D view's own: face on (⌘0) and flip (⌘F); orbit, pan and zoom are on the pointer.
@@ -198,12 +224,14 @@ impl Toolbar {
                 glyph: &icons::FACE_ON,
                 label: "Face on (⌘0)".into(),
                 action: Action::View3d(Command::FaceOn),
+                why: None,
             });
             tools.push(Tool {
                 key: "flip-button".into(),
                 glyph: &icons::FLIP,
                 label: "Flip (⌘F)".into(),
                 action: Action::View3d(Command::Flip),
+                why: None,
             });
         }
         let view3d = device.is_some();
@@ -217,7 +245,14 @@ impl Toolbar {
 
     /// The toolbar's buttons after the title and the Boot button or job.
     fn buttons(&self, s: &State, t: Theme) -> Vec<El> {
-        let mut out: Vec<El> = self.shown.iter().map(|c| button(&c.key, c.glyph, &c.label, c.action.clone(), false, t)).collect();
+        let mut out: Vec<El> = self
+            .shown
+            .iter()
+            .map(|c| match &c.why {
+                Some(why) => toggle_button(&c.key, c.glyph, &c.label, false, Some(why), t),
+                None => button(&c.key, c.glyph, &c.label, c.action.clone(), false, t),
+            })
+            .collect();
         if self.view3d {
             // Beside the device's buttons, before the 3D view's own.
             let at = self.shown.iter().position(|c| matches!(c.action, Action::View3d(_))).unwrap_or(out.len());
@@ -577,7 +612,7 @@ pub use sim_core::runtime_label::runtime_label;
 /// The stage (#607): from the window's top edge, its toolbar floating in its top area (with a
 /// closed pane's toggle docked at either end, [`crate::panes::stage_bar`]), and the device centered
 /// in the space below it, so the toolbar never covers it.
-fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32) -> El {
+fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32, stage_w: Option<f32>) -> El {
     let mut controls = row().key("controls").gap(8.0).center_y().on_layout(|s: &mut State, r: [f32; 4]| s.panes.toolbar_w = r[2].floor());
     // The device's name and the chevron of its actions menu, or the rename field (#608).
     controls = controls.child(crate::device_menu::title(s, t));
@@ -614,6 +649,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .children(crate::split_view::stage_highlight(s, t))
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
             .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
+            // The record button and the ring dot (#1053), over the bottom center.
+            .children(crate::record::main_overlay(s, stage_w))
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
             .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
             // The environment's frame-time HUD (#1378), over the bottom-left corner.
