@@ -10,13 +10,14 @@
 //! `video_unredacted`.
 
 use std::fs::File;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sim_core::ffmpeg;
-use sim_core::hostfs::OpenOptionsExt as _;
+use sim_core::hostfs::{CommandExt as _, OpenOptionsExt as _};
 use sim_core::recording::VideoState;
 use sim_core::webm;
 
@@ -30,6 +31,12 @@ const UNREDACTED: &str = "video_unredacted: the video is exported as recorded; `
 thread_local! {
     /// A test's own ffmpeg, in place of the host's.
     pub(super) static TEST_FFMPEG: std::cell::RefCell<Option<ffmpeg::Status>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own copy timeout.
+    static TEST_TIMEOUT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 fn ffmpeg_status() -> ffmpeg::Status {
@@ -52,6 +59,68 @@ fn args(input: &Path, out: &Path, from_pts_ns: u64, to_pts_ns: Option<u64>) -> V
     a.extend(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-f", "webm"].map(String::from));
     a.push(out.display().to_string());
     a
+}
+
+/// How long a copy may run: a minute, and a second more for each 10 MB of video.
+fn copy_timeout(size: u64) -> Duration {
+    #[cfg(test)]
+    if let Some(t) = TEST_TIMEOUT.with(std::cell::Cell::get) {
+        return t;
+    }
+    Duration::from_secs(60 + size / 10_000_000)
+}
+
+/// Runs `argv` (ffmpeg and its priority wrappers) in its own process group, which is killed when
+/// `limit` passes or simee is shutting down, the way the transcode stops its ffmpeg.
+fn run_copy(argv: &[String], limit: Duration, ffmpeg: &Path) -> Result<(), String> {
+    let (program, rest) = argv.split_first().ok_or("empty command")?;
+    let mut child = Command::new(program)
+        .args(rest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("can't run {}: {e}", ffmpeg.display()))?;
+    let group = child.id();
+    // Drained on its own thread, so a chatty child can't fill the pipe and stall.
+    let mut stderr = child.stderr.take().ok_or("can't read ffmpeg's output")?;
+    let log = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stderr.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => return Err(format!("ffmpeg: {e}")),
+        }
+        let stopped = if Instant::now() >= deadline {
+            Some(format!("ffmpeg ran longer than {} s and was stopped", limit.as_secs()))
+        } else if crate::shutdown::shutting_down() {
+            Some("ffmpeg was stopped: simee is shutting down".to_owned())
+        } else {
+            None
+        };
+        if let Some(why) = stopped {
+            // The group, so the priority wrappers' ffmpeg dies too; the child itself if that fails.
+            if !crate::transcode::kill_group(group) {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+            let _ = log.join();
+            return Err(why);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let log = log.join().unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no message");
+    Err(format!("ffmpeg failed ({status}): {why}"))
 }
 
 /// A new file next to `out`, readable by its owner only, to be renamed over `out` when whole.
@@ -114,7 +183,8 @@ fn trim(job: &Job<'_>, source: &Path, tmp: &Path, sink: &mut File, offset_ns: u6
     let start_pts = info.seek_cue(from_pts, None).map_or(0, |c| c.time_ns);
     if to_pts.is_some_and(|to| to <= start_pts) {
         return Err(format!(
-            "`range` ends before the video's first frame at or before it (a keyframe at {} ns)",
+            "`range` ends at {} ns, before the video's first frame (at {} ns on the recording clock)",
+            to_ns.unwrap_or(0),
             webm::recording_time(start_pts, offset_ns)
         ));
     }
@@ -142,19 +212,8 @@ fn trim(job: &Job<'_>, source: &Path, tmp: &Path, sink: &mut File, offset_ns: u6
     let mut argv = crate::transcode::priority_wrappers(std::env::consts::OS, |n| sim_core::exe::find(n).is_some()).concat();
     argv.push(found.path.display().to_string());
     argv.extend(args(source, tmp, start_pts, to_pts));
-    let (program, rest) = argv.split_first().ok_or("empty command")?;
-    let out = Command::new(program)
-        .args(rest)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("can't run {}: {e}", found.path.display()))?;
-    if !out.status.success() {
-        let log = String::from_utf8_lossy(&out.stderr);
-        let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no message");
-        return Err(format!("ffmpeg failed ({}): {why}", out.status));
-    }
+    let size = std::fs::metadata(source).map_or(0, |m| m.len());
+    run_copy(&argv, copy_timeout(size), &found.path)?;
     Ok(extra)
 }
 
@@ -311,9 +370,9 @@ mod tests {
         // The video ends at 3.75 s of presentation time, 4.25 s on the recording clock.
         let late = call(&rig, &id, &path, json!({"range": {"from_ns": 5_000_000_000u64}})).unwrap_err();
         assert!(late.contains("after the video's last frame") && late.contains("4250000000"), "{late}");
-        // Before the first frame (0.5 s) and ending at 2.5 s, the cut would start at the Cue 2 s later.
-        let early = call(&rig, &id, &path, json!({"range": {"from_ns": 3_000_000_000u64, "to_ns": 2_600_000_000u64}})).unwrap_err();
-        assert!(early.contains("before it starts"), "{early}");
+        // Both ends before the first frame (0.5 s): nothing of the video is in the range.
+        let early = call(&rig, &id, &path, json!({"range": {"from_ns": 100_000_000u64, "to_ns": 300_000_000u64}})).unwrap_err();
+        assert!(early.contains("before the video's first frame") && early.contains("500000000"), "{early}");
         assert!(!path.exists());
     }
 
@@ -387,5 +446,33 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(!path.exists() && leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ffmpeg_that_hangs_is_killed_at_the_timeout_with_its_children() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let rig = Rig::new();
+        let id = with_video(&rig, VideoState::Webm);
+        let (bin, pid) = (rig.root.join("ffmpeg"), rig.root.join("grandchild.pid"));
+        // A child that outlives the script's own shell unless the whole group is killed.
+        std::fs::write(&bin, format!("#!/bin/sh\nsleep 300 &\necho $! > '{}'\nwait\n", pid.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        use_ffmpeg(&bin);
+        TEST_TIMEOUT.with(|t| t.set(Some(Duration::from_millis(300))));
+        let path = out(&rig, "hang.webm");
+        let started = Instant::now();
+        let e = call(&rig, &id, &path, json!({"range": {"from_ns": 3_000_000_000u64}}));
+        TEST_TIMEOUT.with(|t| t.set(None));
+        let e = e.unwrap_err();
+        assert!(e.contains("ran longer than") && started.elapsed() < Duration::from_secs(20), "{e}");
+        assert!(!path.exists());
+        let child: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        // The grandchild was in the group: it is gone.
+        assert!(
+            !Path::new(&format!("/proc/{child}")).exists()
+                || std::fs::read_to_string(format!("/proc/{child}/stat")).is_ok_and(|s| s.contains(") Z "))
+        );
     }
 }

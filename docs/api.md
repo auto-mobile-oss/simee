@@ -1535,6 +1535,17 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   The answer is `{id, format, path, bytes, redacted, warnings}` and, for `har`,
   `entries`, `clipped` and `skipped` (flows outside the range or without a URL). Over MCP the
   tool is a task. CLI: `simee recording export <id> --format har -o out.har [--from-ns N --to-ns N] [--reveal]`.
+  `webm` (#1067, `record/export_webm.rs`) is the recording's video and audio as the WebM the transcode kept (#1048).
+  No `range` copies the file byte for byte. A `range` is a stream copy by the host's ffmpeg at low
+  priority (`-c copy`, never a re-encode) that starts at the Cue at or before `range.from_ns`
+  (`sim_core::webm`'s `time_of` applies `video.offset_ns` once and `seek_cue` finds the Cue), so the
+  cut is keyframe-aligned and its first frame is at presentation time 0 (`-avoid_negative_ts make_zero`);
+  the answer's `start_ns` is where it begins on the recording clock, `duration_ns` its length (to the last frame's presentation time, not the end of that frame) and
+  `copied` whether it is the whole file. A range that starts after the last frame is an error. A
+  recording whose video is still H.264 segments, transcoding or failed answers `unsupported:
+  transcode pending (video state: ...)`: nothing is muxed on the fly. A copy that runs past a timeout (a minute and a second per 10 MB of video) or into a shutdown is killed with its process group and is an error. A range with no usable ffmpeg
+  answers `unsupported` with the install hint; no range needs none. Video is never redacted:
+  `reveal` and `redact` do nothing to it, `redacted` is `false` and `warnings` has `video_unredacted`.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by
   `sim_core::recording::perfetto_export` with no protobuf crate, that ui.perfetto.dev and
   `trace_processor` open. Under one process track named for the device there is a track per lane:
