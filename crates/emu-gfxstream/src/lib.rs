@@ -104,6 +104,21 @@ pub mod features {
     pub const GUEST_VULKAN_MAX_API_VERSION: &str = "GuestVulkanMaxApiVersion:1.3.0";
 }
 
+/// Runs `attempt` with `features`; if it fails and the list sets the guest's Vulkan cap
+/// ([`features::GUEST_VULKAN_MAX_API_VERSION`]), runs it once more without that entry. A renderer
+/// from an older emulator package doesn't know the feature and fails its init ("invalid feature
+/// name"); a guest on it runs with its Vulkan uncapped, which beats not booting.
+fn retry_without_vulkan_cap(features: Option<&str>, mut attempt: impl FnMut(Option<&str>) -> Result<()>) -> Result<()> {
+    let first = attempt(features);
+    let (Err(_), Some(list)) = (&first, features) else { return first };
+    let kept: Vec<&str> = list.split(',').filter(|e| !e.starts_with("GuestVulkanMaxApiVersion:")).collect();
+    if kept.len() == list.split(',').count() {
+        return first;
+    }
+    eprintln!("emu: the renderer rejected GuestVulkanMaxApiVersion; retrying without it (the guest's Vulkan version isn't capped)");
+    attempt(Some(&kept.join(",")))
+}
+
 /// `RendererFlags`.
 pub mod flags {
     pub const USE_EGL: u64 = 1 << 0;
@@ -585,6 +600,10 @@ impl Renderer {
             // Nothing to check the direct readback against, and nothing else to read with.
             self.vk_trust.store(VkTrust::Trusted as u8, Ordering::Relaxed);
         }
+        retry_without_vulkan_cap(features, |f| self.init_attempt(width, height, renderer_flags, f))
+    }
+
+    fn init_attempt(&self, width: u32, height: u32, renderer_flags: u64, features: Option<&str>) -> Result<()> {
         let features = features.map(|f| CString::new(f).unwrap_or_default());
         let mut params = vec![
             Param { key: 1, value: 0 },
@@ -1703,6 +1722,58 @@ pub fn page_range(host: HostRange, len: usize) -> HostRange {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vulkan_cap_retry() {
+        let list = "RefCountPipe:enabled,GuestVulkanMaxApiVersion:1.3.0,VulkanVirtualQueue:enabled,GuestVulkanMaxApiVersion:1.4.0";
+        let bad = || Error::Call("stream_renderer_init", -22);
+        // A renderer that knows the feature: one attempt, list untouched.
+        let mut seen = Vec::new();
+        retry_without_vulkan_cap(Some(list), |f| {
+            seen.push(f.map(String::from));
+            Ok(())
+        })
+        .expect("renderer init");
+        assert_eq!(seen, [Some(list.to_string())]);
+        // One that doesn't: a second attempt without every cap entry.
+        let mut seen = Vec::new();
+        retry_without_vulkan_cap(Some(list), |f| {
+            seen.push(f.map(String::from));
+            if f.is_some_and(|f| f.contains("GuestVulkanMaxApiVersion")) { Err(bad()) } else { Ok(()) }
+        })
+        .expect("renderer init");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].as_deref(), Some("RefCountPipe:enabled,VulkanVirtualQueue:enabled"));
+        // A failure unrelated to the cap isn't retried.
+        let mut n = 0;
+        assert!(
+            retry_without_vulkan_cap(Some("RefCountPipe:enabled"), |_| {
+                n += 1;
+                Err(bad())
+            })
+            .is_err()
+        );
+        assert_eq!(n, 1);
+        let mut n = 0;
+        assert!(
+            retry_without_vulkan_cap(None, |_| {
+                n += 1;
+                Err(bad())
+            })
+            .is_err()
+        );
+        assert_eq!(n, 1);
+        // Failing without the cap too returns that error after two attempts.
+        let mut n = 0;
+        assert!(
+            retry_without_vulkan_cap(Some(list), |_| {
+                n += 1;
+                Err(bad())
+            })
+            .is_err()
+        );
+        assert_eq!(n, 2);
+    }
+
     use super::*;
 
     /// A Vulkan capset as gfxstream fills it: protocol 1, ring and buffer sizes, color buffer
