@@ -1723,8 +1723,20 @@ fn carplay_screen(plan: sim_core::carplay::Plan) -> Size {
     Size::new(f64::from(plan.width), f64::from(plan.height))
 }
 
+/// Whether `carplay on` (or `off`) on `device` puts in (or takes out) the CarPlayApp shim. `on`
+/// refuses a device CarPlay can't attach to before anything is built or injected, so an iPad on
+/// iOS 27 hears that CarPlay needs an iPhone instead of a shim or SDK error. `off` doesn't refuse:
+/// detaching says so, and a shim left in launchd still comes out.
+fn carplay_needs_shim(device: &sim_core::device::DeviceInfo, on: bool) -> Result<bool, String> {
+    if on {
+        return sim_core::carplay::device_plan(device).map(|plan| plan.shim);
+    }
+    Ok(sim_core::carplay::plan(&device.runtime_id).is_ok_and(|plan| plan.shim))
+}
+
 /// Puts the CarPlayApp shim an iOS 27 runtime needs ([`crate::carplay_shim`]) into the device, or
-/// takes it out, holding the device's launchd environment lock ([`crate::launchd_env::hold`]).
+/// takes it out (stopping the CarPlayApp still running: [`crate::carplay_shim::detached`]), holding
+/// the device's launchd environment lock ([`crate::launchd_env::hold`]).
 fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
     use crate::carplay_shim as shim;
     let mut launchctl = |args: &[String], env: &[(String, String)]| {
@@ -1742,7 +1754,7 @@ fn carplay_shim(device: &Device, on: bool) -> Result<(), String> {
             shim::prune(&mut launchctl, Path::new(&device.data_path()), staged);
             Ok(())
         }
-        None => shim::uninject(&mut launchctl),
+        None => shim::detached(&mut launchctl),
     })
 }
 
@@ -3039,9 +3051,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "carplay" => {
             let on = need_bool(p, "on")?;
             let device = s.device(p)?;
-            let shim = sim_core::carplay::plan(&device.info().runtime_id).is_ok_and(|plan| plan.shim);
+            let shim = carplay_needs_shim(&device.info(), on)?;
             if !on {
                 // The shim comes out even when detaching fails part way (#1060): the first error wins.
+                // CarPlayApp is stopped after the display is gone, so it isn't killed later on its
+                // exit timeout with a crash report (#1084).
                 let detached = device.set_carplay(false).map_err(err);
                 let removed = if shim { carplay_shim(&device, false) } else { Ok(()) };
                 return detached.and(removed).map(|_| Value::Null);
@@ -3745,6 +3759,34 @@ mod tests {
         };
         assert_eq!(args(true), ["-readonly", "-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
         assert_eq!(args(false), ["-cmd", ".timeout 5000", "/d/TrustStore.sqlite3"]);
+    }
+
+    /// `carplay on` refuses an iPad before it builds or injects the shim its iOS 27 runtime would
+    /// need (#1084); `off` still takes a shim out on any iOS 27 device.
+    #[test]
+    fn carplay_on_an_ipad_is_refused_before_the_shim() {
+        use sim_core::device::{DeviceInfo, DeviceState};
+        use sim_core::form_factor::FormFactor;
+        use sim_core::platform::{AppleOs, Platform, SubPlatform};
+        let device = |form_factor, os, runtime: &str| DeviceInfo {
+            udid: "U".into(),
+            name: "d".into(),
+            state: DeviceState::Booted,
+            runtime_id: format!("com.apple.CoreSimulator.SimRuntime.{runtime}"),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: Some(form_factor),
+            sub_platform: Some(SubPlatform::Apple(os)),
+            runner: None,
+        };
+        let ipad = device(FormFactor::Tablet, AppleOs::IpadOs, "iOS-27-2");
+        let e = super::carplay_needs_shim(&ipad, true).expect_err("an iPad");
+        assert!(e.contains("CarPlay attaches to an iPhone"), "{e}");
+        assert_eq!(super::carplay_needs_shim(&ipad, false), Ok(true));
+        let iphone = |runtime| device(FormFactor::Phone, AppleOs::Ios, runtime);
+        assert_eq!(super::carplay_needs_shim(&iphone("iOS-27-2"), true), Ok(true));
+        assert_eq!(super::carplay_needs_shim(&iphone("iOS-26-5"), true), Ok(false));
     }
 
     #[test]

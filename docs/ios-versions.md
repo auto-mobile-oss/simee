@@ -67,9 +67,16 @@ things in the runtime:
   calls it; the runtime's CarKit lacks it). That is an Apple bug. `carplay on` builds a small
   shim (`crates/sim-api/native/carplay_shim.c`, with the simulator SDK, cached like the network
   shaper), puts it in the device launchd's `DYLD_INSERT_LIBRARIES` (another inserted library
-  stays) and restarts `com.apple.CarPlayApp`; the shim adds the method, returning 0, only in
+  stays) and stops a `com.apple.CarPlayApp` running without it; the shim adds the method, returning 0, only in
   CarPlayApp and only where the class lacks it, so a fixed runtime is untouched. `carplay off`
   takes it out of launchd's environment.
+- CarPlayApp keeps running after the display detaches and `enableCarPlay:NO` (in either order),
+  and ignores SIGTERM (still running 30 s after one). launchd's own stop, at the next
+  `kickstart -k` or the device's shutdown, kills it after the job's 3 s exit timeout, and the host
+  writes a CarPlay crash report (`XPC_EXIT_REASON_SIGTERM_TIMEOUT`). A SIGKILL sent with
+  `launchctl kill` writes none, so `carplay off` ends with one, and `carplay on` stops a
+  CarPlayApp running without the shim the same way, for the attach to launch it with the shim
+  (#1084).
 
 The experiment behind it (2026-11-30, Xcode 27.2, iOS 27.2 24B8117, iPhone 17, headless):
 
