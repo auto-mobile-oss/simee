@@ -113,28 +113,28 @@ fn each_environment_scene_draws_what_it_is_about() {
         let p = get(name);
         (p.mean(GLINT).luma, p.mean(CLEAN).luma, p.mean(STAGE).luma)
     };
-    // Noon, facing away from the sun: no glint on the glass yet.
-    let (g, c, _) = m("environment");
-    assert!(g < 0.96 && c > 0.95, "noon: glint {g}, clean {c}");
-    // The afternoon sun mirrored by glossy glass: the glint is blown out, the rest is the picture.
-    let (g, c, glare_stage) = m("environment-glare");
-    assert!(g > 0.97 && c > 0.95, "glare: glint {g}, clean {c}");
-    // Anti-reflective glass keeps the picture's colors where glossy glass would wash them out
-    // (the coating's reflections are a quarter of bare glass's).
+    // Margins are between scenes where they can be, and wide: a GPU's rounding (lavapipe, Metal)
+    // moves a mean by a few hundredths, never by these.
+    let (noon_glint, noon_clean, _) = m("environment");
+    assert!(noon_clean > 0.9, "noon: clean {noon_clean}");
+    // The afternoon sun mirrored by glossy glass: the glint is blown out, the rest is the picture,
+    // and noon facing away from the sun has less glint.
+    let (glint, clean, glare_stage) = m("environment-glare");
+    assert!(glint > 0.95 && clean > 0.9, "glare: glint {glint}, clean {clean}");
+    assert!(glint > noon_glint + 0.03, "glare glint {glint} against noon's {noon_glint}");
+    // Anti-reflective glass washes the picture out less than glossy glass.
     let (_, coated_clean, coated_stage) = m("environment-coated");
-    assert!(coated_clean < 0.9 && coated_clean < c - 0.08, "coated: clean {coated_clean} against glossy {c}");
-    assert!(coated_stage < glare_stage - 0.03, "coated stage {coated_stage} is darker than glossy's {glare_stage}");
-    // Rain: an overcast sky is darker over the whole stage, and no sun glint.
+    assert!(coated_clean < clean - 0.08, "coated: clean {coated_clean} against glossy {clean}");
+    assert!(coated_stage < glare_stage - 0.03, "coated stage {coated_stage} against glossy's {glare_stage}");
+    // Rain: an overcast sky is darker over the whole stage and over the glass.
     let (_, rain_clean, rain_stage) = m("environment-rain");
-    assert!(rain_stage < 0.6 && rain_stage < glare_stage - 0.1, "rain stage {rain_stage}");
-    assert!(rain_clean < 0.9, "rain: clean {rain_clean}");
-    // Low is a cheaper draw of the same afternoon: the glint is there and the stage matches.
-    let (g, _, low_stage) = m("environment-low");
-    assert!(g > 0.97, "low: glint {g}");
-    assert!((low_stage - glare_stage).abs() < 0.03, "low stage {low_stage} against high's {glare_stage}");
-    // Medium draws the same afternoon with the ground, blur and viewer back in.
-    let (g, _, medium_stage) = m("environment-medium");
-    assert!(g > 0.97 && (medium_stage - glare_stage).abs() < 0.03, "medium: glint {g}, stage {medium_stage}");
+    assert!(rain_stage < glare_stage - 0.1, "rain stage {rain_stage} against {glare_stage}");
+    assert!(rain_clean < clean - 0.05, "rain: clean {rain_clean} against {clean}");
+    // Low and medium draw the same afternoon: the glint is there and the stage matches.
+    for name in ["environment-low", "environment-medium"] {
+        let (g, _, stage) = m(name);
+        assert!(g > 0.95 && (stage - glare_stage).abs() < 0.05, "{name}: glint {g}, stage {stage} against {glare_stage}");
+    }
     // The sway runs on the wall clock, so where the glint lies is not pinned: the glass is lit and
     // the picture is there.
     let (_, c, moving_stage) = m("environment-moving");
