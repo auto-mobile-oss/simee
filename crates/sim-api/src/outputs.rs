@@ -575,6 +575,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("watch_gesture", "null"),
     ("remote_swipe", "null"),
     ("pointer", "null"),
+    ("vision", "{yaw: number, pitch: number, position: [number], pinching: boolean}"),
     ("carplay", "null|{display: string, width: number, height: number}"),
     ("car_start", "{pid: number, serial: string, forward_port: number, resolution: string, dpi: number, input: string, headless: boolean}"),
     ("car_stop", "{pid: number, was_running: boolean, forward_removed: boolean}"),

@@ -38,8 +38,10 @@ impl ApiBackend {
         ApiBackend::with_sessions(sim_api::Session::default)
     }
 
-    /// Sessions made by `make` (a test's own SDK and AVD home, say).
+    /// Sessions made by `make` (a test's own SDK and AVD home, say). The process outlives each
+    /// call, so a pinch or pointer button one call holds can wait for the next, as on a server.
     pub fn with_sessions(make: impl Fn() -> sim_api::Session + Send + Sync + 'static) -> ApiBackend {
+        sim_api::set_long_lived();
         ApiBackend { make: Box::new(make) }
     }
 }
