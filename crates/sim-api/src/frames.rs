@@ -399,8 +399,9 @@ mod tests {
         let sink = crate::perf::StoreSink::new(sim_core::perf::store::Store::new(&store_dir));
         // A pass during a build (2.5 runnable tasks a CPU), then one on a calm host, a second apart.
         let t0 = 1_700_000_000_000u64;
-        assert_eq!(record_into(&mut s, t0, Some(2.5), &sink), 1);
-        assert_eq!(record_into(&mut s, t0 + 1000, Some(0.2), &sink), 1);
+        // A macOS host's own booted simulators are recorded too (#1258): the "phone" series is what is read.
+        assert!(record_into(&mut s, t0, Some(2.5), &sink) >= 1);
+        assert!(record_into(&mut s, t0 + 1000, Some(0.2), &sink) >= 1);
         drop(sink);
         let store = sim_core::perf::store::Store::new(&store_dir);
         let (t0, now) = (t0 as i64, t0 as i64 + 3_600_000);
