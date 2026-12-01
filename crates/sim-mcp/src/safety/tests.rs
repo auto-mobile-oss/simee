@@ -724,3 +724,22 @@ fn a_camera_source_is_judged_in_the_default_device_set_not_the_calls() {
         .expect_err("the default set's simulator isn't listed");
     assert!(refused.starts_with(REFUSED) && refused.contains("(SIM-TWIN)"), "{refused}");
 }
+
+/// A saved kind decides the platform the policy judges, so an AVD named like an unlisted simulator
+/// can't stand for it: `ios:` is the simulator whatever AVD answers, `android:` the AVD.
+#[test]
+fn a_camera_source_with_a_kind_is_judged_as_that_kind() {
+    let guard = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["pixel", "own"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    // The AVD's id, written as an AVD: allowed.
+    assert_eq!(
+        guard.call("camera_link", &json!({"device": "own", "source": "device:android:pixel"})),
+        Err("unexpected camera_link".into())
+    );
+    // Written as a simulator, it is judged as one (here an unlisted one), never as an AVD.
+    let refused = guard.call("camera_link", &json!({"device": "own", "source": "device:ios:twin"})).expect_err("a simulator");
+    assert!(refused.starts_with(REFUSED) && refused.contains("SIM-TWIN"), "{refused}");
+    // Written as an AVD, a name the AVD side doesn't have isn't passed as a simulator.
+    let refused = guard.call("camera_link", &json!({"device": "own", "source": "device:android:twin"})).expect_err("no AVD");
+    assert!(refused.contains("twin"), "{refused}");
+}

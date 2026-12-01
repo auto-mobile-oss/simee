@@ -572,8 +572,8 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
 /// camera hands the allowed device the forbidden one's screen.
 ///
 /// Returns the `device`s and, apart, the camera sources: sim-api resolves a source without the
-/// call's `platform` (`camera_device::describe`: an exact-case AVD id first, otherwise the
-/// simulator, `booted` included), so the policy must too (`Guard::permit_source`).
+/// call's `platform` (`camera_device::describe`: a saved `android:` or `ios:` kind, else an
+/// exact-case AVD id first, otherwise the simulator, `booted` included), so the policy must too (`Guard::permit_source`).
 fn named_devices(tool: &str, args: &Value) -> (Vec<String>, Vec<String>) {
     let named = device_queries(tool, args);
     let mut shown = Vec::new();
@@ -967,11 +967,19 @@ impl Guard {
     /// are not), otherwise an iOS simulator. sim-api looks a simulator up in the default device
     /// set whatever the call's `set` says, so the policy does too.
     fn permit_source(&self, method: &str, query: &str) -> Result<(), String> {
-        let android = json!("android");
-        let exact_avd =
-            !query.eq_ignore_ascii_case("booted") && resolve_in(&*self.inner, query, None, Some(&android)).is_ok_and(|d| d.udid == query);
-        let platform = json!(if exact_avd { "android" } else { "ios" });
-        self.permit(method, query, None, Some(&platform))
+        let (kind, name) = sim_api::split_kind(query);
+        // A saved kind is the one sim-api opens, whatever else answers to the name.
+        let platform = match kind {
+            Some(sim_api::DeviceKind::Android) => "android",
+            Some(sim_api::DeviceKind::Ios) => "ios",
+            None => {
+                let android = json!("android");
+                let exact_avd = !name.eq_ignore_ascii_case("booted")
+                    && resolve_in(&*self.inner, name, None, Some(&android)).is_ok_and(|d| d.udid == name);
+                if exact_avd { "android" } else { "ios" }
+            }
+        };
+        self.permit(method, name, None, Some(&json!(platform)))
     }
 
     /// Whether this client may touch the device `query` names in the call's device set `set`, as
