@@ -969,7 +969,7 @@ fn fold_camera_block(corner: [f32; 2], back: f32) -> (Bump, Vec<Block>) {
     let (gw, gh) = (bw - 4.4, bh - 4.4);
     parts.push(Block::new(Role::Lens, [c[0], c[1], face + (0.2 - 0.12) / 2.0], [gw, gh, 0.32], Corner::round(radius - 2.2), 0.08));
     let glass = face - 0.12;
-    let ring = 9.0;
+    let ring = 8.6;
     let (dx, dy) = (gw / 2.0 - ring / 2.0 - 1.0, gh / 2.0 - ring / 2.0 - 0.9);
     // Lenses toward the back's left (+x as seen from the front).
     for at in [[c[0] + dx, c[1] + dy], [c[0] - dx + 2.6, c[1] + dy], [c[0] + dx, c[1] - dy]] {

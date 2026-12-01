@@ -740,7 +740,7 @@ const PINS: [(&str, u64); 34] = [
     ("iPhone-16-Pro", 0xace4438f358366a),
     ("iPhone-16-Pro-Max", 0x48334c46f91071e9),
     ("iPhone-SE-3rd-generation", 0xe38a1e15b3a700c),
-    ("pixel_9", 0xe701b1d47a4462d5),
+    ("pixel_9", 0x324aa815ec80bfc2),
     ("pixel_9_pro", 0x513fe76640883b31),
     ("pixel_9_pro_xl", 0x9532b80ca3b5320c),
     ("pixel_8", 0x4fcd605d8a31cd60),
@@ -753,10 +753,10 @@ const PINS: [(&str, u64); 34] = [
     ("iPad-A16", 0x7c4cbd8167aa47af),
     ("pixel_tablet", 0xefab2d7ffa39559c),
     ("pixel_fold", 0x513d166ee40566dd),
-    ("pixel_9_pro_fold", 0x40629c8b2c976f07),
+    ("pixel_9_pro_fold", 0xba825dc287baa3ff),
     ("surface_duo", 0x68c48349d0e94d4c),
     ("iPhone-Duo", 0x3f8bf9031dd5cf46),
-    ("android-phone-720x1280-320dpi-rounded", 0x1906fa58c94fc6d8),
+    ("android-phone-720x1280-320dpi-rounded", 0xc5aa4a6b57cfe7cb),
     ("android-tablet-2560x1600-320dpi-rounded", 0x2df1b79e4813e424),
     ("android-foldable-2208x1840-420dpi-rectangle-folded-1080x2092", 0x795b5a2a69f93af5),
     ("ios-phone-1206x2622-3x-rounded", 0x58db1bdc0790d36),
@@ -998,7 +998,7 @@ fn a_panels_skin_is_cover_glass_a_band_and_a_back() {
     assert_eq!(get("pixel_9_pro").expect("row").finish.back, Surface::MatteGlass);
     // #1469: a Pixel 9 is satin aluminum round a matte glass back; a Pro's band is polished.
     let nine = get("pixel_9").expect("row").finish;
-    assert_eq!((nine.frame, nine.back), (Surface::Aluminum, Surface::MatteGlass));
+    assert_eq!((nine.frame, nine.back), (Surface::Aluminum, Surface::Glass));
     assert_eq!(get("pixel_9_pro").expect("row").finish.frame, Surface::Polished);
 }
 

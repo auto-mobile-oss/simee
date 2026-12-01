@@ -16,12 +16,12 @@ const fn way(name: &'static str, frame: Surface, frame_color: [f32; 3], back: Su
     Colorway { name, finish: Finish::new(frame, frame_color, back, back_color) }
 }
 
-/// Pixel 9: a satin aluminum frame and a matte glass back, each in the color.
+/// Pixel 9: a satin aluminum frame and a polished glass back, each in the color.
 pub const PIXEL_9: [Colorway; 4] = [
-    way("Porcelain", Surface::Aluminum, [0.70, 0.66, 0.58], Surface::MatteGlass, [0.80, 0.76, 0.67]),
-    way("Obsidian", Surface::Aluminum, [0.075, 0.076, 0.082], Surface::MatteGlass, [0.008, 0.0085, 0.010]),
-    way("Wintergreen", Surface::Aluminum, [0.48, 0.58, 0.48], Surface::MatteGlass, [0.56, 0.69, 0.54]),
-    way("Peony", Surface::Aluminum, [0.78, 0.36, 0.48], Surface::MatteGlass, [0.88, 0.42, 0.56]),
+    way("Porcelain", Surface::Aluminum, [0.70, 0.66, 0.58], Surface::Glass, [0.80, 0.76, 0.67]),
+    way("Obsidian", Surface::Aluminum, [0.075, 0.076, 0.082], Surface::Glass, [0.008, 0.0085, 0.010]),
+    way("Wintergreen", Surface::Aluminum, [0.48, 0.58, 0.48], Surface::Glass, [0.56, 0.69, 0.54]),
+    way("Peony", Surface::Aluminum, [0.78, 0.36, 0.48], Surface::Glass, [0.88, 0.42, 0.56]),
 ];
 
 /// Pixel 9 Pro and Pro XL: a polished aluminum frame and a matte glass back.
