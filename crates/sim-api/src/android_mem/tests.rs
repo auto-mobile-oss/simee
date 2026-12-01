@@ -421,6 +421,8 @@ fn the_path_from_a_gc_root_to_an_object_comes_with_retained() {
     let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "0x7777"})).expect("missing");
     assert_eq!((r["retained"]["path"]["found"].as_bool(), r["retained"]["path"]["steps"].clone()), (Some(false), json!([])));
     assert!(run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "zz"})).is_err());
+    let e = run(&mut s, "mem_heap", json!({"record": id, "path_to": "0x110"})).expect_err("without retained");
+    assert!(e.contains("needs `retained: true`"), "{e}");
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }

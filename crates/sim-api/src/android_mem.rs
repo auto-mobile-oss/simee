@@ -102,6 +102,10 @@ fn object_id(p: &Value, key: &str) -> Result<Option<u64>, String> {
 /// The optional parameters of `method`, checked before anything runs.
 pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
     let timeout = count(p, "timeout_s", 1, MAX_TIMEOUT_S)?;
+    let path_to = object_id(p, "path_to")?;
+    if path_to.is_some() && !opt_bool(p, "retained")?.unwrap_or(false) {
+        return Err("`path_to` needs `retained: true`: the path is found in the heap's object graph".into());
+    }
     Ok(Options {
         raw: opt_bool(p, "raw")?.unwrap_or(false),
         timeout: Duration::from_secs(timeout.unwrap_or(DEFAULT_TIMEOUT_S)),
@@ -110,7 +114,7 @@ pub(crate) fn options(method: &str, p: &Value) -> Result<Options, String> {
         limit: usize::try_from(count(p, "limit", 1, 1_000_000)?.unwrap_or(DEFAULT_LIMIT)).unwrap_or(usize::MAX),
         retained: opt_bool(p, "retained")?.unwrap_or(false),
         top: usize::try_from(count(p, "top", 1, 1000)?.unwrap_or(DEFAULT_TOP)).unwrap_or(usize::MAX),
-        path_to: object_id(p, "path_to")?,
+        path_to,
         // The default is what an omitted one means, so only another value is worth a warning.
         timeout_ignored: method == "mem_leaks" && timeout.is_some_and(|t| t != DEFAULT_TIMEOUT_S),
     })
@@ -447,7 +451,7 @@ fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
     });
     if let Some(p) = &r.path {
         v["path"] = json!({"target": format!("0x{:x}", p.target), "found": p.found, "reachable": p.reachable,
-            "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
+            "hops": p.hops, "elided": p.elided, "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
                 "shallow_bytes": s.shallow_bytes})).collect::<Vec<_>>()});
     }
     v

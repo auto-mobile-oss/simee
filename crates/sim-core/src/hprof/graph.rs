@@ -80,6 +80,9 @@ pub struct Dominator {
     pub dominated: u64,
 }
 
+/// The most objects a path lists: a linked list a million deep is one path.
+pub const PATH_STEPS: usize = 200;
+
 /// One object on a path from a GC root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathStep {
@@ -97,8 +100,12 @@ pub struct LeakPath {
     pub found: bool,
     /// Some GC root reaches it (through strong references).
     pub reachable: bool,
-    /// The shortest path, the GC root first and the target last; empty unless reachable.
+    /// Objects on the whole path, root and target included; 0 unless reachable.
+    pub hops: u64,
+    /// The shortest path, the GC root first and the target last, empty unless reachable. A path of
+    /// more than [`PATH_STEPS`] objects keeps its first and last half and `elided` counts the middle.
     pub steps: Vec<PathStep>,
+    pub elided: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,7 +411,10 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
     };
     let path = path_nodes.map(|(target, found)| {
         let nodes = found.clone().unwrap_or_default();
-        LeakPath { target, found: found.is_some(), reachable: !nodes.is_empty(), steps: nodes.into_iter().map(describe).collect() }
+        let hops = nodes.len();
+        let (head, tail) = if hops > PATH_STEPS { (PATH_STEPS / 2, PATH_STEPS / 2) } else { (hops, 0) };
+        let steps = nodes[..head].iter().chain(&nodes[hops - tail..]).map(|&v| describe(v)).collect();
+        LeakPath { target, found: found.is_some(), reachable: hops > 0, hops: hops as u64, steps, elided: (hops - head - tail) as u64 }
     });
 
     let total_bytes: u64 = idx.objs.iter().map(|o| u64::from(o.size)).sum();
@@ -471,7 +481,8 @@ impl Csr {
 }
 
 /// The fewest-references path from a GC root to `target`, root first (empty when none reaches it):
-/// a breadth-first search from the virtual root with a parent per node, 4 bytes each.
+/// a breadth-first search from the virtual root with a parent per node and a queue, at most 8 bytes
+/// per object, freed before the dominators' arrays exist.
 fn shortest_path(g: &Csr, target: Node) -> Vec<Node> {
     let n = g.at.len() - 1;
     let mut parent = vec![NONE; n];

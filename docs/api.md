@@ -1129,8 +1129,10 @@ alone.
   `path_to` (an object id as `dominators` prints it, `0x…` or decimal) adds `retained.path`: `target`,
   `found` (the dump has the object), `reachable` (a GC root reaches it through strong references) and
   `steps`, the fewest-references path from a GC root to it (`id`, `class`, `heap`, `shallow_bytes`; the
-  root first, the object last, empty unless reachable). It is a breadth-first search, 4 bytes per
-  object more than the dominators need. Field names on the edges and leak-pattern knowledge (is it an
+  root first, the object last, empty unless reachable; `hops` counts the whole path). A path over 200
+  objects lists its first 100 and last 100 and `elided` counts the middle. It is a breadth-first search
+  with a parent and a queue slot per object (8 bytes each, inside the estimate, freed before the
+  dominators' arrays). Field names on the edges and leak-pattern knowledge (is it an
   Activity that should be gone) are not built.
 - **Records.** The dump is kept as a record of the perf store (#664, `sim_core::perf`):
   `<perf root>/records/<AVD name>/<id>/` with the hprof and a `manifest.json`, committed to the

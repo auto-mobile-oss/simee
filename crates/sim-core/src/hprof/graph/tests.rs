@@ -414,6 +414,31 @@ fn a_root_is_its_own_path_and_unreachable_or_unknown_objects_say_so() {
 }
 
 #[test]
+fn a_very_long_path_lists_its_two_ends_and_counts_the_middle() {
+    let n = 1000u64;
+    let mut d = dump();
+    for i in 0..n {
+        let next = if i + 1 < n { 0x1000 + (i + 1) * 8 } else { 0 };
+        node(&mut d, 0x1000 + i * 8, 10, &[next, 0]);
+    }
+    root(&mut d, 0x1000);
+    let p = path_of(d, 0x1000 + (n - 1) * 8);
+    assert_eq!((p.hops, p.steps.len() as u64, p.elided), (n, PATH_STEPS as u64, n - PATH_STEPS as u64));
+    assert_eq!((p.steps[0].id, p.steps[PATH_STEPS / 2 - 1].id), (0x1000, 0x1000 + (PATH_STEPS as u64 / 2 - 1) * 8));
+    assert_eq!(p.steps[PATH_STEPS - 1].id, 0x1000 + (n - 1) * 8, "the target ends it");
+    let p = path_of(
+        {
+            let mut d = dump();
+            node(&mut d, 0x1000, 10, &[0, 0]);
+            root(&mut d, 0x1000);
+            d
+        },
+        0x1000,
+    );
+    assert_eq!((p.hops, p.elided), (1, 0));
+}
+
+#[test]
 fn a_cycle_does_not_loop_the_search() {
     let mut d = dump();
     node(&mut d, 0x1000, 10, &[0x1008, 0]);
