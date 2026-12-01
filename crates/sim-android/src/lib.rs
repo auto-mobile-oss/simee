@@ -491,6 +491,8 @@ impl Android {
             (f, _) => f,
         };
         let sysdir = sysdir_path(system_image)?;
+        let installed: Vec<String> = self.runtimes().into_iter().map(|r| r.identifier).collect();
+        sim_core::android_image::check_installed(&sysdir, &installed)?;
         let tag = sysdir.split('/').nth(2).unwrap_or_default().to_owned();
         let image = android_profile(|k| (k == "tag.id").then(|| tag.clone())).kind.form_factor;
         let wanted = form_factor.unwrap_or(image);
@@ -2909,6 +2911,18 @@ mod tests {
         assert!(err.ends_with("(tag `google_apis`) boots Android · Phone devices, not vision"), "{err}");
         assert!(f.android.create("x", "android-36", None).expect_err("bad image").contains("should look like"));
         assert!(f.android.devices().is_empty(), "nothing was written");
+    }
+
+    #[test]
+    fn create_refuses_an_image_that_isnt_installed_and_writes_nothing() {
+        let f = fixture("missing");
+        let err = f.android.create("smoke-a", "system-images;android-99;google_apis;arm64-v8a", None).expect_err("not installed");
+        assert!(err.contains("isn't installed") && err.contains("emu -provision 99 -tag google_apis"), "{err}");
+        assert!(f.android.devices().is_empty());
+        let entries = |p: &Path| std::fs::read_dir(p).map(|d| d.flatten().count()).unwrap_or(0);
+        assert_eq!(entries(&f.android.env.avd_home), 0, "no .ini and no .avd directory");
+        let err = f.android.create("smoke-b", "system-images;android-36;google_apis;x86_64", None).expect_err("wrong abi");
+        assert!(err.contains("for API 36 google_apis: system-images;android-36;google_apis;arm64-v8a"), "{err}");
     }
 
     #[test]
