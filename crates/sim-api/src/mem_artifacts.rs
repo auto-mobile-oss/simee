@@ -110,6 +110,8 @@ pub(crate) fn keep_memgraph(store: &Store, id: &str, r: &Report<'_>) -> Result<V
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    #[cfg(not(unix))]
+    let _ = path; // iOS only: the memgraph never exists off macOS
     let m = Manifest {
         id: id.to_owned(),
         kind: "memgraph".into(),

@@ -56,6 +56,8 @@ pub mod link;
 pub mod logcat;
 pub mod logline;
 pub mod mark;
+// Not on wasm: it builds on the perf store's records.
+#[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
 pub mod memory;
 pub mod net;
