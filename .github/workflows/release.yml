@@ -150,7 +150,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - run: cargo package --locked --workspace
+      # Members with publish = false (simee-whep-tests, xtask) are never packaged.
+      - run: cargo package --locked --workspace --exclude simee-whep-tests --exclude xtask
 
   # crates.io trusted publishing (OIDC): each crate's trusted publisher on crates.io is
   # repository kaeawc/simee, workflow release.yml, environment crates-io.

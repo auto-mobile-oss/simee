@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["android", "emulator", "vmm", "virtio", "hypervisor"]
 categories = ["emulators", "virtualization"]
-include = ["/Cargo.toml", "/LICENSE", "/examples", "/src"]
+include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/examples", "/src"]
 
 [lib]
 doctest = false
