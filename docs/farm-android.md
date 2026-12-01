@@ -98,6 +98,12 @@ every later AVD of that image from a clone of it (#226).
   before); main saves on a miss, which builds the golden in that run, and deletes the family's
   older entries, so one entry sits in the repository's 10 GB cache. The golden's own id (every
   image file's hash) still decides whether it is used: a cache for another image is never cloned.
+  Measured on GitHub's `ubuntu-latest` runners (hosted VMs, not a quiet host; 2026-12-01): the
+  entry is 557 MB, and main's one build of it took 267 s. Pull requests' `boot (tcg)` jobs
+  before the cache (12 runs, `-no-golden`) took a median 222 s to `boot completed` (p90 278 s)
+  and 359 s for the whole job (p90 437 s); with a cache hit (54 runs) 92 s (p90 135 s) and
+  246 s (p90 309 s). Each number is the job log's `emu: boot completed in` line and the check
+  run's start and end; reproduce with `gh api repos/kaeawc/simee/actions/jobs/<job id>/logs`.
 - **Guest identity is duplicated**, as with `-clone-avd` and #170's bundle imports
   (`emu_avd::bundle::DUPLICATED_IDENTITY`): `android_id` and the per-app SSAIDs live in the
   encrypted user data, which emu can't edit offline, so every AVD made from one golden is the same

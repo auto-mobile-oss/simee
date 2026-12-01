@@ -476,7 +476,11 @@ device's state, and that is hard to decide mechanically.
 - The cheaper cut that needs none of the above, from section 4: a CI cache of the *golden user
   data* (`emu-avd`'s `golden`), which skips the first-boot work (a warm boot was 156 to 179 s
   against 360 s on the first host; section 4). That halves the boot, not "well under a minute",
-  and its cache cost is the 570 MB of user data. It wasn't measured on CI.
+  and its cache cost is the 570 MB of user data. The owner chose it on 2026-12-01 and CI has used
+  it since (#1229, #1248): on hosted runners a pull request's boot to `boot completed` went from
+  a median 222 s (12 runs without the cache) to 92 s (54 runs with a hit), and the `boot (tcg)`
+  job from 359 s to 246 s, with a 557 MB cache entry. The numbers and how they were read are in
+  [farm-android.md](../farm-android.md#golden-user-data-per-system-image) ("In CI").
 
 ### Reproducing
 
