@@ -14,6 +14,7 @@
 //!   `log._simee`, and a comment. A line holds no bodies, so none is written: sizes stay.
 //! - **Range.** [`Options::range`] keeps the flows that overlap it; one that starts before it or
 //!   ends after it is clipped to it (its start and `time`) and marked `_simee.clipped`.
+//! - **Timing of a cut flow.** `wait` is the first-byte delay minus what the cut took off the front.
 //! - **Headers.** A flow line's one header map is the request's; no response headers are kept.
 //!
 //! simee's own fields start with `_`, as the format requires of custom fields.
@@ -107,7 +108,9 @@ fn comment(opts: &Options, r: &Report) -> String {
 
 fn entry(f: &Flow, started_ms: u64, start: i64, stop: i64, clipped: bool) -> Value {
     let time_ms = (stop - start) as f64 / 1e6;
-    let wait = f.ttfb_ms.filter(|w| *w >= 0.0).unwrap_or(time_ms).min(time_ms);
+    // The first byte's delay was measured from the flow's own start: a flow cut at its front has less of it left.
+    let cut_ms = (start - f.t) as f64 / 1e6;
+    let wait = f.ttfb_ms.filter(|w| *w >= 0.0).map_or(time_ms, |w| (w - cut_ms).max(0.0)).min(time_ms);
     let status = f.status.unwrap_or(0);
     let size = |n: u64| i64::try_from(n).unwrap_or(-1);
     let headers: Vec<Value> = f.headers.iter().map(|(n, v)| json!({"name": n, "value": v})).collect();

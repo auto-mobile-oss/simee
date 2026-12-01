@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use sim_core::recording::State;
 
 use super::read_tests::{Rig, ms, write_track};
 
@@ -119,4 +120,35 @@ fn the_refusals_say_what_to_do() {
     let (bare, _) = rig.make();
     assert!(export(&rig, &bare, &path, json!({})).unwrap_err().contains("no network track"));
     assert!(export(&rig, &id, rig.rec.store.root(), json!({})).unwrap_err().contains("directory"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_recording_still_being_written_is_refused_and_one_whose_owner_died_is_not() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    write_track(&dir.join("network/flows.jsonl"), &[flow(1, 2, "https://api.test/", json!({}))]);
+    let path = out_path(&rig, "live.har");
+    rig.rec.store.update("pixel", &id, |m| m.state = State::Recording).unwrap();
+    // Its owner holds the live lock.
+    let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(super::take::LIVE_LOCK)).unwrap();
+    lock.lock().unwrap();
+    let e = export(&rig, &id, &path, json!({})).unwrap_err();
+    assert!(e.contains("still being recorded") && e.contains("stop it"), "{e}");
+    assert!(!path.exists());
+    // Without an owner it is a crashed take, marked partial, and exports.
+    drop(lock);
+    assert_eq!(export(&rig, &id, &path, json!({})).unwrap()["entries"], 1);
+}
+
+#[test]
+fn a_track_over_the_row_cap_is_cut_and_says_so() {
+    let dir = std::env::temp_dir().join(format!("simee-export-rows-{}", std::process::id()));
+    let file = dir.join("flows.jsonl");
+    let rows: Vec<Value> = (0..5).map(|i| flow(i, i + 1, "https://api.test/", json!({}))).collect();
+    write_track(&file, &rows);
+    assert!(!super::export::read_rows(&file, 5).unwrap().1);
+    let (got, truncated) = super::export::read_rows(&file, 3).unwrap();
+    assert_eq!((got.len(), truncated), (3, true));
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -185,3 +185,13 @@ fn dates_are_right_across_leap_days_and_epochs() {
     assert_eq!(iso8601(951_782_400_123), "2000-02-29T00:00:00.123Z");
     assert_eq!(iso8601(1_796_040_000_000), "2026-11-30T12:00:00.000Z");
 }
+
+#[test]
+fn a_flow_cut_at_its_front_keeps_only_the_first_byte_delay_left() {
+    // Starts at 1.0 s, first byte 300 ms later, ends 1.5 s; the range starts at 1.2 s.
+    let mut f = flow(1_000, 1_500, "https://e.test/");
+    f.ttfb_ms = Some(300.0);
+    let (har, _) = build_all(&[f], Options { redacted: true, range: Some((1_200 * MS, 2_000 * MS)) });
+    let t = &har["log"]["entries"][0]["timings"];
+    assert_eq!((t["wait"].as_f64(), t["receive"].as_f64()), (Some(100.0), Some(200.0)));
+}
