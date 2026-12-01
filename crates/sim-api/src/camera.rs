@@ -3400,14 +3400,23 @@ mod tests {
         save(&ios, "back=qr:b\n");
         let api = short_socket("two-procs");
         std::fs::remove_file(&api).ok();
-        let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", "camera::tests::an_unlink_across_two_real_processes_finishes", "--nocapture", "--test-threads=1"])
             .env(LOCK_CHILD, format!("{}|{}", data_dir.display(), api.display()))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("child");
-        let ready = std::io::BufReader::new(child.stdout.take().expect("stdout"))
+        // Killed and reaped however the test ends, a failed assert included.
+        struct Reap(std::process::Child);
+        impl Drop for Reap {
+            fn drop(&mut self) {
+                self.0.kill().ok();
+                self.0.wait().ok();
+            }
+        }
+        let mut child = Reap(child);
+        let ready = std::io::BufReader::new(child.0.stdout.take().expect("stdout"))
             .lines()
             .map_while(Result::ok)
             .any(|l| l.contains("lock-child-ready"));
@@ -3422,8 +3431,7 @@ mod tests {
             done.send(super::ios_unlink(&host, &mut sim.clone(), &env, UDID, &["back"], &json!({"facing": "back"}))).ok();
         });
         let r = finished.recv_timeout(std::time::Duration::from_secs(20));
-        child.kill().ok();
-        child.wait().ok();
+        drop(child);
         std::fs::remove_file(&api).ok();
         let r = r.expect("the unlink finishes: neither process waits on the file lock the other holds").expect("unlink");
         assert_eq!(r["unlinked"], json!(["back"]));
