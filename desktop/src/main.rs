@@ -16,7 +16,7 @@
 //! Switching away from an Android device pauses its stream and keeps its screen (and last frame)
 //! for a while; switching back shows that frame at once and resumes the stream.
 //!
-//! `cargo run` opens the window (`SIMEE_DEVICE=<udid|name|booted>` preselects a device);
+//! `cargo run` opens the window (`SIMEE_DEVICE=<udid|name|serial|booted>` preselects a device);
 //! `cargo run -- --snap shot.png --scene demo` renders headless (scenes: demo, android, foldable,
 //! folded, tablet, ipad, watch, tv, apple-watch, apple-tv, auto, carplay, vision-pro, android-xr,
 //! glasses, iphone-pro, pixel-pro, watch-ultra, turned, turned-tablet, empty,
@@ -433,13 +433,18 @@ impl State {
             self.window_busy = None;
             // A query that matches nothing (a device outside the scope, say) selects nothing.
             if let Some(q) = self.selected.clone() {
-                self.selected = scope::resolve_selection(&self.devices, &q);
-                self.pending_device = self.selected.is_none().then_some(q).filter(|q| q != "booted");
+                self.selected = scope::resolve_selection(&self.devices, &scan.running, &q);
+                if self.selected.is_none() && q != "booted" {
+                    self.status = Some(scope::not_found(&scan.running, &q));
+                    self.pending_device = Some(q);
+                } else {
+                    self.pending_device = None;
+                }
             }
             changed = true;
         } else if self.selected.is_none()
             && let Some(q) = self.pending_device.clone()
-            && let Some(udid) = scope::resolve_selection(&self.devices, &q)
+            && let Some(udid) = scope::resolve_selection(&self.devices, &scan.running, &q)
         {
             self.pending_device = None;
             self.selected = Some(udid);
@@ -4623,6 +4628,27 @@ mod tests {
         s.selected = Some("A1".into());
         s.apply_scan(scan::Scan { devices: all, ..scan::Scan::default() });
         assert_eq!(s.selected.as_deref(), Some("A1"));
+    }
+
+    /// #1465: `SIMEE_DEVICE` as the adb serial of a running emulator selects its AVD, and a serial
+    /// no emulator has says so in the status line.
+    #[test]
+    fn an_adb_serial_selects_its_avd() {
+        let mut s = init();
+        demo(&mut s);
+        s.offline = false;
+        let devices = s.devices.clone();
+        let running = vec![("pixel_9".to_owned(), "emulator-5780".to_owned())];
+        s.selected = Some("emulator-5780".into());
+        s.resolve_pending = true;
+        s.apply_scan(scan::Scan { devices: devices.clone(), running: running.clone(), ..scan::Scan::default() });
+        assert_eq!(s.selected.as_deref(), Some("pixel_9"));
+        s.selected = Some("emulator-5999".into());
+        s.resolve_pending = true;
+        s.apply_scan(scan::Scan { devices, running, ..scan::Scan::default() });
+        assert_eq!(s.selected, None);
+        let status = s.status.as_deref().expect("a status");
+        assert!(status.contains("emulator-5999") && status.contains("emulator-5780 (pixel_9)"), "{status}");
     }
 
     /// A listed name or UDID resolves, and one that isn't listed selects nothing (#554).

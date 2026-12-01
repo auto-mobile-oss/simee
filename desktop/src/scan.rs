@@ -25,6 +25,8 @@ pub struct Scan {
     /// That device, resolved, when it's an AVD (its config, profile and running instance), or
     /// why it couldn't be.
     pub android: Option<Result<sim_android::Device, String>>,
+    /// Each running emulator's AVD name and adb serial, for resolving `SIMEE_DEVICE=emulator-5554`.
+    pub running: Vec<(String, String)>,
     /// Why there's nothing to list.
     pub error: Option<String>,
 }
@@ -33,7 +35,11 @@ impl Scan {
     /// Whether `other` shows the window anything this one doesn't.
     fn same_as(&self, other: &Scan) -> bool {
         let running = |s: &Scan| s.android.as_ref().map(|a| a.as_ref().map(|d| d.running.is_some()).map_err(String::clone));
-        self.devices == other.devices && self.selected == other.selected && self.error == other.error && running(self) == running(other)
+        self.devices == other.devices
+            && self.selected == other.selected
+            && self.error == other.error
+            && self.running == other.running
+            && running(self) == running(other)
     }
 }
 
@@ -48,8 +54,9 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut
         Err(e) => out.error = Some(e.to_owned()),
     }
     let mut avds = android.devices();
+    out.running = android.running_serials();
     if scope.limits_android() {
-        scope.retain_android(&mut avds, &android.running_serials());
+        scope.retain_android(&mut avds, &out.running);
     }
     // No simulator service is only worth saying when there's nothing else to show.
     if ctx.is_err() && !avds.is_empty() {
