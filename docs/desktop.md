@@ -598,6 +598,21 @@ asked for while no pane shows the log, and the API stops a device's `adb logcat`
 read it for 30 seconds. The main window also reads while the Android Tools pane shows its last four
 lines of the log.
 
+**Reading it** (`desktop/src/logs.rs`, #1468; the line parsing and the find in
+`sim_core::logview`): both platforms' lines are in a monospaced font, so columns line up, one line to
+a row with no ellipsis. The pane scrolls both ways and follows the newest line; a line's time and
+level sit in a gutter that stays in view while the rest scrolls sideways. **Wrap** (off at first)
+wraps long lines to the pane instead. Each line is colored by its level (logcat's V, D, I, W, E, F;
+the unified log's Default, Info, Debug, Error and Fault), and the **find box** marks its matches
+and says how many lines match: plain text, or a regex with `.*`, and `Aa` for case. **+ Rule** keeps
+the find as a highlight rule in the next color; a press on a rule's chip removes it. Wrap, the
+options and the rules are kept per window in the settings file (`logs`, and `popout_logs` by
+device); the text in the find box is not. Only the rows in view and a little past them are built
+(Rune's `virtual_rows`), what is read from the log is worked out once per change of it, not per row
+or frame, and the log's 300-line window and its refresh are as they were. The headless scenes
+`logs-wrap-off`, `logs-wrap-on` and `logs-highlighted` (each with `-light`; `logs-highlighted-ios`)
+draw them.
+
 ### Network requests
 
 The Network pane's requests stream (`desktop/src/requests.rs`, #641) lists one row per request

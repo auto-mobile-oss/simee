@@ -63,6 +63,7 @@ mod keys;
 mod layouts;
 mod link_control;
 mod list;
+mod logs;
 mod look;
 mod mark;
 mod mocks;
@@ -722,6 +723,16 @@ fn init() -> State {
         layout: layouts::Layout::default(),
         layouts: layouts::Ui::default(),
         split: split_view::SplitView::default(),
+    }
+}
+
+impl logs::LogHost for State {
+    fn log_data(&self) -> &debug::Debug {
+        &self.debug
+    }
+
+    fn log_edit(&mut self) -> &mut logs::LogView {
+        &mut self.debug.log_view
     }
 }
 
@@ -1906,6 +1917,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64(secs));
     }
     changed |= resources::poll(s, t, tx);
+    changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
@@ -2490,6 +2502,7 @@ fn main() {
                 &placement::SCENES[..],
                 &split_view::SCENES[..],
                 &look::SCENES[..],
+                &logs::SCENES[..],
             ]
             .concat()
             .into_boxed_slice(),

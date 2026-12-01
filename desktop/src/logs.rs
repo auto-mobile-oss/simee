@@ -1,0 +1,726 @@
+//! The Logs pane's view of a log (#1468): Android's logcat and iOS's unified log in a monospaced
+//! font, one line to a row without an ellipsis, scrolling both ways (the time and level gutter
+//! staying in view), or wrapped, with each line colored by its level, a find box that marks its
+//! matches (plain text or a regex, with case) and highlight rules kept in the settings.
+//!
+//! The rows are Rune's `virtual_rows`: only the lines in view and a little past them are built,
+//! and a build reads the line it is for. What is worked out once per change of the log, not per
+//! row or frame, is cached in [`LogView`]: each line's gutter and width ([`Index`]) and the
+//! compiled find and rules ([`Marks`]). The log itself, its 300-line ring and its refresh are
+//! [`crate::debug::Debug`]'s, unchanged.
+
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rune::tok::{self, TextStyle, Theme, radius, type_};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextEdit, col, row, text};
+use serde::{Deserialize, Serialize};
+use sim_core::logview::{Highlighter, Hit, Index, Level, Line, Mark, Rule, Tint};
+
+use crate::debug::{Debug, Queue};
+
+/// The log's font: the caption size, monospaced so the columns of a line up from row to row.
+pub const FONT: TextStyle = type_::MONO_CAPTION.mono();
+
+/// One column of [`FONT`], in points: what a line's width is measured in.
+const ADVANCE: f32 = 7.3;
+
+/// A row's height with its line on one line.
+const ROW_H: f32 = 16.0;
+
+/// Room around a row's text, and between its gutter and body.
+const PAD: f32 = 4.0;
+const GAP: f32 = 6.0;
+
+/// What the pane keeps between runs, per window ([`crate::settings::Settings::logs`] and, for a
+/// pop-out, `popout_logs`): wrap, the find box's options and the highlight rules. The text in
+/// the find box is not kept.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogPrefs {
+    /// Long lines wrap; off, a line is one line and the pane scrolls sideways.
+    pub wrap: bool,
+    /// The find box and its rule match case.
+    pub case: bool,
+    /// The find box is a regex.
+    pub regex: bool,
+    pub rules: Vec<Rule>,
+}
+
+/// What a window's Logs pane holds: its prefs, the find box and what is worked out from them.
+#[derive(Default)]
+pub struct LogView {
+    pub find: TextEdit,
+    pub prefs: LogPrefs,
+    /// The window's settings were read into `prefs` ([`crate::sync_logs`]).
+    pub loaded: bool,
+    index: RefCell<Option<(u64, Rc<Index>)>>,
+    marks: RefCell<Option<(u64, Rc<Marks>)>>,
+}
+
+/// The compiled find and rules, and how many lines the find matches.
+pub struct Marks {
+    high: Highlighter,
+    /// Why the find isn't a pattern.
+    pub error: Option<String>,
+    pub matching: usize,
+}
+
+fn hash_of(f: impl FnOnce(&mut DefaultHasher)) -> u64 {
+    let mut h = DefaultHasher::new();
+    f(&mut h);
+    h.finish()
+}
+
+impl LogView {
+    /// `lines` read once: the same index until the log changes.
+    fn index(&self, lines: &[String]) -> (u64, Rc<Index>) {
+        let key = hash_of(|h| {
+            lines.len().hash(h);
+            for l in lines {
+                l.hash(h);
+            }
+        });
+        let mut cache = self.index.borrow_mut();
+        if let Some((k, i)) = cache.as_ref()
+            && *k == key
+        {
+            return (key, i.clone());
+        }
+        let index = Rc::new(Index::build(lines));
+        *cache = Some((key, index.clone()));
+        (key, index)
+    }
+
+    /// The find and rules compiled for `lines`, again only when one of them or the log changed.
+    fn marks(&self, lines: &[String], log_key: u64) -> (u64, Rc<Marks>) {
+        let key = hash_of(|h| {
+            (log_key, &self.find.text, self.prefs.case, self.prefs.regex).hash(h);
+            for r in &self.prefs.rules {
+                (&r.pattern, r.regex, r.case, r.tint).hash(h);
+            }
+        });
+        let mut cache = self.marks.borrow_mut();
+        if let Some((k, m)) = cache.as_ref()
+            && *k == key
+        {
+            return (key, m.clone());
+        }
+        let (high, error) = Highlighter::new(&self.find.text, self.prefs.case, self.prefs.regex, &self.prefs.rules);
+        let matching = if error.is_none() && !self.find.text.is_empty() { lines.iter().filter(|l| high.finds(l)).count() } else { 0 };
+        let marks = Rc::new(Marks { high, error, matching });
+        *cache = Some((key, marks.clone()));
+        (key, marks)
+    }
+
+    /// Saves the find box as a rule in the next color, and empties the box. Returns whether it did.
+    pub fn add_rule(&mut self) -> bool {
+        let pattern = self.find.text.trim().to_owned();
+        if pattern.is_empty() || self.prefs.rules.iter().any(|r| r.pattern == pattern && r.regex == self.prefs.regex) {
+            return false;
+        }
+        let tint = self.prefs.rules.last().map_or(Tint::Green, |r| r.tint.next());
+        self.prefs.rules.push(Rule { pattern, regex: self.prefs.regex, case: self.prefs.case, tint });
+        self.find = TextEdit::default();
+        true
+    }
+
+    pub fn remove_rule(&mut self, i: usize) {
+        if i < self.prefs.rules.len() {
+            self.prefs.rules.remove(i);
+        }
+    }
+}
+
+/// A window with a Logs pane: the main window and each pop-out.
+pub trait LogHost: Queue {
+    fn log_data(&self) -> &Debug;
+    fn log_edit(&mut self) -> &mut LogView;
+}
+
+// ----- colors -----------------------------------------------------------------------------------
+
+/// The accent behind each [`Level`]: quiet ones stay dim, a warning is orange, an error red.
+fn level_color(level: Option<Level>, t: Theme) -> Color {
+    match level {
+        None | Some(Level::Info) => t.text,
+        Some(Level::Verbose | Level::Debug) => t.text_secondary,
+        Some(Level::Warn) => tok::accent(3, true),
+        Some(Level::Error) => tok::accent(2, true),
+        Some(Level::Fatal) => tok::accent(1, true),
+    }
+}
+
+/// The gutter's color: the level's, with Info in green so it reads as a column.
+fn gutter_color(level: Option<Level>, t: Theme) -> Color {
+    match level {
+        Some(Level::Info) => tok::accent(4, true),
+        _ => level_color(level, t),
+    }
+}
+
+/// The color behind a highlight rule's matches.
+pub fn tint_color(tint: Tint) -> Color {
+    match tint {
+        Tint::Yellow => rune::oklch(0.85, 0.16, 95.0),
+        Tint::Green => rune::oklch(0.75, 0.16, 150.0),
+        Tint::Blue => rune::oklch(0.72, 0.14, 250.0),
+        Tint::Pink => rune::oklch(0.76, 0.16, 350.0),
+        Tint::Orange => rune::oklch(0.76, 0.16, 55.0),
+        Tint::Red => rune::oklch(0.66, 0.2, 25.0),
+    }
+}
+
+/// The ink on a marked range: dark on every tint, in both themes.
+fn marked_ink() -> Color {
+    rune::oklch(0.2, 0.0, 0.0)
+}
+
+fn mark_color(mark: Mark, rules: &[Rule]) -> Color {
+    match mark {
+        Mark::Find => tint_color(Tint::Yellow),
+        Mark::Rule(i) => rules.get(i).map_or_else(|| tint_color(Tint::Green), |r| tint_color(r.tint)),
+    }
+}
+
+// ----- rows -------------------------------------------------------------------------------------
+
+/// The spans a row's text gets for the hits that fall in `start..end` (the hits' offsets are in
+/// that text's own bytes).
+fn spans(hits: &[Hit], rules: &[Rule]) -> Vec<Span> {
+    hits.iter().map(|h| Span::new(h.range.start, h.range.end).bg(mark_color(h.mark, rules), 0.0).color(marked_ink())).collect()
+}
+
+/// What one row is built from.
+struct Look<'a> {
+    marks: &'a Marks,
+    rules: &'a [Rule],
+    wrap: bool,
+    /// The gutter column's width, and a row's whole width unwrapped.
+    gutter_w: f32,
+    row_w: f32,
+    t: Theme,
+}
+
+/// One log line as a row: its gutter (time and level) and body. Unwrapped, the row is as wide as
+/// the widest line and its gutter holds to the left edge while the body scrolls under it.
+fn log_row(line: &str, info: &Line, key: String, look: &Look) -> El {
+    let (mut gutter, mut body) = (String::new(), String::new());
+    info.gutter(line, &mut gutter);
+    info.body(line, &mut body);
+    let (mut gutter_hits, mut body_hits) = (Vec::new(), Vec::new());
+    if !look.marks.high.is_empty() {
+        look.marks.high.hits(&gutter, &mut gutter_hits);
+        look.marks.high.hits(&body, &mut body_hits);
+    }
+    let g_color = gutter_color(info.level, look.t);
+    let mut g = text(gutter)
+        .font(if info.level == Some(Level::Fatal) { TextStyle { weight: 700.0, ..FONT } } else { FONT })
+        .color(g_color)
+        .nowrap();
+    if !gutter_hits.is_empty() {
+        g = g.spans(spans(&gutter_hits, look.rules));
+    }
+    let mut b = text(body).font(FONT).color(level_color(info.level, look.t));
+    if !body_hits.is_empty() {
+        b = b.spans(spans(&body_hits, look.rules));
+    }
+    // A line with no time has no gutter: its body starts at the edge.
+    let gutter_w = if info.gutter_cols > 0 { look.gutter_w } else { 0.0 };
+    if look.wrap {
+        let gutter_box = row().w(gutter_w).min_w(gutter_w).child(g);
+        return row()
+            .key(key)
+            .w_full()
+            .px(PAD)
+            .gap(if gutter_w > 0.0 { GAP } else { 0.0 })
+            .child(gutter_box)
+            .child(b.wrap().grow(1.0).min_w(0.0));
+    }
+    let gutter_box = row()
+        .key(format!("{key}-gutter"))
+        .w(gutter_w)
+        .min_w(gutter_w)
+        .h(ROW_H)
+        .fill(crate::panes::pane_fill(look.t))
+        .sticky_left(PAD)
+        .child(g);
+    row()
+        .key(key)
+        .w(look.row_w)
+        .min_w(look.row_w)
+        .h(ROW_H)
+        .center_y()
+        .px(PAD)
+        .gap(if gutter_w > 0.0 { GAP } else { 0.0 })
+        .child(gutter_box)
+        .child(b.nowrap())
+}
+
+/// The rows of a log, virtualized: `prefix-<line>` for each, in a column inside the scroll viewport
+/// that follows the newest line and, with wrap off, scrolls sideways too.
+fn rows<S: LogHost>(d: &Debug, prefix: &str, t: Theme) -> El {
+    let v = &d.log_view;
+    let (log_key, index) = v.index(&d.logs);
+    let (marks_key, marks) = v.marks(&d.logs, log_key);
+    let wrap = v.prefs.wrap;
+    let gutter_w = if index.max_gutter_cols > 0 { index.max_gutter_cols as f32 * ADVANCE } else { 0.0 };
+    // The widest line's body, the gutter before it and the padding either side.
+    let gap = if gutter_w > 0.0 { GAP } else { 0.0 };
+    let row_w = (index.max_cols as f32 * ADVANCE + gutter_w + gap + PAD * 2.0).ceil();
+    let rules: Rc<[Rule]> = v.prefs.rules.clone().into();
+    let version = hash_of(|h| {
+        (log_key, marks_key, wrap).hash(h);
+        // A theme change rebuilds the rows.
+        (t.bg.r.to_bits(), t.text.r.to_bits()).hash(h);
+    });
+    let key_prefix = prefix.to_owned();
+    // Wrapped and unwrapped lists are different elements: one keeps no width of the other's.
+    let list = col()
+        .key(if wrap { format!("{prefix}-wrapped") } else { prefix.to_owned() })
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            d.logs.len(),
+            ROW_H,
+            {
+                let p = key_prefix.clone();
+                move |_: &S, i| std::borrow::Cow::Owned(format!("{p}-{i}"))
+            },
+            move |s: &S, i| {
+                let lines = &s.log_data().logs;
+                let line = lines.get(i).map_or("", String::as_str);
+                let info = index.lines.get(i).cloned().unwrap_or_else(|| sim_core::logview::parse(line));
+                let look = Look { marks: &marks, rules: &rules, wrap, gutter_w, row_w, t };
+                log_row(line, &info, format!("{key_prefix}-{i}"), &look)
+            },
+        )
+        .virtual_rows_version(version);
+    if wrap { list.w_full() } else { list.w(row_w).min_w(row_w) }
+}
+
+// ----- the pane ---------------------------------------------------------------------------------
+
+/// A chip with a word on it: a toggle while `on`.
+fn chip<S: LogHost>(key: &str, label: &str, help: &str, on: bool, t: Theme, press: impl Fn(&mut LogView) + 'static) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(help.to_owned())
+        .help(help.to_owned())
+        .checked(on)
+        .h(22.0)
+        .px(7.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(if on { tok::accent(0, true) } else { t.control_off })
+        .hover(t.hover)
+        .on_press(move |s: &mut S| press(s.log_edit()))
+        .child(text(label.to_owned()).font(FONT).color(t.text))
+}
+
+/// The find row: the box, then its options.
+fn controls<S: LogHost>(d: &Debug, prefix: &str, t: Theme) -> El {
+    let v = &d.log_view;
+    let find = rune::text_input(&v.find, type_::BODY)
+        .key(format!("{prefix}-find"))
+        .label("Find in the log")
+        .single_line()
+        .placeholder("Find in the log", t.text_secondary)
+        .color(t.text)
+        .px(8.0)
+        .py(4.0)
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .on_edit(|s: &mut S| &mut s.log_edit().find);
+    let options = row()
+        .key(format!("{prefix}-options"))
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .child(chip::<S>(&format!("{prefix}-case"), "Aa", "Match case", v.prefs.case, t, |v| v.prefs.case = !v.prefs.case))
+        .child(chip::<S>(&format!("{prefix}-regex"), ".*", "Regular expression", v.prefs.regex, t, |v| v.prefs.regex = !v.prefs.regex))
+        .child(chip::<S>(&format!("{prefix}-wrap"), "Wrap", "Wrap long lines", v.prefs.wrap, t, |v| v.prefs.wrap = !v.prefs.wrap))
+        .child(chip::<S>(&format!("{prefix}-add-rule"), "+ Rule", "Keep the find as a highlight rule", false, t, |v| {
+            v.add_rule();
+        }));
+    col().key(format!("{prefix}-controls")).w_full().gap(6.0).child(find).child(options)
+}
+
+/// One line under the controls: why the find isn't a pattern, or how many lines it matches.
+fn status(marks: &Marks, find: &str, lines: usize, prefix: &str, t: Theme) -> Option<El> {
+    let (word, color) = match (&marks.error, find.is_empty()) {
+        (Some(e), _) => (format!("Not a pattern: {e}"), tok::accent(2, true)),
+        (None, true) => return None,
+        (None, false) => (format!("{} of {lines} lines match", marks.matching), t.text_secondary),
+    };
+    Some(text(word).key(format!("{prefix}-status")).font(type_::LABEL).color(color).wrap())
+}
+
+/// The saved rules as chips in their colors; a press removes one.
+fn rule_chips<S: LogHost>(rules: &[Rule], prefix: &str, t: Theme) -> Option<El> {
+    if rules.is_empty() {
+        return None;
+    }
+    let mut c = row().key(format!("{prefix}-rules")).w_full().gap(4.0).flex_wrap();
+    for (i, r) in rules.iter().enumerate() {
+        c = c.child(
+            row()
+                .key(format!("{prefix}-rule-{i}"))
+                .role("button")
+                .label(format!("Remove the highlight rule {}", r.pattern))
+                .help(format!("Remove “{}”", r.pattern))
+                .h(22.0)
+                .px(7.0)
+                .gap(5.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(tint_color(r.tint))
+                .on_press(move |s: &mut S| s.log_edit().remove_rule(i))
+                .child(text(r.pattern.clone()).font(FONT).color(marked_ink()))
+                .child(text("×").font(FONT).color(marked_ink())),
+        );
+    }
+    let _ = t;
+    Some(c)
+}
+
+/// What an empty log says.
+fn empty(note: &str, prefix: &str, t: Theme) -> El {
+    text(note.to_owned()).key(format!("{prefix}-empty")).font(type_::BODY).color(t.text_secondary).wrap()
+}
+
+/// The Logs pane's body under its header: the find row, the rules, and the log filling the rest
+/// of the pane, which scrolls itself. `lead` goes above the find row (iOS's 30 s and 2 min
+/// buttons); `none` is what an empty log says. Rows are keyed `prefix-<line>`.
+pub fn pane<S: LogHost>(d: &Debug, prefix: &str, lead: Option<El>, none: &str, t: Theme) -> El {
+    let v = &d.log_view;
+    let (log_key, _) = v.index(&d.logs);
+    let (_, marks) = v.marks(&d.logs, log_key);
+    let mut c = col().key(format!("{prefix}-pane")).w_full().h_full().gap(6.0);
+    if let Some(lead) = lead {
+        c = c.child(lead);
+    }
+    c = c.child(controls::<S>(d, prefix, t));
+    if let Some(r) = rule_chips::<S>(&v.prefs.rules, prefix, t) {
+        c = c.child(r);
+    }
+    if let Some(s) = status(&marks, &v.find.text, d.logs.len(), prefix, t) {
+        c = c.child(s);
+    }
+    if d.logs.is_empty() {
+        return c.child(empty(none, prefix, t));
+    }
+    let mut scroll = col()
+        .key(format!("{prefix}-scroll"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(rows::<S>(d, prefix, t))
+        .scroll(ScrollSpec { stick_bottom: true });
+    if !v.prefs.wrap {
+        scroll = scroll.scroll_xy();
+    }
+    c.child(scroll)
+}
+
+// ----- settings ---------------------------------------------------------------------------------
+
+/// Keeps the main window's Logs prefs and its settings the same, each poll: the settings are read
+/// into the pane once, then what the pane changes goes to them. Returns whether it read them.
+pub fn sync_main(s: &mut crate::State) -> bool {
+    let v = &mut s.debug.log_view;
+    if !v.loaded {
+        v.prefs = s.prefs.current.logs.clone();
+        v.loaded = true;
+        return v.prefs != LogPrefs::default();
+    }
+    if v.prefs != s.prefs.current.logs {
+        s.prefs.current.logs = v.prefs.clone();
+    }
+    false
+}
+
+// ----- headless scenes --------------------------------------------------------------------------
+
+/// A logcat of `n` lines: every level, a line long enough to run past the pane, and the repeats a
+/// real log has.
+pub fn demo_logcat(n: usize) -> Vec<String> {
+    const LEVELS: [char; 6] = ['V', 'D', 'I', 'I', 'W', 'E'];
+    (0..n)
+        .map(|i| {
+            let level = if i == n - 3 { 'F' } else { LEVELS[i % LEVELS.len()] };
+            let (tag, msg) = match i % 6 {
+                0 => ("SurfaceFlinger", format!("vsync period 16666666 ns, present fence {} signaled", 4000 + i)),
+                1 => ("ActivityTaskManager", format!("Displayed com.example.shop/.MainActivity for user 0: +{}ms", 400 + i * 3)),
+                2 => ("OkHttp", format!("--> GET https://api.example.com/v1/feed?page={i}&include=comments,reactions,authors&locale=en-US&client=android-14 http/1.1")),
+                3 => ("Choreographer", format!("Skipped {} frames! The application may be doing too much work on its main thread.", 30 + i)),
+                4 => ("ShopRepository", format!("request timed out after {} ms: retry {} of 3 for GET /v1/feed", 5000 + i, i % 3 + 1)),
+                _ => ("AndroidRuntime", "FATAL EXCEPTION: main java.lang.IllegalStateException: Fragment not attached to an activity".to_owned()),
+            };
+            format!("11-29 10:41:{:02}.{:03}  {:4}  {:4} {level} {tag}: {msg}", i % 60, i * 37 % 1000, 1000 + i % 7, 1000 + i % 3 * 11)
+        })
+        .collect()
+}
+
+/// A unified log of `n` lines, in `log show`'s default style.
+pub fn demo_unified(n: usize) -> Vec<String> {
+    const KINDS: [&str; 5] = ["Default", "Info", "Debug", "Error", "Fault"];
+    (0..n)
+        .map(|i| {
+            let kind = KINDS[i % KINDS.len()];
+            format!(
+                "2026-11-28 10:41:{:02}.{:06}+0000 0x{:x} {kind:<7} 0x0 812 0 Shop: (Networking) request {i} to https://api.example.com/v1/feed?page={i}&include=comments,reactions finished in {} ms",
+                i % 60,
+                i * 3719 % 1_000_000,
+                0x1f3 + i,
+                40 + i * 7
+            )
+        })
+        .collect()
+}
+
+/// The sidebar's Logs pane on the demo Pixel with `lines`, wrapped or not and with `find`.
+fn scene_with(s: &mut crate::State, android: bool, dark: bool, wrap: bool, find: &str, rules: bool) {
+    crate::sidebar::scene(s, crate::sidebar::PaneId::Logs, android, dark);
+    s.debug.logs = if android { demo_logcat(40) } else { demo_unified(40) };
+    s.debug.log_view.prefs.wrap = wrap;
+    s.debug.log_view.find = TextEdit::new(find);
+    if rules {
+        s.debug.log_view.prefs.rules = vec![
+            Rule { pattern: "timed out".into(), tint: Tint::Orange, ..Rule::default() },
+            Rule { pattern: r"https?://\S+".into(), regex: true, tint: Tint::Blue, ..Rule::default() },
+        ];
+    }
+    s.debug.log_view.loaded = true;
+    s.prefs.current.logs = s.debug.log_view.prefs.clone();
+}
+
+pub static SCENES: [crate::Scene; 7] = [
+    // Unwrapped: one line to a row, the pane scrolling sideways, the gutter in place.
+    ("logs-wrap-off", |s| scene_with(s, true, true, false, "", false)),
+    ("logs-wrap-off-light", |s| scene_with(s, true, false, false, "", false)),
+    ("logs-wrap-on", |s| scene_with(s, true, true, true, "", false)),
+    ("logs-wrap-on-light", |s| scene_with(s, true, false, true, "", false)),
+    // Levels colored, a find with its matches marked, and two saved rules.
+    ("logs-highlighted", |s| scene_with(s, true, true, false, "Skipped", true)),
+    ("logs-highlighted-light", |s| scene_with(s, true, false, false, "Skipped", true)),
+    ("logs-highlighted-ios", |s| scene_with(s, false, true, false, "request 1", true)),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::State;
+    use rune::{Env, Runtime};
+
+    fn window(scene: fn(&mut State)) -> Runtime<State> {
+        let mut s = crate::init();
+        scene(&mut s);
+        let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        rt.on_key = Some(crate::on_key);
+        rt.poll = Some(crate::poll);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    fn rows_built(rt: &Runtime<State>) -> Vec<String> {
+        rt.elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .filter(|k| k.starts_with("pane-log-") && k.rsplit('-').next().is_some_and(|n| n.parse::<usize>().is_ok()))
+            .collect()
+    }
+
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// Where `key` is drawn: scrolled, and held in place if it's sticky.
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.presented(key).unwrap_or_else(|| panic!("{key} built")).0
+    }
+
+    /// A long log builds the rows in and near the viewport, not every line.
+    #[test]
+    fn a_long_log_builds_only_the_rows_in_view() {
+        let rt = window(|s| {
+            crate::sidebar::scene(s, crate::sidebar::PaneId::Logs, true, true);
+            s.debug.logs = demo_logcat(5000);
+        });
+        let built = rows_built(&rt);
+        assert!(!built.is_empty() && built.len() < 200, "built {} of 5000 rows", built.len());
+        assert!(rt.find("pane-log-0").is_none(), "the log follows its newest line");
+        assert!(rt.find("pane-log-4999").is_some());
+    }
+
+    /// Wrap is off at first: every row is one line high and as wide as the widest line, so
+    /// nothing is cut with an ellipsis; on, the rows are the pane's width and the long ones are taller.
+    #[test]
+    fn wrap_off_is_one_line_a_row_and_wrap_on_wraps() {
+        let mut rt = window(|s| scene_with(s, true, true, false, "", false));
+        assert!(!rt.state.debug.log_view.prefs.wrap);
+        let long = rect(&rt, "pane-log-2");
+        let short = rect(&rt, "pane-log-0");
+        let pane = rect(&rt, "pane-log-scroll");
+        assert_eq!((long[3], short[3]), (ROW_H, ROW_H));
+        assert!(long[2] > pane[2] * 1.5, "the row is wider than the pane: {long:?} in {pane:?}");
+        press(&mut rt, "pane-log-wrap");
+        assert!(rt.state.debug.log_view.prefs.wrap, "pressing Wrap wraps");
+        let long = rect(&rt, "pane-log-2");
+        let short = rect(&rt, "pane-log-0");
+        let pane = rect(&rt, "pane-log-scroll");
+        assert!(long[2] <= pane[2] + 0.5, "wrapped rows fit the pane: {long:?} in {pane:?}");
+        assert!(long[3] > short[3], "the long line wraps onto more lines: {long:?} vs {short:?}");
+        press(&mut rt, "pane-log-wrap");
+        assert!(!rt.state.debug.log_view.prefs.wrap);
+    }
+
+    /// Scrolling sideways moves the body and leaves the time and level in place.
+    #[test]
+    fn the_gutter_holds_while_the_line_scrolls_sideways() {
+        let mut rt = window(|s| scene_with(s, true, true, false, "", false));
+        let (g0, b0) = (rect(&rt, "pane-log-2-gutter"), rect(&rt, "pane-log-2"));
+        rt.update(|_, tx| tx.scroll_to_instant("pane-log-scroll", 300.0, 0.0));
+        for _ in 0..8 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (g1, b1) = (rect(&rt, "pane-log-2-gutter"), rect(&rt, "pane-log-2"));
+        assert!((b1[0] - b0[0] + 300.0).abs() < 1.0, "the row moved left: {b0:?} -> {b1:?}");
+        assert!((g1[0] - g0[0]).abs() < 1.0, "the gutter stayed: {g0:?} -> {g1:?}");
+    }
+
+    /// The find box compiles once per change, counts its lines and explains a bad regex.
+    #[test]
+    fn the_find_counts_matches_and_a_bad_regex_says_why() {
+        let mut v = LogView::default();
+        let lines = demo_logcat(12);
+        let (_, a) = v.marks(&lines, 1);
+        let (_, b) = v.marks(&lines, 1);
+        assert!(Rc::ptr_eq(&a, &b), "the same compile until something changes");
+        v.find = TextEdit::new("skipped");
+        let (_, m) = v.marks(&lines, 1);
+        assert_eq!(m.matching, lines.iter().filter(|l| l.contains("Skipped")).count(), "case is ignored");
+        v.prefs.case = true;
+        assert_eq!(v.marks(&lines, 1).1.matching, 0, "unless asked");
+        v.prefs.case = false;
+        v.prefs.regex = true;
+        v.find = TextEdit::new("(oops");
+        let (_, m) = v.marks(&lines, 1);
+        assert!(m.error.is_some() && m.matching == 0);
+        v.find = TextEdit::new(r"Skipped \d+ frames");
+        assert!(v.marks(&lines, 1).1.matching > 0, "a regex matches");
+    }
+
+    /// Typing in the box shows the count; a regex that isn't one shows why.
+    #[test]
+    fn the_find_row_reports_in_the_pane() {
+        let mut rt = window(|s| scene_with(s, true, true, false, "Skipped", false));
+        assert!(rt.find("pane-log-status").is_some());
+        rt.update(|s, _| {
+            s.debug.log_view.prefs.regex = true;
+            s.debug.log_view.find = TextEdit::new("(oops");
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("pane-log-status").is_some());
+        press(&mut rt, "pane-log-case");
+        assert!(rt.state.debug.log_view.prefs.case);
+        press(&mut rt, "pane-log-regex");
+        assert!(!rt.state.debug.log_view.prefs.regex);
+    }
+
+    #[test]
+    fn a_rule_keeps_the_find_in_the_next_color_once_and_a_press_removes_it() {
+        let mut v = LogView::default();
+        assert!(!v.add_rule(), "an empty find is no rule");
+        v.find = TextEdit::new(" timeout ");
+        assert!(v.add_rule());
+        assert_eq!((v.prefs.rules[0].pattern.as_str(), v.prefs.rules[0].tint), ("timeout", Tint::Green));
+        assert!(v.find.text.is_empty());
+        v.find = TextEdit::new("timeout");
+        assert!(!v.add_rule(), "the same rule twice is one");
+        v.find = TextEdit::new("oom");
+        assert!(v.add_rule());
+        assert_eq!(v.prefs.rules[1].tint, Tint::Green.next());
+        v.remove_rule(0);
+        v.remove_rule(9);
+        assert_eq!(v.prefs.rules.len(), 1);
+    }
+
+    #[test]
+    fn the_rules_row_and_its_buttons_work_in_the_window() {
+        let mut rt = window(|s| scene_with(s, true, true, false, "", true));
+        assert!(rt.find("pane-log-rule-0").is_some() && rt.find("pane-log-rule-1").is_some());
+        press(&mut rt, "pane-log-rule-0");
+        assert_eq!(rt.state.debug.log_view.prefs.rules.len(), 1);
+        rt.update(|s, _| s.debug.log_view.find = TextEdit::new("Choreographer"));
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, "pane-log-add-rule");
+        assert_eq!(rt.state.debug.log_view.prefs.rules.len(), 2);
+        assert!(rt.state.debug.log_view.find.text.is_empty());
+    }
+
+    #[test]
+    fn levels_have_their_own_colors() {
+        let t = tok::theme(true);
+        let colors: Vec<Color> = Level::ALL.iter().map(|l| level_color(Some(*l), t)).collect();
+        assert_eq!(colors[0], colors[1], "verbose and debug are both dim");
+        assert!(colors[3] != colors[4] && colors[4] != colors[5] && colors[2] != colors[3]);
+        assert_eq!(level_color(None, t), level_color(Some(Level::Info), t));
+        assert!(gutter_color(Some(Level::Info), t) != level_color(Some(Level::Info), t));
+    }
+
+    /// The main window's prefs are read from the settings once and written back when they change.
+    #[test]
+    fn the_main_window_keeps_its_prefs_in_the_settings() {
+        let mut s = crate::init();
+        s.prefs.current.logs = LogPrefs { wrap: true, regex: true, ..LogPrefs::default() };
+        assert!(sync_main(&mut s));
+        assert!(s.debug.log_view.prefs.wrap && s.debug.log_view.prefs.regex);
+        s.debug.log_view.prefs.wrap = false;
+        s.debug.log_view.find = TextEdit::new("kept?");
+        s.debug.log_view.add_rule();
+        assert!(!sync_main(&mut s));
+        assert!(!s.prefs.current.logs.wrap && s.prefs.current.logs.rules.len() == 1);
+    }
+
+    #[test]
+    fn prefs_survive_the_settings_file_and_an_older_file_has_defaults() {
+        let logs = LogPrefs { wrap: true, case: true, regex: false, rules: vec![Rule { pattern: "x".into(), ..Rule::default() }] };
+        let st = crate::settings::Settings {
+            logs: logs.clone(),
+            popout_logs: std::collections::BTreeMap::from([("A".to_owned(), logs)]),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&st).expect("writes");
+        let back = crate::settings::parse(&json).expect("reads");
+        assert_eq!(back.logs, st.logs);
+        assert_eq!(back.popout_logs.get("A"), Some(&st.logs));
+        let old = crate::settings::parse(r#"{"version": 1}"#).expect("parses");
+        assert_eq!(old.logs, LogPrefs::default());
+        assert!(!old.logs.wrap, "wrap is off by default");
+        let mut gone = back;
+        gone.prune_popouts(|_| false);
+        assert!(gone.popout_logs.is_empty());
+    }
+
+    /// An iOS device's pane has the same controls under its loaders, and an empty log says what to press.
+    #[test]
+    fn the_ios_pane_has_the_same_controls() {
+        let mut rt = window(|s| scene_with(s, false, true, false, "", false));
+        for key in ["logs-30s", "pane-log-find", "pane-log-wrap", "pane-log-0"] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        rt.update(|s, _| s.debug.logs.clear());
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("pane-log-empty").is_some());
+    }
+}
