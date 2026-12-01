@@ -3,7 +3,7 @@
 //! `record_stop` for a take, `record_ring` for the always-on ring, `record_save` to keep what the
 //! ring holds, and `record_status {device}` to read both. This module only asks and draws.
 //!
-//! - **The button**, a circle at the bottom centre of the stage: a press starts a take on the
+//! - **The button**, a circle at the bottom center of the stage: a press starts a take on the
 //!   device on the stage (`lease_s: 0`, so a take of the desktop's own lasts until it is stopped),
 //!   and another stops it, with the elapsed time beside it while it runs. A start that fails (no
 //!   encoder, a quota) puts the API's reason on the status line. ⌘⇧R presses it (⌘⌥R is
@@ -47,7 +47,7 @@ pub const KEEP_S: u64 = 60;
 pub const KEEP_LABEL: &str = "Keep the last 60 s";
 /// Its inset from the stage's bottom edge, in points.
 pub const INSET: f32 = 12.0;
-/// The bar over the stage's bottom centre.
+/// The bar over the stage's bottom center.
 pub const BAR_KEY: &str = "record-bar";
 /// The record and stop button.
 pub const BUTTON_KEY: &str = "record-button";
@@ -484,7 +484,7 @@ const GAP: f32 = 6.0;
 const PAD: f32 = 6.0;
 
 /// The bar's width: its controls and what they are spaced by. Fixed, so the bar can be put at
-/// the stage's centre without being as wide as the stage (a wider bar would take the presses
+/// the stage's center without being as wide as the stage (a wider bar would take the presses
 /// meant for the device under it).
 pub fn bar_width(v: &View) -> f32 {
     let buttons = 1 + usize::from(v.ring.is_some() || v.keeping);
@@ -494,7 +494,7 @@ pub fn bar_width(v: &View) -> f32 {
 }
 
 /// The overlay: the ring dot, the record button and the elapsed time, in a plate at the stage's
-/// bottom centre (`room` is the stage's width as the last layout gave it). It is drawn the same
+/// bottom center (`room` is the stage's width as the last layout gave it). It is drawn the same
 /// on a light or a dark window: white on a dark translucent plate, over any screen.
 pub fn overlay<S: Queue>(v: &View, room: Option<f32>) -> El {
     let white = Color::WHITE;
@@ -989,8 +989,8 @@ mod tests {
                     assert_eq!(rt.state.dark, light.is_empty(), "{name}");
                     let stage = info(&rt, "stage-area").expect("the stage");
                     let bar = info(&rt, BAR_KEY).expect("the bar");
-                    let (mid, centre) = (stage.rect[0] + stage.rect[2] / 2.0, bar.rect[0] + bar.rect[2] / 2.0);
-                    assert!((centre - mid).abs() <= 1.5, "{name}: bottom centre: {centre} of {mid}");
+                    let (mid, center) = (stage.rect[0] + stage.rect[2] / 2.0, bar.rect[0] + bar.rect[2] / 2.0);
+                    assert!((center - mid).abs() <= 1.5, "{name}: bottom center: {center} of {mid}");
                     assert!(bar.rect[1] + bar.rect[3] <= stage.rect[1] + stage.rect[3] + 0.5, "{name}: inside the stage");
                     assert!(bar.rect[1] > stage.rect[1] + stage.rect[3] / 2.0, "{name}: in its lower half");
                     assert!(button.rect[2] >= 28.0 && button.rect[3] >= 28.0, "{name}: a target a pointer can hit");

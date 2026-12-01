@@ -1071,7 +1071,7 @@ off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed da
 
 ## Record button and ring (#1053)
 
-A circle at the bottom centre of the stage (main window, 3D view and pop-outs, every platform and
+A circle at the bottom center of the stage (main window, 3D view and pop-outs, every platform and
 form factor with a display) starts and stops a take with `record_start` and `record_stop`
 (`lease_s: 0`: the desktop's own take lasts until stopped), with the elapsed time beside it. A start
 that fails shows the API's reason on the status line. ⌘⇧R presses it (⌘⌥R is View > Resources);
@@ -1088,7 +1088,7 @@ Both read `record_status {device}` on a thread of their own (never renewing a le
 appear, after each call, and once a second only while a take runs or the ring is kept. An idle button
 leaves a still window asleep; a hidden window reads nothing. The bar is as wide as its controls, so
 presses beside it reach the device; it does cover the middle of the stage's bottom edge, so an edge
-swipe starts a little off-centre. Scenes: `record-<idle|recording|ring|saving>-<ios|android|watch|tv>`
+swipe starts a little off-center. Scenes: `record-<idle|recording|ring|saving>-<ios|android|watch|tv>`
 and `-light`.
 
 Not yet: shift-click to record with audio (`record_start` has no audio option), and the question

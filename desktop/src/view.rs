@@ -34,7 +34,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    // The record bar centres on the stage's width as the last layout gave it.
+    // The record bar centers on the stage's width as the last layout gave it.
     let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
     let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
     // A page of the left pane's bottom group takes the stage's place (#1348, `SIMEE_LAYOUT=placed`).
@@ -604,7 +604,7 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             .child(body)
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
             .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
-            // The record button and the ring dot (#1053), over the bottom centre.
+            // The record button and the ring dot (#1053), over the bottom center.
             .children(crate::record::main_overlay(s, stage_w))
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
             .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())

@@ -1297,7 +1297,7 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     } else {
         screen(d)
     };
-    // The record bar centres on the stage's width as the last layout gave it.
+    // The record bar centers on the stage's width as the last layout gave it.
     let area_w = cx.layout_with("popout-area", |r| r[2].floor());
     // The device alone in its canvas (#662), with the window's sidebar beside it when open.
     let mut below = col().key("popout-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
