@@ -213,6 +213,31 @@ impl Node {
         }
     }
 
+    fn each<'a>(&'a self, f: &mut impl FnMut(&'a Pane)) {
+        match self {
+            Node::Pane(p) => f(p),
+            Node::Split(s) => {
+                s.first.each(f);
+                s.second.each(f);
+            }
+        }
+    }
+
+    fn find(&self, id: PaneId) -> Option<&Pane> {
+        match self {
+            Node::Pane(p) => (p.id == id).then_some(p),
+            Node::Split(s) => s.first.find(id).or_else(|| s.second.find(id)),
+        }
+    }
+
+    /// Whether any pane satisfies `f`, without collecting them.
+    fn any(&self, f: &impl Fn(&Pane) -> bool) -> bool {
+        match self {
+            Node::Pane(p) => f(p),
+            Node::Split(s) => s.first.any(f) || s.second.any(f),
+        }
+    }
+
     fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {
         match self {
             Node::Pane(p) => (p.id == id).then_some(p),
@@ -326,6 +351,21 @@ impl Tree {
         out
     }
 
+    /// Calls `f` on each pane in order, without collecting them.
+    pub fn each_pane<'a>(&'a self, mut f: impl FnMut(&'a Pane)) {
+        self.root.each(&mut f);
+    }
+
+    /// Whether pane `id` is in the tree (no allocation: it runs every poll).
+    pub fn has_pane(&self, id: PaneId) -> bool {
+        self.root.any(&|p| p.id == id)
+    }
+
+    /// Whether some pane shows `device` (no allocation).
+    pub fn shows(&self, device: &str) -> bool {
+        self.root.any(&|p| p.device.as_deref() == Some(device))
+    }
+
     pub fn len(&self) -> usize {
         self.panes().len()
     }
@@ -336,7 +376,7 @@ impl Tree {
     }
 
     pub fn pane(&self, id: PaneId) -> Option<&Pane> {
-        self.panes().into_iter().find(|p| p.id == id)
+        self.root.find(id)
     }
 
     pub fn pane_mut(&mut self, id: PaneId) -> Option<&mut Pane> {

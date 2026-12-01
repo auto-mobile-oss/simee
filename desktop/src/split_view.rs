@@ -35,6 +35,8 @@
 //! The tree is kept in the settings ([`crate::settings::Settings::stage_splits`], by window) and
 //! restored on launch; a pane whose device is gone says so and can be closed.
 
+use std::sync::{Arc, Mutex};
+
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Align, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, Side, SurfaceFit, Tx, col, el, row, text};
 use sim_core::device::{DeviceInfo, DeviceState};
@@ -103,6 +105,22 @@ pub struct SplitView {
     /// The pane a press began in while it wasn't the focused stage: it keeps drawing as it was
     /// until the gesture ends, so the press keeps its element.
     pub gesture: Option<PaneId>,
+    /// Android devices being connected on a thread of their own: resolving the AVD and opening
+    /// its display read files and sockets, which the UI thread never waits on.
+    connecting: Vec<Connecting>,
+}
+
+/// An Android side connection in the making: the device and where its thread leaves the result.
+struct Connecting {
+    info: DeviceInfo,
+    slot: Arc<Mutex<Option<Result<Linked, String>>>>,
+}
+
+/// What the connecting thread made: the display, and the device's shape and screen size.
+struct Linked {
+    screen: android::Screen,
+    shape: Shape,
+    size: (u32, u32),
 }
 
 /// The first effect mark of a pane's 3D slot: the pane's id is added.
@@ -187,11 +205,35 @@ pub fn focus_pane(s: &mut State, id: PaneId) {
 
 /// The focused pane changed or shows another device: the window selects that device.
 fn after_tree_change(s: &mut State) {
+    // A closed pane's place is nobody's: a drop there must find the pane that grew into it.
+    let tree = &s.split.tree;
+    s.split.rects.retain(|(p, _)| tree.has_pane(*p));
+    // A move that left focus on the same pane put another pane's view in it: the window's 3D
+    // toggle follows, or the poll would copy the old choice back onto the arrived pane.
+    if s.split.synced_focus == Some(tree.focus) {
+        s.view3d.on = tree.focused().view3d && s.view3d.supported;
+    }
     if let Some(d) = s.split.tree.focused().device.clone()
         && s.selected.as_ref() != Some(&d)
     {
         s.actions.push(Action::Select(d));
     }
+}
+
+/// A key on an unfocused pane's screen (reached with Tab): the pane takes focus first, so the key
+/// goes to its device and not the focused pane's.
+fn pane_key(s: &mut State, id: PaneId, k: &KeyEvent, tx: &mut Tx) -> bool {
+    // The panes' own shortcuts act on the focused pane, wherever the keyboard's focus is.
+    if on_key(s, k, tx) {
+        return true;
+    }
+    if crate::keys::map(k) == crate::keys::KeyAction::Ignore {
+        return false;
+    }
+    if id != s.split.tree.focus && !focus_now(s, id) {
+        return false;
+    }
+    crate::view::device_key(s, k, tx)
 }
 
 /// Pane `id`'s 2D/3D choice flips: the focused pane's through ⌘3's action; another pane's on its
@@ -463,15 +505,18 @@ fn release(s: &mut State, mut p: Popped) {
 /// Drops the side connections no unfocused pane needs: a device off screen, the window's own
 /// selection, one out in its own window, one that stopped.
 fn prune(s: &mut State) -> bool {
-    let shown = s.split.tree.devices();
+    let wanted = |s: &State, udid: &str| s.split.tree.shows(udid) && s.selected.as_deref() != Some(udid) && !s.popouts.is_open(udid);
+    s.split.connecting.retain(|c| s.split.tree.shows(&c.info.udid) && s.selected.as_deref() != Some(c.info.udid.as_str()));
+    if s.split.side.is_empty() {
+        return false;
+    }
     let listed = !s.devices.is_empty();
     let mut keep = Vec::new();
     let mut changed = false;
     for p in std::mem::take(&mut s.split.side) {
         let udid = p.info.udid.clone();
         let running = !listed || s.devices.iter().any(|d| d.udid == udid && d.state == DeviceState::Booted);
-        let wanted = shown.contains(&udid) && s.selected.as_ref() != Some(&udid) && !s.popouts.is_open(&udid);
-        if wanted && running && !p.stopped() && !keep.iter().any(|q: &Popped| q.info.udid == udid) {
+        if wanted(s, &udid) && running && !p.stopped() && !keep.iter().any(|q: &Popped| q.info.udid == udid) {
             keep.push(p);
         } else {
             changed = true;
@@ -484,10 +529,11 @@ fn prune(s: &mut State) -> bool {
 
 /// Connects a device an unfocused pane shows: an iOS device's capture into a surface of its own, an
 /// Android device's display stream (resumed when it was paused).
-fn connect_side(s: &mut State, info: &DeviceInfo) -> Result<Popped, String> {
+fn connect_side(s: &mut State, info: &DeviceInfo) -> Result<Option<Popped>, String> {
     let waker = s.waker.clone().ok_or("the window hasn't set up")?;
-    let mut shape = info.kind().map_or(Shape::Rounded, |k| k.profile().shape);
+    let shape = info.kind().map_or(Shape::Rounded, |k| k.profile().shape);
     let backend = s.android_backend.clone();
+    let (p_shape, p_size) = (shape, (1206, 2622));
     let mut p = Popped {
         info: info.clone(),
         live: None,
@@ -525,52 +571,123 @@ fn connect_side(s: &mut State, info: &DeviceInfo) -> Result<Popped, String> {
                 if q.screen.alive() {
                     (p.shape, p.size) = (q.shape, q.size);
                     p.screen = Some(q.screen);
-                    return Ok(p);
+                    return Ok(Some(p));
                 }
                 return Err(format!("{} stopped", info.name));
             }
-            let device = backend.device(&info.udid)?;
-            if let Ok(profile) = device.profile() {
-                shape = profile.shape;
+            // The AVD's config and its display socket are read off the UI thread, as the main
+            // window's own connection reads them on the scanner's.
+            let slot: Arc<Mutex<Option<Result<Linked, String>>>> = Arc::default();
+            let (out, udid, name, wake) = (slot.clone(), info.udid.clone(), info.name.clone(), s.waker.clone());
+            let spawned = std::thread::Builder::new().name("simee-split-connect".into()).spawn(move || {
+                let linked = (|| {
+                    let device = backend.device(&udid)?;
+                    let mut shape = p_shape;
+                    if let Ok(profile) = device.profile() {
+                        shape = profile.shape;
+                    }
+                    let size = device.screen_size().unwrap_or(p_size);
+                    let dir = device.avd.as_ref().map(|a| a.dir.clone()).ok_or_else(|| format!("{name} has no AVD folder"))?;
+                    let screen = android::Screen::connect(&udid, dir, android::stream_max_width(size), console)?;
+                    Ok(Linked { screen, shape, size })
+                })();
+                if let Ok(mut o) = out.lock() {
+                    *o = Some(linked);
+                }
+                if let Some(w) = wake {
+                    w();
+                }
+            });
+            if let Err(e) = spawned {
+                return Err(format!("{}: {e}", info.name));
             }
-            p.shape = shape;
-            if let Ok(size) = device.screen_size() {
-                p.size = size;
-            }
-            let dir = device.avd.as_ref().map(|a| a.dir.clone()).ok_or_else(|| format!("{} has no AVD folder", info.name))?;
-            let screen = android::Screen::connect(&info.udid, dir, android::stream_max_width(p.size), console)?;
-            screen.set_visible(s.visible);
-            p.screen = Some(screen);
+            s.split.connecting.push(Connecting { info: info.clone(), slot });
+            return Ok(None);
         }
     }
-    Ok(p)
+    Ok(Some(p))
 }
 
-/// Connects the devices unfocused panes show that have no connection yet.
+/// Connects the devices unfocused panes show that have no connection yet, and takes in the ones
+/// whose threads are done.
 fn connect_missing(s: &mut State, t: f64) -> bool {
-    let mut changed = false;
+    let mut changed = take_connected(s, t);
     s.split.failed.retain(|(_, at)| t - at < RETRY);
-    for udid in s.split.tree.devices() {
-        if s.selected.as_ref() == Some(&udid)
-            || s.split.side.iter().any(|p| p.info.udid == udid)
-            || s.popouts.is_open(&udid)
-            || s.split.failed.iter().any(|(u, _)| *u == udid)
+    if !s.split.tree.is_split() {
+        return changed;
+    }
+    // Only a device still to connect is cloned out: a settled stage allocates nothing here.
+    let mut missing: Vec<DeviceInfo> = Vec::new();
+    s.split.tree.each_pane(|p| {
+        let Some(udid) = p.device.as_deref() else { return };
+        if s.selected.as_deref() == Some(udid)
+            || s.split.side.iter().any(|q| q.info.udid == udid)
+            || s.split.connecting.iter().any(|c| c.info.udid == udid)
+            || s.popouts.is_open(udid)
+            || s.split.failed.iter().any(|(u, _)| u == udid)
+            || missing.iter().any(|d| d.udid == udid)
         {
-            continue;
+            return;
         }
-        let Some(info) = s.devices.iter().find(|d| d.udid == udid && d.state == DeviceState::Booted).cloned() else { continue };
+        if let Some(info) = s.devices.iter().find(|d| d.udid == udid && d.state == DeviceState::Booted) {
+            missing.push(info.clone());
+        }
+    });
+    for info in missing {
         match connect_side(s, &info) {
-            Ok(p) => {
+            Ok(Some(p)) => {
                 s.split.side.push(p);
                 changed = true;
             }
+            Ok(None) => {}
             Err(e) => {
-                s.split.failed.push((udid.clone(), t));
+                s.split.failed.push((info.udid.clone(), t));
                 s.status = Some(format!("{}: {e}", info.name));
                 changed = true;
             }
         }
     }
+    changed
+}
+
+/// Android connections their threads finished: a screen joins the side connections, a failure is
+/// retried after [`RETRY`] like any other.
+fn take_connected(s: &mut State, t: f64) -> bool {
+    if s.split.connecting.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let mut waiting = Vec::new();
+    for c in std::mem::take(&mut s.split.connecting) {
+        let done = c.slot.lock().ok().and_then(|mut o| o.take());
+        let Some(done) = done else {
+            waiting.push(c);
+            continue;
+        };
+        changed = true;
+        match done {
+            Ok(link) => {
+                link.screen.set_visible(s.visible);
+                s.split.side.push(Popped {
+                    info: c.info,
+                    live: None,
+                    screen: Some(link.screen),
+                    native: NativeSurface::new(),
+                    pixels: Pixels::new(),
+                    size: link.size,
+                    turn: Rotation::Deg0,
+                    shape: link.shape,
+                    backend: s.android_backend.clone(),
+                    scene_frames: None,
+                });
+            }
+            Err(e) => {
+                s.split.failed.push((c.info.udid.clone(), t));
+                s.status = Some(format!("{}: {e}", c.info.name));
+            }
+        }
+    }
+    s.split.connecting = waiting;
     changed
 }
 
@@ -618,9 +735,11 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     } else if s.split.tree.focused().view3d != s.view3d.on {
         s.split.tree.focused_mut().view3d = s.view3d.on;
     }
-    // Each pane's own camera: its motion's frames, then nothing; a closed pane's goes.
-    let panes: Vec<PaneId> = s.split.tree.panes().iter().map(|p| p.id).collect();
-    s.split.views.retain(|(p, _)| panes.contains(p) && *p != focus);
+    // Each pane's own camera: its motion's frames, then nothing; a closed pane's goes. The
+    // rectangle of a pane that closed goes with it.
+    let tree = &s.split.tree;
+    s.split.views.retain(|(p, _)| tree.has_pane(*p) && *p != focus);
+    s.split.rects.retain(|(p, _)| tree.has_pane(*p));
     for (_, v) in &mut s.split.views {
         if v.step(t) {
             changed = true;
@@ -636,31 +755,33 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.wake_after(std::time::Duration::from_secs_f64(RETRY));
         }
     }
-    // A side screen's first frame or turn changes its box.
-    let drawn: Vec<(String, (u32, u32), Rotation)> = s
-        .split
-        .side
-        .iter()
-        .map(|p| {
-            let (size, turn) = p.screen_view();
-            (p.info.udid.clone(), size, turn)
-        })
-        .collect();
-    if drawn != s.split.drawn {
-        s.split.drawn = drawn;
+    // A side screen's first frame or turn changes its box. Compared in place: nothing is
+    // allocated unless one did change.
+    let unchanged = s.split.drawn.len() == s.split.side.len()
+        && s.split.side.iter().zip(&s.split.drawn).all(|(p, (udid, size, turn))| {
+            let (now_size, now_turn) = p.screen_view();
+            p.info.udid == *udid && now_size == *size && now_turn == *turn
+        });
+    if !unchanged {
+        s.split.drawn = s
+            .split
+            .side
+            .iter()
+            .map(|p| {
+                let (size, turn) = p.screen_view();
+                (p.info.udid.clone(), size, turn)
+            })
+            .collect();
         changed = true;
     }
-    // Saved while split; one pane is the window as it always was.
-    let want = s.split.tree.is_split().then(|| s.split.tree.clone());
-    if s.prefs.current.stage_splits.get(MAIN) != want.as_ref() {
-        match want {
-            Some(tree) => {
-                s.prefs.current.stage_splits.insert(MAIN.into(), tree);
-            }
-            None => {
-                s.prefs.current.stage_splits.remove(MAIN);
-            }
+    // Saved while split; one pane is the window as it always was. Compared with the saved tree
+    // where it lies: the tree is cloned only when it differs.
+    if s.split.tree.is_split() {
+        if s.prefs.current.stage_splits.get(MAIN) != Some(&s.split.tree) {
+            s.prefs.current.stage_splits.insert(MAIN.into(), s.split.tree.clone());
         }
+    } else if s.prefs.current.stage_splits.contains_key(MAIN) {
+        s.prefs.current.stage_splits.remove(MAIN);
     }
     changed
 }
@@ -1051,7 +1172,7 @@ fn mirror(s: &State, p: &Pane, t: Theme) -> El {
             Some((body, size, turn)) => scene_stage(s, p, flat, body, size, turn),
             None => flat
                 .focusable(true)
-                .on_key(crate::view::device_key)
+                .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| pane_key(s, id, k, tx))
                 .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| touch(s, id, d, tx)),
         };
     }
@@ -1093,7 +1214,7 @@ fn scene_stage(s: &State, p: &Pane, flat: El, body: std::sync::Arc<sim_core::bod
         .effect_data([inset, ratio, reach[0], reach[2]])
         .cursor(if view.grabbing() { Cursor::Grabbing } else { Cursor::Grab })
         .focusable(true)
-        .on_key(crate::view::device_key)
+        .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| pane_key(s, id, k, tx))
         .on_layout(move |s: &mut State, r: [f32; 4]| view_mut(s, id).slot = [r[2], r[3]])
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| orbit(s, id, d, tx))
         .on_wheel(move |s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
@@ -1724,5 +1845,67 @@ mod tests {
         restore(&mut s);
         assert_eq!(s.split.tree, saved);
         assert_eq!(s.selected.as_deref(), Some("A1"), "the focused pane's device is selected");
+    }
+    #[test]
+    fn a_closed_panes_old_area_drops_into_the_pane_that_grew() {
+        let mut rt = runtime(|s| {
+            split_2_scene(s);
+            s.split.tree.split(2, Edge::Right, Some("D4".into()), false);
+            add_side(s, "D4", (834, 1194), [120, 60, 40]);
+        });
+        let ids: Vec<PaneId> = rt.state.split.tree.panes().iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), 3);
+        let [x, y, w, h] = element(&rt, &format!("pane-{}", ids[1])).expect("the middle pane").rect;
+        let at = [x + w / 2.0, y + h / 2.0];
+        assert_eq!(target_at(&rt.state, at).map(|(p, _)| p), Some(ids[1]));
+        rt.update(|s, _| close_pane(s, ids[1]));
+        settle(&mut rt);
+        let (pane, _) = target_at(&rt.state, at).expect("something is there");
+        assert_ne!(pane, ids[1]);
+        assert!(rt.state.split.tree.has_pane(pane), "the drop lands in a pane that exists");
+        assert!(rt.state.split.rects.iter().all(|(p, _)| rt.state.split.tree.has_pane(*p)));
+    }
+
+    #[test]
+    fn a_3d_pane_moved_onto_the_focused_flat_pane_arrives_3d() {
+        let mut rt = runtime(split_2_scene);
+        rt.update(|s, _| {
+            s.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() };
+            s.split.tree.pane_mut(2).unwrap().view3d = true;
+            drop_on(s, Source::Pane(2), 1, Zone::Center);
+        });
+        settle(&mut rt);
+        let t = &rt.state.split.tree;
+        assert_eq!(t.focus, 1);
+        assert_eq!(t.pane(1).unwrap().device.as_deref(), Some("pixel_9"));
+        assert!(t.pane(1).unwrap().view3d, "the 3D pane's choice arrived with it");
+        assert!(rt.state.view3d.on, "the window's view follows the focused pane");
+        assert!(!t.pane(2).unwrap().view3d);
+    }
+
+    #[test]
+    fn keys_on_an_unfocused_panes_screen_focus_it_first() {
+        let mut rt = runtime(split_2_scene);
+        assert_eq!(rt.state.split.tree.focus, 1);
+        rt.update(|s, tx| {
+            let k = KeyEvent::from(Key::Text("a".into()));
+            assert!(pane_key(s, 2, &k, tx));
+        });
+        assert_eq!(rt.state.split.tree.focus, 2, "the pane took focus");
+        assert_eq!(rt.state.selected.as_deref(), Some("pixel_9"), "and its device the window's selection");
+        assert!(rt.state.inputs.iter().any(|i| matches!(i, crate::Input::Key(_))));
+    }
+
+    #[test]
+    fn an_unsplit_poll_leaves_the_saved_tree_alone() {
+        let mut rt = runtime(|s| {
+            running(s);
+            s.split.tree = Tree::new(Some("A1".into()));
+        });
+        rt.update(|s, tx| {
+            assert!(!poll(s, 1.0, tx) || s.split.side.is_empty());
+        });
+        assert!(!rt.state.prefs.current.stage_splits.contains_key(MAIN));
+        assert!(rt.state.split.connecting.is_empty() && rt.state.split.side.is_empty());
     }
 }
