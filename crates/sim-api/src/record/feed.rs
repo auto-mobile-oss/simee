@@ -39,6 +39,8 @@ struct State {
     running: bool,
     /// A line taken and not yet sent.
     sending: bool,
+    /// The drops the line being sent carries to the owner.
+    carrying: u64,
     /// Lines ever pushed: a line's position in the queue's history, which [`Feeder::mark`] reads.
     pushed: u64,
 }
@@ -46,7 +48,7 @@ struct State {
 impl Feeder {
     pub fn new(cap: usize, send: Arc<Send>) -> Arc<Feeder> {
         Arc::new(Feeder {
-            state: Mutex::new(State { queue: FeedQueue::new(cap), running: false, sending: false, pushed: 0 }),
+            state: Mutex::new(State { queue: FeedQueue::new(cap), running: false, sending: false, carrying: 0, pushed: 0 }),
             wake: Condvar::new(),
             sent: Condvar::new(),
             send,
@@ -80,20 +82,23 @@ impl Feeder {
     }
 
     /// Waits until every line pushed before `mark` has been sent (or lost), or `deadline` passes;
-    /// returns at once when they have. How many of them were still unsent: they stay queued, so
-    /// lines pushed after `mark`, which other recordings of the device want, are never discarded.
-    /// The line being sent at the deadline isn't counted.
+    /// returns at once when they have. How many lines were lost to the caller: those still unsent
+    /// (the line in flight at the deadline too) and the drops and failed sends no line has
+    /// reported yet, which no later line will report to a take that is stopping. Unsent lines
+    /// stay queued, so lines pushed after `mark`, which other recordings of the device want, are
+    /// never discarded.
     pub fn drain(&self, mark: u64, deadline: Instant) -> u64 {
         let mut state = self.state();
         loop {
             // The oldest line not yet settled: in flight, else at the queue's front.
             let in_flight = u64::from(state.sending);
             let oldest = state.pushed - state.queue.len() as u64 - in_flight;
+            let unreported = state.queue.unreported();
             if oldest >= mark {
-                return 0;
+                return unreported;
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
-                return mark - oldest - in_flight;
+                return mark - oldest + unreported + state.carrying;
             };
             state = self.sent.wait_timeout(state, left).unwrap_or_else(|p| p.into_inner()).0;
         }
@@ -112,6 +117,7 @@ impl Feeder {
                 loop {
                     if let Some(fed) = state.queue.pop() {
                         state.sending = true;
+                        state.carrying = fed.dropped;
                         break fed;
                     }
                     let (next, timeout) = self.wake.wait_timeout(state, self.idle).unwrap_or_else(|p| p.into_inner());
@@ -130,6 +136,7 @@ impl Feeder {
                 state.queue.lose(carried + 1);
             }
             state.sending = false;
+            state.carrying = 0;
             drop(state);
             self.sent.notify_all();
         }
@@ -205,8 +212,8 @@ mod tests {
         feeder.push(line(4));
         assert_eq!(
             feeder.drain(feeder.mark(), Instant::now() + Duration::from_millis(50)),
-            1,
-            "the queued line is counted, the one in flight is not"
+            2,
+            "the queued line and the one in flight are both counted"
         );
         assert_eq!(feeder.len(), 1, "and it stays queued: it isn't discarded");
         gate_tx.send(()).unwrap();
@@ -263,11 +270,7 @@ mod tests {
         }
         let mark = feeder.mark();
         feeder.push(line(3));
-        assert_eq!(
-            feeder.drain(mark, Instant::now() + Duration::from_millis(50)),
-            2,
-            "lines 1 and 2; 0 is in flight, 3 is behind the mark"
-        );
+        assert_eq!(feeder.drain(mark, Instant::now() + Duration::from_millis(50)), 3, "lines 0 (in flight), 1 and 2; 3 is behind the mark");
         for _ in 0..4 {
             gate_tx.send(()).unwrap();
         }
@@ -296,5 +299,66 @@ mod tests {
         fail.store(false, std::sync::atomic::Ordering::SeqCst);
         feeder.push(line(2));
         assert_eq!(sent_rx.recv_timeout(Duration::from_secs(5)).unwrap(), (2, 1));
+    }
+
+    fn gated(cap: usize) -> (Arc<Feeder>, mpsc::Sender<()>) {
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let feeder = Feeder::new(
+            cap,
+            Arc::new(move |_: Fed<Line>| {
+                gate_rx.lock().unwrap().recv().unwrap();
+                Ok(())
+            }),
+        );
+        (feeder, gate_tx)
+    }
+
+    #[test]
+    fn queue_drops_no_later_line_will_report_are_counted_at_the_drain() {
+        let (feeder, gate) = gated(1);
+        feeder.push(line(0));
+        while feeder.len() > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Line 0 is in flight; 1 and 2 are dropped for 3.
+        for n in 1..=3 {
+            feeder.push(line(n));
+        }
+        assert_eq!(
+            feeder.drain(feeder.mark(), Instant::now() + Duration::from_millis(50)),
+            4,
+            "the line in flight, the queued one and the two drops"
+        );
+        for _ in 0..2 {
+            gate.send(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_failed_send_is_counted_at_the_drain_though_no_line_follows_to_report_it() {
+        let feeder = Feeder::new(8, Arc::new(|_: Fed<Line>| Err("owner gone".into())));
+        feeder.push(line(1));
+        feeder.push(line(2));
+        assert_eq!(feeder.drain(feeder.mark(), Instant::now() + Duration::from_secs(10)), 2);
+    }
+
+    #[test]
+    fn the_drops_a_line_in_flight_carries_are_counted_when_the_deadline_cuts_it_off() {
+        let (feeder, gate) = gated(1);
+        feeder.push(line(0));
+        while feeder.len() > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for n in 1..=3 {
+            feeder.push(line(n));
+        }
+        // Line 0 finishes and line 3 is taken, carrying the two drops, and then waits at the gate.
+        gate.send(()).unwrap();
+        while feeder.len() > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(feeder.drain(feeder.mark(), Instant::now() + Duration::from_millis(50)), 3);
+        gate.send(()).unwrap();
     }
 }
