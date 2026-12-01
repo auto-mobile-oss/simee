@@ -30,7 +30,7 @@
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
-//! overlays-android); a release
+//! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -70,6 +70,7 @@ mod palette;
 mod panes;
 mod placement;
 mod popout;
+mod record;
 mod registry;
 mod requests;
 mod resources;
@@ -137,6 +138,8 @@ pub enum Action {
     ToggleCarPlay,
     /// ⌘3: the 3D device view on or off ([`scene`]).
     ToggleView3d,
+    /// The record button, the ring dot and the ring setting ([`record`], #1053).
+    Record(record::Op),
     /// A change of the 3D view: face on, a saved view, flip, spin ([`scene::Command`]).
     View3d(scene::Command),
     Debug(debug::DebugAction),
@@ -233,6 +236,8 @@ pub struct State {
     android_backend: Option<sim_android::Android>,
     /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
     pub hud: hud::Hud,
+    /// The record button and the ring indicator ([`record`], #1053).
+    pub rec: record::Rec,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -655,6 +660,7 @@ fn init() -> State {
         ctx: None,
         android_backend: None,
         hud: hud::Hud::default(),
+        rec: record::Rec::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scanner: None,
@@ -1278,6 +1284,7 @@ fn setup(s: &mut State, waker: Waker) {
     }
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
+        s.rec.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.new_device.connect(w.clone());
@@ -1453,6 +1460,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             overlays::apply(s, c);
             continue;
         }
+        if let Action::Record(op) = action {
+            record::apply_main(s, op);
+            continue;
+        }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Showing(pane)) = action
@@ -1582,7 +1593,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
@@ -1755,6 +1766,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= resources::poll(s, t, tx);
     changed |= tooling_pane::poll(s, tx);
     changed |= hud::poll_main(s, t, tx);
+    changed |= record::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed
@@ -1864,7 +1876,9 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     {
         return true;
     }
-    let action = if k.key == rune::Key::Command('3') && !k.mods.shift {
+    let action = if record::is_key(k) {
+        Action::Record(record::Op::Toggle)
+    } else if k.key == rune::Key::Command('3') && !k.mods.shift {
         Action::ToggleView3d
     } else if keys::map(k) == KeyAction::Screenshot {
         Action::Screenshot
@@ -2307,7 +2321,9 @@ fn main() {
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
-        scenes: Box::leak([SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..]].concat().into_boxed_slice()),
+        scenes: Box::leak(
+            [SCENES, record::SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..]].concat().into_boxed_slice(),
+        ),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -4287,15 +4303,16 @@ mod tests {
         let ([x, y, w, h], _) = rt.presented("device-screen").expect("screen drawn");
         let (dw, dh) = rt.state.screen_size();
         let near = |a: f32, b: f32| (a - b).abs() < 2.0;
-        rt.pointer_down(x + w * 0.5, y + h + bezel::BAND * 0.5);
+        // A quarter along the edge: the record bar (#1053) covers the middle of the stage's bottom.
+        rt.pointer_down(x + w * 0.25, y + h + bezel::BAND * 0.5);
         rt.frame(1.0 / 60.0);
-        rt.pointer_move(x + w * 0.5, y + h * 0.5);
+        rt.pointer_move(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
-        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
         let inputs = std::mem::take(&mut rt.state.inputs);
         assert!(
-            matches!(inputs.first(), Some(Input::Edge(px, py, Phase::Down, ScreenEdge::Bottom)) if near(*px, dw as f32 * 0.5) && near(*py, dh as f32 - 1.0)),
+            matches!(inputs.first(), Some(Input::Edge(px, py, Phase::Down, ScreenEdge::Bottom)) if near(*px, dw as f32 * 0.25) && near(*py, dh as f32 - 1.0)),
             "{inputs:?}"
         );
         assert!(
@@ -4314,9 +4331,9 @@ mod tests {
         assert!(matches!(inputs.first(), Some(Input::Edge(_, py, Phase::Down, ScreenEdge::Top)) if *py == 0.0), "{inputs:?}");
 
         // On the screen it's a touch; far outside the bezel, nothing.
-        rt.pointer_down(x + w * 0.5, y + h - 2.0);
+        rt.pointer_down(x + w * 0.25, y + h - 2.0);
         rt.frame(1.0 / 60.0);
-        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
         let inputs = std::mem::take(&mut rt.state.inputs);
         assert!(matches!(inputs.first(), Some(Input::Down(..))), "{inputs:?}");

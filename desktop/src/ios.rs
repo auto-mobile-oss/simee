@@ -90,6 +90,7 @@ impl Live {
     /// it is unfolded, the CarPlay display while it shows, through its HID service).
     pub fn touch(&self, x: f32, y: f32, phase: Phase) {
         let (Some(hid), Some(screen)) = (&self.hid, self.screen()) else { return };
+        crate::record::note_touch(&self.udid, x, y, phase);
         let at = screen.normalize(Point::new(f64::from(x), f64::from(y)));
         let carplay = self.shared.showing_carplay.load(Ordering::Relaxed);
         let target = Target::of(carplay, self.shared.screen_id.load(Ordering::Relaxed));
@@ -125,6 +126,7 @@ impl Live {
     /// Presses or releases a hardware button. Callers schedule the release so the UI never sleeps.
     pub fn button(&self, button: Button, direction: Direction) {
         let Some(hid) = &self.hid else { return };
+        crate::record::note_key(&self.udid, &format!("{button:?}").to_lowercase());
         if let Err(e) = hid.button(button, direction) {
             eprintln!("button: {e}");
         }

@@ -20,6 +20,7 @@ sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
 sim-debug = { package = "simee-debug", path = "../crates/sim-debug" }
 sim-api = { package = "simee-api", path = "../crates/sim-api" }
+sim-hostclock = { package = "simee-hostclock", path = "../crates/sim-hostclock" }
 sim-camera = { package = "simee-camera", path = "../crates/sim-camera" }
 sim-android = { package = "simee-android", path = "../crates/sim-android" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
