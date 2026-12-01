@@ -111,6 +111,7 @@ fn entry(f: &Flow, started_ms: u64, start: i64, stop: i64, clipped: bool) -> Val
     // The first byte's delay was measured from the flow's own start: a flow cut at its front has less of it left.
     let cut_ms = (start - f.t) as f64 / 1e6;
     let wait = f.ttfb_ms.filter(|w| *w >= 0.0).map_or(time_ms, |w| (w - cut_ms).max(0.0)).min(time_ms);
+    let version = f.http_version.as_deref().filter(|v| !v.is_empty()).unwrap_or("HTTP/1.1");
     let status = f.status.unwrap_or(0);
     let size = |n: u64| i64::try_from(n).unwrap_or(-1);
     let headers: Vec<Value> = f.headers.iter().map(|(n, v)| json!({"name": n, "value": v})).collect();
@@ -121,7 +122,7 @@ fn entry(f: &Flow, started_ms: u64, start: i64, stop: i64, clipped: bool) -> Val
         "request": {
             "method": f.method,
             "url": f.url,
-            "httpVersion": "HTTP/1.1",
+            "httpVersion": version,
             "cookies": [],
             "headers": headers,
             "queryString": query(&f.url),
@@ -131,7 +132,7 @@ fn entry(f: &Flow, started_ms: u64, start: i64, stop: i64, clipped: bool) -> Val
         "response": {
             "status": status,
             "statusText": reason(status),
-            "httpVersion": "HTTP/1.1",
+            "httpVersion": version,
             "cookies": [],
             "headers": [],
             "content": {"size": size(f.bytes_in), "mimeType": ""},

@@ -25,6 +25,7 @@ fn flow(t_ms: i64, end_ms: i64, url: &str) -> Flow {
         bytes_in: 120,
         bytes_out: 30,
         ttfb_ms: Some(10.0),
+        http_version: None,
         headers: BTreeMap::from([("accept".into(), "*/*".into())]),
     }
 }

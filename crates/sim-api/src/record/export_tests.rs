@@ -278,3 +278,55 @@ fn a_range_bounds_the_export_and_bad_calls_say_what_is_wrong() {
     assert!(call(json!({"path": tmp.to_str().unwrap()})).is_err());
     assert!(!rig.root.join("no").exists());
 }
+
+#[test]
+fn rows_that_are_not_json_never_count_toward_the_cap() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let file = dir.join("network/flows.jsonl");
+    let rows: Vec<Value> = (0..3).map(|k| flow(k * 1_000, k * 1_000 + 500, &format!("https://api.test/{k}"), json!({}))).collect();
+    write_track(&file, &rows);
+    // Overflow past the cap that is all garbage: a valid line shape for the index, not JSON.
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    for k in 0..5 {
+        text.push_str(&format!("{{\"t\":{},nope\n", ms(10_000 + k)));
+    }
+    std::fs::write(&file, text).unwrap();
+    let out = capped(3, || export(&rig, &id, &out_path(&rig, "junk.har"), json!({}))).unwrap();
+    assert_eq!((out["entries"].as_u64(), out["warnings"].clone()), (Some(3), json!([])));
+}
+
+#[test]
+fn the_http_version_the_flow_recorded_is_written() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let mut h2 = flow(1_000, 1_100, "https://api.test/h2", json!({}));
+    h2["http_version"] = "h2".into();
+    write_track(&dir.join("network/flows.jsonl"), &[h2, flow(2_000, 2_100, "https://api.test/old", json!({}))]);
+    let path = out_path(&rig, "ver.har");
+    export(&rig, &id, &path, json!({})).unwrap();
+    let har: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let v = |i: usize| {
+        (har["log"]["entries"][i]["request"]["httpVersion"].clone(), har["log"]["entries"][i]["response"]["httpVersion"].clone())
+    };
+    assert_eq!(v(0), (json!("h2"), json!("h2")));
+    assert_eq!(v(1), (json!("HTTP/1.1"), json!("HTTP/1.1")));
+}
+
+#[test]
+fn a_perfetto_export_counts_only_the_rows_in_the_range_against_the_cap() {
+    let rig = Rig::new();
+    let (id, _) = events_fixture(&rig);
+    let out = rig.root.join("cap.pftrace");
+    let call = |extra: Value| {
+        let mut p = json!({"id": id, "format": "perfetto", "path": out.to_str().unwrap()});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        capped(5, || rig.call("recording_export", p)).unwrap()
+    };
+    // Events 20..=24 are at 10..=12 ms, past the first 5 rows of the file.
+    let late = call(json!({"range": {"from_ns": ms(10)}}));
+    assert_eq!((late["rows"]["events"].clone(), late["warnings"].clone()), (json!(5), json!([])));
+    let all = call(json!({}));
+    assert_eq!(all["rows"]["events"], 5);
+    assert!(all["warnings"][0].as_str().unwrap().starts_with("truncated:events"), "{all}");
+}

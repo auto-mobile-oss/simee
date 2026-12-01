@@ -184,6 +184,7 @@ fn flow(t: i64, end: i64, method: &str, url: &str) -> Flow {
         bytes_in: 10,
         bytes_out: 5,
         ttfb_ms: Some(1.5),
+        http_version: None,
         headers: BTreeMap::new(),
     }
 }
