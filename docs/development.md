@@ -234,7 +234,8 @@ create it, so a release would fail partway, after publishing the crates before i
 runs `scripts/check-new-crates.sh` before it opens the release PR, and the Release workflow's
 `version` job runs it before building: it lists every publishable crate (`publish` not false)
 that the crates.io index doesn't have, and stops. For each one, do the steps below (1, 2, 3 and
-4), then rerun. An unreachable index only warns. A leaf crate nothing published depends on can
+4), then rerun. An unreachable index only warns in `release.sh` and dry runs; the workflow runs it with
+`--strict`, where an unreachable index fails the job rather than release unchecked. A leaf crate nothing published depends on can
 be marked `publish = false` instead.
 
 First publish (no simee crate on crates.io yet; the Release workflow skips with a notice until
