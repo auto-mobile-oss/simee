@@ -1197,6 +1197,9 @@ fn setup(s: &mut State, waker: Waker) {
     s.previews.connect(waker.clone());
     s.outbox = work::Outbox::new(Some(waker.clone()));
     s.bezel.set_outbox(s.outbox.clone());
+    // A client's scene_set wakes the window, so it draws the change now and not at the next rescan.
+    let wake = waker.clone();
+    sim_api::scene::on_change(move || wake());
     s.waker = Some(waker);
     if s.offline || headless() {
         s.offline = true;
@@ -1674,6 +1677,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.socket.is_some() {
         let device = s.selected.clone();
         if s.scene_follow.poll(&mut s.view3d.view, device.as_deref(), t) {
+            changed = true;
+        }
+        if let Some(e) = s.scene_follow.take_error() {
+            s.status = Some(format!("scene: {e}"));
             changed = true;
         }
     }

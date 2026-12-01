@@ -259,6 +259,17 @@ fn the_policy_judges_a_named_device_in_the_set_the_call_acts_in() {
     assert!(refused.starts_with(REFUSED), "{refused}");
 }
 
+/// #1396: `scene_set` names a device by `device`, so a device-restricted client can't turn a forbidden one.
+#[test]
+fn a_restricted_client_cannot_turn_a_forbidden_device_in_the_scene() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let safety = Arc::new(Safety::new(policy, None));
+    let guarded = safety.guard(Arc::new(TwoSets), "agent");
+    assert!(guarded.call("scene_set", &json!({"device": "phone", "flip": true})).is_ok());
+    let refused = guarded.call("scene_set", &json!({"device": "tablet", "flip": true})).expect_err("refused");
+    assert!(refused.starts_with(REFUSED), "{refused}");
+}
+
 /// `farm_status` under a policy (#207): the devices and queued boots a client may not touch are
 /// left out; the running count, which the ceiling judges by, still counts them.
 #[test]

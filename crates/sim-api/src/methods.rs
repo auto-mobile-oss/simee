@@ -234,11 +234,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "scene_set",
-        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, udid?, flip?, spin?, duration_ms?, reset?",
+        "view?(three_quarter|front|side|back|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, duration_ms?, reset?",
         "Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, \
-         zoom ±2 stops, pan_y ±0.5, pan_x ±1). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
+         zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and \
          `one_to_one` override it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for \
-         the device `udid` names. `duration_ms` (at most 10000) asks the desktop to take that long to get there; `reset` returns \
+         the device `device` names (resolved like any method's, and it must exist). `duration_ms` (at most 10000) asks the desktop to take that long to get there; `reset` returns \
          the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The \
          desktop follows the scene, and its own drags and keys write back to it",
     ),
@@ -1546,6 +1546,37 @@ pub(crate) fn resolve(s: &mut Session, p: &Value) -> Result<(Platform, String), 
     }
 }
 
+/// The UDID a `scene_set` that turns a device names: `device` resolved like any method's (a name
+/// or `booted` becomes the UDID the window looks turns up by) and checked against the devices
+/// that exist, so a made-up id is refused and never stored.
+fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
+    if !crate::scene::turns_device(p) {
+        return Ok(None);
+    }
+    let Some(query) = str_param(p, "device") else { return Ok(None) };
+    let (platform, udid) = resolve(s, p)?;
+    if platform == Platform::Ios {
+        // `resolve` hands an iOS query back as written: `booted` and names are the iOS backend's to select.
+        return pick_simulator(&crate::ios::selection_infos(&mut s.ios)?, query).map(Some);
+    }
+    let mut listing = json!({});
+    if let Some(only) = p.get("platform") {
+        listing["platform"] = only.clone();
+    }
+    let known = call(s, "devices", &listing)?;
+    let found = known.as_array().into_iter().flatten().filter_map(|d| d["udid"].as_str()).any(|u| u.eq_ignore_ascii_case(&udid));
+    if found { Ok(Some(udid)) } else { Err(format!("no device matches `{query}`")) }
+}
+
+/// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
+fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
+    match select(infos, query) {
+        Selection::One(i) => Ok(infos[i].udid.clone()),
+        Selection::None => Err(format!("no device matches `{query}`")),
+        Selection::Ambiguous => Err(format!("`{query}` matches several devices; use a UDID or `platform`")),
+    }
+}
+
 /// Fails with the "no device matches" error when `query` was routed to iOS only by its UDID shape
 /// and no such simulator exists. [`resolve`] doesn't look the simulator up (that listing costs more
 /// than the call it routes), so a platform error that would be about a mistyped UDID checks first.
@@ -2662,7 +2693,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
-        m if crate::scene::is_method(m) => crate::scene::call(m, p),
+        m if crate::scene::is_method(m) => {
+            let device = scene_device(s, p)?;
+            crate::scene::call(m, p, device)
+        }
         "help" => Ok(METHODS
             .iter()
             .map(|(m, params, doc)| {
@@ -3136,6 +3170,62 @@ pub(crate) mod tests {
         call(&mut s, "delete", &json!({"device": "watch"})).expect("delete");
         assert_eq!(call(&mut s, "devices", &json!({"platform": "android"})).expect("devices").as_array().map(Vec::len), Some(1));
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #1396: a turn is stored under the UDID the window looks it up by, and only for a device that exists.
+    #[test]
+    fn scene_set_resolves_and_checks_the_device_it_turns() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, root) = short_android_session("scene");
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        for name in ["a", "b"] {
+            call(&mut s, "create", &json!({"platform": "android", "name": name, "system_image": mobile})).expect("create");
+        }
+        let android = s.android.backend().clone();
+        let _a = sim_android::testing::fake_emulator(&android, "a");
+        let before = crate::scene::snapshot();
+        for bad in ["x1", "no-such-device", "0F0F0F0F-0000-4000-8000-000000000156"] {
+            let e = call(&mut s, "scene_set", &json!({"device": bad, "flip": true, "platform": "android"})).expect_err("unknown");
+            assert!(e.contains("no device matches"), "{bad}: {e}");
+        }
+        assert_eq!(crate::scene::snapshot(), before, "a refused call stores nothing");
+        let set = call(&mut s, "scene_set", &json!({"device": "booted", "platform": "android", "flip": true, "spin": 1})).expect("booted");
+        assert_eq!(set["devices"]["a"], json!({"flip": true, "spin": 1}), "`booted` is stored as the UDID it is");
+        assert!(set["devices"].get("booted").is_none());
+        let set = call(&mut s, "scene_set", &json!({"device": "b", "platform": "android", "flip": true})).expect("by name");
+        assert_eq!(set["devices"]["b"]["flip"], true);
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #1396: an iOS device named by `booted` or its name is stored as its UDID.
+    #[test]
+    fn a_simulator_is_picked_by_udid_name_or_booted() {
+        let sim = |udid: &str, name: &str, state: &str| -> DeviceInfo {
+            serde_json::from_value(json!({"udid": udid, "name": name, "state": state, "runtime_id": "r", "device_type_id": "t",
+                "available": true, "platform": "ios", "form_factor": null, "sub_platform": null}))
+            .expect("device")
+        };
+        let all = [sim("U-1", "iPhone 16", "Shutdown"), sim("U-2", "iPad", "Booted")];
+        assert_eq!(pick_simulator(&all, "booted"), Ok("U-2".into()));
+        assert_eq!(pick_simulator(&all, "iPhone 16"), Ok("U-1".into()));
+        assert_eq!(pick_simulator(&all, "u-1"), Ok("U-1".into()));
+        assert_eq!(pick_simulator(&all, "nope"), Err("no device matches `nope`".into()));
+        assert!(pick_simulator(&[all[0].clone(), sim("U-3", "iPhone 16", "Shutdown")], "iPhone 16").expect_err("two").contains("several"));
+    }
+
+    /// Where there are no simulators (Linux: `ios_unavailable`), an iOS-only query is an honest "no device".
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn scene_set_on_a_host_without_simulators_says_no_device_matches() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = Session::default();
+        let before = crate::scene::snapshot();
+        for q in ["booted", "iPhone 16"] {
+            let e = call(&mut s, "scene_set", &json!({"device": q, "platform": "ios", "flip": true})).expect_err("none");
+            assert_eq!(e, format!("no device matches `{q}`"));
+        }
+        assert_eq!(crate::scene::snapshot(), before);
     }
 
     #[test]
