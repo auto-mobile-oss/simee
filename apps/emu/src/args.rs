@@ -103,7 +103,7 @@ options:
                     stay free and emu gives them back to the host, so an idle device shrinks
   -camera-back S    the back camera's source: emulated (the test card), webcam0 (the host's first
                     camera; webcam1, ...), none, or a simee source id (pattern:testcard, qr:TEXT,
-                    text:TEXT, image:PATH, solid:COLOUR, webcam:NAME); default hw.camera.back
+                    text:TEXT, image:PATH, solid:COLOR, webcam:NAME); default hw.camera.back
   -camera-front S   the same for the front camera (default hw.camera.front)
   -prop NAME=VALUE  a boot property for the guest's qemu-props, as stock's (repeatable; after the
                     AVD's boot.prop, and a repeated NAME replaces the earlier value). Recent images'

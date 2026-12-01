@@ -480,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mock_with_nothing_ahead_answers_at_once_and_expect_continue_is_honoured() {
+    fn a_mock_with_nothing_ahead_answers_at_once_and_expect_continue_is_honored() {
         let r = rules(json!([{"id": "up", "match": {"method": "PUT"}, "respond": {"status": 201}}]));
         let mut m = MockH1::default();
         let out = m.client(b"PUT /f HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\n", &r);

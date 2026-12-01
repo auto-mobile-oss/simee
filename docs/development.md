@@ -127,7 +127,7 @@ tested iOS floor is macOS 15.6 with Xcode 26.3 or earlier.
 
 **Unverified.** Every floor above is read from the SDK headers and Apple's documentation, and is
 exercised only on macOS 26 (M3 Max). No host below a floor has run simee: the macOS 14 and 15
-behaviour (the audio helper's error, emu's refusal, the 16 KiB granule) is the code's, not yet
+behavior (the audio helper's error, emu's refusal, the 16 KiB granule) is the code's, not yet
 observed; nor has M1 or M2 hardware run it.
 
 
@@ -384,7 +384,7 @@ checkout and at the end):
 - no `sudo`, and nothing signals a process by name. Chrome and MediaMTX run on temporary profiles
   and free ports and are stopped by the tests that start them; the runner stops anything else
   its job started. `cleanup` lists any process still running from the job's directories or its
-  target directory (without signalling it) and removes the job's home.
+  target directory (without signaling it) and removes the job's home.
 
 **Owner steps.**
 
@@ -401,7 +401,7 @@ checkout and at the end):
    every job stays hosted.
 3. Turn the pool on: `gh variable set SIMEE_MAC_POOL_ENABLED --repo kaeawc/simee --body true`.
    Any other value (`false`) sends every macOS job hosted from the next run on; jobs already
-   queued for the Mac stay queued until their run is cancelled or all its jobs are re-run.
+   queued for the Mac stay queued until their run is canceled or all its jobs are re-run.
 4. Optional: keep the target directories out of Time Machine
    (`tmutil addexclusion ~/actions-runner-simee-*/_work/simee/simee-ci.noindex`).
 
@@ -414,7 +414,7 @@ then the approval rule in step 1 is what keeps other people's code off this mach
 runner release into `~/actions-runner-simee-<n>`, copy `.path` and `.env` from
 `~/actions-runner-simee-1`, then
 `./config.sh --unattended --url https://github.com/kaeawc/simee --token <token> --name simee-mac-<n> --labels simee-mac --work _work`
-and `./svc.sh install && ./svc.sh start`. The routing counts any runner labelled exactly
+and `./svc.sh install && ./svc.sh start`. The routing counts any runner labeled exactly
 `simee-mac`. Check them all with
 `gh api repos/kaeawc/simee/actions/runners --jq '.runners[] | [.name, .status, .busy] | @tsv'`.
 

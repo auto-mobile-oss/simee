@@ -13,7 +13,7 @@ use sim_host::admission::{Admission, Clock, HostState, Item, Limits, Paced, Step
 
 use crate::params::{need_str, opt_bool, opt_form_factor, opt_platform, str_param};
 use crate::park::Prior;
-use crate::progress::{BootHook, Handoff, call_cancelled, call_progress, call_step, has_call_hooks, interruptible, interruptible_watching};
+use crate::progress::{BootHook, Handoff, call_canceled, call_progress, call_step, has_call_hooks, interruptible, interruptible_watching};
 
 /// (method, parameters, description). `device` is a UDID, a name, or `booted`. [`platforms`]
 /// says which platforms' devices each method works on.
@@ -83,7 +83,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          says yes; `auto` runs only for a revision the lock file names) and refuses with the numbers when the SDK's volume lacks \
          room (the archive, its unpacked copy and a margin). A complete stage is reused and a partial download resumes. Per item \
          `status`: `staged`, `needs_confirmation`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
-         fetches itself), `failed`, `cancelled`. The SDK's own `emulator` package isn't managed and can't be named",
+         fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named",
     ),
     (
         "tooling_apply",
@@ -126,7 +126,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `confirm: true`, `auto` runs only for what nothing references or uses and the lock doesn't name. Devices are never \
          deleted by default: `devices` names the ones to delete, each its own confirmation; `all_devices` deletes every one the \
          plan lists and also needs `confirm_all_devices`. Per item `status`: `deleted`, `compacted`, `needs_confirmation`, \
-         `refused`, `busy`, `unknown_use`, `skipped`, `gone`, `already_done`, `failed`, `cancelled`. The SDK's `emulator` package and \
+         `refused`, `busy`, `unknown_use`, `skipped`, `gone`, `already_done`, `failed`, `canceled`. The SDK's `emulator` package and \
          `platform-tools` are never offered. \
          `platform: ios` cleans simulator disk instead, with the same two steps, token and policy: `sim_cache` (one per device that isn't running: `Library/Caches` and `tmp` in each of its app, plugin and app-group containers are emptied and kept, status `cleared`; documents and preferences stay) and `sim_runtime` (a runtime disk image no device uses and no installed Xcode's SDK is paired with, removed with `simctl runtime delete`; kept when the inventory can't settle it); `older_than_days` limits both by last use; `compact`, `include_devices`, `devices` and `all_devices` are Android's and refused; macOS only",
     ),
@@ -212,7 +212,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission, judged one by one (refuse and wait apply to each, a cancelled boot shuts its device down); the result's `companions` lists each with `booted`, its `admission` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission, judged one by one (refuse and wait apply to each, a canceled boot shuts its device down); the result's `companions` lists each with `booted`, its `admission` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -596,6 +596,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `unsupported` and says what to install. The last 8 decoded frames are kept in this process",
     ),
     (
+        "recording_attach",
+        "id, record_id? | path?, kind?, t0_ns?, t1_ns?, name?",
+        "Attach a capture to a recording: a perf record's artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, `ui_updates.json`, a heap dump, a memgraph, a \
+         budget breach) or a file or directory on this host (`path`; links aren't followed), copied into the recording's `attachments/` under `name` (default: the file's own name, \
+         numbered when taken; one plain file name of letters, digits, `.`, `_` and `-`) and listed in its manifest with `kind` (default: the record's; required with `path`: lowercase \
+         letters, digits, `_`, `-`) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the record's `[t0, t1]` through the recording's clock snapshots, else the whole \
+         recording). A record's file is hard-linked when the perf store and the recording share a filesystem, so the store's retention can't take it away; the same record attached twice \
+         is one attachment. Works on a running recording too, and the perf store's own data is never changed. Records the perf store commits while a recording of the same device is \
+         running (Perfetto traces, xctrace, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached the same way, without a call. A `path` copy stops at 256 MiB and 10000 files and directories and is refused past them, and isn't offered over MCP (a record is). A range's end past the recording is cut to it, and a start past it is refused. Answers {id, attached, attachments}",
+    ),
+    (
         "recording_export",
         "id, format(har|perfetto|automobile_plan|webm), path, range?, redact?, reveal?",
         "Write a recording out as a file at path (replacing what is there; readable by its owner only), never changing the recording. `har` is the recording's \
@@ -617,7 +628,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, region?, scale?, appearance?(current|both), restore?(light|dark), settle_ms?(500), path?, display?(main|outer|inner|carplay); iOS: set?",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
          background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the \
-         two colours and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy \
+         two colors and the ratio, and the screenshot with the findings boxed (`png`, or written to path). Text over a photo or a busy \
          background has no one background and isn't judged. appearance both (iOS) checks the light and the dark UI (switches, waits settle_ms, \
          checks) and leaves the device in restore (default light); Android can't switch appearance yet. region and the boxes are \
          {x, y, width, height} in the screenshot's pixels; scale is pixels per point (default: the device's, else 1)",
@@ -752,7 +763,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "kill",
         "device, pid | bundle_id, signal?; iOS: set?; Android: force?",
         "Signal a device process (default 15, SIGTERM). iOS takes pid only. Android: bundle_id stops the app instead (`am \
-         force-stop`); a process the shell user may not signal is signalled as root (`su 0`, on google_apis images); init, zygote, \
+         force-stop`); a process the shell user may not signal is signaled as root (`su 0`, on google_apis images); init, zygote, \
          zygote64, system_server, surfaceflinger, servicemanager, hwservicemanager, vndservicemanager, vold, lmkd, logd, adbd, netd, \
          installd, ueventd, keystore2 and statsd are refused unless force",
     ),
@@ -1099,7 +1110,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "camera_link",
         "device, facing(back|front|both), source; iOS: set?",
         "Feed a device camera from a source: a source id (webcam:<id>, pattern:testcard, qr:<text>, text:<text>, image:<absolute path>, video:<absolute path> (macOS and Linux, looped), \
-         solid:<colour>; emulated is the test card, none turns the camera off) or a host camera's name, index or part of its name \
+         solid:<color>; emulated is the test card, none turns the camera off) or a host camera's name, index or part of its name \
          (obs finds OBS Virtual Camera; an ambiguous one fails listing the matches), saved by its stable id; a `device:<name>` source is saved with its kind and identity when linked, `device:ios:<udid>` for a simulator or `device:android:<avd>` for an AVD, \
          never the name or `booted`, and opens only that kind, so a device that later answers to the name (or an AVD created under a deleted simulator's UDID) can't take the link over; \
          write `device:android:<name>` or `device:ios:<name>` yourself to pick one, which a name an AVD and a simulator both answer to requires (a name no device has yet is saved as written, and links saved without a kind open an AVD of that name first, else a simulator, except a bare string shaped like a simulator's UDID, which is always the simulator: #1268 saved those). \
@@ -1237,7 +1248,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "xr",
         "device, action(recenter | rotate|move: x, y, z | options: environment(day|night), passthrough(0-1) | input: mode(mouse|hand|eye) | viewport: mode(pan|zoom|rotate) | pointer: x, y, phase?(move|down|up|click) | hand|eye: x, y, press?(aim|press) | gesture: gesture(left-pinch|left-grab|left-poke|right-pinch|right-grab|right-poke))",
-        "Android XR: turn (radians) or move (metres) the head, recenter, set the room and passthrough, the input mode, aim or pinch the hand ray and look or select with gaze at pixels (stock's gRPC hand and eye events), a hand gesture, or point the dual-mode mouse",
+        "Android XR: turn (radians) or move (meters) the head, recenter, set the room and passthrough, the input mode, aim or pinch the hand ray and look or select with gaze at pixels (stock's gRPC hand and eye events), a hand gesture, or point the dual-mode mouse",
     ),
     (
         "select",
@@ -1298,7 +1309,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, action(gaze|pinch: x, y, phase?(click|down|move|up) | look: yaw, pitch | move: dx, dy, dz | recenter), set?",
         "Apple Vision Pro only (visionOS 26.5 and 27.2): rest the gaze on the screenshot's pixels (gaze), look and pinch there \
          (pinch: a click, or down, move and up for a drag, which holds the pinch on a server, `simee serve` or `simee mcp`), turn the head by \
-         yaw (positive turns left) and pitch (positive looks up) degrees (look; pitch stops at ±89), move it by metres in its \
+         yaw (positive turns left) and pitch (positive looks up) degrees (look; pitch stops at ±89), move it by meters in its \
          level frame, x right, y up, z back (move), or put it back (recenter). The head is held per device and boot in the \
          process that runs the call, so on a server or `simee mcp` turns and moves add up; a CLI call without a server starts \
          from recentered. Returns \
@@ -1407,6 +1418,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording",
     "recording_events",
     "recording_frame",
+    "recording_attach",
     "recording_export",
     "recording_delete",
     "contrast_check",
@@ -1642,7 +1654,7 @@ fn ios_list<T: serde::de::DeserializeOwned>(s: &mut Session, method: &str) -> Re
 
 /// Dispatches one method. `boot`, `boot_many`, `create` and `clone` go through admission first.
 /// For a caller that watches (MCP), the long methods report their steps and stop at their next
-/// safe point when cancelled (#297).
+/// safe point when canceled (#297).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
@@ -1870,7 +1882,7 @@ pub(crate) fn host_admission(s: &Session, items: &[Item], concurrency: usize) ->
     admit(&host, items, concurrency, |p, f| est.cost(p, f), &Limits::default())
 }
 
-/// Feeds the running devices' CPU and footprint (labelled with their platform and form factor
+/// Feeds the running devices' CPU and footprint (labeled with their platform and form factor
 /// as `devices_usage` does) to the process's estimate, without waiting for a rate.
 fn observe_running(s: &mut Session) {
     let report = sim_host::global().usage_now();
@@ -1935,7 +1947,7 @@ fn with_admission(result: Value, a: &Admission, pacing: Option<Value>) -> Value 
 }
 
 fn pacing_json<R>(p: &Paced<R>) -> Value {
-    json!({"waited_s": p.waited_s, "timed_out": p.timed_out, "cancelled": p.cancelled, "steps": p.steps})
+    json!({"waited_s": p.waited_s, "timed_out": p.timed_out, "canceled": p.canceled, "steps": p.steps})
 }
 
 /// What a waiting call says while it waits: a line on stderr (stdout is `simee mcp`'s protocol)
@@ -1952,8 +1964,8 @@ fn progress(method: &str, step: &Step) {
 /// `boot`, `create` and `clone` with their admission: judged before the call (a device already
 /// running costs nothing), refused or waited on as `admission` says, and returned with the result.
 /// A device that doesn't resolve goes straight to the method, which says why. A watched call
-/// reports its start and end as steps; a cancelled `boot` shuts down the device it was booting,
-/// and a `create` or `clone` cancelled while it ran deletes the device it made.
+/// reports its start and end as steps; a canceled `boot` shuts down the device it was booting,
+/// and a `create` or `clone` canceled while it ran deletes the device it made.
 fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if method == "boot" && opt_bool(p, "companions")?.unwrap_or(false) {
         return boot_with_companions(s, p);
@@ -2006,14 +2018,14 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             |_| true,
             &SystemClock::start(),
             wait,
-            call_cancelled,
+            call_canceled,
             |rest| crate::farm::queued(judge_now(s, rest, 1), ticket.as_ref()),
             |_| (),
             |step| progress(method, step),
         );
-        if paced.timed_out || paced.cancelled {
+        if paced.timed_out || paced.canceled {
             let last = paced.last.as_ref().unwrap_or(&a);
-            let what = if paced.cancelled { "cancelled after waiting" } else { "the host didn't admit the boot within" };
+            let what = if paced.canceled { "canceled after waiting" } else { "the host didn't admit the boot within" };
             return Err(format!(
                 "admission: {what} {} s ({}: {}); nothing was booted",
                 paced.waited_s,
@@ -2024,8 +2036,8 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         pacing = Some(pacing_json(&paced));
         a = paced.last.unwrap_or(a);
     }
-    if call_cancelled() {
-        return Err(format!("`{method}` was cancelled before {doing} {subject}; nothing was done"));
+    if call_canceled() {
+        return Err(format!("`{method}` was canceled before {doing} {subject}; nothing was done"));
     }
     if let Some(t) = ticket.as_mut() {
         let _ = t.booting();
@@ -2034,7 +2046,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         Some((udid, platform)) if has_call_hooks() => boot_watched(s, p, udid, platform)?,
         _ => dispatch(s, method, p)?,
     };
-    if matches!(method, "create" | "clone") && call_cancelled() {
+    if matches!(method, "create" | "clone") && call_canceled() {
         return Err(undo_made(s, method, &result));
     }
     call_step(did, 1, 1, format!("{did} {subject}"));
@@ -2051,7 +2063,7 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// `create {companion, kind?}`: the device, created as `create` makes it, then linked to
 /// `companion` (docs/design/device-links.md, "A companion on `create` and `boot`"). The companion
 /// is resolved before anything is created; a link that fails deletes the new device again, as a
-/// cancelled `create` does, and the error says so. The result is the device with its `link`.
+/// canceled `create` does, and the error says so. The result is the device with its `link`.
 fn create_with_companion(s: &mut Session, p: &Value, companion: &str) -> Result<Value, String> {
     let other = crate::links::companion(s, companion, p)?;
     let mut plain = p.clone();
@@ -2081,7 +2093,7 @@ fn create_with_companion(s: &mut Session, p: &Value, companion: &str) -> Result<
 
 /// `boot {companions: true}`: the device and the devices it is linked to (kept links and iOS
 /// pairs), phone first, each through `boot` with its admission as the caller asked for it (refuse
-/// and wait judge each device, a cancelled boot shuts its device down) and reported with its own
+/// and wait judge each device, a canceled boot shuts its device down) and reported with its own
 /// `admission`. A companion that fails to boot or is refused is reported in `companions`, not an error.
 ///
 /// The devices that boot before the main one (its phone) are judged with it first under `refuse`,
@@ -2258,7 +2270,7 @@ fn boot_many_admitted(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, S
         |t| !t.running,
         &clock,
         wait,
-        call_cancelled,
+        call_canceled,
         |rest| crate::farm::queued(judge_now(&mut session.borrow_mut(), &new(rest), concurrency), ticket.borrow().as_ref()),
         |chunk| {
             if let Some(t) = ticket.borrow_mut().as_mut() {
@@ -2273,9 +2285,9 @@ fn boot_many_admitted(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, S
     let last = paced.last.as_ref().unwrap_or(&a);
     for t in &targets[targets.len() - paced.not_started..] {
         let why = last.reasons.first().map_or("", String::as_str);
-        let error = if paced.cancelled {
+        let error = if paced.canceled {
             format!(
-                "not started: cancelled while waiting for the host to admit it, after {} s ({}: {why})",
+                "not started: canceled while waiting for the host to admit it, after {} s ({}: {why})",
                 paced.waited_s,
                 verdict_name(last.verdict)
             )
@@ -2287,8 +2299,8 @@ fn boot_many_admitted(s: &mut Session, p: &Value, mode: Mode) -> Result<Value, S
     }
     let all_s = (clock.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     let mut result = json!({"concurrency": concurrency, "all_s": all_s, "failed": failed, "unsettled": unsettled, "devices": devices});
-    if paced.cancelled || paced.results.iter().any(|r| r.as_ref().is_ok_and(|r| r["cancelled"] == true)) {
-        result["cancelled"] = true.into();
+    if paced.canceled || paced.results.iter().any(|r| r.as_ref().is_ok_and(|r| r["canceled"] == true)) {
+        result["canceled"] = true.into();
     }
     Ok(with_admission(result, &a, Some(pacing_json(&paced))))
 }
@@ -2388,7 +2400,7 @@ impl Tally {
 }
 
 /// What a `boot_many` knows of its backend's window while it runs: which devices have started,
-/// which this call booted, which finished (with their entries), and, once its caller cancelled,
+/// which this call booted, which finished (with their entries), and, once its caller canceled,
 /// why no more start. The window's threads reach it as their [`BootHook`].
 struct Window<B: Booter> {
     fleet: std::sync::Arc<B>,
@@ -2458,7 +2470,7 @@ impl<B: Booter> BootHook for Window<B> {
             }
             st.stop.is_some() && st.ours.get(i) == Some(&true) && device.get("error").is_none()
         };
-        // Booted after its caller cancelled (the shutdown then may have come too early to stop
+        // Booted after its caller canceled (the shutdown then may have come too early to stop
         // it): this call started it, so it is shut down.
         if late && let Some(id) = self.ids.get(i) {
             self.fleet.shut_down(self.platform, std::slice::from_ref(id));
@@ -2470,9 +2482,9 @@ impl<B: Booter> BootHook for Window<B> {
 /// whose window keeps `concurrency` devices booting and starts the next as soon as any finishes,
 /// with this call's [`Window`] as its hook. Whether or not a caller watches it runs the same; a
 /// watched one runs on a thread of its own ([`interruptible_watching`]), so the caller hears each
-/// device done and a cancel is seen at once. Cancelled, no more devices start, the ones this call
+/// device done and a cancel is seen at once. Canceled, no more devices start, the ones this call
 /// booted that are still booting are shut down (one running or booting already when its turn
-/// came, another caller's, is left as it was), and the result has the devices done, every other one's reason, and `cancelled: true`. The
+/// came, another caller's, is left as it was), and the result has the devices done, every other one's reason, and `canceled: true`. The
 /// backend failing as a whole (a parameter it refuses) is the call's error.
 fn boot_window(
     fleet: &std::sync::Arc<impl Booter>,
@@ -2527,7 +2539,7 @@ fn boot_window(
     // One snapshot decides what is shut down, what `devices` says and what the last step counts.
     let (devices, booting, (done, failed)) = {
         let mut st = window.state();
-        st.stop = Some("not started: boot_many was cancelled".into());
+        st.stop = Some("not started: boot_many was canceled".into());
         let mut booting = Vec::new();
         let devices: Vec<Value> = targets
             .iter()
@@ -2536,23 +2548,23 @@ fn boot_window(
                 (Some(d), ..) => d.clone(),
                 (None, _, true) => {
                     booting.push(t.udid.clone());
-                    json!({"device": t.udid, "error": "cancelled while booting: shut down (this call had started it)"})
+                    json!({"device": t.udid, "error": "canceled while booting: shut down (this call had started it)"})
                 }
                 (None, true, false) => json!({"device": t.udid,
-                    "error": "cancelled while boot_many waited on it: this call hadn't booted it, so it was left as it was"}),
-                (None, false, false) => json!({"device": t.udid, "error": "not started: boot_many was cancelled"}),
+                    "error": "canceled while boot_many waited on it: this call hadn't booted it, so it was left as it was"}),
+                (None, false, false) => json!({"device": t.udid, "error": "not started: boot_many was canceled"}),
             })
             .collect();
         (devices, booting, st.counts())
     };
     fleet.shut_down(platform, &booting);
     (tally.done, tally.failed) = (base.0 + done, base.1 + failed);
-    tally.step("cancelled", format!("cancelled with {} of {} done; shut down {} it was booting", tally.done, tally.total, booting.len()));
+    tally.step("canceled", format!("canceled with {} of {} done; shut down {} it was booting", tally.done, tally.total, booting.len()));
     let failed = devices.iter().filter(|d| d.get("error").is_some()).count();
     let unsettled = devices.iter().filter(|d| d["settled"] == json!(false)).count();
     let all_s = (start.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     Ok(json!({"concurrency": concurrency, "all_s": all_s, "failed": failed, "unsettled": unsettled, "devices": devices,
-        "cancelled": true}))
+        "canceled": true}))
 }
 
 /// A watched `boot` of `udid`, which wasn't running when it was admitted: the boot runs on a
@@ -2574,12 +2586,12 @@ fn boot_watched(s: &mut Session, p: &Value, udid: String, platform: Platform) ->
 
 /// [`boot_watched`]'s boot of `udid` by `q`, with `fleet`.
 fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platform: Platform) -> Result<Value, String> {
-    // Cancelled, and whether this call launched the device: the backend asks to launch under the
+    // Canceled, and whether this call launched the device: the backend asks to launch under the
     // lock the cancel looks with, so the device is this call's before the cancel looks or is never
     // launched.
     #[derive(Default)]
     struct Launch {
-        cancelled: bool,
+        canceled: bool,
         launched: bool,
     }
     fn lock(m: &std::sync::Mutex<Launch>) -> std::sync::MutexGuard<'_, Launch> {
@@ -2592,8 +2604,8 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
             let ask = ask.clone();
             move || {
                 let mut st = lock(&ask);
-                if st.cancelled {
-                    return Err("not booted: boot was cancelled".to_owned());
+                if st.canceled {
+                    return Err("not booted: boot was canceled".to_owned());
                 }
                 st.launched = true;
                 Ok(())
@@ -2610,30 +2622,30 @@ fn boot_one(fleet: &std::sync::Arc<impl Booter>, q: Value, udid: String, platfor
     }
     let launched = {
         let mut st = lock(&launch);
-        st.cancelled = true;
+        st.canceled = true;
         st.launched
     };
     if launched {
         fleet.shut_down(platform, std::slice::from_ref(&udid));
-        Err(format!("boot was cancelled while {udid} was booting; this call had started it, so it was shut down"))
+        Err(format!("boot was canceled while {udid} was booting; this call had started it, so it was shut down"))
     } else {
-        Err(format!("boot was cancelled while it waited on {udid}, which this call hadn't booted (another had), so it was left as it was"))
+        Err(format!("boot was canceled while it waited on {udid}, which this call hadn't booted (another had), so it was left as it was"))
     }
 }
 
-/// The error of a `create`, `clone` or `import` cancelled while it ran: the device it made is
+/// The error of a `create`, `clone` or `import` canceled while it ran: the device it made is
 /// deleted (the result is it, or `import`'s `{device}`).
 fn undo_made(s: &mut Session, method: &str, result: &Value) -> String {
     let made = if method == "import" { &result["device"] } else { result };
-    let Some(udid) = made["udid"].as_str() else { return format!("`{method}` was cancelled") };
+    let Some(udid) = made["udid"].as_str() else { return format!("`{method}` was canceled") };
     match dispatch(s, "delete", &json!({"device": udid, "platform": made["platform"]})) {
-        Ok(_) => format!("`{method}` was cancelled: it had made {udid}, which was deleted"),
-        Err(e) => format!("`{method}` was cancelled: it had made {udid}, which could not be deleted ({e})"),
+        Ok(_) => format!("`{method}` was canceled: it had made {udid}, which was deleted"),
+        Err(e) => format!("`{method}` was canceled: it had made {udid}, which could not be deleted ({e})"),
     }
 }
 
 /// The long methods (past admission) a watched call reports the phases of, and stops before
-/// starting when cancelled. Their work can't be interrupted from here once it runs.
+/// starting when canceled. Their work can't be interrupted from here once it runs.
 const STEPPED: &[&str] = &["install", "erase", "settle", "shutdown", "export", "import", "mem_leaks", "mem_heap"];
 
 /// What a long method is doing, and what it has done, in a step's message.
@@ -2684,7 +2696,7 @@ fn path_bytes(path: &std::path::Path) -> u64 {
 
 /// A [`STEPPED`] method for a caller that watches: a step as it starts and as it ends, checking
 /// for a cancel before the work starts (`install`: after measuring the bundle, its first phase).
-/// A cancelled `import` deletes the device it made.
+/// A canceled `import` deletes the device it made.
 fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let (doing, did) = phase_words(method);
     let mut subject = subject(method, p);
@@ -2695,12 +2707,12 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             subject = format!("{subject} ({:.1} MB)", path_bytes(std::path::Path::new(path)) as f64 / 1e6);
         }
     }
-    if call_cancelled() {
-        return Err(format!("`{method}` was cancelled before {doing} {subject}; nothing was done"));
+    if call_canceled() {
+        return Err(format!("`{method}` was canceled before {doing} {subject}; nothing was done"));
     }
     call_step(doing, phases - 1, phases, format!("{doing} {subject}"));
     let result = dispatch(s, method, p)?;
-    if method == "import" && call_cancelled() {
+    if method == "import" && call_canceled() {
         return Err(undo_made(s, method, &result));
     }
     call_step(did, phases, phases, format!("{did} {subject}"));
@@ -3639,7 +3651,7 @@ pub(crate) mod tests {
     const SERIOUS: Option<sim_host::ThermalState> = Some(sim_host::ThermalState::Serious);
 
     /// A session on an SDK and AVD home under `dir` holding an AVD `pixel`, on a host whose
-    /// thermal state holds every boot: a `boot` with `admission: "wait"` waits until cancelled
+    /// thermal state holds every boot: a `boot` with `admission: "wait"` waits until canceled
     /// (`shutdown`'s server child, which makes one per connection on the same files).
     pub(crate) fn held_android_session(dir: &std::path::Path) -> Session {
         let (mut s, root) = android_session_in(dir, "held");
@@ -3868,13 +3880,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cancelled_boot_with_companions_says_nothing_was_booted_only_when_so() {
+    fn a_canceled_boot_with_companions_says_nothing_was_booted_only_when_so() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let (mut s, root) = held_headset_and_phone("adm-comp-cancel");
         let flag = std::sync::Arc::new(AtomicBool::new(false));
         let (seen, set) = (flag.clone(), flag.clone());
         let hooks = CallHooks {
-            cancelled: Box::new(move || seen.load(Ordering::Relaxed)),
+            canceled: Box::new(move || seen.load(Ordering::Relaxed)),
             progress: Box::new(move |m| {
                 if m.total.is_none() {
                     set.store(true, Ordering::Relaxed);
@@ -3882,8 +3894,8 @@ pub(crate) mod tests {
             }),
         };
         let err = with_call_hooks(hooks, || call(&mut s, "boot", &json!({"device": "other", "companions": true, "admission": "wait"})))
-            .expect_err("cancelled");
-        assert!(err.contains("cancelled") && err.ends_with("nothing was booted"), "the phone never started either: {err}");
+            .expect_err("canceled");
+        assert!(err.contains("canceled") && err.ends_with("nothing was booted"), "the phone never started either: {err}");
         for name in ["pixel", "other"] {
             assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
         }
@@ -3891,7 +3903,7 @@ pub(crate) mod tests {
     }
 
     /// A host that admits at most `room` devices starting together, and records what boots and
-    /// what shuts down. `main` fails to boot with `main_error`, or when the call was cancelled.
+    /// what shuts down. `main` fails to boot with `main_error`, or when the call was canceled.
     struct SetFake {
         room: usize,
         running: Vec<&'static str>,
@@ -3937,8 +3949,8 @@ pub(crate) mod tests {
             let id = q["device"].as_str().unwrap_or(self.main).to_owned();
             // The main device's own call names no platform: it is `own`, which the test builds so.
             if id == self.main {
-                if call_cancelled() {
-                    return Err("`boot` was cancelled before booting main; nothing was done".into());
+                if call_canceled() {
+                    return Err("`boot` was canceled before booting main; nothing was done".into());
                 }
                 if let Some(e) = self.main_error {
                     return Err(e.into());
@@ -4001,30 +4013,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_boot_cancelled_after_the_phone_booted_shuts_the_phone_down_and_boots_nothing_after() {
+    fn a_boot_canceled_after_the_phone_booted_shuts_the_phone_down_and_boots_nothing_after() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let flag = std::sync::Arc::new(AtomicBool::new(false));
         let (seen, set) = (flag.clone(), flag.clone());
         let hooks = CallHooks {
-            cancelled: Box::new(move || seen.load(Ordering::Relaxed)),
+            canceled: Box::new(move || seen.load(Ordering::Relaxed)),
             progress: Box::new(move |_| set.store(true, Ordering::Relaxed)),
         };
         let mut host = SetFake::new(8, "other");
         host.cancel_after_boot_of = Some("phone");
-        let err = with_call_hooks(hooks, || set_call(&mut host, Mode::Ignore)).expect_err("cancelled at the main device");
+        let err = with_call_hooks(hooks, || set_call(&mut host, Mode::Ignore)).expect_err("canceled at the main device");
         assert_eq!(host.booted, ["phone"], "the main device and the watch never booted");
         assert_eq!(host.shut_down, ["phone"], "the phone this call started is undone");
-        assert!(err.contains("cancelled") && err.contains("`phone` (phone) shut down again"), "{err}");
+        assert!(err.contains("canceled") && err.contains("`phone` (phone) shut down again"), "{err}");
         assert!(!err.contains("nothing was done"), "something was, and was undone: {err}");
         // Pin: a phone that was running before the call isn't this call's to shut down.
         let flag = std::sync::Arc::new(AtomicBool::new(true));
         let seen = flag.clone();
-        let hooks = CallHooks { cancelled: Box::new(move || seen.load(Ordering::Relaxed)), progress: Box::new(|_| ()) };
+        let hooks = CallHooks { canceled: Box::new(move || seen.load(Ordering::Relaxed)), progress: Box::new(|_| ()) };
         let mut host = SetFake::new(8, "other");
         host.running.push("phone");
-        let err = with_call_hooks(hooks, || set_call(&mut host, Mode::Ignore)).expect_err("cancelled");
+        let err = with_call_hooks(hooks, || set_call(&mut host, Mode::Ignore)).expect_err("canceled");
         assert!(host.shut_down.is_empty(), "{:?}", host.shut_down);
-        assert_eq!(err, "`boot` was cancelled before booting main; nothing was done", "unchanged: nothing of this call's was started");
+        assert_eq!(err, "`boot` was canceled before booting main; nothing was done", "unchanged: nothing of this call's was started");
     }
 
     #[test]
@@ -4068,7 +4080,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cancelled_wait_stops_promptly_boots_nothing_and_says_what_it_waited_on() {
+    fn a_canceled_wait_stops_promptly_boots_nothing_and_says_what_it_waited_on() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         let (mut s, root) = short_android_session("adm-cancel");
@@ -4082,7 +4094,7 @@ pub(crate) mod tests {
             let (flag, heard) = (Arc::new(AtomicBool::new(false)), heard.clone());
             let seen = flag.clone();
             CallHooks {
-                cancelled: Box::new(move || seen.load(Ordering::Relaxed)),
+                canceled: Box::new(move || seen.load(Ordering::Relaxed)),
                 progress: Box::new(move |m| {
                     // Only what it waits on (a note counts nothing), not its steps.
                     if m.total.is_none() {
@@ -4094,20 +4106,20 @@ pub(crate) mod tests {
         };
         let t = std::time::Instant::now();
         let err =
-            with_call_hooks(hooks(), || call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait"}))).expect_err("cancelled");
-        assert!(err.starts_with("admission: cancelled after waiting 0.") && err.ends_with("nothing was booted"), "{err}");
+            with_call_hooks(hooks(), || call(&mut s, "boot", &json!({"device": "pixel", "admission": "wait"}))).expect_err("canceled");
+        assert!(err.starts_with("admission: canceled after waiting 0.") && err.ends_with("nothing was booted"), "{err}");
         let r =
             with_call_hooks(hooks(), || call(&mut s, "boot_many", &json!({"devices": ["pixel"], "timeout_s": 20, "admission": "wait"})))
                 .expect("a result");
         assert!(t.elapsed() < Duration::from_secs(3), "stopped between polls, not at the 5 s poll or the 600 s timeout: {:?}", t.elapsed());
         let e = r["devices"][0]["error"].as_str().expect("error");
-        assert!(e.starts_with("not started: cancelled while waiting"), "{e}");
+        assert!(e.starts_with("not started: canceled while waiting"), "{e}");
         assert_eq!((r["failed"].as_u64(), r["pacing"]["timed_out"].as_bool()), (Some(1), Some(false)), "{r}");
         assert!(s.android.backend().device("pixel").expect("pixel").running.is_none(), "nothing was booted");
         let heard = heard.lock().expect("heard");
         assert!(heard.len() >= 2 && heard.iter().all(|m| m.contains("waiting at") && m.contains("hold: thermal: ")), "{heard:?}");
-        // The hooks are gone after the call: a later call on this thread is not cancelled.
-        assert!(!call_cancelled());
+        // The hooks are gone after the call: a later call on this thread is not canceled.
+        assert!(!call_canceled());
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -4415,10 +4427,10 @@ pub(crate) mod tests {
         heard: &std::sync::Arc<std::sync::Mutex<Vec<crate::Progress>>>,
         cancel_at: impl Fn(&crate::Progress) -> bool + 'static,
     ) -> (CallHooks, std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>) {
-        let cancelled_at = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let (heard, at, seen) = (heard.clone(), cancelled_at.clone(), cancelled_at.clone());
+        let canceled_at = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (heard, at, seen) = (heard.clone(), canceled_at.clone(), canceled_at.clone());
         let hooks = CallHooks {
-            cancelled: Box::new(move || seen.lock().expect("at").is_some()),
+            canceled: Box::new(move || seen.lock().expect("at").is_some()),
             progress: Box::new(move |p| {
                 heard.lock().expect("heard").push(p.clone());
                 let mut at = at.lock().expect("at");
@@ -4427,7 +4439,7 @@ pub(crate) mod tests {
                 }
             }),
         };
-        (hooks, cancelled_at)
+        (hooks, canceled_at)
     }
 
     fn counts(heard: &std::sync::Mutex<Vec<crate::Progress>>) -> Vec<(String, u64, Option<u64>)> {
@@ -4461,7 +4473,7 @@ pub(crate) mod tests {
             // The window property is the line above (in waves, d5 would start only after d0 is
             // done). An absolute wall-clock bound isn't asserted: a loaded CI runner stretched d0's
             // 0.9 s to 1.02 s and the whole run past any tight bound.
-            assert_eq!((r["failed"].as_u64(), r.get("cancelled")), (Some(0), None), "{r}");
+            assert_eq!((r["failed"].as_u64(), r.get("canceled")), (Some(0), None), "{r}");
             assert_eq!((tally.done, tally.failed), (6, 0));
             let steps = counts(&heard);
             if watched {
@@ -4485,36 +4497,36 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cancelled_boot_many_returns_the_devices_done_and_shuts_down_the_ones_it_was_booting() {
+    fn a_canceled_boot_many_returns_the_devices_done_and_shuts_down_the_ones_it_was_booting() {
         // Ten devices four at a time: d0..d3 take 50 ms, the rest hold until released; d5 was
-        // running already. Cancelled at 300 ms: d0..d3 are done, d4..d7 booting, d8 and d9 not
+        // running already. Canceled at 300 ms: d0..d3 are done, d4..d7 booting, d8 and d9 not
         // started.
         let fleet = std::sync::Arc::new(
             FakeFleet { ms: vec![50, 50, 50, 50, HOLD, HOLD, HOLD, HOLD, HOLD, HOLD], ..Default::default() }.with_live(&["d5"]),
         );
         let heard = std::sync::Arc::default();
-        let (hooks, cancelled_at) = watching(&heard, |_| false);
-        let at = cancelled_at.clone();
+        let (hooks, canceled_at) = watching(&heard, |_| false);
+        let at = canceled_at.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             *at.lock().expect("at") = Some(std::time::Instant::now());
         });
         let mut tally = Tally { done: 0, failed: 0, total: 10 };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(10, &[5]), 4, &mut tally)).expect("partial");
-        let took = cancelled_at.lock().expect("at").expect("cancelled").elapsed();
+        let took = canceled_at.lock().expect("at").expect("canceled").elapsed();
         assert!(took < Duration::from_secs(1), "stopped {took:?} after the cancel");
-        assert_eq!((r["cancelled"].as_bool(), r["failed"].as_u64()), (Some(true), Some(6)), "{r}");
+        assert_eq!((r["canceled"].as_bool(), r["failed"].as_u64()), (Some(true), Some(6)), "{r}");
         let devices = r["devices"].as_array().expect("devices");
         assert!(devices[..4].iter().all(|d| d.get("error").is_none() && d["boot_s"].is_number()), "the four done are returned: {r}");
         let errors: Vec<&str> = devices[4..].iter().map(|d| d["error"].as_str().unwrap_or("")).collect();
         assert!(errors[0].contains("shut down") && errors[1].contains("left as it was"), "{errors:?}");
         assert!(errors[2].contains("shut down") && errors[3].contains("shut down"), "{errors:?}");
-        assert_eq!(errors[4..], ["not started: boot_many was cancelled"; 2]);
+        assert_eq!(errors[4..], ["not started: boot_many was canceled"; 2]);
         // The ones this call started that were still booting are shut down at once; d5 isn't touched.
         assert_eq!(*fleet.shut.lock().expect("shut"), ["d4", "d6", "d7"]);
         let last = heard.lock().expect("heard").last().cloned().expect("a step");
-        assert_eq!((last.phase.as_str(), last.done, last.total), ("cancelled", 4, Some(10)));
-        assert_eq!(last.message, "cancelled with 4 of 10 done; shut down 3 it was booting");
+        assert_eq!((last.phase.as_str(), last.done, last.total), ("canceled", 4, Some(10)));
+        assert_eq!(last.message, "canceled with 4 of 10 done; shut down 3 it was booting");
         // Released, the window starts nothing more, and its devices that come up after the cancel
         // are shut down again (a shutdown that came before the boot had begun would miss them).
         fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4533,11 +4545,11 @@ pub(crate) mod tests {
     }
 
     /// Hooks that record every step and cancel `ms` milliseconds from now.
-    fn cancelling_after(heard: &std::sync::Arc<std::sync::Mutex<Vec<crate::Progress>>>, ms: u64) -> CallHooks {
-        let (hooks, cancelled_at) = watching(heard, |_| false);
+    fn canceling_after(heard: &std::sync::Arc<std::sync::Mutex<Vec<crate::Progress>>>, ms: u64) -> CallHooks {
+        let (hooks, canceled_at) = watching(heard, |_| false);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(ms));
-            *cancelled_at.lock().expect("at") = Some(std::time::Instant::now());
+            *canceled_at.lock().expect("at") = Some(std::time::Instant::now());
         });
         hooks
     }
@@ -4562,13 +4574,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cancelled_boot_many_never_shuts_down_a_device_another_call_started() {
+    fn a_canceled_boot_many_never_shuts_down_a_device_another_call_started() {
         // d0 (50 ms) and d1 this call launches; d2 was off when it was admitted, but another call
         // boots it as d0 begins, so before this call's window reaches it (as d0 finishes).
-        // Cancelled at 200 ms, waiting on d1 and d2: only d1, which this call booted, is shut down.
+        // Canceled at 200 ms, waiting on d1 and d2: only d1, which this call booted, is shut down.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![50, HOLD, HOLD], goes_live: Some(("d0", "d2")), ..Default::default() });
         let heard = std::sync::Arc::default();
-        let hooks = cancelling_after(&heard, 200);
+        let hooks = canceling_after(&heard, 200);
         let mut tally = Tally { done: 0, failed: 0, total: 3 };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(3, &[]), 2, &mut tally)).expect("partial");
         let errors: Vec<&str> = r["devices"].as_array().expect("devices").iter().map(|d| d["error"].as_str().unwrap_or("")).collect();
@@ -4576,62 +4588,62 @@ pub(crate) mod tests {
         assert!(errors[1].contains("shut down") && errors[2].contains("left as it was"), "{errors:?}");
         assert_eq!(*fleet.shut.lock().expect("shut"), ["d1"]);
         let last = heard.lock().expect("heard").last().cloned().expect("a step");
-        assert_eq!(last.message, "cancelled with 1 of 3 done; shut down 1 it was booting");
+        assert_eq!(last.message, "canceled with 1 of 3 done; shut down 1 it was booting");
         // Both come up later: d1 is shut down again, d2 never.
         assert_eq!(shut_after_release(&fleet, 2), ["d1", "d1"]);
         assert!(fleet.live.lock().expect("live").contains("d2"));
     }
 
     #[test]
-    fn a_cancelled_boot_many_counts_done_what_its_devices_say_at_the_cancel() {
+    fn a_canceled_boot_many_counts_done_what_its_devices_say_at_the_cancel() {
         // Both still booting at the cancel; the shutdown takes 200 ms, and both come up during it.
         // The final step counts what `devices` says: none done.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD, HOLD], shut_ms: 200, ..Default::default() });
         let heard = std::sync::Arc::default();
-        let hooks = cancelling_after(&heard, 100);
+        let hooks = canceling_after(&heard, 100);
         let mut tally = Tally { done: 0, failed: 0, total: 2 };
         let r = with_call_hooks(hooks, || boot_window(&fleet, &json!({}), &targets(2, &[]), 2, &mut tally)).expect("partial");
         let devices = r["devices"].as_array().expect("devices");
         assert!(devices.iter().all(|d| d["error"].as_str().is_some_and(|e| e.contains("shut down"))), "{r}");
         assert_eq!(r["failed"].as_u64(), Some(2));
         let last = heard.lock().expect("heard").last().cloned().expect("a step");
-        assert_eq!((last.phase.as_str(), last.done, last.total), ("cancelled", 0, Some(2)));
-        assert_eq!(last.message, "cancelled with 0 of 2 done; shut down 2 it was booting");
+        assert_eq!((last.phase.as_str(), last.done, last.total), ("canceled", 0, Some(2)));
+        assert_eq!(last.message, "canceled with 0 of 2 done; shut down 2 it was booting");
         assert_eq!((tally.done, tally.failed), (0, 0));
     }
 
     #[test]
-    fn a_watched_boot_cancelled_while_another_call_boots_its_device_leaves_it_up() {
-        // d0 was off when this `boot` was admitted; another call booted it since. Cancelled while
+    fn a_watched_boot_canceled_while_another_call_boots_its_device_leaves_it_up() {
+        // d0 was off when this `boot` was admitted; another call booted it since. Canceled while
         // this call waits on it: it isn't shut down, then or once it comes up.
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], ..Default::default() }.with_live(&["d0"]));
         let heard = std::sync::Arc::default();
-        let hooks = cancelling_after(&heard, 100);
+        let hooks = canceling_after(&heard, 100);
         let err =
-            with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("cancelled");
-        assert_eq!(err, "boot was cancelled while it waited on d0, which this call hadn't booted (another had), so it was left as it was");
+            with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("canceled");
+        assert_eq!(err, "boot was canceled while it waited on d0, which this call hadn't booted (another had), so it was left as it was");
         assert!(fleet.shut.lock().expect("shut").is_empty());
         assert_eq!(shut_after_release(&fleet, 0), Vec::<String>::new());
     }
 
     #[test]
-    fn a_watched_boot_cancelled_mid_boot_shuts_down_the_device_it_started() {
+    fn a_watched_boot_canceled_mid_boot_shuts_down_the_device_it_started() {
         let fleet = std::sync::Arc::new(FakeFleet { ms: vec![HOLD], ..Default::default() });
         let heard = std::sync::Arc::default();
-        // Cancelled 100 ms into the boot.
-        let (hooks, cancelled_at) = watching(&heard, |_| false);
-        let at = cancelled_at.clone();
+        // Canceled 100 ms into the boot.
+        let (hooks, canceled_at) = watching(&heard, |_| false);
+        let at = canceled_at.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             *at.lock().expect("at") = Some(std::time::Instant::now());
         });
         let err =
-            with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("cancelled");
-        assert!(cancelled_at.lock().expect("at").expect("cancelled").elapsed() < Duration::from_secs(1));
-        assert_eq!(err, "boot was cancelled while d0 was booting; this call had started it, so it was shut down");
+            with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d0"}), "d0".into(), Platform::Android)).expect_err("canceled");
+        assert!(canceled_at.lock().expect("at").expect("canceled").elapsed() < Duration::from_secs(1));
+        assert_eq!(err, "boot was canceled while d0 was booting; this call had started it, so it was shut down");
         assert_eq!(*fleet.shut.lock().expect("shut"), ["d0"]);
         fleet.released.store(true, std::sync::atomic::Ordering::Relaxed);
-        // Not cancelled: the boot's own result.
+        // Not canceled: the boot's own result.
         let fleet = std::sync::Arc::new(FakeFleet::default());
         let (hooks, _) = watching(&heard, |_| false);
         let r = with_call_hooks(hooks, || boot_one(&fleet, json!({"device": "d1"}), "d1".into(), Platform::Android)).expect("booted");
@@ -4640,7 +4652,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn watched_lifecycle_methods_report_their_phases_and_undo_a_cancelled_create() {
+    fn watched_lifecycle_methods_report_their_phases_and_undo_a_canceled_create() {
         let (mut s, root) = android_session("watched");
         let mobile = "system-images;android-36;google_apis;arm64-v8a";
         let create = json!({"platform": "android", "name": "made", "system_image": mobile});
@@ -4650,28 +4662,28 @@ pub(crate) mod tests {
         assert_eq!(made["udid"], "made");
         assert_eq!(counts(&heard), [("creating".into(), 0, Some(1)), ("created".into(), 1, Some(1))]);
         assert_eq!(heard.lock().expect("heard")[1].message, "created made");
-        // Cancelled while the create ran (the flag is up after its first look): the device it made
+        // Canceled while the create ran (the flag is up after its first look): the device it made
         // is deleted and the call fails saying so.
         let looks = std::cell::Cell::new(0);
         let hooks = CallHooks {
-            cancelled: Box::new(move || {
+            canceled: Box::new(move || {
                 looks.set(looks.get() + 1);
                 looks.get() > 1
             }),
             progress: Box::new(|_| {}),
         };
         let again = json!({"platform": "android", "name": "half", "system_image": mobile});
-        let err = with_call_hooks(hooks, || call(&mut s, "create", &again)).expect_err("cancelled");
-        assert_eq!(err, "`create` was cancelled: it had made half, which was deleted");
+        let err = with_call_hooks(hooks, || call(&mut s, "create", &again)).expect_err("canceled");
+        assert_eq!(err, "`create` was canceled: it had made half, which was deleted");
         assert!(s.android.backend().device("half").is_err(), "deleted");
-        // Install: checked, then installed; cancelled before it starts, nothing is done.
+        // Install: checked, then installed; canceled before it starts, nothing is done.
         heard.lock().expect("heard").clear();
         let apk = root.join("app.apk");
         std::fs::write(&apk, vec![0u8; 2_000_000]).expect("apk");
         let install = json!({"device": "made", "path": apk.to_str()});
         let (hooks, _) = watching(&heard, |p| p.phase == "checking");
-        let err = with_call_hooks(hooks, || call(&mut s, "install", &install)).expect_err("cancelled");
-        assert!(err.starts_with("`install` was cancelled before installing ") && err.ends_with("(2.0 MB); nothing was done"), "{err}");
+        let err = with_call_hooks(hooks, || call(&mut s, "install", &install)).expect_err("canceled");
+        assert!(err.starts_with("`install` was canceled before installing ") && err.ends_with("(2.0 MB); nothing was done"), "{err}");
         assert_eq!(counts(&heard), [("checking".into(), 0, Some(2))]);
         heard.lock().expect("heard").clear();
         let (hooks, _) = watching(&heard, |_| false);

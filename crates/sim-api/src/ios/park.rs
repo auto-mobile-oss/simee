@@ -14,7 +14,7 @@ use crate::params::{err, opt_bool};
 use crate::park::{BOARD, Flight, NO_SWEEPER, PROBES, Prior, Store, Tree, ms};
 use crate::settle::{Rule, not_settled, round};
 
-/// The host's processes, read through libproc and signalled with `kill(2)`.
+/// The host's processes, read through libproc and signaled with `kill(2)`.
 struct Kernel;
 
 impl park::Host for Kernel {

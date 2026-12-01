@@ -12,8 +12,8 @@
 //!
 //! One vertex and index buffer per body, split into [`Part`]s by role and panel so the scene picks
 //! a material per part and draws a foldable's panel 1 with [`super::HingeAxis::transform`]. The
-//! mesh is authored flat (unfolded), in the body's frame (millimetres, right-handed, origin at
-//! the centre), triangles wound counter-clockwise seen from outside. A panel's shell and the
+//! mesh is authored flat (unfolded), in the body's frame (millimeters, right-handed, origin at
+//! the center), triangles wound counter-clockwise seen from outside. A panel's shell and the
 //! screens set into it close up into one watertight, outward-facing surface.
 
 use std::collections::HashMap;
@@ -41,7 +41,7 @@ struct Steps {
     corner: usize,
     /// Steps across each rounded-over edge.
     bevel: usize,
-    /// Segments round a ring part's centre line and round its tube.
+    /// Segments round a ring part's center line and round its tube.
     ring: (usize, usize),
 }
 
@@ -139,7 +139,7 @@ pub enum Role {
     Wood,
     /// Stitched leather or soft-touch: a dash's pad, a wheel's rim.
     Leather,
-    /// Brushed aluminium trim: a vent's surround, a frame, a cup holder's ring.
+    /// Brushed aluminum trim: a vent's surround, a frame, a cup holder's ring.
     Metal,
     /// A light that shines: an ambient strip.
     Light,
@@ -307,7 +307,7 @@ pub fn mesh_at(body: &Body, detail: Detail) -> Mesh {
         let pi = body.panel_at([r.center[0], r.center[1]]);
         b.part(r.role, pi, |b| torus(b, r));
     }
-    // Each extra block is a part of its own, on the panel its centre is on.
+    // Each extra block is a part of its own, on the panel its center is on.
     for x in body.extras.iter().filter(|x| detail == Detail::High || x.role != Role::Detail) {
         let pi = body.panel_at([x.center[0], x.center[1]]);
         let shape = RoundRect {
@@ -486,7 +486,7 @@ struct RoundRect {
 const QUADRANTS: [[f32; 2]; 4] = [[1.0, 1.0], [-1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]];
 
 impl RoundRect {
-    /// The outline shrunk by `inset` about the same corner centres, counter-clockwise from the
+    /// The outline shrunk by `inset` about the same corner centers, counter-clockwise from the
     /// top-right corner's right end: [`Steps::points`] points, each with its outward normal. Corners that
     /// meet (a circle) repeat a point; the triangles that makes are dropped.
     fn ring(&self, inset: f32, steps: Steps) -> Vec<([f32; 2], [f32; 2])> {
@@ -516,8 +516,8 @@ impl RoundRect {
 }
 
 impl RoundRect {
-    /// How far the outline reaches from its centre toward `side`, at `at` along that side (`at`
-    /// in the frame the outline's centre is given in).
+    /// How far the outline reaches from its center toward `side`, at `at` along that side (`at`
+    /// in the frame the outline's center is given in).
     fn edge(&self, side: Side, at: f32) -> f32 {
         // The axis the edge is measured on, and the one along the side.
         let (a, o) = if matches!(side, Side::Left | Side::Right) { (0, 1) } else { (1, 0) };
@@ -642,7 +642,7 @@ fn flat_weights(side: Option<Side>, steps: Steps) -> Vec<f32> {
 }
 
 /// A closed rounded box in `frame`: `outline` in the local x/y plane, `depth` along local z
-/// (centred), the edges of both caps rounded over by `bevel` (but for [`Faces::flat`], where the
+/// (centered), the edges of both caps rounded over by `bevel` (but for [`Faces::flat`], where the
 /// front goes straight down to the side). The holes in `faces` are for [`fill`] to close.
 ///
 /// Its triangles come in three runs, and it returns where the second and third start: the front

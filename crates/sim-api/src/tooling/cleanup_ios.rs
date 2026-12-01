@@ -22,7 +22,7 @@ use sim_core::tooling_policy::{Action, Class};
 
 use super::change::Rules;
 use super::cleanup::{Options, finish, in_use_why, older, protection, result, text};
-use crate::progress::{call_cancelled, call_step};
+use crate::progress::{call_canceled, call_step};
 
 /// What an iOS cleanup reads and runs on this host.
 pub struct AppleView<'a> {
@@ -151,8 +151,8 @@ fn run(v: &AppleView, rules: &Rules, o: &Options, picked: &[&Candidate], fresh: 
     let total = picked.len() as u64;
     let mut out = Vec::new();
     for (n, c) in picked.iter().enumerate() {
-        if call_cancelled() {
-            out.push(result(c, "cancelled", json!({"reason": "the call was cancelled before it got to this one"})));
+        if call_canceled() {
+            out.push(result(c, "canceled", json!({"reason": "the call was canceled before it got to this one"})));
             continue;
         }
         call_step("cleaning", n as u64, total, format!("{}: checking", c.id));
@@ -200,8 +200,8 @@ fn run_one(v: &AppleView, rules: &Rules, o: &Options, c: &Candidate, fresh: &BTr
         }
         Gate::Go { .. } => {}
     }
-    if call_cancelled() {
-        return result(c, "cancelled", json!({"reason": "cancelled before it was touched"}));
+    if call_canceled() {
+        return result(c, "canceled", json!({"reason": "canceled before it was touched"}));
     }
     match c.step {
         Step::Clear => clear(c),

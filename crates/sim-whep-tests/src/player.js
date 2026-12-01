@@ -2,7 +2,7 @@
 // what MediaMTX's own page does (RFC 9725 / draft-ietf-wish-whep: POST an SDP offer, 201 with the
 // answer and a Location), plus the measuring the tests read: time marks on the clock the Rust side
 // uses (epoch milliseconds), the video's playback quality, `inbound-rtp` stats, and a small
-// sample of the picture. Nothing here is the test's judgement; the Rust side decides.
+// sample of the picture. Nothing here is the test's judgment; the Rust side decides.
 (() => {
   const now = () => performance.timeOrigin + performance.now();
   const state = { marks: {}, pc: null, video: null, location: null, frames: 0, session: 0 };
@@ -110,7 +110,7 @@
     };
   }
 
-  // The picture, shrunk to an 8x8 grid: the mean colour of the whole frame and of each cell
+  // The picture, shrunk to an 8x8 grid: the mean color of the whole frame and of each cell
   // (row-major, [r, g, b]). `null` before the video has a frame.
   function sample() {
     if (video.videoWidth === 0 || video.readyState < 2) return null;

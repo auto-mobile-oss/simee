@@ -1,7 +1,7 @@
 //! The compositor: with the 3D view off it draws Rune's default frame (`Frame::draw_ui`), so the
 //! window is what it is without one. With it on it draws the frame through
 //! `Renderer::draw_with_backdrop`; at the scene's slot, while the pass is closed, it renders the
-//! body into its own 4x MSAA colour and depth targets (Rune's passes have neither), sampling the
+//! body into its own 4x MSAA color and depth targets (Rune's passes have neither), sampling the
 //! flat screen's rect of the backdrop copy for the live screen, then draws the resolved picture
 //! into the slot. The body is shaded as glass and metal under a studio fixed to the camera, over
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
@@ -32,7 +32,7 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
 const FRAME_BYTES: u64 = 192 + super::environment::VEC4 as u64 * 16;
 const DRAW_BYTES: u64 = 96;
-/// How dark the contact shadow is at its middle (a share of the stage's colour taken away), how
+/// How dark the contact shadow is at its middle (a share of the stage's color taken away), how
 /// far it fades beyond the body's footprint and how far under the body the floor lies, the last
 /// two as shares of the body's height.
 const SHADOW: f32 = 0.62;
@@ -100,7 +100,7 @@ struct Solved {
     eye: [f32; 3],
     /// The scene's [`Turn`] about the middle of its box, applied after each body's placement.
     turn: Mat4,
-    /// Where the second body's centre moves to stand beside the first (the placement's, before
+    /// Where the second body's center moves to stand beside the first (the placement's, before
     /// the turn).
     shift: [f32; 3],
     /// Where the live screen's corners land, slot device pixels, when it faces the camera (where
@@ -108,7 +108,7 @@ struct Solved {
     /// [`Job::pick`] is what the pointer uses).
     #[cfg(test)]
     screen: Option<[[f32; 2]; 4]>,
-    /// The box the turned scene fills (its centre and half size, world): what the floor lies under.
+    /// The box the turned scene fills (its center and half size, world): what the floor lies under.
     body: ([f32; 3], [f32; 3]),
 }
 
@@ -240,7 +240,7 @@ impl Job {
         Item { placement: Placement { hinge: self.rest, ..self.placement }, ..self.item() }.screen_box(root)
     }
 
-    /// Where the second body's centre moves to stand beside the first, placed and not turned.
+    /// Where the second body's center moves to stand beside the first, placed and not turned.
     fn shift(&self) -> [f32; 3] {
         let Some(mate) = self.mate_item() else { return [0.0; 3] };
         let first = self.bounds(&self.root());
@@ -259,7 +259,7 @@ impl Job {
     }
 
     /// The camera and turn for a slot of `size` device pixels whose flat screen is `flat` (its
-    /// centre off the slot's centre and its height, device pixels).
+    /// center off the slot's center and its height, device pixels).
     fn solve(&self, size: (u32, u32), flat: [f32; 3]) -> Solved {
         self.solve_in((size.0 as f32, size.1 as f32), flat)
     }
@@ -467,7 +467,7 @@ pub fn facing_back(body: &Body, placement: &Placement) -> bool {
 struct Floor {
     /// The unit quad (`layout::floor_quad`) scaled over the shadow and set at the floor's height.
     model: Mat4,
-    /// Centre x and z, half width and half depth of the body's box on the floor, mm.
+    /// Center x and z, half width and half depth of the body's box on the floor, mm.
     foot: [f32; 4],
     /// How far the shadow fades beyond the footprint, mm.
     blur: f32,
@@ -812,7 +812,7 @@ impl Gpu {
         }
     }
 
-    /// The MSAA colour and depth targets and the resolve texture, at the slot's size.
+    /// The MSAA color and depth targets and the resolve texture, at the slot's size.
     fn targets(&mut self, device: &wgpu::Device, size: (u32, u32)) {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return;
@@ -1518,7 +1518,7 @@ mod tests {
     }
 
     /// A 1700x1500 px slot (850x750 points at 2x) whose flat screen is the one the view lays out
-    /// there: 1404 px high (the stage's 24-point bezel band each side), centred.
+    /// there: 1404 px high (the stage's 24-point bezel band each side), centered.
     const SLOT: (u32, u32) = (1700, 1500);
     fn flat_rect() -> [f32; 4] {
         super::super::screen_rect([0.0, 0.0, SLOT.0 as f32, SLOT.1 as f32], 2.0, [crate::bezel::BAND, 1206.0 / 2622.0, 0.0, 0.0])
@@ -1532,7 +1532,7 @@ mod tests {
     const SMALL_SLOT: (u32, u32) = (776, 920);
 
     /// The flat screen the stage lays out for `job` showing a frame `shown` pixels in `slot`
-    /// (centre offset and height, device pixels at 2x): its margin the band or, with `margin`
+    /// (center offset and height, device pixels at 2x): its margin the band or, with `margin`
     /// (the 3D view's stage), the body's bleed where that is wider.
     fn laid_out(job: &Job, shown: (u32, u32), slot: (u32, u32), margin: bool) -> [f32; 3] {
         let [kx, _, ky] = if margin { bleed(job.body.clone(), job.placement, None) } else { [0.0; 3] };
@@ -1555,7 +1555,7 @@ mod tests {
         if all { Ok(()) } else { Err(format!("drawn at {q:?}, the flat screen is {want:?}")) }
     }
 
-    /// The farthest any corner of the solved body's box lands from the slot's centre, in clip
+    /// The farthest any corner of the solved body's box lands from the slot's center, in clip
     /// space (1 is the slot's edge).
     fn reach(job: &Job, slot: (u32, u32), flat: [f32; 3]) -> f32 {
         let solved = job.solve(slot, flat);
@@ -1618,7 +1618,7 @@ mod tests {
     }
 
     /// `id`'s body showing a `shown` frame turned `turn`, face on, and the flat screen the 3D
-    /// view's stage lays out for it in `slot` (centre offset and height, device pixels).
+    /// view's stage lays out for it in `slot` (center offset and height, device pixels).
     fn shown(id: &str, shown: (u32, u32), turn: sim_core::rotation::Rotation, slot: (u32, u32)) -> (Job, [f32; 3]) {
         let body = sim_core::body::get(id).unwrap();
         let placement = super::super::place(&body, shown, turn).unwrap();
@@ -1671,7 +1671,7 @@ mod tests {
                         let d = dist(eye);
                         assert!(
                             d > radius * 1.01,
-                            "{name}: the eye is {d} mm from the centre, inside the {radius} mm sphere ({:?})",
+                            "{name}: the eye is {d} mm from the center, inside the {radius} mm sphere ({:?})",
                             job.camera
                         );
                         // Smoothly: a 2° step moves the eye a little, never a jump.
@@ -1755,7 +1755,7 @@ mod tests {
         // (a body spun across it, a frame whose layout is behind) is. Where the bezel fits the
         // band the view stays 1:1; where it doesn't, the camera backs off just far enough that the
         // body's farthest corner touches the slot's edge (#625): measured from where it looks,
-        // not from the box's centre, so never early. A watch's crown and a foldable's hinge
+        // not from the box's center, so never early. A watch's crown and a foldable's hinge
         // stand off one side only.
         let fold = sim_core::body::get("pixel_fold").unwrap();
         let outer = fold.screen(sim_core::body::Display::Outer).unwrap().px;
@@ -1812,7 +1812,7 @@ mod tests {
         (job, [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h])
     }
 
-    /// Where a screen's face (`centre`, `half` extents, world) lands in `slot` device pixels:
+    /// Where a screen's face (`center`, `half` extents, world) lands in `slot` device pixels:
     /// left, right, top and bottom.
     fn projected(view_proj: &Mat4, (center, half): Bounds, slot: (u32, u32)) -> [f32; 4] {
         let at = |sx: f32, sy: f32| {
@@ -1835,7 +1835,7 @@ mod tests {
         assert!((at[0] - mate_box.1[0] - (mine.0[0] + mine.1[0] + sim_core::body::PAIR_GAP)).abs() < 1e-3);
         assert!((at[1] - mine.0[1]).abs() < 1e-3);
         assert!(((at[2] + mate_box.1[2]) - (mine.0[2] + mine.1[2])).abs() < 1e-3);
-        // The scene's box holds both bodies, the phone's centre off it.
+        // The scene's box holds both bodies, the phone's center off it.
         let (center, half) = job.scene_box(&camera::IDENTITY, shift);
         assert!(half[0] > mine.1[0] + mate_box.1[0], "wider than the two bodies' widths: {half:?}");
         assert!(center[0] > mine.0[0], "the scene's middle is toward the head unit");

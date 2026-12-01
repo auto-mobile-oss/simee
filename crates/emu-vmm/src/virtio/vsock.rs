@@ -126,7 +126,7 @@ impl VirtioDevice for Vsock {
     }
     /// Event-idx: the worker drains tx with kicks off and the guest kicks rx only once the
     /// device has taken every buffer, so most packets cost the guest no MMIO exit (Linux's
-    /// driver honours it on all three queues; the event queue, which the device never uses,
+    /// driver honors it on all three queues; the event queue, which the device never uses,
     /// costs one kick at probe either way).
     fn features(&self) -> u64 {
         F_RING_EVENT_IDX
@@ -875,7 +875,7 @@ mod tests {
     }
 
     /// The guest's virtio-vsock driver, as Linux's: 4 KiB rx buffers reposted as they're used,
-    /// tx packets one per chain, and credit honoured both ways. It negotiates what the device
+    /// tx packets one per chain, and credit honored both ways. It negotiates what the device
     /// offers, kicks only when `virtqueue_kick_prepare` would, and asks for interrupts as
     /// `virtqueue_enable_cb` does once it has read the used rings.
     struct Guest {
@@ -1265,7 +1265,7 @@ mod tests {
         let start = Instant::now();
         let mut sent = 0usize;
         let mut pushed = 2u16;
-        // As Linux's driver: send only within the host's credit, learnt from the fwd_cnt of
+        // As Linux's driver: send only within the host's credit, learned from the fwd_cnt of
         // whatever it sends back (credit updates), reposting those rx buffers.
         let (mut seen, mut host_fwd) = (0u16, 0u32);
         let (mut kicks, mut irqs) = (0u32, 0u32);

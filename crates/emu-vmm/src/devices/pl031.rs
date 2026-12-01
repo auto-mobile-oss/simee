@@ -65,7 +65,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_host_time_and_honours_load() {
+    fn reads_host_time_and_honors_load() {
         let rtc = Pl031::default();
         let mut b = [0u8; 4];
         rtc.read(DR, &mut b);

@@ -337,7 +337,7 @@ impl Android {
         sim_core::device::resolve_serial(&self.running_serials(), query)
     }
 
-    /// Every AVD, labelled with its form factor; running ones (simee or stock) are `Booted`.
+    /// Every AVD, labeled with its form factor; running ones (simee or stock) are `Booted`.
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let avds = self.listed();
         let running = self.running_among(&avds);
@@ -491,6 +491,8 @@ impl Android {
             (f, _) => f,
         };
         let sysdir = sysdir_path(system_image)?;
+        let installed: Vec<String> = self.runtimes().into_iter().map(|r| r.identifier).collect();
+        sim_core::android_image::check_installed(&sysdir, &installed)?;
         let tag = sysdir.split('/').nth(2).unwrap_or_default().to_owned();
         let image = android_profile(|k| (k == "tag.id").then(|| tag.clone())).kind.form_factor;
         let wanted = form_factor.unwrap_or(image);
@@ -1497,7 +1499,7 @@ impl Device {
             // confirm it is still a qemu running this AVD: never signal a reused PID.
             if !emu_avd::process_runs_avd(r.pid, &r.avd_name) {
                 return Err(format!(
-                    "{}: PID {} no longer looks like the stock emulator running it (its command line changed); not signalling it",
+                    "{}: PID {} no longer looks like the stock emulator running it (its command line changed); not signaling it",
                     self.info.name, r.pid
                 ));
             }
@@ -1761,21 +1763,31 @@ impl Device {
     }
 
     /// Whether the guest's keyboard layout maps Ctrl (not before API 34:
-    /// [`sim_core::goldfish::keyboard_has_ctrl`]).
-    fn keyboard_has_ctrl(&self) -> bool {
-        sim_core::goldfish::keyboard_has_ctrl(self.avd().ok().and_then(|a| a.api_level()))
+    /// [`sim_core::goldfish::keyboard_has_ctrl`]). The level is the AVD's image's; when that is
+    /// unknown, the running guest's `ro.build.version.sdk` over adb; with neither, no Ctrl.
+    fn api_level(&self, android: &Android) -> Option<u32> {
+        self.avd().ok().and_then(|a| a.api_level()).or_else(|| self.adb(android).ok()?.api_level().ok())
     }
 
     /// Empties the focused field: Ctrl+A, then Delete; before API 34, whose keyboard has no Ctrl,
     /// Alt+Down, Shift+Alt+Up, then Backspace ([`textedit::clear_events`]).
-    pub fn clear_text(&self) -> Result<(), String> {
-        self.key_events(&textedit::clear_events(self.keyboard_has_ctrl()))
+    pub fn clear_text(&self, android: &Android) -> Result<(), String> {
+        self.key_events(&textedit::clear_events(sim_core::goldfish::keyboard_has_ctrl(self.api_level(android))))
     }
 
     /// Extends the selection in the focused field by `count` steps of `extent` (Shift with the
     /// arrow keys; `all` is Ctrl+A; before API 34 the Alt forms of [`textedit::select_events`]).
-    pub fn select_text(&self, extent: Extent, count: u32) -> Result<(), String> {
-        self.key_events(&textedit::select_events(extent, count, self.keyboard_has_ctrl())?)
+    /// With the level unknown the keyboard is taken to have no Ctrl, and a word step says so.
+    pub fn select_text(&self, android: &Android, extent: Extent, count: u32) -> Result<(), String> {
+        let level = self.api_level(android);
+        let events = textedit::select_events(extent, count, sim_core::goldfish::keyboard_has_ctrl(level)).map_err(|e| {
+            if level.is_some() {
+                e
+            } else {
+                "selecting by word needs Ctrl, and this device's API level couldn't be determined (its image doesn't say and adb didn't answer), so its keyboard is taken to have none; select left or right by characters".into()
+            }
+        })?;
+        self.key_events(&events)
     }
 
     /// Sends key reports in one console session, one `event send` per report, so a held
@@ -2186,7 +2198,7 @@ fn own_uid() -> Option<u32> {
 
 /// Whether `v` is a camera source emu takes (`-camera-back`): none, a stock value, `webcamN`, or
 /// `<kind>:<rest>` of a simee source kind (`device:` is passed as its feed, [`camera_arg`]). emu
-/// checks the rest (a colour, a path) itself.
+/// checks the rest (a color, a path) itself.
 fn camera_source_ok(v: &str) -> bool {
     if matches!(v, "none" | "emulated" | "virtualscene") {
         return true;
@@ -2484,9 +2496,11 @@ mod tests {
         // (104 bytes on macOS), and macOS's $TMPDIR alone takes about 50.
         let root = PathBuf::from("/tmp").join(format!("sa-{tag}-{}", std::process::id()));
         let sdk = root.join("sdk");
-        for (dir, api, image_tag) in
-            [("android-36/google_apis/arm64-v8a", 36, "google_apis"), ("android-34/android-wear/arm64-v8a", 34, "android-wear")]
-        {
+        for (dir, api, image_tag) in [
+            ("android-36/google_apis/arm64-v8a", 36, "google_apis"),
+            ("android-34/android-wear/arm64-v8a", 34, "android-wear"),
+            ("android-33/google_apis/arm64-v8a", 33, "google_apis"),
+        ] {
             let d = sdk.join("system-images").join(dir);
             std::fs::create_dir_all(&d).expect("image dir");
             std::fs::write(d.join("system.img"), b"s").expect("system.img");
@@ -2783,8 +2797,8 @@ mod tests {
         let alive = other.try_wait().expect("wait").is_none();
         let _ = other.kill();
         let _ = other.wait();
-        assert!(alive, "the unrelated process was not signalled");
-        assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signalling"), "{err}");
+        assert!(alive, "the unrelated process was not signaled");
+        assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signaling"), "{err}");
     }
 
     #[test]
@@ -2836,8 +2850,15 @@ mod tests {
         let f = fixture("runtimes");
         let rts = f.android.runtimes();
         let ids: Vec<&str> = rts.iter().map(|r| r.identifier.as_str()).collect();
-        assert_eq!(ids, ["system-images;android-34;android-wear;arm64-v8a", "system-images;android-36;google_apis;arm64-v8a"]);
-        assert_eq!((rts[1].name.as_str(), rts[1].version.as_str(), rts[1].platform), ("Android 36 (google_apis)", "36", Platform::Android));
+        assert_eq!(
+            ids,
+            [
+                "system-images;android-33;google_apis;arm64-v8a",
+                "system-images;android-34;android-wear;arm64-v8a",
+                "system-images;android-36;google_apis;arm64-v8a"
+            ]
+        );
+        assert_eq!((rts[2].name.as_str(), rts[2].version.as_str(), rts[2].platform), ("Android 36 (google_apis)", "36", Platform::Android));
     }
 
     #[test]
@@ -2858,7 +2879,7 @@ mod tests {
     }
 
     #[test]
-    fn created_avds_list_as_labelled_android_devices() {
+    fn created_avds_list_as_labeled_android_devices() {
         let f = fixture("create");
         let phone = f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         assert_eq!(
@@ -2890,6 +2911,18 @@ mod tests {
         assert!(err.ends_with("(tag `google_apis`) boots Android · Phone devices, not vision"), "{err}");
         assert!(f.android.create("x", "android-36", None).expect_err("bad image").contains("should look like"));
         assert!(f.android.devices().is_empty(), "nothing was written");
+    }
+
+    #[test]
+    fn create_refuses_an_image_that_isnt_installed_and_writes_nothing() {
+        let f = fixture("missing");
+        let err = f.android.create("smoke-a", "system-images;android-99;google_apis;arm64-v8a", None).expect_err("not installed");
+        assert!(err.contains("isn't installed") && err.contains("emu -provision 99 -tag google_apis"), "{err}");
+        assert!(f.android.devices().is_empty());
+        let entries = |p: &Path| std::fs::read_dir(p).map(|d| d.flatten().count()).unwrap_or(0);
+        assert_eq!(entries(&f.android.env.avd_home), 0, "no .ini and no .avd directory");
+        let err = f.android.create("smoke-b", "system-images;android-36;google_apis;x86_64", None).expect_err("wrong abi");
+        assert!(err.contains("for API 36 google_apis: system-images;android-36;google_apis;arm64-v8a"), "{err}");
     }
 
     #[test]
@@ -2944,17 +2977,84 @@ mod tests {
         assert_eq!(log, ["clipboard set-hex 6869", "clipboard status"]);
         assert_eq!(adb.calls(), ["shell input keyevent 279"]);
         fake.console.lock().expect("log").clear();
-        d.clear_text().expect("clear");
+        d.clear_text(&f.android).expect("clear");
         let log = wait_for(&fake.console, 6);
         assert_eq!(log[0], "event send EV_KEY:29:1");
         assert_eq!(log[1], "event send EV_KEY:30:1");
         assert_eq!(log[5], "event send EV_KEY:111:0", "Delete");
         fake.console.lock().expect("log").clear();
-        d.select_text(Extent::Left, 2).expect("select");
+        d.select_text(&f.android, Extent::Left, 2).expect("select");
         let log = wait_for(&fake.console, 6);
         assert_eq!(log[0], "event send EV_KEY:42:1");
         assert_eq!(log[1], "event send EV_KEY:105:1", "left arrow");
         assert_eq!(log[5], "event send EV_KEY:42:0");
+    }
+
+    /// The Linux key codes `d.clear_text` and `d.select_text` sent, from the fake emulator's log.
+    fn sent_codes(log: &[String]) -> Vec<u16> {
+        log.iter().filter_map(|l| l.strip_prefix("event send EV_KEY:")?.split(':').next()?.parse().ok()).collect()
+    }
+
+    const KEY_CTRL: u16 = 29;
+    const KEY_ALT: u16 = 56;
+    const KEY_HOME: u16 = 102;
+    const KEY_END: u16 = 107;
+
+    #[test]
+    fn below_api_34_clear_and_select_take_the_alt_path() {
+        let f = fixture("alt-path");
+        f.android.create("old", "system-images;android-33;google_apis;arm64-v8a", None).expect("api 33");
+        let _adb = crate::testing::fake_adb(&f.android);
+        let fake = fake_emulator(&f.android, "old");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        d.clear_text(&f.android).expect("clear");
+        // Alt+Down, Shift+Alt+Up, Backspace: 4 + 6 + 2 reports, one `event send` each.
+        let log = wait_for(&fake.console, 12);
+        let codes = sent_codes(&log);
+        assert!(codes.contains(&KEY_ALT), "{codes:?}");
+        assert!(codes.contains(&14), "Backspace, not Delete: {codes:?}");
+        assert!(!codes.contains(&KEY_CTRL) && !codes.contains(&111), "{codes:?}");
+        fake.console.lock().expect("log").clear();
+        for extent in [Extent::All, Extent::LineStart, Extent::LineEnd] {
+            d.select_text(&f.android, extent, 1).expect("select");
+        }
+        let log = wait_for(&fake.console, 20);
+        let codes = sent_codes(&log);
+        assert!(codes.contains(&KEY_ALT), "{codes:?}");
+        assert!(!codes.contains(&KEY_CTRL) && !codes.contains(&KEY_HOME) && !codes.contains(&KEY_END), "{codes:?}");
+        assert!(d.select_text(&f.android, Extent::WordLeft, 1).expect_err("no Ctrl").contains("needs Ctrl"));
+    }
+
+    #[test]
+    fn an_unknown_image_level_asks_the_guest_and_without_an_answer_takes_the_alt_path() {
+        let f = fixture("alt-unknown");
+        f.android.create("odd", "system-images;android-36;google_apis;arm64-v8a", None).expect("avd");
+        let adb = crate::testing::fake_adb(&f.android);
+        let platform_tools = f.root.join("sdk/platform-tools");
+        // The image no longer says its level (a missing source.properties).
+        std::fs::remove_file(f.root.join("sdk/system-images/android-36/google_apis/arm64-v8a/source.properties")).expect("rm");
+        let fake = fake_emulator(&f.android, "odd");
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        let clear_codes = |n: usize| {
+            fake.console.lock().expect("log").clear();
+            d.clear_text(&f.android).expect("clear");
+            sent_codes(&wait_for(&fake.console, n))
+        };
+        // The guest says API 33: no Ctrl.
+        std::fs::write(platform_tools.join("sdk"), "33\n").expect("sdk");
+        let codes = clear_codes(8);
+        assert!(!codes.contains(&KEY_CTRL), "{codes:?}");
+        assert!(adb.calls().iter().any(|c| c == "shell getprop ro.build.version.sdk"), "{:?}", adb.calls());
+        // The guest says API 36: Ctrl.
+        std::fs::write(platform_tools.join("sdk"), "36\n").expect("sdk");
+        assert!(clear_codes(4).contains(&KEY_CTRL));
+        // Neither knows: Alt, never a Ctrl chord that would type its letter.
+        std::fs::write(platform_tools.join("sdk"), "unknown\n").expect("sdk");
+        let codes = clear_codes(8);
+        assert!(!codes.contains(&KEY_CTRL) && codes.contains(&KEY_ALT), "{codes:?}");
+        // A word step then says the level is unknown, not that the image is older than API 34.
+        let err = d.select_text(&f.android, Extent::WordLeft, 1).expect_err("no Ctrl");
+        assert!(err.contains("couldn't be determined") && !err.contains("before API 34"), "{err}");
     }
 
     #[test]

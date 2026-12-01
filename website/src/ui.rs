@@ -115,7 +115,7 @@ pub fn footer() -> El {
                 .key("footer-row")
                 .gap(18.0)
                 .flex_wrap()
-                .child(text("MIT licence. Typeset by Rune.").key("footer-note").font(SMALL).color(fg2()))
+                .child(text("MIT license. Typeset by Rune.").key("footer-note").font(SMALL).color(fg2()))
                 .child(link_text("footer-issues", "Issues", &format!("{REPO}/issues"), SMALL))
                 .child(link_text("footer-changelog", "Changelog", &format!("{REPO}/blob/main/CHANGELOG.md"), SMALL)),
         )
@@ -146,7 +146,7 @@ pub fn centered(key: &str, s: &str, style: TextStyle, color: rune::Color) -> El 
 }
 
 /// The Markdown style every page uses: Rune's neutral one for the theme, in CMU Serif with the
-/// paper's colours, paragraphs at the text column's width and tables across the page.
+/// paper's colors, paragraphs at the text column's width and tables across the page.
 pub fn markdown_style() -> MarkdownStyle {
     MarkdownStyle::neutral(dark())
         .prose_width(MEASURE)

@@ -292,7 +292,7 @@ impl Instance {
                 emu_gfxstream::prefer_angle_platform(platform);
             }
             // gfxstream gets the driver chosen here whatever ANDROID_EMU_VK_ICD said; a user's
-            // value is reported honoured or overridden.
+            // value is reported honored or overridden.
             for n in emu_gfxstream::configure_environment(emulator_dir, icd) {
                 eprintln!("{n}");
             }
@@ -888,7 +888,7 @@ impl BootPlan {
             bc.set("androidboot.qemu.dual_mode_mouse_hide_guest_cursor", "1");
         }
         if plan.debug_boot.is_some() {
-            // init honours the debug ramdisk only on an unlocked device; normal boots set no
+            // init honors the debug ramdisk only on an unlocked device; normal boots set no
             // verified-boot state, as stock's don't.
             for (k, v) in emu_avd::debug_boot::BOOTCONFIG {
                 bc.set(k, v);

@@ -359,9 +359,9 @@ fn a_wait_ends_when_the_caller_cancels_or_the_time_is_up() {
     }
     let w = staged_world("apply-wait");
     let h = w.view(|| inventory(Some(true), &["emulator-5554"]));
-    let hooks = CallHooks { cancelled: Box::new(|| true), progress: Box::new(|_| {}) };
+    let hooks = CallHooks { canceled: Box::new(|| true), progress: Box::new(|_| {}) };
     let r = with_call_hooks(hooks, || apply(&h, &apply_opts(true, true), None)).expect("apply");
-    assert_eq!(status(&r), "cancelled", "{r}");
+    assert_eq!(status(&r), "canceled", "{r}");
     let short = ApplyOptions { timing: Timing { idle: true, wait: Duration::from_millis(20) }, ..apply_opts(true, true) };
     let r = apply(&h, &short, None).expect("apply");
     assert_eq!(status(&r), "busy", "{r}");

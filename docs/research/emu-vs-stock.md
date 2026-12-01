@@ -39,7 +39,7 @@ counts above). The raw rows are one JSON object per run, kept by the lane, not i
 ### Verdict
 
 Not reproduced, on either emulator. The 7 MiB loss in #596 is therefore not shown to be emu's
-transport, and not shown to be adb's own behaviour either. What this rules out: a plain adb
+transport, and not shown to be adb's own behavior either. What this rules out: a plain adb
 forward/reverse between a host socket and a guest `toybox nc`, closed immediately, does not lose the
 tail on emu or on stock at 1, 10 or 100 MiB. What it does not cover (still open):
 
@@ -59,12 +59,12 @@ the loss there, then repeat that exact setup on the stock emulator.
 Both emulators, same default wallpaper, lock screen enabled with `locksettings set-disabled false`,
 screen off then on, `screencap -p`.
 
-- Screenshots: the lock screen on both shows the same picture: a light (near white/grey) band across
+- Screenshots: the lock screen on both shows the same picture: a light (near white/gray) band across
   the top over a dark body, and white status-bar icons, carrier text and date over the light band.
   Status-bar strip, top 4 % of the screenshot: median luminance 185 on both, 98th-percentile (the
   icons) 255 on both. On the home screen both likewise show white icons over the light top.
 - WallpaperColors, from `dumpsys activity service SystemUIService` (`dumpsys wallpaper` prints
-  `isColorExtracted=false` and no colours in this build, so it is not the source):
+  `isColorExtracted=false` and no colors in this build, so it is not the source):
 
   ```
   system: [WallpaperColors: ff343e65 ff100f19 ffadc1e4 ff2f5269 ff524637 ff231e24 ff3c332e ffa8a298 ffc7c5c3 ff000000 h: 6]
@@ -72,14 +72,14 @@ screen off then on, `screencap -p`.
   ```
 
   Identical on emu and on stock. Hints `h: 6` = `HINT_SUPPORTS_DARK_THEME` (2) |
-  `HINT_FROM_BITMAP` (4); `HINT_SUPPORTS_DARK_TEXT` (1) is not set. The primary colour is
+  `HINT_FROM_BITMAP` (4); `HINT_SUPPORTS_DARK_TEXT` (1) is not set. The primary color is
   `ff343e65` (dark blue) and the second is `ff100f19` (near black), so the bitmap is classified as
   dark overall, and SystemUI draws light icons, including over the light strip at the top.
 - `settings get secure theme_customization_overlay_packages` is null on both.
 
 ### Verdict
 
-Android's behaviour, not simee's display path. emu and stock compute identical WallpaperColors with
+Android's behavior, not simee's display path. emu and stock compute identical WallpaperColors with
 no dark-text hint from the same wallpaper and draw the same light icons. The hint is computed over
 the whole bitmap, not the strip behind the status bar.
 

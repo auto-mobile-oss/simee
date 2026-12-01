@@ -121,12 +121,12 @@ pub const MIN_WINDOW: (f32, f32) = (STAGE_MIN, 560.0);
 /// The drag handle's width; it straddles the pane's inner edge.
 pub const HANDLE: f32 = 8.0;
 
-/// The height of every column's top area (#607): the macOS traffic lights sit centred in it
+/// The height of every column's top area (#607): the macOS traffic lights sit centered in it
 /// ([`TRAFFIC_LIGHTS`]), with the panes' toggles and the stage's toolbar beside them, and its
 /// empty parts move the window. A pop-out's toolbar is the same height.
 pub const TITLE_H: f32 = 40.0;
 
-/// Where macOS draws the close button (its top-left, in points): 16 in, and centred in
+/// Where macOS draws the close button (its top-left, in points): 16 in, and centered in
 /// [`TITLE_H`], as Claude desktop places its traffic lights in a taller top area.
 pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, (TITLE_H - rune::Chrome::TRAFFIC_LIGHT) / 2.0);
 
@@ -144,7 +144,7 @@ pub const TOGGLE_INSET: f32 = 8.0;
 pub const TOGGLE_SIZE: (f32, f32) = (28.0, 24.0);
 pub const TOGGLE_RADIUS: f32 = 5.0;
 
-/// The toggle's highlight under the pointer and while pressed: the label colour, faint (white
+/// The toggle's highlight under the pointer and while pressed: the label color, faint (white
 /// on dark, black on light). Claude desktop's measures 6.5% white on its dark sidebar (#846).
 pub const TOGGLE_HOVER_ALPHA: f32 = 0.07;
 pub const TOGGLE_PRESS_ALPHA: f32 = 0.13;
@@ -617,7 +617,7 @@ pub(crate) fn assert_top_area_moves_window<S>(rt: &mut rune::Runtime<S>, bar: &s
     let _ = (rt, x, y);
 }
 
-/// A pane's drag handle: a strip on its inner edge. Dragging sets the width (cancelling puts it
+/// A pane's drag handle: a strip on its inner edge. Dragging sets the width (canceling puts it
 /// back); a double-click puts the default back.
 /// Its middle is the hairline between the pane and the stage (#607): the only line between
 /// columns, a vertical one.
@@ -1575,11 +1575,11 @@ mod tests {
                     None => assert_eq!(name, "closed", "{name}: {side:?} has its hairline"),
                 }
             }
-            // The device is centred below the toolbar, never under it.
+            // The device is centered below the toolbar, never under it.
             let (bar, screen) = (info(&rt, "stage-bar").rect, info(&rt, "device-screen").rect);
             assert!(screen[1] >= bar[1] + bar[3], "{name}: the toolbar covers the device: {bar:?} {screen:?}");
             let mid = stage[0] + stage[2] / 2.0;
-            assert!((screen[0] + screen[2] / 2.0 - mid).abs() < 1.0, "{name}: centred in the stage");
+            assert!((screen[0] + screen[2] / 2.0 - mid).abs() < 1.0, "{name}: centered in the stage");
         }
     }
 
@@ -1726,7 +1726,7 @@ mod tests {
         assert!(rt.find("resources-button").is_none(), "no gauge button left in the panel");
     }
 
-    /// The quad drawn exactly under `key` (its highlight), in the premultiplied colour the
+    /// The quad drawn exactly under `key` (its highlight), in the premultiplied color the
     /// renderer gets, if any.
     fn quad_under(rt: &Runtime<State>, key: &str) -> Option<[f32; 4]> {
         let r = target(rt, key).unwrap_or_else(|| panic!("{key} is on screen"));
@@ -1747,7 +1747,7 @@ mod tests {
 
     /// #846: each toggle is a borderless glyph, 28 by 24 and 5 round as Claude desktop's: nothing
     /// under it at rest, its pane open or closed; under the pointer a faint highlight in the
-    /// label colour (white on dark, black on light), stronger while pressed. Never the accent.
+    /// label color (white on dark, black on light), stronger while pressed. Never the accent.
     #[test]
     fn the_toggles_are_glyphs_with_a_neutral_highlight() {
         fn light(s: &mut State) {
@@ -1845,8 +1845,8 @@ mod tests {
             }
             let same = (f.screen[2] - screen_size.0).abs() < 0.01 && (f.screen[3] - screen_size.1).abs() < 0.01;
             assert!(same, "{what} {k}: the screen keeps its size: {:?}, not {screen_size:?}", f.screen);
-            let centre = |r: [f32; 4]| r[0] + r[2] / 2.0;
-            assert!((centre(f.screen) - centre(f.stage)).abs() < 1.0, "{what} {k}: the screen moves with the stage");
+            let center = |r: [f32; 4]| r[0] + r[2] / 2.0;
+            assert!((center(f.screen) - center(f.stage)).abs() < 1.0, "{what} {k}: the screen moves with the stage");
             for (i, (r, opacity)) in f.toggles.iter().enumerate() {
                 assert_eq!((*r, *opacity), (toggles[i], 1.0), "{what} {k}: toggle {i} stays put");
             }

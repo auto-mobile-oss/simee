@@ -152,7 +152,7 @@ fn bgra_and_rgba_pictures_of_the_same_screen_encode_the_same() {
 }
 
 #[test]
-fn colours_come_out_as_bt709_limited_range() {
+fn colors_come_out_as_bt709_limited_range() {
     // A flat red screen: Y 63, Cb 102, Cr 240 in BT.709 limited range, give or take what lossy
     // coding of a flat area costs.
     let red = Picture::new(64, 64, PixelOrder::Rgba, [255, 0, 0, 255].repeat(64 * 64));

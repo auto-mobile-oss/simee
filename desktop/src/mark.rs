@@ -21,8 +21,8 @@ pub const FRAME: Duration = Duration::from_millis(33);
 /// A time at which every state is at rest (past the idle glint, before the next).
 const REST: f32 = 2.5;
 
-/// The mark's facets as fills in a 2×2 box. Each facet is also outlined in its own colour, half a
-/// point wide, so two antialiased neighbours leave no hairline of the background between them.
+/// The mark's facets as fills in a 2×2 box. Each facet is also outlined in its own color, half a
+/// point wide, so two antialiased neighbors leave no hairline of the background between them.
 pub fn shape(motion: Motion, t: f32, tone: Option<Tone>) -> Shape {
     let style = Style::MARK;
     let mut pose = motion.pose(t, STONE.sides, &style);

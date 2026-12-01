@@ -2,7 +2,7 @@
 # Tests for renderers.sh's device and process safety, with no device and no emulator:
 #   - a protected console or adb port is refused whether or not anything listens on it, and the
 #     default port is not a protected one;
-#   - a process is signalled only while its PID still has the identity recorded at launch (a
+#   - a process is signaled only while its PID still has the identity recorded at launch (a
 #     reused PID is left alone: lib.sh's identity is tested by test-lib.sh), and the console quit
 #     goes out only to the process that listens on the port;
 #   - the ports are checked right before a launch, after the wait for a boot slot;

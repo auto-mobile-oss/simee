@@ -184,7 +184,7 @@ pub fn power_sources() -> PowerInfo {
 }
 
 unsafe extern "C" {
-    // libc's binding is deprecated in favour of the mach2 crate; this one call isn't worth it.
+    // libc's binding is deprecated in favor of the mach2 crate; this one call isn't worth it.
     fn mach_host_self() -> libc::mach_port_t;
 }
 

@@ -148,7 +148,7 @@ How `devices` is applied:
 - A call names a device in more places than `device`. `camera_link`'s `source` and `boot`'s
   `camera_back` and `camera_front` can be `device:<name or UDID>[:x,y,w,h]`, which shows another
   device's screen on the camera: that device is checked too, however the source id is spelt. A
-  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
+  stream (`stream_status`, `stream_stop`) is named by its id, and is judged by the device it shows. A recording (`record_status`, `record_stop`, `record_mark`, `recording`, `recording_events`, `recording_frame`, `recording_attach`, `recording_export`, `recording_delete`) is named by its id and judged by the device its manifest says (read through `recording`; one that can't be read or whose device isn't running can't be checked, so it is refused), and `recordings` lists only the recordings of devices the client may touch.
   A capture (`audio_capture_stop`) is named by an id (a counter on iOS, `android-<avd>` on
   Android), so a client with a device list may stop only the captures it started. A link (`link`, `unlink`,
   `link_status` with `link`) is named by its id and judged by both its members, read from `links`;
@@ -258,7 +258,7 @@ for a tool that doesn't exist is logged as refused with the name the client gave
   and the user and password of a URL, are masked;
 - a string longer than 256 characters is cut, saying how long it was.
 
-That is a list of what's recognised, not a guarantee: a secret in a free-form string that doesn't
+That is a list of what's recognized, not a guarantee: a secret in a free-form string that doesn't
 look like one (`curl -u me:hunter2`) is logged as written. Don't put credentials in tool arguments.
 
 **Size and files.** The log is capped at `--audit-max-bytes` (8 MiB): past it, `mcp-audit.log`
@@ -306,11 +306,11 @@ does ([api.md](api.md), "Stopping a server"):
 
 1. It stops taking tool calls. Every `tools/call` from then on, on a connection already open or one
    made during the shutdown, isn't run: it is answered with a tool error saying
-   `cancelled: server shutting down`, and filed in the audit log as refused. Other requests
+   `canceled: server shutting down`, and filed in the audit log as refused. Other requests
    (`tools/list`, resource reads) are still answered until the process exits.
 2. The calls in flight, tasks included, stop at their next safe point and get up to 10 s
    (the bound `simee serve` uses). A call that ends in an error meanwhile says the
-   shutdown cancelled it (`cancelled: server shutting down (<its error>)`). A question waiting for the
+   shutdown canceled it (`canceled: server shutting down (<its error>)`). A question waiting for the
    user's answer to a confirmation is dropped the same way, so the call is refused.
 3. Each reply is sent before the wait for its call ends, so a client reads the answer before it sees
    the process exit. Calls still running after 10 s are abandoned, with a line on stderr.

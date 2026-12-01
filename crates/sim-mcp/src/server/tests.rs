@@ -336,6 +336,19 @@ fn a_long_method_is_a_task_for_a_client_that_declares_the_extension() {
 }
 
 #[test]
+fn the_device_views_call_is_answered_inline_for_a_client_with_tasks() {
+    let rig = Rig::new();
+    let args = json!({"device": "phone", "text": "hi"});
+    // As any agent with the extension: a task.
+    let task = rig.with_tasks("tools/call", json!({"name": "type", "arguments": args}));
+    assert_eq!(task["result"]["resultType"], "task");
+    // The App's call says `sync`: the result itself, which it treats as done.
+    let inline = rig.with_tasks("tools/call", json!({"name": "type", "arguments": args, "sync": true}));
+    assert_eq!(inline["result"]["resultType"], "complete");
+    assert!(crate::app::contents().to_string().contains("sync: true"), "the App asks for it");
+}
+
+#[test]
 fn a_task_can_be_cancelled_and_stays_cancelled() {
     let rig = Rig::new();
     let gate = rig.fake.gate("install");
@@ -345,7 +358,7 @@ fn a_task_can_be_cancelled_and_stays_cancelled() {
     assert_eq!(cancel["result"]["resultType"], "complete");
     let task = rig.modern("tasks/get", json!({"taskId": id}));
     assert_eq!(task["result"]["status"], "cancelled");
-    assert!(task["result"]["statusMessage"].as_str().is_some_and(|m| m.contains("cancelled")));
+    assert!(task["result"]["statusMessage"].as_str().is_some_and(|m| m.contains("canceled")));
     gate.release();
     std::thread::sleep(SHORT);
     let after = rig.modern("tasks/get", json!({"taskId": id}));
@@ -498,7 +511,7 @@ impl Backend for Stepping {
             sim_api::call_step("booting", *done, *total, *message);
         }
         let r = self.fake.call(method, params);
-        if !sim_api::call_cancelled() {
+        if !sim_api::call_canceled() {
             for (done, total, message) in &self.after {
                 sim_api::call_step("booted", *done, *total, *message);
             }
@@ -579,9 +592,9 @@ fn an_older_clients_long_call_hears_the_same_progress() {
 fn a_tasks_status_says_its_step_and_a_cancelled_boot_many_keeps_the_devices_done() {
     let rig = stepping_rig();
     let gate = rig.fake.gate("boot_many");
-    // What boot_many returns once it has stopped: the devices done, the rest cancelled.
+    // What boot_many returns once it has stopped: the devices done, the rest canceled.
     let partial =
-        json!({"cancelled": true, "failed": 4, "devices": [{"device": "d0", "boot_s": 9.0}, {"device": "d4", "error": "cancelled"}]});
+        json!({"canceled": true, "failed": 4, "devices": [{"device": "d0", "boot_s": 9.0}, {"device": "d4", "error": "canceled"}]});
     rig.fake.answer("boot_many", Ok(partial));
     let created = rig.with_tasks("tools/call", json!({"name": "boot_many", "arguments": {"devices": ["d0", "d4"]}}));
     let id = created["result"]["taskId"].as_str().expect("task id").to_owned();

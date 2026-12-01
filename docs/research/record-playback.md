@@ -289,7 +289,7 @@ CLI, socket, MCP, the desktop panel or the WHIP data channel.
 - **Firebase Test Lab** keeps video, logs and screenshots; performance metrics come from
   physical devices only
   (https://firebase.google.com/docs/test-lab/android/analyzing-results).
-- **BrowserStack** keeps video, HAR and logs; no single synchronised timeline is documented
+- **BrowserStack** keeps video, HAR and logs; no single synchronized timeline is documented
   (https://www.browserstack.com/docs/app-automate/appium/debug-failed-tests/app-performance).
 - **RERAN** replays `getevent` captures with a native binary. It reports 86 of the top 100 apps
   replayed at about 1% overhead (https://github.com/lorenzogomez/RERAN,
@@ -492,7 +492,7 @@ thumbs/                optional 1 fps JPEG strip for the scrubber
     - input (taps as dots, swipes as ranges);
     - device events;
     - app lifecycle;
-    - network (flows as ranges, coloured by status);
+    - network (flows as ranges, colored by status);
     - logs (density, errors marked);
     - perf (fps, long frames, CPU, memory from `perf_series`);
     - markers.

@@ -3,13 +3,13 @@ name: Bench Linux KVM
 # Linux with KVM numbers from GitHub's x86_64 Ubuntu runner: boot (cold and warm), memory, idle
 # CPU, screenshot latency and frame pacing, scripts/bench/linux-kvm.sh. Nightly and on demand, never
 # on a push or a pull request: a run takes about 25 minutes. A hosted runner is a shared VM, so the
-# run records its profile and load, passes --no-quiet-gate, and its numbers are labelled "GitHub
+# run records its profile and load, passes --no-quiet-gate, and its numbers are labeled "GitHub
 # runner" (docs/research/linux-kvm-bench.md). The result is one JSON file, an artifact, and a table
 # in the job summary. The stock emulator boots on the same runner in the same job (the stock arm).
 # Runner results are never published (summarize.py check calls a run without the quiet gate not
 # publishable); they are the artifact, the history and research notes. On main, the history job
 # appends a run with at least 3 rounds that started on an unsaturated runner to
-# history/linux-kvm.jsonl on the bench-data branch, and opens, updates or closes one issue labelled
+# history/linux-kvm.jsonl on the bench-data branch, and opens, updates or closes one issue labeled
 # bench-regression: a measure worse than the median of the last non-regressed runs on the same CPU
 # model is a regression, and the baseline stays frozen while it lasts (scripts/bench/linux-history.py;
 # docs/research/linux-kvm-bench.md "History and regressions"). A run's load is held to 1 per CPU,

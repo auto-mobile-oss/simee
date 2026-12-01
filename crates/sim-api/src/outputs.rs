@@ -63,7 +63,7 @@ const DEFS: &[(&str, &str)] = &[
         r#"{revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
             devices: {*: {flip: boolean, spin: number}}, duration_ms: number|null, views: [string]}"#,
     ),
-    ("pacing", "{waited_s: number, timed_out: boolean, cancelled: boolean, steps: [object]}"),
+    ("pacing", "{waited_s: number, timed_out: boolean, canceled: boolean, steps: [object]}"),
     ("rate", r#"{"1s": number|null, "1m": number|null}"#),
     (
         "usage",
@@ -266,7 +266,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "boot_many",
-        "{concurrency: number, all_s: number, failed: number, unsettled: number, cancelled?: boolean,
+        "{concurrency: number, all_s: number, failed: number, unsettled: number, canceled?: boolean,
             devices: [{device: string, error?: string, boot_s?: number, started_s?: number, done_s?: number, console_port?: number,
             serial?: string, settled?: boolean, settle_s?: number, settle_error?: string, parked?: @parked, park_error?: string}],
             parked?: number, admission?: @admission, pacing?: @pacing}",
@@ -410,6 +410,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "recording_frame",
         "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, t_ns: number, requested_t_ns: number, source: \"segments\"|\"webm\"}",
+    ),
+    (
+        "recording_attach",
+        "{id: string, attached: {name: string, path: string, kind: string, t0_ns: number, t1_ns: number, record_id?: string}, attachments: [object]}",
     ),
     (
         "recording_export",

@@ -1,5 +1,5 @@
 //! Dev overlays on the live screen (#190): a grid, the screen's keep-out (cutout and corners), a
-//! ruler, and a magnifier with a colour picker. The same on iOS and Android, from the Tools pane's
+//! ruler, and a magnifier with a color picker. The same on iOS and Android, from the Tools pane's
 //! Dev overlays section and the command palette.
 //!
 //! - **Grid** every 8 points (or pixels: the unit switches), and the **safe area**: the cutout and
@@ -10,8 +10,8 @@
 //! - **Ruler:** with it on, a drag on the screen measures instead of touching: pixels, points and
 //!   the angle, each end snapped to the nearest strong edge ([`sim_core::overlay::snap`]).
 //! - **Magnifier:** with it on, a loupe follows the pointer at 4, 8 or 16 points per device
-//!   pixel, and a click picks the pixel's colour (hex, RGB, HSL). A second pick gives the two
-//!   colours' WCAG contrast; a third starts a new pair. A swatch's press copies its hex.
+//!   pixel, and a click picks the pixel's color (hex, RGB, HSL). A second pick gives the two
+//!   colors' WCAG contrast; a third starts a new pair. A swatch's press copies its hex.
 //!
 //! All of it is drawn by Rune over the screen, never into the device's frames (screenshots,
 //! streams and recordings don't have it), and the layers over the screen are inert. The loupe
@@ -67,7 +67,7 @@ pub enum Command {
     Loupe,
     /// The magnifier's next zoom.
     Zoom,
-    /// Forgets the ruler and the picked colours.
+    /// Forgets the ruler and the picked colors.
     Clear,
 }
 
@@ -94,7 +94,7 @@ pub struct Overlays {
     pub pointer: Option<(f32, f32)>,
     /// Points per device pixel in the loupe: one of [`ZOOMS`].
     pub zoom: u32,
-    /// The picked colours: none, one, or a pair to compare.
+    /// The picked colors: none, one, or a pair to compare.
     pub picks: Vec<Rgb>,
     /// The frame the last press read.
     snapshot: Option<Snapshot>,
@@ -265,9 +265,9 @@ pub fn tools(ctx: &Context) -> Vec<Tool> {
             Command::SafeArea,
         ),
         tool("ruler", "Ruler", "Drag on the screen to measure in pixels and points (snaps to edges)", &RULER, Command::Ruler),
-        tool("loupe", "Magnifier", "A loupe under the pointer; click to pick a colour, twice for contrast", &LOUPE_ICON, Command::Loupe),
+        tool("loupe", "Magnifier", "A loupe under the pointer; click to pick a color, twice for contrast", &LOUPE_ICON, Command::Loupe),
         tool("zoom", "Zoom 4/8/16x", "Step the magnifier's zoom", &LOUPE_ICON, Command::Zoom),
-        tool("clear", "Clear", "Forget the ruler and the picked colours", &crate::icons::CLOSE, Command::Clear),
+        tool("clear", "Clear", "Forget the ruler and the picked colors", &crate::icons::CLOSE, Command::Clear),
     ]
 }
 
@@ -426,7 +426,7 @@ pub fn loupe_box(p: (f32, f32), view: (f32, f32)) -> (f32, f32) {
     (place(p.0, view.0), place(p.1, view.1))
 }
 
-/// Where the magnified screen lies inside the loupe so screen pixel `p` is at its centre:
+/// Where the magnified screen lies inside the loupe so screen pixel `p` is at its center:
 /// left, top, width and height in points, at `zoom` points per pixel of a `size` screen.
 pub fn loupe_content(p: (f32, f32), size: (u32, u32), zoom: f32) -> [f32; 4] {
     [LOUPE / 2.0 - p.0 * zoom, LOUPE / 2.0 - p.1 * zoom, size.0 as f32 * zoom, size.1 as f32 * zoom]
@@ -596,7 +596,7 @@ fn loupe(s: &State, p: (f32, f32), at: (f32, f32), view: (f32, f32)) -> El {
 }
 
 /// The readout over the stage's top-right corner: what is on, the ruler's reading, the picked
-/// colours (a press copies one's hex) and their contrast.
+/// colors (a press copies one's hex) and their contrast.
 pub fn readout(s: &State) -> Option<El> {
     if !shown(s) {
         return None;
@@ -655,7 +655,7 @@ pub fn scene(s: &mut State) {
     o.ruler = Some([(60.0, 300.0), (340.0, 420.0)]);
 }
 
-/// `--scene overlays-android`: the Pixel with the magnifier over a pixel and two picked colours.
+/// `--scene overlays-android`: the Pixel with the magnifier over a pixel and two picked colors.
 pub fn scene_android(s: &mut State) {
     crate::android_scene(s);
     let o = &mut s.overlays;
@@ -740,13 +740,13 @@ mod tests {
     }
 
     #[test]
-    fn the_loupe_stays_in_view_and_centres_the_pixel() {
+    fn the_loupe_stays_in_view_and_centers_the_pixel() {
         assert_eq!(loupe_box((10.0, 10.0), (400.0, 800.0)), (28.0, 28.0));
         assert_eq!(loupe_box((390.0, 790.0), (400.0, 800.0)), (390.0 - 18.0 - LOUPE, 790.0 - 18.0 - LOUPE), "flipped at the edges");
         assert_eq!(loupe_box((50.0, 50.0), (100.0, 100.0)), (0.0, 0.0), "a view smaller than the loupe pins it");
         let [l, t, w, h] = loupe_content((100.0, 50.0), (400, 800), 8.0);
         assert_eq!((l, t, w, h), (64.0 - 800.0, 64.0 - 400.0, 3200.0, 6400.0));
-        // Pixel (100, 50) of the magnified screen is at the loupe's centre.
+        // Pixel (100, 50) of the magnified screen is at the loupe's center.
         assert_eq!((l + 100.0 * 8.0, t + 50.0 * 8.0), (LOUPE / 2.0, LOUPE / 2.0));
     }
 
@@ -806,7 +806,7 @@ mod tests {
         let island = info(&rt, "overlay-cutout").expect("the Dynamic Island").rect;
         let safe = info(&rt, "overlay-safe-area").expect("the safe area").rect;
         let mid = island[0] + island[2] / 2.0;
-        assert!((mid - (screen[0] + screen[2] / 2.0)).abs() < 1.0, "centred: {island:?} in {screen:?}");
+        assert!((mid - (screen[0] + screen[2] / 2.0)).abs() < 1.0, "centered: {island:?} in {screen:?}");
         assert!(island[1] > screen[1] && island[1] < screen[1] + screen[3] * 0.05, "near the top: {island:?}");
         assert!(safe[1] >= island[1] + island[3] - 0.5, "the safe area starts below the island: {safe:?} {island:?}");
         assert!(safe[1] + safe[3] < screen[1] + screen[3], "and stops short of the corners");
@@ -846,7 +846,7 @@ mod tests {
     }
 
     #[test]
-    fn the_magnifier_follows_the_pointer_and_picks_colours_for_contrast() {
+    fn the_magnifier_follows_the_pointer_and_picks_colors_for_contrast() {
         let mut rt = window(crate::demo);
         run(&mut rt, Command::Loupe);
         // Unpolled from here, so a touch would stay queued where the test can see it.
@@ -1011,7 +1011,7 @@ mod tests {
         assert_eq!(p, Some((200.0, 400.0)));
     }
 
-    /// An iPhone Duo's inner screen is stored a quarter turn from upright (#880): the colour pick,
+    /// An iPhone Duo's inner screen is stored a quarter turn from upright (#880): the color pick,
     /// the ruler's snap and the loupe read the frame the view shows, upright, through the same turn
     /// the screen takes (`State::screen_rotation`, the live device's turn when it is live).
     #[test]
@@ -1256,7 +1256,7 @@ mod tests {
         rt.pointer_down(x + w * 0.5, y + h * 0.5);
         rt.pointer_up(x + w * 0.5, y + h * 0.5);
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.overlays.picks.len(), 1, "a click picks a colour");
+        assert_eq!(rt.state.overlays.picks.len(), 1, "a click picks a color");
         assert!(rt.state.inputs.is_empty());
         // Off, the device takes the touch again.
         apply_to(&mut rt, Command::Loupe);

@@ -1,5 +1,5 @@
 //! The stone's geometry: rings of vertices from the crown's apex to the pavilion's tip, and the
-//! facets between neighbouring rings.
+//! facets between neighboring rings.
 
 use std::collections::HashSet;
 use std::f32::consts::TAU;
@@ -223,7 +223,7 @@ impl Solid {
             }
         }
 
-        // Newell's normal, turned outward (the girdle's centre is inside every cut).
+        // Newell's normal, turned outward (the girdle's center is inside every cut).
         for f in &mut faces {
             let (mut n, mut c) = ([0.0f32; 3], [0.0f32; 3]);
             for k in 0..f.corners.len() {

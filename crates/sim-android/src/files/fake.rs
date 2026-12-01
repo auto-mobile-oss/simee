@@ -148,7 +148,7 @@ impl FakeFiles {
         self.changed("chown.log")
     }
 
-    /// Each path `restorecon` relabelled, as [`FakeFiles::chowns`] has them.
+    /// Each path `restorecon` relabeled, as [`FakeFiles::chowns`] has them.
     pub fn restorecons(&self) -> Vec<String> {
         self.changed("restorecon.log")
     }

@@ -11,7 +11,7 @@
 //!   the `google_apis` (userdebug) image of the same API level and ABI ([`userdebug_image`],
 //!   [`plat_sepolicy`]).
 //!
-//! init honours `force_debuggable` only on an unlocked device, so the boot also tells the guest
+//! init honors `force_debuggable` only on an unlocked device, so the boot also tells the guest
 //! `androidboot.verifiedbootstate=orange` ([`BOOTCONFIG`]). simee's normal boots, like the stock
 //! emulator's, set no verified-boot state at all. SELinux stays enforcing.
 
@@ -26,7 +26,7 @@ use crate::{Error, Result, parse_ini};
 /// What the debug boot adds to the guest's bootconfig.
 pub const BOOTCONFIG: [(&str, &str); 1] = [("androidboot.verifiedbootstate", "orange")];
 
-/// AOSP's `adb_debug.prop`, which init loads with the highest priority when it honours
+/// AOSP's `adb_debug.prop`, which init loads with the highest priority when it honors
 /// `force_debuggable`.
 pub const ADB_DEBUG_PROP: &str = "ro.adb.secure=0\nro.debuggable=1\nro.force.debuggable=1\n";
 

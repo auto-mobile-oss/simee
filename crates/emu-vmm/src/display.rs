@@ -111,7 +111,7 @@ fn now_ms() -> u64 {
 /// Keeps the latest frame (for screenshots and the desktop app) and counts frames.
 pub struct FrameStore {
     inner: Mutex<FrameState>,
-    /// Signalled on every new frame, so streams wake per frame rather than poll.
+    /// Signaled on every new frame, so streams wake per frame rather than poll.
     posted: Condvar,
     readback: OnceLock<Readback>,
     /// The last frame read back or converted, shared by every reader.
@@ -670,7 +670,7 @@ impl DisplaySink for FrameStore {
 pub struct PostTicker {
     state: Mutex<TickState>,
     wake: Condvar,
-    /// Signalled when a notice given outside the lock ends ([`TickState::noticing`]).
+    /// Signaled when a notice given outside the lock ends ([`TickState::noticing`]).
     noticed: Condvar,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -750,7 +750,7 @@ impl PostTicker {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The renderer finished some work (a fence signalled). Cheap: one uncontended lock, and a
+    /// The renderer finished some work (a fence signaled). Cheap: one uncontended lock, and a
     /// wakeup only when the thread was idle.
     pub fn poke(&self) {
         let mut s = self.lock();

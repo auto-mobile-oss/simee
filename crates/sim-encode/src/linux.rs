@@ -62,7 +62,7 @@ struct Session {
     input: (u32, u32),
     output: (u32, u32),
     /// The bitrate the encoder is running at; `None` until its ceiling has been set, which can
-    /// only happen once the first picture has initialised it.
+    /// only happen once the first picture has initialized it.
     applied: Option<u32>,
     /// The timestamp the last picture went in with, in milliseconds.
     last_millis: Option<u64>,
@@ -189,7 +189,7 @@ fn retarget(encoder: &mut RawEncoder, bps: u32, ceiling: u32) -> Result<()> {
         let mut info = SBitrateInfo { iLayer: layer, iBitrate: i32::try_from(bits).unwrap_or(i32::MAX) };
         // SAFETY: `raw_api` is `unsafe` because a caller can change parameters the safe wrapper
         // relies on; the bitrate and its ceiling are not among them (the wrapper reads neither
-        // back). The encoder is initialised (this runs after its first picture). `SetOption`
+        // back). The encoder is initialized (this runs after its first picture). `SetOption`
         // takes a pointer to an `SBitrateInfo` for these two options, reads it during the call
         // and keeps no reference to it.
         let rc = unsafe { encoder.raw_api().set_option(option, (&raw mut info).cast()) };
@@ -235,8 +235,8 @@ impl Encoder<Picture> for OpenH264Encoder {
             }
         };
         if first {
-            // The ceiling can only be set on an initialised encoder, and the first picture is
-            // what initialises it. The encoder started at the target, so this picture is held to
+            // The ceiling can only be set on an initialized encoder, and the first picture is
+            // what initializes it. The encoder started at the target, so this picture is held to
             // it; a later request for more is let through.
             retarget(&mut session.encoder, bitrate, ceiling)?;
             session.applied = Some(bitrate);

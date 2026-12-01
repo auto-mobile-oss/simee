@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 pub const PITCH_LIMIT_DEG: f32 = 80.0;
 /// Zoom, stops (powers of two) either side of the framing.
 pub const ZOOM_LIMIT: f32 = 2.0;
-/// How far a pan may take the body off the framing's centre vertically: slot heights at zoom 0
-/// (half the slot: the body's centre stays on screen).
+/// How far a pan may take the body off the framing's center vertically: slot heights at zoom 0
+/// (half the slot: the body's center stays on screen).
 pub const PAN_LIMIT_Y: f32 = 0.5;
 /// The farthest a pan goes horizontally, whatever the slot.
 pub const PAN_X_MAX: f32 = 2.0;
@@ -78,7 +78,7 @@ pub struct CameraPose {
     pub pitch: f32,
     /// Stops in (positive) or out from the framing, within [`ZOOM_LIMIT`].
     pub zoom: f32,
-    /// Where the body sits off the framing's centre (x right, y down), within [`PAN_LIMIT`].
+    /// Where the body sits off the framing's center (x right, y down), within [`PAN_LIMIT`].
     pub pan: [f32; 2],
     /// 0 frames the whole body; 1 shows the screen at 1:1 as the flat view does.
     pub one_to_one: f32,

@@ -327,7 +327,7 @@ fn input_reaches_the_sink_in_order_and_every_timestamp_comes_back() {
     publisher.close().expect("close");
 }
 
-/// Neighbouring behaviour: a plain `connect` offers video only, with no data channel.
+/// Neighboring behavior: a plain `connect` offers video only, with no data channel.
 #[test]
 fn connect_without_input_offers_no_channel() {
     if skip() {

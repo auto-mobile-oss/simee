@@ -928,7 +928,7 @@ static VULKAN_FAILED: AtomicBool = AtomicBool::new(false);
 ///
 /// The variables that pick the driver ([`driver_environment`]) are always set to `icd`'s; the
 /// rest only where unset. Returns what a user should hear: an `ANDROID_EMU_VK_ICD` (or loader manifest)
-/// of theirs honoured or overridden.
+/// of theirs honored or overridden.
 ///
 /// Call before spawning threads that might read the environment.
 pub fn configure_environment(emulator_dir: &Path, icd: Icd) -> Vec<String> {
@@ -943,7 +943,7 @@ pub fn configure_environment(emulator_dir: &Path, icd: Icd) -> Vec<String> {
 
 /// What [`configure_environment`] sets given the environment as it stands (`current`), and the
 /// notices it returns: the driver's variables ([`driver_environment`]) always, so gfxstream
-/// loads the driver the caller chose (a user's `ANDROID_EMU_VK_ICD` is honoured when it names
+/// loads the driver the caller chose (a user's `ANDROID_EMU_VK_ICD` is honored when it names
 /// that driver and overridden, with a notice, when it doesn't), and every other variable only
 /// where it isn't set (the user's MoltenVK or ANGLE settings win).
 fn applied(emulator_dir: &Path, icd: Icd, current: impl Fn(&str) -> Option<OsString>) -> (Vec<(&'static str, OsString)>, Vec<String>) {
@@ -961,7 +961,7 @@ fn applied(emulator_dir: &Path, icd: Icd, current: impl Fn(&str) -> Option<OsStr
                         icd.name()
                     ));
                 } else if k == "ANDROID_EMU_VK_ICD" {
-                    notices.push(format!("emu: ANDROID_EMU_VK_ICD={} honoured", icd.name()));
+                    notices.push(format!("emu: ANDROID_EMU_VK_ICD={} honored", icd.name()));
                 }
                 set.push((k, v));
             }
@@ -1926,12 +1926,12 @@ mod tests {
                 assert_eq!(env["ANDROID_EMU_VK_ICD"], icd.name(), "{icd:?} over {user:?}");
                 assert_eq!(env["VK_DRIVER_FILES"], manifest, "{icd:?} over {user:?}");
                 assert_eq!(env["VK_ICD_FILENAMES"], manifest, "{icd:?} over {user:?}");
-                // A user's ANDROID_EMU_VK_ICD is honoured (it named emu's choice) or overridden,
+                // A user's ANDROID_EMU_VK_ICD is honored (it named emu's choice) or overridden,
                 // and either way emu says so.
                 match user.iter().find(|(k, _)| *k == "ANDROID_EMU_VK_ICD").map(|(_, v)| *v) {
                     None => assert!(notices.is_empty(), "{icd:?}: {notices:?}"),
                     Some(v) if v == icd.name() => {
-                        assert!(notices.iter().any(|n| n.contains(&format!("ANDROID_EMU_VK_ICD={v} honoured"))), "{icd:?}: {notices:?}")
+                        assert!(notices.iter().any(|n| n.contains(&format!("ANDROID_EMU_VK_ICD={v} honored"))), "{icd:?}: {notices:?}")
                     }
                     Some(v) => assert!(
                         notices.iter().any(|n| n.contains(&format!("ANDROID_EMU_VK_ICD={v} overridden")) && n.contains(icd.name())),

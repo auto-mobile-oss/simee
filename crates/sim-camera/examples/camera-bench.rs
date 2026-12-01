@@ -19,7 +19,7 @@
 //! (640x480, 1280x720, 352x288, 320x240).
 //!
 //! `hal` is host-only: an NV12 webcam (1280x720 frames from a V4L2-style buffer, a bar moving on
-//! grey) linked to an Android camera, as emu's camera HAL reads it: subscribed at `--size` and each
+//! gray) linked to an Android camera, as emu's camera HAL reads it: subscribed at `--size` and each
 //! frame written as NV21, the guest's default. Two arms: `planar` (the frame stays NV12 through the
 //! hub, is scaled as planes, and the HAL repacks the planes) and `bgra round trip` (the webcam's
 //! frame converted to BGRA at capture, scaled, and converted back to NV21 by the HAL: the path
@@ -28,18 +28,18 @@
 //! planes out of the buffer before converting (as the planar arm does), which the old path didn't:
 //! one 1.4 MB copy per frame, against two conversions.
 //!
-//! `latency` serves a feed on `--socket` whose frames encode the frame number in flat colours
+//! `latency` serves a feed on `--socket` whose frames encode the frame number in flat colors
 //! (two bits per channel, levels 0, 85, 170, 255, which survive scaling, YUV round trips and a
 //! camera app's processing; never black or white, which a screen around the preview may be): the
-//! centre box (three fifths of the frame's width and height) shows the number mod 62, and the rest
-//! of the frame a colour that differs from the centre's and gives the number divided by 62, mod 61.
-//! Centre and surround survive rotation and mirroring too, and together they number [`PERIOD`]
+//! center box (three fifths of the frame's width and height) shows the number mod 62, and the rest
+//! of the frame a color that differs from the center's and gives the number divided by 62, mod 61.
+//! Center and surround survive rotation and mirroring too, and together they number [`PERIOD`]
 //! (3782) frames, 126 s at 30 fps: the run takes no shot once the counter has passed that, so no
 //! two frames it can match share a number. Once a reader connects (a device's
 //! camera linked to this feed) it prints `connected`, waits for `--go-file` to exist (when given),
 //! then takes `--shots` screenshots with `--shot-cmd` (`{}` is the PNG path to write), reads the
-//! centre colour at `--point` (percent of the width and height; it must be inside the preview's
-//! centre box) and the surround by walking out from it, and matches the number to the frame sent
+//! center color at `--point` (percent of the width and height; it must be inside the preview's
+//! center box) and the surround by walking out from it, and matches the number to the frame sent
 //! with it. Latency is from sending a frame to the screenshot that shows it, as an interval: the
 //! shot was taken between the command's start and its return. Prints p50 and p95 of the interval's
 //! midpoint and of its upper end, and the feed side's CPU.
@@ -225,7 +225,7 @@ mod bench {
         }
     }
 
-    /// A camera-like source: 1280x720 frames (one moving bar on grey), fitted to each reader's size
+    /// A camera-like source: 1280x720 frames (one moving bar on gray), fitted to each reader's size
     /// as a webcam's frames are.
     struct FakeWebcam;
 
@@ -243,47 +243,47 @@ mod bench {
 
     const LEVELS: [u8; 4] = [0, 85, 170, 255];
 
-    /// The colours the counter uses: every 6-bit code but black (0) and white (63).
-    const COLOURS: u64 = 62;
+    /// The colors the counter uses: every 6-bit code but black (0) and white (63).
+    const COLORS: u64 = 62;
 
-    /// Frames the latency counter numbers apart: 62 centre colours times 61 surround colours (the
-    /// surround never repeats the centre's colour, so the boundary between them always shows).
-    const PERIOD: u64 = COLOURS * (COLOURS - 1);
+    /// Frames the latency counter numbers apart: 62 center colors times 61 surround colors (the
+    /// surround never repeats the center's color, so the boundary between them always shows).
+    const PERIOD: u64 = COLORS * (COLORS - 1);
 
-    /// The RGB colour of a 6-bit code.
-    fn colour(code: u64) -> [u8; 3] {
+    /// The RGB color of a 6-bit code.
+    fn color(code: u64) -> [u8; 3] {
         let code = (code % 64) as usize;
         [LEVELS[code >> 4 & 3], LEVELS[code >> 2 & 3], LEVELS[code & 3]]
     }
 
-    /// Whether a code is one of the counter's colours.
+    /// Whether a code is one of the counter's colors.
     fn counter_code(code: u64) -> bool {
-        (1..=COLOURS).contains(&code)
+        (1..=COLORS).contains(&code)
     }
 
-    /// The centre and surround codes of frame `seq` (codes 1 to 62): the centre's is `seq` mod 62;
-    /// the surround's one to 61 colours past it, by `seq / 62` mod 61.
+    /// The center and surround codes of frame `seq` (codes 1 to 62): the center's is `seq` mod 62;
+    /// the surround's one to 61 colors past it, by `seq / 62` mod 61.
     fn codes(seq: u64) -> (u64, u64) {
-        let (centre, high) = (seq % COLOURS, seq / COLOURS % (COLOURS - 1));
-        (centre + 1, (centre + 1 + high) % COLOURS + 1)
+        let (center, high) = (seq % COLORS, seq / COLORS % (COLORS - 1));
+        (center + 1, (center + 1 + high) % COLORS + 1)
     }
 
-    /// `seq` mod [`PERIOD`] from a frame's centre and surround codes, when they are a frame's.
-    fn number(centre: u64, surround: u64) -> Option<u64> {
-        if !counter_code(centre) || !counter_code(surround) {
+    /// `seq` mod [`PERIOD`] from a frame's center and surround codes, when they are a frame's.
+    fn number(center: u64, surround: u64) -> Option<u64> {
+        if !counter_code(center) || !counter_code(surround) {
             return None;
         }
-        let (c, s) = (centre - 1, surround - 1);
-        let high = (s + COLOURS - c - 1) % COLOURS;
-        (high < COLOURS - 1).then_some(high * COLOURS + c)
+        let (c, s) = (center - 1, surround - 1);
+        let high = (s + COLORS - c - 1) % COLORS;
+        (high < COLORS - 1).then_some(high * COLORS + c)
     }
 
-    /// The latency counter: [`codes`] as flat colours, the centre box three fifths of the frame's
+    /// The latency counter: [`codes`] as flat colors, the center box three fifths of the frame's
     /// width and height (so a point well inside the preview is in it), the surround a fifth on each
     /// side.
-    struct CounterColour;
+    struct CounterColor;
 
-    impl Source for CounterColour {
+    impl Source for CounterColor {
         fn frame(&mut self, spec: FrameSpec, tick: Tick) -> Result<CameraFrame> {
             Ok(counter_frame(spec.width, spec.height, tick))
         }
@@ -294,9 +294,9 @@ mod bench {
     }
 
     fn counter_frame(w: u32, h: u32, tick: Tick) -> CameraFrame {
-        let (centre, surround) = codes(tick.seq);
+        let (center, surround) = codes(tick.seq);
         let bgra = |[r, g, b]: [u8; 3]| [b, g, r, 255];
-        let (inner, outer) = (bgra(colour(centre)), bgra(colour(surround)));
+        let (inner, outer) = (bgra(color(center)), bgra(color(surround)));
         let (w, h) = (w as usize, h as usize);
         let mut px = outer.repeat(w * h);
         for row in px.chunks_exact_mut(w * 4).take(4 * h / 5).skip(h / 5) {
@@ -323,7 +323,7 @@ mod bench {
                 SourceSpec::Text(t) if t == "counter" => {
                     // A new capture numbers its frames from 0 again: only its own are matched.
                     self.sent.clear();
-                    Box::new(CounterColour)
+                    Box::new(CounterColor)
                 }
                 other => self.host.open(other, spec)?,
             };
@@ -463,7 +463,7 @@ mod bench {
     /// and arrival time (`GOT`) and this process's CPU over the measurement (`CPU`, ns of CPU and
     /// of wall time).
     /// An NV12 webcam's frames as V4L2 hands them over: 1280x720 with 1280-byte rows, a bar moving
-    /// on grey. `planar` keeps them NV12 (as `simee-camera`'s V4L2 stream does); otherwise each is
+    /// on gray. `planar` keeps them NV12 (as `simee-camera`'s V4L2 stream does); otherwise each is
     /// converted to BGRA at capture.
     struct Nv12Webcam {
         raw: Vec<u8>,
@@ -595,8 +595,8 @@ mod bench {
         Ok(())
     }
 
-    /// The code a colour encodes, or None when a channel is far from every level (not a counter
-    /// colour).
+    /// The code a color encodes, or None when a channel is far from every level (not a counter
+    /// color).
     fn decode([r, g, b]: [u8; 3]) -> Option<u64> {
         let level = |v: u8| {
             let (i, d) = LEVELS.iter().enumerate().map(|(i, &l)| (i, l.abs_diff(v))).min_by_key(|&(_, d)| d)?;
@@ -623,14 +623,14 @@ mod bench {
             let channels = match info.color_type {
                 png::ColorType::Rgba => 4,
                 png::ColorType::Rgb => 3,
-                other => return Err(format!("screenshot colour type {other:?}")),
+                other => return Err(format!("screenshot color type {other:?}")),
             };
             let (width, height) = (info.width as usize, info.height as usize);
             let rgb = buf.chunks_exact(channels).take(width * height).flat_map(|p| [p[0], p[1], p[2]]).collect();
             Ok(Shot { width, height, rgb })
         }
 
-        /// The mean colour of the square of `radius` around (x, y), clipped to the image.
+        /// The mean color of the square of `radius` around (x, y), clipped to the image.
         fn mean(&self, x: usize, y: usize, radius: usize) -> [u8; 3] {
             let (mut sum, mut n) = ([0u64; 3], 0u64);
             for yy in y.saturating_sub(radius)..(y + radius + 1).min(self.height) {
@@ -645,17 +645,17 @@ mod bench {
             sum.map(|s| (s / n.max(1)) as u8)
         }
 
-        /// The surround's code, walking from (x, y) (inside the centre box, which shows `centre`)
+        /// The surround's code, walking from (x, y) (inside the center box, which shows `center`)
         /// in one direction: the first run of [`RUN`] samples that all decode to one code other
-        /// than the centre's. None when the walk leaves the image first.
-        fn walk(&self, (x, y): (usize, usize), (dx, dy): (isize, isize), centre: u64) -> Option<u64> {
+        /// than the center's. None when the walk leaves the image first.
+        fn walk(&self, (x, y): (usize, usize), (dx, dy): (isize, isize), center: u64) -> Option<u64> {
             let (mut run, mut prev) = (0, None);
             for step in 1.. {
                 let (px, py) = (x.checked_add_signed(dx * 2 * step)?, y.checked_add_signed(dy * 2 * step)?);
                 if px >= self.width || py >= self.height {
                     return None;
                 }
-                let code = decode(self.mean(px, py, 1)).filter(|&c| c != centre && counter_code(c));
+                let code = decode(self.mean(px, py, 1)).filter(|&c| c != center && counter_code(c));
                 run = if code.is_some() && code == prev { run + 1 } else { 1 };
                 prev = code;
                 if code.is_some() && run >= RUN {
@@ -665,28 +665,28 @@ mod bench {
             None
         }
 
-        /// The frame number (mod [`PERIOD`]) a screenshot shows: the centre colour at `point`
+        /// The frame number (mod [`PERIOD`]) a screenshot shows: the center color at `point`
         /// (percent), and the surround's, found by walking out from it both ways along one axis
-        /// (up and down, or left and right) to the same colour. A point in the centre box meets
+        /// (up and down, or left and right) to the same color. A point in the center box meets
         /// the surround on both sides, whatever the rotation; a point outside it, in the surround
         /// or off the preview, meets the box on one side at most, so it reads as no number rather
         /// than a wrong one.
         fn number(&self, point: (f64, f64)) -> Res<u64> {
             let at = ((self.width as f64 * point.0 / 100.0) as usize, (self.height as f64 * point.1 / 100.0) as usize);
             let rgb = self.mean(at.0, at.1, 4);
-            let centre = decode(rgb)
+            let center = decode(rgb)
                 .filter(|&c| counter_code(c))
-                .ok_or_else(|| format!("colour {rgb:?} at the point isn't a counter colour (is the preview under --point?)"))?;
-            let walk = |d| self.walk(at, d, centre);
+                .ok_or_else(|| format!("color {rgb:?} at the point isn't a counter color (is the preview under --point?)"))?;
+            let walk = |d| self.walk(at, d, center);
             let axes = [(walk((0, -1)), walk((0, 1))), (walk((-1, 0)), walk((1, 0)))];
             let surround = axes.iter().find_map(|&(a, b)| a.filter(|_| a == b)).ok_or_else(|| {
-                format!("no surround colour on both sides of the centre's (code {centre}): up/down {:?}, left/right {:?}", axes[0], axes[1])
+                format!("no surround color on both sides of the center's (code {center}): up/down {:?}, left/right {:?}", axes[0], axes[1])
             })?;
-            number(centre, surround).ok_or_else(|| format!("centre {centre} and surround {surround} are no frame's"))
+            number(center, surround).ok_or_else(|| format!("center {center} and surround {surround} are no frame's"))
         }
     }
 
-    /// Samples in a row, two pixels apart, that make a walk's surround colour.
+    /// Samples in a row, two pixels apart, that make a walk's surround color.
     const RUN: usize = 4;
 
     fn latency(o: &Opts) -> Res<()> {
@@ -767,16 +767,16 @@ mod bench {
     mod tests {
         use super::*;
 
-        /// Every frame number in a period has its own pair of codes, and the surround's colour is
-        /// never the centre's.
+        /// Every frame number in a period has its own pair of codes, and the surround's color is
+        /// never the center's.
         #[test]
         fn frame_numbers_are_unique_for_a_whole_period() {
             let mut seen = vec![false; PERIOD as usize];
             for seq in 0..PERIOD {
-                let (centre, surround) = codes(seq);
-                assert_ne!(centre, surround, "frame {seq}");
-                assert!(counter_code(centre) && counter_code(surround), "frame {seq}: {centre}, {surround}: never black or white");
-                let n = number(centre, surround).unwrap_or_else(|| panic!("frame {seq}: {centre}, {surround}"));
+                let (center, surround) = codes(seq);
+                assert_ne!(center, surround, "frame {seq}");
+                assert!(counter_code(center) && counter_code(surround), "frame {seq}: {center}, {surround}: never black or white");
+                let n = number(center, surround).unwrap_or_else(|| panic!("frame {seq}: {center}, {surround}"));
                 assert_eq!(n, seq);
                 assert!(!seen[n as usize]);
                 seen[n as usize] = true;
@@ -785,13 +785,13 @@ mod bench {
         }
 
         /// A screenshot of a camera app: the counter frame scaled into a preview, rotated a
-        /// quarter turn or mirrored as a camera app may, on a black screen with grey buttons.
+        /// quarter turn or mirrored as a camera app may, on a black screen with gray buttons.
         fn screenshot(seq: u64, rotate: bool, mirror: bool) -> Shot {
             let frame = counter_frame(640, 480, Tick { seq, ..Tick::start() });
             let (sw, sh) = (720usize, 1280usize);
             let mut rgb = vec![0u8; sw * sh * 3];
             let (pw, ph) = if rotate { (480usize, 640usize) } else { (640, 480) };
-            // The preview: nine tenths of the frame's size, centred across, 200 px from the top.
+            // The preview: nine tenths of the frame's size, centered across, 200 px from the top.
             let (pw2, ph2) = (pw * 9 / 10, ph * 9 / 10);
             let (ox, oy) = ((sw - pw2) / 2, 200usize);
             for y in 0..ph2 {
@@ -819,8 +819,8 @@ mod bench {
             for seq in [0, 1, 61, 62, 63, 1000, PERIOD - 2, PERIOD - 1] {
                 for (rotate, mirror) in [(false, false), (true, false), (false, true), (true, true)] {
                     let shot = screenshot(seq, rotate, mirror);
-                    let centre = (50.0, (200.0 + if rotate { 288.0 } else { 216.0 }) / 1280.0 * 100.0);
-                    assert_eq!(shot.number(centre), Ok(seq), "frame {seq}, rotated {rotate}, mirrored {mirror}");
+                    let center = (50.0, (200.0 + if rotate { 288.0 } else { 216.0 }) / 1280.0 * 100.0);
+                    assert_eq!(shot.number(center), Ok(seq), "frame {seq}, rotated {rotate}, mirrored {mirror}");
                 }
             }
         }
@@ -830,7 +830,7 @@ mod bench {
             for seq in [5, 70, 1000] {
                 let shot = screenshot(seq, false, false);
                 assert!(shot.number((50.0, 5.0)).is_err(), "frame {seq}: the black screen above the preview");
-                // The preview's surround, below the centre box: 200 + 432 * 0.9 px down.
+                // The preview's surround, below the center box: 200 + 432 * 0.9 px down.
                 assert!(shot.number((50.0, (200.0 + 432.0 * 0.9) / 1280.0 * 100.0)).is_err(), "frame {seq}: in the surround");
             }
         }

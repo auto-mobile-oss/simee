@@ -36,7 +36,7 @@
 #               (60) as % of one core, scripts/android-jank.sh (10 launcher app-drawer swipes:
 #               janky frames, p90, host CPU), and two correctness screenshots under --shots:
 #               the home screen (launcher icons) and Settings search with Gboard up. Each is
-#               scored by its colours (a blank buffer is one flat colour) and, once the --ref
+#               scored by its colors (a blank buffer is one flat color) and, once the --ref
 #               arm (lavapipe) has a shot of that screen on this API, by the share of pixels
 #               that differ from it. Peak memory is the larger of the boot's peak RSS and the RSS after the
 #               swipes.
@@ -64,7 +64,7 @@
 # the protected list (scripts/bench/lib.sh: emulator-5554/5556/5558/5590/5680 and
 # BENCH_PROTECTED_DEVICES), whether or not that device is up. Before every boot the ports are
 # checked free again; emu is told to quit on the console only while it is the process this run
-# started and the one listening on the port, and is signalled only while its PID still has the
+# started and the one listening on the port, and is signaled only while its PID still has the
 # start time and command (when it was seen) it had at launch.
 # Results: one JSON per API (renderers-api<N>-*.json) and one for the inits (renderers-init-*).
 # Reproduces docs/research/renderers.md.
@@ -159,7 +159,7 @@ shots=${shots:-$BENCH_OUT/renderers-shots}
 # --- Processes this run started ----------------------------------------------------------------
 
 # A process this script started is identified as lib.sh's bench_track identifies it: its PID, its
-# start time and, where it is known, its command, recorded at launch. Nothing is signalled unless
+# start time and, where it is known, its command, recorded at launch. Nothing is signaled unless
 # they all still match (hours into a run macOS can hand a finished process's PID to another).
 owns_port() { # PID PORT: PID is the process listening on the console port
   case " $(lsof -nP -iTCP:"$2" -sTCP:LISTEN -t 2>/dev/null | tr '\n' ' ') " in
@@ -184,7 +184,7 @@ emu_stop() {
     done
     ! bench_pid_is "$pid" "$ident" || bench_stop_pid "$pid" "${EMU_STOP_GRACE:-30}" "$ident"
   elif [ -z "$ident" ]; then
-    bench_log "emu $pid: no identity recorded; not signalling it"
+    bench_log "emu $pid: no identity recorded; not signaling it"
   fi
   bench_untrack "$pid"
   return 0
@@ -501,9 +501,9 @@ cold_inits() {
 # --- Boots -------------------------------------------------------------------------------------
 
 # score TOP RAW [REF] -> "colors=N flat=F diff=D" over the rows from the fraction TOP down, every
-# 4th pixel: colours at 5 bits a channel, the dominant colour's share (1 = one flat colour, a
+# 4th pixel: colors at 5 bits a channel, the dominant color's share (1 = one flat color, a
 # blank buffer), and the share of pixels more than 32 off REF's in any channel. RAW is
-# `screencap` without -p: width, height, format (and a colour space on newer images), then RGBA.
+# `screencap` without -p: width, height, format (and a color space on newer images), then RGBA.
 score() {
   python3 -I -c '
 import struct, sys
@@ -551,8 +551,8 @@ correctness() {
   ref=$(ref_raw "$a" "$tag" home)
   # Below the status bar: the icons, the dock, the search bar.
   line=$(score 0.06 "$BENCH_WORK/$tag-home.raw" ${ref:+"$ref"})
-  bench_sample "$(label "$a")" "home screen: colours (5-bit)" "$(field colors "$line")"
-  bench_sample "$(label "$a")" "home screen: share of the dominant colour" "$(field flat "$line")"
+  bench_sample "$(label "$a")" "home screen: colors (5-bit)" "$(field colors "$line")"
+  bench_sample "$(label "$a")" "home screen: share of the dominant color" "$(field flat "$line")"
   [ -n "$ref" ] && bench_sample "$(label "$a")" "home screen: pixels differing from the reference arm's, %" "$(field diff "$line")"
   adb_ shell am start -W -a com.android.settings.action.SETTINGS_SEARCH >/dev/null 2>&1
   sleep 4
@@ -568,8 +568,8 @@ correctness() {
   # The keyboard: the bottom 30% of a phone screen.
   line=$(score 0.70 "$BENCH_WORK/$tag-gboard.raw" ${ref:+"$ref"})
   bench_sample "$(label "$a")" "Gboard shown (dumpsys input_method)" "$([ "${shown:-0}" -gt 0 ] && echo 1 || echo 0)"
-  bench_sample "$(label "$a")" "Gboard region: colours (5-bit)" "$(field colors "$line")"
-  bench_sample "$(label "$a")" "Gboard region: share of the dominant colour (1 = blank)" "$(field flat "$line")"
+  bench_sample "$(label "$a")" "Gboard region: colors (5-bit)" "$(field colors "$line")"
+  bench_sample "$(label "$a")" "Gboard region: share of the dominant color (1 = blank)" "$(field flat "$line")"
   [ -n "$ref" ] && bench_sample "$(label "$a")" "Gboard region: pixels differing from the reference arm's, %" "$(field diff "$line")"
   adb_ shell input keyevent KEYCODE_BACK
   adb_ shell input keyevent KEYCODE_HOME

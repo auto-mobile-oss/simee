@@ -31,7 +31,7 @@ pub use manifest::{
 /// Google's SDK repository.
 pub const REPO_URL: &str = "https://dl.google.com/android/repository/";
 
-/// The repository to provision from: `$SDK_TEST_BASE_URL` (the variable sdkmanager honours, for
+/// The repository to provision from: `$SDK_TEST_BASE_URL` (the variable sdkmanager honors, for
 /// mirrors and offline use; `file://` works), else [`REPO_URL`].
 pub fn repository_base() -> String {
     match std::env::var("SDK_TEST_BASE_URL") {
@@ -95,8 +95,8 @@ pub enum Error {
     BadPackage(String),
     #[error("{0} is not staged (its directory is gone): stage it again")]
     NotStaged(PathBuf),
-    #[error("cancelled")]
-    Cancelled,
+    #[error("canceled")]
+    Canceled,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -195,11 +195,11 @@ fn host_tool(name: &str) -> PathBuf {
 }
 
 /// What a caller that watches a long operation hands the [`Sdk`]: whether it gave up, polled while
-/// a download or an unpack runs (the tool is killed and the call returns [`Error::Cancelled`]; a
+/// a download or an unpack runs (the tool is killed and the call returns [`Error::Canceled`]; a
 /// partial download stays to resume), and where each step's message goes, quiet or not.
 #[derive(Clone, Default)]
 pub struct Hooks {
-    pub cancelled: Option<CancelHook>,
+    pub canceled: Option<CancelHook>,
     pub progress: Option<ProgressHook>,
 }
 
@@ -210,7 +210,7 @@ pub type ProgressHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
 impl std::fmt::Debug for Hooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Hooks").field("cancelled", &self.cancelled.is_some()).field("progress", &self.progress.is_some()).finish()
+        f.debug_struct("Hooks").field("canceled", &self.canceled.is_some()).field("progress", &self.progress.is_some()).finish()
     }
 }
 
@@ -274,10 +274,10 @@ impl Sdk {
         }
     }
 
-    /// [`Error::Cancelled`] once the caller's hook says so.
-    pub(crate) fn check_cancelled(&self) -> Result<()> {
-        match &self.hooks.cancelled {
-            Some(cancelled) if cancelled() => Err(Error::Cancelled),
+    /// [`Error::Canceled`] once the caller's hook says so.
+    pub(crate) fn check_canceled(&self) -> Result<()> {
+        match &self.hooks.canceled {
+            Some(canceled) if canceled() => Err(Error::Canceled),
             _ => Ok(()),
         }
     }
@@ -290,19 +290,19 @@ impl Sdk {
 
     fn run(&self, cmd: &mut Command) -> Result<std::process::ExitStatus> {
         let program = PathBuf::from(cmd.get_program());
-        if self.hooks.cancelled.is_none() {
+        if self.hooks.canceled.is_none() {
             return cmd.status().map_err(|e| self.tool_error(&program, e));
         }
         // A watched call polls the child so a cancel stops it.
-        self.check_cancelled()?;
+        self.check_canceled()?;
         let mut child = cmd.spawn().map_err(|e| self.tool_error(&program, e))?;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return Ok(status),
-                Ok(None) if self.check_cancelled().is_err() => {
+                Ok(None) if self.check_canceled().is_err() => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(Error::Cancelled);
+                    return Err(Error::Canceled);
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(100)),
                 Err(e) => return Err(self.tool_error(&program, e)),
@@ -439,7 +439,7 @@ impl Sdk {
         prepare: impl FnOnce(&Path) -> Result<()>,
     ) -> Result<(TempDir, PathBuf, PathBuf)> {
         let part = self.fetch_verified(d)?;
-        self.check_cancelled()?;
+        self.check_canceled()?;
         // Disk images stream out of the archive into sparse files: most of a system image is
         // zeros (8.1 of TV 34's 8.6 GB), which unzip would write out in full. Everything else
         // unzips as usual.
@@ -453,7 +453,7 @@ impl Sdk {
             args
         })?;
         for member in &images {
-            self.check_cancelled()?;
+            self.check_canceled()?;
             let out = tmp.0.join(member);
             let (len, data) = self.unzip_sparse(&part, member, &out)?;
             if len > data {

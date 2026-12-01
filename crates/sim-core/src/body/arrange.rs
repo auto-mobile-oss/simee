@@ -2,12 +2,12 @@
 //! the box both fill.
 //!
 //! A scene of several devices (an iPhone and the head unit showing its CarPlay screen, the
-//! pairing #427 describes) draws every body at its real size, in millimetres, the way
+//! pairing #427 describes) draws every body at its real size, in millimeters, the way
 //! [`super::mesh`] builds it: no body is scaled to match another, so a phone beside a head unit
-//! is as much smaller as the real ones are. A box is `(centre, half extents)`, world mm, of a
+//! is as much smaller as the real ones are. A box is `(center, half extents)`, world mm, of a
 //! body as the scene lays it (rolled to read upright).
 
-/// A box: its centre and half extents, mm.
+/// A box: its center and half extents, mm.
 pub type Bounds = ([f32; 3], [f32; 3]);
 
 /// The room between a body and the one beside it, mm, measured between their boxes. An estimate.
@@ -15,8 +15,8 @@ pub type Bounds = ([f32; 3], [f32; 3]);
 /// itself stands about 70 mm from the phone.
 pub const GAP: f32 = 30.0;
 
-/// Where the centre of a body whose box has half extents `half` goes to stand beside `anchor`: to
-/// its right, [`GAP`] away, level with it (centres on one height), and with the front of its box
+/// Where the center of a body whose box has half extents `half` goes to stand beside `anchor`: to
+/// its right, [`GAP`] away, level with it (centers on one height), and with the front of its box
 /// (a head unit's knob tip) in the anchor's front plane, so one camera looking at the anchor's screen face on looks at both.
 pub fn beside((center, anchor): Bounds, half: [f32; 3]) -> [f32; 3] {
     [center[0] + anchor[0] + GAP + half[0], center[1], center[2] + anchor[2] - half[2]]
@@ -40,7 +40,7 @@ mod tests {
         let at = beside(anchor, half);
         // Its left edge is a gap past the anchor's right edge.
         assert_eq!(at[0] - half[0], 1.0 + 35.0 + GAP);
-        // Level, and the front faces (centre z + half z) in one plane.
+        // Level, and the front faces (center z + half z) in one plane.
         assert_eq!(at[1], 2.0);
         assert_eq!(at[2] + half[2], 3.0 + 4.0);
     }

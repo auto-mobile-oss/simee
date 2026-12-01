@@ -19,6 +19,8 @@ extend-exclude = [
 ]
 
 [default]
+# American English: a British spelling is a typo unless a pattern below says why it must stay.
+locale = "en-us"
 extend-ignore-re = [
   # docs/benchmarks.md's typing benchmark: the string is typed as written, typo included.
   "Teh quick, Brown FOX",
@@ -28,6 +30,13 @@ extend-ignore-re = [
   "(?m)^[A-Za-z0-9+/]{64}$",
   # R8-minified JVM class descriptors in the Compose inspector's tests (`Lso0;`): not words.
   "\\bL[a-z]{1,3}[0-9]{0,2};",
+  # British spellings that external specs and other programs fix (the rest of the tree is en-us):
+  # the goldfish pipe's PIPE_REG_GET_SIGNALLED register (Android's kernel driver), H.264's
+  # separate_colour_plane_flag (ITU-T H.264 7.3.2.1.1), and a query key spelled the British way that
+  # sim-netshape's redaction must still catch.
+  "GET_SIGNALLED",
+  "separate_colour_plane_flag",
+  "\"Authorise\"",
 ]
 
 [default.extend-words]

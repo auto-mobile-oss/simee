@@ -10,13 +10,13 @@
 //!   that starts and stops the previews' captures, and [`crate::debug::Debug::camera_tick`] calls
 //!   it on every poll with whether the pane is the one on screen in a visible window with a
 //!   device running. Another pane, a closed sidebar, a hidden
-//!   or minimised window or no device releases every camera.
+//!   or minimized window or no device releases every camera.
 //! - The catalog is `camera_sources` (the host's cameras, virtual ones badged, and the synthetic
 //!   kinds that need no argument), shown as thumbnails. The links are `camera_links` for the
 //!   device on the stage. Linking and unlinking are `camera_link` and `camera_unlink`, each naming
 //!   the device; the answer carries the device's links, which replace what the pane shows.
 //! - A source is linked by pressing its caption (to the camera the "Link to" switch names), by
-//!   dragging its thumbnail onto the device (its back camera; the main window only), or, for a
+//!   dragging its thumbnail onto the device (the selected target; the main window only), or, for a
 //!   file, by dropping an image or a movie on the device. Rune's drag-and-drop carries files
 //!   between apps and has no in-window payload, so the thumbnail drag is a pointer drag whose
 //!   release is tested against the device's rect ([`dropped_on`]), as the bezel's edge drag is.
@@ -254,7 +254,7 @@ fn friendly(prefix: &str) -> String {
         "pattern" => "Test card".into(),
         "qr" => "QR code".into(),
         "text" => "Text".into(),
-        "solid" => "Solid colour".into(),
+        "solid" => "Solid color".into(),
         other => other.to_owned(),
     }
 }
@@ -725,15 +725,15 @@ impl Model {
     }
 }
 
-/// Whether a drag that ended at `at` links the device whose screen is `screen`: it travelled far
-/// enough to be a drag, wasn't cancelled and ended on the screen.
-pub fn dropped_on(screen: [f32; 4], at: (f32, f32), travel: f32, cancelled: bool) -> bool {
+/// Whether a drag that ended at `at` links the device whose screen is `screen`: it traveled far
+/// enough to be a drag, wasn't canceled and ended on the screen.
+pub fn dropped_on(screen: [f32; 4], at: (f32, f32), travel: f32, canceled: bool) -> bool {
     let [x, y, w, h] = screen;
-    !cancelled && travel >= DRAG_THRESHOLD && w > 0.0 && h > 0.0 && at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
+    !canceled && travel >= DRAG_THRESHOLD && w > 0.0 && h > 0.0 && at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
 }
 
 /// A thumbnail's drag (`id`, shown as `name`): it follows the pointer, the device lights up when
-/// the pointer is over it, and releasing there links the source to the device's back camera.
+/// the pointer is over it, and releasing there links the source to the selected target.
 fn on_thumb_drag<S: Host>(s: &mut S, id: &str, name: &str, d: &Drag, tx: &mut Tx) {
     let screen = s.screen();
     let Some(at) = s.camera().pointer(id, d) else { return };
@@ -751,8 +751,9 @@ fn on_thumb_drag<S: Host>(s: &mut S, id: &str, name: &str, d: &Drag, tx: &mut Tx
         Phase::Up => {
             camera.dragging = None;
             camera.over_device = false;
+            let target = camera.target;
             if dropped_on(screen, at, travel, d.cancelled()) {
-                s.queue(Action::Debug(DebugAction::Camera(Op::Link { facing: Facing::Back, source: id.to_owned() })));
+                s.queue(Action::Debug(DebugAction::Camera(Op::Link { facing: target, source: id.to_owned() })));
                 tx.request_poll();
             }
         }
@@ -800,15 +801,16 @@ pub fn file_source(path: &std::path::Path) -> Option<String> {
     Some(format!("{kind}:{}", path.to_str()?))
 }
 
-/// Makes the device's screen a drop target for an image or a movie file, linking it to the back
-/// camera, and draws it outlined while a drag is over it. A thumbnail dragged over it lights it
+/// Makes the device's screen a drop target for an image or a movie file, linking it to the
+/// selected target, and draws it outlined while a drag is over it. A thumbnail dragged over it lights it
 /// the same way ([`Model::over_device`]).
 pub fn on_device(device: El, m: &Model, dark: bool) -> El {
     let device = device
         .on_drop_files(|s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx| {
             s.debug.camera.over_device = false;
+            let facing = s.debug.camera.target;
             let Some(source) = files.iter().find_map(|f| file_source(f)) else { return };
-            s.actions.push(Action::Debug(DebugAction::Camera(Op::Link { facing: Facing::Back, source })));
+            s.actions.push(Action::Debug(DebugAction::Camera(Op::Link { facing, source })));
             tx.request_poll();
         })
         .accepts_files(|p| file_source(p).is_some())
@@ -910,6 +912,24 @@ fn preview(s: &Env, id: Option<&str>, w: f32, h: f32, t: Theme) -> El {
     b
 }
 
+/// What a drop links, for the selected target (`Both` links the two).
+fn drop_target(target: Facing) -> &'static str {
+    match target {
+        Facing::Back => "its back camera",
+        Facing::Front => "its front camera",
+        Facing::Both => "both cameras",
+    }
+}
+
+/// The drag hint: which camera a drop links.
+fn drag_hint(target: Facing) -> &'static str {
+    match target {
+        Facing::Back => "Drag a source onto the device to link its back camera, or drop an image or a movie file there.",
+        Facing::Front => "Drag a source onto the device to link its front camera, or drop an image or a movie file there.",
+        Facing::Both => "Drag a source onto the device to link both cameras, or drop an image or a movie file there.",
+    }
+}
+
 /// The permission banner: what blocks the previews and the button that fixes it.
 fn permission_banner<S: Host>(s: &Env, t: Theme) -> Option<El> {
     let p = &s.m.permission;
@@ -922,7 +942,7 @@ fn permission_banner<S: Host>(s: &Env, t: Theme) -> Option<El> {
             .gap(6.0)
             .center_y()
             .child(icon(&icons::ALERT, 15.0).color(problem_color(s.dark)))
-            .child(text(p.title()).key("camera-permission-title").font(type_::LABEL).color(t.text).wrap()),
+            .child(text(p.title()).key("camera-permission-title").font(type_::LABEL).color(t.text).grow(1.0).min_w(0.0).wrap()),
     );
     if let Some(fix) = &p.fix {
         c = c.child(text(fix.clone()).key("camera-permission-fix").font(type_::LABEL).color(t.text_secondary).wrap());
@@ -1020,7 +1040,7 @@ fn tile<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
     let (layout_id, drag_id, drag_name) = (id.clone(), id.clone(), name.clone());
     let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t)
         .key(thumb_key(&src.id))
-        .help(if S::DRAG { format!("{name}: drag onto the device to link its back camera") } else { name.clone() })
+        .help(if S::DRAG { format!("{name}: drag onto the device to link {}", drop_target(m.target)) } else { name.clone() })
         .on_layout(move |s: &mut S, r: [f32; 4]| s.camera().laid_out(&layout_id, r))
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_thumb_drag(s, &drag_id, &drag_name, d, tx));
     let mut caption = row()
@@ -1123,9 +1143,9 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
     c = c.child(heading(&format!("SOURCES ({})", m.sources.len()), t)).child(target_switch::<S>(s, t));
     c = c.child(
         text(if S::DRAG {
-            "Drag a source onto the device to link its back camera, or drop an image or a movie file there."
+            drag_hint(m.target).to_owned()
         } else {
-            "Press a source's name to link it, or drop an image or a movie file on the device."
+            "Press a source's name to link it, or drop an image or a movie file on the device.".to_owned()
         })
         .key("camera-hint")
         .font(type_::LABEL)
@@ -1184,7 +1204,7 @@ pub fn demo(m: &mut Model) {
         host("webcam:0x1424000005ac8600", "FaceTime HD Camera", false, "Apple Inc."),
         host("webcam:obs-virtual-camera", "OBS Virtual Camera", true, ""),
         host("webcam:0x8020000046d085c", "Logitech BRIO", false, "Logitech"),
-        host("pattern:testcard", "Test card", false, "colour bars, a moving marker, the frame number"),
+        host("pattern:testcard", "Test card", false, "color bars, a moving marker, the frame number"),
         host("qr:hello", "QR code", false, "a QR code of the text"),
     ];
     m.permission = Permission { status: "authorized".into(), ..Permission::default() };
@@ -1240,7 +1260,7 @@ mod tests {
             "sources": [
                 {"source": "webcam:cam0", "name": "FaceTime HD Camera", "kind": "built-in", "virtual": false, "manufacturer": "Apple Inc."},
                 {"source": "webcam:obs", "name": "OBS Virtual Camera", "kind": "virtual", "virtual": true, "manufacturer": null},
-                {"source": "pattern:testcard", "name": "pattern", "kind": "synthetic", "virtual": false, "description": "colour bars", "supported": true},
+                {"source": "pattern:testcard", "name": "pattern", "kind": "synthetic", "virtual": false, "description": "color bars", "supported": true},
                 {"source": "qr:hello", "name": "qr", "kind": "synthetic", "virtual": false, "description": "a QR code", "supported": true},
                 {"source": "image:/path/to/photo.jpg", "name": "image", "kind": "synthetic", "virtual": false, "description": "a still", "supported": true},
                 {"source": "video:/path/to/clip.mp4", "name": "video", "kind": "synthetic", "virtual": false, "description": "a movie", "supported": false}
@@ -1366,7 +1386,7 @@ mod tests {
         let screen = [100.0, 50.0, 200.0, 400.0];
         assert!(dropped_on(screen, (150.0, 100.0), 80.0, false));
         assert!(!dropped_on(screen, (150.0, 100.0), 2.0, false), "a press is not a drag");
-        assert!(!dropped_on(screen, (150.0, 100.0), 80.0, true), "cancelled");
+        assert!(!dropped_on(screen, (150.0, 100.0), 80.0, true), "canceled");
         assert!(!dropped_on(screen, (50.0, 100.0), 80.0, false), "left of it");
         assert!(!dropped_on(screen, (150.0, 460.0), 80.0, false), "below it");
         assert!(!dropped_on([0.0; 4], (0.0, 0.0), 80.0, false), "no screen laid out yet");
@@ -1671,7 +1691,7 @@ mod tests {
     }
 
     /// Dragging a webcam's thumbnail onto the device links its back camera (#324); a drag that
-    /// ends elsewhere, a cancelled one and a mere click link nothing.
+    /// ends elsewhere, a canceled one and a mere click link nothing.
     #[test]
     fn dragging_a_source_onto_the_device_links_its_back_camera() {
         for scene in [scene as fn(&mut State), android_scene] {
@@ -1777,6 +1797,47 @@ mod tests {
         }
     }
 
+    /// The banner's title wraps inside the pane at its minimum width, so its status word is
+    /// never cut off (#1435).
+    #[test]
+    fn the_banner_title_fits_the_pane_at_its_minimum_width() {
+        let mut rt = runtime(|s| {
+            scene(s);
+            s.prefs.current.inspector.width = crate::panes::Side::Inspector.range().min;
+            s.debug.camera.set_sources(&json!({"permission": {"status": "not-determined", "fix": "start simee elsewhere", "action": "none",
+                "responsible": {"name": "Claude Code", "bundle_id": "com.anthropic.claude-code", "path": "/x/claude.app", "is_self": false}},
+                "sources": []}));
+        });
+        rt.frame(1.0 / 60.0);
+        let all = rt.elements();
+        let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is on screen")).clone();
+        let (banner, title) = (get("camera-permission"), get("camera-permission-title"));
+        assert!(title.text.as_deref().is_some_and(|t| t.ends_with("not determined")));
+        let (b, t) = (banner.rect, title.rect);
+        assert!(t[0] + t[2] <= b[0] + b[2] + 0.5, "the title ends inside the banner: {t:?} in {b:?}");
+        assert!(t[3] > type_::LABEL.size * 1.5, "the long title takes more than one line: {t:?}");
+    }
+
+    /// The drag hint, the thumbnail's tooltip and a drop all name the selected target (#1435).
+    #[test]
+    fn the_drag_hint_follows_the_selected_facing() {
+        for scene in [scene as fn(&mut State), android_scene] {
+            for facing in Facing::ALL {
+                let words = drop_target(facing);
+                assert!(drag_hint(facing).contains(words), "{facing:?}");
+                let mut rt = runtime(scene);
+                press(&mut rt, &format!("camera-target-{}", facing.id()));
+                let all = rt.elements();
+                let text = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text.clone());
+                let hint = text("camera-hint").expect("the hint is on screen");
+                assert!(hint.contains(words), "{facing:?}: {hint}");
+                let tile = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("camera-thumb:"))).expect("a thumbnail");
+                let tip = tile.help.clone().unwrap_or_default();
+                assert!(tip.ends_with(&format!("link {words}")), "{facing:?}: {tip}");
+            }
+        }
+    }
+
     /// The button follows the server's `action`; an older server's answer falls back by status.
     #[test]
     fn the_permission_button_follows_the_action() {
@@ -1850,7 +1911,7 @@ mod tests {
     // ----- the pane's visibility ----------------------------------------------------------------
 
     /// Capture runs only while the Camera pane is the one on screen in a visible window with a
-    /// device: another pane, a closed sidebar (no pane), a hidden or minimised window and no
+    /// device: another pane, a closed sidebar (no pane), a hidden or minimized window and no
     /// device each release every camera, on every poll, with or without a device.
     #[test]
     fn captures_stop_whenever_the_pane_cannot_be_seen() {
@@ -1886,7 +1947,7 @@ mod tests {
         d.camera_tick(None, true);
         released(&counts, opened);
         let opened = reopen(&mut d, &counts, opened);
-        // A hidden or minimised window.
+        // A hidden or minimized window.
         d.camera_tick(Some("A1"), false);
         released(&counts, opened);
         let opened = reopen(&mut d, &counts, opened);

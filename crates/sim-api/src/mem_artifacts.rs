@@ -129,6 +129,7 @@ pub(crate) fn keep_memgraph(store: &Store, id: &str, r: &Report<'_>) -> Result<V
         summary: json!({"pid": r.pid}),
     };
     let m = store.commit_record(m).map_err(|e| format!("can't keep the memgraph: {e}"))?;
+    crate::record::auto_attach(store.root(), &m);
     finish(store, &m)
 }
 

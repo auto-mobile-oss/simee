@@ -283,7 +283,7 @@ const CAPTURE_RECORD: &str = "audio-capture";
 
 /// The most of a capture's file that is read and measured (60 s of 48 kHz stereo s16 is
 /// 11.5 MB, so this is about 87 s): a longer capture is measured over its first stretch.
-const MAX_ANALYSED_BYTES: u64 = 16 << 20;
+const MAX_ANALYZED_BYTES: u64 = 16 << 20;
 
 /// The first `cap` bytes of a file.
 fn read_capped(path: &std::path::Path, cap: u64) -> std::io::Result<Vec<u8>> {
@@ -355,7 +355,7 @@ impl crate::Device {
             return Err("the capture's record is gone: was it started by simee?".into());
         };
         let file = CaptureFile { path: path.into(), keep: kept.next() != Some("remove") };
-        let bytes = read_capped(&file.path, MAX_ANALYSED_BYTES).map_err(|e| format!("{}: {e}", file.path.display()));
+        let bytes = read_capped(&file.path, MAX_ANALYZED_BYTES).map_err(|e| format!("{}: {e}", file.path.display()));
         if !file.keep {
             let _ = std::fs::remove_file(&file.path);
         }

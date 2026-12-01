@@ -22,6 +22,8 @@ pub const VIEW_TOOL: &str = "device_view";
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
 pub const LONG_RUNNING: &[&str] = &[
+    // Android presses a key every 5 ms after a console round trip: up to ~25 s at the 5,000-character cap (#1420).
+    "type",
     "boot",
     "boot_many",
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
@@ -199,6 +201,15 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          host's ffmpeg; without one the answer is `unsupported` and says what to install",
     ),
     (
+        "recording_attach",
+        "path",
+        "Attach a perf record's capture to a recording: its artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, \
+         `ui_updates.json`, a heap dump, a memgraph, a budget breach) is linked or copied into the recording's `attachments/` under `name` and \
+         listed in its manifest with `kind` (default: the record's) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the \
+         record's own, through the recording's clock; an end past the recording is cut to it). The same record twice is one attachment. Works on a \
+         running recording; records the perf store commits during one are attached on their own. A file on the host isn't offered over MCP",
+    ),
+    (
         "wait_idle",
         "path",
         "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
@@ -211,7 +222,7 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "path",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
          background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the \
-         two colours and the ratio. The screenshot with the findings boxed comes back as an image (one per appearance with appearance both, \
+         two colors and the ratio. The screenshot with the findings boxed comes back as an image (one per appearance with appearance both, \
          which on iOS checks the light and the dark UI, then leaves the device in `restore`; Android can't switch appearance yet). Text over \
          a photo or a busy background has no one background and isn't judged. region is {x, y, width, height} in pixels; scale is pixels per \
          point (default: the device's, else 1)",
@@ -483,7 +494,13 @@ fn definition(method: &str, params: &str, doc: &str, ctx: &Ctx) -> Value {
     let (mut params, mut doc) = (params.to_string(), doc.to_string());
     if let Some((_, name, text)) = WITHHELD.iter().find(|(m, ..)| *m == method) {
         doc = (*text).to_owned();
-        params = params.split(", ").filter(|t| t != name && !t.starts_with(&format!("{name}?"))).collect::<Vec<_>>().join(", ");
+        params = params
+            .split(", ")
+            .filter(|t| t != name && !t.starts_with(&format!("{name}?")))
+            // An alternative (`record_id? | path?`) keeps the other side.
+            .map(|t| t.strip_suffix(&format!(" | {name}?")).unwrap_or(t))
+            .collect::<Vec<_>>()
+            .join(", ");
     }
     let mut tool = json!({
         "name": method,

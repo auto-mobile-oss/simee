@@ -1,4 +1,4 @@
-//! The desktop's dev overlays (#190), as geometry and colour: what the grid, the keep-out
+//! The desktop's dev overlays (#190), as geometry and color: what the grid, the keep-out
 //! (cutout and corners), the ruler and the magnifier draw and read, in the screen's pixels as it
 //! shows (upright). Nothing here draws; the window lays these out over the device's frame.
 //!
@@ -12,8 +12,8 @@
 //!   cutout and a full-screen app's safe-area insets (status bar and home indicator included).
 //! - **Ruler** ([`measure`], [`snap`]): the distance between two points in pixels and points,
 //!   and its angle; an end snaps to the strongest edge of high-contrast content near it.
-//! - **Colour** ([`pixel`], [`hsl`], [`contrast_label`]): a pixel's colour as hex, RGB and HSL,
-//!   and the WCAG contrast of two picked colours ([`crate::contrast::contrast_ratio`]).
+//! - **Color** ([`pixel`], [`hsl`], [`contrast_label`]): a pixel's color as hex, RGB and HSL,
+//!   and the WCAG contrast of two picked colors ([`crate::contrast::contrast_ratio`]).
 
 use crate::body::{CutoutKind, MM_PER_INCH, Screen};
 use crate::contrast::{self, Rgb};
@@ -26,7 +26,7 @@ use crate::rotation::{Rotation, rotate_rgba_into};
 pub const MAX_LINES: usize = 128;
 /// How far, in screen pixels, a ruler end looks for an edge to snap to.
 pub const SNAP_RADIUS: u32 = 6;
-/// The least WCAG contrast between two neighbouring pixels that makes an edge a ruler snaps to.
+/// The least WCAG contrast between two neighboring pixels that makes an edge a ruler snaps to.
 pub const SNAP_CONTRAST: f64 = 1.6;
 
 /// A rectangle in screen pixels: left, top, width, height.
@@ -142,12 +142,12 @@ pub struct Keepout {
 
 impl Keepout {
     /// For `screen` shown as a `panel` (the frame's size, as the panel lies) turned clockwise by
-    /// `turn`. The model is in millimetres on the body; it is scaled to the frame along each axis,
+    /// `turn`. The model is in millimeters on the body; it is scaled to the frame along each axis,
     /// so a frame drawn smaller than the panel (a headless scene) keeps its proportions.
     pub fn of(screen: &Screen, panel: (u32, u32), turn: Rotation) -> Keepout {
         let (pw, ph) = (panel.0.max(1) as f32, panel.1.max(1) as f32);
         let (sw, sh) = (screen.px.0.max(1) as f32, screen.px.1.max(1) as f32);
-        // Millimetres to the frame's pixels.
+        // Millimeters to the frame's pixels.
         let per_mm = screen.ppi / MM_PER_INCH;
         let (kx, ky) = (per_mm * pw / sw, per_mm * ph / sh);
         let corner_radius = match screen.shape {
@@ -274,9 +274,9 @@ pub fn snap<'a>(frame: impl Into<Image<'a>>, (x, y): (f32, f32)) -> (f32, f32) {
 /// The boundary (1..len) within reach of `at` whose two sides `pair` gives the most contrast,
 /// the nearest on a tie; `None` when none reaches [`SNAP_CONTRAST`].
 fn edge_near(at: f32, len: u32, pair: impl Fn(u32) -> (Rgb, Rgb)) -> Option<f32> {
-    let centre = at.round().clamp(1.0, (len - 1) as f32) as u32;
-    let lo = centre.saturating_sub(SNAP_RADIUS).max(1);
-    let hi = (centre + SNAP_RADIUS).min(len - 1);
+    let center = at.round().clamp(1.0, (len - 1) as f32) as u32;
+    let lo = center.saturating_sub(SNAP_RADIUS).max(1);
+    let hi = (center + SNAP_RADIUS).min(len - 1);
     let mut best: Option<(f64, f32, u32)> = None;
     for b in lo..=hi {
         let (l, r) = pair(b);
@@ -304,9 +304,9 @@ fn rgb_at(frame: &Image<'_>, x: u32, y: u32) -> Rgb {
     }
 }
 
-// ----- colour -----------------------------------------------------------------------------------
+// ----- color -----------------------------------------------------------------------------------
 
-/// The colour of the pixel under `(x, y)` (screen pixels); `None` off the frame.
+/// The color of the pixel under `(x, y)` (screen pixels); `None` off the frame.
 pub fn pixel<'a>(frame: impl Into<Image<'a>>, (x, y): (f32, f32)) -> Option<Rgb> {
     let frame = frame.into();
     if !(x >= 0.0 && y >= 0.0) {
@@ -366,7 +366,7 @@ pub fn wcag(ratio: f64) -> &'static str {
     }
 }
 
-/// `4.52:1 · AA`: two colours' contrast, truncated to two decimals so a ratio just short of a
+/// `4.52:1 · AA`: two colors' contrast, truncated to two decimals so a ratio just short of a
 /// threshold never reads as meeting it.
 pub fn contrast_label(a: Rgb, b: Rgb) -> String {
     let ratio = contrast::contrast_ratio(a, b);
@@ -430,7 +430,7 @@ mod tests {
         let k = Keepout::of(&phone(Shape::Rounded, Some(island)), (400, 800), Rotation::Deg0);
         let (kind, r) = k.cutout.expect("the island");
         assert_eq!(kind, CutoutKind::Island);
-        // 10 px per mm: centred, 36 mm above the middle (400 px), 120 x 30 px.
+        // 10 px per mm: centered, 36 mm above the middle (400 px), 120 x 30 px.
         assert!((r[0] - 140.0).abs() < 1e-3 && (r[1] - 25.0).abs() < 1e-3, "{r:?}");
         assert!((r[2] - 120.0).abs() < 1e-3 && (r[3] - 30.0).abs() < 1e-3, "{r:?}");
         assert!((k.corner_radius - 40.0).abs() < 1e-3);
@@ -533,7 +533,7 @@ mod tests {
             _ => [0, 0, 0],
         });
         let (gx, _) = snap(&g, (10.0, 1.0));
-        assert_eq!(gx, 14.0, "grey to black is 5.3:1, white to grey 3.9:1");
+        assert_eq!(gx, 14.0, "gray to black is 5.3:1, white to gray 3.9:1");
         assert_eq!(snap(&Frame { width: 1, height: 1, rgba: vec![0; 4] }, (0.5, 0.5)), (0.5, 0.5));
     }
 

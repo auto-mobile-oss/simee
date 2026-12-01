@@ -132,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn a_neighbouring_directory_or_binary_does_not_match() {
+    fn a_neighboring_directory_or_binary_does_not_match() {
         let p = ps(&[(7, "adb")]);
         for a in ["/sdk/platform-tools-old/adb", "/sdk/platform-tools/adbd", "/sdk/platform-tools/sub/adb", "/sdk/platform-tools"] {
             assert_eq!(running_from(p.as_deref(), |_| Some(a.into()), DIR, &same), Some(false), "{a}");

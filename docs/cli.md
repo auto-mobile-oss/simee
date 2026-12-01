@@ -7,7 +7,7 @@ UDID (an Android device's is its AVD name), an exact name, an Android adb serial
 cargo build
 alias simee=target/debug/simee
 
-simee list                                   # every device, grouped by runtime, labelled
+simee list                                   # every device, grouped by runtime, labeled
 simee list --platform android --form-factor watch
 simee form-factors
 simee doctor                                 # chip, macOS, Xcode, hypervisor; each feature on or off and why (--json)
@@ -109,7 +109,7 @@ simee shutdown Pixel
 
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
 and a server restart. A source is a source id (`qr:TEXT`, `text:TEXT`, `image:PATH`,
-`solid:COLOUR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name
+`solid:COLOR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name
 that matches several cameras fails and lists them. iOS devices get camera links too, through a running `simee serve` (see [camera.md](camera.md)). See
 [docs/camera.md](camera.md).
 

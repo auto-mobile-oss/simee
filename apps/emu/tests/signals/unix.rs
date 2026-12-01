@@ -51,7 +51,7 @@ pub fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The libtest arguments this harness honours, so `cargo test` and nextest drive it as they drive
+/// The libtest arguments this harness honors, so `cargo test` and nextest drive it as they drive
 /// any test binary: `--list` (nextest lists with `--list --format terse`, and `--ignored` for the
 /// ignored ones, of which there are none), name filters, `--exact` (nextest runs each test as
 /// `<bin> --exact <name> --nocapture`) and `--skip`. Other flags are accepted and ignored.

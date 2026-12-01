@@ -84,7 +84,7 @@ jobs:
           fi
           # A crate that is not on crates.io at all can't be published by trusted publishing
           # either (#1430): stop before building, with the steps.
-          if [ "$mode" = release ] && ! scripts/check-new-crates.sh; then
+          if [ "$mode" = release ] && ! scripts/check-new-crates.sh --strict; then
             echo "::error::crates new to crates.io need a manual first publish: see the log and docs/development.md Releasing"
             exit 1
           fi

@@ -108,7 +108,7 @@ On `main`, after the benchmark succeeds, the `history` job:
    median by more than max(20%, twice its noise budget from `noise-budgets.tsv`) and by at least
    0.5 of its unit. A measure that was over its noise budget in the new run, or in a baseline run,
    is skipped; `frames rendered` is a count, not a cost;
-3. opens an issue titled "bench: Linux KVM benchmark regression", labelled `bench-regression`, with
+3. opens an issue titled "bench: Linux KVM benchmark regression", labeled `bench-regression`, with
    the table. While the regression lasts it comments only when the regressed measures change or a
    value moves by 10% or more since the previous run (`compare` exits 5 for "same as last night",
    3 for "report it"). A run that compares clean closes the issue with a comment saying so; a night

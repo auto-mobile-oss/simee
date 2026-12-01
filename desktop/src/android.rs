@@ -60,7 +60,7 @@ pub struct Screen {
     /// nothing, so a device that isn't shown never reports.
     console: Option<Worker<Lookup>>,
     /// The last job queued on `console`, when it is a stroke job: strokes typed behind it join
-    /// it (one console session) instead of queueing a session each.
+    /// it (one console session) instead of queuing a session each.
     tail: Mutex<Option<QueuedStrokes>>,
     max_width: u32,
     /// Whether the window shows the screen (what the last `hello` asked for).
@@ -177,7 +177,7 @@ impl Screen {
         *lock(&self.tail) = None;
     }
 
-    /// Pauses the frame stream while the window is hidden (minimised, or covered where the
+    /// Pauses the frame stream while the window is hidden (minimized, or covered where the
     /// system says so) and resumes it with the newest frame when it shows again.
     pub fn set_visible(&self, visible: bool) {
         if self.shown.swap(visible, Ordering::Relaxed) != visible {

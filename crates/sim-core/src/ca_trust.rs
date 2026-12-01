@@ -142,7 +142,7 @@ impl AndroidPlan {
                  certificate is at {MANUAL_CERT_PATH}: in Settings, search \"CA certificate\", choose it there and confirm. \
                  The device trusts the simee CA only if you installed it from Settings; Chrome then does, other apps only \
                  when their network security config trusts user CAs (an app's own debug build can). A host that refuses \
-                 the CA is tunnelled undecrypted: turn inspection off and on again after installing. Turning inspection \
+                 the CA is tunneled undecrypted: turn inspection off and on again after installing. Turning inspection \
                  off doesn't remove a CA installed this way: remove it from {MANUAL_REMOVE}. A google_apis image needs \
                  none of this"
             )),

@@ -572,11 +572,12 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
             let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
             let text = need_str(p, "text")?;
+            sim_core::paste::check_length(text)?;
             // Before the clear: text that can't be entered must not leave the field emptied.
             mode.check(text)?;
             d.check_type(&android, text, mode)?;
             if opt_bool(p, "clear")?.unwrap_or(false) {
-                d.clear_text()?;
+                d.clear_text(&android)?;
             }
             let restored = d.type_text_as(&android, text, mode, restore, settle)?;
             Ok(if restored {
@@ -666,7 +667,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "select" => {
             let extent = Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
             let count = opt_u64(p, "count").unwrap_or(1).min(u64::from(textedit::MAX_SELECT_COUNT)) as u32;
-            null(d.select_text(extent, count))
+            null(d.select_text(&android, extent, count))
         }
         "touchpad" => {
             let coord = |k: &str| -> Result<Option<u32>, String> {

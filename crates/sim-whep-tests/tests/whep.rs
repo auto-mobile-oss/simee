@@ -9,7 +9,7 @@ use serde_json::json;
 use simee_whep_tests::Rig;
 use simee_whep_tests::display::{BLUE, ORANGE};
 use simee_whep_tests::publish::Options;
-use simee_whep_tests::timeline::{self, Timeline, colour_distance, epoch_ms};
+use simee_whep_tests::timeline::{self, Timeline, color_distance, epoch_ms};
 use simee_whep_tests::viewer::{Snapshot, Viewer};
 
 /// The synthetic device's screen: a phone's shape, small enough to encode in software on a CI
@@ -76,21 +76,21 @@ fn the_first_frame_decodes_at_the_streams_size_and_frames_keep_advancing() {
     assert!(marks.keyframes >= 1 && marks.sent > 30, "{marks:?}");
 }
 
-/// The sample's mean is `colour`, give or take what H.264 and the colour conversion do to it.
+/// The sample's mean is `color`, give or take what H.264 and the color conversion do to it.
 const TOLERANCE: f64 = 60.0;
 
-/// Waits until the page's picture is `colour`; how long that took from `since` (epoch ms).
-fn wait_for_colour(viewer: &mut Viewer, colour: [u8; 3], since: f64, timeout: Duration) -> Result<f64, String> {
+/// Waits until the page's picture is `color`; how long that took from `since` (epoch ms).
+fn wait_for_color(viewer: &mut Viewer, color: [u8; 3], since: f64, timeout: Duration) -> Result<f64, String> {
     let end = Instant::now() + timeout;
     loop {
         if let Some(sample) = viewer.sample()?
-            && colour_distance(sample.mean, colour) <= TOLERANCE
+            && color_distance(sample.mean, color) <= TOLERANCE
         {
             return Ok(sample.at - since);
         }
         if Instant::now() > end {
             let last = viewer.sample()?.map(|s| s.mean);
-            return Err(format!("the picture never became {colour:?} within {timeout:?}; its mean colour is {last:?}"));
+            return Err(format!("the picture never became {color:?} within {timeout:?}; its mean color is {last:?}"));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -103,21 +103,21 @@ fn a_change_on_the_device_reaches_the_pixels_the_browser_shows() {
     let stream = rig.publish("pixels", SIZE, Options::default());
     let mut viewer = Viewer::open(&rig.chrome, &stream.whep_url).expect("a viewer");
     viewer.wait_first_frame(FIRST_FRAME).unwrap_or_else(|e| panic!("{e}\n{:?}", stream.publishing.marks()));
-    let before = wait_for_colour(&mut viewer, BLUE, epoch_ms(SystemTime::now()), Duration::from_secs(5)).expect("the screen as it was");
+    let before = wait_for_color(&mut viewer, BLUE, epoch_ms(SystemTime::now()), Duration::from_secs(5)).expect("the screen as it was");
     let sample = viewer.sample().expect("sample").expect("a picture");
-    assert!(colour_distance(sample.mean, ORANGE) > 200.0, "blue and orange are far apart: {:?}", sample.mean);
+    assert!(color_distance(sample.mean, ORANGE) > 200.0, "blue and orange are far apart: {:?}", sample.mean);
 
     // The device changes what it shows (dark mode, an app opening): the next picture differs
     // everywhere, and the browser must show it.
     let changed = epoch_ms(SystemTime::now());
     stream.display.set_color(ORANGE);
-    let after = wait_for_colour(&mut viewer, ORANGE, changed, Duration::from_secs(5))
+    let after = wait_for_color(&mut viewer, ORANGE, changed, Duration::from_secs(5))
         .unwrap_or_else(|e| panic!("{e}\n{:?}", stream.publishing.marks()));
     eprintln!("blue until {before:.0} ms in, orange {after:.0} ms after the device changed");
     // And back: the change is not a one-off.
     let back = epoch_ms(SystemTime::now());
     stream.display.set_color(BLUE);
-    wait_for_colour(&mut viewer, BLUE, back, Duration::from_secs(5)).expect("blue again");
+    wait_for_color(&mut viewer, BLUE, back, Duration::from_secs(5)).expect("blue again");
 
     rig.artifacts
         .save_json("pixel-change.json", &json!({ "device_change_to_orange_visible_ms": after, "inbound_rtp": viewer.inbound_series() }));
@@ -154,7 +154,7 @@ fn a_late_joiner_on_a_still_screen_decodes_a_keyframe() {
     assert!(idr <= decoded, "the first frame ({decoded}) came before any IDR after the join ({idr})");
     eprintln!("late viewer: joined, IDR {:.0} ms later, decoded {:.0} ms after that", idr - joined, decoded - idr);
     let sample = late.sample().expect("sample").expect("a picture");
-    assert!(colour_distance(sample.mean, BLUE) <= TOLERANCE, "the late viewer sees the screen: {:?}", sample.mean);
+    assert!(color_distance(sample.mean, BLUE) <= TOLERANCE, "the late viewer sees the screen: {:?}", sample.mean);
 
     rig.artifacts.save_json("late-joiner-inbound-rtp.json", &late.inbound_series());
     rig.artifacts.save_json("early-joiner-inbound-rtp.json", &early.inbound_series());

@@ -58,7 +58,7 @@ fn resolves_platform_tools_for_host() {
     assert_eq!(d.revision.to_string(), "37.0.3");
     assert_eq!(d.url, "https://dl.google.com/android/repository/platform-tools_r37.0.3-darwin.zip");
     assert_eq!(d.size, 16_597_626);
-    assert_eq!(d.sha1, "d48920e2650321710b4d15d3acd9e277d59cd55b", "checksums are normalised to lowercase");
+    assert_eq!(d.sha1, "d48920e2650321710b4d15d3acd9e277d59cd55b", "checksums are normalized to lowercase");
     assert_eq!(d.install_dir(), PathBuf::from("platform-tools"));
 
     // host-arch matters when present (and absolute archive URLs are kept as-is).
@@ -1265,7 +1265,7 @@ fn rollback_to_the_same_revision_keeps_the_copy_it_replaced() {
 
 /// Installs of the same package from several threads at once (each its own stage and apply)
 /// leave one complete install, complete rollback copies and nothing half built: the package lock
-/// serialises them.
+/// serializes them.
 #[cfg(unix)]
 #[test]
 fn concurrent_installs_of_one_package_leave_it_complete() {
@@ -1506,11 +1506,11 @@ fn installs_the_tracing_library_per_abi_from_a_local_archive() {
 /// resume) and one that hasn't started; steps reach the progress hook even when the SDK is quiet.
 #[cfg(unix)]
 #[test]
-fn a_cancelled_stage_stops_the_download_and_leaves_the_install_alone() {
+fn a_canceled_stage_stops_the_download_and_leaves_the_install_alone() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    if !have_tools("a_cancelled_stage_stops_the_download_and_leaves_the_install_alone", &["curl", "unzip", "sh"]) {
+    if !have_tools("a_canceled_stage_stops_the_download_and_leaves_the_install_alone", &["curl", "unzip", "sh"]) {
         return;
     }
     let work = scratch("cancel");
@@ -1523,7 +1523,7 @@ fn a_cancelled_stage_stops_the_download_and_leaves_the_install_alone() {
     let stop = Arc::new(AtomicBool::new(false));
     let (s, st) = (Arc::clone(&said), Arc::clone(&stop));
     sdk.hooks = Hooks {
-        cancelled: Some(Arc::new(move || st.load(Ordering::SeqCst))),
+        canceled: Some(Arc::new(move || st.load(Ordering::SeqCst))),
         progress: Some(Arc::new(move |m| s.lock().expect("lock").push(m.to_owned()))),
     };
     // A "curl" that outlives the test unless it is killed.
@@ -1533,19 +1533,19 @@ fn a_cancelled_stage_stops_the_download_and_leaves_the_install_alone() {
     sdk.curl = slow;
     let d = platform_tools(&work, "37.0.3");
     let flag = Arc::clone(&stop);
-    let canceller = std::thread::spawn(move || {
+    let canceler = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
         flag.store(true, Ordering::SeqCst);
     });
     let started = std::time::Instant::now();
-    assert!(matches!(sdk.stage(&d), Err(Error::Cancelled)));
+    assert!(matches!(sdk.stage(&d), Err(Error::Canceled)));
     assert!(started.elapsed() < Duration::from_secs(10), "the download was killed, not waited for");
-    canceller.join().expect("canceller");
+    canceler.join().expect("canceler");
     assert!(said.lock().expect("lock").iter().any(|m| m.starts_with("downloading ")), "{:?}", said.lock().expect("lock"));
     assert!(sdk.staged().is_empty());
     assert_eq!(adb_of(&sdk), "adb 36.0.0\n");
-    // Already cancelled: nothing starts.
-    assert!(matches!(sdk.stage(&d), Err(Error::Cancelled)));
+    // Already canceled: nothing starts.
+    assert!(matches!(sdk.stage(&d), Err(Error::Canceled)));
     let _ = std::fs::remove_dir_all(work);
 }
 

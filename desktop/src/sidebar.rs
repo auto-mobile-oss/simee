@@ -303,7 +303,7 @@ pub fn on_screen(s: &State) -> Option<PaneId> {
 }
 
 /// The pane whose data loads now: the one on screen. Nothing loads while the sidebar is closed
-/// or the window is hidden or minimised (#718): a pane that goes is let go as when the sidebar
+/// or the window is hidden or minimized (#718): a pane that goes is let go as when the sidebar
 /// closes (Preferences releases its feed, Camera its previews), and comes back reloaded.
 pub fn loading(s: &State) -> Option<PaneId> {
     on_screen(s).filter(|_| s.visible)

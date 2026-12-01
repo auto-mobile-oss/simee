@@ -47,11 +47,11 @@ cargo test -p simee-camera lists_host_cameras -- --nocapture
 |---|---|
 | `webcam:<query>` | a host camera: its exact id, its exact name (any case), its index in the listing (`webcam:0`, or `webcam0` as the stock emulator says), or part of its name ignoring case, spaces and punctuation (`webcam:obs` finds "OBS Virtual Camera"). More than one match is an error listing them; none lists what exists. |
 | `<name>` | the same as `webcam:<name>` when the id has no `:` |
-| `pattern:testcard` | colour bars, a marker that moves each frame, and text with the frame number, size, rate and wall-clock time (UTC). A strip of 32 black and white cells across the top carries the frame number for machines: `synth::testcard_seq` reads it back, also from a scaled frame, so a consumer can measure pacing and latency. |
+| `pattern:testcard` | color bars, a marker that moves each frame, and text with the frame number, size, rate and wall-clock time (UTC). A strip of 32 black and white cells across the top carries the frame number for machines: `synth::testcard_seq` reads it back, also from a scaled frame, so a consumer can measure pacing and latency. |
 | `qr:<text>` | a QR code of the text (error correction M), black on white with a 4-module quiet zone, as large as fits |
-| `text:<text>` | the text in white on dark grey, centred, wrapped at spaces, as large as fits (`\n` breaks lines) |
+| `text:<text>` | the text in white on dark gray, centered, wrapped at spaces, as large as fits (`\n` breaks lines) |
 | `image:<path>` | a PNG or JPEG still, filling the frame (aspect kept, overflow cropped) |
-| `solid:<colour>` | one colour: a name (`red`, `grey`, `orange`, …) or hex (`#336699`, `#369`) |
+| `solid:<color>` | one color: a name (`red`, `gray`, `orange`, …) or hex (`#336699`, `#369`) |
 | `video:<path>` | a movie file's first video track, looped at its own frame rate, upright (the track's rotation applied), filling the frame. macOS: anything AVFoundation decodes (H.264, HEVC, ProRes, Motion JPEG in `.mov`/`.mp4`/`.m4v`). Linux: H.264 (in a build with the `openh264` feature, which the catalog reports `video` as supported by; without it H.264 is refused at open, naming the feature), Motion JPEG and uncompressed RGB in `.mp4`/`.m4v`/`.mov`; another codec is refused at open, naming it. Frames up to 8192 px a side and 36 megapixels, as for `image:`. `Unsupported` on other hosts. |
 | `device:<udid or name>[:x,y,w,h]` | another simee device's live screen, optionally cropped to a region in that device's pixels: an AVD name, or a simulator's UDID, name or `booted` (macOS). [Below](#another-devices-screen). |
 | `feed:<socket>` | a camera feed's socket (absolute path): what emu reads another device's screen from, served by simee. Not for linking by hand: `camera_link` refuses it (link `device:`). |
@@ -94,7 +94,7 @@ or a document that A shows (pairing and login flows, two-device tests). `crates/
   the first subscriber's size scaled up). A simulator's through its framebuffer
   `IOSurface`'s frame callback, copied out when the surface's seed says it changed, at most at the
   camera's rate. Each subscriber size is then drawn in one pass: the region cropped, scaled to fill
-  the size (aspect kept, overflow cropped from both sides, nearest neighbour), swizzled to BGRA.
+  the size (aspect kept, overflow cropped from both sides, nearest neighbor), swizzled to BGRA.
 - **Pacing follows A:** a capture tick takes the frame A presented since the last tick, waiting up
   to one tick for it, so B gets A's frames as they come up to its own rate; while A's screen is
   still, its last frame repeats at B's rate (shared, not redrawn).
@@ -130,7 +130,7 @@ simee camera link <B> --back device:<A>:0,600,1080,1080    # just the code
 Frames are BGRA, top row first, tightly packed, or planar 4:2:0 (`Pixels::Yuv`: NV12 or I420
 with its matrix and range, from an NV12 or I420 webcam), behind an `Arc`: a frame fanned out to
 several consumers, and a still repeated every tick, is never copied. A planar frame is fitted to
-each subscriber's size as planes (nearest neighbour, each chroma sample from under its block's
+each subscriber's size as planes (nearest neighbor, each chroma sample from under its block's
 top-left pixel), and becomes BGRA only when a consumer calls `CameraFrame::bgra`: once per picture,
 shared by every holder. The Android camera HAL repacks a BT.601 limited-range planar frame into the
 guest's NV21, NV12, YV12 or YU12 without converting (`sim_core::yuv::from_planes`); its RGB32
@@ -165,7 +165,7 @@ then streams through 4 mmap buffers (`REQBUFS`, `QBUF`/`DQBUF` with `poll`, `STR
 
 - YUYV and MJPEG become BGRA when a subscriber asks for a frame; NV12 and I420 (`YU12`) are
   copied into tight planes and stay planar. YUV is taken as BT.601, limited range (the driver's
-  colourspace field isn't read, so an HD camera that sends BT.709 shows slightly off colours).
+  colorspace field isn't read, so an HD camera that sends BT.709 shows slightly off colors).
   Planar rows are read with the stride the driver reports (the Y plane's; I420's chroma rows are
   half of it). Of formats of equal size and rate, NV12 is preferred (it stays
   planar), then I420, YUYV and MJPEG. MJPEG frames that leave out the standard Huffman tables get them added.
@@ -228,7 +228,7 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   with, and the catalog (`camera_sources`) lists `video` as not supported on Linux, with a
   description saying what to build and that Motion JPEG and uncompressed movies still play:
   release builds leave the feature off, so a shipped binary doesn't offer `video:` for the
-  files people have (turning it on is a licence and size decision). HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
+  files people have (turning it on is a license and size decision). HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
   what plays: there is no pure-Rust decoder for them to build on, and a system library would make
   the build depend on the host. Decoding is software: there is no VA-API or other GPU path.
 - **Containers:** MP4, M4V and MOV. WebM, Matroska and AVI files are refused at open by name
@@ -247,8 +247,8 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   frame is the keyframe's and the player decodes the rest over its next ticks (its catch-up,
   120 frames a tick, with no second jump before it gets there), so a jump into a long group of
   pictures never stalls one capture tick. Motion JPEG and raw frames are read by position.
-- **Colour:** I420 is converted as BT.709 for pictures at least 1280 wide or 720 high and BT.601
-  below, limited range: the stream's own colour signalling isn't read.
+- **Color:** I420 is converted as BT.709 for pictures at least 1280 wide or 720 high and BT.601
+  below, limited range: the stream's own color signaling isn't read.
 - **Rotation and mirror:** the track's matrix (`tkhd`), as its nearest quarter turn and whether it
   mirrors (a negative determinant: a mirror of x, then the turn), is applied as the frame is
   copied out, so a front camera's mirrored recording plays as it was shot (macOS applies the

@@ -1033,7 +1033,7 @@ mod tests {
     }
 
     #[test]
-    fn windsurf_honours_xdg_and_updates_only_an_existing_legacy_file() {
+    fn windsurf_honors_xdg_and_updates_only_an_existing_legacy_file() {
         let mut h = host(Os::Linux);
         h.xdg_config_home = Some(PathBuf::from("/xdg"));
         assert_eq!(Client::Windsurf.config_path(Scope::User, &h).expect("ok"), PathBuf::from("/xdg/devin/mcp_config.json"));

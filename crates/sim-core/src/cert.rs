@@ -128,7 +128,7 @@ impl Cert {
     }
 
     /// The certificate as PEM, written afresh from its DER (64 columns): only base64 and the
-    /// armour lines, whatever text came with it.
+    /// armor lines, whatever text came with it.
     pub fn pem(&self) -> String {
         let b64 = base64::engine::general_purpose::STANDARD.encode(&self.der);
         let mut out = String::from("-----BEGIN CERTIFICATE-----\n");

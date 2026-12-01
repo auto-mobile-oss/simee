@@ -614,6 +614,18 @@ fn a_final_segment_that_fails_to_seal_ends_the_take_partial_with_the_error() {
 }
 
 #[test]
+fn a_take_stopped_before_its_first_segment_ends_its_span_at_the_stop_clock() {
+    let rig = Rig::new();
+    let id = id_of(&rig.start(json!({})));
+    let take = rig.rec.take(&id).expect("running");
+    wait_until("a unit", || take.progress().units > 0);
+    take.fail_seal.store(true, Ordering::SeqCst);
+    let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+    assert_eq!(m.state, State::Partial, "{:?}", m.warnings);
+    assert!(m.span.t1_ns > 0, "the span ends where the clock stopped: {:?}", m.span);
+}
+
+#[test]
 fn only_the_token_renews_the_lease_and_a_lapse_ends_the_take() {
     let rig = Rig::new();
     let started = rig.start(json!({"lease_s": 10}));

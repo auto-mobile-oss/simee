@@ -53,7 +53,7 @@ simee call network_clear '{"device":"…"}'
   (#182) it decrypts HTTPS with the host's simee CA and logs each request with its status, URL,
   headers and bodies, on iOS and Android: [api.md](api.md#https-inspection-network_inspect).
 - **Kernel shaping:** `scripts/pf-shape.sh` (needs sudo) adds pf/dummynet pipes for the shaper's
-  source-port range, for exact queueing and packet loss.
+  source-port range, for exact queuing and packet loss.
 
 Measured coverage and limits: [docs/research/network-shaping.md](research/network-shaping.md).
 

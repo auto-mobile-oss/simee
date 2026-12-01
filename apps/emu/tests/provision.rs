@@ -1,5 +1,5 @@
 //! `emu`'s provisioning end to end, offline: a `file://` mirror of the SDK repository
-//! (`SDK_TEST_BASE_URL`, as sdkmanager honours) with platform-tools and an Android TV image,
+//! (`SDK_TEST_BASE_URL`, as sdkmanager honors) with platform-tools and an Android TV image,
 //! provisioned into an empty SDK, made into an AVD and planned, as a user would on any host.
 
 use std::path::{Path, PathBuf};

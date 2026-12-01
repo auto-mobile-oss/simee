@@ -92,14 +92,14 @@ pub const SYNTHETIC: &[SyntheticKind] = &[
     SyntheticKind {
         prefix: "pattern",
         example: "pattern:testcard",
-        description: "colour bars, a moving marker, the frame number (also as a 32-bit strip) and the wall clock",
+        description: "color bars, a moving marker, the frame number (also as a 32-bit strip) and the wall clock",
         supported: true,
     },
     SyntheticKind { prefix: "qr", example: "qr:hello", description: "a QR code of the text", supported: true },
-    SyntheticKind { prefix: "text", example: "text:Hello", description: "the text, centred and wrapped", supported: true },
+    SyntheticKind { prefix: "text", example: "text:Hello", description: "the text, centered and wrapped", supported: true },
     SyntheticKind { prefix: "image", example: "image:/path/to/photo.jpg", description: "a PNG or JPEG still", supported: true },
     SyntheticKind { prefix: "video", example: "video:/path/to/clip.mp4", description: VIDEO_DESCRIPTION, supported: VIDEO_SUPPORTED },
-    SyntheticKind { prefix: "solid", example: "solid:#336699", description: "one colour (name or hex)", supported: true },
+    SyntheticKind { prefix: "solid", example: "solid:#336699", description: "one color (name or hex)", supported: true },
 ];
 
 /// The host's cameras, real and virtual, in the host's order. Listing never needs the camera

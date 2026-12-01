@@ -124,6 +124,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "q" | "track" => Str,
         "reverse" => Bool,
         "keep" => Bool,
+        // recording_attach (#1045): a perf record to take in, and the range it covers on the recording clock.
+        "record_id" => Str,
+        "t0_ns" | "t1_ns" => Int,
         // recording_export (#1069): `range` is {from_ns?, to_ns?}.
         "range" => Obj,
         "redact" => Bool,
@@ -232,7 +235,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "xcode" => Str,
         "runtimes" => Strings,
         "select" if method.starts_with("tooling_setup") => Bool,
-        // vision (#1134): head turns in degrees, moves in metres.
+        // vision (#1134): head turns in degrees, moves in meters.
         "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
         _ => return None,
     })
@@ -457,7 +460,7 @@ fn object(v: Value) -> Map<String, Value> {
 }
 
 /// Methods whose `x`/`y` (and `x1`…`to_y`) are the device's pixels, the space `screen` reports.
-/// (`touchpad` takes touchpad units; `xr` turns and moves in radians and metres.)
+/// (`touchpad` takes touchpad units; `xr` turns and moves in radians and meters.)
 const IN_PIXELS: &[&str] = &["tap", "swipe", "touch", "stylus", "pointer", "vision"];
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
@@ -517,6 +520,11 @@ fn property(method: &str, param: &Param) -> Value {
         }
     }
     let mut notes = Vec::new();
+    if method == "type" && param.name == "text" {
+        // A longer text is refused (#1420); a number in the schema lets a client check first.
+        prop.insert("maxLength".into(), sim_core::paste::MAX_TYPE_CHARS.into());
+        notes.push(format!("at most {} characters per call; send longer text in several calls", sim_core::paste::MAX_TYPE_CHARS));
+    }
     if param.name == "device" {
         notes.push("UDID, name or `booted`".to_owned());
     }
@@ -542,6 +550,13 @@ mod tests {
 
     fn schema(method: &str) -> Value {
         input_schema(method).unwrap_or_else(|| panic!("{method} is a method"))
+    }
+
+    #[test]
+    fn type_text_says_its_cap() {
+        let text = &schema("type")["properties"]["text"];
+        assert_eq!(text["maxLength"], 5000);
+        assert!(text["description"].as_str().expect("description").contains("5000 characters"));
     }
 
     #[test]

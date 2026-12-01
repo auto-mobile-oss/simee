@@ -268,7 +268,7 @@ impl Form {
 /// Why the iOS Foldable tile is disabled when the host has the iPhone Duo but no runtime for it.
 const NEEDS_DUO_RUNTIME: &str = "Needs an iOS 27.1+ runtime with the iPhone Duo.";
 
-/// A reason as a sentence: capitalised, with a full stop.
+/// A reason as a sentence: capitalized, with a full stop.
 fn sentence(s: &str) -> String {
     let mut c = s.chars();
     let out: String = c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect());
@@ -1662,7 +1662,7 @@ mod tests {
         assert!(form(&rt).error.is_none());
     }
 
-    /// #627: cancelling while Creating… and opening the window again keeps the create: its result
+    /// #627: canceling while Creating… and opening the window again keeps the create: its result
     /// is reported and rescanned, a refusal is reported, and the new window can't start another.
     #[test]
     fn a_reopened_window_keeps_its_create() {

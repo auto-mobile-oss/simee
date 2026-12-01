@@ -79,7 +79,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
 }
 
-/// A toolbar button: an icon (labelled for accessibility), with visible text only for the primary
+/// A toolbar button: an icon (labeled for accessibility), with visible text only for the primary
 /// action, which also gets the accent fill.
 fn button(key: &str, glyph: &'static Icon, label: &str, action: Action, primary: bool, t: Theme) -> El {
     let b = crate::debug::icon_button(key, glyph, label, primary || key == "refresh-button", t, move |s: &mut State| {
@@ -484,7 +484,7 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
     let popped = s.popouts.is_open(&d.udid).then(|| crate::popout::row_mark(&d.udid, t));
     let mut badge = platform_badge(d, t).key(row_key("device-platform", &d.udid));
     if selected {
-        // The secondary colour is too faint on the tint.
+        // The secondary color is too faint on the tint.
         badge = badge.color(t.text);
     }
     // The bar's slot is there on every row, so names line up whichever is selected.
@@ -545,14 +545,14 @@ pub fn row_key(part: &str, udid: &str) -> String {
 
 /// How the selected device's row is drawn.
 pub struct Selection {
-    /// The row: the sidebar tinted toward the accent, under the primary text colour.
+    /// The row: the sidebar tinted toward the accent, under the primary text color.
     pub fill: Color,
     /// A bar at the row's leading edge in the accent, which stands out from the sidebar on its
     /// own (the tint alone would be too faint at 3:1 without washing out the text).
     pub bar: Color,
 }
 
-/// The selected row's colours for theme `t` (`dark` or light). The text on the tint and the bar
+/// The selected row's colors for theme `t` (`dark` or light). The text on the tint and the bar
 /// against the sidebar meet WCAG's 4.5:1 and 3:1 in both (a test checks).
 pub fn selection(t: Theme, dark: bool) -> Selection {
     let accent = tok::accent(0, dark);
@@ -568,7 +568,7 @@ pub fn platform_badge(d: &DeviceInfo, t: Theme) -> El {
 pub use sim_core::runtime_label::runtime_label;
 
 /// The stage (#607): from the window's top edge, its toolbar floating in its top area (with a
-/// closed pane's toggle docked at either end, [`crate::panes::stage_bar`]), and the device centred
+/// closed pane's toggle docked at either end, [`crate::panes::stage_bar`]), and the device centered
 /// in the space below it, so the toolbar never covers it.
 fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32) -> El {
     let mut controls = row().key("controls").gap(8.0).center_y().on_layout(|s: &mut State, r: [f32; 4]| s.panes.toolbar_w = r[2].floor());
@@ -744,7 +744,7 @@ pub fn screen(s: &State) -> El {
     let ((w, h), turn) = s.screen_view();
     let ratio = w as f32 / h.max(1) as f32;
     // Under the 3D view the flat screen is only the scene's texture: square, so its corners hold
-    // no stage colour for the body's rounded screen to show.
+    // no stage color for the body's rounded screen to show.
     let scene = crate::scene::active(s).is_some();
     let corners = if scene { 0.0 } else { screen_radius(s.shape, 10_000.0) };
     let device = el().key("device-screen").aspect_fit(ratio).radius(corners);
@@ -801,7 +801,7 @@ pub fn screen(s: &State) -> El {
         .on_key(device_key);
     // The dev overlays (#190): inert layers over the screen, nothing when they're off.
     let device = crate::overlays::layer(device, s);
-    // An image or a movie dropped on the screen links the back camera (`camera_tool`).
+    // An image or a movie dropped on the screen links the selected target (`camera_tool`).
     let device = crate::camera_tool::on_device(device, &s.debug.camera, s.dark);
     let stage = col().w_full().grow(1.0).min_h(0.0).center();
     let bezel = s.selected_info().and_then(crate::controls::bezel).is_some();
@@ -841,7 +841,7 @@ pub fn screen(s: &State) -> El {
             // padding doesn't leave it wider than the head unit needs (`scene::margins`).
             true => {
                 let inner = row().key("device-pair").h_full().grow(1.0).min_w(0.0);
-                // The screen is centred in what the margin leaves, as it is with no head unit.
+                // The screen is centered in what the margin leaves, as it is with no head unit.
                 let device = row().key("device-box").h_full().grow(1.0).min_w(0.0).center().child(device);
                 let right = across("margin-right", crate::scene::inner_right(reach[1]));
                 room.child(across("margin-left", ml)).child(inner.child(device).child(right_margin(s, right)))
@@ -891,7 +891,7 @@ fn right_margin(s: &State, margin: El) -> El {
 /// `pixels` as a turned device's panel lies, drawn turned clockwise by `turn` to fill `device`,
 /// whose box has the upright screen's shape (`ratio`, width over height): Rune turns it as it
 /// draws (on the GPU), so no frame is turned on the CPU. The picture is sized as fractions of
-/// the box (sideways, its width is the box's height and its height the box's width), centred,
+/// the box (sideways, its width is the box's height and its height the box's width), centered,
 /// so it fills the box from the first frame and follows it as the window resizes. It takes no
 /// input: `device` keeps its upright box, so pointer positions in it are the upright screen's.
 pub fn turned(device: El, pixels: &rune::Pixels, turn: Rotation, ratio: f32, corners: f32) -> El {

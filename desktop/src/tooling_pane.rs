@@ -112,7 +112,7 @@ impl Worker {
                     shared.cancel.store(false, Ordering::SeqCst);
                     let (watch, progress) = (shared.clone(), shared.clone());
                     let hooks = CallHooks {
-                        cancelled: Box::new(move || watch.cancel.load(Ordering::SeqCst)),
+                        canceled: Box::new(move || watch.cancel.load(Ordering::SeqCst)),
                         progress: Box::new(move |p| {
                             if let Ok(mut slot) = progress.progress.lock() {
                                 *slot = Some(p.clone());
@@ -833,10 +833,10 @@ mod tests {
             "tooling_stage" => {
                 sim_api::call_step("staging", 0, 2, "platform-tools: downloading");
                 let until = Instant::now() + Duration::from_secs(10);
-                while !sim_api::call_cancelled() && Instant::now() < until {
+                while !sim_api::call_canceled() && Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                Ok(json!({"done": 0, "results": [{"id": "platform-tools", "status": "cancelled", "reason": "cancelled while staging"}]}))
+                Ok(json!({"done": 0, "results": [{"id": "platform-tools", "status": "canceled", "reason": "canceled while staging"}]}))
             }
             "tooling_cleanup" if params["dry_run"] == false => {
                 Ok(json!({"status": "replanned", "note": "the plan changed", "plan_token": "ffff", "candidates": []}))
@@ -999,7 +999,7 @@ mod tests {
         assert_eq!(CALLS.lock().expect("calls")[0].1["confirm"], json!(true), "the sheet's yes goes to the method");
         m.cancel();
         until(&mut m, false, |m| m.running.is_none() && !m.last.is_empty());
-        assert!(m.last[0].starts_with("cancelled platform-tools"), "{:?}", m.last);
+        assert!(m.last[0].starts_with("canceled platform-tools"), "{:?}", m.last);
     }
 
     #[test]

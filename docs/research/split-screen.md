@@ -15,7 +15,7 @@ interface the split canvas gives it.
 
 - **The stage's canvas holds a binary split tree of device panes.** Each split is horizontal or
   vertical and has a ratio, as in Rex (`rex split --split DIR --ratio PCT`) and iTerm2. One pane
-  is today's window, so nothing changes until you split. The pure tree (layout, neighbours,
+  is today's window, so nothing changes until you split. The pure tree (layout, neighbors,
   resize, swap, balance, serialization) goes in `sim_core::split`, with unit tests. The desktop
   draws it.
 - **Shortcuts follow the two terminals where they agree, and Rex where only Rex has a default:**
@@ -109,7 +109,7 @@ and so on). The owner's `~/.config/rex/init.lua` only rebinds ⌘⌫, ⌘← and
   Dividers drag.
 - **Settings:** "Autobalance splits" evenly resizes a tab's panes when one opens or closes, "keeping
   dividers you drag". "Focus follows mouse". "Fade inactive panes" (surfaces, content, both or
-  neither). "Highlight active pane edges", with a colour and an animation. A pane header shows
+  neither). "Highlight active pane edges", with a color and an animation. A pane header shows
   always, on hover or never. A trackpad spread zooms a pane and a pinch restores it.
 - **No broadcast.** Rex sends input to one block (`rex send -b`). There is no broadcast action.
 
@@ -128,7 +128,7 @@ directional splits, best fit, swap and float. iTerm2 adds divider keys, broadcas
 | Focus next / previous pane (layout order) | ⌘] / ⌘[ | both | Next Pane, Previous Pane |
 | Maximize / restore the focused pane | ⇧⌘Return | both | Maximize Pane (checked) |
 | Move the focused pane's divider | ⌃⌘← ⌃⌘→ ⌃⌘↑ ⌃⌘↓ | iTerm2 | Move Divider › … |
-| Swap the focused pane with its neighbour | ⌥⇧⌘← ⌥⇧⌘→ ⌥⇧⌘↑ ⌥⇧⌘↓ | Rex | Swap Pane › … |
+| Swap the focused pane with its neighbor | ⌥⇧⌘← ⌥⇧⌘→ ⌥⇧⌘↑ ⌥⇧⌘↓ | Rex | Swap Pane › … |
 | Balance (fit every screen at one height) | none; double-click a divider for that split | iTerm2's Arrange Evenly, Rex's Balance | Balance Panes |
 | Close the pane (the device keeps running) | ⌘W (the window's Close with one pane) | both | Close Pane |
 | Close other panes | ⌥⌘W | iTerm2 (all panes in tab) | Close Other Panes |
@@ -218,7 +218,7 @@ Node = Leaf(PaneId)
   leaf replaces its parent with the sibling. iTerm2's equal-split rows of three come from
   balancing, not from n-ary nodes.
 - **`sim_core::split`** holds it with no Rune: rects from a canvas rect and a divider width,
-  `neighbour(pane, direction)` (the pane whose rect overlaps the focused one's centre line
+  `neighbor(pane, direction)` (the pane whose rect overlaps the focused one's center line
   nearest in that direction, as `rex focus left` moves by position, with optional `--wrap`),
   `order()` for ⌘] and ⌘[ (left to right, top to bottom, as iTerm2's Next Pane is),
   `move_divider(pane, direction, step)` (the nearest ancestor split on that axis), `swap(a, b)`,
@@ -247,7 +247,7 @@ Node = Leaf(PaneId)
   a search, and "Boot…" for the rest. A boot from there goes through admission, as every boot does.
 - **Putting a device in a pane:**
   1. Drag a row from the device list onto a pane, or onto a pane's edge to split there. The drop
-     zones are a pane's centre (replace) and its four edge bands (split that way), drawn as a
+     zones are a pane's center (replace) and its four edge bands (split that way), drawn as a
      highlight while hovering, as iTerm2 and VS Code show where a dragged pane lands.
   2. The row's right-click menu and the device menu: Open In › Split Right / Split Down, beside
      today's New Window.
@@ -389,7 +389,7 @@ Estimates, to be measured before any number is published:
   (`set_visible` sends one). The request is re-sent when a pane's rect settles after a resize, not
   on every drag frame.
 - **Park what nobody sees:** panes hidden by a maximized pane, a pane under the minimum size, and
-  every pane while the window is hidden or minimised all get `set_visible(false)`. Rune's
+  every pane while the window is hidden or minimized all get `set_visible(false)`. Rune's
   `on_visible` (`rune/src/el/layout_watch.rs:195`, on screen means half showing) or the canvas's
   own layout says which.
 - **Unfocused panes at a lower rate:** emu takes an `fps <n>` line per client
@@ -443,9 +443,9 @@ window with real devices.
 
 | # | Title | Scope | Route |
 | --- | --- | --- | --- |
-| 1 | core: `sim_core::split`, a split tree of panes with layout, neighbours, resize, swap, balance and fitted size | Pure logic and serde, unit tests, no desktop change | cloud-ready, Sonnet |
+| 1 | core: `sim_core::split`, a split tree of panes with layout, neighbors, resize, swap, balance and fitted size | Pure logic and serde, unit tests, no desktop change | cloud-ready, Sonnet |
 | 2 | desktop: `keys::map` leaves ⌘-held Return and arrows to the window | The device stops getting ⇧⌘Return or ⌥⌘← as Return or an arrow. Tests | cloud-ready, Sonnet |
-| 3 | desktop: one `DevicePane` for the main window and pop-outs | Lift `popout::Popped` and merge `view::screen` with `popout::screen`, with no behaviour change. Scenes byte-identical | cloud-ready, Opus |
+| 3 | desktop: one `DevicePane` for the main window and pop-outs | Lift `popout::Popped` and merge `view::screen` with `popout::screen`, with no behavior change. Scenes byte-identical | cloud-ready, Opus |
 | 4 | desktop: split the canvas, with ⌘D, ⇧⌘D, ⇧⌘arrows, ⌘Return, focus keys, ⌘W, dividers and an empty pane | `canvas.rs` on issues 1–3. Focus as the selection, the pane header, the View › Split menu, palette entries. Scenes `split-2`, `split-4`, `split-mixed` (phone, tablet, watch) | cloud-ready, Opus |
 | 5 | desktop: maximize, swap, balance and close-others for split panes | ⇧⌘Return, ⌥⇧⌘arrows, ⌃⌘arrows, Balance, ⌥⌘W, and ⌘3 maximizing into the 3D view | cloud-ready, Sonnet |
 | 6 | desktop: put devices in panes from the list, the device menu and the palette, and Tile Booted Devices | Drop zones (app-side drag, R1 workaround), Open In › Split Right/Down, tiling up to the cap | cloud-ready, Opus |

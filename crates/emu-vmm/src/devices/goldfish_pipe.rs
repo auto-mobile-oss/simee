@@ -21,6 +21,7 @@ const REG_SIGNAL_BUFFER_COUNT: u64 = 12;
 const REG_OPEN_BUFFER_HIGH: u64 = 20;
 const REG_OPEN_BUFFER: u64 = 24;
 const REG_VERSION: u64 = 36;
+// Spelled as the kernel driver names it (PIPE_REG_GET_SIGNALLED).
 const REG_GET_SIGNALLED: u64 = 48;
 
 const DEVICE_VERSION: u32 = 2;
@@ -79,7 +80,7 @@ struct State {
     /// Opens so far, the high half of each pipe's `conn`.
     opens: u32,
     /// (pipe id, wake flags) waiting for GET_SIGNALLED.
-    signalled: VecDeque<(u32, u32)>,
+    signaled: VecDeque<(u32, u32)>,
     /// The level last driven on the line (it starts low): the controller hears changes only.
     level: bool,
 }
@@ -109,10 +110,10 @@ impl GoldfishPipe {
     }
 
     fn signal(&self, s: &mut State, id: u32, flags: u32) {
-        if let Some(e) = s.signalled.iter_mut().find(|(i, _)| *i == id) {
+        if let Some(e) = s.signaled.iter_mut().find(|(i, _)| *i == id) {
             e.1 |= flags;
         } else {
-            s.signalled.push_back((id, flags));
+            s.signaled.push_back((id, flags));
         }
         // Already up: the driver drains every signal before the line drops.
         if !s.level {
@@ -184,7 +185,7 @@ impl GoldfishPipe {
                 {
                     h.closed();
                 }
-                s.signalled.retain(|(i, _)| *i != id);
+                s.signaled.retain(|(i, _)| *i != id);
                 (0, 0)
             }
             CMD_POLL => match s.pipes.get(&id) {
@@ -364,9 +365,9 @@ impl MmioDevice for GoldfishPipe {
         let v = match offset {
             REG_VERSION => DEVICE_VERSION,
             REG_GET_SIGNALLED => {
-                let n = (s.signal_count as usize).min(s.signalled.len()).min(64);
+                let n = (s.signal_count as usize).min(s.signaled.len()).min(64);
                 for i in 0..n {
-                    if let Some((id, flags)) = s.signalled.pop_front() {
+                    if let Some((id, flags)) = s.signaled.pop_front() {
                         let at = s.signal_buffer + 8 * i as u64;
                         let mut b = [0u8; 8];
                         b[..4].copy_from_slice(&id.to_le_bytes());
@@ -374,7 +375,7 @@ impl MmioDevice for GoldfishPipe {
                         let _ = self.mem.write(at, &b);
                     }
                 }
-                if s.signalled.is_empty() && s.level {
+                if s.signaled.is_empty() && s.level {
                     s.level = false;
                     self.irq.set(false);
                 }

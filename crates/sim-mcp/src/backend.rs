@@ -174,7 +174,7 @@ pub mod fake {
         pub gates: Mutex<HashMap<String, std::sync::Arc<Gate>>>,
         /// What a method tells its caller it waits on (as admission does), before its gate.
         pub says: Mutex<HashMap<String, String>>,
-        /// Whether the caller had cancelled each call once its gate opened: (method, cancelled).
+        /// Whether the caller had canceled each call once its gate opened: (method, canceled).
         pub saw_cancel: Mutex<Vec<(String, bool)>>,
         /// Each call's method once it took its answer, under the answers' lock, so no later
         /// [`Fake::answer`] can be what that call returned.
@@ -234,7 +234,7 @@ pub mod fake {
             if let Some(gate) = gate {
                 gate.wait();
             }
-            self.saw_cancel.lock().expect("saw_cancel").push((method.to_owned(), sim_api::call_cancelled()));
+            self.saw_cancel.lock().expect("saw_cancel").push((method.to_owned(), sim_api::call_canceled()));
             let answers = self.answers.lock().expect("answers");
             self.answered.lock().expect("answered").push(method.to_owned());
             let by_param = params.as_object().and_then(|o| o.keys().find_map(|k| answers.get(&format!("{method}#{k}"))));

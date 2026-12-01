@@ -1,6 +1,6 @@
 //! The host's `ffmpeg`, which the recorder and player run as a subprocess (#1031, #1047).
 //!
-//! simee doesn't ship or download one: it uses the user's own install (their licence choice).
+//! simee doesn't ship or download one: it uses the user's own install (their license choice).
 //! [`locate`] finds it, an explicit `SIMEE_FFMPEG` path first, else `PATH` by [`crate::exe`]'s rules
 //! (so `ffmpeg.exe` on Windows); [`probe`] runs it, bounded by [`PROBE_TIMEOUT`], for its version and
 //! encoders and [`status`] caches what it learned per path until the file changes. A recording works without ffmpeg (its segments stay

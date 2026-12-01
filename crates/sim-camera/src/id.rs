@@ -1,5 +1,5 @@
 //! Source ids: `webcam:<id or part of the name>`, `pattern:testcard`, `qr:<text>`, `text:<text>`,
-//! `image:<path>`, `video:<path>`, `solid:<colour>`, `device:<udid or name>[:x,y,w,h]`, `feed:<socket>`. A string with no known prefix and no `:` is a
+//! `image:<path>`, `video:<path>`, `solid:<color>`, `device:<udid or name>[:x,y,w,h]`, `feed:<socket>`. A string with no known prefix and no `:` is a
 //! webcam name, so `obs` finds "OBS Virtual Camera".
 
 use std::fmt;
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use crate::catalog::HostCamera;
 use crate::device::DeviceSpec;
-use crate::draw::Colour;
+use crate::draw::Color;
 use crate::error::{Error, Result};
 
 /// The test patterns `pattern:` draws.
@@ -37,7 +37,7 @@ pub enum SourceSpec {
     Text(String),
     Image(PathBuf),
     Video(PathBuf),
-    /// The colour as written, so the id round-trips; parsed when the source opens (and checked
+    /// The color as written, so the id round-trips; parsed when the source opens (and checked
     /// when the id is parsed).
     Solid(String),
     /// Another device's screen, optionally cropped ([`crate::device`]).
@@ -90,8 +90,8 @@ impl SourceSpec {
                 SourceSpec::Video(PathBuf::from(rest))
             }
             "solid" => {
-                nonempty("a colour")?;
-                Colour::parse(rest)?;
+                nonempty("a color")?;
+                Color::parse(rest)?;
                 SourceSpec::Solid(rest.to_string())
             }
             "device" => SourceSpec::Device(DeviceSpec::parse(rest)?),
@@ -254,7 +254,7 @@ mod tests {
             ("pattern:zebra", "patterns: testcard"),
             ("qr:", "qr: needs the text to encode, as in qr:hello"),
             ("webcam:", "needs a camera id"),
-            ("solid:mauve", "unknown colour"),
+            ("solid:mauve", "unknown color"),
             ("image:", "PNG or JPEG"),
         ];
         for (id, want) in cases {

@@ -635,7 +635,7 @@ pub fn check_profile(name: &str, tag: &str) -> Result<()> {
     }
 }
 
-/// What `create_avd` writes. Defaults favour cheap, fast boots: a small screen boots markedly
+/// What `create_avd` writes. Defaults favor cheap, fast boots: a small screen boots markedly
 /// faster than a large one, and more than 2 GB of RAM makes cold boots slower, not faster.
 #[derive(Clone, Debug)]
 pub struct NewAvd {

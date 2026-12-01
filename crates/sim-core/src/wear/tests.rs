@@ -185,7 +185,7 @@ fn every_logcat_state_parses() {
         ("PAIRING", PairingProgress::Pairing),
         ("SUCCESS", PairingProgress::Success),
         ("FAILURE", PairingProgress::Failure),
-        ("CANCELLED", PairingProgress::Cancelled),
+        ("CANCELLED", PairingProgress::Canceled),
     ] {
         let got = parse_progress_line(&logcat(name)).expect(name);
         assert_eq!(got, want);
@@ -223,7 +223,7 @@ fn lines_without_a_marker_report_nothing() {
 }
 
 #[test]
-fn only_success_failure_and_cancelled_finish() {
+fn only_success_failure_and_canceled_finish() {
     let finished: Vec<bool> = ["STARTED", "CONSENT", "PAIRING", "SUCCESS", "FAILURE", "CANCELLED", "OTHER"]
         .into_iter()
         .map(|n| PairingProgress::parse(n).finished())
@@ -652,8 +652,8 @@ fn started_and_pairing_are_pending() {
 }
 
 #[test]
-fn failure_and_cancelled_are_broken_and_say_to_pair_again() {
-    for (progress, reason) in [(PairingProgress::Failure, "failure"), (PairingProgress::Cancelled, "cancelled")] {
+fn failure_and_canceled_are_broken_and_say_to_pair_again() {
+    for (progress, reason) in [(PairingProgress::Failure, "failure"), (PairingProgress::Canceled, "canceled")] {
         let p = Pair { progress: Some(progress), status: parsed("Local:[phone]"), ..Pair::up() };
         assert_state(&p, LinkState::Broken, Some(reason), Some("pair again"));
     }

@@ -9,7 +9,7 @@
 //! ([`crate::feed`]). Here a `device:` source opens to [`served_by_simee`]'s error.
 //!
 //! Each subscriber size is drawn in one pass from the device frame: the region cropped, the result
-//! scaled to fill the size (aspect kept, overflow cropped from both sides, nearest neighbour) and
+//! scaled to fill the size (aspect kept, overflow cropped from both sides, nearest neighbor) and
 //! swizzled to BGRA. Pacing follows the device: a capture tick takes a frame the device presented
 //! since the last one, waiting up to one tick for it, and repeats the last frame (shared, not
 //! redrawn) while the screen is still. A region the screen no longer covers (the device rotated)
@@ -444,7 +444,7 @@ fn black(width: u32, height: u32) -> Vec<u8> {
 
 /// Draws `window` of an RGBA picture into a `dst_w`x`dst_h` BGRA frame the way a camera fills
 /// its sensor: aspect kept, the whole frame covered, the overflow cropped equally from both sides
-/// (nearest neighbour), every pixel opaque.
+/// (nearest neighbor), every pixel opaque.
 pub fn crop_fill(src: &[u8], src_w: u32, src_h: u32, window: Region, dst_w: u32, dst_h: u32) -> Result<Vec<u8>> {
     let (sw, sh) = (src_w as usize, src_h as usize);
     if src.len() < sw * sh * 4

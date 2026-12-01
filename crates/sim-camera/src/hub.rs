@@ -155,7 +155,7 @@ impl Hub {
     pub fn events(&self) -> Result<Events> {
         let mut watch = lock(&self.inner.watch);
         if !watch.running {
-            // Watch first, then list: a change between the two is still signalled.
+            // Watch first, then list: a change between the two is still signaled.
             let signals = self.inner.hotplug.watch()?;
             let known = self.inner.hotplug.cameras()?;
             let weak = Arc::downgrade(&self.inner);
@@ -253,9 +253,9 @@ fn broadcast(inner: &Inner, event: &Event) {
 fn run_watch(hub: Weak<Inner>, mut signals: Box<dyn Signals>, mut known: Vec<HostCamera>) {
     let mut debounce = Debounce::new(QUIET, MAX_DELAY);
     loop {
-        let signalled = signals.wait(debounce.timeout(Instant::now(), IDLE));
+        let signaled = signals.wait(debounce.timeout(Instant::now(), IDLE));
         let Some(inner) = hub.upgrade() else { return };
-        match signalled {
+        match signaled {
             Ok(true) => debounce.signal(Instant::now()),
             Ok(false) => {}
             Err(e) => {

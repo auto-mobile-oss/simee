@@ -37,7 +37,7 @@ diff=$(
   python3 - "$tmp/ours.png" "$tmp/theirs.png" <<'PY'
 import subprocess, sys
 def raw(p):
-    # The colour bytes only (BGR per pixel, no row padding), whatever the BMP's layout: simee
+    # The color bytes only (BGR per pixel, no row padding), whatever the BMP's layout: simee
     # writes opaque screenshots as RGB PNGs (24 bpp BMP), simctl as RGBA (32 bpp).
     out = p + ".bmp"
     subprocess.run(["sips", "-s", "format", "bmp", p, "--out", out], capture_output=True, check=True)

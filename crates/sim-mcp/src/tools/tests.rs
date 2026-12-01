@@ -238,12 +238,12 @@ fn every_destructive_method_is_annotated_destructive() {
 }
 
 #[test]
-fn boot_manys_schema_declares_a_cancelled_result_for_every_era() {
+fn boot_manys_schema_declares_a_canceled_result_for_every_era() {
     for era in [Era::Modern, Era::Legacy] {
         let schema = output_schema("boot_many", era);
-        assert_eq!(schema["properties"]["cancelled"]["type"], "boolean", "{era:?}: {schema}");
+        assert_eq!(schema["properties"]["canceled"]["type"], "boolean", "{era:?}: {schema}");
         let required = schema["required"].as_array().cloned().unwrap_or_default();
-        assert!(!required.contains(&json!("cancelled")), "only a cancelled call has it ({era:?})");
+        assert!(!required.contains(&json!("canceled")), "only a canceled call has it ({era:?})");
     }
 }
 
@@ -291,7 +291,7 @@ fn every_tool_has_an_output_schema_its_results_fit() {
         ("vehicle", json!([{"property": "GEAR_SELECTION", "id": "0x11400400", "area_id": 0, "status": "available", "value": 4}])),
         ("boot", Value::Null),
         ("boot", json!({"device": "d", "boot_s": 1.0, "was_booted": false})),
-        ("boot", json!({"admission": admission(), "pacing": {"waited_s": 5.0, "timed_out": false, "cancelled": false, "steps": []}})),
+        ("boot", json!({"admission": admission(), "pacing": {"waited_s": 5.0, "timed_out": false, "canceled": false, "steps": []}})),
         ("boot", json!({"device": "d", "boot_s": 1.0, "was_booted": false, "admission": admission()})),
         (
             "create",
@@ -372,6 +372,20 @@ fn recording_frame_returns_its_frame_as_an_image_and_takes_no_host_path() {
     let out = result("recording_frame", Ok(shown), Era::Modern);
     assert_eq!(out["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
     assert_eq!(out["structuredContent"], json!({"width": 2, "height": 1, "t_ns": 5, "requested_t_ns": 7, "source": "webm"}));
+}
+
+#[test]
+fn recording_attach_takes_a_perf_record_and_no_host_path() {
+    let tools = all();
+    let attach = tool(&tools, "recording_attach");
+    assert_eq!(attach["inputSchema"]["properties"].get("path"), None);
+    assert!(attach["inputSchema"]["properties"].get("record_id").is_some());
+    assert!(!attach["description"].as_str().expect("description").contains("path?"));
+    let fake = Fake::default();
+    let err =
+        run_plain(&fake, "recording_attach", &json!({"id": "r", "kind": "x", "path": "/home/me/.ssh/id_ed25519"})).expect_err("refused");
+    assert!(err.contains("`path` isn't available through MCP"), "{err}");
+    assert!(fake.called("recording_attach").is_empty(), "never reaches the API");
 }
 
 #[test]
@@ -544,6 +558,7 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
         "recording",
         "recording_events",
         "recording_frame",
+        "recording_attach",
         "recording_export",
         "recording_delete",
     ];
@@ -740,7 +755,7 @@ fn a_cursor_works_for_the_client_it_was_given_to_and_nobody_else() {
     let pages = Pages::default();
     let first = run(&fake, &pages, "alice", "processes", &json!({"device": "d", "limit": 2})).expect("page 1");
     let cursor = first["next_cursor"].as_str().expect("cursor").to_owned();
-    // Not a counter a neighbour can step through: 32 hex digits, different every time.
+    // Not a counter a neighbor can step through: 32 hex digits, different every time.
     let id = cursor.split('.').next().expect("id");
     assert!(id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()), "{cursor}");
     let again = run(&fake, &pages, "alice", "processes", &json!({"device": "d", "limit": 2})).expect("again");

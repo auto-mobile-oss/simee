@@ -1,4 +1,4 @@
-//! Device, runtime and device-type models, labelled with the platform that runs them.
+//! Device, runtime and device-type models, labeled with the platform that runs them.
 
 use serde::{Deserialize, Serialize};
 
@@ -115,28 +115,68 @@ pub struct RuntimeInfo {
     pub platform: Platform,
 }
 
-/// Whether `runtime` names one of `runtimes`, by identifier or name (ignoring case): the match
-/// `create` makes.
+/// Whether `runtime` names one of the usable `runtimes`, by identifier or name (ignoring case):
+/// the match `create` makes. A runtime the host lists as unavailable doesn't count.
 pub fn runtime_installed(runtimes: &[RuntimeInfo], runtime: &str) -> bool {
-    runtimes.iter().any(|r| r.identifier.eq_ignore_ascii_case(runtime) || r.name.eq_ignore_ascii_case(runtime))
+    runtimes.iter().any(|r| r.available && runtime_is(r, runtime))
 }
 
-/// The error for a runtime that isn't installed (`create` with `watchOS 26.0`): it names the
-/// runtime, lists the installed ones of the same OS (the leading word, `watchOS`) or all of them
-/// when none shares it, and says where runtimes come from.
+fn runtime_is(r: &RuntimeInfo, runtime: &str) -> bool {
+    r.identifier.eq_ignore_ascii_case(runtime) || r.name.eq_ignore_ascii_case(runtime)
+}
+
+/// The OS a runtime reference names, lowercased: the leading word of `watchOS 26.0`, or the word
+/// before the version in an identifier (`com.apple.CoreSimulator.SimRuntime.watchOS-26-0`).
+fn runtime_family(runtime: &str) -> String {
+    let tail = runtime.rsplit('.').next().unwrap_or(runtime);
+    // An identifier's tail is `watchOS-26-0`; a name with a version (`watchOS 26.0`) has dots too,
+    // so only a reference with no space is cut at its last dot.
+    let word = if runtime.contains(char::is_whitespace) { runtime } else { tail };
+    crate::form_factor::apple_os_alias(word.split(|c: char| c.is_whitespace() || c == '-').next().unwrap_or(""))
+}
+
+/// The device types of `types` that `runtime` (an identifier) can run: those whose form factor
+/// fits its OS (an iOS runtime runs iPhone, iPad and the Duo; not Apple TV, Watch or Vision Pro).
+/// A type of an unknown family fits no runtime.
+pub fn device_types_for_runtime<'a>(types: &'a [DeviceTypeInfo], runtime: &str) -> Vec<&'a DeviceTypeInfo> {
+    types.iter().filter(|t| t.form_factor.is_some_and(|f| crate::form_factor::runtime_fits(Platform::Ios, f, runtime))).collect()
+}
+
+/// The error for a runtime that isn't usable (`create` with `watchOS 26.0`): it names the
+/// runtime, lists the usable ones of the same OS (`watchOS`, from a name or an identifier) or all
+/// of them when none shares it, marks the unavailable ones of that OS and says where runtimes
+/// come from.
 pub fn runtime_not_installed(runtimes: &[RuntimeInfo], runtime: &str) -> String {
-    let family = runtime.split(|c: char| c.is_whitespace() || c == '-').next().unwrap_or("").to_ascii_lowercase();
+    let family = runtime_family(runtime);
+    let of_family = |r: &&RuntimeInfo| !family.is_empty() && r.name.to_ascii_lowercase().starts_with(&family);
     let usable: Vec<&RuntimeInfo> = runtimes.iter().filter(|r| r.available).collect();
-    let same: Vec<&RuntimeInfo> =
-        usable.iter().copied().filter(|r| !family.is_empty() && r.name.to_ascii_lowercase().starts_with(&family)).collect();
+    let same: Vec<&RuntimeInfo> = usable.iter().copied().filter(of_family).collect();
     let (shown, scope) = if same.is_empty() { (usable, "installed runtimes") } else { (same, "installed runtimes for that platform") };
-    let list = if shown.is_empty() {
-        "none".to_owned()
-    } else {
-        shown.iter().map(|r| format!("{} ({})", r.name, r.identifier)).collect::<Vec<_>>().join(", ")
-    };
+    let mut items: Vec<String> = shown.iter().map(|r| format!("{} ({})", r.name, r.identifier)).collect();
+    items.extend(
+        runtimes
+            .iter()
+            .filter(|r| !r.available)
+            .filter(of_family)
+            .map(|r| format!("{} ({}) [unavailable: this Xcode or macOS can't run it; a newer Xcode may]", r.name, r.identifier)),
+    );
+    let list = if items.is_empty() { "none".to_owned() } else { items.join(", ") };
+    let why =
+        if runtimes.iter().any(|r| !r.available && runtime_is(r, runtime)) { "is installed but unavailable" } else { "isn't installed" };
     format!(
-        "the runtime `{runtime}` isn't installed; {scope}: {list}. `simee runtimes` lists them; `simee tooling setup` or Xcode's Settings > Components downloads one"
+        "the runtime `{runtime}` {why}; {scope}: {list}. `simee runtimes` lists them; `simee tooling setup` or Xcode's Settings > Components downloads one"
+    )
+}
+
+/// The error for a device type `create` can't use on a runtime: names it and lists the types
+/// that are available (`offered`, the runtime's own list, or every known type).
+pub fn device_type_unavailable(offered: &[DeviceTypeInfo], device_type: &str, runtime: &str) -> String {
+    let mut names: Vec<&str> = offered.iter().map(|t| t.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let list = if names.is_empty() { "none".to_owned() } else { names.join(", ") };
+    format!(
+        "the device type `{device_type}` isn't available for {runtime}; available device types: {list}. `simee device_types` lists them"
     )
 }
 
@@ -391,11 +431,84 @@ mod tests {
             rt("watchOS 10.0", "com.apple.CoreSimulator.SimRuntime.watchOS-10-0", false),
         ];
         assert!(runtime_installed(&all, "WATCHOS 11.0") && runtime_installed(&all, "com.apple.CoreSimulator.SimRuntime.iOS-26-0"));
-        assert!(!runtime_installed(&all, "watchOS 26.0"));
+        assert!(!runtime_installed(&all, "watchOS 26.0") && !runtime_installed(&all, "watchOS 10.0"));
         let e = runtime_not_installed(&all, "watchOS 26.0");
         assert!(e.starts_with("the runtime `watchOS 26.0` isn't installed; installed runtimes for that platform: watchOS 11.0"), "{e}");
-        assert!(!e.contains("iOS 26.0") && !e.contains("watchOS 10.0"), "{e}");
+        assert!(!e.contains("iOS 26.0"), "{e}");
+        assert!(e.contains("watchOS 10.0 (com.apple.CoreSimulator.SimRuntime.watchOS-10-0) [unavailable:"), "{e}");
         assert!(e.contains("simee tooling setup"), "{e}");
+    }
+
+    #[test]
+    fn an_identifier_keeps_the_platform_filter() {
+        let all = [
+            rt("iOS 26.0", "com.apple.CoreSimulator.SimRuntime.iOS-26-0", true),
+            rt("watchOS 11.0", "com.apple.CoreSimulator.SimRuntime.watchOS-11-0", true),
+        ];
+        let e = runtime_not_installed(&all, "com.apple.CoreSimulator.SimRuntime.watchOS-26-0");
+        assert!(e.contains("for that platform: watchOS 11.0") && !e.contains("iOS 26.0"), "{e}");
+        assert_eq!(runtime_family("watchOS 26.0"), "watchos");
+        assert_eq!(runtime_family("tvOS-26"), "tvos");
+        let vision = [rt("visionOS 26.0", "com.apple.CoreSimulator.SimRuntime.xrOS-26-0", true), rt("iOS 26.0", "id.ios", true)];
+        let e = runtime_not_installed(&vision, "com.apple.CoreSimulator.SimRuntime.xrOS-26-5");
+        assert!(e.contains("for that platform: visionOS 26.0") && !e.contains("iOS 26.0 (id.ios)"), "{e}");
+    }
+
+    #[test]
+    fn an_unavailable_runtime_is_said_to_be_unavailable() {
+        let all = [rt("watchOS 10.0", "id.watch10", false), rt("iOS 26.0", "id.ios", true)];
+        assert!(!runtime_installed(&all, "watchOS 10.0"));
+        let e = runtime_not_installed(&all, "watchOS 10.0");
+        assert!(e.contains("is installed but unavailable") && e.contains("watchOS 10.0 (id.watch10) [unavailable:"), "{e}");
+        assert!(e.contains("installed runtimes: iOS 26.0 (id.ios), watchOS 10.0"), "{e}");
+    }
+
+    #[test]
+    fn a_runtime_runs_only_its_own_families_device_types() {
+        let t = |n: &str, f: Option<FormFactor>| DeviceTypeInfo {
+            identifier: format!("id.{n}"),
+            name: n.into(),
+            model: String::new(),
+            product_family: String::new(),
+            screen_width: 0.0,
+            screen_height: 0.0,
+            screen_scale: 0.0,
+            platform: Platform::Ios,
+            form_factor: f,
+        };
+        let all = [
+            t("iPhone 17", Some(FormFactor::Phone)),
+            t("iPad Pro", Some(FormFactor::Tablet)),
+            t("Apple TV", Some(FormFactor::Tv)),
+            t("Apple Watch", Some(FormFactor::Watch)),
+            t("Apple Vision Pro", Some(FormFactor::Vision)),
+            t("Mystery", None),
+        ];
+        let names = |rt: &str| device_types_for_runtime(&all, rt).iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("com.apple.CoreSimulator.SimRuntime.iOS-26-5"), ["iPhone 17", "iPad Pro"]);
+        assert_eq!(names("com.apple.CoreSimulator.SimRuntime.tvOS-26-0"), ["Apple TV"]);
+        assert_eq!(names("com.apple.CoreSimulator.SimRuntime.xrOS-26-0"), ["Apple Vision Pro"]);
+    }
+
+    #[test]
+    fn an_unknown_device_type_lists_the_available_ones() {
+        let t = |n: &str| DeviceTypeInfo {
+            identifier: format!("id.{n}"),
+            name: n.into(),
+            model: String::new(),
+            product_family: String::new(),
+            screen_width: 0.0,
+            screen_height: 0.0,
+            screen_scale: 0.0,
+            platform: Platform::Ios,
+            form_factor: None,
+        };
+        let e = device_type_unavailable(&[t("iPhone 17"), t("iPad Pro"), t("iPhone 17")], "iPhone 99", "iOS 26.0");
+        assert_eq!(
+            e,
+            "the device type `iPhone 99` isn't available for iOS 26.0; available device types: iPad Pro, iPhone 17. `simee device_types` lists them"
+        );
+        assert!(device_type_unavailable(&[], "x", "iOS 1").contains("types: none."));
     }
 
     #[test]

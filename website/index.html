@@ -9,11 +9,11 @@
     <script>
       // The reader's theme (src/theme.rs keeps the same key) before anything paints: on <html
       // data-theme>, which the CSS below and Rune's first frame (theme::load) read, and on the
-      // browser's toolbar colour. scripts/build.sh checks every page carries this, first in <head>.
+      // browser's toolbar color. scripts/build.sh checks every page carries this, first in <head>.
       try { const t = localStorage.getItem("simee-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t } catch {}
       {
         const root = document.documentElement
-        // The toolbar's colour: the chosen theme's, or the system's (each meta's own media).
+        // The toolbar's color: the chosen theme's, or the system's (each meta's own media).
         const tint = () => {
           const t = root.dataset.theme
           for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
@@ -24,7 +24,7 @@
         tint()
         // Either toggle (this page's or Rune's, theme::store) changes data-theme: retint.
         new MutationObserver(tint).observe(root, { attributes: true, attributeFilter: ["data-theme"] })
-        // The static page's theme toggle (the running head's "Theme: …" button), labelled as
+        // The static page's theme toggle (the running head's "Theme: …" button), labeled as
         // soon as the parser adds it, before it paints: the export carries System's label.
         // Rune's own toggle takes over once Rune draws the page.
         const order = ["system", "light", "dark"]
@@ -91,7 +91,7 @@
       }
       html { background: #fff; color: #222; font: 400 17px/26px var(--rune-sans); text-size-adjust: 100%; color-scheme: light; }
       /* Dark: the static page is the light export, inverted (white becomes Rune's black page);
-         pictures and the gem are turned back so they keep their colours. Rune then draws the
+         pictures and the gem are turned back so they keep their colors. Rune then draws the
          dark theme itself. Twice: for a reader who chose dark, and for the system's dark. */
       :root[data-theme="dark"] { background: #000; color-scheme: dark; }
       :root[data-theme="dark"] [data-rune-static] { filter: invert(1) hue-rotate(180deg); }

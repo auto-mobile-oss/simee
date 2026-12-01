@@ -3,7 +3,7 @@
 //! - `Persistent`: a raw file the guest reads and writes in place. Sparse on APFS, so an empty
 //!   10 GiB userdata costs nothing until written, and guest discards punch holes back into it.
 //! - `Ephemeral`: a read-only base (a system image in the SDK) with guest writes kept in
-//!   memory for the life of the process — the stock emulator's behaviour for system and vendor
+//!   memory for the life of the process — the stock emulator's behavior for system and vendor
 //!   images unless `-writable-system` is given.
 use sim_core::hostfs::FileExt;
 use std::collections::BTreeMap;

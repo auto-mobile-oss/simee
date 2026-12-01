@@ -1,5 +1,5 @@
 //! Shutting down (#388) through the protocol: once the drain begins a tool call is answered
-//! `cancelled: server shutting down` and not run, the calls in flight are waited for (their answers
+//! `canceled: server shutting down` and not run, the calls in flight are waited for (their answers
 //! are sent before the drain is done) and a question waiting for the user is dropped. Nothing here
 //! waits on a clock: each step waits for the state it needs, with a deadline for a hang.
 
@@ -39,14 +39,14 @@ fn finishing(drain: &Arc<Drain>, limit: Duration) -> std::thread::JoinHandle<boo
 }
 
 #[test]
-fn a_call_made_while_draining_is_answered_cancelled_and_not_run() {
+fn a_call_made_while_draining_is_answered_canceled_and_not_run() {
     let (rig, drain) = rig();
     assert!(drain.finish(Duration::ZERO), "nothing in flight");
     for tasks in [false, true] {
         let id = rig.send_modern("tools/call", json!({"name": "tap", "arguments": {"device": "phone", "x": 1, "y": 2}}), tasks);
         let result = rig.response(id)["result"].clone();
         assert_eq!(result["isError"], true, "{result}");
-        assert!(text(&result).contains("cancelled: server shutting down"), "{result}");
+        assert!(text(&result).contains("canceled: server shutting down"), "{result}");
     }
     assert!(rig.fake.called("tap").is_empty(), "the device never saw it");
     // What isn't a tool call (a listing, a resource) is still answered, until the process exits.
@@ -54,7 +54,7 @@ fn a_call_made_while_draining_is_answered_cancelled_and_not_run() {
 }
 
 #[test]
-fn the_drain_waits_for_a_call_in_flight_and_the_call_is_answered_not_cancelled() {
+fn the_drain_waits_for_a_call_in_flight_and_the_call_is_answered_not_canceled() {
     let (rig, drain) = rig();
     let gate = rig.fake.gate("tap");
     let id = rig.send_modern("tools/call", json!({"name": "tap", "arguments": {"device": "phone", "x": 1, "y": 2}}), false);
@@ -66,11 +66,11 @@ fn the_drain_waits_for_a_call_in_flight_and_the_call_is_answered_not_cancelled()
     // (That the reply is sent before the wait ends is `simee mcp`'s own test: its client reads the
     // reply, then sees the exit.)
     let reply = rig.response(id);
-    assert_ne!(reply["result"]["isError"], true, "a call that finished is not cancelled: {reply}");
+    assert_ne!(reply["result"]["isError"], true, "a call that finished is not canceled: {reply}");
 }
 
 #[test]
-fn a_call_that_ends_in_error_after_the_drain_began_says_the_shutdown_cancelled_it() {
+fn a_call_that_ends_in_error_after_the_drain_began_says_the_shutdown_canceled_it() {
     let (rig, drain) = rig();
     rig.fake.answer("tap", Err("the device went away".into()));
     let gate = rig.fake.gate("tap");
@@ -80,7 +80,7 @@ fn a_call_that_ends_in_error_after_the_drain_began_says_the_shutdown_cancelled_i
     gate.release();
     assert!(waiting.join().expect("joins"));
     let result = rig.response(id)["result"].clone();
-    assert!(text(&result).contains("cancelled: server shutting down (the device went away)"), "{result}");
+    assert!(text(&result).contains("canceled: server shutting down (the device went away)"), "{result}");
 }
 
 #[test]
@@ -123,6 +123,6 @@ fn a_question_waiting_for_the_users_answer_is_dropped_when_the_drain_begins() {
     let refused = rig.response(id)["result"].clone();
     assert!(waiting.join().expect("joins"), "the question ended, so the call did");
     assert_eq!(refused["isError"], true);
-    assert!(text(&refused).contains("cancelled: server shutting down"), "{refused}");
+    assert!(text(&refused).contains("canceled: server shutting down"), "{refused}");
     assert!(rig.fake.called("erase").is_empty(), "nothing was erased");
 }

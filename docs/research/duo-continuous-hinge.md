@@ -99,7 +99,7 @@ progressing over consecutive frames throughout each sweep.
 **Holding an angle.** SpringBoard settles a fold whose hinge stalls, as on the real device ("Marking
 stuck transition as needing autocompletion"). The threshold falls as the hinge opens: 0.58 s at
 30.8°, 0.52 s at 61.7°, 0.47 s at 92.6° and 0.19 s at 154.4°. A sweep from rest to 30°, 60° or
-90° and held there was cancelled back to the outer screen. The angle is still reported ("DCMPose:
+90° and held there was canceled back to the outer screen. The angle is still reported ("DCMPose:
 92.6° … closed"), and the swap point moves with where the hinge started (`closed: 0.00→0.64
 Active` from 61.7°). So intermediate fold visuals exist while the hinge moves, not at rest; a held
 mid angle is a posture with one screen in use. The mechanical angle SpringBoard reports sits a
@@ -122,7 +122,7 @@ between values outlast the interpolation, so the hinge moves in steps (37.5° ea
 also fits.
 
 One oddity: at the end of the 120→0° sweep, SpringBoard went fullyClosed, briefly reopened to
-9.3° and cancelled back to closed within 0.3 s. It didn't recur in the other closing sweeps.
+9.3° and canceled back to closed within 0.3 s. It didn't recur in the other closing sweeps.
 
 ## API shape
 

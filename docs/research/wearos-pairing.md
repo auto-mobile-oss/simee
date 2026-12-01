@@ -88,7 +88,7 @@ From `DevicesConnectionStep.kt`, `WearPairingManager.createPairedDeviceBridge` a
   phone's forward carries it to the phone's `adbd`, which connects to `localhost:5601` inside the
   phone, where the companion app listens. The Data Layer's own traffic then runs over that one
   stream. The older manual recipe for a physical phone was one forward of the host's port 5601 to the
-  phone (`adb -d forward tcp:5601 tcp:5601`), with the watch emulator dialling the host's 5601;
+  phone (`adb -d forward tcp:5601 tcp:5601`), with the watch emulator dialing the host's 5601;
   the assistant's reverse replaced the host hop on the watch's side. (The recipe is from
   third-party write-ups and the Android docs' older text; not checked against a running emulator.)
 - **There is no Bluetooth link.** Nothing in the assistant touches a Bluetooth controller. The
@@ -277,7 +277,7 @@ Each is a device check for after the implementation lands, on a Mac with the Pla
 4. What exactly does `CONSENT` show, and can `tap` finish it? Does pairing copy the account to the
    watch?
 5. Does the pair survive a reboot of each device with only the bridge rebuilt (as Studio's
-   behaviour implies), and a restart of the adb server?
+   behavior implies), and a restart of the adb server?
 6. Does a Data Layer message cross, and through the forwarded socket rather than the cloud?
    Check with `dumpsys activity service WearableService` on both while the phone has no network.
 7. How long do pairing, and the bridge's rebuild after a boot, take? Put the numbers in

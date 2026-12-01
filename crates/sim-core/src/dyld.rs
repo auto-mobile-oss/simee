@@ -1,7 +1,7 @@
 //! A simulator launchd's `DYLD_INSERT_LIBRARIES`: one `:`-separated list that several features
 //! share (the network shaper, the camera shim, the CarPlayApp shim, #1060).
 //!
-//! Each feature owns its own entries, which it recognises by file name, and changes only those:
+//! Each feature owns its own entries, which it recognizes by file name, and changes only those:
 //! adding one keeps every other library where it is, and so does taking one out. Nothing replaces
 //! the whole value.
 

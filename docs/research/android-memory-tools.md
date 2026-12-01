@@ -10,7 +10,7 @@ Issue [#415](https://github.com/kaeawc/simee/issues/415), part of the Android/iO
 - Written 2026-11-28 from the sources linked below and from simee's own code (`crates/sim-api/src/memtools.rs`,
   `crates/sim-android/src/procs.rs`). **No emulator or `adb` was available while writing.** Nothing here
   was run on a device, so there are no measured timings or output sizes: every number is from a
-  cited source, and every behaviour the sources don't settle is listed under
+  cited source, and every behavior the sources don't settle is listed under
   [What needs a device](#what-needs-a-device).
 - Each claim is tagged **[sourced]** (stated by the linked document or source file) or **[inferred]**
   (follows from sources, not stated by them).
@@ -411,7 +411,7 @@ written from a description, as `crates/sim-api/tests/fixtures/memtools/` was for
 6. **hprof reader and `mem_heap`** (with #167's heap dump: whichever lands first owns the parser):
    streaming class histogram, no graph.
 7. **`mem_history`'s Android answer**: the explanatory error and the `help` platform text,
-   no behaviour change. Can ship with 2.
+   no behavior change. Can ship with 2.
 
 ## What needs a device
 

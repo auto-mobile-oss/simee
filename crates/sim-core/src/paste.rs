@@ -10,6 +10,20 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::hid::keystroke;
 
+/// The most characters one `type` call takes (#1420). Android presses a key every 5 ms after a
+/// console round trip, so 10,000 characters took 50 s or more, past what an MCP client waits for a
+/// reply; 5,000 keep a call near 25 s. Send longer text in several calls.
+pub const MAX_TYPE_CHARS: usize = 5000;
+
+/// Refuses `text` longer than [`MAX_TYPE_CHARS`] characters, naming the cap.
+pub fn check_length(text: &str) -> Result<(), String> {
+    let n = text.chars().count();
+    if n > MAX_TYPE_CHARS {
+        return Err(format!("`text` is {n} characters, over the {MAX_TYPE_CHARS} one `type` call takes: send it in several calls"));
+    }
+    Ok(())
+}
+
 /// A stretch of text and how it is entered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Run {
@@ -93,7 +107,7 @@ fn classify(text: &str) -> (Vec<&str>, Vec<bool>) {
     (clusters, pasted)
 }
 
-/// Joins neighbouring clusters entered the same way into runs.
+/// Joins neighboring clusters entered the same way into runs.
 fn join(clusters: &[&str], pasted: &[bool]) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for (g, &p) in clusters.iter().zip(pasted) {
@@ -129,6 +143,15 @@ pub fn hex_decode(hex: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_text_over_the_cap_is_refused_naming_it() {
+        assert_eq!(check_length(&"a".repeat(MAX_TYPE_CHARS)), Ok(()));
+        // Characters, not bytes: 5,000 accented letters are 10,000 bytes and fit.
+        assert_eq!(check_length(&"\u{e9}".repeat(MAX_TYPE_CHARS)), Ok(()));
+        let err = check_length(&"a".repeat(MAX_TYPE_CHARS + 1)).expect_err("too long");
+        assert!(err.contains("5001 characters") && err.contains("5000"), "{err}");
+    }
+
     use super::*;
 
     fn t(s: &str) -> Run {

@@ -64,6 +64,11 @@ rc=$?
 check "an unreachable index passes" "$(is test $rc -eq 0)"
 check "an unreachable index warns" "$(is grep -q '^warning:' <<<"$out")"
 
+out=$(SIMEE_CRATES_INDEX="http://127.0.0.1:1" "$here/check-new-crates.sh" --strict 2>&1)
+rc=$?
+check "an unreachable index fails a strict (release) check" "$(is test $rc -ne 0)"
+check "the strict failure says the index couldn't be asked" "$(is grep -q '^error: could not ask' <<<"$out")"
+
 if [ "$fails" -gt 0 ]; then
   echo "test-check-new-crates: $fails failed"
   exit 1

@@ -124,7 +124,7 @@ pub const PITCH_LIMIT: f32 = 80.0 * PI / 180.0;
 /// Zoom, stops (powers of two) either side of the framing.
 pub const ZOOM_LIMIT: f32 = 2.0;
 /// How far a pan may take the look-at point from the framing's, in slot heights at zoom 0
-/// (half the slot: the body's centre stays on screen).
+/// (half the slot: the body's center stays on screen).
 pub const PAN_LIMIT: f32 = sim_core::scene::PAN_LIMIT_Y;
 /// Orbit per point dragged, radians: a drag across a 400-point stage turns the body ~230°.
 pub const ORBIT_PER_POINT: f32 = 0.01;
@@ -173,10 +173,10 @@ pub struct Camera {
     pub pitch: f32,
     /// Stops in (positive) or out from the framing, within [`ZOOM_LIMIT`].
     pub zoom: f32,
-    /// Where the body sits off the framing's centre, x right and y down, in slot heights at
-    /// zoom 0: a pan follows the pointer at any zoom, and zooming keeps what's centred centred.
+    /// Where the body sits off the framing's center, x right and y down, in slot heights at
+    /// zoom 0: a pan follows the pointer at any zoom, and zooming keeps what's centered centered.
     pub pan: [f32; 2],
-    /// 0 frames the whole body (its bounding sphere, centred); 1 frames the live screen so it
+    /// 0 frames the whole body (its bounding sphere, centered); 1 frames the live screen so it
     /// lands exactly where the flat view draws it, one backdrop pixel per window pixel; between
     /// blends the two, so face-on and any 3D view move into each other smoothly.
     pub one_to_one: f32,
@@ -262,7 +262,7 @@ impl Camera {
         let aspect = w / h;
         let t = (FOVY / 2.0).tan();
         let rotation = self.rotation(back);
-        // How far back from the box's centre every corner is inside FILL of the slot.
+        // How far back from the box's center every corner is inside FILL of the slot.
         let fit = {
             let ty = t * FILL;
             let tx = ty * aspect;
@@ -280,7 +280,7 @@ impl Camera {
         // short (a slot laid out without it, a body spun across it), and only as far as keeps
         // the whole body inside the slot.
         let base = (fit.ln() * (1.0 - blend) + exact.ln() * blend).exp().max(edge(f, &rotation, blend, (w, h)));
-        // Pans and the flat screen's offset from the slot's centre, as world mm at the target.
+        // Pans and the flat screen's offset from the slot's center, as world mm at the target.
         let per_height = 2.0 * base * t;
         let px = (self.pan[0] + blend * f.flat[0] / h) * per_height;
         let py = (self.pan[1] + blend * f.flat[1] / h) * per_height;
@@ -296,12 +296,12 @@ impl Camera {
     }
 }
 
-/// The least distance back from the framing's aim point (the box's centre blended toward the
+/// The least distance back from the framing's aim point (the box's center blended toward the
 /// screen by `blend`, before any pan) at which every corner of the box, turned into view by
-/// `rotation`, is inside a slot of `w` by `h` px. The flat screen's offset from the slot's centre
+/// `rotation`, is inside a slot of `w` by `h` px. The flat screen's offset from the slot's center
 /// counts: the pan it adds grows with the distance. Each corner bounds the distance from below
 /// at each of the slot's four edges (in view a corner is `x + a d` across with `(d - z) tan` of
-/// room, linear in `d`). Measured from where the camera looks, not from the box's centre, it backs
+/// room, linear in `d`). Measured from where the camera looks, not from the box's center, it backs
 /// off exactly when the body would cross an edge, never earlier.
 fn edge(f: &Framing, rotation: &Mat4, blend: f32, (w, h): (f32, f32)) -> f32 {
     let ty = (FOVY / 2.0).tan();
@@ -323,7 +323,7 @@ fn edge(f: &Framing, rotation: &Mat4, blend: f32, (w, h): (f32, f32)) -> f32 {
 /// The least distance back from `target` along `toward_eye` (a unit vector) that keeps the eye
 /// outside the body's bounding sphere, [`CLEARANCE`] beyond it: the far side of where that ray
 /// crosses the sphere, and where it misses no nearer than the foot of the perpendicular from the
-/// centre (a few mm at most: the target is near the body). The two meet at a tangent ray, so it
+/// center (a few mm at most: the target is near the body). The two meet at a tangent ray, so it
 /// follows the angle and the target continuously: a zoom or an orbit that meets it slides along
 /// the sphere instead of jumping.
 fn outside(f: &Framing, target: [f32; 3], toward_eye: [f32; 3]) -> f32 {
@@ -338,13 +338,13 @@ fn outside(f: &Framing, target: [f32; 3], toward_eye: [f32; 3]) -> f32 {
 /// [`Turn`]), and where the flat view draws the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Framing {
-    /// The body's box (centre, half extents): the camera orbits its centre and fits it.
+    /// The body's box (center, half extents): the camera orbits its center and fits it.
     pub center: [f32; 3],
     pub half: [f32; 3],
-    /// The live screen's centre, and its height (along world y, as the frame reads upright).
+    /// The live screen's center, and its height (along world y, as the frame reads upright).
     pub screen: [f32; 3],
     pub screen_h: f32,
-    /// The flat screen's centre off the slot's centre (x right, y down) and its height, device
+    /// The flat screen's center off the slot's center (x right, y down) and its height, device
     /// pixels.
     pub flat: [f32; 3],
 }
@@ -389,14 +389,14 @@ impl Turn {
     }
 
     /// The model transform about `center`: rolled, then turned over about the vertical through
-    /// the centre (the roll is about the view axis, so a flipped device rolls the same way).
+    /// the center (the roll is about the view axis, so a flipped device rolls the same way).
     pub fn matrix(&self, center: [f32; 3]) -> Mat4 {
         let about = mul(&rot_z(self.spin), &rot_y(self.flip));
         mul(&mul(&translate(center), &about), &translate(center.map(|c| -c)))
     }
 }
 
-/// The box around `points` (centre, half extents), or a unit box at the origin for none.
+/// The box around `points` (center, half extents), or a unit box at the origin for none.
 pub fn bounds(points: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in points {
@@ -491,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn an_off_centre_body_is_looked_at_and_orbited_about_its_centre() {
+    fn an_off_center_body_is_looked_at_and_orbited_about_its_center() {
         let f = Framing {
             center: [50.0, 0.0, 0.0],
             half: [10.0, 10.0, 1.0],
@@ -506,8 +506,8 @@ mod tests {
         }
     }
 
-    /// Where the flat view draws a 1000-px screen, centred 30 px right of and 20 px below the
-    /// centre of a 1600x1200 slot.
+    /// Where the flat view draws a 1000-px screen, centered 30 px right of and 20 px below the
+    /// center of a 1600x1200 slot.
     const FLAT: [f32; 3] = [30.0, 20.0, 1000.0];
 
     /// Window pixels of a world point, in a `size` slot.
@@ -522,7 +522,7 @@ mod tests {
         let f = phone(FLAT);
         let (vp, _) = Camera::preset(Preset::Face).solve(&f, size, false);
         // The screen's top and bottom edges, 140 mm apart, are the flat screen's 1000 px apart,
-        // centred where it is: 800 + 30 across, 600 + 20 down.
+        // centered where it is: 800 + 30 across, 600 + 20 down.
         let top = pixel(&vp, [0.0, 70.0, 4.0], size);
         let bottom = pixel(&vp, [0.0, -70.0, 4.0], size);
         assert!((bottom[1] - top[1] - 1000.0).abs() < 0.05, "{top:?} {bottom:?}");
@@ -554,8 +554,8 @@ mod tests {
         let (vp, _) = Camera::preset(Preset::Face).solve(&phone([0.0, 0.0, 1700.0]), size, false);
         let (top, bottom) = (pixel(&vp, [0.0, 75.0, 4.0], size)[1], pixel(&vp, [0.0, -75.0, 4.0], size)[1]);
         assert!(top.abs() < 0.05 && (bottom - 1800.0).abs() < 0.05, "{top} {bottom}");
-        // Off centre the aim point counts: a flat screen 40 px below the centre backs off as soon
-        // as the body's bottom reaches the slot's, 40 px sooner than a centred one.
+        // Off center the aim point counts: a flat screen 40 px below the center backs off as soon
+        // as the body's bottom reaches the slot's, 40 px sooner than a centered one.
         let (vp, _) = Camera::preset(Preset::Face).solve(&phone([0.0, 40.0, 1650.0]), size, false);
         let bottom = pixel(&vp, [0.0, -75.0, 4.0], size)[1];
         assert!((bottom - 1800.0).abs() < 0.05, "{bottom}");
@@ -645,7 +645,7 @@ mod tests {
         assert!((cw.spin + PI / 2.0).abs() < 1e-6, "clockwise is negative");
         assert!((cw.spin_by(-1).spin).abs() < 1e-6);
         assert_eq!(Turn { spin: 0.3, flip: 0.0 }.spin_by(0).spin, 0.0, "snaps to the nearest quarter");
-        // Flipped about the vertical through the centre: the front face's normal points back.
+        // Flipped about the vertical through the center: the front face's normal points back.
         let m = Turn { flip: PI, spin: 0.0 }.matrix([10.0, 0.0, 0.0]);
         assert!(close(apply(&m, [10.0, 0.0, 4.0]), [10.0, 0.0, -4.0]));
         assert!(close(apply(&m, [12.0, 0.0, 0.0]), [8.0, 0.0, 0.0]));

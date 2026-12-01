@@ -13,7 +13,7 @@
 #     renders headless on the CPU: no GPU in the container), fontconfig/freetype, ALSA, udev
 #   - then warms the cargo caches for the root workspace, desktop/ and website/
 # It does not install Android SDK images or emulators: cloud containers have no KVM, so device work
-# stays on the owner's Mac (issues labelled needs-local:*).
+# stays on the owner's Mac (issues labeled needs-local:*).
 set -uo pipefail
 
 REPO="${REPO:-${CLAUDE_PROJECT_DIR:-$PWD}}"

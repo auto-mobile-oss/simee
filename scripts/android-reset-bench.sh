@@ -61,7 +61,7 @@ booted() {
   return 1
 }
 
-# Whether PNG $1 is all black (colour channels zero; alpha ignored). The full check takes about
+# Whether PNG $1 is all black (color channels zero; alpha ignored). The full check takes about
 # 0.3 s; a screenshot with the bytes of one found black before is known at once, so a build that
 # shows black after a reset polls as often as one that shows the last frame.
 black() {

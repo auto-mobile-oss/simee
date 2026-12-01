@@ -19,9 +19,9 @@
 //! session resubscribes at the size it is open at, so a relink never changes what the guest sees
 //! but the pixels. Captures go through one [`Hub`], so two cameras on one source share it.
 //!
-//! A source that delivers planar 4:2:0 in the HAL's own colour (an NV12 or I420 webcam: BT.601
+//! A source that delivers planar 4:2:0 in the HAL's own color (an NV12 or I420 webcam: BT.601
 //! limited range) reaches the guest as its planes copied and reordered (`sim_core::yuv::from_planes`),
-//! never through BGRA; the RGB32 preview, or a source in another colour, converts through BGRA.
+//! never through BGRA; the RGB32 preview, or a source in another color, converts through BGRA.
 //!
 //! Another device's screen comes as `feed:<socket>` (`sim_camera::feed`): the simee server
 //! captures that device and serves it on the socket, at the size and rate this camera subscribes
@@ -668,7 +668,7 @@ fn pack(frame: &CameraFrame, w: usize, h: usize, parts: &[(usize, CameraFormat)]
     Some(payload)
 }
 
-/// One frame into `out` as `format`. A planar frame in the HAL's own colour (BT.601 limited
+/// One frame into `out` as `format`. A planar frame in the HAL's own color (BT.601 limited
 /// range, as UVC webcams send NV12 and I420) is repacked plane by plane, with no conversion; any
 /// other frame goes through BGRA (converted once per frame, shared with every other reader).
 fn write_frame(frame: &CameraFrame, w: usize, h: usize, format: CameraFormat, out: &mut [u8]) -> bool {
@@ -1011,7 +1011,7 @@ mod tests {
         let (mut s, opens) = flaky_session(2, None);
         let r = s.handle("frame video=38016 preview=0");
         let luma = &payload(&r)[3..3 + 176 * 144];
-        assert!(luma.iter().any(|&y| y != luma[0]), "the test card, not black or a flat colour");
+        assert!(luma.iter().any(|&y| y != luma[0]), "the test card, not black or a flat color");
         assert!(luma_after(&mut s, 82), "red once the camera opens");
         assert_eq!(opens.load(Ordering::SeqCst), 3, "two failures, then the open that worked");
     }
@@ -1277,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn a_planar_frame_in_another_colour_goes_through_bgra() {
+    fn a_planar_frame_in_another_color_goes_through_bgra() {
         // Full range: repacking the planes would show the wrong levels, so the HAL converts.
         let full = CameraFrame::yuv(nv12_picture(sim_camera::yuv::Range::Full), sim_camera::Tick::start());
         let mut out = vec![0; CameraFormat::Nv21.frame_size(176, 144)];

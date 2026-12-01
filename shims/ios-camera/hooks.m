@@ -374,7 +374,7 @@ static void SCInstallDiscovery(void) {
                                    class_getInstanceMethod(AVCaptureDeviceInput.class, @selector(sc_initWithDevice:error:)));
     SCReplace(object_getClass(AVCaptureDeviceInput.class), @selector(deviceInputWithDevice:error:),
               ^id(id o, AVCaptureDevice *device, NSError **error) {
-                  return [[o alloc] initWithDevice:device error:error]; // the receiver's class, so subclasses keep their behaviour
+                  return [[o alloc] initWithDevice:device error:error]; // the receiver's class, so subclasses keep their behavior
               });
 }
 

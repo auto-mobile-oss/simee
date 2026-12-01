@@ -546,7 +546,7 @@ mod tests {
     }
 
     /// `cert_remove` itself (`distrust_ca`) after a reboot clears the stale list and leaves
-    /// another tool's mount; and a list from this boot is still honoured.
+    /// another tool's mount; and a list from this boot is still honored.
     #[test]
     fn removing_a_ca_after_a_reboot_leaves_another_tools_mount() {
         let rig = AdbRig::new("inspect-reboot-remove");
