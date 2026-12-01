@@ -532,7 +532,11 @@ during a transcode.
 `ffprobe`-free check: EBML header and Cues parse in `sim_core::webm`, first presentation time 0 within 1 ms and last `span - video.offset_ns` within one frame interval, the
 same check as section 2), renamed to `video.webm`, the manifest updated (`video.state: "webm"`), and only then are
 `video/` and `audio/` removed. On failure the segments stay and `warnings` gets
-`transcode_failed:<reason>`. The queue is the set of recordings whose `video.state` is `segments` or `transcoding`, and every
+`transcode_failed:<reason>`. ffmpeg runs in its own process group, so a Ctrl-C at the terminal
+doesn't fail the recording: an ffmpeg a signal ended (or that ended during shutdown) puts it back to
+`segments` for the next worker. With no usable ffmpeg the queue is marked `transcode_off` with
+`transcode_off:<install hint>` in `warnings`, and no longer counts toward the backlog. The WebM and its
+directory entry are fsynced before the manifest says `webm`, and `video/` goes only after that. The queue is the set of recordings whose `video.state` is `segments` or `transcoding`, and every
 long-lived front end scans for them at startup ([Ownership](#one-transcode-queue-per-host)). `record_stop` and `record_save` return as soon as the manifest is written with
 `video.state: "segments"`; **they do not wait for the transcode**. `record_status` / `recording`
 report its state and progress.
