@@ -356,6 +356,14 @@ state at that moment:
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
 | Everything else (`info`, `apps`, `prefs`, the catalogues) | 2 s | The bytes differ |
 
+**Proxy restarts.** `network` is read by request number, and the numbers begin again when the
+proxy restarts. A restart that logged anything sends `notifications/resources/updated` with
+`"_meta": {"reset": true}` in its params (`_meta` is where every revision this server speaks
+allows a notification to carry metadata): the client drops what it holds of the feed and reads it
+again from the start. An ordinary new request has no `_meta`. A cursor whose request merely aged
+out of the proxy's bounded log is not a restart (the oldest request left is numbered past it and
+started no earlier): it is an ordinary update.
+
 What is already there when a subscription starts is its baseline: nothing is sent for it. A
 subscription added to a connection that has others keeps their baselines. A resource that can't
 be read (a device that isn't running) counts as a state, so booting a device announces its screen.
