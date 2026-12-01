@@ -229,15 +229,9 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
-<<<<<<< HEAD
 | `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `tooling_inventory`, `tooling_check`, `tooling_policy`, `tooling_pin`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup_plan`, `tooling_setup` |
-| `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `mem_artifact_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines` |
-| `record` | `record_start`, `record_stop`, `record_status`, `record_mark`, `recordings`, `recording`, `recording_events`, `recording_frame`, `recording_export`, `recording_delete` |
-=======
-| `host` | `help`, `identity`, `host`, `devices_usage`, `farm_status`, `farm_ceiling`, `scene_get`, `scene_set`, `tooling_inventory`, `tooling_check`, `tooling_policy`, `tooling_pin`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup` |
 | `perf` | `perf_series`, `perf_metrics`, `perf_records`, `perf_record`, `perf_record_open`, `perf_record_delete`, `perf_retention`, `perf_check`, `perf_baseline`, `perf_baselines`, `mem_artifacts`, `mem_artifact`, `mem_artifact_delete` |
 | `record` | `record_start`, `record_stop`, `record_status`, `record_mark`, `record_ring`, `record_save`, `recordings`, `recording`, `recording_events`, `recording_frame`, `recording_export`, `recording_delete` |
->>>>>>> origin/main
 | `all` | Every tool |
 
 ```json
