@@ -19,6 +19,8 @@
 
 mod export;
 #[cfg(test)]
+mod export_plan_tests;
+#[cfg(test)]
 mod export_tests;
 mod feed;
 mod frame;
