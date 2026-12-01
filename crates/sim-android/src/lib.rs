@@ -868,6 +868,38 @@ pub fn choose_emu_for(
     beside.or_else(|| Some(debug).filter(|d| is_file(d))).unwrap_or_else(|| PathBuf::from("emu"))
 }
 
+/// The file `bin` is when it is a bare name: what `Command::new` runs on `os`, which on Windows
+/// is only `<name>.exe` (no PATHEXT, so an `emu.cmd` on the PATH is not `emu`). `None` when `bin`
+/// has a directory (it is that file or nothing). `path` is the `PATH` value, `is_file` the probe.
+pub fn resolve_bare_emu(bin: &Path, os: sim_core::exe::Os, path: &str, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let name = sim_core::exe::file_name(bin.to_str()?, os);
+    sim_core::exe::split_path(path, os).into_iter().map(|d| d.join(&name)).find(|p| is_file(p))
+}
+
+/// What starting `bin` will run on `os`: its staged `<dir>/emulator/<emu>` (see [`emulator_path`];
+/// a Windows release ships `emulator\emu.exe` beside `emu.exe`) when `is_current(staged, bin)`
+/// says it is what staging would leave, else `bin` itself (a stale or missing one is restaged by
+/// the launch, from `bin`). A bare name has no staged path and runs as is.
+pub fn launch_target(bin: &Path, os: sim_core::exe::Os, is_current: impl Fn(&Path, &Path) -> bool) -> PathBuf {
+    let staged = emulator_path(bin).map(|p| match p.file_name().and_then(|n| n.to_str()) {
+        Some(n) => p.with_file_name(sim_core::exe::file_name(n, os)),
+        None => p,
+    });
+    staged.filter(|p| is_current(p, bin)).unwrap_or_else(|| bin.to_path_buf())
+}
+
+/// The `emu` doctor reports: [`emu_binary`] found the way the launch finds it (a bare name on the
+/// PATH as `Command` does), then [`launch_target`] for a path with a directory. `None` when it isn't a file.
+pub fn emu_launch_preview() -> Option<PathBuf> {
+    use sim_core::exe::Os;
+    let bin = emu_binary();
+    if bin.components().count() > 1 {
+        return bin.is_file().then(|| launch_target(&bin, Os::HOST, staged_is_current));
+    }
+    // A bare name is run by `Command` as found on the PATH, never staged.
+    resolve_bare_emu(&bin, Os::HOST, &std::env::var("PATH").ok()?, Path::is_file)
+}
+
 /// Where `emu` runs from so its path contains `emulator`, or `None` when `bin` already does (an SDK
 /// overlay's `emulator/emulator`) or has no directory (a bare name, found on the PATH). A stock
 /// emulator run with `-grpc` empties `avd/running/` when it starts and exits and keeps only the
@@ -914,6 +946,62 @@ pub fn stage_emulator_path(bin: &Path) -> Result<PathBuf, String> {
     Ok(link)
 }
 
+/// A staging temp file in `dir`, unique per call: `boot_many` stages from several threads of one
+/// process at once.
+fn unique_tmp(dir: &Path) -> PathBuf {
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!(".emu.{}.{call}", std::process::id()))
+}
+
+/// Whether the staged `link` is what staging would leave for `src`: the same inode where staging
+/// hard-links (unix), else the same length and not older (a copy).
+fn staged_is_current(link: &Path, src: &Path) -> bool {
+    let (Ok(have), Ok(want)) = (std::fs::metadata(link), std::fs::metadata(src)) else { return false };
+    #[cfg(unix)]
+    {
+        use sim_core::hostfs::MetadataExt;
+        (have.dev(), have.ino()) == (want.dev(), want.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        copy_is_current(&have, &want)
+    }
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+fn copy_is_current(have: &std::fs::Metadata, want: &std::fs::Metadata) -> bool {
+    have.len() == want.len() && have.modified().ok() >= want.modified().ok()
+}
+
+/// [`stage_emulator_path`] for hosts without hard-link inodes to compare (Windows): the shipped
+/// `emulator\emu.exe` when it is as long and at least as new as `bin`, else a copy of `bin` there
+/// (beside, then renamed over). A copy in use by a running emu can't be replaced; that is the
+/// error, and the caller starts `bin` as is.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn stage_emulator_copy(bin: &Path) -> Result<PathBuf, String> {
+    let name = bin.file_name().and_then(|n| n.to_str()).map(|n| sim_core::exe::file_name(n, sim_core::exe::Os::Windows));
+    let bin = &match (emulator_path(bin), name) {
+        (Some(p), Some(n)) => (bin.to_path_buf(), p.with_file_name(n)),
+        _ => return Ok(bin.to_path_buf()),
+    };
+    let (bin, link) = (&bin.0, &bin.1);
+    let src = std::fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    if std::fs::metadata(link).is_ok_and(|have| copy_is_current(&have, &src)) {
+        return Ok(link.clone());
+    }
+    let dir = link.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = unique_tmp(dir);
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::copy(bin, &tmp).map_err(|e| format!("copying {} to {}: {e}", bin.display(), tmp.display()))?;
+    std::fs::rename(&tmp, link).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", link.display())
+    })?;
+    Ok(link.clone())
+}
+
 /// [`stage_emulator_path`], falling back to `bin` with a note on stderr (once).
 fn emulator_launch_path(bin: &Path) -> PathBuf {
     #[cfg(unix)]
@@ -931,7 +1019,16 @@ fn emulator_launch_path(bin: &Path) -> PathBuf {
         }
     }
     #[cfg(not(unix))]
-    bin.to_path_buf()
+    stage_emulator_copy(bin).unwrap_or_else(|e| {
+        static NOTED: std::sync::Once = std::sync::Once::new();
+        NOTED.call_once(|| {
+            eprintln!(
+                "simee: starting {} as is ({e}): a stock emulator run with -grpc removes its advertisement until simee restores it",
+                bin.display()
+            )
+        });
+        bin.to_path_buf()
+    })
 }
 
 /// The note to print when `emu` is older than the newest source in `checkout` that builds it
@@ -2420,6 +2517,91 @@ mod tests {
         assert_eq!(emulator_path(Path::new("/repo/target/release/emulator/emu")), None);
         // A bare name from the PATH has no directory to stage in.
         assert_eq!(emulator_path(Path::new("emu")), None);
+    }
+
+    #[test]
+    fn windows_launch_names_and_lookup() {
+        use sim_core::exe::Os;
+        let present = |want: &'static [&'static str]| move |p: &Path| want.iter().any(|w| p == Path::new(w));
+        let current = |want: &'static [&'static str]| move |p: &Path, _: &Path| want.iter().any(|w| p == Path::new(w));
+        // The shipped emulator/emu.exe wins; without it, or when stale, emu.exe as is.
+        let bin = Path::new("C:/simee/bin/emu.exe");
+        assert_eq!(
+            launch_target(bin, Os::Windows, current(&["C:/simee/bin/emulator/emu.exe"])),
+            PathBuf::from("C:/simee/bin/emulator/emu.exe")
+        );
+        assert_eq!(launch_target(bin, Os::Windows, |_, _| false), bin);
+        // A bare `emu` has no staged path: it runs as found.
+        assert_eq!(launch_target(Path::new("emu"), Os::Windows, |_, _| true), PathBuf::from("emu"));
+        assert_eq!(
+            launch_target(Path::new("/x/emu"), Os::Windows, current(&["/x/emulator/emu.exe"])),
+            PathBuf::from("/x/emulator/emu.exe")
+        );
+        // Bare lookup is emu.exe only: an emu.cmd on the PATH is not found.
+        let path = "C:/a;C:/b";
+        assert_eq!(resolve_bare_emu(Path::new("emu"), Os::Windows, path, present(&["C:/a/emu.cmd"])), None);
+        assert_eq!(resolve_bare_emu(Path::new("emu"), Os::Windows, path, present(&["C:/b/emu.exe"])), Some(PathBuf::from("C:/b/emu.exe")));
+        assert_eq!(resolve_bare_emu(Path::new("emu"), Os::Unix, "/a:/b", present(&["/b/emu"])), Some(PathBuf::from("/b/emu")));
+    }
+
+    #[test]
+    fn staging_temp_names_are_unique_per_call() {
+        let dir = Path::new("/x/emulator");
+        assert_ne!(unique_tmp(dir), unique_tmp(dir));
+    }
+
+    #[test]
+    fn a_stale_staged_copy_is_not_what_runs() {
+        let root = std::env::temp_dir().join(format!("sa-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let bin = root.join("emu.exe");
+        std::fs::write(&bin, b"one").expect("emu");
+        let staged = stage_emulator_copy(&bin).expect("staged");
+        let (have, want) = (std::fs::metadata(&staged).expect("m"), std::fs::metadata(&bin).expect("m"));
+        assert!(copy_is_current(&have, &want));
+        std::fs::write(&bin, b"rebuilt").expect("rebuilt");
+        let want = std::fs::metadata(&bin).expect("m");
+        assert!(!copy_is_current(&have, &want));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relinked_emu_leaves_the_old_link_stale() {
+        let root = std::env::temp_dir().join(format!("sa-relink-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let bin = root.join("emu");
+        std::fs::write(&bin, b"one").expect("emu");
+        let staged = stage_emulator_path(&bin).expect("staged");
+        let canon = std::fs::canonicalize(&bin).expect("canon");
+        assert!(staged_is_current(&staged, &canon));
+        assert_eq!(launch_target(&canon, sim_core::exe::Os::Unix, staged_is_current), staged);
+        // cargo replaces the file: a new inode, the link still points at the old one.
+        std::fs::remove_file(&bin).expect("rm");
+        std::fs::write(&bin, b"two").expect("rebuilt");
+        assert!(!staged_is_current(&staged, &canon));
+        assert_eq!(launch_target(&canon, sim_core::exe::Os::Unix, staged_is_current), canon);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copy_staging_makes_emulator_emu_exe_and_follows_a_rebuild() {
+        let root = std::env::temp_dir().join(format!("sa-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        let bin = root.join("emu.exe");
+        std::fs::write(&bin, b"one").expect("emu");
+        let staged = stage_emulator_copy(&bin).expect("staged");
+        assert_eq!(staged, root.join("emulator").join("emu.exe"));
+        assert_eq!(std::fs::read(&staged).expect("read"), b"one");
+        assert_eq!(stage_emulator_copy(&bin).expect("again"), staged);
+        // A rebuilt emu of another length is copied over.
+        std::fs::write(&bin, b"three").expect("rebuilt");
+        stage_emulator_copy(&bin).expect("recopied");
+        assert_eq!(std::fs::read(&staged).expect("read"), b"three");
+        // Already under emulator/: as is.
+        assert_eq!(stage_emulator_copy(&staged).expect("as is"), staged);
+        assert!(stage_emulator_copy(&root.join("none.exe")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
