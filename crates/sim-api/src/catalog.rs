@@ -87,9 +87,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // The performance store: reads, opening a record on the host, and deleting. Retention reads
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`
         // deletes every record), so it is a deletion like `perf_record_delete`.
-        "perf_series" | "perf_metrics" | "perf_records" | "perf_record" => Read,
+        "perf_series" | "perf_metrics" | "perf_records" | "perf_record" | "mem_artifacts" | "mem_artifact" => Read,
         "perf_record_open" => Act,
-        "perf_retention" | "perf_record_delete" => Destroy,
+        "perf_retention" | "perf_record_delete" | "mem_artifact_delete" => Destroy,
         // The farm (#207): its status reads; the ceiling, given one, is set for every process.
         "farm_status" => Read,
         "farm_ceiling" => Set,

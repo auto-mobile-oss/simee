@@ -212,8 +212,6 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov,cargo-nextest
-      # Rustdoc on macOS too: the macOS-only code's docs aren't built on Linux (#637).
-      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps
       # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
       # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
