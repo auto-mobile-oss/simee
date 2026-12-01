@@ -6,7 +6,7 @@
 #   scripts/automobile-harness-android.sh emulator-5554 [auto-mobile checkout]   # attach to a running simee
 #   scripts/automobile-harness-android.sh @<avd> [auto-mobile checkout]          # AutoMobile boots it (via `make shim`)
 #
-# The checkout defaults to ../auto-mobile and runs from source (bun src/index.ts).
+# The checkout is the argument, else $AUTO_MOBILE_DIR, else ../auto-mobile, and runs from source (bun src/index.ts).
 # HARNESS_ONLY=<regex> limits the run to matching tool lines.
 #
 # The audio tools (captureAudio, injectAudioInput) need emu's gRPC service, which is off unless
@@ -15,7 +15,9 @@
 set -euo pipefail
 target=${1:?usage: scripts/automobile-harness-android.sh <emulator-PORT|@avd> [auto-mobile checkout]}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-am_dir=$(cd "${2:-$repo/../auto-mobile}" && pwd)
+# shellcheck source=am-checkout.sh
+. "$repo/scripts/am-checkout.sh"
+am_dir=$(am_checkout "${2:-}")
 
 if [[ "$target" == @* ]]; then
   # Let AutoMobile launch the AVD itself; the SDK overlay makes its "emulator" simee, which

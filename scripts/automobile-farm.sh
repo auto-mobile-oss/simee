@@ -23,7 +23,9 @@ done
   echo "usage: scripts/automobile-farm.sh <target>... [-- <auto-mobile checkout>]" >&2
   exit 2
 }
-am_dir=$(cd "${1:-$repo/../auto-mobile}" && pwd)
+# shellcheck source=am-checkout.sh
+. "$repo/scripts/am-checkout.sh"
+am_dir=$(am_checkout "${1:-}")
 
 # AVDs that AutoMobile boots itself must find simee as "emulator": the daemon keeps the
 # environment it starts with, so the SDK overlay is set before it starts.

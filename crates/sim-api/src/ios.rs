@@ -3171,7 +3171,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             // Checked before the device is made: an unknown name creates nothing.
             let profile = profile_param(p)?;
-            let d = s.ctx()?.create(need_str(p, "name")?, device_type, need_str(p, "runtime")?).map_err(err)?;
+            let runtime = need_str(p, "runtime")?;
+            let runtimes = s.ctx()?.runtimes().map_err(err)?;
+            if !sim_core::device::runtime_installed(&runtimes, runtime) {
+                return Err(sim_core::device::runtime_not_installed(&runtimes, runtime));
+            }
+            let d = s.ctx()?.create(need_str(p, "name")?, device_type, runtime).map_err(err)?;
             let mut v = serde_json::to_value(d.info()).map_err(err)?;
             if let Some(profile) = profile {
                 v["profile"] = created_profile(&d.info(), profile);
