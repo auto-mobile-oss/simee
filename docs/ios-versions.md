@@ -125,9 +125,11 @@ The iPhone Duo (`iPhone19,4`) is iOS's foldable: simee lists it as `form_factor:
 sub-platform `ios` ([form-factors.md](form-factors.md)). It has two built-in screens: the outer one (`LCD`, 1398×2034, the
 device type's main screen) and the inner one (`LCD-1`, 2007×2853, a landscape panel its
 framebuffer holds a quarter turn from upright). SpringBoard shows the device on one at a time and
-leaves the other black. Neither Xcode 26.6's Simulator.app nor Xcode 27.2 (whose DeviceHub replaces
-it) has a fold control, and the simulator has no hinge sensor: the guest boots closed, on the outer
-screen.
+leaves the other black. Xcode 26.6's Simulator.app has no fold control, and the simulator has no
+hinge sensor: the guest boots closed, on the outer screen. The `iOS-27-2-iPhone19-4` runtime does
+take a continuous hinge angle through `locationd`'s device-state relay, the route Xcode 27.2's
+hinge slider uses ([the spike](research/duo-continuous-hinge.md); simee has a prototype, not yet
+an API).
 
 - **Fold and unfold.** SpringBoard's display tool service (`SBSDisplayToolService`, which its
   internal `suiatool display swap` drives) sweeps a synthetic hinge to a position and moves the
