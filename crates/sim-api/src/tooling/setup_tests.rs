@@ -2,7 +2,7 @@
 //! runner "installs" things. Nothing is installed and no command runs.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use sim_core::apple_setup::{Tool, XcodeState};
 use sim_core::platform::AppleOs;
@@ -93,7 +93,7 @@ fn the_plan_lists_commands_and_licenses_and_runs_nothing() {
     let h = Host::new("plan");
     let r = h.call("plan", want()).expect("plan");
     let ids: Vec<&str> = r["steps"].as_array().expect("steps").iter().filter_map(|s| s["id"].as_str()).collect();
-    assert_eq!(ids, ["homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]);
+    assert_eq!(ids, ["homebrew_download", "homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]);
     assert!(
         r["licenses"].as_array().expect("licenses").iter().any(|l| l["name"] == "Xcode and Apple SDKs Agreement" && l["step"] == "license")
     );
@@ -117,14 +117,17 @@ fn the_plans_token_runs_every_step_and_logs_the_license() {
     let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
     let r = h.call("run", with_token(want(), &token)).expect("run");
     assert_eq!(r["complete"], true, "{r}");
-    assert_eq!(*h.ran.borrow(), ["homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]);
+    assert_eq!(
+        *h.ran.borrow(),
+        ["homebrew_download", "homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]
+    );
     let lic = &r["licenses_accepted"][0];
     assert_eq!(
         (lic["name"].as_str(), lic["license_id"].as_str(), lic["version"].as_str()),
         (Some("Xcode and Apple SDKs Agreement"), Some("EA1990"), Some("26.4.0"))
     );
     let log = std::fs::read_to_string(log_path(&h.state)).expect("log");
-    assert_eq!(log.lines().count(), 7, "six steps and one license:\n{log}");
+    assert_eq!(log.lines().count(), 8, "seven steps and one license:\n{log}");
     assert!(log.contains("\"license_accepted\""));
     // Done now: a plan of nothing.
     assert!(h.call("plan", want()).expect("plan")["steps"].as_array().expect("steps").is_empty());
@@ -147,8 +150,8 @@ fn a_sudo_password_stops_the_run_and_the_same_token_finishes_it() {
     h.probe.borrow_mut().installed[0].license_accepted = Some(true);
     let r = h.call("run", with_token(want(), &token)).expect("run");
     assert_eq!(r["complete"], true, "{r}");
-    assert_eq!(r["results"].as_array().expect("results").iter().filter(|x| x["status"] == "already_done").count(), 4);
-    assert_eq!(h.ran.borrow()[3..], ["first_launch", "runtime_iOS"]);
+    assert_eq!(r["results"].as_array().expect("results").iter().filter(|x| x["status"] == "already_done").count(), 5);
+    assert_eq!(h.ran.borrow()[4..], ["first_launch", "runtime_iOS"]);
 }
 
 #[test]
@@ -182,4 +185,146 @@ fn options_parse() {
     assert!(options(&json!({"runtimes": "iOS"})).is_err());
     let o = options(&json!({"runtimes": ["tvos", "TVOS"], "select": true})).expect("options");
     assert_eq!((o.request.runtimes, o.request.select), (vec![AppleOs::TvOs], true));
+}
+
+#[test]
+fn the_plan_saves_homebrews_installer_in_the_private_state_dir() {
+    let h = Host::new("installer");
+    let r = h.call("plan", want()).expect("plan");
+    let installer = installer_path(&h.state).display().to_string();
+    assert_eq!(r["steps"][0]["command"], format!("/usr/bin/curl -fsSL -o {installer} {}", setup::HOMEBREW_INSTALL_URL));
+    assert_eq!(r["steps"][1]["command"], format!("NONINTERACTIVE=1 /bin/bash {installer}"));
+}
+
+#[test]
+fn a_second_run_while_one_holds_the_lock_is_refused() {
+    let h = Host::new("lock");
+    let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
+    let held = lock_run(&h.state).expect("the first run's lock");
+    let e = h.call("run", with_token(want(), &token)).expect_err("a second run");
+    assert!(e.contains("another `tooling_setup` run is in progress"), "{e}");
+    assert!(h.ran.borrow().is_empty(), "nothing ran");
+    drop(held);
+    assert_eq!(h.call("run", with_token(want(), &token)).expect("run")["complete"], true);
+    // The run let go of it.
+    assert!(lock_run(&h.state).is_ok());
+}
+
+#[test]
+fn saved_plans_are_pruned_to_the_newest_twenty_within_a_day() {
+    let h = Host::new("prune");
+    let dir = plans_dir(&h.state);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let now = SystemTime::now();
+    for i in 0..25u64 {
+        let f = std::fs::File::create(dir.join(format!("{i:016x}.json"))).expect("plan");
+        // 0 is the newest; 24 is two days old.
+        let age = if i == 24 { Duration::from_secs(2 * 86_400) } else { Duration::from_secs(i * 60) };
+        f.set_modified(now - age).expect("mtime");
+    }
+    std::fs::write(dir.join("notes.txt"), "kept").expect("other file");
+    let token = h.call("plan", want()).expect("plan")["plan_token"].as_str().expect("token").to_owned();
+    let mut left: Vec<String> = std::fs::read_dir(&dir).expect("dir").flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+    left.sort();
+    assert!(left.contains(&format!("{token}.json")), "the new plan stays");
+    assert!(left.contains(&"notes.txt".to_owned()), "only plans are pruned");
+    assert_eq!(left.iter().filter(|n| n.ends_with(".json")).count(), 20, "{left:?}");
+    assert!(left.contains(&format!("{:016x}.json", 0)) && left.contains(&format!("{:016x}.json", 18)));
+    assert!(!left.contains(&format!("{:016x}.json", 19)) && !left.contains(&format!("{:016x}.json", 24)));
+    // A plan older than a day goes even when fewer than twenty are kept.
+    let f = std::fs::File::create(dir.join("ffffffffffffffff.json")).expect("plan");
+    f.set_modified(now - Duration::from_secs(90_000)).expect("mtime");
+    prune_plans(&dir, &token, now);
+    assert!(!dir.join("ffffffffffffffff.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_log_is_private_and_records_a_failed_steps_exit_and_reason() {
+    use sim_core::hostfs::PermissionsExt;
+    let h = Host::new("log");
+    h.fail.borrow_mut().push(("brew_install".into(), "Error: no bottle\n".into()));
+    let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
+    let r = h.call("run", with_token(want(), &token)).expect("run");
+    assert_eq!(r["complete"], false);
+    let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&log_path(&h.state)), 0o600);
+    assert_eq!(mode(&setup_dir(&h.state)), 0o700);
+    assert_eq!(mode(&plans_dir(&h.state)), 0o700);
+    let log = std::fs::read_to_string(log_path(&h.state)).expect("log");
+    let failed: Value = serde_json::from_str(log.lines().find(|l| l.contains("brew_install")).expect("logged")).expect("json");
+    assert_eq!((failed["status"].as_str(), failed["exit"].as_str()), (Some("failed"), Some("exit status: 1")), "{failed}");
+    assert!(failed["reason"].as_str().is_some_and(|w| w.contains("nothing after it was run")), "{failed}");
+}
+
+#[test]
+fn the_consent_names_the_request_the_step_count_and_the_licenses() {
+    let h = Host::new("consent");
+    h.probe.borrow_mut().installed.push(XcodeState {
+        app: "/Applications/Xcode-26.4.0.app".into(),
+        version: Some(Version::new(26, 4, 0)),
+        build: None,
+        license_accepted: Some(false),
+        first_launch_done: Some(true),
+        license_id: Some("EA2002".into()),
+        ready: Ok(vec![AppleOs::Ios]),
+        simee: false,
+        selected: false,
+    });
+    let args = json!({"xcode": "26.4", "runtimes": ["iOS", "tvOS"], "select": true});
+    let token = h.call("plan", args.clone()).expect("plan")["plan_token"].clone();
+    let text = consent(Some(&h.state), &with_token(args.clone(), &token));
+    for want in [
+        "Xcode 26.4.0",
+        "the iOS, tvOS runtimes",
+        "xcode-select pointed at it",
+        "target /Applications/Xcode-26.4.0.app",
+        "its 3 commands run",
+        "YOU ACCEPT the Xcode and Apple SDKs Agreement (EA2002)",
+    ] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    // Another request under that token, or a token with no saved plan: said so.
+    let other = consent(Some(&h.state), &with_token(json!({"xcode": "26.4"}), &token));
+    assert!(other.contains("No plan with that token and these options is saved"), "{other}");
+    assert!(consent(None, &with_token(args, &json!("0123456789abcdef"))).contains("YOU ACCEPT the Xcode and Apple SDKs Agreement"));
+}
+
+/// A step that leaves a grandchild ignoring SIGINT and SIGTERM: a cancel still ends both.
+#[cfg(unix)]
+#[test]
+fn a_cancelled_step_stops_its_whole_process_group() {
+    let h = Host::new("group");
+    let pid_file = h.state.join("grandchild.pid");
+    let script = format!(
+        "/bin/sh -c 'trap \"\" INT TERM; echo $$ > {path}.tmp; mv {path}.tmp {path}; while :; do sleep 1; done' & wait",
+        path = pid_file.display()
+    );
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg(script);
+    let started = std::time::Instant::now();
+    let cancelled = || pid_file.exists() || started.elapsed() > Duration::from_secs(10);
+    assert_eq!(run_command(cmd, "test", &cancelled, Duration::from_millis(200)), Exec::Cancelled);
+    let pid: i32 = std::fs::read_to_string(&pid_file).expect("pid").trim().parse().expect("a pid");
+    let pid = rustix::process::Pid::from_raw(pid).expect("pid");
+    // Its parent (init) reaps it: gone within moments.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while rustix::process::test_kill_process(pid).is_ok() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(rustix::process::test_kill_process(pid).is_err(), "the grandchild outlived the cancel");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_step_that_fails_says_how_and_what_it_printed() {
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg("echo nope >&2; exit 3");
+    match run_command(cmd, "test", &|| false, Duration::from_millis(200)) {
+        Exec::Failed { status, tail } => {
+            assert!(status.contains('3'), "{status}");
+            assert_eq!(tail.trim(), "nope");
+        }
+        other => panic!("{other:?}"),
+    }
 }

@@ -142,6 +142,13 @@ pub use sim_core::frame::encode_png;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
 pub use tooling::{pin_loosens, policy_loosens, update_hint};
 
+/// What a `tooling_setup` call with `args` does, for the person confirming it: the Xcode, runtimes
+/// and `xcode-select` asked for, and from the plan saved under its token the step count and every
+/// license it accepts (#1357).
+pub fn setup_consent(args: &serde_json::Value) -> String {
+    tooling::setup::consent(state_dir().as_deref(), args)
+}
+
 /// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
 /// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
 /// `\\.\pipe\simee-<sid>`, named for the account's SID ([`sim_core::pipe`]).

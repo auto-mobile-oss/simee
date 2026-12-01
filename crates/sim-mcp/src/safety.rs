@@ -794,14 +794,7 @@ fn what_it_does(
                  refused while a running device uses it unless `when` is `idle`, which waits for it"
             )
         }
-        "tooling_setup" => format!(
-            "run the Apple setup plan with token `{}` on this Mac: every command that plan listed runs (it may install Homebrew, xcodes and \
-             aria2 from homebrew/core, download and install an Xcode and simulator runtimes, and run `sudo xcodebuild -license accept`), \
-             and YOU ACCEPT the {} and any other license the plan named. Review the plan from `tooling_setup_plan` first; nothing runs if \
-             it changed since",
-            text("plan_token"),
-            sim_core::apple_setup::XCODE_LICENSE
-        ),
+        "tooling_setup" => sim_api::setup_consent(args),
         "tooling_rollback" => format!(
             "restore `{}`'s rollback copy: the installed revision is replaced by the one before it (refused while a running device uses it unless `when` is `idle`)",
             text("item")

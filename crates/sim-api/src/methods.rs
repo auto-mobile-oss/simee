@@ -137,11 +137,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          what each is for; every Xcode with its license and first-launch state and the runtimes its SDKs are paired with; the \
          `xcode-select` path) and returns the exact commands that would run, in order, in `steps` (`id`, `what`, `command`, `sudo`, \
          `installs`, `accepts`), every license they accept by name in `licenses` (the Xcode and Apple SDKs Agreement, with its version \
-         when known), `notes` and a `plan_token`. Changes nothing. `xcode` names a release to set up (`26.4`; installed with \
+         when known), `notes` and a `plan_token`. Installs, accepts and runs nothing; it saves the plan under its token in \
+         `<state dir>/tooling/setup/plans/` (0700; the newest 20, none older than a day), which a run checks its token against. `xcode` names a release to set up (`26.4`; installed with \
          `xcodes install --experimental-unxip --no-superuser`, aria2 when present); without it, the Xcode simee uses, or the newest \
          installed (`blocked` when there is none). Homebrew, xcodes and aria2 are planned only when an Xcode is to be installed: \
-         `brew install` of what is missing (homebrew/core only), and Homebrew's official installer (`NONINTERACTIVE=1`) when brew is \
-         missing. Then `sudo xcodebuild -license accept` and `-runFirstLaunch` where needed, `sudo xcode-select -s` with `select: true`, \
+         `brew install` of what is missing (homebrew/core only, into the detected brew's prefix), and when brew is missing Homebrew's \
+         official installer from the default branch of github.com/Homebrew/install, downloaded first with `curl -fsSL -o` to \
+         `<state dir>/tooling/setup/homebrew-install.sh` (a failed download stops the run) and then run with `NONINTERACTIVE=1`. Then `sudo xcodebuild -license accept` and `-runFirstLaunch` where needed, `sudo xcode-select -s` with `select: true`, \
          and `xcodebuild -downloadPlatform` for each of `runtimes` (iOS, watchOS, tvOS, visionOS; default iOS) not paired with an \
          installed runtime. Nothing is bundled: every command is the user's own tool",
     ),
@@ -154,9 +156,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` \
          where `HOMEBREW_ASK` is set); one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with \
          `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. simee never handles an \
-         Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). Per step \
-         `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, `cancelled`, `not_run`; `licenses_accepted` \
-         (name, `license_id`, Xcode version and build, time) and every step are logged to `<state dir>/tooling/setup.jsonl`",
+         Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). One run at \
+         a time: a second while one runs is refused. Each step runs in its own process group; a cancelled call sends it SIGINT, then \
+         SIGTERM and SIGKILL 5 s apart. Per step `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, \
+         `cancelled`, `not_run`; `licenses_accepted` (name, `license_id`, Xcode version and build, time) and every step (a failed \
+         one with its exit and reason) are logged to `<state dir>/tooling/setup/log.jsonl` (0600)",
     ),
     (
         "tooling_policy",

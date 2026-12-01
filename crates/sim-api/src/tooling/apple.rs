@@ -319,15 +319,16 @@ mod mac {
             xcode_select: selected,
             homebrew_ask: std::env::var_os("HOMEBREW_ASK").is_some_and(|v| !v.is_empty()),
             arm64: cfg!(target_arch = "aarch64"),
+            // Set by `tooling::setup`, which owns the state directory.
+            installer: String::new(),
         })
     }
 
-    /// Runs one step: as `sudo -n` (never a password prompt) when it needs root, with nothing on
-    /// stdin (a prompt reads end of file and the tool stops), until it ends or the call is
-    /// cancelled. Its last line is the call's progress.
+    /// Runs one step: as `sudo -n` (never a password prompt) when it needs root, in its own
+    /// process group with nothing on stdin (a prompt reads end of file and the tool stops), until it
+    /// ends or the call is cancelled (`setup::run_command`).
     pub fn setup_exec(step: &setup::Step) -> super::super::setup::Exec {
-        use super::super::setup::Exec;
-        use std::sync::{Arc, Mutex};
+        use super::super::setup::{CANCEL_GRACE, Exec, run_command};
         let mut cmd = if step.sudo {
             let mut c = Command::new("/usr/bin/sudo");
             c.arg("-n").args(&step.argv);
@@ -341,68 +342,7 @@ mod mac {
             c
         };
         cmd.envs(step.env.iter().map(|(k, v)| (k, v))).env("NO_COLOR", "1");
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => return Exec::Failed { status: "not started".into(), tail: e.to_string() },
-        };
-        // The end of what it prints (both streams), and its last line.
-        let tail = Arc::new(Mutex::new(String::new()));
-        let pump = |r: Option<Box<dyn Read + Send>>| {
-            let tail = Arc::clone(&tail);
-            std::thread::spawn(move || {
-                let Some(mut r) = r else { return };
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = r.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut t = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    t.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if t.len() > 8192 {
-                        let cut = t.len() - 4096;
-                        let cut = (cut..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
-                        t.drain(..cut);
-                    }
-                }
-            })
-        };
-        let readers = [
-            pump(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>)),
-            pump(child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>)),
-        ];
-        let mut last = String::new();
-        let mut told = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if crate::progress::call_cancelled() => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Exec::Cancelled;
-                }
-                Ok(None) => {
-                    std::thread::sleep(Duration::from_millis(200));
-                    if told.elapsed() >= Duration::from_secs(2) {
-                        let line = {
-                            let t = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            t.rsplit(['\n', '\r']).map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_owned()
-                        };
-                        if line != last {
-                            crate::progress::call_progress(&format!("{}: {line}", step.id));
-                            last = line;
-                        }
-                        told = Instant::now();
-                    }
-                }
-                Err(e) => return Exec::Failed { status: "lost".into(), tail: e.to_string() },
-            }
-        };
-        for r in readers {
-            let _ = r.join();
-        }
-        let tail = tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        if status.success() { Exec::Done } else { Exec::Failed { status: status.to_string(), tail } }
+        run_command(cmd, &step.id, &crate::progress::call_cancelled, CANCEL_GRACE)
     }
 
     /// Runs `cmd` to completion within `limit`, its stdout as text; killed past the limit.

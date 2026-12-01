@@ -30,13 +30,16 @@ fn full() -> Probe {
         xcode_select: Some("/Library/Developer/CommandLineTools".into()),
         homebrew_ask: false,
         arm64: true,
+        installer: INSTALLER.into(),
     }
 }
 
 /// A Mac with nothing: no Homebrew, no Xcode.
 fn bare() -> Probe {
-    Probe { arm64: true, ..Probe::default() }
+    Probe { arm64: true, installer: INSTALLER.into(), ..Probe::default() }
 }
+
+const INSTALLER: &str = "/state/tooling/setup/homebrew-install.sh";
 
 fn ios() -> Request {
     Request { xcode: None, runtimes: vec![AppleOs::Ios], select: false }
@@ -99,17 +102,19 @@ fn select_is_skipped_when_already_selected() {
 fn a_new_xcode_on_a_bare_mac_installs_everything_in_order() {
     let req = Request { xcode: Some(Version::new(26, 4, 0)), ..ios() };
     let p = plan(&bare(), &req);
-    assert_eq!(ids(&p), ["homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]);
+    assert_eq!(ids(&p), ["homebrew_download", "homebrew", "brew_install", "xcode_install", "license", "first_launch", "runtime_iOS"]);
+    // Downloaded to a file first (curl's exit is checked), then run.
     assert_eq!(
         p.steps[0].command(),
-        "NONINTERACTIVE=1 /bin/bash -c '/bin/bash -c \"$(/usr/bin/curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"'"
+        "/usr/bin/curl -fsSL -o /state/tooling/setup/homebrew-install.sh https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
     );
-    assert_eq!(p.steps[1].command(), "/opt/homebrew/bin/brew install xcodes aria2");
+    assert_eq!(p.steps[1].command(), "NONINTERACTIVE=1 /bin/bash /state/tooling/setup/homebrew-install.sh");
+    assert_eq!(p.steps[2].command(), "/opt/homebrew/bin/brew install xcodes aria2");
     assert_eq!(
-        p.steps[2].command(),
+        p.steps[3].command(),
         "/opt/homebrew/bin/xcodes install 26.4 --directory /Applications --aria2 /opt/homebrew/bin/aria2c --experimental-unxip --no-superuser --no-color"
     );
-    assert_eq!(p.steps[3].argv[0], "/Applications/Xcode-26.4.0.app/Contents/Developer/usr/bin/xcodebuild");
+    assert_eq!(p.steps[4].argv[0], "/Applications/Xcode-26.4.0.app/Contents/Developer/usr/bin/xcodebuild");
     // The CLT under Homebrew's installer, and the new Xcode's agreement (its version unknown until installed).
     assert_eq!(
         p.licenses.iter().map(|l| (l.step.as_str(), l.license_id.clone())).collect::<Vec<_>>(),
@@ -127,12 +132,43 @@ fn only_missing_formulae_are_installed_and_homebrew_ask_is_answered() {
     let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 1)), ..ios() });
     assert_eq!(ids(&p)[..2], ["brew_install", "xcode_install"]);
     assert_eq!(p.steps[0].command(), "HOMEBREW_NO_ASK=1 /opt/homebrew/bin/brew install aria2");
-    // aria2 isn't there yet: xcodes is pointed at where Homebrew puts it.
+    // aria2 isn't there yet: xcodes is pointed at where this brew puts it, whatever the CPU.
     assert!(
-        p.steps[1].command().contains("install 26.4.1 --directory /Applications --aria2 /usr/local/bin/aria2c"),
+        p.steps[1].command().contains("install 26.4.1 --directory /Applications --aria2 /opt/homebrew/bin/aria2c"),
         "{}",
         p.steps[1].command()
     );
+}
+
+#[test]
+fn helpers_go_where_the_installed_brew_is_not_where_the_cpu_suggests() {
+    // An Intel Homebrew (Rosetta) on Apple silicon: its prefix is /usr/local.
+    let mut probe = bare();
+    probe.brew = tool("/usr/local/bin/brew", "4.5.2");
+    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 0)), ..ios() });
+    assert_eq!(ids(&p)[..2], ["brew_install", "xcode_install"]);
+    assert_eq!(p.steps[0].command(), "/usr/local/bin/brew install xcodes aria2");
+    assert!(p.steps[1].command().starts_with("/usr/local/bin/xcodes install 26.4 "), "{}", p.steps[1].command());
+    assert!(p.steps[1].command().contains("--aria2 /usr/local/bin/aria2c"), "{}", p.steps[1].command());
+    // And an arm64 Homebrew on an Intel-built simee: /opt/homebrew.
+    let mut probe = bare();
+    probe.arm64 = false;
+    probe.brew = tool("/opt/homebrew/bin/brew", "4.5.2");
+    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 0)), ..ios() });
+    assert!(p.steps[1].command().starts_with("/opt/homebrew/bin/xcodes install"), "{}", p.steps[1].command());
+    // No brew: where its installer puts it on this CPU.
+    let mut probe = bare();
+    probe.arm64 = false;
+    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 0)), ..ios() });
+    assert_eq!(p.steps[2].command(), "/usr/local/bin/brew install xcodes aria2");
+    assert_eq!(p.steps[1].installs, ["Homebrew (in /usr/local)"]);
+}
+
+#[test]
+fn homebrew_without_a_place_for_its_installer_is_blocked() {
+    let probe = Probe { arm64: true, ..Probe::default() };
+    let p = plan(&probe, &Request { xcode: Some(Version::new(26, 4, 0)), ..ios() });
+    assert!(p.blocked.is_some() && p.steps.is_empty(), "{p:?}");
 }
 
 #[test]
@@ -178,7 +214,7 @@ fn the_token_binds_the_request_and_every_command() {
 fn reconcile_runs_what_is_left_and_refuses_what_wasnt_reviewed() {
     let req = Request { xcode: Some(Version::new(26, 4, 0)), ..ios() };
     let reviewed = plan(&bare(), &req).lines();
-    // Homebrew and the formulae are in now: only the rest runs; those two were done since.
+    // Homebrew and the formulae are in now: only the rest runs; those were done since.
     let mut later = bare();
     later.brew = tool("/opt/homebrew/bin/brew", "7.0.18");
     later.xcodes = tool("/opt/homebrew/bin/xcodes", "2.2.1");
@@ -186,7 +222,7 @@ fn reconcile_runs_what_is_left_and_refuses_what_wasnt_reviewed() {
     let fresh = plan(&later, &req);
     let run = reconcile(&reviewed, &fresh).expect("a part of the reviewed plan");
     assert_eq!(run.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["xcode_install", "license", "first_launch", "runtime_iOS"]);
-    assert_eq!(already_done(&reviewed, &fresh).len(), 2);
+    assert_eq!(already_done(&reviewed, &fresh).len(), 3, "the download, the installer and the formulae");
     // A step the reviewed plan didn't list (another runtime) refuses the whole run.
     let more = Request { runtimes: vec![AppleOs::Ios, AppleOs::TvOs], ..req };
     let unreviewed = reconcile(&reviewed, &plan(&later, &more)).expect_err("a new step");

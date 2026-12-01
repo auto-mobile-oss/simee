@@ -78,12 +78,13 @@ pub struct SetupArgs {
     /// Also point xcode-select at that Xcode (sudo).
     #[arg(long)]
     pub select: bool,
-    /// Only print the plan and its token.
+    /// Only print the plan and its token (with `--json`, the plan as JSON).
     #[arg(long, conflicts_with = "plan_token")]
     pub plan: bool,
     /// Run the plan this token came from without asking (a plan you reviewed, with the same flags).
     #[arg(long)]
     pub plan_token: Option<String>,
+    /// JSON output; only with `--plan` or `--plan-token`, so a yes is never asked for a plan not shown.
     #[arg(long)]
     pub json: bool,
 }
@@ -400,22 +401,25 @@ fn setup(a: SetupArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: 
     if !runtimes.is_empty() {
         params["runtimes"] = json!(runtimes);
     }
+    // The yes is asked only after the plan is on screen: JSON output either prints the plan
+    // (`--plan`) or runs one already reviewed (`--plan-token`), never asks with the plan unseen.
+    if json && !plan && plan_token.is_none() {
+        anyhow::bail!(
+            "`--json` needs `--plan` (print the plan and its token) or `--plan-token` (run a plan you reviewed): without either, the \
+             consent would be asked for commands you haven't seen"
+        );
+    }
     let token = match plan_token {
         Some(t) => t,
         None => {
             let r = call("tooling_setup_plan", params.clone())?;
-            if json && plan {
+            if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
                 return Ok(());
             }
-            if !json {
-                print_setup_plan(&r, out)?;
-            }
+            print_setup_plan(&r, out)?;
             let steps = r["steps"].as_array().map_or(0, Vec::len);
             if plan || steps == 0 || r["blocked"].is_string() {
-                if json {
-                    writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
-                }
                 return Ok(());
             }
             let licenses: Vec<String> = r["licenses"].as_array().into_iter().flatten().map(|l| text(&l["name"])).collect();
@@ -984,6 +988,19 @@ mod tests {
         let text = String::from_utf8(out).expect("utf8");
         assert!(text.contains("$ sudo /x/xcodebuild -license accept"), "{text}");
         assert!(text.contains("accepted Xcode and Apple SDKs Agreement (EA2002)"), "{text}");
+    }
+
+    #[test]
+    fn setup_json_without_plan_or_token_is_refused_before_anything_is_asked() {
+        let args = SetupArgs { xcode: None, runtimes: Vec::new(), select: false, plan: false, plan_token: None, json: true };
+        let e =
+            run(ToolingCmd::Setup(args), &mut |m, _| panic!("{m} called"), &mut Vec::new(), &mut |_| panic!("asked")).expect_err("refused");
+        assert!(e.to_string().contains("`--json` needs `--plan`"), "{e}");
+        // `--json --plan` prints the plan and asks nothing.
+        let args = SetupArgs { xcode: None, runtimes: Vec::new(), select: false, plan: true, plan_token: None, json: true };
+        let (text, calls) = printed(ToolingCmd::Setup(args), setup_plan_reply());
+        assert_eq!(calls.len(), 1);
+        assert!(text.contains("\"plan_token\": \"0123456789abcdef\""), "{text}");
     }
 
     #[test]

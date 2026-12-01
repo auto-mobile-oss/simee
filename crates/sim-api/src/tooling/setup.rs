@@ -9,12 +9,17 @@
 //!
 //! simee runs the user's own tools and bundles none. A step that needs root runs as `sudo -n`, and
 //! when sudo wants a password the run stops and names the command for the user's terminal; an
-//! Apple ID sign-in is never simee's: the run stops and says to run `xcodes signin`. Every step
-//! and every accepted license (with its version and time) goes to `<state>/tooling/setup.jsonl`.
+//! Apple ID sign-in is never simee's: the run stops and says to run `xcodes signin`.
+//!
+//! What it keeps, in `<state>/tooling/setup/` (0700): `plans/<token>.json` (each plan's commands,
+//! target and licenses under its token, saved by `tooling_setup_plan`; the newest 20, none older
+//! than a day), `log.jsonl` (0600: every step run, with a failed step's exit and reason, and every
+//! accepted license with its version and time), `run.lock` (held for a run: one at a time) and
+//! `homebrew-install.sh` (Homebrew's installer, downloaded by a plan that installs Homebrew).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_core::apple_setup::{self as setup, Plan, Probe, Request, Step};
@@ -138,40 +143,167 @@ fn plan_json(p: &Plan, token: &str, probe: &Probe) -> Value {
     out
 }
 
-/// `<state>/tooling/setup-plans`: each plan's commands under its token.
-fn plans_dir(state: &Path) -> PathBuf {
-    state.join(super::registry::DIR).join("setup-plans")
+/// `<state>/tooling/setup`: everything guided setup keeps, this user's alone (0700).
+pub fn setup_dir(state: &Path) -> PathBuf {
+    state.join(super::registry::DIR).join("setup")
 }
 
-fn save_plan(state: &Path, token: &str, lines: &[String]) {
+/// `<state>/tooling/setup/plans`: each plan under its token.
+fn plans_dir(state: &Path) -> PathBuf {
+    setup_dir(state).join("plans")
+}
+
+/// Where a plan that installs Homebrew saves its installer before running it.
+pub fn installer_path(state: &Path) -> PathBuf {
+    setup_dir(state).join("homebrew-install.sh")
+}
+
+/// How many saved plans are kept, and for how long: a token older than that is planned again.
+const PLANS_KEPT: usize = 20;
+const PLAN_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// Saves the plan under its token (what a run checks the token against, and what a confirmation
+/// names), then prunes the saved plans to the newest [`PLANS_KEPT`], none older than [`PLAN_AGE`].
+fn save_plan(state: &Path, token: &str, req: &Request, p: &Plan) {
     let dir = plans_dir(state);
-    if std::fs::create_dir_all(&dir).is_ok() {
-        let _ = std::fs::write(dir.join(format!("{token}.json")), json!(lines).to_string());
+    if sim_core::perf::private_dir(&setup_dir(state)).is_err() || sim_core::perf::private_dir(&dir).is_err() {
+        return;
+    }
+    let saved = json!({
+        "request": req.canonical(),
+        "xcode": req.xcode.map(|v| format!("{}.{}.{}", v.major, v.minor, v.patch)),
+        "runtimes": req.runtimes.iter().map(|os| setup::runtime_name(*os)).collect::<Vec<_>>(),
+        "select": req.select,
+        "target": p.target.as_ref().map(|t| t.app.clone()),
+        "lines": p.lines(),
+        "licenses": p.licenses.iter().map(|l| json!({"name": l.name, "license_id": l.license_id, "covers": l.covers})).collect::<Vec<_>>(),
+    });
+    let path = dir.join(format!("{token}.json"));
+    if let Ok(mut f) = sim_core::perf::private_file().write(true).create(true).truncate(true).open(&path) {
+        let _ = f.write_all(saved.to_string().as_bytes());
+    }
+    prune_plans(&dir, token, SystemTime::now());
+}
+
+/// Drops saved plans older than [`PLAN_AGE`] and all but the newest [`PLANS_KEPT`]; `keep` stays.
+fn prune_plans(dir: &Path, keep: &str, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let keep = format!("{keep}.json");
+    let mut plans: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".json") && n != keep))
+        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH), e.path()))
+        .collect();
+    plans.sort_by_key(|p| std::cmp::Reverse(p.0));
+    for (i, (at, path)) in plans.iter().enumerate() {
+        // `keep` is one of the newest.
+        let old = now.duration_since(*at).is_ok_and(|age| age > PLAN_AGE);
+        if old || i >= PLANS_KEPT - 1 {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
-/// The reviewed plan's commands, when saved intact (they hash to the token with these options).
-fn load_plan(state: &Path, token: &str, req: &Request) -> Option<Vec<String>> {
+/// The saved plan of `token`, when there is one.
+fn saved_plan(state: &Path, token: &str) -> Option<Value> {
     if !setup::is_token(token) {
         return None;
     }
     let text = std::fs::read_to_string(plans_dir(state).join(format!("{}.json", token.trim().to_ascii_lowercase()))).ok()?;
-    let lines: Vec<String> = serde_json::from_str(&text).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// The reviewed plan's commands, when saved intact (they hash to the token with these options).
+fn load_plan(state: &Path, token: &str, req: &Request) -> Option<Vec<String>> {
+    let lines: Vec<String> = serde_json::from_value(saved_plan(state, token)?.get("lines")?.clone()).ok()?;
     (setup::token(req, &lines) == token.trim().to_ascii_lowercase()).then_some(lines)
 }
 
-/// `<state>/tooling/setup.jsonl`: one line a step run, licenses accepted with their versions.
-pub fn log_path(state: &Path) -> PathBuf {
-    state.join(super::registry::DIR).join("setup.jsonl")
+/// What a `tooling_setup` call with `args` would do, for a person confirming it: the Xcode, the
+/// runtimes and `xcode-select` asked for, and from the plan saved under its token the target, the
+/// number of steps and every license it accepts. A token with no saved plan is said so.
+pub fn consent(state: Option<&Path>, args: &Value) -> String {
+    let token = str_param(args, "plan_token").unwrap_or("?");
+    let asked = match options(args) {
+        Ok(o) => format!(
+            "Xcode {}, the {} runtime{}, xcode-select {}",
+            o.request.xcode.map_or_else(
+                || "(the one simee uses, or the newest installed)".to_owned(),
+                |v| format!("{}.{}.{}", v.major, v.minor, v.patch)
+            ),
+            o.request.runtimes.iter().map(|os| setup::runtime_name(*os)).collect::<Vec<_>>().join(", "),
+            if o.request.runtimes.len() == 1 { "" } else { "s" },
+            if o.request.select { "pointed at it" } else { "left as it is" }
+        ),
+        Err(e) => format!("options that don't parse ({e})"),
+    };
+    let saved = state.and_then(|s| saved_plan(s, token)).filter(|p| options(args).is_ok_and(|o| p["request"] == o.request.canonical()));
+    let Some(p) = saved else {
+        return format!(
+            "run the Apple setup plan with token `{token}` on this Mac ({asked}). No plan with that token and these options is saved here, \
+             so the commands can't be listed: nothing runs unless the host's plan now hashes to that token, and then every command it \
+             lists runs (it may install Homebrew, xcodes and aria2, an Xcode and simulator runtimes, and run `sudo xcodebuild -license \
+             accept`) and YOU ACCEPT the {} and any other license it names. Review the plan from `tooling_setup_plan` first",
+            setup::XCODE_LICENSE
+        );
+    };
+    let steps = p["lines"].as_array().map_or(0, Vec::len);
+    let licenses: Vec<String> = p["licenses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            let version = l["license_id"].as_str().map_or(String::new(), |v| format!(" ({v})"));
+            format!("the {}{version} for {}", l["name"].as_str().unwrap_or("?"), l["covers"].as_str().unwrap_or("?"))
+        })
+        .collect();
+    let accepts = if licenses.is_empty() { "it accepts no license".to_owned() } else { format!("YOU ACCEPT {}", licenses.join("; and ")) };
+    format!(
+        "run the Apple setup plan with token `{token}` on this Mac ({asked}; target {}): its {steps} command{} run{} as \
+         `tooling_setup_plan` listed them, without further prompts, and {accepts}. Nothing runs if the plan changed since",
+        p["target"].as_str().unwrap_or("?"),
+        if steps == 1 { "" } else { "s" },
+        if steps == 1 { "s" } else { "" },
+    )
 }
 
+/// `<state>/tooling/setup/log.jsonl`: one line a step run, licenses accepted with their versions.
+pub fn log_path(state: &Path) -> PathBuf {
+    setup_dir(state).join("log.jsonl")
+}
+
+/// Appends `line` to the log, which only this user can read (0600, in a 0700 directory).
 fn log(state: &Path, line: &Value) {
-    let path = log_path(state);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if sim_core::perf::private_dir(&setup_dir(state)).is_err() {
+        return;
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = sim_core::perf::private_file().create(true).append(true).open(log_path(state)) {
         let _ = writeln!(f, "{line}");
+    }
+}
+
+/// `<state>/tooling/setup/run.lock`, held for a run.
+pub fn lock_path(state: &Path) -> PathBuf {
+    setup_dir(state).join("run.lock")
+}
+
+/// Takes the run lock (an OS file lock, released when the file drops), or says who holds it.
+fn lock_run(state: &Path) -> Result<std::fs::File, String> {
+    let path = lock_path(state);
+    sim_core::perf::private_dir(&setup_dir(state)).map_err(|e| format!("{}: {e}", setup_dir(state).display()))?;
+    let f = sim_core::perf::private_file()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "another `tooling_setup` run is in progress on this host (it holds {}): nothing was run. Wait for it to finish or cancel it, then repeat this call",
+            path.display()
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
     }
 }
 
@@ -179,14 +311,21 @@ fn unix(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// `tooling_setup_plan`: reads, saves the plan under its token, and changes nothing else.
+/// The host as `v` reads it, with the place a plan saves Homebrew's installer.
+fn probe(v: &SetupView) -> Result<Probe, String> {
+    let mut p = (v.probe)()?;
+    p.installer = installer_path(v.state).display().to_string();
+    Ok(p)
+}
+
+/// `tooling_setup_plan`: reads the host and saves the plan under its token (pruning old plans);
+/// it installs, accepts and runs nothing.
 pub fn plan(v: &SetupView, o: &Options) -> Result<Value, String> {
-    let probe = (v.probe)()?;
+    let probe = probe(v)?;
     let p = setup::plan(&probe, &o.request);
-    let lines = p.lines();
-    let token = setup::token(&o.request, &lines);
+    let token = setup::token(&o.request, &p.lines());
     if p.blocked.is_none() && !p.steps.is_empty() {
-        save_plan(v.state, &token, &lines);
+        save_plan(v.state, &token, &o.request, &p);
     }
     Ok(plan_json(&p, &token, &probe))
 }
@@ -200,13 +339,14 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         );
     };
     let given = given.trim().to_ascii_lowercase();
-    let probe = (v.probe)()?;
+    // One run at a time: two would race the same installs and the same license.
+    let _lock = lock_run(v.state)?;
+    let probe = probe(v)?;
     let fresh = setup::plan(&probe, &o.request);
-    let lines = fresh.lines();
-    let token = setup::token(&o.request, &lines);
+    let token = setup::token(&o.request, &fresh.lines());
     let replanned = |note: String| {
         if fresh.blocked.is_none() && !fresh.steps.is_empty() {
-            save_plan(v.state, &token, &lines);
+            save_plan(v.state, &token, &o.request, &fresh);
         }
         let mut out = plan_json(&fresh, &token, &probe);
         out["status"] = json!("replanned");
@@ -255,6 +395,7 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
             Exec::Done => {}
             Exec::Cancelled => {
                 r["status"] = json!("cancelled");
+                r["reason"] = json!("the call was cancelled: the step's process group got SIGINT, then SIGTERM, then SIGKILL");
                 stopped = Some("cancelled".to_owned());
             }
             Exec::Failed { status, tail } => {
@@ -286,10 +427,13 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
                 stopped = Some(why);
             }
         }
-        log(
-            v.state,
-            &json!({"at": started, "ended": unix(SystemTime::now()), "plan_token": given, "step": s.id, "command": s.command(), "status": r["status"]}),
-        );
+        let mut line = json!({"at": started, "ended": unix(SystemTime::now()), "plan_token": given, "step": s.id, "command": s.command(), "status": r["status"]});
+        for key in ["exit", "reason"] {
+            if let Some(x) = r.get(key) {
+                line[key] = x.clone();
+            }
+        }
+        log(v.state, &line);
         if outcome == Exec::Done
             && let Some(name) = &s.accepts
         {
@@ -325,6 +469,128 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
         out["stopped"] = json!(why);
     }
     Ok(out)
+}
+
+/// How long a cancelled step's process group gets after SIGINT, and again after SIGTERM, before
+/// SIGKILL.
+#[cfg(target_os = "macos")]
+pub const CANCEL_GRACE: Duration = Duration::from_secs(5);
+
+/// Runs one step's `cmd` in its own process group with nothing on stdin, until it ends or
+/// `cancelled` says so; its last printed line is the call's progress. Cancelled, the whole group
+/// (sudo and what it runs, xcodes and its aria2c and unxip children) gets SIGINT, then SIGTERM after
+/// `grace`, then SIGKILL after `grace` again, so a tool can clean up and no child outlives the run.
+/// sudo relays SIGINT and SIGTERM to the root command it started, which simee can't signal itself.
+#[cfg(unix)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &dyn Fn() -> bool, grace: Duration) -> Exec {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Instant;
+
+    use sim_core::hostfs::CommandExt;
+
+    cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Exec::Failed { status: "not started".into(), tail: e.to_string() },
+    };
+    // The end of what it prints (both streams), and its last line.
+    let tail = Arc::new(Mutex::new(String::new()));
+    let pump = |r: Option<Box<dyn Read + Send>>| {
+        let tail = Arc::clone(&tail);
+        std::thread::spawn(move || {
+            let Some(mut r) = r else { return };
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = r.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut t = tail.lock().unwrap_or_else(PoisonError::into_inner);
+                t.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if t.len() > 8192 {
+                    let cut = t.len() - 4096;
+                    let cut = (cut..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
+                    t.drain(..cut);
+                }
+            }
+        })
+    };
+    let readers = [
+        pump(child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>)),
+        pump(child.stderr.take().map(|o| Box::new(o) as Box<dyn Read + Send>)),
+    ];
+    let mut last = String::new();
+    let mut told = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if cancelled() => {
+                stop_group(&mut child, grace);
+                return Exec::Cancelled;
+            }
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(100));
+                if told.elapsed() >= Duration::from_secs(2) {
+                    let line = {
+                        let t = tail.lock().unwrap_or_else(PoisonError::into_inner);
+                        t.rsplit(['\n', '\r']).map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().to_owned()
+                    };
+                    if line != last {
+                        crate::progress::call_progress(&format!("{id}: {line}"));
+                        last = line;
+                    }
+                    told = Instant::now();
+                }
+            }
+            Err(e) => {
+                stop_group(&mut child, grace);
+                return Exec::Failed { status: "lost".into(), tail: e.to_string() };
+            }
+        }
+    };
+    for r in readers {
+        let _ = r.join();
+    }
+    let tail = tail.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if status.success() { Exec::Done } else { Exec::Failed { status: status.to_string(), tail } }
+}
+
+/// SIGINT, SIGTERM, then SIGKILL to `child`'s process group (its id is the child's pid), each
+/// after the group is still there `grace` later. The child is reaped as it goes, so a dead leader
+/// doesn't count as the group.
+#[cfg(unix)]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn stop_group(child: &mut std::process::Child, grace: Duration) {
+    use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+    let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    };
+    // EPERM: a member runs as root (sudo's command), which only sudo can signal: still there.
+    let alive = || match test_kill_process_group(group) {
+        Ok(()) => true,
+        Err(e) => e == rustix::io::Errno::PERM,
+    };
+    for signal in [Signal::INT, Signal::TERM] {
+        let _ = kill_process_group(group, signal);
+        let deadline = std::time::Instant::now() + grace;
+        loop {
+            let _ = child.try_wait();
+            if !alive() {
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let _ = kill_process_group(group, Signal::KILL);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]

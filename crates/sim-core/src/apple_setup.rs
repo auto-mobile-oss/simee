@@ -26,7 +26,9 @@ use sha2::{Digest, Sha256};
 use crate::platform::AppleOs;
 use crate::support::Version;
 
-/// Homebrew's official installer, which its own instructions pipe into bash.
+/// Homebrew's official installer, from the default branch (`HEAD`) of github.com/Homebrew/install:
+/// what Homebrew's own instructions run. The plan downloads it to a file first (`curl -fsSL -o`, so
+/// a failed download stops the run) and then runs that file.
 pub const HOMEBREW_INSTALL_URL: &str = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh";
 
 /// The agreement `xcodebuild -license accept` accepts.
@@ -85,18 +87,33 @@ pub struct Probe {
     pub xcode_select: Option<String>,
     /// The user's environment sets `HOMEBREW_ASK` (Homebrew then asks before installing).
     pub homebrew_ask: bool,
-    /// Apple silicon: Homebrew's prefix is `/opt/homebrew`, else `/usr/local`.
+    /// Apple silicon: a Homebrew that isn't installed yet goes to `/opt/homebrew`, else
+    /// `/usr/local`. An installed brew's own path decides instead (an Intel Homebrew under Rosetta
+    /// on Apple silicon is in `/usr/local`).
     pub arm64: bool,
+    /// Where the plan saves Homebrew's installer before running it: a file in simee's private state
+    /// directory (the caller sets it; empty, and a plan that needs Homebrew is blocked).
+    pub installer: String,
 }
 
 impl Probe {
-    fn prefix(&self) -> &'static str {
-        if self.arm64 { "/opt/homebrew" } else { "/usr/local" }
+    /// Homebrew's `bin` directory: the installed brew's, else where its installer puts it.
+    fn brew_bin(&self) -> String {
+        match self.brew.path.as_deref().and_then(|p| p.rsplit_once('/')).map(|(dir, _)| dir) {
+            Some(dir) if !dir.is_empty() => dir.to_owned(),
+            _ => format!("{}/bin", if self.arm64 { "/opt/homebrew" } else { "/usr/local" }),
+        }
+    }
+
+    /// Homebrew's prefix (the `bin` directory's parent).
+    fn prefix(&self) -> String {
+        let bin = self.brew_bin();
+        bin.strip_suffix("/bin").map_or(bin.clone(), str::to_owned)
     }
 
     /// The helper's path, or where Homebrew would put it.
     fn bin(&self, tool: &Tool, name: &str) -> String {
-        tool.path.clone().unwrap_or_else(|| format!("{}/bin/{name}", self.prefix()))
+        tool.path.clone().unwrap_or_else(|| format!("{}/{name}", self.brew_bin()))
     }
 }
 
@@ -151,7 +168,7 @@ pub fn xcodes_app(v: Version) -> String {
 /// One command of the plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
-    /// `homebrew`, `brew_install`, `xcode_install`, `license`, `first_launch`, `select`, `runtime_iOS`.
+    /// `homebrew_download`, `homebrew`, `brew_install`, `xcode_install`, `license`, `first_launch`, `select`, `runtime_iOS`.
     pub id: String,
     /// What it does, in a sentence.
     pub what: String,
@@ -277,12 +294,29 @@ pub fn plan(probe: &Probe, req: &Request) -> Plan {
             formulae.push("aria2");
         }
         if !formulae.is_empty() && probe.brew.path.is_none() {
+            if probe.installer.is_empty() {
+                out.blocked = Some("Homebrew is needed and there is no private place to save its installer".into());
+                return out;
+            }
+            out.steps.push(Step {
+                id: "homebrew_download".into(),
+                what: format!(
+                    "download Homebrew's official installer (the default branch of github.com/Homebrew/install) to {}; a failed download stops the run",
+                    probe.installer
+                ),
+                argv: vec!["/usr/bin/curl".into(), "-fsSL".into(), "-o".into(), probe.installer.clone(), HOMEBREW_INSTALL_URL.into()],
+                env: Vec::new(),
+                sudo: false,
+                terminal: false,
+                installs: Vec::new(),
+                accepts: None,
+            });
             out.steps.push(Step {
                 id: "homebrew".into(),
                 what:
-                    "install Homebrew with its official installer (it installs the Command Line Tools for Xcode too when they're missing)"
+                    "install Homebrew with its official installer, the file just downloaded (it installs the Command Line Tools for Xcode too when they're missing)"
                         .into(),
-                argv: vec!["/bin/bash".into(), "-c".into(), format!("/bin/bash -c \"$(/usr/bin/curl -fsSL {HOMEBREW_INSTALL_URL})\"")],
+                argv: vec!["/bin/bash".into(), probe.installer.clone()],
                 env: vec![("NONINTERACTIVE".into(), "1".into())],
                 sudo: false,
                 terminal: true,

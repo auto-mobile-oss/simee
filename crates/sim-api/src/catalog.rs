@@ -117,7 +117,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_apply" | "tooling_rollback" => Danger,
         // The plan reads; a run deletes (`call_effect`). Its candidates are idle, unreferenced and unpinned.
         "tooling_cleanup" => Destroy,
-        // Guided Apple setup (#1357): the plan reads; a run installs Homebrew, formulae, an Xcode and
+        // Guided Apple setup (#1357): the plan reads (it saves itself under its token in simee's own
+        // state, nothing of the host's); a run installs Homebrew, formulae, an Xcode and
         // runtimes and accepts Apple's license, under the plan's token.
         "tooling_setup_plan" => Read,
         "tooling_setup" => Danger,
