@@ -4309,8 +4309,8 @@ mod tests {
         "perf_baselines",
         "stream_status",
         "stream_stop",
-        // Recordings named by their id, and the listing of what is on disk (#1040).
-        "record_stop",
+        // Recordings named by their id, and the listing of what is on disk (#1040). (`record_stop`
+        // with `device` looks the device up to name its takes, #1049, so it connects.)
         "recordings",
         "recording",
         "recording_events",

@@ -484,9 +484,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "record_stop",
-        "id",
+        "id | device; iOS: set?",
         "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
-         recording returns it again)",
+         recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to \
+         disarm its ring",
     ),
     (
         "record_status",
@@ -4964,6 +4965,10 @@ pub(crate) mod tests {
         (
             "record_start",
             "starts an encoder on the device's frames and writes a recording: record.rs runs it on fakes and on the synthetic display",
+        ),
+        (
+            "record_stop",
+            "with `device` it always refuses, naming the takes; with `id` it needs a take: record/ring_tests.rs and tests.rs run both",
         ),
         ("record_save", "needs an armed ring, which starts an encoder: record/ring_tests.rs runs it on fakes"),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
