@@ -116,6 +116,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-avd]
 opt-level = 0
+[profile.ci.package.simee-emu-ext4]
+opt-level = 0
 [profile.ci.package.simee-emu-hvf]
 opt-level = 0
 [profile.ci.package.simee-emu-sdk]

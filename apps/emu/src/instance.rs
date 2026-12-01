@@ -921,11 +921,12 @@ impl BootPlan {
 
     /// What the kernel is given as its initrd: the image's ramdisk, then `-debug-boot`'s archive,
     /// then the bootconfig block (which must come last).
-    pub fn initrd(&self) -> Result<Vec<u8>> {
+    pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
+        use anyhow::Context as _;
         let mut initrd = std::fs::read(&self.ramdisk).with_context(|| format!("reading {}", self.ramdisk.display()))?;
         match &self.debug_boot {
             None => {}
-            Some(Err(why)) => bail!("{why}"),
+            Some(Err(why)) => anyhow::bail!("{why}"),
             Some(Ok(source)) => {
                 initrd.extend(emu_avd::debug_boot::archive(source)?);
                 eprintln!(

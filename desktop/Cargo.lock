@@ -4108,12 +4108,18 @@ dependencies = [
 name = "simee-emu-avd"
 version = "0.2.0"
 dependencies = [
+ "lz4_flex",
  "rustix 1.1.6",
  "simee-bundle",
  "simee-core",
+ "simee-emu-ext4",
  "simee-emu-hvf",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "simee-emu-ext4"
+version = "0.2.0"
 
 [[package]]
 name = "simee-emu-hvf"
