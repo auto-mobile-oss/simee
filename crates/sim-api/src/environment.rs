@@ -5,8 +5,10 @@
 //! under it. It changes how the device is drawn in the desktop's 3D view, never the device or the
 //! frames `screenshot`, a stream or a recording return.
 
+use std::path::{Path, PathBuf};
+
 use serde_json::{Value, json};
-use sim_core::environment::{Coating, OFF, PRESETS, Quality, Settings, Store, Weather};
+use sim_core::environment::{Coating, OFF, PRESETS, Quality, Settings, Weather};
 
 use crate::methods::Session;
 use crate::params::str_param;
@@ -93,6 +95,60 @@ fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, Strin
     Ok(Some(s))
 }
 
+/// Where a device's settings are kept: `<dir>/<device>.json`, one file each, read by the desktop
+/// and written by the API. Here and not in `sim-core`: that crate does no file I/O (AGENTS.md).
+#[derive(Clone, Debug)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn at(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into() }
+    }
+
+    /// The file for a device: its id must be plain (letters, digits and `_ - .`, no leading dot),
+    /// so no id leaves the directory.
+    pub fn file(&self, device: &str) -> Result<PathBuf, String> {
+        let ok = !device.is_empty()
+            && device.len() <= 128
+            && !device.starts_with('.')
+            && device.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !ok {
+            return Err(format!("`{device}` is not a device id"));
+        }
+        Ok(self.dir.join(format!("{device}.json")))
+    }
+
+    pub fn read(&self, device: &str) -> Result<Option<Settings>, String> {
+        let path = self.file(device)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Writes by renaming a temporary file over it, so a reader never sees half a file.
+    pub fn write(&self, device: &str, settings: &Settings) -> Result<(), String> {
+        let path = self.file(device)?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let tmp = self.dir.join(format!(".{device}.{}.tmp", std::process::id()));
+        let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// When the device's file last changed, for a cheap poll.
+    pub fn modified(&self, device: &str) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.file(device).ok()?).and_then(|m| m.modified()).ok()
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
 /// One call against a store; the dispatcher's body, apart from resolving the device.
 pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, String> {
     let current = store.read(device)?;
@@ -147,6 +203,26 @@ mod tests {
         for bad in [json!({"cloud_cover": 2.0}), json!({"tilt": 200.0}), json!({"roll": 300.0}), json!({"polarized": "yes"})] {
             assert!(run(&st, "A1", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_store_round_trips_and_keeps_ids_inside_its_directory() {
+        let dir = std::env::temp_dir().join(format!("simee-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(&dir);
+        assert_eq!(store.read("A1-B2"), Ok(None));
+        let s = Settings { name: "daylight".into(), time_of_day: Some(9.5), coating: Some(Coating::Matte), ..Settings::default() };
+        store.write("A1-B2", &s).expect("write");
+        assert_eq!(store.read("A1-B2"), Ok(Some(s.clone())));
+        assert!(store.modified("A1-B2").is_some());
+        let json = std::fs::read_to_string(dir.join("A1-B2.json")).expect("file");
+        assert!(json.contains("\"matte\"") && !json.contains("weather"), "{json}");
+        for bad in ["", "../x", "a/b", ".hidden", "a b"] {
+            assert!(store.file(bad).is_err(), "{bad}");
+        }
+        std::fs::write(dir.join("broken.json"), b"{").expect("write");
+        assert!(store.read("broken").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

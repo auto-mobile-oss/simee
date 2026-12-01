@@ -14,7 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use rune::tok::{radius, type_};
 use rune::{Color, El, Tx, col, text};
-use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings, Store};
+use sim_api::EnvironmentStore as Store;
+use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings};
 
 use crate::State;
 
@@ -24,12 +25,14 @@ pub const VEC4: usize = 14;
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
 const HUD_EVERY: f64 = 1.0;
+/// Points from the stage's left and bottom edges (the foldable's hinge controls' own inset).
+const HUD_INSET: f32 = super::HINGE_INSET;
 /// The element's key.
 pub const HUD_KEY: &str = "env-hud";
 /// Frames further apart than this are a still scene waking, not a frame time.
 const IDLE_GAP: Duration = Duration::from_millis(250);
-/// The meter reads intervals, which a display's own refresh rounds up: a frame is over budget past
-/// the 60 fps budget with this much slack.
+/// A display's own refresh rounds a frame's interval up: a frame is over budget past the 60 fps
+/// budget with this much slack.
 const SLACK: f32 = 1.1;
 
 /// The window's environment: what the device's saved settings resolve to.
@@ -42,10 +45,12 @@ pub struct Live {
     resolved: Option<Resolved>,
     /// A headless scene's or test's environment: the file is never read.
     fixed: bool,
-    /// The HUD's text, as last sampled.
+    /// The HUD's text, as last sampled, and whether the tail was inside the budget then (so the
+    /// element's build reads two fields and takes no lock).
     hud: Option<String>,
     /// The screen's contrast under the glare, as last sampled (environments that care).
     readout: Option<String>,
+    hud_ok: bool,
     hud_at: f64,
     /// Seconds the pose motion has been running.
     pub started: Option<Instant>,
@@ -54,6 +59,12 @@ pub struct Live {
 impl Live {
     pub fn resolved(&self) -> Option<&Resolved> {
         self.resolved.as_ref()
+    }
+
+    /// Sets the HUD's words (a headless scene's or a test's), as a sample would.
+    pub fn set_hud(&mut self, text: &str) {
+        self.hud = Some(text.to_owned());
+        self.hud_ok = true;
     }
 
     /// Pins these settings for a headless scene.
@@ -66,6 +77,8 @@ impl Live {
 /// The frame times of the scene's draws and the governor choosing a quality from them.
 struct Meter {
     last: Option<Instant>,
+    /// The interval [`frame_begin`] measured, until [`frame_end`] hands it on with the render time.
+    interval: Option<f32>,
     frames: FrameTimes,
     cpu: FrameTimes,
     governor: Governor,
@@ -77,10 +90,28 @@ fn meter<T>(f: impl FnOnce(&mut Meter) -> T) -> T {
     let mut guard = METER.lock().unwrap_or_else(|e| e.into_inner());
     f(guard.get_or_insert_with(|| Meter {
         last: None,
+        interval: None,
         frames: FrameTimes::default(),
         cpu: FrameTimes::default(),
         governor: Governor::new(Quality::High, BUDGET_MS * SLACK),
     }))
+}
+
+/// Forgets the lowered quality and the times behind it: a new environment, one switched on or off,
+/// or another device is judged afresh (the governor starts at high again).
+pub fn reset_meter() {
+    *METER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// What the governor is fed for one frame. The frame interval can't go below the display's
+/// refresh (16.7 ms at 60 Hz), so on its own it never shows headroom and the governor could not
+/// step back up; the render time can. A frame that ran past the budget is still an overrun, and
+/// its interval says so.
+fn render_sample(interval: Option<f32>, render_ms: f32) -> f32 {
+    match interval {
+        Some(i) if i > BUDGET_MS * SLACK => i.max(render_ms),
+        _ => render_ms,
+    }
 }
 
 /// A frame of the scene is about to be recorded: the time since the last one (when it was a
@@ -88,18 +119,25 @@ fn meter<T>(f: impl FnOnce(&mut Meter) -> T) -> T {
 pub fn frame_begin() -> Instant {
     let now = Instant::now();
     meter(|m| {
-        if let Some(last) = m.last.replace(now).filter(|l| now.duration_since(*l) < IDLE_GAP) {
-            let ms = now.duration_since(last).as_secs_f32() * 1000.0;
+        m.interval = m.last.replace(now).filter(|l| now.duration_since(*l) < IDLE_GAP).map(|l| {
+            let ms = now.duration_since(l).as_secs_f32() * 1000.0;
             m.frames.push(ms);
-            m.governor.push(ms);
-        }
+            ms
+        });
     });
     now
 }
 
-/// The frame's CPU time: encoding the scene, apart from what the GPU then spends.
+/// The frame's CPU time: encoding the scene, apart from what the GPU then spends. It and the
+/// interval go to the governor as one sample ([`render_sample`]).
 pub fn frame_end(began: Instant) {
-    meter(|m| m.cpu.push(began.elapsed().as_secs_f32() * 1000.0));
+    let cpu = began.elapsed().as_secs_f32() * 1000.0;
+    meter(|m| {
+        m.cpu.push(cpu);
+        if let Some(interval) = m.interval.take() {
+            m.governor.push(render_sample(Some(interval), cpu));
+        }
+    });
 }
 
 /// The quality a frame draws at: the settings' pin, else what the governor holds.
@@ -123,16 +161,20 @@ fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
     })
 }
 
-/// The HUD's words: the frame time, its tail, the rate and the quality, then the CPU time.
-fn hud_text(r: &Resolved) -> String {
+/// The HUD's words: the frame time, its tail, the rate and the quality, then the CPU time; and
+/// whether the tail is inside the budget.
+fn hud_sample(r: &Resolved) -> (String, bool) {
     meter(|m| {
         let q = r.quality.unwrap_or_else(|| m.governor.quality());
         let pin = if r.quality.is_some() { " (pinned)" } else { "" };
-        match (m.frames.report(), m.cpu.report()) {
+        let frames = m.frames.report();
+        let ok = frames.is_none_or(|f| f.p95_ms <= BUDGET_MS * SLACK);
+        let line = match (frames, m.cpu.report()) {
             (Some(f), Some(c)) => format!("{} · cpu {:.1} ms{pin}", f.line(q), c.avg_ms),
             (None, Some(c)) => format!("still · {} · cpu {:.1} ms{pin}", q.as_str(), c.avg_ms),
             _ => format!("waiting · {}{pin}", q.as_str()),
-        }
+        };
+        (line, ok)
     })
 }
 
@@ -150,6 +192,11 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             let resolved = settings.and_then(|v| v.resolve().ok().flatten());
             // Looking at another device, or a file that holds the same thing, changes nothing drawn.
             changed = resolved != s.envfx.resolved;
+            // A new environment, one on or off, or another device starts the governor over.
+            if changed || device != s.envfx.device {
+                reset_meter();
+                s.envfx.hud_at = f64::NEG_INFINITY;
+            }
             if changed {
                 s.envfx.started = resolved.is_some().then(Instant::now);
             }
@@ -160,6 +207,8 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     changed |= sample(s, t);
     if showing(s) {
+        // The sway moves the light over the glass, not the UI: a timer frame redraws the scene
+        // (the compositor always draws) and the tree is not rebuilt, so `changed` stays as it was.
         if s.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves()) {
             tx.wake_after(Duration::ZERO);
         }
@@ -172,17 +221,21 @@ fn showing(s: &State) -> bool {
     s.view3d.on && s.view3d.supported && s.envfx.resolved.is_some()
 }
 
-/// The HUD's sampling, apart from the window's wake-ups: whether the view needs a rebuild.
+/// The HUD's sampling, apart from the window's wake-ups: whether the view needs a rebuild (a
+/// swaying pose alone does not: it redraws the scene without one).
 fn sample(s: &mut State, t: f64) -> bool {
     let mut changed = false;
     if showing(s) {
-        changed |= s.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves());
         if t - s.envfx.hud_at >= HUD_EVERY {
             s.envfx.hud_at = t;
-            let text = s.envfx.resolved.as_ref().map(hud_text);
+            let (text, ok) = match s.envfx.resolved.as_ref().map(hud_sample) {
+                Some((text, ok)) => (Some(text), ok),
+                None => (None, true),
+            };
             let seconds = s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32());
-            changed |= text != s.envfx.hud;
+            changed |= text != s.envfx.hud || ok != s.envfx.hud_ok;
             s.envfx.hud = text;
+            s.envfx.hud_ok = ok;
             // A held pose never changes the readout: it is built when the settings change (in
             // `poll`) and kept across the view being off, and only a moving pose rebuilds it, so
             // the steady case allocates nothing here.
@@ -254,13 +307,12 @@ pub fn stage(r: &Resolved) -> [f32; 3] {
 pub fn hud(s: &State) -> Option<El> {
     let line = s.envfx.hud.as_ref()?;
     let r = s.envfx.resolved.as_ref()?;
-    let ok = meter(|m| m.frames.report().is_none_or(|f| f.p95_ms <= BUDGET_MS * SLACK));
-    let tone = if ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
+    let tone = if s.envfx.hud_ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
     Some(
         col()
             .key(HUD_KEY)
             .label(format!("Environment {}: {line}", r.name))
-            .pin(Some(8.0), None, None, Some(8.0))
+            .pin(Some(HUD_INSET), None, None, Some(super::hud_bottom(s)))
             .inert()
             .px(8.0)
             .py(4.0)
@@ -337,6 +389,20 @@ pub fn low_scene(s: &mut State) {
     );
 }
 
+/// Quality medium, for the cost's comparison.
+pub fn medium_scene(s: &mut State) {
+    scene_with(
+        s,
+        Settings {
+            name: "daylight".into(),
+            time_of_day: Some(16.2),
+            heading: Some(31.0),
+            quality: Some(Quality::Medium),
+            ..Settings::default()
+        },
+    );
+}
+
 /// The hand's sway running, at the quality the governor holds: what the frame-time numbers are
 /// measured on (`--frames`).
 pub fn moving_scene(s: &mut State) {
@@ -371,7 +437,7 @@ fn scene_with(s: &mut State, settings: Settings) {
     s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
     s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
     s.envfx.fix(&settings);
-    s.envfx.hud = Some("still · snapshot".into());
+    s.envfx.set_hud("still · snapshot");
     s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
     s.envfx.started = None;
 }
@@ -427,8 +493,82 @@ mod tests {
         assert!(day.iter().chain(&night).all(|c| (0.0..=1.0).contains(c)), "{day:?} {night:?}");
     }
 
+    /// The meter, the governor and the `Live` poll are process-wide: tests that touch them take turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// #1440: at 60 Hz the frame interval is 16.7 ms however light the frame is, so a governor
+    /// fed intervals could never see headroom. Fed render times it steps back up; a frame that
+    /// ran past the budget still counts as one.
+    #[test]
+    fn the_governor_steps_back_up_on_a_60_hz_display_and_still_steps_down_on_an_overrun() {
+        let budget = BUDGET_MS * SLACK;
+        let mut intervals = Governor::new(Quality::Low, budget);
+        let mut render = Governor::new(Quality::Low, budget);
+        for _ in 0..2000 {
+            intervals.push(16.7);
+            render.push(render_sample(Some(16.7), 3.0));
+        }
+        assert_eq!(intervals.quality(), Quality::Low, "the interval can't show headroom");
+        assert_eq!(render.quality(), Quality::High, "the render time can");
+        let mut slow = Governor::new(Quality::High, budget);
+        for _ in 0..200 {
+            slow.push(render_sample(Some(30.0), 3.0));
+        }
+        assert_eq!(slow.quality(), Quality::Low, "a 30 ms interval is an overrun whatever the CPU took");
+        assert_eq!(render_sample(None, 4.0), 4.0, "the first frame of a run has no interval");
+    }
+
+    /// #1440: a new environment, one switched on or off, or another device starts at high again.
+    #[test]
+    fn resetting_the_meter_returns_the_governor_to_high() {
+        let _turn = serial();
+        let auto = resolved(Settings { name: "daylight".into(), ..Settings::default() });
+        meter(|m| m.governor = Governor::new(Quality::Low, BUDGET_MS * SLACK));
+        assert_eq!(quality(&auto), Quality::Low);
+        reset_meter();
+        assert_eq!(quality(&auto), Quality::High);
+        assert!(meter(|m| m.frames.report().is_none() && m.cpu.report().is_none()), "the times go too");
+    }
+
+    /// #1440: the hand's sway moves the light, not the UI: a poll while it runs asks to be woken
+    /// again, and reports a change only when the HUD's words do.
+    #[test]
+    fn a_swaying_environment_does_not_ask_for_a_rebuild_every_poll() {
+        let _turn = serial();
+        reset_meter();
+        let mut s = crate::init();
+        s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+        s.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
+        assert!(s.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
+        let mut tx = Tx::default();
+        assert!(poll(&mut s, 10.0, &mut tx), "the first sample puts words in the HUD");
+        let mut rebuilds = 0;
+        for i in 1..=120 {
+            rebuilds += usize::from(poll(&mut s, 10.0 + f64::from(i) / 60.0, &mut tx));
+        }
+        assert!(rebuilds <= 2, "two seconds of sway, {rebuilds} rebuilds");
+    }
+
+    /// The HUD's tone follows the tail of the frame times it reports.
+    #[test]
+    fn the_hud_says_whether_the_tail_is_inside_the_budget() {
+        let _turn = serial();
+        reset_meter();
+        let r = resolved(Settings { name: "daylight".into(), ..Settings::default() });
+        meter(|m| (0..30).for_each(|_| m.frames.push(30.0)));
+        assert!(!hud_sample(&r).1, "30 ms frames are over the 60 fps budget");
+        reset_meter();
+        meter(|m| (0..30).for_each(|_| m.frames.push(16.7)));
+        assert!(hud_sample(&r).1, "a 60 Hz display's 16.7 ms is inside it with the slack");
+    }
+
     #[test]
     fn the_meter_counts_continuous_frames_and_ignores_a_still_scene_waking() {
+        let _turn = serial();
         let began = frame_begin();
         std::thread::sleep(Duration::from_millis(5));
         frame_end(began);
@@ -444,11 +584,12 @@ mod tests {
 
     #[test]
     fn a_pinned_quality_wins_over_the_governor_and_the_hud_says_so() {
+        let _turn = serial();
         let pinned = resolved(Settings { name: "daylight".into(), quality: Some(Quality::Low), ..Settings::default() });
         assert_eq!(quality(&pinned), Quality::Low);
-        assert!(hud_text(&pinned).contains("(pinned)"));
+        assert!(hud_sample(&pinned).0.contains("(pinned)"));
         let auto = resolved(Settings { name: "daylight".into(), ..Settings::default() });
-        assert!(!hud_text(&auto).contains("pinned"));
+        assert!(!hud_sample(&auto).0.contains("pinned"));
     }
 
     #[test]

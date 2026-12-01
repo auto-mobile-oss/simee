@@ -24,6 +24,11 @@ const TAU: f32 = 6.2831853;
 // `hash21` is scene.wgsl's: this file is appended to it (gpu.rs `SCENE_WGSL`), so it must not
 // define a name scene.wgsl already does.
 
+// Low's sky: the horizon-to-zenith gradient alone (no ground edge, no blur), a mix and a clamp.
+fn env_sky_low(d: vec3f) -> vec3f {
+    return mix(fr.env[4].xyz, fr.env[3].xyz, clamp(d.y * 1.2, 0.0, 1.0));
+}
+
 // The sky above, the ground below, and the blur a rough glass gives them.
 fn env_sky(d: vec3f, rough: f32) -> vec3f {
     let zen = fr.env[3].xyz;
@@ -68,15 +73,25 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
     let rough = fr.env[4].w;
     let blur = 0.45 * rough;
     let nv = max(dot(n, e), 0.0);
-    let fres = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+    // Schlick's Fresnel; the fifth power by multiplication (a `pow` is an exp and a log).
+    let k = 1.0 - nv;
+    let k2 = k * k;
+    let fres = f0 + (1.0 - f0) * k2 * k2 * k;
     let r = reflect(-e, n);
     let d = r;
 
-    var light = env_sky(d, rough);
-    // The sun: its illuminance spread over the lobe.
+    // What each level sheds (docs/benchmarks.md "Desktop: environment effects"): low draws the
+    // sky as a plain gradient, skips the viewer's silhouette and takes the sun's lobe only where
+    // it is bright; medium adds the ground, the rough blur, the viewer, lamps and rain; high the
+    // sliding drops.
+    var light = vec3f(0.0);
+    if (q >= 1.0) { light = env_sky(d, rough); } else { light = env_sky_low(d); }
+    // The sun: its illuminance spread over the lobe, where the lobe is not already ~e^-20.
     let ang2 = 2.0 * max(1.0 - dot(d, normalize(fr.env[1].xyz)), 0.0);
     let s2 = SUN_SIGMA * SUN_SIGMA + blur * blur;
-    light += fr.env[1].w * fr.env[2].xyz * exp(-ang2 / (2.0 * s2)) / (TAU * s2);
+    if (ang2 < 40.0 * s2) {
+        light += fr.env[1].w * fr.env[2].xyz * exp(-ang2 / (2.0 * s2)) / (TAU * s2);
+    }
     if (q >= 1.0) {
         for (var i = 0u; i < 2u; i++) {
             let dir = fr.env[9u + 2u * i];
@@ -88,7 +103,10 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
         }
     }
     // The viewer stands behind a face-on glass and hides what is there.
-    let seen = 1.0 - VIEWER_BLOCK * smoothstep(0.86, 0.95, dot(d, normalize(vec3f(0.0, -0.25, 1.0))));
+    var seen = 1.0;
+    if (q >= 1.0) {
+        seen = 1.0 - VIEWER_BLOCK * smoothstep(0.86, 0.95, dot(d, normalize(vec3f(0.0, -0.25, 1.0))));
+    }
     let c = shown * fr.env[13].w + fres * light * seen * fr.env[13].z / fr.env[5].w;
     // A knee at 0.8 rolls the sum off to white instead of clipping it.
     let over = max(c - vec3f(0.8), vec3f(0.0));

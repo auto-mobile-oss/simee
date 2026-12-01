@@ -375,7 +375,7 @@ parameters override the saved one. `time_of_day` is hours, `weather` `clear`, `o
 `coating` is the cover glass (`glossy`, `anti_reflective`, `matte`), `brightness` the screen's own
 light (0 to 1) and `render_quality` pins `low`, `medium` or `high` (`auto`: follow the frame time).
 `--scene environment`, `environment-glare`, `environment-coated`, `environment-rain` and
-`environment-low` render headless snapshots of them.
+`environment-low` and `environment-medium` render headless snapshots of them.
 
 **Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
 under a clear afternoon sun, with `time_of_day` sweeping the sun's elevation and azimuth, `cloud_cover`
@@ -407,15 +407,25 @@ glass in the fixed world, never the drawn body, so `pick` and the overlays, whic
 over the slot, stay exact. Not modeled yet: the eye adapting to a bright scene, the body's own reflections and a background beyond a sky-tinted
 stage (each later environment, #1379-#1383, adds its own).
 
-**Quality and the budget.** `low` draws the sun and a sky gradient, `medium` adds lamps and rain
-on the glass, `high` a smoother lobe and drops that slide. The governor (`sim_core::environment::Governor`)
-steps down at once when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10%
-slack, since a display's refresh rounds a frame up) and up only after 300 calm frames, never right
-after a step down. A pinned `render_quality` is never moved. A small HUD in the stage's bottom-left
-corner, while an environment is on in the 3D view, shows the frame time (average, p95, fps), the
-quality and the CPU time to encode the scene. The frame time is the gap between the scene's draws,
-so it reads only while something animates (the hand's sway does); a still scene draws nothing.
-Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
+**Quality and the budget.** Each level sheds work in `environment.wgsl`. `low` draws a plain
+sky gradient and the sun's lobe where it is bright, with no ground edge, no blur of the sky, no
+viewer silhouette, no lamps and no rain. `medium` adds the ground, the rough glass's blur of the
+sky, the viewer, lamps and drops on the glass; `high` makes the drops slide. The Fresnel term is
+Schlick's with the fifth power by multiplication, and the sun's lobe is skipped past 40 σ² (about
+e⁻²⁰ of it), at every level. The governor (`sim_core::environment::Governor`) steps down at once
+when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10% slack, since a
+display's refresh rounds a frame up) and up only after 300 calm frames, never right after a step
+down. It is fed the frame's render time (the CPU time to encode the scene), or the frame interval
+when that ran past the budget: the interval alone is never under the display's refresh, so on a
+60 Hz display it could not show the headroom a step up needs. The governor starts again at `high`
+when the environment, its on/off state or the device changes. A pinned `render_quality` is never
+moved. A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
+are shown, while an environment is on in the 3D view, shows the frame time (average, p95, fps),
+the quality and the CPU time to encode the scene. The frame time is the gap between the scene's
+draws, so it reads only while something animates (the hand's sway does); a still scene draws
+nothing. The sway redraws the scene from a timer without rebuilding the window's UI, and the
+HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
+`sim-core` does no file I/O. Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
 
 **Adding an environment** is a row in `sim_core::environment::PRESETS` (its time, weather, coating,
 lamps and motion) with a test, plus a `--scene`. Add what it needs to `environment.wgsl` behind the
