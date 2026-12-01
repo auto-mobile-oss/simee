@@ -5,7 +5,7 @@
 //! signals before they are blocked; it speaks enough of libtest's command line ([`Args`]) for
 //! nextest to list and run each case.
 
-#[allow(dead_code)]
+#[cfg_attr(boots, allow(dead_code))]
 #[path = "../../src/on_signal.rs"]
 mod on_signal;
 

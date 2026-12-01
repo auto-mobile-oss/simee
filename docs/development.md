@@ -190,7 +190,10 @@ codesign -s - -f --entitlements scripts/hypervisor.entitlements ~/.cargo/bin/emu
 
 Or a binary archive from the [GitHub releases](https://github.com/kaeawc/simee/releases):
 `simee-vX.Y.Z-<target>.tar.gz` holds `simee` and `emu` for `aarch64-apple-darwin` (emu already
-signed), `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`.
+signed), `x86_64-apple-darwin` (the CLI and the API build and start; iOS devices on Intel are
+unverified, [#241](https://github.com/kaeawc/simee/issues/241); `emu` lists, creates and
+provisions AVDs but can't boot one on an Intel Mac yet), `x86_64-unknown-linux-gnu` and
+`aarch64-unknown-linux-gnu`.
 
 ## Releasing
 
@@ -209,7 +212,7 @@ crate ships the MIT text through a `LICENSE` symlink to the root one. The deskto
    pins (and both lockfiles), moves the Unreleased entries under `## [0.2.0] - <date>`, pushes
    `release/v0.2.0` and opens the PR.
 3. Merging it runs [release.yml](../.github/workflows/release.yml): binaries for
-   `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`) and Linux
+   `aarch64-apple-darwin` (`emu` ad-hoc signed with `scripts/hypervisor.entitlements`), `x86_64-apple-darwin` and Linux
    x86_64 and aarch64, `cargo package --workspace` on macOS (each crate built from its `.crate`),
    `scripts/publish.sh` with a crates.io token from trusted publishing, then the `v0.2.0` tag and
    GitHub release with the archives and the CHANGELOG section as notes.

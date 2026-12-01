@@ -84,10 +84,10 @@ jobs:
           fi
           echo "mode=$mode" | tee -a "$GITHUB_OUTPUT"
 
-  # The `simee` CLI and the `emu` emulator. macOS: Apple silicon only (Hypervisor.framework's arm64
-  # API and the simulator service); `emu` is ad-hoc signed with the hypervisor entitlement, as
-  # `make emu-dist` does. Linux: `simee` and `emu` (KVM, or software mode without it). Not built:
-  # Intel macOS (emu's VMM is arm64) and Windows (the API is a unix socket).
+  # The `simee` CLI and the `emu` emulator. macOS: Apple silicon, and Intel (#240) where `emu`
+  # lists, creates and provisions AVDs but can't boot one (its VMM is Hypervisor.framework's arm64
+  # API); `emu` is ad-hoc signed with the hypervisor entitlement, as `make emu-dist` does. Linux:
+  # `simee` and `emu` (KVM, or software mode without it).
   build:
     needs: version
     if: needs.version.outputs.mode != 'skip'
@@ -96,6 +96,7 @@ jobs:
       matrix:
         include:
           - {target: aarch64-apple-darwin, os: macos-26}
+          - {target: x86_64-apple-darwin, os: macos-15-intel}
           - {target: x86_64-unknown-linux-gnu, os: ubuntu-latest}
           - {target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm}
           # Android devices only on Windows (docs/development.md "Windows"); Scoop installs this zip.

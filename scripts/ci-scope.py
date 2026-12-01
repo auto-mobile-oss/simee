@@ -75,6 +75,9 @@ BUILD_CFGS = {
 }
 MAC.update({n: v[0] for n, v in BUILD_CFGS.items()})
 LINUX.update({n: v[1] for n, v in BUILD_CFGS.items()})
+# Intel macOS (the `lint-intel` job): `emu` has no hypervisor backend there, so no build script
+# sets any of the backend cfgs, and the "not supported on this Mac" code is what compiles.
+MAC_X86 = dict(MAC, target_arch="x86_64", **{n: False for n in BUILD_CFGS})
 # Linux on any architecture: the architecture and the build scripts' cfgs left open, so code
 # gated on them counts as compiled (ev3's unknown).
 ARCH_KEYS = ("target_arch",) + tuple(BUILD_CFGS)
@@ -1030,7 +1033,10 @@ def tree_scopes(paths):
     crate_of = lambda f: next((n for d, n in by_dir if f.startswith(d)), None)
     on_mac, release, desk_build, refs = {}, {}, {}, {}
     for n, c in crates.items():
-        on_mac.update(compiled(c, MAC))
+        # A file counts for the lint when it compiles on Apple silicon or on Intel.
+        for env in (MAC, MAC_X86):
+            for f, on in compiled(c, env).items():
+                on_mac[f] = on_mac.get(f, False) or on
         if n in emu:
             release.update(compiled(c, MAC, kinds=("lib", "bin", "build"), overrides={"test": False}))
         if n in desk:
@@ -1045,7 +1051,7 @@ def tree_scopes(paths):
     # What the code a job builds include_str!s or include_bytes!s counts for that job, whatever
     # the file is (a .md included is read like a source); an include it can't resolve, all jobs.
     included, includers = {}, {}
-    for job, files, envs in (("lint", on_mac, ((MAC, None),)), ("emu", release, ((MAC, {"test": False}),)),
+    for job, files, envs in (("lint", on_mac, ((MAC, None), (MAC_X86, None))), ("emu", release, ((MAC, {"test": False}),)),
                              ("desktop", desk_build, ((MAC, {"test": False}), (LINUX, {"test": False}))),
                              ("kvm", linux_build["kvm"], ((LINUX_ANY, None),)),
                              ("arm64", linux_build["arm64"], ((LINUX_ANY, None),))):
