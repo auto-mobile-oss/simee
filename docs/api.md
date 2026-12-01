@@ -391,10 +391,10 @@ types (`simctl pbinfo`: `Item <n>: <type>: Promised`, one line per item and type
 - `not_restored` lists the types that were not put back: an image item (`public.png`), or the image of a mixed item that
   held an image and text (`public.png` beside `public.utf8-plain-text`; the text comes back, the image doesn't).
   `note` says so.
-- If `pbinfo` fails, `type` still types and still restores the text. What else the pasteboard held is unknown, so
-  `not_restored` is `["unknown"]` and `reason` carries the error.
-- If the old text can't be read, `type` still types, nothing is restored (`clipboard_restored: false`, the pasted text
-  stays on the pasteboard) and `reason` says why.
+- If `pbinfo` fails, or prints something simee doesn't recognise, `type` still types and still restores the text. What
+  else the pasteboard held is unknown, so `not_restored` is `["unknown"]` and `reason` carries the error.
+- If the old text can't be read (`pbpaste` fails, or it isn't UTF-8), `type` is an error before the first key: pasting
+  would lose the clipboard.
 - A failure to put the text back is an error, as before.
 
 ## Android console ports

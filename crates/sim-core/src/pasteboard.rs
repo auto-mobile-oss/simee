@@ -45,27 +45,32 @@ pub fn lost_types(items: &[Item]) -> Vec<String> {
     items.iter().flat_map(|i| i.types.iter()).filter(|t| !is_text_type(t)).cloned().collect()
 }
 
-/// [`lost_types`] of a `pbinfo` listing.
-pub fn lost_types_in(pbinfo: &str) -> Vec<String> {
-    lost_types(&parse_pbinfo(pbinfo))
+/// [`lost_types`] of a `pbinfo` listing. Output with no items that isn't "Pasteboard is empty."
+/// (or blank) isn't understood, so what the pasteboard held is unknown: an error, never "nothing lost".
+pub fn lost_types_in(pbinfo: &str) -> Result<Vec<String>, String> {
+    let items = parse_pbinfo(pbinfo);
+    let text = pbinfo.trim();
+    if items.is_empty() && !text.is_empty() && text != "Pasteboard is empty." {
+        return Err(format!("simctl pbinfo: unrecognised output: {}", text.lines().next().unwrap_or("")));
+    }
+    Ok(lost_types(&items))
 }
 
 /// What `type`'s `restore_clipboard` did to the pasteboard.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Restore {
-    /// The old text was put back.
-    pub restored: bool,
     /// The types that were not put back: known from `pbinfo`.
     pub lost: Vec<String>,
-    /// Why the pasteboard's contents couldn't be saved or checked, when they couldn't. Then what
-    /// the pasteboard held beyond its text is unknown, and `lost` doesn't say.
+    /// Why `pbinfo` couldn't tell what the pasteboard held, when it couldn't. Then what it held
+    /// beyond its text is unknown, and `lost` doesn't say. The text itself is always put back (a
+    /// call that can't read or restore it is an error).
     pub reason: Option<String>,
 }
 
 impl Restore {
     /// Everything on the pasteboard came back: its text was all it held.
     pub fn complete(&self) -> bool {
-        self.restored && self.lost.is_empty() && self.reason.is_none()
+        self.lost.is_empty() && self.reason.is_none()
     }
 
     /// What to tell the caller about the part that wasn't put back, when there is one.
@@ -73,12 +78,7 @@ impl Restore {
         if self.complete() {
             return None;
         }
-        let mut note = String::new();
-        if !self.restored {
-            note.push_str("the old pasteboard was not put back");
-        } else {
-            note.push_str("only the old pasteboard's text was put back");
-        }
+        let mut note = String::from("only the old pasteboard's text was put back");
         if !self.lost.is_empty() {
             note.push_str(&format!("; its other types ({}) are gone", self.lost.join(", ")));
         }
@@ -113,7 +113,7 @@ mod tests {
     #[test]
     fn an_image_item_loses_its_type() {
         assert_eq!(parse_pbinfo(IMAGE), [Item { number: "1".into(), types: vec!["public.png".into()] }]);
-        assert_eq!(lost_types_in(IMAGE), ["public.png"]);
+        assert_eq!(lost_types_in(IMAGE).unwrap(), ["public.png"]);
     }
 
     #[test]
@@ -127,7 +127,7 @@ mod tests {
     fn items_are_told_apart_by_their_number() {
         let two = "Item 1: public.png: Promised\nItem 2: public.utf8-plain-text: Promised\nItem 3: public.jpeg: Promised\n";
         assert_eq!(parse_pbinfo(two).len(), 3);
-        assert_eq!(lost_types_in(two), ["public.png", "public.jpeg"]);
+        assert_eq!(lost_types_in(two).unwrap(), ["public.png", "public.jpeg"]);
     }
 
     #[test]
@@ -135,27 +135,32 @@ mod tests {
         assert!(parse_pbinfo(EMPTY).is_empty());
         assert!(parse_pbinfo("").is_empty());
         assert!(parse_pbinfo("garbage\nItem\nItem 1\n").is_empty());
-        assert!(lost_types_in(EMPTY).is_empty());
+        assert_eq!(lost_types_in(EMPTY), Ok(vec![]));
+        assert_eq!(lost_types_in(""), Ok(vec![]));
+    }
+
+    #[test]
+    fn unrecognised_output_is_unknown_not_a_complete_restore() {
+        let err = lost_types_in("Pasteboard has 3 things\n").unwrap_err();
+        assert!(err.contains("unrecognised output"), "{err}");
     }
 
     #[test]
     fn a_complete_restore_has_no_note() {
-        let ok = Restore { restored: true, ..Restore::default() };
+        let ok = Restore::default();
         assert!(ok.complete());
         assert_eq!(ok.note(), None);
     }
 
     #[test]
     fn the_note_names_what_was_lost_and_why_it_is_unknown() {
-        let lost = Restore { restored: true, lost: vec!["public.png".into()], reason: None };
+        let lost = Restore { lost: vec!["public.png".into()], reason: None };
         assert_eq!(lost.note().unwrap(), "only the old pasteboard's text was put back; its other types (public.png) are gone");
-        let unknown = Restore { restored: true, lost: vec![], reason: Some("simctl pbinfo: boom".into()) };
+        let unknown = Restore { lost: vec![], reason: Some("simctl pbinfo: boom".into()) };
         assert!(!unknown.complete());
         assert_eq!(
             unknown.note().unwrap(),
             "only the old pasteboard's text was put back; what else it held is unknown: simctl pbinfo: boom"
         );
-        let none = Restore { restored: false, lost: vec![], reason: Some("x".into()) };
-        assert!(none.note().unwrap().starts_with("the old pasteboard was not put back"));
     }
 }

@@ -88,7 +88,7 @@ impl Pasteboard for Simctl<'_> {
         if !out.status.success() {
             return Err(format!("simctl pbinfo: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
-        Ok(sim_core::pasteboard::lost_types_in(&String::from_utf8_lossy(&out.stdout)))
+        sim_core::pasteboard::lost_types_in(&String::from_utf8_lossy(&out.stdout))
     }
 }
 
@@ -97,9 +97,9 @@ impl Pasteboard for Simctl<'_> {
 /// the pasteboard's text from before is saved first and put back after the last paste's settle.
 /// Returns `None` when it didn't try to restore, else what it did: only text is restored, so the
 /// other types the pasteboard held (an image, alone or beside text in one item) are lost and named.
-/// A pasteboard that can't be read before the paste (`pbinfo` or `pbpaste` fails) doesn't stop the
-/// typing: the text is typed anyway and the answer carries the reason. Nothing is sent when a
-/// pasteboard step fails before the first key, with no restore asked for.
+/// With `restore`, old text that can't be read (`pbpaste` fails, or it isn't UTF-8) stops the call
+/// before the first key, with the error: pasting would lose the user's clipboard. Only `pbinfo`
+/// failing (which types would be lost) doesn't stop the typing: the answer carries the reason.
 pub(super) fn type_text(
     text: &str,
     restore: bool,
@@ -113,29 +113,23 @@ pub(super) fn type_text(
         keys(&events)?;
         return Ok(None);
     }
-    // What the pasteboard holds now, each part on its own: a failed read only costs that part.
-    let saved = restore.then(|| (board.get(), board.lost()));
+    // The old text must be readable before the first key: with no copy to put back, the paste would
+    // destroy the user's clipboard. `pbinfo` failing only costs the list of lost types.
+    let saved = match restore {
+        true => {
+            Some((board.get().map_err(|e| format!("the old pasteboard text couldn't be read, so nothing was typed: {e}"))?, board.lost()))
+        }
+        false => None,
+    };
     let typed = paste_runs(&runs, settle, board, keys);
     let Some((saved, lost)) = saved else { return typed.map(|()| None) };
     let mut outcome = Restore::default();
-    let mut reasons = Vec::new();
     match lost {
         Ok(lost) => outcome.lost = lost,
-        Err(e) => reasons.push(e),
+        Err(e) => outcome.reason = Some(e),
     }
     // Put the old text back even when typing failed part way (the last paste has had its settle).
-    // With no old text to put back the pasteboard keeps the pasted text, and the answer says so.
-    let mut failed = None;
-    match saved {
-        Ok(saved) => match board.set(&saved) {
-            Ok(()) => outcome.restored = true,
-            Err(e) => failed = Some(format!("the pasteboard wasn't restored: {e}")),
-        },
-        Err(e) => reasons.push(format!("the old text couldn't be read: {e}")),
-    }
-    if !reasons.is_empty() {
-        outcome.reason = Some(reasons.join("; "));
-    }
+    let failed = board.set(&saved).err().map(|e| format!("the pasteboard wasn't restored: {e}"));
     match (typed, failed) {
         (Ok(()), None) => Ok(Some(outcome)),
         (Err(e), None) | (Ok(()), Some(e)) => Err(e),
@@ -262,7 +256,7 @@ mod tests {
     #[test]
     fn restore_puts_the_old_text_back_after_the_last_paste() {
         let (r, log, left) = run("\u{e9}", true, None);
-        assert_eq!(r, Ok(Some(Restore { restored: true, ..Restore::default() })));
+        assert_eq!(r, Ok(Some(Restore::default())));
         assert_eq!(log, ["get", "set \u{e9}", "get", "cmd-v", "settle", "set old"], "one settle before the restore");
         assert_eq!(left, "old");
     }
@@ -307,7 +301,7 @@ mod tests {
     fn restore_says_which_types_it_lost() {
         // An image item, or a mixed item's image: both come back as the types that are gone.
         let (r, _, left) = restore_run(Ok(vec!["public.png".into()]), None);
-        assert_eq!(r, Ok(Some(Restore { restored: true, lost: vec!["public.png".into()], reason: None })));
+        assert_eq!(r, Ok(Some(Restore { lost: vec!["public.png".into()], reason: None })));
         assert_eq!(left, "old", "the text still comes back");
     }
 
@@ -315,7 +309,6 @@ mod tests {
     fn a_failed_pbinfo_still_types_and_restores_the_text_with_the_reason() {
         let (r, log, left) = restore_run(Err("simctl pbinfo: boom".into()), None);
         let restore = r.unwrap().unwrap();
-        assert!(restore.restored);
         assert!(restore.lost.is_empty());
         assert_eq!(restore.reason.as_deref(), Some("simctl pbinfo: boom"));
         assert!(log.iter().any(|l| l == "cmd-v"), "the text was pasted: {log:?}");
@@ -323,13 +316,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_pasteboard_still_types_and_says_nothing_was_restored() {
+    fn an_unreadable_pasteboard_aborts_before_the_first_key() {
         let (r, log, left) = restore_run(Ok(vec![]), Some("simctl pbpaste: boom"));
-        let restore = r.unwrap().unwrap();
-        assert!(!restore.restored);
-        assert!(restore.reason.as_deref().unwrap().contains("the old text couldn't be read: simctl pbpaste: boom"), "{restore:?}");
-        assert_eq!(left, "\u{e9}", "the pasted text stays");
-        assert_eq!(log.iter().filter(|l| l.starts_with("set")).count(), 1, "no restore set: {log:?}");
+        assert!(r.unwrap_err().contains("simctl pbpaste: boom"));
+        assert!(!log.iter().any(|l| l == "cmd-v" || l.starts_with("set")), "nothing sent: {log:?}");
+        assert_eq!(left, "old");
     }
 
     #[test]
