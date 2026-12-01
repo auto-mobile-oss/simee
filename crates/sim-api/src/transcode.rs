@@ -656,7 +656,7 @@ fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
 /// Kills the process group `group` (an ffmpeg started with `process_group(0)`: its id is its pid);
 /// whether the signal was delivered.
 #[cfg(unix)]
-fn kill_group(group: u32) -> bool {
+pub(crate) fn kill_group(group: u32) -> bool {
     i32::try_from(group)
         .ok()
         .and_then(rustix::process::Pid::from_raw)
@@ -664,7 +664,7 @@ fn kill_group(group: u32) -> bool {
 }
 
 #[cfg(not(unix))]
-fn kill_group(_: u32) -> bool {
+pub(crate) fn kill_group(_: u32) -> bool {
     false
 }
 

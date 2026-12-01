@@ -506,7 +506,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_export",
-        "id, format(har|perfetto|automobile_plan), path, range?, redact?, reveal?",
+        "id, format(har|perfetto|automobile_plan|webm), path, range?, redact?, reveal?",
         "Write a recording out as a file at path (replacing what is there; readable by its owner only), never changing the recording. `har` is the recording's \
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
@@ -515,10 +515,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. \
          `automobile_plan` is the input events (tap, swipe, type, key, button) as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton; \
          iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, \
-         so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
+         so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
          and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
-         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped)",
+         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm: start_ns, duration_ns, copied)",
     ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (
