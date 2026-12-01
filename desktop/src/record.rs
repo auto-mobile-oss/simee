@@ -313,7 +313,8 @@ impl Rec {
                             self.status.take = Some(Take { id, t_ns: 0 });
                             self.polled_at = None;
                         }
-                        Err(e) => self.note = Some(format!("Can't record: {}", reason(&e))),
+                        Err(e) if ours => self.note = Some(format!("Can't record: {}", reason(&e))),
+                        Err(_) => {}
                     }
                 }
                 Done::Stopped(r) => {

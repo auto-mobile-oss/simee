@@ -358,7 +358,13 @@ impl Hub {
     }
 
     /// Sends a pane to another window, which takes it on its next poll.
-    fn send(&mut self, t: Transfer) {
+    fn send(&mut self, mut t: Transfer) {
+        // A window that isn't open (it closed meanwhile) would park the pane for a window later
+        // opened under its key: the main window takes it, at no pane of this window's tree.
+        if t.to != windows::MAIN && self.entry(&t.to).is_none() {
+            t.to = windows::MAIN.to_owned();
+            t.target = None;
+        }
         if let Some(udid) = t.pane.device.clone() {
             self.claim(&t.to, &udid);
         }
@@ -724,8 +730,14 @@ impl Window {
         hub.released.extend(late.into_iter().map(|(_, p)| p).filter(|p| !p.stopped()));
         for t in hub.transfers.iter_mut().filter(|t| t.to == key) {
             t.to = windows::MAIN.to_owned();
+            // Its pane ids are this window's (they restart at 1 per tree).
+            t.target = None;
         }
         hub.recalls.retain(|r| r.from != key);
+        for r in hub.recalls.iter_mut().filter(|r| r.to.as_deref() == Some(key.as_str())) {
+            r.to = Some(windows::MAIN.to_owned());
+            r.target = None;
+        }
         hub.connects.retain(|(k, _)| *k != key);
         // Nothing is left to show or to ask for.
         self.split.tree = Tree::new(None);
@@ -1711,8 +1723,11 @@ fn restore_windows(s: &mut State) {
         }
     }
     // A device deleted since the app quit doesn't come back as a pane that never connects.
+    // Only a scan that succeeded says what exists, and a scope's own list leaves out devices
+    // that still exist outside it.
+    let trust = !s.scan_error && !crate::scope::Scope::from_env().is_ok_and(|sc| sc.is_scoped());
     let devices = &s.devices;
-    let plan = windows::restore_plan(&trees, open, |d| devices.iter().any(|x| x.udid == d));
+    let plan = windows::restore_plan(&trees, open, |d| !trust || devices.iter().any(|x| x.udid == d));
     // What doesn't reopen is forgotten.
     let keys: Vec<String> = s.prefs.current.stage_splits.keys().filter(|k| windows::popout_number(k).is_some()).cloned().collect();
     for k in keys.iter().chain(s.prefs.current.popout_windows.keys().cloned().collect::<Vec<_>>().iter()) {
@@ -4390,6 +4405,70 @@ mod tests {
             "no stale connection: {:?}",
             again.state.split.side.iter().map(|p| &p.info.udid).collect::<Vec<_>>()
         );
+    }
+
+    /// A pane sent to a window that closed lands in the main window, with no stale target pane id
+    /// from the closed window's tree; a recall aimed at it goes to the main window too.
+    #[test]
+    fn panes_for_a_closed_window_land_in_main_without_a_stale_target() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        act(&mut main, Action::PopOut("D4".into()));
+        let mut one = take_key(&mut main, "popout-1");
+        let mut two = take_key(&mut main, "popout-2");
+        both(&mut main, &mut one);
+        both(&mut main, &mut two);
+        two.update(|w, _| on_close(w, &mut Tx::default()));
+        settle(&mut main);
+        // popout-1 sends its pane to the window that is gone.
+        one.update(|w, _| {
+            let id = w.split.tree.panes_of("A1")[0];
+            w.send_pane(id, Some("popout-2".into()), None, None);
+        });
+        assert!(main.state.popouts.hub.borrow().transfers.iter().all(|t| t.to == windows::MAIN), "nothing waits for popout-2");
+        settle(&mut main);
+        assert!(main.state.split.tree.shows("A1") && !main.state.popouts.is_open("A1"), "the device landed in main");
+        assert!(main.state.popouts.hub.borrow().transfers.is_empty());
+    }
+
+    /// What was in flight to a closing window keeps no pane id of its tree.
+    #[test]
+    fn closing_a_window_clears_the_targets_and_recalls_aimed_at_it() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        both(&mut main, &mut win);
+        {
+            let mut hub = main.state.popouts.hub.borrow_mut();
+            hub.transfers.push(Transfer {
+                to: "popout-1".into(),
+                pane: Pane { id: 0, device: Some("D4".into()), view3d: false },
+                target: Some((1, Zone::Center)),
+                device: None,
+            });
+            hub.recalls.push(Recall {
+                from: "popout-9".into(),
+                udid: "x".into(),
+                to: Some("popout-1".into()),
+                target: Some((1, Zone::Center)),
+            });
+        }
+        win.update(|w, _| w.give_back());
+        let hub = main.state.popouts.hub.borrow();
+        assert!(hub.transfers.iter().all(|t| t.to == windows::MAIN && t.target.is_none()));
+        assert!(hub.recalls.iter().all(|r| r.to.as_deref() == Some(windows::MAIN) && r.target.is_none()));
+    }
+
+    /// A scan that failed, or a scope, can't tell a deleted device from one it doesn't list.
+    #[test]
+    fn restore_keeps_windows_when_the_scan_cannot_vouch_for_devices() {
+        let mut s = crate::init();
+        three_running(&mut s);
+        s.scan_error = true;
+        s.prefs.current.stage_splits.insert("popout-3".into(), Tree::new(Some("elsewhere".into())));
+        s.prefs.current.popout_windows.insert("popout-3".into(), None);
+        restore_windows(&mut s);
+        assert_eq!(s.popouts.unopened.len(), 1, "a failed scan doesn't drop the window");
     }
 
     /// At launch the pop-outs open at quit reopen with their trees; a device the main window shows
