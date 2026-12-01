@@ -125,7 +125,7 @@ pub struct McpAudit {
 }
 
 impl McpAudit {
-    pub fn run(&self, out: &mut impl Write) -> Result<()> {
+    pub fn run(&self, out: &mut (impl Write + ?Sized)) -> Result<()> {
         let path = match &self.log {
             Some(path) => path.clone(),
             None => audit::default_path()?,
