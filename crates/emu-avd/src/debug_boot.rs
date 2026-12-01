@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use sim_core::hostfs::FileExt as _;
+
 use crate::{Error, Result, parse_ini};
 
 /// What the debug boot adds to the guest's bootconfig.
@@ -94,13 +96,23 @@ pub fn userdebug_image(sysdir: &Path) -> Result<Source> {
     )))
 }
 
+/// A GPT partition's name, byte offset and length.
+pub type GptPartition = (String, u64, u64);
+
 /// The name, byte offset and length of each partition in a GPT disk's first sectors (`head`
-/// holds at least the header and its table), or None when it isn't GPT.
-pub fn gpt_partitions(head: &[u8]) -> Option<Vec<(String, u64, u64)>> {
-    let h = head.get(512..512 + 92)?;
+/// holds at least the header and its table), or None when it isn't GPT. An entry whose sectors
+/// overflow a byte offset is an error.
+pub fn gpt_partitions(head: &[u8]) -> std::result::Result<Option<Vec<GptPartition>>, String> {
+    let Some(h) = head.get(512..512 + 92) else { return Ok(None) };
     if &h[..8] != b"EFI PART" {
-        return None;
+        return Ok(None);
     }
+    gpt_entries(h, head).transpose()
+}
+
+/// The partitions of a GPT header `h` in `head`: None when its table isn't readable (not GPT
+/// after all), Some(Err) when an entry overflows.
+fn gpt_entries(h: &[u8], head: &[u8]) -> Option<std::result::Result<Vec<GptPartition>, String>> {
     let lba = u64::from_le_bytes(h[72..80].try_into().ok()?);
     let (count, size) = (u32::from_le_bytes(h[80..84].try_into().ok()?) as usize, u32::from_le_bytes(h[84..88].try_into().ok()?) as usize);
     if size < 128 || count > 1024 {
@@ -114,9 +126,14 @@ pub fn gpt_partitions(head: &[u8]) -> Option<Vec<(String, u64, u64)>> {
         }
         let (first, last) = (u64::from_le_bytes(e[32..40].try_into().ok()?), u64::from_le_bytes(e[40..48].try_into().ok()?));
         let name: Vec<u16> = e[56..128].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
-        out.push((String::from_utf16_lossy(&name), first * 512, (last.checked_sub(first)? + 1) * 512));
+        let name = String::from_utf16_lossy(&name);
+        let bytes = first.checked_mul(512).zip(last.checked_sub(first)?.checked_add(1).and_then(|n| n.checked_mul(512)));
+        let Some((off, len)) = bytes else {
+            return Some(Err(format!("GPT partition {name}'s sectors {first}..={last} overflow a byte offset")));
+        };
+        out.push((name, off, len));
     }
-    Some(out)
+    Some(Ok(out))
 }
 
 /// A logical partition's name and its extents, (byte offset within super, length) each.
@@ -167,7 +184,8 @@ pub fn lp_partitions(meta: &[u8]) -> std::result::Result<Vec<LogicalPartition>, 
             if kind != 0 || source != 0 {
                 return Err(format!("{name}: extent {x} is not a linear extent on super"));
             }
-            runs.push((data * 512, sectors * 512));
+            let bytes = data.checked_mul(512).zip(sectors.checked_mul(512));
+            runs.push(bytes.ok_or_else(|| format!("{name}: extent {x} at sector {data} ({sectors} sectors) overflows a byte offset"))?);
         }
         out.push((name, runs));
     }
@@ -181,11 +199,11 @@ pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> 
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let read = |off: u64, n: usize| -> std::result::Result<Vec<u8>, String> {
         let mut b = vec![0u8; n.min(len.saturating_sub(off) as usize)];
-        read_exact_at(file, &mut b, off).map_err(|e| e.to_string())?;
+        file.read_exact_at(&mut b, off).map_err(|e| e.to_string())?;
         Ok(b)
     };
     let head = read(0, 64 << 10)?;
-    let Some(parts) = gpt_partitions(&head) else {
+    let Some(parts) = gpt_partitions(&head)? else {
         return Ok((0, len));
     };
     let named = |want: &str| parts.iter().find(|(n, _, _)| n == want || n.strip_suffix("_a") == Some(want)).cloned();
@@ -196,7 +214,8 @@ pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> 
         format!("no super or system partition (partitions: {})", parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "))
     })?;
     // The geometry says how big a metadata slot is; read through the primary one.
-    let geo = read(super_off + 4096, 4096)?;
+    let geo_off = super_off.checked_add(4096).ok_or_else(|| format!("super at byte {super_off} overflows"))?;
+    let geo = read(geo_off, 4096)?;
     let max = geo.get(40..44).map_or(65536, |s| u32::from_le_bytes(s.try_into().expect("4 bytes"))) as usize;
     let meta = read(super_off, 4096 * 3 + max.min(1 << 20))?;
     let logical = lp_partitions(&meta)?;
@@ -204,28 +223,9 @@ pub fn system_partition(file: &File) -> std::result::Result<(u64, u64), String> 
         format!("no system partition in super (has {})", logical.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", "))
     })?;
     match runs.as_slice() {
-        [(off, size)] => Ok((super_off + off, *size)),
+        [(off, size)] => Ok((super_off.checked_add(*off).ok_or_else(|| format!("system at byte {off} in super overflows"))?, *size)),
         _ => Err(format!("the system partition is in {} pieces; one is read", runs.len())),
     }
-}
-
-#[cfg(unix)]
-fn read_exact_at(file: &File, buf: &mut [u8], off: u64) -> std::io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buf, off)
-}
-
-#[cfg(windows)]
-fn read_exact_at(file: &File, mut buf: &mut [u8], mut off: u64) -> std::io::Result<()> {
-    use std::os::windows::fs::FileExt as _;
-    while !buf.is_empty() {
-        match file.seek_read(buf, off) {
-            Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => (buf, off) = (&mut buf[n..], off + n as u64),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(())
 }
 
 /// The platform SELinux policy (`plat_sepolicy.cil`) in the system image `system_img`.
@@ -460,8 +460,8 @@ mod tests {
     #[test]
     fn gpt_and_super_metadata_name_their_partitions() {
         let disk = gpt(64, &[("vbmeta", 34, 2), ("super", 40, 24)]);
-        assert_eq!(gpt_partitions(&disk), Some(vec![("vbmeta".into(), 34 * 512, 1024), ("super".into(), 40 * 512, 24 * 512)]));
-        assert_eq!(gpt_partitions(&vec![0u8; 4096]), None, "not GPT");
+        assert_eq!(gpt_partitions(&disk), Ok(Some(vec![("vbmeta".into(), 34 * 512, 1024), ("super".into(), 40 * 512, 24 * 512)])));
+        assert_eq!(gpt_partitions(&vec![0u8; 4096]), Ok(None), "not GPT");
         let meta = lp(&[("system", &[(2048, 100)]), ("vendor", &[(4096, 8), (8192, 8)])]);
         let parts = lp_partitions(&meta).expect("metadata");
         assert_eq!(
@@ -472,6 +472,29 @@ mod tests {
         let mut bad = meta.clone();
         bad[4096 * 3] ^= 1;
         assert!(lp_partitions(&bad).expect_err("bad magic").contains("header"));
+    }
+
+    #[test]
+    fn sector_numbers_that_overflow_a_byte_offset_are_errors() {
+        // A GPT entry whose first sector, or whose length, is past u64 in bytes.
+        let disk = gpt(64, &[("super", u64::MAX / 256, 2)]);
+        assert!(gpt_partitions(&disk).expect_err("first").contains("overflow"));
+        let disk = gpt(64, &[("super", 0, u64::MAX / 256)]);
+        assert!(gpt_partitions(&disk).expect_err("length").contains("overflow"));
+        // A logical extent whose sector or sector count is past u64 in bytes.
+        let meta = lp(&[("system", &[(u64::MAX / 256, 1)])]);
+        assert!(lp_partitions(&meta).expect_err("sector").contains("overflows"));
+        let meta = lp(&[("system", &[(0, u64::MAX / 256)])]);
+        assert!(lp_partitions(&meta).expect_err("count").contains("overflows"));
+        // super's GPT offset near u64::MAX: its geometry's offset overflows.
+        let dir = scratch("overflow");
+        let mut disk = gpt(64, &[("super", (u64::MAX - 100) / 512, 1)]);
+        disk.truncate(64 * 512);
+        let img = dir.join("system.img");
+        std::fs::write(&img, &disk).expect("disk");
+        let err = system_partition(&File::open(&img).expect("open")).expect_err("super offset");
+        assert!(err.contains("overflows"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

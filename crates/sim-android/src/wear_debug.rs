@@ -7,7 +7,8 @@
 //!
 //! [`prepare_play`] is the sequence: nothing when the phone serves already; else a debug boot,
 //! `adb root`, the userdebug image's `sqlite3` pushed, [`crate::wear_direct::prepare_as`] with
-//! [`Tools::DEBUG_BOOT`], a `sync`, and a normal boot, which happens even when a step fails. The
+//! [`Tools::DEBUG_BOOT`], a `sync`, and a normal boot, which is attempted even when the debug boot
+//! or a step fails. The
 //! reboots go through [`Reboots`], so the sequence is tested with a fake.
 
 use std::path::{Path, PathBuf};
@@ -107,20 +108,24 @@ fn on_debug_boot(phone: &Adb, sqlite: &Path, pace: Pace) -> Result<Prepared, Str
 }
 
 /// Sets a Play phone up to serve watches: see the module. `sqlite` is the userdebug image's
-/// `sqlite3` on the host ([`sqlite_for`]). The phone ends normally booted whatever happened,
-/// unless that boot itself fails.
+/// `sqlite3` on the host ([`sqlite_for`]). Once the phone has been stopped for its debug boot, a
+/// normal boot is attempted whatever fails after that: the debug boot itself (it times out, or emu
+/// exits), a step during it, or reaching the debug-booted phone. The error is the first failure,
+/// and says whether the normal boot that followed it worked.
 pub fn prepare_play(phone: &Adb, sqlite: &Path, reboots: &mut dyn Reboots, pace: Pace) -> Result<PlayPrepared, String> {
     // A phone set up before listens within seconds of a nudge.
     if serving(phone, Pace { wait: pace.wait.min(PROBE), ..pace }) {
         return Ok(PlayPrepared { already: true, ..PlayPrepared::default() });
     }
-    let debug = reboots.reboot(true).map_err(|e| format!("debug-booting {}: {e}", phone.serial))?;
-    let done = on_debug_boot(&debug, sqlite, pace);
+    let done = match reboots.reboot(true) {
+        Ok(debug) => on_debug_boot(&debug, sqlite, pace).map_err(|e| format!("setting {} up during its debug boot: {e}", phone.serial)),
+        Err(e) => Err(format!("debug-booting {}: {e}", phone.serial)),
+    };
     let back = reboots.reboot(false).map_err(|e| format!("booting {} normally again after its debug boot: {e}", phone.serial));
     match (done, back) {
         (Ok(prepared), Ok(_)) => Ok(PlayPrepared { already: false, prepared, rebooted: true }),
-        (Err(e), Ok(_)) => Err(format!("setting {} up during its debug boot: {e}", phone.serial)),
-        (Err(e), Err(back)) => Err(format!("setting {} up during its debug boot: {e}; and {back}", phone.serial)),
+        (Err(e), Ok(_)) => Err(format!("{e} (it was booted normally again)")),
+        (Err(e), Err(back)) => Err(format!("{e}; and {back}")),
         (Ok(_), Err(e)) => Err(e),
     }
 }
@@ -191,6 +196,7 @@ mod tests {
         rig: &'a AdbRig,
         calls: Vec<bool>,
         fail_normal: bool,
+        fail_debug: bool,
     }
 
     impl Reboots for FakeReboots<'_> {
@@ -200,6 +206,9 @@ mod tests {
             self.rig.fake.wear_clear("gms.listen", PHONE);
             if !debug && self.fail_normal {
                 return Err("emu exited".into());
+            }
+            if debug && self.fail_debug {
+                return Err("plat_sepolicy.cil is unreadable".into());
             }
             Ok(self.rig.adb(PHONE))
         }
@@ -219,7 +228,7 @@ mod tests {
     fn a_play_phone_is_set_up_in_one_debug_boot_and_booted_normally_after() {
         let rig = AdbRig::new("play-prepare");
         let phone = rig.adb(PHONE);
-        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: false };
+        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: false, fail_debug: false };
         let done = prepare_play(&phone, &sqlite(&rig), &mut reboots, FAST).expect("prepare");
         assert_eq!(
             done,
@@ -243,7 +252,7 @@ mod tests {
         rig.fake.wear("flag", PHONE, "");
         rig.fake.wear("row", PHONE, "");
         let phone = rig.adb(PHONE);
-        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: false };
+        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: false, fail_debug: false };
         let done = prepare_play(&phone, &sqlite(&rig), &mut reboots, FAST).expect("prepare");
         assert!(done.already && !done.rebooted);
         assert!(reboots.calls.is_empty());
@@ -254,9 +263,10 @@ mod tests {
         let rig = AdbRig::new("play-noroot");
         rig.fake.wear("noroot", PHONE, "");
         let phone = rig.adb(PHONE);
-        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: false };
+        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: false, fail_debug: false };
         let err = prepare_play(&phone, &sqlite(&rig), &mut reboots, FAST).expect_err("no root");
         assert!(err.contains("during its debug boot") && err.contains("adb root"), "{err}");
+        assert!(err.contains("(it was booted normally again)"), "says the normal boot worked: {err}");
         assert_eq!(reboots.calls, [true, false], "back to a normal boot after the failure");
         assert!(!rig.fake.wear_has("row", PHONE));
     }
@@ -265,9 +275,28 @@ mod tests {
     fn a_normal_boot_that_fails_after_the_setup_is_the_error() {
         let rig = AdbRig::new("play-noboot");
         let phone = rig.adb(PHONE);
-        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: true };
+        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: true, fail_debug: false };
         let err = prepare_play(&phone, &sqlite(&rig), &mut reboots, FAST).expect_err("normal boot");
         assert!(err.contains("booting emulator-5554 normally again") && err.contains("emu exited"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_debug_boot_still_boots_the_phone_normally() {
+        let rig = AdbRig::new("play-nodebug");
+        let phone = rig.adb(PHONE);
+        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: false, fail_debug: true };
+        let err = prepare_play(&phone, &sqlite(&rig), &mut reboots, FAST).expect_err("debug boot");
+        assert_eq!(reboots.calls, [true, false], "the phone was stopped, so it is booted normally again");
+        assert!(err.contains("debug-booting emulator-5554: plat_sepolicy.cil is unreadable"), "{err}");
+        assert!(err.contains("booted normally again"), "says the normal boot worked: {err}");
+        // Both boots failing: the first failure, then the second.
+        let mut reboots = FakeReboots { rig: &rig, calls: Vec::new(), fail_normal: true, fail_debug: true };
+        let err = prepare_play(&phone, &sqlite(&rig), &mut reboots, FAST).expect_err("both");
+        assert_eq!(reboots.calls, [true, false]);
+        assert!(
+            err.contains("unreadable") && err.contains("; and booting emulator-5554 normally again") && err.contains("emu exited"),
+            "{err}"
+        );
     }
 
     #[test]

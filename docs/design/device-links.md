@@ -281,7 +281,9 @@ screen on the phone may stay manual. Two mechanisms:
      image's `/system/bin/sqlite3` pushed to `/data/local/tmp/simee-sqlite3`, the same steps as
      above run through adbd's root instead of `su 0` (`Root::Adbd`), the pushed binary removed, a
      `sync` (Play services' databases commit without one), and a normal boot on the same port. The
-     normal boot happens even when a step fails. Then the bridge and `verify` as above, and the
+     normal boot is attempted whenever the phone was stopped, even when the debug boot itself
+     fails (it times out, or emu exits) or a step during it does; the error names the first
+     failure and says whether that normal boot worked. Then the bridge and `verify` as above, and the
      link JSON carries a `note` saying the phone was debug-booted once.
    - The guest's `sqlite3` runs only on a database file that exists: run on a missing one it
      creates it owned by root, and Play services then crashes starting Wear

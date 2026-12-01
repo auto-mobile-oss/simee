@@ -26,6 +26,8 @@ const S_IFREG: u16 = 0o100000;
 const ROOT_INO: u32 = 2;
 /// Deeper extent trees than this are corrupt (ext4's own limit is 5).
 const MAX_DEPTH: u16 = 5;
+/// Extent runs (and index nodes followed) a file may have beyond one per block of its size.
+const EXTENT_SLACK: u64 = 16;
 
 fn bad(what: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidData, what.into())
@@ -109,13 +111,15 @@ impl<'a> Reader<'a> {
         }
         let (group, index) = ((u64::from(ino) - 1) / self.inodes_per_group, (u64::from(ino) - 1) % self.inodes_per_group);
         let mut desc = vec![0u8; self.desc_size as usize];
-        self.read_at(self.gdt * self.block + group * self.desc_size, &mut desc)?;
+        let at = self.gdt.checked_mul(self.block).and_then(|g| g.checked_add(group.checked_mul(self.desc_size)?));
+        self.read_at(at.ok_or_else(|| bad(format!("inode {ino}'s group descriptor overflows")))?, &mut desc)?;
         let mut table = u64::from(u32_at(&desc, 0x08));
         if self.incompat & INCOMPAT_64BIT != 0 && self.desc_size >= 64 {
             table |= u64::from(u32_at(&desc, 0x28)) << 32;
         }
         let mut raw = [0u8; 128];
-        self.read_at(table * self.block + index * self.inode_size, &mut raw)?;
+        let at = table.checked_mul(self.block).and_then(|t| t.checked_add(index.checked_mul(self.inode_size)?));
+        self.read_at(at.ok_or_else(|| bad(format!("inode {ino}'s table at block {table} overflows")))?, &mut raw)?;
         let mut i_block = [0u8; 60];
         i_block.copy_from_slice(&raw[0x28..0x64]);
         Ok(Inode {
@@ -126,8 +130,10 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The (logical block, physical block, length) runs of an extent tree rooted in `node`.
-    fn extents(&self, node: &[u8], depth_left: u16, out: &mut Vec<(u64, u64, u64)>) -> io::Result<()> {
+    /// The (logical block, physical block, length) runs of an extent tree rooted in `node`. `budget`
+    /// is how many more runs and index nodes may be followed: index entries that all point at the
+    /// same block would otherwise multiply the work at each level.
+    fn extents(&self, node: &[u8], depth_left: u16, budget: &mut u64, out: &mut Vec<(u64, u64, u64)>) -> io::Result<()> {
         if node.len() < 12 || u16_at(node, 0) != 0xF30A {
             return Err(bad("bad extent header"));
         }
@@ -136,6 +142,7 @@ impl<'a> Reader<'a> {
             return Err(bad("corrupt extent tree"));
         }
         for e in node[12..12 + entries * 12].as_chunks::<12>().0 {
+            *budget = budget.checked_sub(1).ok_or_else(|| bad("the extent tree has more runs than the file has blocks"))?;
             if depth == 0 {
                 let len = u64::from(u16_at(e, 4));
                 // Over 32768: an unwritten extent, which reads as zeroes.
@@ -144,10 +151,15 @@ impl<'a> Reader<'a> {
                 out.push((u64::from(u32_at(e, 0)), if unwritten { 0 } else { start }, len));
             } else {
                 let leaf = (u64::from(u16_at(e, 8)) << 32) | u64::from(u32_at(e, 4));
-                self.extents(&self.read_block(leaf)?, depth - 1, out)?;
+                self.extents(&self.read_block(leaf)?, depth - 1, budget, out)?;
             }
         }
         Ok(())
+    }
+
+    /// The runs and index nodes a file of `size` bytes may have: one per block, and some slack.
+    fn extent_budget(&self, size: u64) -> u64 {
+        size.div_ceil(self.block) + EXTENT_SLACK
     }
 
     fn contents(&self, inode: &Inode) -> io::Result<Vec<u8>> {
@@ -166,7 +178,7 @@ impl<'a> Reader<'a> {
             return Err(bad("a block-mapped (ext2/3-style) file is not read; Android's images use extents"));
         }
         let mut runs = Vec::new();
-        self.extents(&inode.i_block, MAX_DEPTH, &mut runs)?;
+        self.extents(&inode.i_block, MAX_DEPTH, &mut self.extent_budget(inode.size), &mut runs)?;
         let mut out = vec![0u8; size];
         for (logical, physical, len) in runs {
             for i in 0..len {
@@ -304,7 +316,7 @@ mod tests {
         let r = Reader::open(file, 0, SIZE).expect("open");
         let root = r.inode(2).expect("root");
         let mut runs = Vec::new();
-        r.extents(&root.i_block, MAX_DEPTH, &mut runs).expect("root extents");
+        r.extents(&root.i_block, MAX_DEPTH, &mut r.extent_budget(root.size), &mut runs).expect("root extents");
         let mut block = r.read_block(runs[0].1).expect("root block");
         put16(&mut block, 24 + 4, 20); // lost+found's rec_len
         dirent(&mut block, 44, 12, (BS - 44) as u16, b"etc");
@@ -383,6 +395,55 @@ mod tests {
         // Too short to be ext4, and not ext4.
         assert!(Reader::open(&file, 0, 1024).is_err());
         assert!(Reader::open(&file, 4096, SIZE - 4096).is_err());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn index_entries_that_all_point_at_one_block_are_refused() {
+        let (path, file) = image("fanout");
+        let data = sample(3 * BS as usize);
+        add_file(&file, &data, true);
+        // The inode's index (depth 2) holds 4 entries, each pointing at one depth-1 index block
+        // whose 340 entries all point at the file's leaf: 2720 runs for a 3-block file.
+        let last = SIZE / BS - 1;
+        let (index_block, leaf_block) = (last - 12, last - 9);
+        let mut index = vec![0u8; BS as usize];
+        put16(&mut index, 0, 0xF30A);
+        put16(&mut index, 2, 340);
+        put16(&mut index, 4, 340);
+        put16(&mut index, 6, 1);
+        for i in 0..340 {
+            put32(&mut index, 12 + i * 12 + 4, leaf_block as u32);
+        }
+        file.write_all_at(&index, index_block * BS).expect("index");
+        let at = inode_offset(&file, 13);
+        let mut root = [0u8; 60];
+        file.read_exact_at(&mut root, at + 0x28).expect("i_block");
+        put16(&mut root, 2, 4);
+        put16(&mut root, 6, 2);
+        for i in 0..4 {
+            put32(&mut root, 12 + i * 12 + 4, index_block as u32);
+        }
+        file.write_all_at(&root, at + 0x28).expect("i_block");
+        let err = Reader::open(&file, 0, SIZE).expect("open").read("/etc/plat.cil").expect_err("fan-out");
+        assert!(err.to_string().contains("more runs than the file has blocks"), "{err}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_inode_table_past_u64_is_an_error_not_an_overflow() {
+        let (path, file) = image("table");
+        // A 64-bit filesystem whose group 0 puts its inode table at block 0xFFFF_FFFF_0000_0000+.
+        let mut sb = [0u8; 1024];
+        file.read_exact_at(&mut sb, SUPERBLOCK).expect("sb");
+        let incompat = u32_at(&sb, 0x60) | INCOMPAT_64BIT;
+        put32(&mut sb, 0x60, incompat);
+        put16(&mut sb, 0xFE, 64);
+        file.write_all_at(&sb, SUPERBLOCK).expect("sb");
+        let r = Reader::open(&file, 0, SIZE).expect("open");
+        file.write_all_at(&u32::MAX.to_le_bytes(), r.gdt * BS + 0x28).expect("table hi");
+        let err = r.list("/").expect_err("overflow");
+        assert!(err.to_string().contains("overflows"), "{err}");
         let _ = std::fs::remove_file(path);
     }
 }
