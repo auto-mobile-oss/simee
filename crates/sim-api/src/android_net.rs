@@ -113,7 +113,12 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         }
         "connections" => {
             let bytes = crate::params::opt_bool(p, "bytes")?.unwrap_or(false);
-            Ok(d.adb(android)?.sockets(bytes)?.sockets.iter().map(connection).collect())
+            let mut sockets = d.adb(android)?.sockets(bytes)?.sockets;
+            // When each connection through emu's NAT started: one console command, simee's emu only.
+            if bytes {
+                sim_android::net::attach_opened(&mut sockets, &d.nat_flows().unwrap_or_default());
+            }
+            Ok(sockets.iter().map(connection).collect())
         }
         "traffic" => Ok(d
             .adb(android)?
@@ -400,7 +405,7 @@ fn connection(s: &sim_android::net::Socket) -> Value {
         tcp_state: s.tcp_state,
         bytes_in: s.bytes_in,
         bytes_out: s.bytes_out,
-        opened: None,
+        opened: s.opened,
     });
     let mut out = json!({"pid": s.pid, "process": row.process, "protocol": row.protocol, "local": row.local, "remote": row.remote,
         "state": row.state, "uid": s.uid});
@@ -973,9 +978,13 @@ mod tests {
     /// `bytes` is asked for: the guest's `ss` runs in the same adb call, and a TCP socket it lists
     /// has its counters, joined on its inode. Every other row (a listener, UDP, a socket `ss`
     /// doesn't list) has none of the keys; and without `bytes` no row does, and `ss` isn't run.
+    /// With `bytes`, a TCP socket whose connection crossed emu's NAT also has `opened`, from the
+    /// console's `network flows`.
     #[test]
     fn connections_carry_bytes_only_when_asked() {
-        let (mut s, root, adb, _emulator) = session("connbytes");
+        let (mut s, root, adb, emulator) = session("connbytes");
+        let (local, remote) = ("10.0.2.15:41394".parse().expect("local"), "216.58.46.46:443".parse().expect("remote"));
+        emulator.nat_flows.lock().expect("flows").opened_tcp(local, remote, 1_796_000_000_100);
         let plain = run(&mut s, "connections", json!({})).expect("connections");
         let plain = plain.as_array().expect("rows");
         assert!(plain.iter().all(|r| r.get("bytes_in").is_none() && r.get("bytes_out").is_none()), "{plain:?}");
@@ -984,13 +993,16 @@ mod tests {
         let rows = rows.as_array().expect("rows");
         assert_eq!(rows.len(), plain.len());
         assert_eq!((&rows[1]["bytes_in"], &rows[1]["bytes_out"]), (&json!(51_200), &json!(1_900)));
+        assert_eq!(rows[1]["opened"], json!(1_796_000_000_100u64), "its SYN's time at the NAT");
         for (i, row) in rows.iter().enumerate().filter(|(i, _)| *i != 1) {
             assert_eq!(row, &plain[i], "row {i} has no counters to add");
-            assert!(row.get("opened").is_none(), "no source on Android reports a socket's open time");
+            assert!(row.get("opened").is_none(), "no NAT flow has row {i}'s ends");
         }
         let mut with = rows[1].clone();
-        with.as_object_mut().expect("object").retain(|k, _| k != "bytes_in" && k != "bytes_out");
-        assert_eq!(with, plain[1], "the counters are the only difference");
+        with.as_object_mut().expect("object").retain(|k, _| k != "bytes_in" && k != "bytes_out" && k != "opened");
+        assert_eq!(with, plain[1], "the counters and open time are the only difference");
+        let asked = emulator.console.lock().expect("console").iter().filter(|c| *c == "network flows").count();
+        assert_eq!(asked, 1, "the console is asked only with bytes");
         let calls = adb.calls();
         assert_eq!(calls.iter().filter(|c| c.contains("@net:ss")).count(), 1, "ss ran in the one call that asked: {calls:?}");
         assert_eq!(calls.len(), 3, "one adb call per listing: {calls:?}");

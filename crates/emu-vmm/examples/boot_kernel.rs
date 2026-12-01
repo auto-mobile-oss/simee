@@ -42,6 +42,7 @@ fn main() -> std::process::ExitCode {
         battery: Arc::default(),
         telephony: Arc::default(),
         network: Arc::default(),
+        nat_flows: Arc::default(),
         net_segment: None,
         wifi: false,
         car: None,

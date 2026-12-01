@@ -162,6 +162,7 @@ pub fn boot(
             xr: inst.xr.clone(),
             car: inst.car.clone(),
             network: inst.network.clone(),
+            nat_flows: inst.nat_flows.clone(),
             audio: inst.audio_tap.clone(),
             // Foldable postures aren't wired in software mode yet.
             fold: None,

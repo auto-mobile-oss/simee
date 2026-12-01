@@ -674,8 +674,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and \
          sockets the platform doesn't list have none. With bytes, iOS TCP rows also get opened (unix ms): when the kernel created \
          the flow, from the network statistics nettop reads (NetworkStatistics' startAbsoluteTime, in this process, no spawn). \
-         Android rows have no opened: neither ss's tcp_info, /proc/net/tcp nor the socket inode's times (sockfs leaves them 0) \
-         record when a socket was opened",
+         Android TCP rows get opened under simee's emu when the connection crossed its NAT: when its SYN reached the NAT, on the \
+         host's clock (the console's network flows, one console command); the guest kernel records no open time (ss's tcp_info, \
+         /proc/net/tcp and the socket inode's times, which sockfs leaves 0, have none), so loopback and adb sockets, listeners, \
+         UDP and the stock emulator's rows have none",
     ),
     (
         "traffic",
