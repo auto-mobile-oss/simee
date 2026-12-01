@@ -3,4 +3,4 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 git config core.hooksPath .githooks
-echo "hooks enabled: pre-push runs scripts/check.sh (skip once with git push --no-verify)"
+echo "hooks enabled: pre-push runs scripts/check.sh and scripts/check-merge.sh (skip once with git push --no-verify)"
