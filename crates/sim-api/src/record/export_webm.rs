@@ -478,4 +478,5 @@ mod tests {
         }
         #[cfg(not(target_os = "linux"))]
         let _ = pid;
+    }
 }
