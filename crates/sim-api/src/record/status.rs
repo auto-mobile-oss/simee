@@ -49,7 +49,7 @@ pub(super) fn live(take: &Take, now: Instant) -> Value {
 
 /// A recording that isn't a take of this process, from its manifest: finished, or (with
 /// `elsewhere`) still being written by another process.
-pub(super) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
+pub(crate) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
     let video = m.video.as_ref();
     let mut v = json!({
         "id": m.id,
@@ -66,6 +66,9 @@ pub(super) fn of_manifest(m: &Manifest, elsewhere: bool) -> Value {
         "markers": m.markers,
         "warnings": m.warnings,
     });
+    if let Some(p) = crate::transcode::progress_of(&m.id) {
+        v["video"]["progress"] = json!((p * 1000.0).round() / 1000.0);
+    }
     if elsewhere {
         v["elsewhere"] = json!(true);
     }

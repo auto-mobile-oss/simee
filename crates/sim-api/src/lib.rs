@@ -67,6 +67,7 @@ mod shrink;
 pub mod shutdown;
 mod stream;
 mod tooling;
+mod transcode;
 mod transport;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;

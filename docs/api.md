@@ -224,7 +224,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `stream_status` | Android, iOS | stream_id | A stream's state (starting, running, ended and why), its stages in the order reached (requested, first_encoded_frame, whip_connected, ended; ms since requested) and stats (encoded, sent, keyframes, bytes, fps, bitrate_bps, the publisher's bitrate_estimate_bps, the viewers' pli and fir keyframe requests, input events and errors); renews its lease |
 | `stream_stop` | Android, iOS | stream_id | Stop a stream: ends its encode loop and sends the WHIP DELETE; its last status, with deleted |
 | `streams` | Android, iOS | device?; iOS: set? | This process's streams (or one device's), each as stream_status shows it, without renewing a lease |
-| `record_start` | Android, iOS | device, video?, lease_s?(120), keep?; iOS: set? | Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only) |
+| `record_start` | Android, iOS | device, video?, lease_s?(120), keep?; iOS: set? | Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000), transcode?(`size`|`fast`|`off`)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only) |
 | `record_stop` | Android, iOS | id | Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped recording returns it again) |
 | `record_status` | Android, iOS | id \| device, lease_token?; iOS: set? | A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest |
 | `record_mark` | Android, iOS | id \| device, label; iOS: set? | Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with `device`); returns its t_ns |
@@ -1358,9 +1358,20 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
 - **Markers.** `record_mark {id | device, label}` appends `{"track": "marker", "type": "marker",
   "args": {"label": …}}` to `events.jsonl` at the recording clock's now and returns `t_ns`; with
   `device` every recording of this process on the device gets it.
-- **Not yet.** Audio, logs, network, perf and input tracks, the always-on ring, the transcode to
-  WebM, quotas and cross-process ownership are the epic's later issues; today a recording is its
-  video, its markers and its manifest.
+- **Transcode (#1048).** When a take ends, a worker thread of that process turns `video/` into
+  `video.webm` (VP9) with the host's ffmpeg (`SIMEE_FFMPEG`, else `PATH`), at low priority (`nice -n
+  19`, plus `taskpolicy -b` on macOS and `ionice -c3` on Linux when present), one job at a time per
+  host under `recordings/transcode.lock`. `video {transcode}` picks the preset: `size` (default,
+  two-pass constant quality), `fast` (one pass) or `off` (the H.264 segments are the recording;
+  manifest `transcode_off`). ffmpeg writes `video.webm.part`; it is checked (`webm::check`
+  against the span), renamed, the manifest says `video.state: "webm"` and only then `video/` goes.
+  While it runs `video.state` is `transcoding` and `recording`'s `video.progress` is 0 to 1. A
+  failure keeps the segments, sets `video.state: "failed"` and adds `transcode_failed:<reason>` to
+  `warnings`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
+  H.264 and `segments`; a later `simee` with ffmpeg picks it up once #1064's startup scan lands.
+- **Not yet.** Audio (so the transcode is video only), logs, network, perf and input tracks, the
+  always-on ring, quotas, the transcode's startup scan and cross-process ownership are the epic's
+  later issues; today a recording is its video, its markers and its manifest.
 - **Errors.** A device that isn't booted, an iOS device on a host with no simulators, a build with
   no H.264 encoder (a Linux `simee` without `--features openh264`), another `fps` or `max_size`
   than the running encoder's, and an encoder that produces no IDR within 40 s fail `record_start`

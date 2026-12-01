@@ -15,11 +15,12 @@ use std::time::{Duration, Instant};
 use sim_core::clock::{ClockMap, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_core::recording::events::Event;
 use sim_core::recording::track::{DiskSink, TrackSink, append_row};
-use sim_core::recording::{EventsTrack, RecordingStore, State, Video, VideoState};
+use sim_core::recording::{EventsTrack, RecordingStore, State, Transcode, Video, VideoState};
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 
 use super::segments::Segmenter;
+use crate::transcode::Preset;
 
 /// How long the worker waits for a unit before looking at its stop flag and its clocks.
 const POLL: Duration = Duration::from_millis(50);
@@ -69,6 +70,9 @@ pub(super) struct Setup {
     pub max_size_requested: u32,
     pub events: DiskSink,
     pub live: Option<std::fs::File>,
+    pub preset: Preset,
+    /// Whether to start the transcode worker when the take ends (off in tests).
+    pub transcode_worker: bool,
 }
 
 pub(super) struct Take {
@@ -83,6 +87,8 @@ pub(super) struct Take {
     pub fps: u32,
     pub max_size: Option<u32>,
     max_size_requested: u32,
+    preset: Preset,
+    transcode_worker: bool,
     token: String,
     lease_until: Mutex<Option<Instant>>,
     mono: fn() -> u64,
@@ -138,6 +144,8 @@ impl Take {
             fps: setup.fps,
             max_size: setup.max_size_in_force,
             max_size_requested: setup.max_size_requested,
+            preset: setup.preset,
+            transcode_worker: setup.transcode_worker,
             token: setup.token,
             lease_until: Mutex::new(setup.lease_until),
             mono: setup.mono,
@@ -258,6 +266,10 @@ impl Take {
         drop(sub);
         self.progress().ended = true;
         *self.live.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        // After the live lock: the worker skips a recording someone is still writing.
+        if self.transcode_worker && self.preset != Preset::Off {
+            crate::transcode::kick(self.store.root().to_owned());
+        }
     }
 
     fn pump(&self, sub: &Subscription, ready: &mut Option<SyncSender<Result<(), String>>>) -> Result<(), String> {
@@ -351,7 +363,9 @@ impl Take {
         }
         let (fps, requested) = (self.fps, self.max_size_requested);
         let shared = self.shared_encoder;
+        let preset = self.preset;
         self.update(|m| {
+            m.transcode_off = preset == Preset::Off;
             m.video = Some(Video {
                 state: VideoState::Segments,
                 codec: "h264".into(),
@@ -367,7 +381,7 @@ impl Take {
                 bitrate_min_bps: None,
                 bytes: 0,
                 shared_encoder: shared,
-                transcode: None,
+                transcode: Some(Transcode { preset: preset.as_str().into(), ..Transcode::default() }),
                 extra: Default::default(),
             });
             m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 0 });
