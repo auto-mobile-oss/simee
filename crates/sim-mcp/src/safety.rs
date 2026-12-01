@@ -36,7 +36,7 @@ use crate::tools::{self, VIEW_TOOL};
 /// HTTPS, or take both away, (`cert_install`, `cert_remove`) add any root CA to a device, which
 /// lets whoever holds its key read the device's TLS, or take one away, (`network_replay`) send a captured request again with the device's
 /// credentials, or delete performance history nothing replaces (`perf_record_delete`
-/// a record and its artifact, `perf_retention` whatever a shorter retention drops, every record
+/// a record and its artifact, `mem_artifact_delete` a kept heap dump or report, `perf_retention` whatever a shorter retention drops, every record
 /// at `records_gb: 0`). A policy may add tools (`confirm`).
 pub const CONFIRM: &[&str] = &[
     "delete",
@@ -54,6 +54,7 @@ pub const CONFIRM: &[&str] = &[
     "cert_remove",
     "network_replay",
     "perf_record_delete",
+    "mem_artifact_delete",
     "recording_delete",
     "perf_retention",
     "tooling_stage",
@@ -693,6 +694,7 @@ fn what_it_does(
         },
         "rm" => format!("remove `{}` from the data of {on}: files are deleted", text("path")),
         "perf_record_delete" => format!("delete the performance record `{}` and its artifact (a trace, a heap dump)", text("id")),
+        "mem_artifact_delete" => format!("delete the kept memory artifact `{}` (a heap dump or a report) from this host", text("id")),
         "perf_retention" => "set how long performance history is kept: data older than the new limits is deleted at once, and \
                              `records_gb: 0` deletes every record"
             .to_owned(),

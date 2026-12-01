@@ -56,6 +56,7 @@ pub mod link;
 pub mod logcat;
 pub mod logline;
 pub mod mark;
+pub mod mem_artifacts;
 pub mod memory;
 pub mod net;
 pub mod network;
