@@ -1300,7 +1300,7 @@ encoded and the WHIP session is connected (the shape below; the values are place
   `touch`, `key`, `type`, `button`, `rotate`, `fold` and `swipe`, mapped from the stream frame to
   device pixels. docs/streaming.md, "Streams from the API", has the mapping and the limits.
 
-## Recordings (`record_*`, `recordings`, `recording`, `recording_events`, `recording_frame`, `recording_delete`)
+## Recordings (`record_*`, `recordings`, `recording`, `recording_delete`)
 
 `record_start` records a device's screen (#1040, epic #1031; the design is
 [design/record-playback.md](design/record-playback.md)). A recording is one directory,
