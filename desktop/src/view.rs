@@ -820,7 +820,7 @@ pub fn screen(s: &State) -> El {
         false => stage,
     };
     if !scene {
-        return stage.padding(inset).child(device);
+        return stage.padding(inset).child(head_unit_frame(s, device, ratio, corners));
     }
     // Under the 3D view the margin is the band or the body's bleed past the screen, whichever is
     // wider (`scene::screen_rect`): face on at 1:1 the whole body fits, at any window size. The
@@ -853,6 +853,27 @@ pub fn screen(s: &State) -> El {
     // blur the screen) and the screen's keys.
     stage.child(crate::scene::slot(inset, ratio, bleed, &s.view3d.view).focusable(true).on_key(device_key))
 }
+
+/// A car head unit's flat screen set in the same even bezel of black glass its 3D body has
+/// (`Body::head_unit_bezel`): the frame takes the screen's box grown by the bezel on every side,
+/// and the screen keeps its own aspect inside it, so pointer positions are still the screen's.
+/// Any other device's screen is returned as it is.
+fn head_unit_frame(s: &State, device: El, ratio: f32, corners: f32) -> El {
+    let Some([bx, by]) = crate::scene::body_for(s).and_then(|b| b.head_unit_bezel()) else { return device };
+    let (fx, fy) = (1.0 + 2.0 * bx, 1.0 + 2.0 * by);
+    // Concentric outlines: the frame's corner is the screen's and the bezel's.
+    el().key("device-frame")
+        .aspect_fit(ratio * fx / fy)
+        .radius(corners + HEAD_UNIT_BEZEL_RADIUS)
+        .fill(HEAD_UNIT_GLASS)
+        .center()
+        .child(el().key("device-frame-inner").w_frac(1.0 / fx).h_frac(1.0 / fy).center().child(device))
+}
+
+/// The head unit's glass, as 3D finishes it (gloss black), and the bezel's share of the
+/// frame's corner radius, points.
+const HEAD_UNIT_GLASS: Color = Color::BLACK;
+const HEAD_UNIT_BEZEL_RADIUS: f32 = 6.0;
 
 /// The stage's right margin, which in a pair holds the second device's flat screen (#506): the
 /// scene samples it for the head unit's screen ([`crate::scene::companion_rect`] is where it
@@ -1283,6 +1304,26 @@ mod tests {
                 assert_eq!(rt.presented("device-screen").map(|p| p.0), Some(flat), "{what}: 3D off, the flat view's own size");
             }
         }
+    }
+
+    /// A head unit's flat screen sits in the 3D body's even bezel (#1441): the frame is the
+    /// screen's box grown by the same share of its size on each side, the screen keeps its own
+    /// shape, and no other device gets a frame.
+    #[test]
+    fn a_head_unit_screen_is_framed_in_the_same_even_bezel_as_3d() {
+        for scene in [crate::auto_scene as fn(&mut State), crate::carplay_scene] {
+            let rt = runtime(scene, (1240.0, 870.0));
+            let (frame, _) = rt.presented("device-frame").expect("the head unit's frame");
+            let (screen, _) = rt.presented("device-screen").expect("the screen");
+            let (left, top) = (screen[0] - frame[0], screen[1] - frame[1]);
+            let (right, bottom) = (frame[0] + frame[2] - screen[0] - screen[2], frame[1] + frame[3] - screen[1] - screen[3]);
+            assert!(left > 1.0 && (left - right).abs() < 0.6 && (top - bottom).abs() < 0.6, "even: {frame:?} {screen:?}");
+            let body = crate::scene::body_for(&rt.state).expect("a body");
+            let [bx, by] = body.head_unit_bezel().expect("a head unit");
+            assert!((left / screen[2] - bx).abs() < 0.003 && (top / screen[3] - by).abs() < 0.003, "{left} {top} of {screen:?}");
+        }
+        let phone = runtime(crate::android_scene, (1240.0, 870.0));
+        assert!(phone.presented("device-frame").is_none(), "a phone has no frame");
     }
 
     /// #506: the iPhone and the CarPlay head unit in one scene. The stage lays out the phone's

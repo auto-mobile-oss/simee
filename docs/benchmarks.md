@@ -1408,6 +1408,9 @@ Claims that would belong in the README once someone runs them:
   environment on, at the default window on an Apple M1, frame time p50 and p95 at each quality
   level with the frame-time HUD and the governor's steps, under the quiet-host protocol. Only the
   Linux lavapipe smoke run above exists.
+- Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
+  scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
+  a Mac yet.
 
 - Linux with KVM on a GitHub-hosted runner (#453): boot, memory and idle CPU of emu, from
   `scripts/bench/linux-kvm.sh` in `.github/workflows/bench-linux.yml` (nightly, `ubuntu-latest`,

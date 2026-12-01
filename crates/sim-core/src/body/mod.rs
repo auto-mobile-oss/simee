@@ -470,6 +470,22 @@ pub struct Body {
 }
 
 impl Body {
+    /// The glass border of a car head unit as a share of its display's width and height,
+    /// `[across, down]`: the even bezel of 3D (`car::BEZEL` mm on every side) seen face on, which
+    /// the flat view draws round the picture. `None` for any other body.
+    pub fn head_unit_bezel(&self) -> Option<[f32; 2]> {
+        let screen = self.screens.first().filter(|_| self.form_factor == FormFactor::Auto)?;
+        let [w, h] = screen.size();
+        Some([car::BEZEL / w, car::BEZEL / h])
+    }
+
+    /// Whether [`Detail::Low`] leaves anything out of this body: it has tori or [`Role::Detail`]
+    /// blocks (a car interior). A phone's Low differs only in corner points, which a software
+    /// renderer doesn't need dropped.
+    pub fn has_small_parts(&self) -> bool {
+        !self.rings.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail)
+    }
+
     /// The rigid parts: a foldable's two panels, else the whole body.
     pub fn panels(&self) -> Vec<Panel> {
         match &self.fold {

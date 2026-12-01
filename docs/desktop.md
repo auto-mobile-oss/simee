@@ -165,9 +165,13 @@ only shades it (`scene/layout.rs`, `scene.wgsl`).
 - **Detail levels.** `body::Detail::High` is every part with smooth corners (between 100k and 600k
   triangles for a head unit and its cabin, held by a test); `Detail::Low` has coarser corners and edges, torus parts of
   fewer segments and none of the `Role::Detail` blocks or minor rings, under a quarter of the
-  triangles. The scene uses Low when the compositor is on a CPU adapter (lavapipe, WARP) and High
-  on a GPU; `SIMEE_SCENE_DETAIL=low|high` overrides it. The cabin is about 110 parts, one draw
-  each. Frame times on an M1 are not measured yet; `docs/benchmarks.md` has no row for them.
+  triangles. The scene uses Low for a body with small parts (a head unit's cabin) when the compositor is on a CPU adapter
+  (lavapipe, WARP), and High for every other body and on a GPU (#1441); `SIMEE_SCENE_DETAIL=low|high` overrides it. The cabin is about 110 parts, one draw
+  each. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
+  build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
+  `docs/benchmarks.md` lists them under "Not yet measured".
+- **The flat view has the bezel too** (#1441): a head unit's 2D screen is set in the same even
+  glass border (`Body::head_unit_bezel`, a share of the display), scenes `auto` and `carplay`.
 - **Headless scenes** (`SIMEE_SCENE_DETAIL=high` on Linux, where lavapipe would otherwise pick
   Low): `carplay-3d`, `carplay-3d-face`, `carplay-3d-low`, `carplay-27-3d`, `carplay-wide-3d`,
   `android-auto-3d`, `android-auto-3d-angle`. Their PNGs are in `docs/images/head-unit/`.
