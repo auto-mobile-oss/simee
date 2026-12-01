@@ -68,6 +68,7 @@ mod new_device;
 mod overlays;
 mod palette;
 mod panes;
+mod placement;
 mod popout;
 mod registry;
 mod requests;
@@ -2213,7 +2214,7 @@ fn main() {
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
-        scenes: Box::leak([SCENES, &sidebar::SCENES[..], &layouts::SCENES[..]].concat().into_boxed_slice()),
+        scenes: Box::leak([SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..]].concat().into_boxed_slice()),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
