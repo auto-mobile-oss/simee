@@ -87,7 +87,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // ui_updates on iOS (#742): keep the raw .ag-trace or Instruments .trace with the record
         "keep_trace" => Bool,
         // link, unlink, links and link_status (docs/design/device-links.md)
-        "link" => Str,
+        "link" | "companion" => Str,
         "active" => Bool,
         "ports" if method == "link" => Obj,
         "state" if method == "links" => Str,
