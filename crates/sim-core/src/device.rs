@@ -115,6 +115,31 @@ pub struct RuntimeInfo {
     pub platform: Platform,
 }
 
+/// Whether `runtime` names one of `runtimes`, by identifier or name (ignoring case): the match
+/// `create` makes.
+pub fn runtime_installed(runtimes: &[RuntimeInfo], runtime: &str) -> bool {
+    runtimes.iter().any(|r| r.identifier.eq_ignore_ascii_case(runtime) || r.name.eq_ignore_ascii_case(runtime))
+}
+
+/// The error for a runtime that isn't installed (`create` with `watchOS 26.0`): it names the
+/// runtime, lists the installed ones of the same OS (the leading word, `watchOS`) or all of them
+/// when none shares it, and says where runtimes come from.
+pub fn runtime_not_installed(runtimes: &[RuntimeInfo], runtime: &str) -> String {
+    let family = runtime.split(|c: char| c.is_whitespace() || c == '-').next().unwrap_or("").to_ascii_lowercase();
+    let usable: Vec<&RuntimeInfo> = runtimes.iter().filter(|r| r.available).collect();
+    let same: Vec<&RuntimeInfo> =
+        usable.iter().copied().filter(|r| !family.is_empty() && r.name.to_ascii_lowercase().starts_with(&family)).collect();
+    let (shown, scope) = if same.is_empty() { (usable, "installed runtimes") } else { (same, "installed runtimes for that platform") };
+    let list = if shown.is_empty() {
+        "none".to_owned()
+    } else {
+        shown.iter().map(|r| format!("{} ({})", r.name, r.identifier)).collect::<Vec<_>>().join(", ")
+    };
+    format!(
+        "the runtime `{runtime}` isn't installed; {scope}: {list}. `simee runtimes` lists them; `simee tooling setup` or Xcode's Settings > Components downloads one"
+    )
+}
+
 /// A device model (hardware profile).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceTypeInfo {
@@ -354,6 +379,33 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    fn rt(name: &str, id: &str, available: bool) -> RuntimeInfo {
+        RuntimeInfo { identifier: id.into(), name: name.into(), version: "1".into(), build: "b".into(), available, platform: Platform::Ios }
+    }
+
+    #[test]
+    fn a_missing_runtime_is_named_and_the_same_os_is_listed() {
+        let all = [
+            rt("iOS 26.0", "com.apple.CoreSimulator.SimRuntime.iOS-26-0", true),
+            rt("watchOS 11.0", "com.apple.CoreSimulator.SimRuntime.watchOS-11-0", true),
+            rt("watchOS 10.0", "com.apple.CoreSimulator.SimRuntime.watchOS-10-0", false),
+        ];
+        assert!(runtime_installed(&all, "WATCHOS 11.0") && runtime_installed(&all, "com.apple.CoreSimulator.SimRuntime.iOS-26-0"));
+        assert!(!runtime_installed(&all, "watchOS 26.0"));
+        let e = runtime_not_installed(&all, "watchOS 26.0");
+        assert!(e.starts_with("the runtime `watchOS 26.0` isn't installed; installed runtimes for that platform: watchOS 11.0"), "{e}");
+        assert!(!e.contains("iOS 26.0") && !e.contains("watchOS 10.0"), "{e}");
+        assert!(e.contains("simee tooling setup"), "{e}");
+    }
+
+    #[test]
+    fn a_missing_runtime_with_no_same_os_lists_all_or_none() {
+        let all = [rt("iOS 26.0", "id.ios", true)];
+        let e = runtime_not_installed(&all, "tvOS 26.0");
+        assert!(e.contains("installed runtimes: iOS 26.0 (id.ios)"), "{e}");
+        assert!(runtime_not_installed(&[], "tvOS 26.0").contains("installed runtimes: none"));
+    }
+
     #[test]
     fn an_adb_serial_resolves_to_its_running_avd() {
         let running = vec![("lane-1".to_owned(), "emulator-5730".to_owned()), ("Pixel_9".to_owned(), "emulator-5554".to_owned())];
