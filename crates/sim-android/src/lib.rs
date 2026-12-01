@@ -891,9 +891,15 @@ pub fn launch_target(bin: &Path, os: sim_core::exe::Os, is_current: impl Fn(&Pat
 /// The `emu` doctor reports: [`emu_binary`] found the way the launch finds it (a bare name on the
 /// PATH as `Command` does), then [`launch_target`] for a path with a directory. `None` when it isn't a file.
 pub fn emu_launch_preview() -> Option<PathBuf> {
+    preview_launch(emu_binary())
+}
+
+fn preview_launch(bin: PathBuf) -> Option<PathBuf> {
     use sim_core::exe::Os;
-    let bin = emu_binary();
     if bin.components().count() > 1 {
+        // The launch stages beside the real file (a symlinked emu is resolved first on unix).
+        #[cfg(unix)]
+        let bin = std::fs::canonicalize(&bin).unwrap_or(bin);
         return bin.is_file().then(|| launch_target(&bin, Os::HOST, staged_is_current));
     }
     // A bare name is run by `Command` as found on the PATH, never staged.
@@ -919,24 +925,19 @@ pub fn emulator_path(bin: &Path) -> Option<PathBuf> {
 /// filesystem): the running-instance keeper (#989) then restores what stock removes.
 #[cfg(unix)]
 pub fn stage_emulator_path(bin: &Path) -> Result<PathBuf, String> {
-    use sim_core::hostfs::MetadataExt;
     // A symlinked `emu` is resolved first: a hard link to the symlink itself would be another
     // symlink, dangling when it is relative.
     let real = std::fs::canonicalize(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let bin = real.as_path();
     let Some(link) = emulator_path(bin) else { return Ok(bin.to_path_buf()) };
-    let src = std::fs::metadata(bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    if std::fs::metadata(&link).is_ok_and(|m| (m.dev(), m.ino()) == (src.dev(), src.ino())) {
+    if staged_is_current(&link, bin) {
         return Ok(link);
     }
     let dir = link.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Linked beside, then renamed over: a running emu keeps its file, a concurrent launch sees
     // the old link or the new one, never none.
-    // Unique per call: `boot_many` stages from several threads of one process at once.
-    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = dir.join(format!(".emu.{}.{call}", std::process::id()));
+    let tmp = unique_tmp(dir);
     let _ = std::fs::remove_file(&tmp);
     std::fs::hard_link(bin, &tmp).map_err(|e| format!("linking {} to {}: {e}", bin.display(), tmp.display()))?;
     std::fs::rename(&tmp, &link).map_err(|e| {
@@ -2636,6 +2637,8 @@ mod tests {
         std::os::unix::fs::symlink("../emu", linked.join("emu")).expect("symlink");
         let via = stage_emulator_path(&linked.join("emu")).expect("via symlink");
         assert_eq!(via, staged);
+        // Doctor's preview of the symlinked emu is the path the launch stages.
+        assert_eq!(preview_launch(linked.join("emu")), Some(staged.clone()));
         assert_eq!(std::fs::read(&via).expect("runs"), b"two");
         std::fs::remove_dir_all(&root).ok();
     }
