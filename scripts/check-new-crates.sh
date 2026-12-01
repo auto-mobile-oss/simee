@@ -4,10 +4,19 @@
 # publishing can't create a crate, so a crate's first version is published by hand and a trusted
 # publisher is added to it before the release workflow can publish it (#1430). Run by
 # scripts/release.sh before it opens the release PR, and by release.yml's `version` job.
-#   scripts/check-new-crates.sh   # exit 1 when a crate is missing; 0 when none is, or when the
-#                                 # index can't be asked (a warning: a dry run isn't blocked)
+#   scripts/check-new-crates.sh            # exit 1 when a crate is missing; 0 when none is, or
+#                                          # when the index can't be asked (a warning: a dry run
+#                                          # or release.sh offline isn't blocked)
+#   scripts/check-new-crates.sh --strict   # also exit 1 when the index can't be asked: a real
+#                                          # release must not go ahead unchecked (release.yml)
 # SIMEE_CRATES_INDEX overrides the index URL (tests).
 set -euo pipefail
+strict=0
+case "${1:-}" in
+  --strict) strict=1 ;;
+  "") ;;
+  *) echo "usage: scripts/check-new-crates.sh [--strict]" >&2; exit 2 ;;
+esac
 cd "$(dirname "$0")/.."
 index="${SIMEE_CRATES_INDEX:-https://index.crates.io}"
 
@@ -42,6 +51,10 @@ while read -r name; do
 done <<<"$names"
 
 if [ ${#unknown[@]} -gt 0 ]; then
+  if [ "$strict" = 1 ]; then
+    echo "error: could not ask the crates.io index about ${#unknown[@]} crate(s) (offline or the index is down): ${unknown[*]}; a release can't go ahead unchecked, rerun when the index answers" >&2
+    exit 1
+  fi
   echo "warning: could not ask the crates.io index about ${#unknown[@]} crate(s) (offline or the index is down): ${unknown[*]}" >&2
 fi
 if [ ${#missing[@]} -eq 0 ]; then
