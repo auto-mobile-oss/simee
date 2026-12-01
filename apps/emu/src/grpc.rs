@@ -77,9 +77,14 @@ const INJECT_BUFFER: usize = 64 << 10;
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Connections served at once. At the cap a new connection takes the place of the oldest one
-    /// that has not authenticated yet; with none to evict it is closed as it is accepted. So a
-    /// peer without the token can't hold every slot against a client that has it.
+    /// that has not authenticated yet and is older than `grace`; with none to evict it is closed
+    /// as it is accepted. So a peer without the token can't hold every slot against a client that
+    /// has it, and can't evict a client that is still authenticating.
     pub connections: usize,
+    /// How long a new connection is safe from eviction while it authenticates. A flood of
+    /// connections can't push out a client that authenticates within this; it can only refuse
+    /// newcomers while it holds every slot, each for at most this long (the client retries).
+    pub grace: Duration,
     /// Calls open at once on one connection (announced as SETTINGS_MAX_CONCURRENT_STREAMS); more
     /// are refused with RST_STREAM(REFUSED_STREAM).
     pub streams: usize,
@@ -104,6 +109,7 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             connections: 8,
+            grace: Duration::from_millis(500),
             streams: 4,
             header_block: 16 << 10,
             header_list: hpack::DEFAULT_MAX_LIST,
@@ -145,6 +151,8 @@ pub fn start(port: Option<u16>, services: Services) -> std::io::Result<Server> {
 /// One connection the server holds a slot for.
 struct Held {
     id: u64,
+    /// When it was accepted.
+    since: Instant,
     /// To shut the connection down when a newer one takes its slot.
     sock: TcpStream,
     /// Set once one of its calls carries the token.
@@ -163,18 +171,18 @@ impl Slots {
         self.held.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A slot for `sock`, evicting the oldest unauthenticated connection when `cap` are held;
-    /// None when all of them are authenticated.
-    fn take(self: &Arc<Self>, sock: &TcpStream, cap: usize) -> Option<Slot> {
+    /// A slot for `sock`, evicting the oldest unauthenticated connection older than `grace` when
+    /// `cap` are held; None when every one is authenticated or still within its grace.
+    fn take(self: &Arc<Self>, sock: &TcpStream, cap: usize, grace: Duration) -> Option<Slot> {
         let mut held = self.held();
         if held.len() >= cap {
-            let at = held.iter().position(|h| !h.authed.load(Ordering::Acquire))?;
+            let at = held.iter().position(|h| !h.authed.load(Ordering::Acquire) && h.since.elapsed() >= grace)?;
             // Its thread ends on the closed socket; its own release then finds nothing to remove.
             let _ = held.remove(at).sock.shutdown(Shutdown::Both);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let authed = Arc::new(AtomicBool::new(false));
-        held.push(Held { id, sock: sock.try_clone().ok()?, authed: authed.clone() });
+        held.push(Held { id, since: Instant::now(), sock: sock.try_clone().ok()?, authed: authed.clone() });
         Some(Slot { slots: self.clone(), id, authed })
     }
 }
@@ -206,8 +214,8 @@ pub fn start_with(port: Option<u16>, services: Services, limits: Limits) -> std:
     let slots = Arc::new(Slots::default());
     std::thread::Builder::new().name("grpc".into()).spawn(move || {
         for conn in listener.incoming().flatten() {
-            let Some(slot) = slots.take(&conn, limits.connections) else {
-                // Full of authenticated connections: closed at once, before it costs a thread.
+            let Some(slot) = slots.take(&conn, limits.connections, limits.grace) else {
+                // Full of authenticated or newly accepted connections: closed at once, before it costs a thread.
                 drop(conn);
                 continue;
             };
@@ -1265,7 +1273,7 @@ mod tests {
     #[test]
     fn connections_must_authenticate_in_time() {
         let handshake = Duration::from_secs(2);
-        let (srv, _) = server_with(Limits { connections: 2, handshake, ..Limits::default() });
+        let (srv, _) = server_with(Limits { connections: 2, grace: Duration::ZERO, handshake, ..Limits::default() });
         let connect = || {
             let s = TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port)).expect("connect");
             s.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
@@ -1300,7 +1308,7 @@ mod tests {
 
     #[test]
     fn unauthenticated_connections_cannot_hold_every_slot() {
-        let (srv, _) = server_with(Limits { connections: 2, ..Limits::default() });
+        let (srv, _) = server_with(Limits { connections: 2, grace: Duration::ZERO, ..Limits::default() });
         let authed = |srv: &Server| {
             let mut c = Client::connect(srv.port);
             let id = c.call("getScreenshot", &srv.token, true);
@@ -1324,6 +1332,37 @@ mod tests {
         assert_eq!(other.read(id, |r| r.ended).status(), Some("12"));
         let id = good.call("getScreenshot", &srv.token, true);
         assert_eq!(good.read(id, |r| r.ended).status(), Some("12"));
+    }
+
+    #[test]
+    fn a_flood_cannot_evict_a_client_that_authenticates_in_its_grace() {
+        let grace = Duration::from_millis(600);
+        let (srv, _) = server_with(Limits { connections: 3, grace, ..Limits::default() });
+        // The honest client is accepted first and has not spoken yet.
+        let mut honest = Client::connect(srv.port);
+        let t0 = Instant::now();
+        // A flood of connections without the token: none may take its slot.
+        let mut flood: Vec<Client> = (0..20).map(|_| Client::connect(srv.port)).collect();
+        assert!(t0.elapsed() < grace, "the flood must fit in the grace: {:?}", t0.elapsed());
+        let id = honest.call("getScreenshot", &srv.token, true);
+        assert_eq!(honest.read(id, |r| r.ended).status(), Some("12"), "authenticated late in the flood");
+        // The flooders that got a slot hold it for the grace; the rest were refused at once.
+        assert!(flood.iter_mut().filter_map(|c| c.closed().then_some(())).count() >= 18, "refused");
+    }
+
+    #[test]
+    fn a_late_honest_client_gets_the_slot_once_a_flooder_is_past_its_grace() {
+        let grace = Duration::from_millis(300);
+        let (srv, _) = server_with(Limits { connections: 2, grace, ..Limits::default() });
+        let _flood: Vec<Client> = (0..2).map(|_| Client::connect(srv.port)).collect();
+        // Every slot is a flooder inside its grace: the newcomer is refused...
+        let mut early = Client::connect(srv.port);
+        assert!(early.closed(), "refused inside the grace");
+        // ...and once they are past it, retrying gets in and authenticates.
+        std::thread::sleep(grace);
+        let mut late = Client::connect(srv.port);
+        let id = late.call("getScreenshot", &srv.token, true);
+        assert_eq!(late.read(id, |r| r.ended).status(), Some("12"));
     }
 
     #[test]
