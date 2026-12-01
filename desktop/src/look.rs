@@ -116,7 +116,7 @@ pub fn poll(s: &mut State, t: f64, _tx: &mut Tx) -> bool {
         if device != s.look.device || fstamp != s.look.finish_stamp || estamp != s.look.env_stamp {
             let choice = device.as_deref().zip(fs.as_ref()).and_then(|(d, st)| st.read(d).ok());
             let env = device.as_deref().zip(es.as_ref()).and_then(|(d, st)| st.read(d).ok().flatten()).filter(|e| !e.is_off());
-            changed = choice != s.look.finish || env != s.look.env;
+            changed = choice.clone().unwrap_or(Choice::Default) != s.look.choice() || env != s.look.env;
             s.look.finish = choice;
             s.look.env = env;
             s.look.error = None;
