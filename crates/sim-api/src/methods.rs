@@ -131,6 +131,34 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `platform: ios` cleans simulator disk instead, with the same two steps, token and policy: `sim_cache` (one per device that isn't running: `Library/Caches` and `tmp` in each of its app, plugin and app-group containers are emptied and kept, status `cleared`; documents and preferences stay) and `sim_runtime` (a runtime disk image no device uses and no installed Xcode's SDK is paired with, removed with `simctl runtime delete`; kept when the inventory can't settle it); `older_than_days` limits both by last use; `compact`, `include_devices`, `devices` and `all_devices` are Android's and refused; macOS only",
     ),
     (
+        "tooling_setup_plan",
+        "platform?(ios), xcode?, runtimes?, select?",
+        "Plan a guided Apple setup (#1357; macOS only): reads what the host has (Homebrew, `xcodes` and `aria2c` with their versions and \
+         what each is for; every Xcode with its license and first-launch state and the runtimes its SDKs are paired with; the \
+         `xcode-select` path) and returns the exact commands that would run, in order, in `steps` (`id`, `what`, `command`, `sudo`, \
+         `installs`, `accepts`), every license they accept by name in `licenses` (the Xcode and Apple SDKs Agreement, with its version \
+         when known), `notes` and a `plan_token`. Changes nothing. `xcode` names a release to set up (`26.4`; installed with \
+         `xcodes install --experimental-unxip --no-superuser`, aria2 when present); without it, the Xcode simee uses, or the newest \
+         installed (`blocked` when there is none). Homebrew, xcodes and aria2 are planned only when an Xcode is to be installed: \
+         `brew install` of what is missing (homebrew/core only), and Homebrew's official installer (`NONINTERACTIVE=1`) when brew is \
+         missing. Then `sudo xcodebuild -license accept` and `-runFirstLaunch` where needed, `sudo xcode-select -s` with `select: true`, \
+         and `xcodebuild -downloadPlatform` for each of `runtimes` (iOS, watchOS, tvOS, visionOS; default iOS) not paired with an \
+         installed runtime. Nothing is bundled: every command is the user's own tool",
+    ),
+    (
+        "tooling_setup",
+        "platform?(ios), xcode?, runtimes?, select?, plan_token",
+        "Run a reviewed guided-setup plan (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is \
+         the one consent for everything the plan lists, the Homebrew install and the licenses it accepts included. A token that isn't \
+         the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the \
+         reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` \
+         where `HOMEBREW_ASK` is set); one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with \
+         `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. simee never handles an \
+         Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). Per step \
+         `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, `cancelled`, `not_run`; `licenses_accepted` \
+         (name, `license_id`, Xcode version and build, time) and every step are logged to `<state dir>/tooling/setup.jsonl`",
+    ),
+    (
         "tooling_policy",
         "download?(ask|auto|never), apply?(ask|auto|never), delete?(ask|auto|never), window?, lock?, snapshot_lock?",
         "The approval policy for simee's tooling updates and cleanup (#863), per action class (download, apply, delete): `ask` (a \

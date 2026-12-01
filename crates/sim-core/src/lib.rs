@@ -5,6 +5,7 @@ pub mod adb_server;
 pub mod agtrace;
 pub mod androidmem;
 pub mod apple_cleanup;
+pub mod apple_setup;
 pub mod apple_tooling;
 pub mod backoff;
 pub mod body;

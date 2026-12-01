@@ -32,6 +32,7 @@ pub mod cleanup;
 pub mod cleanup_ios;
 pub mod policy;
 pub mod registry;
+pub mod setup;
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -52,6 +53,8 @@ pub const METHODS: &[&str] = &[
     "tooling_apply",
     "tooling_rollback",
     "tooling_cleanup",
+    "tooling_setup_plan",
+    "tooling_setup",
 ];
 
 /// The Android item kinds `tooling_inventory` reports, in its order; `kind` takes one of these or
@@ -157,6 +160,12 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
                 },
                 &o,
             )
+        }
+        "tooling_setup_plan" | "tooling_setup" => {
+            let o = setup::options(p)?;
+            let state = state_dir()?;
+            let v = setup::SetupView { state: &state, probe: &apple::setup_probe, exec: &apple::setup_exec };
+            if method == "tooling_setup" { setup::run(&v, &o) } else { setup::plan(&v, &o) }
         }
         _ => Err(format!("unknown tooling method {method}")),
     }

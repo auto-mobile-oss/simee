@@ -221,6 +221,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "older_than_days" => Int,
         "plan_token" => Str,
         "only" => Strings,
+        // tooling_setup_plan and tooling_setup (#1357)
+        "xcode" => Str,
+        "runtimes" => Strings,
+        "select" if method.starts_with("tooling_setup") => Bool,
         // vision (#1134): head turns in degrees, moves in metres.
         "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
         _ => return None,
@@ -733,6 +737,8 @@ mod tests {
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
             (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
+            (_, "tooling_setup_plan") => text(crate::tooling::setup::options(p)),
+            (_, "tooling_setup") => text(crate::tooling::setup::options(p)),
             // It needs the package to read the rest.
             (_, "tooling_rollback") => text(crate::tooling::change::rollback_options(&{
                 let mut p = p.clone();

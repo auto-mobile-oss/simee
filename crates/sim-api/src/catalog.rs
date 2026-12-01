@@ -117,6 +117,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_apply" | "tooling_rollback" => Danger,
         // The plan reads; a run deletes (`call_effect`). Its candidates are idle, unreferenced and unpinned.
         "tooling_cleanup" => Destroy,
+        // Guided Apple setup (#1357): the plan reads; a run installs Homebrew, formulae, an Xcode and
+        // runtimes and accepts Apple's license, under the plan's token.
+        "tooling_setup_plan" => Read,
+        "tooling_setup" => Danger,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
         | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "apps" | "ca_debug_state" | "logs" | "processes" | "connections"
@@ -209,9 +213,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 /// Whether `method` reaches beyond the device and the host: `open_url` hands a URL to the device,
 /// which may fetch it from anywhere, `stream_start` sends the screen to a media server that
 /// relays it to any viewer, `tooling_check` fetches Google's SDK manifests and `tooling_stage` its
-/// archives. Everything else stays on this machine.
+/// archives, and `tooling_setup` downloads Homebrew, formulae, an Xcode and runtimes. Everything else stays on this machine.
 pub fn open_world(method: &str) -> bool {
-    matches!(method, "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_apply")
+    matches!(method, "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_apply" | "tooling_setup")
 }
 
 /// What a method is for: the MCP server's toolsets, which a client picks from.
@@ -300,7 +304,7 @@ pub fn group(method: &str) -> Option<Group> {
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set"
         | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply"
-        | "tooling_rollback" | "tooling_cleanup" => Host,
+        | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).

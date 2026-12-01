@@ -28,6 +28,7 @@ const DEFS: &[(&str, &str)] = &[
     (
         "apple_inventory",
         r#"{platform: "ios", developer_dir?: object, xcode_select?: string|null,
+            helpers?: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
             device_sets: [{path: string, sources: [string], exists: boolean, devices?: number, booted?: number, error?: string}],
             items: [{kind: "xcode"|"sim_runtime"|"sim_device", id: string, path: string|null, revision?: string|null, bytes?: number,
                 last_used_unix?: number, referenced_by: [object], in_use: boolean|null, in_use_by: [string], managed: boolean, note?: string}],
@@ -233,6 +234,24 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             pins: [string], state_file: string, state_error?: string, window_error?: string, note?: string, notes?: [string]}"#,
     ),
     ("tooling_pin", "{pins: [string], item?: string, pinned?: boolean, changed?: boolean}"),
+    (
+        "tooling_setup_plan",
+        r#"{platform: "ios", detected: {helpers: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
+                xcodes: [object], xcode_select: string|null, homebrew_ask: boolean},
+            target: {app: string, installed: boolean, why: string}|null,
+            steps: [{id: string, what: string, command: string, sudo: boolean, installs: [string], accepts: string|null}],
+            licenses: [{name: string, covers: string, license_id: string|null, step: string}],
+            plan_token: string, notes: [string], blocked?: string, next: string}"#,
+    ),
+    (
+        "tooling_setup",
+        r#"{platform: "ios", executed: boolean, plan_token: string, status?: "replanned", note?: string,
+            results?: [{command: string, status: "done"|"already_done"|"needs_terminal"|"needs_sign_in"|"failed"|"cancelled"|"not_run",
+                id?: string, reason?: string, exit?: string, output_tail?: string}],
+            done?: number, complete?: boolean, stopped?: string, log?: string,
+            licenses_accepted?: [{name: string, license_id: string|null, xcode: string, version: string|null, build: string|null, accepted_at: number}],
+            detected?: object, target?: object|null, steps?: [object], licenses?: [object], notes?: [string], blocked?: string, next?: string}"#,
+    ),
     (
         "device_types",
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
