@@ -2655,6 +2655,57 @@ mod tests {
         assert!(overlays::takes_pointer(&rt.state), "the ruler still takes the pointer");
     }
 
+    /// Every touch form factor, tilted, zoomed and panned: a point drawn on the screen (projected
+    /// forward, then pressed) is the device pixel it was projected from, a swipe goes through its
+    /// middle, and a press beside the screen sends nothing (#1220).
+    #[test]
+    fn a_projected_point_round_trips_to_its_device_pixel_on_every_form_factor() {
+        type Scene = fn(&mut State);
+        let kinds: [(&str, Scene); 9] = [
+            ("phone", iphone_3d),
+            ("tablet", |s| select_running(s, "pixel_tablet", (1280, 800), Shape::Rounded)),
+            ("ipad", |s| select_running(s, "D4", (834, 1210), Shape::Rounded)),
+            ("round watch", |s| select_running(s, "wear_round", (454, 454), Shape::Round)),
+            ("apple watch", |s| select_running(s, "E5", (416, 496), Shape::Rounded)),
+            ("tv", |s| select_running(s, "google_tv", (960, 540), Shape::Rectangle)),
+            ("apple tv", |s| select_running(s, "F6", (960, 540), Shape::Rectangle)),
+            ("foldable (unfolded)", |s| select_running(s, "pixel_fold", (552, 460), Shape::Rectangle)),
+            ("carplay", carplay_scene),
+        ];
+        for (what, scene_fn) in kinds {
+            for (zoom, pan) in [(0.0, [0.0, 0.0]), (0.6, [0.05, -0.04])] {
+                let mut st = init();
+                scene_fn(&mut st);
+                view_3d(&mut st, 28.0, 14.0, 0);
+                let mut camera = st.view3d.view.camera_now();
+                (camera.zoom, camera.pan) = (zoom, pan);
+                st.view3d.view.camera = scene::Motion::still(camera);
+                let mut rt = Runtime::new(st, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+                rt.frame(0.0);
+                rt.frame(1.0 / 60.0);
+                let (w, h) = rt.state.screen_size();
+                let (size, label) = ((w as f32, h as f32), format!("{what} zoom {zoom}"));
+                // The middle is inside any screen, round ones included; a swipe through it goes
+                // as continuous phases in order.
+                let (a, _) = drawn_at(&rt, scene::Target::Device, [0.4, 0.5]).unwrap_or_else(|| panic!("{label}: drawn"));
+                let (b, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.5]).expect("drawn");
+                let (c, _) = drawn_at(&rt, scene::Target::Device, [0.6, 0.5]).expect("drawn");
+                let sent = gesture(&mut rt, a, &[b], c);
+                within(sent.first().and_then(|i| at(i, Phase::Down)), (0.4 * size.0, 0.5 * size.1), &format!("{label} down"));
+                within(sent.iter().find_map(|i| at(i, Phase::Move)), (0.5 * size.0, 0.5 * size.1), &format!("{label} move"));
+                within(sent.last().and_then(|i| at(i, Phase::Up)), (0.6 * size.0, 0.5 * size.1), &format!("{label} up"));
+                assert!(
+                    matches!(sent.first(), Some(Input::Down(..))) && sent.iter().filter(|i| matches!(i, Input::Up(..))).count() == 1,
+                    "{label}: {sent:?}"
+                );
+                // Beside the body: the camera's, nothing for the device.
+                let ([sx, sy, ..], _) = rt.presented("scene-3d").expect("slot");
+                let sent = gesture(&mut rt, [sx + 3.0, sy + 3.0], &[], [sx + 3.0, sy + 3.0]);
+                assert!(sent.is_empty(), "{label}: a press off the screen sent {sent:?}");
+            }
+        }
+    }
+
     /// The same point is the same pixel from any side the screen can be seen from, spun a
     /// quarter, turned over, or turned by the guest's orientation; beside the screen and on a
     /// screen turned away the press is the camera's.
