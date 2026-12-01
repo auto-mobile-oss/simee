@@ -132,7 +132,14 @@ fn runtime_family(runtime: &str) -> String {
     // An identifier's tail is `watchOS-26-0`; a name with a version (`watchOS 26.0`) has dots too,
     // so only a reference with no space is cut at its last dot.
     let word = if runtime.contains(char::is_whitespace) { runtime } else { tail };
-    word.split(|c: char| c.is_whitespace() || c == '-').next().unwrap_or("").to_ascii_lowercase()
+    crate::form_factor::apple_os_alias(word.split(|c: char| c.is_whitespace() || c == '-').next().unwrap_or(""))
+}
+
+/// The device types of `types` that `runtime` (an identifier) can run: those whose form factor
+/// fits its OS (an iOS runtime runs iPhone, iPad and the Duo; not Apple TV, Watch or Vision Pro).
+/// A type of an unknown family fits no runtime.
+pub fn device_types_for_runtime<'a>(types: &'a [DeviceTypeInfo], runtime: &str) -> Vec<&'a DeviceTypeInfo> {
+    types.iter().filter(|t| t.form_factor.is_some_and(|f| crate::form_factor::runtime_fits(Platform::Ios, f, runtime))).collect()
 }
 
 /// The error for a runtime that isn't usable (`create` with `watchOS 26.0`): it names the
@@ -442,6 +449,9 @@ mod tests {
         assert!(e.contains("for that platform: watchOS 11.0") && !e.contains("iOS 26.0"), "{e}");
         assert_eq!(runtime_family("watchOS 26.0"), "watchos");
         assert_eq!(runtime_family("tvOS-26"), "tvos");
+        let vision = [rt("visionOS 26.0", "com.apple.CoreSimulator.SimRuntime.xrOS-26-0", true), rt("iOS 26.0", "id.ios", true)];
+        let e = runtime_not_installed(&vision, "com.apple.CoreSimulator.SimRuntime.xrOS-26-5");
+        assert!(e.contains("for that platform: visionOS 26.0") && !e.contains("iOS 26.0 (id.ios)"), "{e}");
     }
 
     #[test]
@@ -451,6 +461,33 @@ mod tests {
         let e = runtime_not_installed(&all, "watchOS 10.0");
         assert!(e.contains("is installed but unavailable") && e.contains("watchOS 10.0 (id.watch10) [unavailable:"), "{e}");
         assert!(e.contains("installed runtimes: iOS 26.0 (id.ios), watchOS 10.0"), "{e}");
+    }
+
+    #[test]
+    fn a_runtime_runs_only_its_own_families_device_types() {
+        let t = |n: &str, f: Option<FormFactor>| DeviceTypeInfo {
+            identifier: format!("id.{n}"),
+            name: n.into(),
+            model: String::new(),
+            product_family: String::new(),
+            screen_width: 0.0,
+            screen_height: 0.0,
+            screen_scale: 0.0,
+            platform: Platform::Ios,
+            form_factor: f,
+        };
+        let all = [
+            t("iPhone 17", Some(FormFactor::Phone)),
+            t("iPad Pro", Some(FormFactor::Tablet)),
+            t("Apple TV", Some(FormFactor::Tv)),
+            t("Apple Watch", Some(FormFactor::Watch)),
+            t("Apple Vision Pro", Some(FormFactor::Vision)),
+            t("Mystery", None),
+        ];
+        let names = |rt: &str| device_types_for_runtime(&all, rt).iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("com.apple.CoreSimulator.SimRuntime.iOS-26-5"), ["iPhone 17", "iPad Pro"]);
+        assert_eq!(names("com.apple.CoreSimulator.SimRuntime.tvOS-26-0"), ["Apple TV"]);
+        assert_eq!(names("com.apple.CoreSimulator.SimRuntime.xrOS-26-0"), ["Apple Vision Pro"]);
     }
 
     #[test]

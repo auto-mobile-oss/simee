@@ -468,6 +468,13 @@ pub fn runtime_fits(platform: Platform, form_factor: FormFactor, runtime: &str) 
     }
 }
 
+/// An Apple OS name, lowercased, under the name runtimes are listed by: identifiers say `xrOS`
+/// where runtime names say `visionOS` ([`runtime_fits`] accepts both).
+pub fn apple_os_alias(os: &str) -> String {
+    let os = os.to_ascii_lowercase();
+    if os == "xros" { "visionos".to_owned() } else { os }
+}
+
 /// The hardware profile (the SDK's `ai_glasses_device`) that only an `ai-glasses` image boots.
 pub const ANDROID_GLASSES_DEVICE: &str = "ai_glasses_device";
 
