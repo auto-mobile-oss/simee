@@ -582,13 +582,16 @@ fn run_ffmpeg(argv: &[String], work: &Path, stop: fn() -> bool, progress: impl F
         .map_err(|e| format!("ffmpeg_spawn: {e}"))?;
     let group = child.id();
     let _ = fs::write(work.join(PGID_FILE), group.to_string());
-    let done = AtomicBool::new(false);
+    // Whether the child has been reaped. The watcher signals the group only under this lock and
+    // only while the child is still unreaped, so the id (a zombie holds it) can't have been reused.
+    let reaped = Mutex::new(false);
     let killed = AtomicBool::new(false);
     let waited = std::thread::scope(|scope| {
         scope.spawn(|| {
             loop {
                 std::thread::sleep(STOP_POLL);
-                if done.load(Ordering::Acquire) {
+                let reaped = reaped.lock().unwrap_or_else(|p| p.into_inner());
+                if *reaped {
                     return;
                 }
                 // Asked again until the signal is delivered: the group may not exist yet in the
@@ -606,9 +609,20 @@ fn run_ffmpeg(argv: &[String], work: &Path, stop: fn() -> bool, progress: impl F
                 }
             }
         }
-        let waited = child.wait();
-        done.store(true, Ordering::Release);
-        waited
+        // Reaps under the lock, polling so a child that closed its output but runs on can still be
+        // stopped by the watcher meanwhile.
+        loop {
+            let mut reaped = reaped.lock().unwrap_or_else(|p| p.into_inner());
+            match child.try_wait() {
+                Ok(None) => {}
+                done => {
+                    *reaped = true;
+                    return done.map(|s| s.unwrap_or_default());
+                }
+            }
+            drop(reaped);
+            std::thread::sleep(Duration::from_millis(5));
+        }
     });
     let _ = fs::remove_file(work.join(PGID_FILE));
     let status = waited.map_err(|e| format!("ffmpeg_wait: {e}"))?;
