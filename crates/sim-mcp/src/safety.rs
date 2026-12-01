@@ -573,7 +573,8 @@ fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result
     if !companions && !matches!(method, "link" | "unlink" | "link_status") {
         return Ok(Vec::new());
     }
-    let id = params.get("link").and_then(Value::as_str);
+    // `boot` has no `link` (sim-api reads none): its companions are those of `device`, whatever `link` says.
+    let id = params.get("link").and_then(Value::as_str).filter(|_| !companions);
     let device = params.get("device").and_then(Value::as_str).filter(|_| method != "link");
     let device = if companions { device.or(Some("booted")) } else { device };
     if id.is_none() && device.is_none() {
@@ -946,6 +947,14 @@ impl Guard {
     fn authorize(&self, method: &str, params: &Value) -> Result<(), String> {
         if self.policy.read_only && !tools::read_only_call(method, params) {
             return Err(read_only_refusal(method));
+        }
+        // A guarded client names only arguments the tool has: one it doesn't (a `link` on `boot`)
+        // is read by nobody, or by a different layer than the policy was checked against.
+        if let Some(extra) = tools::unknown_arguments(method, params) {
+            return Err(format!(
+                "{REFUSED}`{method}` takes no argument `{extra}`; a client under a policy may send only the arguments a tool lists \
+                 (docs/mcp-safety.md)"
+            ));
         }
         if self.policy.devices.is_none() {
             return Ok(());

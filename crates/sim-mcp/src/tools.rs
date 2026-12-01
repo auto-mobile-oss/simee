@@ -344,6 +344,19 @@ fn input(method: &str) -> Value {
     schema
 }
 
+/// The first argument in `args` that `tool` doesn't list in its input schema (`confirm`, paging
+/// and `set`, which every call may carry, and the server's own `_passive` on its reads, aside). `None` when all are listed, or the tool's schema
+/// lists none to compare against.
+pub fn unknown_arguments(tool: &str, args: &Value) -> Option<String> {
+    let fields = args.as_object()?;
+    let schema = input(tool);
+    let known = schema["properties"].as_object()?;
+    fields
+        .keys()
+        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | sim_api::PASSIVE))
+        .cloned()
+}
+
 /// What a tool's `structuredContent` is, before the client's revision has its say: the method's
 /// result as `sim-api` describes it (nullable where the method may return nothing), with the
 /// shapes the tool changes.

@@ -1841,9 +1841,25 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// pairs), phone first, each through `boot` with its admission as the caller asked for it (refuse
 /// and wait judge each device, a cancelled boot shuts its device down) and reported with its own
 /// `admission`. A companion that fails to boot or is refused is reported in `companions`, not an error.
+///
+/// The devices that boot before the main one (its phone) are judged with it first under `refuse`,
+/// so a refusal starts none of them. If the main device still fails (a wait that times out, a
+/// cancel, a boot error), the companions this call started are shut down and the error says so.
 fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
     let main = resolve(s, p)?;
     let (before, after) = crate::links::companions_of(s, &main)?;
+    let mode = admission_mode("boot", p)?;
+    if mode == Mode::Refuse && !before.is_empty() {
+        let mut items = Vec::new();
+        for (platform, id) in std::iter::once((main.0, main.1.clone())).chain(before.iter().map(|c| (c.platform, c.id.clone()))) {
+            if let Ok(t) = target(s, &id, Some(&json!(platform.as_str())))
+                && !t.running
+            {
+                items.push(t.item);
+            }
+        }
+        gate(mode, &judge_now(s, &items, 1))?;
+    }
     let mut own = p.clone();
     if let Some(fields) = own.as_object_mut() {
         fields.remove("companions");
@@ -1856,6 +1872,8 @@ fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
         }
     }
     let s = std::cell::RefCell::new(s);
+    // The companions this call started (not those already running), which a failed main device undoes.
+    let started = std::cell::RefCell::new(Vec::<crate::links::Companion>::new());
     crate::links::boot_around(
         &before,
         &after,
@@ -1863,10 +1881,52 @@ fn boot_with_companions(s: &mut Session, p: &Value) -> Result<Value, String> {
             let mut q = theirs.clone();
             q["device"] = json!(c.id);
             q["platform"] = json!(c.platform.as_str());
-            admitted(&mut s.borrow_mut(), "boot", &q)
+            let was_running = target(&mut s.borrow_mut(), &c.id, Some(&json!(c.platform.as_str()))).is_ok_and(|t| t.running);
+            let done = admitted(&mut s.borrow_mut(), "boot", &q)?;
+            if !was_running {
+                started.borrow_mut().push(c.clone());
+            }
+            Ok(done)
         },
-        || admitted(&mut s.borrow_mut(), "boot", &own),
+        || {
+            admitted(&mut s.borrow_mut(), "boot", &own).map_err(|e| {
+                let started = started.take();
+                if started.is_empty() {
+                    return e;
+                }
+                let mut s = s.borrow_mut();
+                undo_companions(&started, &e, |c| {
+                    dispatch(&mut s, "shutdown", &json!({"device": c.id, "platform": c.platform.as_str()})).map(|_| ())
+                })
+            })
+        },
     )
+}
+
+/// The error of a `boot {companions}` whose main device failed with `error` after `started` booted:
+/// they are shut down, and the message says which, instead of that nothing was booted.
+fn undo_companions(
+    started: &[crate::links::Companion],
+    error: &str,
+    mut shut_down: impl FnMut(&crate::links::Companion) -> Result<(), String>,
+) -> String {
+    let error = error.replace("; nothing was booted", "").replace("nothing was done; ", "").replace("; nothing was done", "");
+    let mut down = Vec::new();
+    let mut left = Vec::new();
+    for c in started {
+        match shut_down(c) {
+            Ok(()) => down.push(format!("`{}` ({})", c.name, c.id)),
+            Err(e) => left.push(format!("`{}` ({}): {e}", c.name, c.id)),
+        }
+    }
+    let mut text = format!("{error}; its companions were booted first");
+    if !down.is_empty() {
+        text.push_str(&format!(", and {} shut down again", down.join(", ")));
+    }
+    if !left.is_empty() {
+        text.push_str(&format!(", and are still running, as they couldn't be shut down: {}", left.join("; ")));
+    }
+    text
 }
 
 /// `boot_many` with its admission. `wait` boots the devices in chunks as the host admits them,
@@ -3346,6 +3406,82 @@ pub(crate) mod tests {
             .expect("device");
         assert!(r["companions"][0]["error"].as_str().is_some_and(|e| e.starts_with("admission: the host didn't admit")), "{r}");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A phone `pixel` and the headset `other` linked to it, on a host that holds every boot.
+    fn held_headset_and_phone(tag: &str) -> (Session, std::path::PathBuf) {
+        let (mut s, root) = short_android_session(tag);
+        fake_adb(&root);
+        s.fake_host = Some(fake_host(64, SERIOUS));
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
+        let xr = "system-images;android-34;google-xr;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "other", "system_image": xr})).expect("headset");
+        call(&mut s, "link", &json!({"devices": ["other", "pixel"], "ports": {"other": [8080]}})).expect("linked");
+        (s, root)
+    }
+
+    #[test]
+    fn a_refused_main_device_starts_none_of_its_companions() {
+        let (mut s, root) = held_headset_and_phone("adm-comp-main");
+        // The headset's phone boots before it: both are judged first, so a refusal starts neither.
+        let err = call(&mut s, "boot", &json!({"device": "other", "companions": true, "timeout_s": 20, "admission": "refuse"}))
+            .expect_err("refused");
+        assert!(err.starts_with("admission hold: "), "{err}");
+        for name in ["pixel", "other"] {
+            assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
+        }
+        // Pin: the same call with no companions is refused the same way.
+        let alone = call(&mut s, "boot", &json!({"device": "other", "admission": "refuse"})).expect_err("refused");
+        assert!(alone.starts_with("admission hold: "), "{alone}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_cancelled_boot_with_companions_says_nothing_was_booted_only_when_so() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (mut s, root) = held_headset_and_phone("adm-comp-cancel");
+        let flag = std::sync::Arc::new(AtomicBool::new(false));
+        let (seen, set) = (flag.clone(), flag.clone());
+        let hooks = CallHooks {
+            cancelled: Box::new(move || seen.load(Ordering::Relaxed)),
+            progress: Box::new(move |m| {
+                if m.total.is_none() {
+                    set.store(true, Ordering::Relaxed);
+                }
+            }),
+        };
+        let err = with_call_hooks(hooks, || call(&mut s, "boot", &json!({"device": "other", "companions": true, "admission": "wait"})))
+            .expect_err("cancelled");
+        assert!(err.contains("cancelled") && err.ends_with("nothing was booted"), "the phone never started either: {err}");
+        for name in ["pixel", "other"] {
+            assert!(s.android.backend().device(name).expect(name).running.is_none(), "{name} was not started");
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_main_device_that_fails_after_its_companions_booted_shuts_them_down_and_says_so() {
+        let phone = crate::links::Companion { platform: Platform::Android, id: "U-1".into(), name: "pixel".into(), role: "phone".into() };
+        let stuck = crate::links::Companion { id: "U-2".into(), name: "tablet".into(), ..phone.clone() };
+        let mut stopped = Vec::new();
+        let e = undo_companions(
+            std::slice::from_ref(&phone),
+            "admission: the host didn't admit the boot within 0 s (hold: thermal); nothing was booted",
+            |c| {
+                stopped.push(c.id.clone());
+                Ok(())
+            },
+        );
+        assert_eq!(stopped, ["U-1"]);
+        assert!(e.contains("the host didn't admit") && !e.contains("nothing was booted"), "{e}");
+        assert!(e.contains("`pixel` (U-1) shut down again"), "{e}");
+        // One that can't be shut down is reported as running.
+        let e = undo_companions(&[phone, stuck], "boot failed", |c| if c.id == "U-2" { Err("no console".into()) } else { Ok(()) });
+        assert!(
+            e.contains("`pixel` (U-1) shut down again") && e.contains("still running") && e.contains("`tablet` (U-2): no console"),
+            "{e}"
+        );
     }
 
     #[test]
