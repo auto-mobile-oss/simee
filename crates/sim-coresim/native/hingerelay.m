@@ -9,7 +9,8 @@
 // sim_core::hinge_relay wrote), dispatches one vendor-defined event carrying it.
 //
 // Prints "ready" once the service exists, "unavailable: <what>" when a symbol is missing (each is
-// looked up with dlsym first) or the service can't be made, and exits at EOF.
+// looked up with dlsym first) or the service can't be made, then one answer per line: "ok" once its
+// event is dispatched, or "error: <why>". Exits at EOF.
 //
 // The simulator reads a program's entitlements from __TEXT,__entitlements: simee links
 // hingerelay.entitlements there (an admin HID client that may create a virtual service).
@@ -32,6 +33,11 @@ static Ref (*CreateVendor)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, uint32_
 
 // sim_core::hinge_relay's constants (a test keeps them equal).
 enum : uint32_t { USAGE_PAGE = 0xff61, USAGE = 0x5b, MAX_PAYLOAD = 256 };
+// An event dispatched before the event system has opened the new service is dropped: 10 of 10
+// first events from a fresh program were on iOS 27.2, and none of 30 once it waited for the open
+// (with no settle or 30 or 100 ms after it; docs/research/duo-continuous-hinge.md). The settle is
+// a margin.
+static const int64_t OPEN_WITHIN_MS = 2000, MATCH_SETTLE_MS = 30;
 static NSDictionary *gProperties;
 
 static int unavailable(const char *what) {
@@ -44,7 +50,12 @@ static CFTypeRef copyProperty(void *target, void *refcon, Ref service, CFStringR
     return value ? CFBridgingRetain(value) : NULL;
 }
 static void notify(void *target, void *refcon, Ref service, uint32_t type, CFDictionaryRef property) {}
-static boolean_t setProperty(void *target, void *refcon, Ref service, CFStringRef key, CFTypeRef value) { return 0; }
+// The event system opens a new service a few milliseconds after it is made (3.4 ms here), telling it so.
+static dispatch_semaphore_t gOpened;
+static boolean_t setProperty(void *target, void *refcon, Ref service, CFStringRef key, CFTypeRef value) {
+    if ([(__bridge NSString *)key isEqualToString:@"DeviceOpenedByEventSystem"]) dispatch_semaphore_signal(gOpened);
+    return 0;
+}
 
 static int hexValue(int c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -79,8 +90,12 @@ int main(void) {
         ClientSetDispatchQueue(client, dispatch_queue_create("simee.hingerelay", DISPATCH_QUEUE_SERIAL));
         ClientActivate(client);
         static Callbacks callbacks = {(void *)notify, (void *)setProperty, (void *)copyProperty, NULL, NULL};
+        gOpened = dispatch_semaphore_create(0);
         Ref service = VirtualCreate(client, (__bridge CFDictionaryRef)gProperties, &callbacks, NULL, NULL);
         if (!service) return unavailable("a virtual HID service");
+        if (dispatch_semaphore_wait(gOpened, dispatch_time(DISPATCH_TIME_NOW, OPEN_WITHIN_MS * NSEC_PER_MSEC)))
+            return unavailable("the event system didn't open the virtual HID service");
+        usleep((useconds_t)(MATCH_SETTLE_MS * 1000));
         printf("ready\n");
 
         char *line = NULL;
@@ -109,7 +124,8 @@ int main(void) {
                 printf("error: no event\n");
                 continue;
             }
-            if (!VirtualDispatch(service, event)) printf("error: not dispatched\n");
+            if (VirtualDispatch(service, event)) printf("ok\n");
+            else printf("error: not dispatched\n");
             CFRelease(event);
         }
         free(line);

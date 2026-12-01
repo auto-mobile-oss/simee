@@ -4,9 +4,5 @@
 <dict>
 	<key>com.apple.private.hid.client.admin</key>
 	<true/>
-	<key>com.apple.private.hid.client.event-dispatch</key>
-	<true/>
-	<key>com.apple.private.hid.client.service-protected</key>
-	<true/>
 </dict>
 </plist>

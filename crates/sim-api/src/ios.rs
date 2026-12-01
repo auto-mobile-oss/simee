@@ -946,6 +946,10 @@ struct Input {
     /// The buttons `pointer` holds (and where the pointer is while it holds one) in this boot: the
     /// moves of a drag start there instead of being homed.
     pointer: HeldPointer,
+    /// An iPhone Duo's hinge relay (`fold {continuous: true}`): started on first use, kept for the
+    /// boot, and ended (its program with it) on `shutdown`, `erase` or `delete`, on a failure, or
+    /// when the idle worker lets go.
+    hinge: Reuse<BootKey, sim_coresim::HingeRelay>,
 }
 
 /// A device's built-in displays, kept by its input worker: the main one and an iPhone Duo's inner
@@ -1098,6 +1102,20 @@ impl Input {
         send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>,
     ) -> Result<R, String> {
         let result = self.try_run(udid, screen, send);
+        if result.is_err() {
+            self.device = None;
+            self.watch = None;
+        }
+        result
+    }
+
+    /// Moves an iPhone Duo's hinge to `angle` through its relay ([`crate::duo::relay`]), started
+    /// on first use in this boot; the whole degrees sent. The relay and the device are dropped on
+    /// failure, as in [`Input::run`].
+    fn hinge(&mut self, udid: &str, angle: f64) -> Result<u32, String> {
+        let Self { set, open, ctx, device, changes, watch, hinge, .. } = self;
+        let result = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)
+            .and_then(|(device, key)| hinge.with(key, || crate::duo::relay(device), |relay| relay.set(angle).map_err(err)));
         if result.is_err() {
             self.device = None;
             self.watch = None;
@@ -1872,6 +1890,28 @@ fn forget_vision(udid: &str) {
 /// idle worker is let go and made again, so it would forget the head in the same boot.
 fn vision_boot(booted: bool, booted_at: Option<f64>) -> Option<BootKey> {
     BootKey::of(booted, None, booted_at)
+}
+
+/// `fold {angle, continuous: true}` on an iPhone Duo: the angle goes to the device's hinge relay
+/// on its input worker, which keeps the relay between calls, and the call returns once it is
+/// written, without waiting for the hinge (the relay moves it there over 0.3 s).
+fn fold_continuous(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let angle = crate::duo::continuous_angle(p)?;
+    let (set, open) = (s.set()?, s.opener());
+    let udid = s.udid(p)?;
+    let degrees = INPUT.run(&udid.clone(), move |input| {
+        input.on_set(set, open);
+        sim_coresim::autoreleasepool(|| input.hinge(&udid, angle))
+    })??;
+    Ok(crate::duo::continuous_answer(angle, degrees))
+}
+
+/// Ends the device's hinge relay, if its input worker holds one: before the device stops, is
+/// erased or deleted, so the relay program exits on its own.
+fn end_hinge(udid: &str) {
+    if !udid.is_empty() {
+        let _ = INPUT.run(&udid.to_owned(), |input| input.hinge.clear());
+    }
 }
 
 /// visionOS input (#1134): gaze and pinch at the screenshot's pixels, and turns and moves of the
@@ -3023,6 +3063,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 return Err(why);
             }
             let udid = d.info().udid;
+            end_hinge(&udid);
             s.ctx()?.delete(&d).map_err(err)?;
             crate::camera::ios_stopped(&udid);
             forget_vision(&udid);
@@ -3130,6 +3171,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let links_dir = std::path::PathBuf::from(d.data_path()).join("simee");
             let links_file = crate::links::records::LINKS_FILE;
             let kept = if method == "erase" { std::fs::read_to_string(links_dir.join(links_file)).ok() } else { None };
+            end_hinge(&d.info().udid);
             let done = ok(if method == "shutdown" { d.shutdown() } else { d.erase() });
             if let Some(text) = kept {
                 sim_android::StateLock::take(&links_dir, links_file)
@@ -3164,6 +3206,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => rotate(&s.device(p)?, opt_orientation(p)?),
+        "fold" if opt_bool(p, "continuous")? == Some(true) => fold_continuous(s, p),
         "fold" => {
             let device = s.device(p)?;
             // The same per-device lock as `rotate`: a fold and a turn of one device don't interleave.

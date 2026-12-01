@@ -850,7 +850,9 @@ fn inbox(m: &Mutex<Inbox>) -> std::sync::MutexGuard<'_, Inbox> {
 fn folding(s: &State) -> Option<(body::HingeAxis, &'static hinge::Profile, Placement)> {
     let body = active(s)?;
     let axis = body.fold.as_ref()?.hinge;
-    Some((axis, hinge::profile(&body.id), place(&body, s.screen_size(), s.screen_rotation())?))
+    // An iPhone Duo takes any angle where its continuous hinge is verified, else postures.
+    let runtime = s.selected_info().map(|d| d.runtime_id.as_str()).unwrap_or_default();
+    Some((axis, hinge::profile_on(&body.id, runtime), place(&body, s.screen_size(), s.screen_rotation())?))
 }
 
 /// Where a new track rests: as the screen shown says (`place`: shut, or flat), flat being where
@@ -1161,14 +1163,19 @@ pub fn held(s: &State) -> screen_hold::Show {
     s.hinge.hold.show()
 }
 
-/// The API's `fold` parameters that send `angle` to `dest`: the angle itself, or the nearest
-/// posture's name for a device that only takes postures. `None` without a posture to name.
+/// The API's `fold` parameters that send `angle` to `dest`: the angle itself (on iOS, an iPhone
+/// Duo's, through its hinge relay: `continuous`), or the nearest posture's name for a device that
+/// only takes postures. `None` without a posture to name.
 pub fn fold_params(dest: &Dest, angle: f32) -> Option<serde_json::Value> {
     let mut params = serde_json::json!({"device": dest.device});
     if dest.android {
         params["platform"] = "android".into();
     }
     match dest.sync {
+        hinge::Sync::Angles if !dest.android => {
+            params["angle"] = angle.into();
+            params["continuous"] = true.into();
+        }
         hinge::Sync::Angles => params["angle"] = angle.into(),
         hinge::Sync::Postures(postures) => params["posture"] = hinge::nearest(angle, postures)?.0.into(),
     }
@@ -1818,8 +1825,22 @@ mod tests {
             rt
         }
 
+        /// The iPhone Duo on iOS 27.2: its continuous hinge takes any angle.
         fn duo(device: &str) -> Runtime<State> {
             foldable(crate::duo_scene, device, false)
+        }
+
+        /// The Duo scene's device on a runtime its continuous hinge isn't verified on.
+        fn duo_postures_scene(s: &mut State) {
+            crate::duo_scene(s);
+            for d in s.devices.iter_mut().filter(|d| d.udid == "H8") {
+                d.runtime_id = "com.apple.CoreSimulator.SimRuntime.iOS-27-1".into();
+            }
+        }
+
+        /// The iPhone Duo where it takes postures only (the display tool).
+        fn duo_postures(device: &str) -> Runtime<State> {
+            foldable(duo_postures_scene, device, false)
         }
 
         fn target(rt: &Runtime<State>) -> f32 {
@@ -1843,7 +1864,9 @@ mod tests {
 
         #[test]
         fn the_api_gets_an_angle_or_a_posture_name_for_the_device_it_was_meant_for() {
-            let duo = Dest { device: "D1".into(), android: false, sync: hinge::IPHONE_DUO.sync };
+            let continuous = Dest { device: "D1".into(), android: false, sync: hinge::IPHONE_DUO.sync };
+            assert_eq!(fold_params(&continuous, 61.5), Some(json!({"device": "D1", "angle": 61.5, "continuous": true})));
+            let duo = Dest { device: "D1".into(), android: false, sync: hinge::IPHONE_DUO_POSTURES.sync };
             assert_eq!(fold_params(&duo, 60.0), Some(json!({"device": "D1", "posture": "half-opened"})));
             assert_eq!(fold_params(&duo, 40.0), Some(json!({"device": "D1", "posture": "closed"})));
             assert_eq!(fold_params(&duo, 177.0), Some(json!({"device": "D1", "posture": "opened"})));
@@ -1851,6 +1874,30 @@ mod tests {
             assert_eq!(fold_params(&fold, 72.5), Some(json!({"device": "pixel_fold", "platform": "android", "angle": 72.5})));
             let none = Dest { sync: hinge::Sync::Postures(&[]), ..duo };
             assert_eq!(fold_params(&none, 60.0), None, "no posture to name");
+        }
+
+        /// The iPhone Duo on iOS 27.2 gets angles as a drag goes (`continuous`), at most one every
+        /// [`hinge::SEND_EVERY`], and where it is let go is where it stays: no posture snap.
+        #[test]
+        fn a_drag_on_a_continuous_duo_streams_its_angles() {
+            let device = "duo-continuous";
+            let mut rt = duo(device);
+            assert_eq!(rt.state.hinge.track.as_ref().expect("a track").profile.sync, hinge::Sync::Angles);
+            let (mut x, y) = drag(&mut rt, 170.0, 150.0);
+            for _ in 0..30 {
+                x -= 4.0;
+                rt.pointer_move(x, y);
+                rt.frame(1.0 / 60.0);
+            }
+            let held = target(&rt);
+            let mid = wait_calls(device, 3);
+            assert!(mid.iter().all(|p| p["continuous"] == true && p["angle"].is_number() && p.get("posture").is_none()), "{mid:?}");
+            assert!(mid.len() <= 1 + (31.0 / 60.0 / hinge::SEND_EVERY).ceil() as usize, "throttled: {} calls", mid.len());
+            rt.pointer_up(x, y);
+            run(&mut rt, 1.0);
+            assert!((target(&rt) - held).abs() < 1e-3, "rests where let go: {} vs {held}", target(&rt));
+            let last = calls(device).last().and_then(|p| p["angle"].as_f64()).expect("an angle");
+            assert!((last - f64::from(held)).abs() < 1e-3, "the last angle sent is where it rests: {last}");
         }
 
         /// Owner's ask: the guest's posture matches the drawn angle. Let go at 60° the Duo is sent
@@ -1863,7 +1910,7 @@ mod tests {
                 [(170.0, 60.0, Some("half-opened"), 100.0), (170.0, 40.0, Some("closed"), 0.0), (90.0, 150.0, Some("opened"), 177.0)]
             {
                 let device = format!("duo-release-{at}");
-                let mut rt = duo(&device);
+                let mut rt = duo_postures(&device);
                 let (x, y) = drag(&mut rt, from, at);
                 run(&mut rt, 0.5);
                 assert!((target(&rt) - at).abs() < 2.0, "{at}: the hand's angle while held: {}", target(&rt));
@@ -1902,7 +1949,7 @@ mod tests {
             ];
             for (n, (at, dir, to, sent)) in cases.into_iter().enumerate() {
                 let device = format!("duo-step-{n}");
-                let mut rt = duo(&device);
+                let mut rt = duo_postures(&device);
                 // The device is at `at` (a posture it was sent): the first one in a different place sends.
                 rt.state.hinge.track.as_mut().expect("a track").sweep(at, 0.0);
                 rt.state.hinge.throttle.seen(at);
@@ -1924,7 +1971,7 @@ mod tests {
         #[test]
         fn a_run_of_steps_on_a_duo_sends_the_last_posture_once() {
             let device = "duo-steps";
-            let mut rt = duo(device);
+            let mut rt = duo_postures(device);
             for _ in 0..2 {
                 let (now, at) = (rt.state.view3d.view.clock, target(&rt));
                 step_hinge(&mut rt.state, at - hinge::STEP, now);
@@ -1944,7 +1991,7 @@ mod tests {
         fn a_duo_at_the_book_when_3d_comes_on_opens_from_the_slider() {
             let device = "duo-book-on";
             let mut s = crate::init();
-            crate::duo_scene(&mut s);
+            duo_postures_scene(&mut s);
             s.api = record;
             s.view3d = Toggle { on: false, supported: true, ..Toggle::default() };
             s.hinge.known = Some(("H8".into(), 100.0));
@@ -1971,7 +2018,7 @@ mod tests {
         fn a_stale_known_posture_never_swallows_a_release() {
             let device = "duo-stale";
             let mut s = crate::init();
-            crate::duo_scene(&mut s);
+            duo_postures_scene(&mut s);
             s.api = record;
             s.view3d = Toggle { on: false, supported: true, ..Toggle::default() };
             s.hinge.known = Some(("H8".into(), 177.0));
@@ -1995,7 +2042,7 @@ mod tests {
         #[test]
         fn a_duo_of_unknown_posture_is_sent_the_first_release() {
             let device = "duo-unknown";
-            let mut rt = duo(device);
+            let mut rt = duo_postures(device);
             let (x, y) = drag(&mut rt, 170.0, 160.0);
             rt.pointer_up(x, y);
             rt.frame(1.0 / 60.0);
@@ -2057,7 +2104,7 @@ mod tests {
         #[test]
         fn a_refused_fold_is_retried_once_then_shown() {
             let device = "fail-duo";
-            let mut rt = duo(device);
+            let mut rt = duo_postures(device);
             let now = rt.state.view3d.view.clock;
             toggle_hinge(&mut rt.state, now);
             rt.frame(1.0 / 60.0);

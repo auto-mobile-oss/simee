@@ -482,7 +482,17 @@ enum Cmd {
     /// 0-360 on a dual-screen). Android foldables, and the iPhone Duo (iOS: closed, half-opened, laptop, tent, opened, 0-180).
     Fold {
         device: String,
-        posture: String,
+        /// fold, unfold, a posture or an angle; or give --angle.
+        #[arg(required_unless_present = "angle", conflicts_with = "angle")]
+        posture: Option<String>,
+        /// The hinge angle in degrees (as a number in place of the posture).
+        #[arg(long, allow_negative_numbers = true)]
+        angle: Option<f64>,
+        /// iOS: move the iPhone Duo's hinge to --angle through the runtime's hinge relay, as Xcode's
+        /// hinge slider does (iOS 27.2): it returns once the angle is sent, and the hinge gets there
+        /// over 0.3 s.
+        #[arg(long)]
+        continuous: bool,
         /// iOS: sweep (SpringBoard's synthetic sweep, the default) or hand (a replay of its hand recording).
         #[arg(long)]
         motion: Option<String>,
@@ -1643,13 +1653,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "rotation: {degrees}")?;
             }
         }
-        Cmd::Fold { device, posture, motion, duration, profile, band, orientation } => {
-            let mut params = match (posture.as_str(), posture.parse::<f64>()) {
+        Cmd::Fold { device, posture, angle, continuous, motion, duration, profile, band, orientation } => {
+            let posture = posture.unwrap_or_default();
+            let mut params = match (angle, posture.as_str(), posture.parse::<f64>()) {
+                (Some(angle), ..) => json!({"device": device, "angle": angle}),
                 // The console's `fold` and `unfold`: to the folded screen, or flat.
-                ("fold" | "unfold", _) => json!({"device": device, "folded": posture == "fold"}),
-                (_, Ok(angle)) => json!({"device": device, "angle": angle}),
-                (_, Err(_)) => json!({"device": device, "posture": posture}),
+                (None, "fold" | "unfold", _) => json!({"device": device, "folded": posture == "fold"}),
+                (None, _, Ok(angle)) => json!({"device": device, "angle": angle}),
+                (None, _, Err(_)) => json!({"device": device, "posture": posture}),
             };
+            if continuous {
+                params["continuous"] = true.into();
+            }
             // How an iPhone Duo's hinge moves; only the options given are sent.
             let how = [("motion", motion.map(Value::from)), ("duration", duration.map(Value::from)), ("profile", profile.map(Value::from))];
             let more = [("band", band.map(Value::from)), ("orientation", orientation.map(Value::from))];
@@ -2591,6 +2606,19 @@ mod tests {
     }
 
     #[test]
+    fn fold_takes_a_posture_or_an_angle_and_continuous() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(
+            parse(&["fold", "duo", "--angle", "30", "--continuous"]),
+            Ok(Cmd::Fold { posture: None, angle: Some(30.0), continuous: true, .. })
+        ));
+        assert!(matches!(parse(&["fold", "duo", "--angle", "-5"]), Ok(Cmd::Fold { angle: Some(-5.0), continuous: false, .. })));
+        assert!(matches!(parse(&["fold", "duo", "half-opened"]), Ok(Cmd::Fold { posture: Some(_), angle: None, .. })), "as before");
+        assert!(parse(&["fold", "duo"]).is_err(), "a posture or an angle");
+        assert!(parse(&["fold", "duo", "closed", "--angle", "30"]).is_err(), "not both");
+    }
+
+    #[test]
     fn fold_answers_print_what_the_emulator_said() {
         let simee = json!({"angle": 0.0, "posture": "closed", "folded": true, "width": 1080, "height": 2092});
         assert_eq!(fold_line(&simee), "closed (0.0°), folded, 1080x2092");
@@ -2601,6 +2629,8 @@ mod tests {
         // An iPhone Duo names the screen in use.
         let duo = json!({"angle": 180.0, "posture": "opened", "folded": false, "display": "inner", "width": 2007, "height": 2853});
         assert_eq!(fold_line(&duo), "opened (180.0°), unfolded, inner 2007x2853");
+        // A continuous fold: the whole degrees sent and their posture.
+        assert_eq!(fold_line(&json!({"angle": 30, "target": 30.0, "posture": "half-opened", "continuous": true})), "half-opened (30°)");
     }
 
     #[test]
