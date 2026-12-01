@@ -1369,9 +1369,45 @@ PR's own before/after, with no script unless named:
 - The first performance rounds, #9 to #16 and #26 to #28 (2026-11-23 and 24): superseded by the
   tables above where they overlap.
 
+## Desktop: environment effects
+
+The cost of the glass layer over the live screen in the 3D view ([desktop.md](desktop.md#environment-effects),
+#1378). **Not publishable and not the 60 fps claim:** it is a headless software-rasterizer run on a
+Linux VM, with no quiet-host gate (`scripts/bench/quiet.sh`) and no Apple GPU. The hard requirement
+(60 fps or more at the default window on an M1 with one device) is under "Not yet measured" below.
+
+Linux 6.1 VM, 4 vCPU (Intel Xeon @ 2.4 GHz), Mesa 23.2.1 lavapipe (CPU Vulkan), 2026-12-01. Rune's
+per-frame "frame cpu" for 20 frames of the default 1340x870-point window, 3D view, the iPhone 17
+scene; each frame is forced, so it is the cost of drawing the scene, not of a still window. The
+median of 3 runs of each scene's p50 and p95. Round 1 shared the host with a leftover run of the same
+measure (load 5 to 8 against 4); rounds 2 and 3 ran at load 4, which is the run's own.
+
+| Scene | What it draws | Frame cpu p50 | Frame cpu p95 |
+| --- | --- | --- | --- |
+| `hud-3d` | the 3D view, no environment (the studio's glass) | 1.9 ms | 10.3 ms |
+| `environment-low` | daylight, glossy glass, quality low | 9.4 ms | 14.8 ms |
+| `environment` | daylight, quality high | 9.7 ms | 11.3 ms |
+| `environment-rain` | daylight in rain (drops on the glass), quality high | 8.1 ms | 14.3 ms |
+
+So the glass layer costs about 7 ms a frame more than the studio's on lavapipe, inside the 16.7 ms
+budget at the median and at the p95 in all but one run (`environment-low`, round 3: p95 19.1 ms,
+load 4.1). Quality levels did not change the cost here: `daylight` has no lamps, so `medium` and
+`high` add only rain and a smoother lobe; the pinned scenes agree within the runs' spread. The
+sun's Gaussian lobe, the Fresnel term and the sky gradient are the same at every level, and they
+are the cost. A comparison across quality levels needs an environment with lamps (#1380).
+
+Reproduce, in `desktop/`: `cargo build --release --features tooling`, then for each scene
+`SIMEE_VIEW=3d target/release/simee-desktop --snap /tmp/a.png --scene <scene> --frames 20 --out /tmp/frames`
+and read the "frames at 60 fps" line (delete `/tmp/frames` after: it holds a PNG per frame).
+
 ## Not yet measured
 
 Claims that would belong in the README once someone runs them:
+
+- Environment effects at 60 fps or more (#1378, #1384): the 3D view with one device and an
+  environment on, at the default window on an Apple M1, frame time p50 and p95 at each quality
+  level with the frame-time HUD and the governor's steps, under the quiet-host protocol. Only the
+  Linux lavapipe smoke run above exists.
 
 - Linux with KVM on a GitHub-hosted runner (#453): boot, memory and idle CPU of emu, from
   `scripts/bench/linux-kvm.sh` in `.github/workflows/bench-linux.yml` (nightly, `ubuntu-latest`,
