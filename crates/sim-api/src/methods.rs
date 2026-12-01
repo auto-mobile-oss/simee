@@ -1465,6 +1465,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let p = if p.is_null() { &Value::Object(Default::default()) } else { p };
     let (p, passive) = take_passive(p);
     let p = p.as_ref();
+    let _load = crate::transcode::host_load(method);
     let set = device_set(s, p);
     // A call that needs its device running is aboard while it runs, so a park in this process
     // never freezes it midway (and it waits for a park that is running, then unparks).

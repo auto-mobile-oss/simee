@@ -2,6 +2,7 @@
 use sim_core::platform::Platform;
 use sim_core::recording::{Clock, Device, Origin, OriginKind, State, Transcode, Video};
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::AtomicBool;
 
 use super::*;
 
@@ -34,6 +35,8 @@ if [ -f "$me.gate" ]; then
   while [ ! -f "$me.go" ]; do sleep 0.05; done
 fi
 [ -f "$me.slow" ] && sleep 0.3
+if [ -f "$me.die" ]; then kill -KILL $$; fi
+echo "pgid=$(ps -o pgid= -p $$ | tr -d " ") ppgid=$(ps -o pgid= -p $PPID | tr -d " ")" > "$me.pg"
 if [ -f "$me.fail" ]; then echo "boom: no space left" >&2; exit 1; fi
 echo "out_time_us=1000000"
 case "$last" in *.part) cp "$me.out" "$last";; esac
@@ -68,6 +71,7 @@ impl Rig {
             },
             wrappers: Vec::new(),
             busy: || false,
+            sync: |_| Ok(()),
             verify: accept,
         };
         Rig { store: RecordingStore::new(tmp.0.join("recordings")), _tmp: tmp, script, env }
@@ -431,6 +435,141 @@ fn the_real_ffmpeg_makes_a_webm_the_check_accepts() {
     fs::write(dir.join("video/index.jsonl"), "{\"seq\":0}\n").unwrap();
     fs::write(dir.join("video/seg-000000.m4s"), b"").unwrap();
     rig.store.update("dev", &id, |m| m.span.t1_ns = 2_000_000_000).unwrap();
-    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, verify };
+    let env = Env { ffmpeg: report.clone(), wrappers: Vec::new(), busy: || false, sync: sync_path, verify };
     assert_eq!(run_job(&rig.store, &env, "dev", &id).unwrap(), Outcome::Committed, "{:?}", rig.manifest("dev", &id).warnings);
+}
+
+#[test]
+fn a_host_without_ffmpeg_marks_the_queue_off_with_the_hint_and_stops_counting_it() {
+    let rig = Rig::new();
+    let waiting = rig.recording("dev", VideoState::Segments);
+    let live = rig.recording("dev", VideoState::Segments);
+    rig.store.update("dev", &live, |m| m.state = State::Recording).unwrap();
+    assert_eq!(pending_bytes(&rig.store).unwrap(), 1000);
+    assert_eq!(mark_unavailable(&rig.store, "no ffmpeg; install ffmpeg with `apt`").unwrap(), 1);
+    let m = rig.manifest("dev", &waiting);
+    assert!(m.transcode_off && !is_pending(&m));
+    assert_eq!(m.video.unwrap().state, VideoState::Segments);
+    assert_eq!(m.warnings, ["transcode_off:no ffmpeg; install ffmpeg with `apt`"]);
+    assert!(!rig.manifest("dev", &live).transcode_off, "a recording being written is left alone");
+    assert_eq!(pending_bytes(&rig.store).unwrap(), 0, "off isn't counted");
+    assert_eq!(mark_unavailable(&rig.store, "again").unwrap(), 0);
+    assert_eq!(rig.manifest("dev", &waiting).warnings.len(), 1);
+}
+
+#[test]
+fn ffmpeg_runs_in_its_own_process_group() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    run_job(&rig.store, &rig.env, "dev", &id).unwrap();
+    let line = fs::read_to_string(format!("{}.pg", rig.script.display())).unwrap();
+    let line = line.trim();
+    let (pgid, ppgid) = line.strip_prefix("pgid=").unwrap().split_once(" ppgid=").unwrap();
+    // `sh` is ffmpeg's stand-in; its parent here is the test process, whose group is not its own.
+    let own = Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().unwrap();
+    let own = String::from_utf8_lossy(&own.stdout).trim().to_owned();
+    assert_ne!(pgid, own, "ffmpeg shares the caller's group");
+    assert_eq!(ppgid, own);
+}
+
+#[test]
+fn an_ffmpeg_a_signal_ended_is_requeued_not_failed() {
+    let rig = Rig::new();
+    let id = rig.recording("dev", VideoState::Segments);
+    rig.flag("die");
+    let Outcome::Interrupted(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("not interrupted") };
+    assert!(why.starts_with("ffmpeg_killed"), "{why}");
+    let m = rig.manifest("dev", &id);
+    assert!(is_pending(&m) && m.warnings.is_empty(), "{m:?}");
+    assert_eq!(m.video.unwrap().state, VideoState::Segments);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert!(dir.join("video/init.mp4").exists() && !dir.join(PART).exists() && !dir.join(WORK).exists());
+    // The next worker finishes it.
+    fs::remove_file(format!("{}.die", rig.script.display())).unwrap();
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+}
+
+static SYNCED: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+
+fn record_sync(path: &Path) -> io::Result<()> {
+    let during_commit = path.is_dir() || path.extension().is_some_and(|e| e == "part");
+    // What the disk can see when this fsync runs: the part file is still there before the rename,
+    // the WebM is, and `video/` always is: nothing is deleted before the last fsync.
+    let dir = if path.is_dir() { path } else { path.parent().unwrap() };
+    assert!(dir.join("video").exists(), "video/ was deleted before {}", path.display());
+    SYNCED.lock().unwrap().push((path.to_owned(), dir.join(WEBM).exists()));
+    assert!(during_commit);
+    Ok(())
+}
+
+#[test]
+fn the_webm_and_its_directory_are_synced_before_video_goes() {
+    let mut rig = Rig::new();
+    rig.env.sync = record_sync;
+    SYNCED.lock().unwrap().clear();
+    let id = rig.recording("dev", VideoState::Segments);
+    assert_eq!(run_job(&rig.store, &rig.env, "dev", &id).unwrap(), Outcome::Committed);
+    let dir = rig.store.dir("dev", &id).unwrap();
+    let synced = SYNCED.lock().unwrap().clone();
+    // The part file before the rename (no WebM yet), then the directory after it (the WebM there).
+    assert_eq!(synced, [(dir.join(PART), false), (dir.clone(), true)]);
+    assert!(!dir.join("video").exists());
+}
+
+#[test]
+fn a_failed_sync_keeps_the_segments() {
+    let mut rig = Rig::new();
+    rig.env.sync = |_| Err(io::Error::other("disk on fire"));
+    let id = rig.recording("dev", VideoState::Segments);
+    let Outcome::Failed(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("committed") };
+    assert!(why.contains("fsync") && why.contains("disk on fire"), "{why}");
+    let dir = rig.store.dir("dev", &id).unwrap();
+    assert!(dir.join("video/init.mp4").exists() && !dir.join(WEBM).exists());
+}
+
+#[test]
+fn a_boot_or_a_settle_in_progress_is_host_load_and_nothing_else_is() {
+    assert!(host_load("tap").is_none());
+    let before = HOST_LOAD.load(Ordering::SeqCst);
+    let held = host_load("boot_many").unwrap();
+    assert!(host_busy());
+    let second = host_load("settle").unwrap();
+    drop(held);
+    assert!(host_busy());
+    drop(second);
+    assert_eq!(HOST_LOAD.load(Ordering::SeqCst), before);
+}
+
+#[test]
+fn a_kick_during_the_workers_last_scan_is_not_lost() {
+    let kicker = Kicker::default();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Mutex::new(release_rx);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let work = {
+        let runs = Arc::clone(&runs);
+        move |_: &Path| {
+            if runs.fetch_add(1, Ordering::SeqCst) == 0 {
+                started_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv().unwrap();
+            }
+        }
+    };
+    let root = PathBuf::from("/r");
+    kicker.kick(root.clone(), work);
+    started_rx.recv().unwrap();
+    // The worker is mid-scan: this kick must make it scan again.
+    kicker.kick(root.clone(), |_| unreachable!("a second thread"));
+    release_tx.send(()).unwrap();
+    wait_until("the second scan", || runs.load(Ordering::SeqCst) == 2);
+    wait_until("the worker to stop", || !kicker.0.lock().unwrap().running);
+    // And with it stopped, a kick starts a new worker.
+    kicker.kick(root, {
+        let runs = Arc::clone(&runs);
+        move |_| {
+            runs.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    wait_until("the third scan", || runs.load(Ordering::SeqCst) == 3);
 }
