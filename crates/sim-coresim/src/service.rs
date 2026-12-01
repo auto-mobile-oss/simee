@@ -390,13 +390,24 @@ impl Context {
     /// Creates a device of `device_type` (identifier or name) on the first runtime `pick` takes
     /// (`wanted` names it in the error when none does).
     fn create_where(&self, name: &str, device_type: &str, wanted: &str, pick: impl Fn(&AnyObject) -> bool) -> Result<Device> {
-        let ty =
-            self.device_type_objects()?.into_iter().find(|t| matches(t, device_type)).ok_or_else(|| Error::NotFound(device_type.into()))?;
         let rt_obj = self.runtime_objects()?.into_iter().find(|r| pick(r)).ok_or_else(|| Error::NotFound(wanted.into()))?;
+        // The runtime's own device types when it lists them, else every known one.
+        let offered = match rt::optional_prop(&rt_obj, sel!(supportedDeviceTypes)) {
+            Some(list) => rt::array_items(&list),
+            None => self.device_type_objects()?,
+        };
+        let Some(ty) = offered.iter().find(|t| matches(t, device_type)) else {
+            let infos: Vec<_> = offered.iter().map(|t| device_type_info(t)).collect();
+            return Err(Error::Invalid(sim_core::device::device_type_unavailable(
+                &infos,
+                device_type,
+                &rt::string_prop(&rt_obj, sel!(name)),
+            )));
+        };
         rt::require(&self.set, sel!(createDeviceWithType:runtime:name:error:))?;
         // SAFETY: the method exists (checked) and takes (SimDeviceType, SimRuntime, NSString, NSError**).
         let created: std::result::Result<Obj, Retained<NSError>> =
-            unsafe { msg_send![&*self.set, createDeviceWithType: &*ty, runtime: &*rt_obj, name: &*rt::nsstring(name), error: _] };
+            unsafe { msg_send![&*self.set, createDeviceWithType: &**ty, runtime: &*rt_obj, name: &*rt::nsstring(name), error: _] };
         Ok(Device { obj: created.map_err(|e| rt::service_error("create", &e))?, kit: self.kit })
     }
 
