@@ -329,7 +329,10 @@ fn ffmpeg_runs_niced_when_the_wrappers_say_so() {
     let id = rig.recording("dev", VideoState::Segments);
     run_job(&rig.store, &rig.env, "dev", &id).unwrap();
     let niceness: i32 = rig.log()[0].split("nice=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
-    assert!(niceness >= 10, "ran at niceness {niceness}");
+    // `nice -n 19` adds to the caller's niceness (capped by the system's top), so compare with ours.
+    let own = Command::new("ps").args(["-o", "ni=", "-p", &std::process::id().to_string()]).output().unwrap();
+    let own: i32 = String::from_utf8_lossy(&own.stdout).trim().parse().unwrap();
+    assert!(niceness > own, "ran at niceness {niceness}, the test at {own}");
 }
 
 #[test]
