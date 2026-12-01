@@ -574,6 +574,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             let text = need_str(p, "text")?;
             // Before the clear: text that can't be entered must not leave the field emptied.
             mode.check(text)?;
+            d.check_type(&android, text, mode)?;
             if opt_bool(p, "clear")?.unwrap_or(false) {
                 d.clear_text()?;
             }

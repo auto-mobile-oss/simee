@@ -1652,6 +1652,16 @@ impl Device {
         self.type_text_within(android, text, mode, restore_clipboard, settle, CLIP_WAIT)
     }
 
+    /// Refuses `text` up front when typing it would paste and pasting can't work here (the stock
+    /// emulator, or no adb to press Paste), so a caller can check before it clears the field.
+    pub fn check_type(&self, android: &Android, text: &str, mode: TypeMode) -> Result<(), String> {
+        if !mode.runs(text).iter().any(|r| matches!(r, Run::Pasted(_))) {
+            return Ok(());
+        }
+        self.running_simee("pasting text")?;
+        self.adb(android).map(|_| ()).map_err(|e| format!("pasting text needs adb (to press Paste): {e}"))
+    }
+
     /// Whether the guest's keyboard layout maps Ctrl (not before API 34:
     /// [`sim_core::goldfish::keyboard_has_ctrl`]).
     fn keyboard_has_ctrl(&self) -> bool {
