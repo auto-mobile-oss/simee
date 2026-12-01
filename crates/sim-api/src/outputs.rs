@@ -177,7 +177,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
                 in_use: boolean|null, in_use_by: [string], installed_by?: "simee"|"sdkmanager", managed: boolean, note?: string,
                 home?: string, image?: string|null, found?: boolean, usable?: boolean, origin?: "env"|"path", encoders?: {"libvpx-vp9": boolean, audio: string|null}, loaded?: boolean, image_installed?: boolean, empty?: boolean,
-                entries?: number, partial?: [string]}],
+                entries?: number, partial?: [string], staged?: [string]}],
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
     (

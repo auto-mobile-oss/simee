@@ -21,6 +21,8 @@ struct World {
     root: PathBuf,
     sdk: Sdk,
     home: PathBuf,
+    /// A second AVD home, empty until a test fills it.
+    lane: PathBuf,
     state: PathBuf,
 }
 
@@ -45,13 +47,18 @@ impl World {
         fs::create_dir_all(state.join("tooling")).expect("state");
         let mut sdk = Sdk::new(sdk_dir).expect("sdk");
         sdk.quiet = true;
-        World { root, sdk, home, state }
+        let lane = root.join("lane-avd");
+        fs::create_dir_all(&lane).expect("lane");
+        World { root, sdk, home, lane, state }
     }
 
     fn scan(&self, sizes: bool) -> Scan {
         Scan {
             sdk_root: Some(self.sdk.root().to_path_buf()),
-            homes: vec![Home { path: self.home.clone(), sources: vec!["env"] }],
+            homes: vec![
+                Home { path: self.home.clone(), sources: vec!["env"] },
+                Home { path: self.lane.clone(), sources: vec!["registry"] },
+            ],
             running_dir: Some(self.root.join("running")),
             sizes,
             processes: Some(vec![(1, "launchd".into())]),
@@ -361,6 +368,38 @@ fn devices_are_listed_but_only_deleted_by_name() {
     assert_eq!(named["results"][0]["status"], "deleted", "{named:#}");
     assert!(!tv.exists() && !w.home.join("tv.ini").exists());
     assert!(w.home.join("pixel.avd").is_dir(), "only the named one");
+}
+
+#[test]
+fn two_devices_sharing_a_name_in_two_homes_are_deleted_one_at_a_time_by_path() {
+    let w = World::new("same-name");
+    // `pixel` is in the home already; the lane has another AVD of the same name.
+    let other = w.lane.join("pixel.avd");
+    write(&w.lane.join("pixel.ini"), format!("path={}\n", other.display()).as_bytes());
+    write(&other.join("config.ini"), b"image.sysdir.1=system-images/android-36/google_apis/arm64-v8a/\n");
+    let plan = cleanup(&w.view(), &opts(json!({"include_devices": true}))).expect("plan");
+    let paths: Vec<&str> =
+        plan["candidates"].as_array().expect("c").iter().filter(|c| c["device"] == true).filter_map(|c| c["path"].as_str()).collect();
+    assert_eq!(paths.len(), 2, "both are listed: {plan:#}");
+    let reviewed = token(&plan);
+    let run = |device: &str| {
+        let p =
+            json!({"include_devices": true, "dry_run": false, "plan_token": reviewed, "confirm": true, "only": [], "devices": [device]});
+        cleanup(&w.view(), &opts(p)).expect("run")
+    };
+    let err = cleanup(
+        &w.view(),
+        &opts(
+            json!({"include_devices": true, "dry_run": false, "plan_token": reviewed, "confirm": true, "only": [], "devices": ["pixel"]}),
+        ),
+    )
+    .expect_err("ambiguous");
+    assert!(err.contains("by its path") && other.is_dir() && w.home.join("pixel.avd").is_dir(), "a shared name deletes nothing: {err}");
+    let out = run(&other.display().to_string());
+    let deleted: Vec<&Value> = out["results"].as_array().expect("results").iter().filter(|r| r["status"] == "deleted").collect();
+    assert_eq!(deleted.len(), 1, "{out:#}");
+    assert!(!other.exists() && !w.lane.join("pixel.ini").exists());
+    assert!(w.home.join("pixel.avd").is_dir(), "the other `pixel` is untouched");
 }
 
 #[test]

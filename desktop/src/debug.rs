@@ -455,7 +455,7 @@ impl Debug {
             }
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
-            PaneId::Database | PaneId::Memory => {}
+            PaneId::Database | PaneId::Memory | PaneId::Tooling => {}
         }
     }
 

@@ -57,7 +57,10 @@ fn the_pane_table_is_in_order_and_complete() {
         assert_eq!(pane.digit(), char::from_digit(i as u32 + 1, 10));
     }
     let names: Vec<&str> = PaneId::ALL.map(PaneId::name).to_vec();
-    assert_eq!(names, ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory", "Camera"]);
+    assert_eq!(
+        names,
+        ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory", "Camera", "Tooling"]
+    );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
     assert_eq!(PaneId::Network.shortcuts(), "⌘⌥3, ⌘⌥N");
     assert_eq!(PaneId::named("resources"), None, "Resources isn't a pane (#701)");
@@ -158,6 +161,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Memory, false) => &["panel-memory", "mem-result", "mem-heap-0", "mem-artifacts"],
             (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
             (PaneId::Camera, _) => &["panel-camera", "camera-link-back", "camera-sources", "camera-thumb:pattern:testcard"],
+            (PaneId::Tooling, _) => &["panel-tooling", "tooling-inventory", "tooling-updates", "tooling-cleanup", "tooling-cand-0"],
         }
     };
     for pane in PaneId::ALL {
