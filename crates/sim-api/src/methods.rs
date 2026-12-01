@@ -984,7 +984,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, facing(back|front|both), source; iOS: set?",
         "Feed a device camera from a source: a source id (webcam:<id>, pattern:testcard, qr:<text>, text:<text>, image:<absolute path>, video:<absolute path> (macOS and Linux, looped), \
          solid:<colour>; emulated is the test card, none turns the camera off) or a host camera's name, index or part of its name \
-         (obs finds OBS Virtual Camera; an ambiguous one fails listing the matches), saved by its stable id. Saved with the device: \
+         (obs finds OBS Virtual Camera; an ambiguous one fails listing the matches), saved by its stable id; a `device:<name>` source is saved as the UDID of the simulator (or the id of the AVD) it names when linked, \
+         never the name or `booted`, so a device that later answers to the name can't take the link over (a name no device has yet is saved as written). \
+         Saved with the device: \
          it comes back on every boot and survives a server restart. Android: a running device is relinked live through emu's console \
          (`camera link`), a shut-down one gets it at boot (-camera-back, -camera-front); a camera that was off at boot appears only \
          after a reboot (the guest lists its cameras once). iOS: injects the camera shim device-wide and serves the source from the running server (needs `simee serve`; one feed per device, so back and front share it; apps already running need a relaunch)",

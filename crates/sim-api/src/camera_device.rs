@@ -56,7 +56,9 @@ fn open(device: &DeviceSpec, spec: FrameSpec) -> Result<Box<dyn Source>> {
 fn start(device: &DeviceSpec, screen: Arc<Screen>, spec: FrameSpec) -> Result<sim_camera::device::Reader> {
     let name = &device.device;
     let env = sim_android::Env::from_env();
-    if env.has_avd(name) {
+    // A saved UDID is a simulator's identity: an AVD created under the same string can't take the
+    // link over (links saved by name or AVD id open as before).
+    if env.has_avd(name) && !(sim_core::device::is_udid(name) && ios_has(name)) {
         let avd = env.load(name).map_err(|e| Error::Io(format!("device:{name}: {e}")))?;
         let lcd = lcd(|key| avd.get(key));
         return Ok(Box::new(android::Reader::start(&avd.dir, name, screen, android::Want { region: device.region, spec, lcd })?));
@@ -77,6 +79,17 @@ fn lcd<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Option<(u32, u32)> {
     Some((side("hw.lcd.width")?, side("hw.lcd.height")?))
 }
 
+/// Whether a simulator answers to `name` (never on a host without the simulator service).
+#[cfg(all(unix, target_os = "macos"))]
+fn ios_has(name: &str) -> bool {
+    matches!(ios_describe(name), Ok(Some(_)))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn ios_has(_name: &str) -> bool {
+    false
+}
+
 #[cfg(target_os = "macos")]
 fn ios(name: &str, screen: Arc<Screen>, spec: FrameSpec) -> Result<sim_camera::device::Reader> {
     Ok(Box::new(ios::Reader::start(name, screen, spec)?))
@@ -89,8 +102,8 @@ fn ios(name: &str, _screen: Arc<Screen>, _spec: FrameSpec) -> Result<sim_camera:
     )))
 }
 
-/// A `device:` source's device as `camera_link` checks it: the names it goes by (an AVD's name; a
-/// simulator's UDID and name, which `booted` resolves to) and its screen size now, when it is
+/// A `device:` source's device as `camera_link` checks it: the names it goes by, the first being
+/// its identity, which the link saves (an AVD's id; a simulator's UDID, then its name, which `booted` resolves to) and its screen size now, when it is
 /// running.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SourceDevice {
