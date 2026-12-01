@@ -554,7 +554,15 @@ fn a_worker_stops_the_ffmpeg_a_killed_predecessor_left_behind() {
     other.kill().unwrap();
     other.wait().unwrap();
     reap_stale(&dir);
-    assert!(!orphan.wait().unwrap().success());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while orphan.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            orphan.kill().unwrap();
+            orphan.wait().unwrap();
+            panic!("the orphan's group was not stopped");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn tempdir_with_pgid(rig: &Rig, pgid: u32) -> PathBuf {

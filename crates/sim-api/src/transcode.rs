@@ -654,12 +654,14 @@ fn kill_group(_: u32) -> bool {
 
 /// Stops an ffmpeg a worker that was killed without a shutdown left running in this job's
 /// [`WORK`], so it doesn't keep encoding beside this one. The group id is only trusted while the
-/// process still has this recording's directory on its command line (an id can be reused).
+/// process still has this recording's directory on its command line (an id can be reused); `-ww`,
+/// because macOS's `ps` cuts a command at 80 columns without a terminal.
 fn reap_stale(dir: &Path) {
     let Some(group) = fs::read_to_string(dir.join(WORK).join(PGID_FILE)).ok().and_then(|t| t.trim().parse::<u32>().ok()) else {
         return;
     };
-    let Ok(ps) = Command::new("ps").args(["-o", "command=", "-p", &group.to_string()]).stdin(Stdio::null()).stderr(Stdio::null()).output()
+    let Ok(ps) =
+        Command::new("ps").args(["-ww", "-o", "command=", "-p", &group.to_string()]).stdin(Stdio::null()).stderr(Stdio::null()).output()
     else {
         return;
     };
