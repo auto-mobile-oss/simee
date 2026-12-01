@@ -490,7 +490,9 @@ pub fn apply_enabled(m: &Tooling) -> bool {
 
 /// Whether the pane's data is on screen: chosen, in a visible window.
 pub fn showing(s: &State) -> bool {
-    s.visible && crate::sidebar::on_screen(s) == Some(PaneId::Tooling)
+    s.visible
+        && (crate::sidebar::on_screen(s) == Some(PaneId::Tooling)
+            || (s.layout == crate::layouts::Layout::Placed && s.layouts.page == Some(PaneId::Tooling)))
 }
 
 /// The main window's poll step; returns whether something on screen changed.
@@ -958,6 +960,30 @@ mod tests {
         assert_eq!(calls[0].0, "tooling_inventory");
         assert_eq!(calls[1], ("tooling_check".to_owned(), json!({"offline": true})), "no network on opening");
         assert_eq!(m.updates(), 1);
+    }
+
+    /// #1412: under `placed` Tooling is a stage page while the inspector shows Tools; the window's
+    /// own poll (not `demo`) still reads the host, and a closed page reads nothing.
+    #[test]
+    fn the_placed_page_loads_its_data_through_the_window_poll() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        CALLS.lock().expect("calls").clear();
+        let mut rt = window(|s| {
+            s.layout = crate::layouts::Layout::Placed;
+            s.tooling = live();
+        });
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(CALLS.lock().expect("calls").is_empty(), "no page, no tab: nothing is asked");
+        rt.update(|s, _| s.layouts.page = Some(PaneId::Tooling));
+        assert!(rt.state.visible && showing(&rt.state));
+        let end = Instant::now() + Duration::from_secs(5);
+        while rt.state.tooling.inventory.is_none() && Instant::now() < end {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(rt.state.tooling.inventory.is_some(), "the page's first showing read the inventory");
     }
 
     #[test]

@@ -279,6 +279,8 @@ pub struct State {
     pub view3d: scene::Toggle,
     /// The API's scene this window follows (#156).
     pub scene_follow: scene::follow::Follow,
+    /// The environment the 3D view lights the device with (#1378).
+    pub envfx: scene::environment::Live,
     /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
     /// ([`scene::Hinge`], #154).
     pub hinge: scene::Hinge,
@@ -676,6 +678,7 @@ fn init() -> State {
         view3d,
         scene_follow: scene::follow::Follow::default(),
         hinge: scene::Hinge::default(),
+        envfx: scene::environment::Live::default(),
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
@@ -985,6 +988,57 @@ fn carplay_scene(s: &mut State) {
     show_offline_carplay(s, true);
 }
 
+/// The 3D view on from `preset`, as a headless scene starts it.
+fn view_3d(s: &mut State, preset: scene::Preset) {
+    s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+    s.view3d.view = scene::View::new(preset);
+}
+
+/// The iPhone's CarPlay display, 800x480, as a head unit in its cabin in the 3D view (#1376).
+fn carplay_3d_scene(s: &mut State) {
+    carplay_scene(s);
+    view_3d(s, scene::Preset::ThreeQuarter);
+}
+
+/// [`carplay_3d_scene`] straight at the screen: the bezel round the picture, and the cabin as the
+/// default framing shows it.
+fn carplay_3d_face_scene(s: &mut State) {
+    carplay_scene(s);
+    view_3d(s, scene::Preset::Front);
+}
+
+/// An iOS 27 runtime's CarPlay display, 720x480: its own head unit, the picture never stretched.
+fn carplay_27_3d_scene(s: &mut State) {
+    carplay_scene(s);
+    gradient(s, sim_core::carplay::IOS27_WIDTH, sim_core::carplay::HEIGHT);
+    view_3d(s, scene::Preset::Front);
+}
+
+/// A wide CarPlay display, 1920x720, in the 3D view.
+fn carplay_wide_3d_scene(s: &mut State) {
+    carplay_scene(s);
+    gradient(s, 1920, 720);
+    view_3d(s, scene::Preset::Front);
+}
+
+/// The Android Automotive head unit, 1024x768, in the 3D view.
+fn auto_3d_scene(s: &mut State) {
+    auto_scene(s);
+    view_3d(s, scene::Preset::Front);
+}
+
+/// [`auto_3d_scene`] from the default three-quarter view.
+fn auto_3d_angle_scene(s: &mut State) {
+    auto_scene(s);
+    view_3d(s, scene::Preset::ThreeQuarter);
+}
+
+/// [`carplay_3d_face_scene`] at the low level of detail: what many devices or software rendering get.
+fn carplay_3d_low_scene(s: &mut State) {
+    carplay_3d_face_scene(s);
+    s.view3d.detail = Some(sim_core::body::Detail::Low);
+}
+
 /// A headless scene's CarPlay display on (the synthetic car display) or off (the iPhone's
 /// screen it showed before).
 fn show_offline_carplay(s: &mut State, on: bool) {
@@ -1197,6 +1251,9 @@ fn setup(s: &mut State, waker: Waker) {
     s.previews.connect(waker.clone());
     s.outbox = work::Outbox::new(Some(waker.clone()));
     s.bezel.set_outbox(s.outbox.clone());
+    // A client's scene_set wakes the window, so it draws the change now and not at the next rescan.
+    let wake = waker.clone();
+    sim_api::scene::on_change(move || wake());
     s.waker = Some(waker);
     if s.offline || headless() {
         s.offline = true;
@@ -1676,6 +1733,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if s.scene_follow.poll(&mut s.view3d.view, device.as_deref(), t) {
             changed = true;
         }
+        if let Some(e) = s.scene_follow.take_error() {
+            s.status = Some(format!("scene: {e}"));
+            changed = true;
+        }
     }
     if s.view3d.view.step(t) {
         changed = true;
@@ -1685,6 +1746,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
     changed |= scene::poll_hinge(s, t, tx);
+    changed |= scene::environment::poll(s, t, tx);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
     changed |= s.previews.step(t);
     if let Some(secs) = s.previews.wake_in(t) {
@@ -2135,6 +2197,14 @@ static SCENES: &[Scene] = &[
     ("auto", auto_scene),
     ("carplay", carplay_scene),
     ("carplay-pair", scene::carplay_pair_scene),
+    // The head unit and its cabin in 3D (#1376).
+    ("carplay-3d", carplay_3d_scene),
+    ("carplay-3d-face", carplay_3d_face_scene),
+    ("carplay-3d-low", carplay_3d_low_scene),
+    ("carplay-27-3d", carplay_27_3d_scene),
+    ("carplay-wide-3d", carplay_wide_3d_scene),
+    ("android-auto-3d", auto_3d_scene),
+    ("android-auto-3d-angle", auto_3d_angle_scene),
     ("vision-pro", vision_pro_scene),
     ("android-xr", android_xr_scene),
     ("glasses", glasses_scene),
@@ -2149,6 +2219,13 @@ static SCENES: &[Scene] = &[
     ("hud", hud::scene),
     ("hud-android", hud::scene_android),
     ("hud-3d", hud::scene_3d),
+    // Environment effects over the 3D view's glass (#1378).
+    ("environment", scene::environment::scene),
+    ("environment-glare", scene::environment::glare_scene),
+    ("environment-coated", scene::environment::coated_scene),
+    ("environment-rain", scene::environment::rain_scene),
+    ("environment-low", scene::environment::low_scene),
+    ("environment-moving", scene::environment::moving_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),
@@ -2540,6 +2617,42 @@ mod tests {
             assert!(up.1 > 0.9 * size.1 && up.1 <= size.1 - 1.0, "{what}: the drag past the edge ends on it: {up:?}");
             assert_eq!(rt.state.view3d.view.camera_now(), camera, "{what}: the camera stayed");
         }
+    }
+
+    /// An environment lights the glass (#1378), and the hand's sway runs: a tap still lands on the
+    /// device pixel it is drawn over, a drag goes on past the screen's edge as before, and the
+    /// dev overlays are still drawn over the screen and still take the pointer.
+    #[test]
+    fn taps_and_overlays_work_through_the_environments_glass() {
+        fn lit(s: &mut State) {
+            iphone_3d(s);
+            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.envfx.started = Some(std::time::Instant::now());
+        }
+        fn lit_overlays(s: &mut State) {
+            overlays::scene(s);
+            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+        }
+        let mut rt = runtime(lit);
+        assert!(rt.state.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
+        for _ in 0..3 {
+            let tap = [0.25, 0.4];
+            let (at_tap, _) = drawn_at(&rt, scene::Target::Device, tap).expect("drawn");
+            let sent = gesture(&mut rt, at_tap, &[], at_tap);
+            within(sent.first().and_then(|i| at(i, Phase::Down)), (0.25 * 402.0, 0.4 * 874.0), "tap down");
+            within(sent.last().and_then(|i| at(i, Phase::Up)), (0.25 * 402.0, 0.4 * 874.0), "tap up");
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        // The same view without an environment draws the screen at the same place.
+        let plain = runtime(iphone_3d);
+        assert_eq!(drawn_at(&rt, scene::Target::Device, [0.5, 0.5]), drawn_at(&plain, scene::Target::Device, [0.5, 0.5]));
+        // The dev overlays are Rune layers over the screen element, not part of the scene: they
+        // are drawn and take the pointer as before while an environment is set (3D draws them with
+        // #1354).
+        let rt = runtime(lit_overlays);
+        assert!(rt.state.envfx.resolved().is_some());
+        assert!(rt.find("overlay-grid-x0").is_some(), "the grid is over the screen");
+        assert!(overlays::takes_pointer(&rt.state), "the ruler still takes the pointer");
     }
 
     /// The same point is the same pixel from any side the screen can be seen from, spun a

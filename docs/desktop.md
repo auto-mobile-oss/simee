@@ -141,6 +141,37 @@ nothing has taken over from. Scripted timelines (#254) reuse it, with `Motion::g
 each step's easing. Nothing redraws while nothing moves: `poll` asks for frames only while a transition runs,
 plus one to land it. This view moves one device; arranging several in one scene is #155's part 3, of which a pair (below) is the first case.
 
+### The head unit and its cabin (#1376)
+
+A car head unit (Android Automotive's profiles, an iPhone's CarPlay display) is drawn as a landscape
+display set in a thin, even bezel of glass, in a generic cabin: a dash with a soft-touch crown, a wood
+and a leather fascia, slim and round vents, a hooded instrument cluster, a steering wheel, a center
+stack with the physical keys and a knob, a console with cup holders, ambient light strips and a
+windshield onto a soft sky. It is original and generic (inspired by what recent interiors show off:
+integrated displays flush with the dash, layered surfaces, ambient light), with no marks or
+replicas. The data is `sim_core::body` (`car.rs` the housing, `interior.rs` the cabin); the scene
+only shades it (`scene/layout.rs`, `scene.wgsl`).
+
+- **The opening is the display.** The housing's glass opening is the screen's rect exactly (a test
+  holds the screen part of the mesh to it for each CarPlay size, each Android unit and the
+  generic ones), the bezel is 4.5 mm on all four sides, and the housing's corner is the
+  display's radius plus the bezel. The screen is never stretched: the scene picks the head unit
+  for the CarPlay display's own size (`body::for_carplay`: 800x480, iOS 27's 720x480, or a unit
+  built for any other size, such as a wide or a portrait one, at CarPlay's nominal 124.4 ppi).
+- **A vignette, not a car at 1:1.** The stage makes room for the whole body, so a cabin at real
+  size would shrink the screen to a thumbnail. The cabin reaches 0.85 units to each side of the
+  housing (a unit is the mean of its width and height), 0.3 above it and 0.45 below, and the
+  cluster and wheel are drawn smaller than a real cabin's. A test holds the reach.
+- **Detail levels.** `body::Detail::High` is every part with smooth corners (between 100k and 600k
+  triangles for a head unit and its cabin, held by a test); `Detail::Low` has coarser corners and edges, torus parts of
+  fewer segments and none of the `Role::Detail` blocks or minor rings, under a quarter of the
+  triangles. The scene uses Low when the compositor is on a CPU adapter (lavapipe, WARP) and High
+  on a GPU; `SIMEE_SCENE_DETAIL=low|high` overrides it. The cabin is about 110 parts, one draw
+  each. Frame times on an M1 are not measured yet; `docs/benchmarks.md` has no row for them.
+- **Headless scenes** (`SIMEE_SCENE_DETAIL=high` on Linux, where lavapipe would otherwise pick
+  Low): `carplay-3d`, `carplay-3d-face`, `carplay-3d-low`, `carplay-27-3d`, `carplay-wide-3d`,
+  `android-auto-3d`, `android-auto-3d-angle`. Their PNGs are in `docs/images/head-unit/`.
+
 ### An iPhone and its CarPlay head unit (#506)
 
 The headless `carplay-pair` scene (`SIMEE_VIEW=3d cargo run --features tooling -- --snap x.png
@@ -152,15 +183,14 @@ showing its own live screen. CarPlay is a projection on the phone, not a second 
 housing, keys, knob and dash estimated).
 
 - **Layout.** `sim_core::body::beside` stands the head unit to the right of the phone, level with
-  it. The `PAIR_GAP` (30 mm, an estimate) is measured from the head unit's dash, the widest part of
-  its box (the dash extends 40 mm past the housing each side), so the housing itself stands about
-  70 mm from the phone. "Front faces in one plane" is the plane of the head unit's knob tip, the
-  front of its box, which is level with the phone's glass: the head unit's screen is about 12 mm
-  behind it. Bodies are drawn at their real size and are never scaled to match each other.
+  it. The `PAIR_GAP` (30 mm, an estimate) is measured from the head unit's housing: the pair uses
+  the row without its cabin (`CarPlay-800x480-unit`, `body::PAIR_UNIT`), since a dash 135 mm wider
+  each side would make the phone a speck. "Front faces in one plane" is the plane of the unit's
+  glass, level with the phone's glass. Bodies are drawn at their real size and are never scaled to match each other.
 - **Camera.** The camera fits the box both fill. Face on is anchored on the phone: its screen is
   1:1 with its own flat element, as for any single body. The head unit is not scaled to match it:
   its screen is drawn at the real-size ratio to the phone's, 163 mm against 68 mm, so about 2.4
-  times the phone's width (within 3%: its glass is a little behind the phone's). Its pixels land at
+  times the phone's width (within 3%). Its pixels land at
   whatever that makes them, not 1:1: two bodies at real size can't both be 1:1 on one camera.
 - **Margins.** A body alone has the same margin on both sides, its widest reach. A pair has one
   per side (`scene::reach`, `scene::shares`): the left is the phone's own bezel, and the right
@@ -317,6 +347,58 @@ frames stream from the emulator's display socket. The canvas shows the device al
 about it that is data is a pane of the [right sidebar](#the-right-sidebar): its [tools](#tools-pane)
 (the same on iOS and Android), its log, its [network](#network-requests), storage,
 processes, preferences, databases, certificates and memory.
+
+## Environment effects
+
+The 3D view can light the device's glass the way a real setting does (#1378): the sun, the sky and
+the ground reflected in the cover glass, the sun's glint washing out contrast where it lands, rain
+on the glass, and the hand's slow sway moving all of it. The live frame stays the device's own
+under the glass: `screenshot`, streams and recordings never have the effect, and taps and the dev
+overlays work through it (below). With no environment the glass is what it always was, and a face-on
+view is still the flat view's pixels.
+
+Set one with the API's `environment` (the CLI, MCP and the desktop all read the same saved
+setting, `<state dir>/environment/<device>.json`; the window picks a change up within half a
+second):
+
+```json
+{"method": "environment", "params": {"device": "A1B2…", "name": "daylight", "time_of_day": 16.2, "heading": 31, "coating": "anti_reflective", "brightness": 0.4}}
+```
+
+`name` sets a place (`daylight`; `off` clears it) with its own time and weather; the other
+parameters override the saved one. `time_of_day` is hours, `weather` `clear`, `overcast` or `rain`,
+`intensity` scales every light, `heading` turns the user from facing away from the sun (degrees),
+`coating` is the cover glass (`glossy`, `anti_reflective`, `matte`), `brightness` the screen's own
+light (0 to 1) and `render_quality` pins `low`, `medium` or `high` (`auto`: follow the frame time).
+`--scene environment`, `environment-glare`, `environment-coated`, `environment-rain` and
+`environment-low` render headless snapshots of them.
+
+**The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
+physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
+the sky and ground in cd/m², the screen's own light in cd/m² too (2 to 1000 nits by brightness), so
+"the screen at 40% in full sun" is a contrast ratio, `(white + reflected) / (black + reflected)`,
+not a look. The glass reflects with Schlick's Fresnel term: F0 = 0.04 for bare glass (refractive
+index 1.5), 0.01 for an anti-reflective stack. A glass's roughness blurs the sun's 0.53° disk into
+a Gaussian lobe, so a glossy screen has a hard glint and a matte one a broad haze. The user's body
+hides the face-on direction from the glass (a head and shoulders at reading distance), as it does
+outdoors. The device is held leaned back 25°, and a sum of slow sines sways it; the sway turns the
+glass in the fixed world, never the drawn body, so `pick` and the overlays, which are Rune layers
+over the slot, stay exact. Not modeled yet: the eye adapting to a bright scene, the body's own reflections and a background beyond a sky-tinted
+stage (each later environment, #1379-#1383, adds its own).
+
+**Quality and the budget.** `low` draws the sun and a sky gradient, `medium` adds lamps and rain
+on the glass, `high` a smoother lobe and drops that slide. The governor (`sim_core::environment::Governor`)
+steps down at once when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10%
+slack, since a display's refresh rounds a frame up) and up only after 300 calm frames, never right
+after a step down. A pinned `render_quality` is never moved. A small HUD in the stage's bottom-left
+corner, while an environment is on in the 3D view, shows the frame time (average, p95, fps), the
+quality and the CPU time to encode the scene. The frame time is the gap between the scene's draws,
+so it reads only while something animates (the hand's sway does); a still scene draws nothing.
+Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
+
+**Adding an environment** is a row in `sim_core::environment::PRESETS` (its time, weather, coating,
+lamps and motion) with a test, plus a `--scene`. Add what it needs to `environment.wgsl` behind the
+quality levels, and measure it against the budget before it merges.
 
 ## Window layout
 

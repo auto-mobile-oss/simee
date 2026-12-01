@@ -97,7 +97,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "admission" => Str,
         "admission_timeout_s" | "count" => Int,
         // scene_get and scene_set (#156): the 3D view's camera in degrees and a device's turn in quarters
-        "view" | "udid" => Str,
+        "view" => Str,
         "zoom" | "pan_x" | "pan_y" | "one_to_one" => Num,
         "flip" | "reset" => Bool,
         "spin" => Int,
@@ -209,6 +209,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
         "intensity" => Num,
+        // environment (#1378)
+        "time_of_day" | "brightness" | "heading" => Num,
+        "weather" | "coating" | "render_quality" => Str,
         "values" => Numbers,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,

@@ -1,0 +1,1018 @@
+//! Environment effects (#1378): how a device's screen looks to its user in a real setting. An
+//! environment is data: a sun at a time of day, a sky, light sources, weather, a glass coating and
+//! the device's pose over time. This module is the logic (no GPU, no I/O beyond [`Store`]); the
+//! desktop's 3D view (`desktop/src/scene/environment.rs`) packs a [`Resolved`] into uniforms and
+//! its shader draws the glass over the live screen.
+//!
+//! Units are physical so a setting can be reproduced and argued about: light in lux (the sun) and
+//! cd/m² ("nits": the sky, lamps, the screen). The screen's emission at the device's brightness
+//! ([`screen_nits`]) is what the reflected light is compared with, so "the screen at 40% in full
+//! sun" is a number, [`contrast_ratio`], not a look.
+//!
+//! The model, from published practice (docs/desktop.md "Environment effects"):
+//! - Cover glass reflects with Fresnel: Schlick's approximation with F0 = ((n-1)/(n+1))² = 0.04
+//!   for glass (n = 1.5); an anti-reflective stack brings it to about 1% ([`Coating`]).
+//! - The sun is a disk of 0.53°; a surface's roughness blurs its reflection into a Gaussian lobe
+//!   ([`sun_glare_nits`]), so a glossy screen shows a hard glint and an etched one a broad haze.
+//! - Reflected light lifts the screen's blacks and so cuts contrast: (white + R) / (black + R).
+//! - The sun's illuminance and the sky's luminance follow elevation (tables in [`Resolved::at`]).
+//!
+//! Orientation: +y up, +z toward the viewer from a face-on device, +x to the viewer's right.
+//! Azimuth 0 is behind the viewer's shoulder (the sun at its highest, facing the light), positive
+//! toward +x, so noon is 0° and 6:00 is +90°.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// The environment a device has when none is named, and what `environment` with no name resets to.
+pub const OFF: &str = "off";
+/// The 60 fps budget, milliseconds a frame may take.
+pub const BUDGET_MS: f32 = 1000.0 / 60.0;
+
+/// The glass over the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Coating {
+    /// Bare cover glass: a hard mirror (F0 0.04).
+    #[default]
+    Glossy,
+    /// An anti-reflective stack: about a quarter of the reflection, still glossy.
+    AntiReflective,
+    /// An anti-glare etch: the same reflection spread into a wide haze.
+    Matte,
+}
+
+impl Coating {
+    pub const ALL: [Coating; 3] = [Coating::Glossy, Coating::AntiReflective, Coating::Matte];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Coating::Glossy => "glossy",
+            Coating::AntiReflective => "anti_reflective",
+            Coating::Matte => "matte",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Coating, String> {
+        Coating::ALL
+            .into_iter()
+            .find(|c| c.as_str() == s.trim().to_ascii_lowercase().replace('-', "_"))
+            .ok_or_else(|| format!("unknown coating `{s}`: {}", names(Coating::ALL.iter().map(|c| c.as_str()))))
+    }
+
+    /// (reflectance at normal incidence, roughness 0..1).
+    pub fn surface(self) -> (f32, f32) {
+        match self {
+            Coating::Glossy => (0.04, 0.02),
+            Coating::AntiReflective => (0.01, 0.02),
+            Coating::Matte => (0.04, 0.35),
+        }
+    }
+}
+
+/// How much the glass costs per frame, in steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    /// The sun's glint and a sky gradient on the glass.
+    Low,
+    /// Adds the lamps and rain on the glass.
+    #[default]
+    Medium,
+    /// Adds a smoother lobe and drops that slide.
+    High,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 3] = [Quality::Low, Quality::Medium, Quality::High];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Quality::Low => "low",
+            Quality::Medium => "medium",
+            Quality::High => "high",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Quality, String> {
+        Quality::ALL
+            .into_iter()
+            .find(|q| q.as_str() == s.trim().to_ascii_lowercase())
+            .ok_or_else(|| format!("unknown quality `{s}`: {}", names(Quality::ALL.iter().map(|q| q.as_str()))))
+    }
+
+    /// The shader's code for it.
+    pub fn code(self) -> f32 {
+        self as u8 as f32
+    }
+
+    pub fn lower(self) -> Option<Quality> {
+        match self {
+            Quality::Low => None,
+            Quality::Medium => Some(Quality::Low),
+            Quality::High => Some(Quality::Medium),
+        }
+    }
+
+    pub fn higher(self) -> Option<Quality> {
+        match self {
+            Quality::Low => Some(Quality::Medium),
+            Quality::Medium => Some(Quality::High),
+            Quality::High => None,
+        }
+    }
+}
+
+/// The weather over the device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Weather {
+    #[default]
+    Clear,
+    /// A flat gray sky and a sun that casts no glint.
+    Overcast,
+    /// Overcast, with drops on the glass and a wet surface.
+    Rain,
+}
+
+impl Weather {
+    pub const ALL: [Weather; 3] = [Weather::Clear, Weather::Overcast, Weather::Rain];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Weather::Clear => "clear",
+            Weather::Overcast => "overcast",
+            Weather::Rain => "rain",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Weather, String> {
+        Weather::ALL
+            .into_iter()
+            .find(|w| w.as_str() == s.trim().to_ascii_lowercase())
+            .ok_or_else(|| format!("unknown weather `{s}`: {}", names(Weather::ALL.iter().map(|w| w.as_str()))))
+    }
+}
+
+fn names<'a>(it: impl Iterator<Item = &'a str>) -> String {
+    format!("one of {}", it.collect::<Vec<_>>().join(", "))
+}
+
+/// A named starting point: what the catalog lists.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preset {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub summary: &'static str,
+    /// Hours, 0..24.
+    pub time_of_day: f32,
+    pub weather: Weather,
+    pub coating: Coating,
+    pub lamps: &'static [Lamp],
+    pub motion: MotionKind,
+}
+
+/// A light source other than the sun: a streetlamp, a neon sign, a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lamp {
+    /// Where it is, in the orientation above (need not be unit).
+    pub direction: [f32; 3],
+    pub kelvin: f32,
+    /// Its surface's luminance, cd/m².
+    pub nits: f32,
+    /// Its angular radius, radians: a point source is small, an area light large.
+    pub radius: f32,
+}
+
+/// How the device's pose moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionKind {
+    /// Held still: nothing animates, and the view draws only when something else changes.
+    Still,
+    /// A hand's slow sway.
+    Hand,
+}
+
+/// Every environment the system knows. The starter is `daylight`; #1379-#1383 add the others.
+pub const PRESETS: &[Preset] = &[Preset {
+    name: "daylight",
+    label: "Daylight",
+    summary: "Outdoors under an open sky: the sun, the sky's gradient and the ground, with the hand's slow sway.",
+    time_of_day: 15.0,
+    weather: Weather::Clear,
+    coating: Coating::Glossy,
+    lamps: &[],
+    motion: MotionKind::Hand,
+}];
+
+pub fn preset(name: &str) -> Option<&'static Preset> {
+    PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name.trim()))
+}
+
+/// What a device was asked to have: a preset and the overrides on it. Saved per device
+/// ([`Store`]), so the API and the desktop agree.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// A preset's name; [`OFF`] or empty is no environment.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_of_day: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<Weather>,
+    /// Scales every light: 1 is as measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coating: Option<Coating>,
+    /// The screen's brightness, 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<f32>,
+    /// Which way the user faces, degrees from away from the sun at its highest (positive turns the
+    /// sun toward their right): moves the sun round the sky and leaves its height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<f32>,
+    /// Pinned; unset follows the frame-time governor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<Quality>,
+}
+
+/// The screen brightness a device has when the environment doesn't say.
+pub const DEFAULT_BRIGHTNESS: f32 = 0.5;
+/// The most intensity asks for.
+pub const MAX_INTENSITY: f32 = 4.0;
+
+impl Settings {
+    pub fn is_off(&self) -> bool {
+        self.name.is_empty() || self.name.eq_ignore_ascii_case(OFF)
+    }
+
+    /// Checks every field: a name that is known and numbers in range.
+    pub fn check(&self) -> Result<(), String> {
+        if !self.is_off() && preset(&self.name).is_none() {
+            let known: Vec<&str> = PRESETS.iter().map(|p| p.name).chain([OFF]).collect();
+            return Err(format!("unknown environment `{}`: one of {}", self.name, known.join(", ")));
+        }
+        if let Some(t) = self.time_of_day
+            && !(0.0..24.0).contains(&t)
+        {
+            return Err(format!("`time_of_day` is hours from 0 up to 24, not {t}"));
+        }
+        if let Some(i) = self.intensity
+            && !(0.0..=MAX_INTENSITY).contains(&i)
+        {
+            return Err(format!("`intensity` is 0 to {MAX_INTENSITY}, not {i}"));
+        }
+        if let Some(h) = self.heading
+            && !(-180.0..=180.0).contains(&h)
+        {
+            return Err(format!("`heading` is -180 to 180 degrees, not {h}"));
+        }
+        if let Some(b) = self.brightness
+            && !(0.0..=1.0).contains(&b)
+        {
+            return Err(format!("`brightness` is 0 to 1, not {b}"));
+        }
+        Ok(())
+    }
+
+    /// The preset with the overrides applied; `None` for no environment.
+    pub fn resolve(&self) -> Result<Option<Resolved>, String> {
+        self.check()?;
+        let Some(p) = (!self.is_off()).then(|| preset(&self.name)).flatten() else { return Ok(None) };
+        let weather = self.weather.unwrap_or(p.weather);
+        let mut r = Resolved::at(self.time_of_day.unwrap_or(p.time_of_day), weather, self.intensity.unwrap_or(1.0));
+        r.face(self.heading.unwrap_or(0.0));
+        r.name = p.name;
+        let (f0, rough) = self.coating.unwrap_or(p.coating).surface();
+        // Water on the glass fills its micro-roughness.
+        (r.f0, r.roughness) = (f0, if weather == Weather::Rain { rough * 0.5 } else { rough });
+        r.coating = self.coating.unwrap_or(p.coating);
+        r.lamps = p.lamps.iter().map(|l| l.scaled(r.intensity)).collect();
+        r.screen_nits = screen_nits(self.brightness.unwrap_or(DEFAULT_BRIGHTNESS));
+        r.motion = PoseMotion::of(p.motion);
+        r.quality = self.quality;
+        Ok(Some(r))
+    }
+}
+
+impl Lamp {
+    fn scaled(&self, k: f32) -> Lamp {
+        Lamp { nits: self.nits * k, ..*self }
+    }
+}
+
+/// An environment with every number worked out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resolved {
+    pub name: &'static str,
+    pub time_of_day: f32,
+    pub weather: Weather,
+    pub intensity: f32,
+    pub coating: Coating,
+    pub f0: f32,
+    pub roughness: f32,
+    /// The sun's elevation above the horizon, degrees (negative: down).
+    pub sun_elevation: f32,
+    pub sun_azimuth: f32,
+    /// The sun's direction, unit, toward it.
+    pub sun_dir: [f32; 3],
+    /// Illuminance of a surface facing it, lux, after weather and intensity.
+    pub sun_lux: f32,
+    /// Linear color of the sun's light, brightest channel 1.
+    pub sun_color: [f32; 3],
+    /// Sky luminance overhead, at the horizon and the ground's, cd/m², as colors.
+    pub zenith: [f32; 3],
+    pub horizon: [f32; 3],
+    pub ground: [f32; 3],
+    pub lamps: Vec<Lamp>,
+    /// 0..1: drops on the glass.
+    pub rain: f32,
+    /// 0..1: how wet the surroundings are.
+    pub wetness: f32,
+    pub screen_nits: f32,
+    pub motion: PoseMotion,
+    /// The quality the settings pin, if any.
+    pub quality: Option<Quality>,
+}
+
+/// Linear interpolation in log space through (x, y) points sorted by x; clamps at the ends.
+fn log_table(x: f32, t: &[(f32, f32)]) -> f32 {
+    let (first, last) = (t[0], t[t.len() - 1]);
+    if x <= first.0 {
+        return first.1;
+    }
+    if x >= last.0 {
+        return last.1;
+    }
+    let i = t.windows(2).position(|w| x <= w[1].0).unwrap_or(0);
+    let ((x0, y0), (x1, y1)) = (t[i], t[i + 1]);
+    let k = (x - x0) / (x1 - x0);
+    (y0.ln() + k * (y1.ln() - y0.ln())).exp()
+}
+
+/// The sun's elevation, degrees, at an hour of the day: up at 6:00, highest at noon, down at
+/// 18:00 (a temperate summer's 70° peak).
+pub fn sun_elevation(hours: f32) -> f32 {
+    70.0 * (std::f32::consts::PI * (hours - 6.0) / 12.0).sin()
+}
+
+/// Which way the sun lies at an hour, degrees (0 behind the viewer, +90 at 6:00 to the right).
+pub fn sun_azimuth(hours: f32) -> f32 {
+    (12.0 - hours) * 15.0
+}
+
+/// The direction for an elevation and azimuth.
+pub fn direction(elevation_deg: f32, azimuth_deg: f32) -> [f32; 3] {
+    let (e, a) = (elevation_deg.to_radians(), azimuth_deg.to_radians());
+    [a.sin() * e.cos(), e.sin(), a.cos() * e.cos()]
+}
+
+/// A blackbody's color as linear RGB with its brightest channel 1 (Tanner Helland's fit,
+/// good from 1000 K to 12000 K).
+pub fn kelvin_rgb(kelvin: f32) -> [f32; 3] {
+    let t = kelvin.clamp(1000.0, 12000.0) / 100.0;
+    let r = if t <= 66.0 { 255.0 } else { 329.698_73 * (t - 60.0).powf(-0.133_204_76) };
+    let g = if t <= 66.0 { 99.470_8 * t.ln() - 161.119_57 } else { 288.122_17 * (t - 60.0).powf(-0.075_514_85) };
+    let b = if t >= 66.0 {
+        255.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        138.517_73 * (t - 10.0).ln() - 305.044_8
+    };
+    let lin = |c: f32| {
+        let c = (c / 255.0).clamp(0.0, 1.0);
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let c = [lin(r), lin(g), lin(b)];
+    let m = c[0].max(c[1]).max(c[2]).max(1e-6);
+    c.map(|v| v / m)
+}
+
+impl Resolved {
+    /// The sun, sky and ground at an hour under a weather, every light scaled by `intensity`.
+    /// (Illuminance and luminance by elevation: Wikipedia's lux table, clear-sky practice:
+    /// 100 klx and about 8000 cd/m² overhead near noon, 400 lx at sunrise, 3 lx at the end of
+    /// civil twilight.)
+    pub fn at(time_of_day: f32, weather: Weather, intensity: f32) -> Resolved {
+        let elevation = sun_elevation(time_of_day);
+        let azimuth = sun_azimuth(time_of_day);
+        let up = elevation.max(0.0);
+        // Air mass thins the sun's light toward the horizon.
+        let clear_lux = if elevation <= 0.0 {
+            0.0
+        } else {
+            log_table(up, &[(0.0, 400.0), (5.0, 10_000.0), (15.0, 40_000.0), (35.0, 80_000.0), (90.0, 110_000.0)])
+        };
+        let zenith_nits =
+            log_table(elevation, &[(-18.0, 0.002), (-6.0, 1.0), (0.0, 40.0), (10.0, 2_500.0), (30.0, 6_000.0), (90.0, 8_000.0)]);
+        let (sun_k, sky_k, sun_share, sky_share, rain, wet) = match weather {
+            Weather::Clear => (kelvin_for(elevation), 12_000.0, 1.0, 1.0, 0.0, 0.0),
+            Weather::Overcast => (6_500.0, 7_500.0, 0.0, 0.55, 0.0, 0.0),
+            Weather::Rain => (6_500.0, 8_000.0, 0.0, 0.3, 1.0, 1.0),
+        };
+        let sun_lux = clear_lux * sun_share * intensity;
+        let sky = kelvin_rgb(sky_k);
+        let overhead = zenith_nits * sky_share * intensity;
+        let flat = weather != Weather::Clear;
+        // A clear sky is brighter and paler at the horizon; a cloud deck is even.
+        let horizon_k = if flat { 1.0 } else { 1.7 };
+        let zenith = sky.map(|c| c * overhead);
+        let horizon = sky.map(|c| c * overhead * horizon_k);
+        // The ground returns a fifth of what lands on it (wet ground returns less, and mirrors).
+        let albedo = if wet > 0.0 { 0.12 } else { 0.2 };
+        let lit = sun_lux * up.to_radians().sin() + std::f32::consts::PI * 0.6 * overhead;
+        let ground = [albedo * lit / std::f32::consts::PI; 3];
+        Resolved {
+            name: OFF,
+            time_of_day,
+            weather,
+            intensity,
+            coating: Coating::Glossy,
+            f0: 0.04,
+            roughness: 0.02,
+            sun_elevation: elevation,
+            sun_azimuth: azimuth,
+            sun_dir: direction(elevation, azimuth),
+            sun_lux,
+            sun_color: kelvin_rgb(sun_k),
+            zenith,
+            horizon,
+            ground,
+            lamps: Vec::new(),
+            rain,
+            wetness: wet,
+            screen_nits: screen_nits(DEFAULT_BRIGHTNESS),
+            motion: PoseMotion::default(),
+            quality: None,
+        }
+    }
+
+    /// Turns the user to face `heading` degrees: the sun's azimuth moves by it.
+    pub fn face(&mut self, heading: f32) {
+        self.sun_azimuth = sun_azimuth(self.time_of_day) + heading;
+        self.sun_dir = direction(self.sun_elevation, self.sun_azimuth);
+    }
+
+    /// A one-line statement of what this is, for the API's answer and the HUD.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} at {:02}:{:02}, {}, sun {:.0}° up, {:.0} lx, {} glass",
+            self.name,
+            self.time_of_day as u32,
+            ((self.time_of_day.fract()) * 60.0) as u32,
+            self.weather.as_str(),
+            self.sun_elevation,
+            self.sun_lux,
+            self.coating.as_str()
+        )
+    }
+}
+
+/// The sun's color temperature by elevation: low light is warm.
+fn kelvin_for(elevation: f32) -> f32 {
+    let k = (elevation.max(0.0) / 40.0).clamp(0.0, 1.0);
+    2_600.0 + 3_200.0 * k.sqrt()
+}
+
+/// A screen's emitted luminance at a brightness setting (0..1): a 2 nit floor and a 1000 nit peak
+/// (a phone's typical peak for ordinary content), on a curve that spends more of the slider on
+/// the dim end, where the eye is more sensitive.
+pub fn screen_nits(brightness: f32) -> f32 {
+    2.0 + 998.0 * brightness.clamp(0.0, 1.0).powf(1.8)
+}
+
+/// Schlick's Fresnel reflectance with F90 = 1.
+pub fn fresnel(f0: f32, cos_theta: f32) -> f32 {
+    f0 + (1.0 - f0) * (1.0 - cos_theta.clamp(0.0, 1.0)).powi(5)
+}
+
+/// The angular blur, radians (one sigma), a surface's roughness gives a reflection.
+pub fn lobe_sigma(roughness: f32) -> f32 {
+    0.45 * roughness
+}
+
+/// The sun's own disk (0.265° radius), as a Gaussian's sigma, radians.
+pub const SUN_SIGMA: f32 = 0.0023;
+
+/// What the sun's reflection adds at `angle` radians from the mirror direction, cd/m²: its
+/// illuminance spread over a Gaussian lobe, times the Fresnel reflectance `fresnel`.
+pub fn sun_glare_nits(sun_lux: f32, fresnel: f32, angle: f32, roughness: f32) -> f32 {
+    let s2 = SUN_SIGMA * SUN_SIGMA + lobe_sigma(roughness).powi(2);
+    fresnel * sun_lux * (-angle * angle / (2.0 * s2)).exp() / (2.0 * std::f32::consts::PI * s2)
+}
+
+/// The ratio of the white to the black the eye sees once `reflected` cd/m² lie over both.
+pub fn contrast_ratio(white: f32, black: f32, reflected: f32) -> f32 {
+    (white + reflected) / (black + reflected)
+}
+
+/// A device's pose: small rotations about its axes, degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pose {
+    pub pitch: f32,
+    pub yaw: f32,
+    pub roll: f32,
+}
+
+impl Pose {
+    /// The rotation as a row-major 3x3 (yaw about y, then pitch about x, then roll about z). A
+    /// positive pitch tips the top of the screen away from the viewer, so it faces up.
+    pub fn matrix(self) -> [[f32; 3]; 3] {
+        let (p, y, r) = (self.pitch.to_radians(), self.yaw.to_radians(), self.roll.to_radians());
+        let (sp, cp, sy, cy, sr, cr) = (p.sin(), p.cos(), y.sin(), y.cos(), r.sin(), r.cos());
+        let ry = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+        let rx = [[1.0, 0.0, 0.0], [0.0, cp, sp], [0.0, -sp, cp]];
+        let rz = [[cr, -sr, 0.0], [sr, cr, 0.0], [0.0, 0.0, 1.0]];
+        mul3(&rz, &mul3(&rx, &ry))
+    }
+}
+
+fn mul3(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let mut o = [[0.0; 3]; 3];
+    for (i, row) in o.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    o
+}
+
+/// How far back a phone read in the hand leans, degrees.
+pub const HELD_PITCH: f32 = 25.0;
+
+/// A sinusoid of the pose: motion a hand makes, a walking bob or a vehicle's vibration is a few
+/// of these at unrelated frequencies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sway {
+    pub axis: Axis,
+    pub degrees: f32,
+    pub hz: f32,
+    pub phase: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Pitch,
+    Yaw,
+    Roll,
+}
+
+/// The device's pose over time: a sum of [`Sway`]s, deterministic in time so a snapshot at a time
+/// is reproducible.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PoseMotion {
+    /// How the device is held when it isn't moving.
+    pub rest: Pose,
+    pub sways: Vec<Sway>,
+}
+
+impl PoseMotion {
+    pub fn of(kind: MotionKind) -> PoseMotion {
+        let s = |axis, degrees, hz, phase| Sway { axis, degrees, hz, phase };
+        match kind {
+            MotionKind::Still => PoseMotion::default(),
+            // A hand holding a phone drifts a few degrees, mostly slower than 1 Hz, with a faint tremor.
+            MotionKind::Hand => PoseMotion {
+                // A phone read in the hand leans back about 25° from upright.
+                rest: Pose { pitch: HELD_PITCH, ..Pose::default() },
+                sways: vec![
+                    s(Axis::Pitch, 3.0, 0.31, 0.0),
+                    s(Axis::Yaw, 2.5, 0.23, 1.3),
+                    s(Axis::Roll, 1.2, 0.41, 2.1),
+                    s(Axis::Pitch, 0.4, 1.7, 0.7),
+                    s(Axis::Yaw, 0.3, 2.3, 4.0),
+                ],
+            },
+        }
+    }
+
+    /// Whether the pose changes with time (the view must keep drawing).
+    pub fn moves(&self) -> bool {
+        !self.sways.is_empty()
+    }
+
+    pub fn pose(&self, seconds: f32) -> Pose {
+        let mut p = self.rest;
+        for w in &self.sways {
+            let v = w.degrees * (std::f32::consts::TAU * w.hz * seconds + w.phase).sin();
+            match w.axis {
+                Axis::Pitch => p.pitch += v,
+                Axis::Yaw => p.yaw += v,
+                Axis::Roll => p.roll += v,
+            }
+        }
+        p
+    }
+}
+
+/// Picks a quality to hold a frame budget: it steps down at once when the slow tail of recent
+/// frames is over budget, and up only after a long run well under it (and not right after a step
+/// down), so it doesn't flap.
+#[derive(Clone, Debug)]
+pub struct Governor {
+    quality: Quality,
+    budget_ms: f32,
+    frames: VecDeque<f32>,
+    since_check: usize,
+    calm: usize,
+    cooldown: usize,
+}
+
+/// Frames the p95 is taken over, and between decisions.
+pub const WINDOW: usize = 60;
+/// Frames well under budget before it steps up.
+pub const CALM_FRAMES: usize = 300;
+
+impl Governor {
+    pub fn new(quality: Quality, budget_ms: f32) -> Governor {
+        Governor { quality, budget_ms, frames: VecDeque::new(), since_check: 0, calm: 0, cooldown: 0 }
+    }
+
+    pub fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    /// Takes a frame's time; says the new quality when it changed.
+    pub fn push(&mut self, frame_ms: f32) -> Option<Quality> {
+        if self.frames.len() == WINDOW {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame_ms);
+        self.since_check += 1;
+        self.cooldown = self.cooldown.saturating_sub(1);
+        if self.since_check < WINDOW / 2 || self.frames.len() < WINDOW / 2 {
+            return None;
+        }
+        self.since_check = 0;
+        let p95 = percentile(self.frames.iter().copied(), 0.95);
+        if p95 > self.budget_ms {
+            self.calm = 0;
+            if let Some(q) = self.quality.lower() {
+                self.quality = q;
+                self.frames.clear();
+                self.cooldown = 2 * CALM_FRAMES;
+                return Some(q);
+            }
+        } else if p95 < 0.6 * self.budget_ms {
+            self.calm += WINDOW / 2;
+            if self.calm >= CALM_FRAMES
+                && self.cooldown == 0
+                && let Some(q) = self.quality.higher()
+            {
+                self.quality = q;
+                self.calm = 0;
+                self.frames.clear();
+                return Some(q);
+            }
+        } else {
+            self.calm = 0;
+        }
+        None
+    }
+}
+
+/// The `q` quantile (0..1) of the values, nearest rank.
+pub fn percentile(values: impl Iterator<Item = f32>, q: f32) -> f32 {
+    let mut v: Vec<f32> = values.collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f32::total_cmp);
+    v[(((v.len() as f32) * q).ceil() as usize).clamp(1, v.len()) - 1]
+}
+
+/// The frame times the HUD shows: a ring of the last [`WINDOW`] frames.
+#[derive(Clone, Debug, Default)]
+pub struct FrameTimes {
+    ms: VecDeque<f32>,
+}
+
+/// What the frame-time HUD says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Report {
+    pub avg_ms: f32,
+    pub p95_ms: f32,
+    pub max_ms: f32,
+    /// What the average frame time allows.
+    pub fps: f32,
+    /// Whether the p95 is inside the 60 fps budget.
+    pub within_budget: bool,
+}
+
+impl FrameTimes {
+    pub fn push(&mut self, ms: f32) {
+        if self.ms.len() == WINDOW {
+            self.ms.pop_front();
+        }
+        self.ms.push_back(ms);
+    }
+
+    pub fn report(&self) -> Option<Report> {
+        if self.ms.is_empty() {
+            return None;
+        }
+        let avg = self.ms.iter().sum::<f32>() / self.ms.len() as f32;
+        let p95 = percentile(self.ms.iter().copied(), 0.95);
+        let max = self.ms.iter().copied().fold(0.0, f32::max);
+        Some(Report { avg_ms: avg, p95_ms: p95, max_ms: max, fps: 1000.0 / avg.max(0.001), within_budget: p95 <= BUDGET_MS })
+    }
+}
+
+impl Report {
+    /// "16.1 ms avg · p95 17.0 · 62 fps · medium".
+    pub fn line(&self, quality: Quality) -> String {
+        format!("{:.1} ms avg · p95 {:.1} · {:.0} fps · {}", self.avg_ms, self.p95_ms, self.fps, quality.as_str())
+    }
+}
+
+/// Where a device's settings are kept: `<dir>/<device>.json`, one file each, read by the desktop
+/// and written by the API.
+#[derive(Clone, Debug)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn at(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into() }
+    }
+
+    /// The file for a device: its id must be plain (letters, digits and `_ - .`, no leading dot),
+    /// so no id leaves the directory.
+    pub fn file(&self, device: &str) -> Result<PathBuf, String> {
+        let ok = !device.is_empty()
+            && device.len() <= 128
+            && !device.starts_with('.')
+            && device.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !ok {
+            return Err(format!("`{device}` is not a device id"));
+        }
+        Ok(self.dir.join(format!("{device}.json")))
+    }
+
+    pub fn read(&self, device: &str) -> Result<Option<Settings>, String> {
+        let path = self.file(device)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Writes by renaming a temporary file over it, so a reader never sees half a file.
+    pub fn write(&self, device: &str, settings: &Settings) -> Result<(), String> {
+        let path = self.file(device)?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let tmp = self.dir.join(format!(".{device}.{}.tmp", std::process::id()));
+        let json = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// When the device's file last changed, for a cheap poll.
+    pub fn modified(&self, device: &str) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.file(device).ok()?).and_then(|m| m.modified()).ok()
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: f32, b: f32, tol: f32) {
+        assert!((a - b).abs() <= tol, "{a} vs {b}");
+    }
+
+    #[test]
+    fn the_sun_rises_in_the_east_peaks_at_noon_and_sets_in_the_west() {
+        near(sun_elevation(6.0), 0.0, 1e-3);
+        near(sun_elevation(12.0), 70.0, 1e-3);
+        near(sun_elevation(18.0), 0.0, 1e-3);
+        assert!(sun_elevation(0.0) < -60.0);
+        let (rise, set) = (direction(10.0, sun_azimuth(7.0)), direction(10.0, sun_azimuth(17.0)));
+        assert!(rise[0] > 0.5 && set[0] < -0.5, "east is the viewer's right");
+        for h in [0.0, 5.5, 9.0, 12.0, 16.2, 23.9] {
+            let d = direction(sun_elevation(h), sun_azimuth(h));
+            near(d.iter().map(|v| v * v).sum::<f32>(), 1.0, 1e-4);
+        }
+    }
+
+    #[test]
+    fn light_follows_the_hour_and_the_weather() {
+        let noon = Resolved::at(12.0, Weather::Clear, 1.0);
+        let evening = Resolved::at(17.5, Weather::Clear, 1.0);
+        let night = Resolved::at(1.0, Weather::Clear, 1.0);
+        assert!(noon.sun_lux > 90_000.0 && noon.sun_lux < 120_000.0, "{}", noon.sun_lux);
+        assert!(evening.sun_lux < noon.sun_lux / 3.0);
+        assert_eq!(night.sun_lux, 0.0);
+        assert!(night.zenith[0] < 0.01, "a night sky is dark: {}", night.zenith[0]);
+        assert!(noon.sun_color[2] > evening.sun_color[2], "a low sun is warmer: less blue");
+        let gray = Resolved::at(12.0, Weather::Overcast, 1.0);
+        assert_eq!(gray.sun_lux, 0.0, "no glint under cloud");
+        assert!(gray.zenith[1] < noon.zenith[1]);
+        let rain = Resolved::at(12.0, Weather::Rain, 1.0);
+        assert!(rain.rain == 1.0 && rain.wetness == 1.0 && rain.zenith[1] < gray.zenith[1]);
+        let bright = Resolved::at(12.0, Weather::Clear, 2.0);
+        near(bright.sun_lux, 2.0 * noon.sun_lux, 1.0);
+        assert_eq!(Resolved::at(12.0, Weather::Clear, 0.0).sun_lux, 0.0);
+    }
+
+    #[test]
+    fn fresnel_is_the_glass_value_face_on_and_a_mirror_at_grazing() {
+        near(fresnel(0.04, 1.0), 0.04, 1e-6);
+        near(fresnel(0.04, 0.0), 1.0, 1e-6);
+        assert!(fresnel(0.04, 0.5) > 0.04 && fresnel(0.04, 0.5) < 0.1);
+        // Coatings: the stack reflects a quarter, the etch reflects the same into a wider lobe.
+        let (g, a, m) = (Coating::Glossy.surface(), Coating::AntiReflective.surface(), Coating::Matte.surface());
+        assert!(a.0 * 3.0 < g.0 && m.0 == g.0 && m.1 > 10.0 * g.1);
+    }
+
+    #[test]
+    fn a_rougher_glass_spreads_the_suns_glint_and_lowers_its_peak() {
+        let (lux, f) = (100_000.0, 0.04);
+        let glossy = sun_glare_nits(lux, f, 0.0, 0.02);
+        let matte = sun_glare_nits(lux, f, 0.0, 0.35);
+        assert!(glossy > 100.0 * matte, "{glossy} vs {matte}");
+        // Away from the mirror direction the matte's wide haze is the brighter.
+        assert!(sun_glare_nits(lux, f, 0.15, 0.35) > sun_glare_nits(lux, f, 0.15, 0.02));
+        // The disk is much brighter than any screen: it always clips on glossy glass.
+        assert!(glossy > 1e6);
+        assert_eq!(sun_glare_nits(0.0, f, 0.0, 0.02), 0.0);
+    }
+
+    #[test]
+    fn glare_cuts_contrast_and_a_coating_wins_some_back() {
+        let screen = screen_nits(0.5);
+        let sky = Resolved::at(14.0, Weather::Clear, 1.0).zenith[1];
+        let bare = contrast_ratio(screen, 0.5, 0.04 * sky);
+        let coated = contrast_ratio(screen, 0.5, 0.01 * sky);
+        assert!(bare < coated && coated < screen / 0.5);
+        assert!(contrast_ratio(screen, 0.5, 0.0) == screen / 0.5);
+        assert!(contrast_ratio(1.0, 0.0, 1e6) < 1.001, "washed out");
+        // A brighter screen holds more contrast against the same light.
+        assert!(contrast_ratio(screen_nits(1.0), 0.5, 0.04 * sky) > bare);
+    }
+
+    #[test]
+    fn brightness_maps_to_nits_monotonically() {
+        near(screen_nits(0.0), 2.0, 1e-4);
+        near(screen_nits(1.0), 1000.0, 1e-3);
+        assert!(screen_nits(0.4) < screen_nits(0.6));
+        assert_eq!(screen_nits(2.0), screen_nits(1.0));
+    }
+
+    #[test]
+    fn settings_resolve_a_preset_with_overrides_and_refuse_nonsense() {
+        let s = Settings { name: "daylight".into(), ..Settings::default() };
+        let r = s.resolve().expect("ok").expect("on");
+        assert_eq!((r.name, r.time_of_day, r.coating), ("daylight", 15.0, Coating::Glossy));
+        assert!(r.motion.moves() && r.quality.is_none());
+        let s = Settings {
+            name: "Daylight".into(),
+            time_of_day: Some(12.0),
+            weather: Some(Weather::Rain),
+            coating: Some(Coating::AntiReflective),
+            brightness: Some(1.0),
+            quality: Some(Quality::Low),
+            ..Settings::default()
+        };
+        let r = s.resolve().expect("ok").expect("on");
+        assert_eq!((r.f0, r.rain, r.quality), (0.01, 1.0, Some(Quality::Low)));
+        near(r.screen_nits, 1000.0, 1e-3);
+        near(r.roughness, 0.01, 1e-6);
+        assert_eq!(Settings { name: "off".into(), ..Settings::default() }.resolve(), Ok(None));
+        assert_eq!(Settings::default().resolve(), Ok(None));
+        for bad in [
+            Settings { name: "mars".into(), ..Settings::default() },
+            Settings { name: "daylight".into(), time_of_day: Some(24.0), ..Settings::default() },
+            Settings { name: "daylight".into(), intensity: Some(-1.0), ..Settings::default() },
+            Settings { name: "daylight".into(), brightness: Some(1.5), ..Settings::default() },
+            Settings { name: "daylight".into(), heading: Some(200.0), ..Settings::default() },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn names_parse_and_say_what_they_could_be() {
+        assert_eq!(Coating::parse("Anti-Reflective"), Ok(Coating::AntiReflective));
+        assert_eq!(Quality::parse(" HIGH "), Ok(Quality::High));
+        assert_eq!(Weather::parse("rain"), Ok(Weather::Rain));
+        assert!(Coating::parse("shiny").expect_err("bad").contains("glossy, anti_reflective, matte"));
+        assert!(Quality::parse("ultra").is_err() && Weather::parse("snow").is_err());
+        for q in Quality::ALL {
+            assert_eq!(Quality::parse(q.as_str()), Ok(q));
+        }
+        assert!(Quality::Low < Quality::High && Quality::High.higher().is_none() && Quality::Low.lower().is_none());
+    }
+
+    #[test]
+    fn a_pose_is_a_rotation_that_starts_at_rest_for_a_still_device() {
+        assert_eq!(Pose::default().matrix(), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let m = Pose { pitch: 10.0, yaw: -20.0, roll: 5.0 }.matrix();
+        for (i, row) in m.iter().enumerate() {
+            near(row.iter().map(|v| v * v).sum(), 1.0, 1e-5);
+            for other in &m[i + 1..] {
+                near(row.iter().zip(other).map(|(a, b)| a * b).sum(), 0.0, 1e-5);
+            }
+        }
+        assert!(!PoseMotion::of(MotionKind::Still).moves());
+        // Tipping the top away turns the screen's normal up.
+        let n = Pose { pitch: 30.0, ..Pose::default() }.matrix();
+        assert!(n[1][2] > 0.49 && n[2][2] > 0.86, "{n:?}");
+        let hand = PoseMotion::of(MotionKind::Hand);
+        assert_eq!(hand.pose(3.0), hand.pose(3.0), "a time is one pose");
+        assert_ne!(hand.pose(0.0), hand.pose(1.0));
+        assert_eq!(hand.rest.pitch, HELD_PITCH);
+        for t in 0..600 {
+            let p = hand.pose(t as f32 * 0.1);
+            assert!((p.pitch - HELD_PITCH).abs() < 4.0 && p.yaw.abs() < 3.0 && p.roll.abs() < 1.3, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn the_governor_steps_down_fast_up_slowly_and_never_flaps() {
+        let mut g = Governor::new(Quality::High, BUDGET_MS);
+        let mut changes = Vec::new();
+        // Over budget: down a step per window of slow frames, to the floor.
+        for _ in 0..200 {
+            changes.extend(g.push(25.0));
+        }
+        assert_eq!(changes, [Quality::Medium, Quality::Low]);
+        assert_eq!(g.quality(), Quality::Low);
+        // Fast frames: not up until it has been calm for a long time (and the cooldown is over).
+        let mut ups = 0;
+        for i in 0..2000 {
+            if g.push(5.0).is_some() {
+                ups += 1;
+                assert!(i > CALM_FRAMES, "up at frame {i}");
+            }
+        }
+        assert_eq!((ups, g.quality()), (2, Quality::High));
+        // A frame budget it meets changes nothing.
+        let mut g = Governor::new(Quality::Medium, BUDGET_MS);
+        assert!((0..1000).all(|_| g.push(12.0).is_none()));
+        // One slow frame in a hundred is inside the p95.
+        let mut g = Governor::new(Quality::Medium, BUDGET_MS);
+        assert!((0..1000).all(|i| g.push(if i % 100 == 0 { 40.0 } else { 14.0 }).is_none()));
+    }
+
+    #[test]
+    fn frame_times_report_the_tail_and_the_budget() {
+        let mut t = FrameTimes::default();
+        assert!(t.report().is_none());
+        for _ in 0..58 {
+            t.push(10.0);
+        }
+        t.push(30.0);
+        t.push(30.0);
+        let r = t.report().expect("report");
+        near(r.avg_ms, 10.0 + 40.0 / 60.0, 1e-4);
+        assert_eq!((r.max_ms, r.within_budget), (30.0, true));
+        assert!(r.line(Quality::Medium).ends_with("medium"));
+        for _ in 0..10 {
+            t.push(40.0);
+        }
+        assert!(!t.report().expect("report").within_budget);
+        // The ring keeps the last window only.
+        for _ in 0..WINDOW {
+            t.push(8.0);
+        }
+        assert_eq!(t.report().expect("report").max_ms, 8.0);
+    }
+
+    #[test]
+    fn the_store_round_trips_and_keeps_ids_inside_its_directory() {
+        let dir = std::env::temp_dir().join(format!("simee-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(&dir);
+        assert_eq!(store.read("A1-B2"), Ok(None));
+        let s = Settings { name: "daylight".into(), time_of_day: Some(9.5), coating: Some(Coating::Matte), ..Settings::default() };
+        store.write("A1-B2", &s).expect("write");
+        assert_eq!(store.read("A1-B2"), Ok(Some(s.clone())));
+        assert!(store.modified("A1-B2").is_some());
+        let json = std::fs::read_to_string(dir.join("A1-B2.json")).expect("file");
+        assert!(json.contains("\"matte\"") && !json.contains("weather"), "{json}");
+        for bad in ["", "../x", "a/b", ".hidden", "a b"] {
+            assert!(store.file(bad).is_err(), "{bad}");
+        }
+        std::fs::write(dir.join("broken.json"), b"{").expect("write");
+        assert!(store.read("broken").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kelvin_runs_from_warm_to_cool() {
+        let (lamp, noon, sky) = (kelvin_rgb(2700.0), kelvin_rgb(5800.0), kelvin_rgb(12000.0));
+        assert!(lamp[0] == 1.0 && lamp[2] < 0.3);
+        assert!(noon.iter().all(|c| *c > 0.8));
+        assert!(sky[2] == 1.0 && sky[0] < 0.8);
+    }
+}

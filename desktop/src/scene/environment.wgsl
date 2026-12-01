@@ -1,0 +1,96 @@
+// Environment effects (#1378): the glass over the live screen, lit by the device's environment.
+// Appended to scene.wgsl (it reads that file's `fr` and `dr`). Radiance is in cd/m²: the screen's
+// own pixels are `screen_nits` at full white, so what the glass reflects is divided by that, and
+// glare is just reflected light added to the picture, lifting the blacks and so cutting contrast.
+//
+// fr.env, in vec4s:
+//  0: x on, z quality (0 low, 1 medium, 2 high), w time (s)
+//  1: xyz the sun's direction (world), w its illuminance (lux)
+//  2: rgb the sun's color, w rain on the glass (0..1)
+//  3: rgb the sky overhead, w the glass's F0
+//  4: rgb the sky at the horizon, w the glass's roughness
+//  5: rgb the ground, w the screen's luminance at white
+//  6-8: the device's pose, a rotation applied to the glass's normal (columns)
+//  9-10, 11-12: two lamps: xyz direction, w angular radius; rgb radiance, w on
+//  13: x wetness (unused by the shader today), y intensity
+
+// The sun's disk as a Gaussian's sigma, radians (sim_core::environment::SUN_SIGMA).
+const SUN_SIGMA: f32 = 0.0023;
+// The share of the world the viewer's own body hides from a face-on glass.
+const VIEWER_BLOCK: f32 = 0.92;
+const TAU: f32 = 6.2831853;
+
+fn hash21(p: vec2f) -> f32 {
+    return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453);
+}
+
+// The sky above, the ground below, and the blur a rough glass gives them.
+fn env_sky(d: vec3f, rough: f32) -> vec3f {
+    let zen = fr.env[3].xyz;
+    let hor = fr.env[4].xyz;
+    let gnd = fr.env[5].xyz;
+    let sky = mix(hor, zen, smoothstep(0.0, 0.85, d.y));
+    let l = mix(gnd, sky, smoothstep(-0.04, 0.04, d.y));
+    return mix(l, (gnd + hor + zen) / 3.0, clamp(rough * 1.6, 0.0, 0.7));
+}
+
+// A source of angular sigma `sigma` seen through a glass blurring by `blur`, `ang2` (squared
+// radians) from the mirror direction: its radiance scaled by how much of the lobe it fills.
+fn lobe(ang2: f32, sigma: f32, blur: f32) -> f32 {
+    let s2 = sigma * sigma + blur * blur;
+    return (sigma * sigma / s2) * exp(-ang2 / (2.0 * s2));
+}
+
+// Rain: drops on the glass bend the normal like small domes, where a cell of the screen holds one.
+fn drops(n: vec3f, uv: vec2f, rain: f32, slide: bool, t: f32) -> vec3f {
+    let p = uv * vec2f(14.0, 30.0);
+    let id = floor(p);
+    let h = hash21(id);
+    if (h > 0.12 + 0.3 * rain) { return n; }
+    var c = vec2f(0.2 + 0.6 * hash21(id + 7.3), 0.2 + 0.6 * hash21(id + 19.1));
+    if (slide) { c.y = 0.15 + 0.7 * fract(c.y + t * (0.02 + 0.05 * h)); }
+    let off = (fract(p) - c) / (0.2 + 0.2 * hash21(id + 3.7));
+    let m = dot(off, off);
+    if (m >= 1.0) { return n; }
+    let bulge = normalize(dr.model[0].xyz) * off.x - normalize(dr.model[1].xyz) * off.y;
+    return normalize(n + 1.3 * m * bulge);
+}
+
+// The live screen's picture `shown` behind the glass, with the environment reflected over it.
+fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
+    let q = fr.env[0].z;
+    // The device's pose turns its glass in the world; the viewer and the sky stay put.
+    let pose = mat3x3f(fr.env[6].xyz, fr.env[7].xyz, fr.env[8].xyz);
+    var n = normalize(pose * n_in);
+    let rain = fr.env[2].w;
+    if (q >= 1.0 && rain > 0.0) { n = drops(n, uv, rain, q >= 2.0, fr.env[0].w); }
+    let f0 = fr.env[3].w;
+    let rough = fr.env[4].w;
+    let blur = 0.45 * rough;
+    let nv = max(dot(n, e), 0.0);
+    let fres = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
+    let r = reflect(-e, n);
+    let d = r;
+
+    var light = env_sky(d, rough);
+    // The sun: its illuminance spread over the lobe.
+    let ang2 = 2.0 * max(1.0 - dot(d, normalize(fr.env[1].xyz)), 0.0);
+    let s2 = SUN_SIGMA * SUN_SIGMA + blur * blur;
+    light += fr.env[1].w * fr.env[2].xyz * exp(-ang2 / (2.0 * s2)) / (TAU * s2);
+    if (q >= 1.0) {
+        for (var i = 0u; i < 2u; i++) {
+            let dir = fr.env[9u + 2u * i];
+            let rad = fr.env[10u + 2u * i];
+            if (rad.w > 0.5) {
+                let a2 = 2.0 * max(1.0 - dot(d, normalize(dir.xyz)), 0.0);
+                light += rad.rgb * lobe(a2, max(dir.w * 0.5, 0.001), blur);
+            }
+        }
+    }
+    // The viewer stands behind a face-on glass and hides what is there.
+    let seen = 1.0 - VIEWER_BLOCK * smoothstep(0.86, 0.95, dot(d, normalize(vec3f(0.0, -0.25, 1.0))));
+    let c = shown + fres * light * seen / fr.env[5].w;
+    // A knee at 0.8 rolls the sum off to white instead of clipping it.
+    let over = max(c - vec3f(0.8), vec3f(0.0));
+    return min(c, vec3f(0.8)) + 0.2 * (vec3f(1.0) - exp(-over / 0.2));
+}

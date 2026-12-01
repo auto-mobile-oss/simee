@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
-use sim_core::body::{self, Body, Bounds, Display, Face, HingeAxis, Mesh, Role};
+use sim_core::body::{self, Body, Bounds, Detail, Display, Face, HingeAxis, Mesh, Role};
 use sim_core::hinge::{face_source, rigid_inverse};
 use sim_core::screen_hold::{Hold, Show};
 
@@ -26,7 +26,7 @@ const SAMPLES: u32 = 4;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
-const FRAME_BYTES: u64 = 192;
+const FRAME_BYTES: u64 = 192 + super::environment::VEC4 as u64 * 16;
 const DRAW_BYTES: u64 = 96;
 /// How dark the contact shadow is at its middle (a share of the stage's colour taken away), how
 /// far it fades beyond the body's footprint and how far under the body the floor lies, the last
@@ -75,8 +75,8 @@ pub struct Mate {
 }
 
 impl Mate {
-    pub fn new(body: Arc<Body>, placement: Placement, aspect: f32) -> Mate {
-        let mesh = body::cached_mesh(&body);
+    pub fn new(body: Arc<Body>, placement: Placement, aspect: f32, detail: Detail) -> Mate {
+        let mesh = body::cached_mesh_at(&body, detail);
         Mate { back: facing_back(&body, &placement), body, mesh, placement, aspect }
     }
 }
@@ -158,7 +158,7 @@ impl Job {
     fn from_state(s: &State) -> Option<Job> {
         let body = super::active(s)?;
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
-        let mesh = sim_core::body::cached_mesh(&body);
+        let mesh = sim_core::body::cached_mesh_at(&body, super::detail(s));
         let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
@@ -482,16 +482,22 @@ impl Compositor<State> for Scene {
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
         let Some(gpu) = self.gpu.as_mut() else { return };
         gpu.ready = false;
+        // An environment lights the glass (#1378); its frame time is measured while it does.
+        let env = super::environment::draw_of(&f.rt.state);
+        let began = env.is_some().then(super::environment::frame_begin);
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
             if site.mark != MARK {
                 return;
             }
             match phase {
-                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, &job),
+                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, &job, env.as_ref()),
                 EffectPhase::Draw(pass) => gpu.blit(device, queue, pass, site),
             }
         });
         self.drew = gpu.ready;
+        if let Some(began) = began {
+            super::environment::frame_end(began);
+        }
     }
 
     fn draws_own(&self) -> bool {
@@ -685,9 +691,10 @@ fn flat(m: &Mat4) -> impl Iterator<Item = f32> + '_ {
 
 impl Gpu {
     fn new(device: &wgpu::Device, key: DeviceKey) -> Gpu {
+        super::set_software(device.adapter_info().device_type == wgpu::DeviceType::Cpu);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl")).into()),
         });
         let frame_layout = textured_layout(device, FRAME_BYTES);
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -857,6 +864,7 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         site: &EffectSite<'_>,
         job: &Job,
+        env: Option<&super::environment::Draw>,
     ) {
         let Some(backdrop) = site.backdrop else { return };
         let r = site.instance.rect;
@@ -892,6 +900,8 @@ impl Gpu {
         // The floor lies just under the turned body, which casts its footprint on it.
         let floor = Floor::under(center, half);
         let bg = super::background();
+        // The sky tints the stage the floor and the clear color share.
+        let bg = env.map_or([bg.r, bg.g, bg.b], |e| e.stage);
         // The glass's reflection leaves the live screen as the view comes face on (1:1).
         let sheen = screen_sheen(&job.camera);
         let bd = backdrop.texture();
@@ -906,8 +916,9 @@ impl Gpu {
             }
             frame.extend([uv[0] / bw, uv[1] / bh, uv[2] / bw, uv[3] / bh]);
             frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, 0.0, 0.0]);
-            frame.extend([bg.r, bg.g, bg.b, SHADOW]);
+            frame.extend([bg[0], bg[1], bg[2], SHADOW]);
             frame.extend(floor.foot);
+            frame.extend(env.map_or([0.0; super::environment::VEC4 * 4], |e| e.uniform));
             bytes(&frame)
         };
         queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters));
@@ -998,7 +1009,7 @@ impl Gpu {
                 })
             })
             .collect();
-        let [cr, cg, cb] = [bg.r, bg.g, bg.b].map(f64::from);
+        let [cr, cg, cb] = bg.map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("simee scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1340,7 +1351,7 @@ mod tests {
     #[test]
     fn uniform_layouts_match_the_shader() {
         // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot (8 vec4).
-        assert_eq!(FRAME_BYTES, 64 + 8 * 16);
+        assert_eq!(FRAME_BYTES, 64 + (8 + super::super::environment::VEC4 as u64) * 16);
         // model, base, params.
         assert_eq!(DRAW_BYTES, 64 + 2 * 16);
         assert_eq!(bytes(&[1.0, -2.0]).len(), 8);
@@ -1708,10 +1719,10 @@ mod tests {
     /// stage lays out for the phone in `slot` (the margin made for both bodies).
     fn pair(slot: (u32, u32)) -> (Job, [f32; 3]) {
         use sim_core::rotation::Rotation;
-        let head_unit = sim_core::body::get(super::super::CARPLAY_BODY).unwrap();
+        let head_unit = sim_core::body::get(super::super::PAIR_BODY).unwrap();
         let px = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
         let placement = super::super::place(&head_unit, px, Rotation::Deg0).unwrap();
-        let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32);
+        let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32, Detail::High);
         let (mut job, _) = shown("iPhone-17", (402, 874), Rotation::Deg0, slot);
         job.mate = Some(mate.clone());
         let [kl, kr, ky] = bleed(job.body.clone(), job.placement, Some(mate));
@@ -1825,7 +1836,7 @@ mod tests {
 
     #[test]
     fn a_pair_fills_the_slot_with_small_margins_and_a_phone_you_can_read() {
-        // Face on, the box both bodies fill spans the slot: neither side leaves more than a tenth
+        // Face on, the box both bodies fill spans the slot: neither side leaves more than about a tenth
         // empty (the margins are per side, not the farther reach twice), and the phone's screen is
         // as wide as the stage lets it be, not a tenth of the slot.
         for slot in [DEFAULT_SLOT, (1700, 1500), WIDE_SLOT] {
@@ -1838,7 +1849,9 @@ mod tests {
             });
             let (lo, hi) = xs.fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
             let what = format!("in {slot:?}: the pair spans {lo}..{hi}");
-            assert!(lo / slot.0 as f32 <= 0.12 && (slot.0 as f32 - hi) / slot.0 as f32 <= 0.12, "{what}");
+            // The unit alone has no dash, so in the widest slot the pair is a little narrower than it
+            // was with one: a seventh empty at most.
+            assert!(lo / slot.0 as f32 <= 0.12 && (slot.0 as f32 - hi) / slot.0 as f32 <= 0.14, "{what}");
             let phone = projected(&solved.view_proj, job.screen_box(&camera::mul(&solved.turn, &job.root())), slot);
             let wide = phone[1] - phone[0];
             // Height-limited slots show a bigger phone; the default slot's is at least this wide.

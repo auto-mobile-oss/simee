@@ -27,6 +27,7 @@ pub mod dyld;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
 #[cfg(not(target_family = "wasm"))]
 pub mod entropy;
+pub mod environment;
 pub mod exe;
 pub mod ffmpeg;
 pub mod fmp4;

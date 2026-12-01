@@ -19,6 +19,11 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
   hard-links a perf record's artifact or a file into `attachments/` with its range on the recording
   clock, and records the perf store commits during a recording of the same device (Perfetto and
   xctrace traces, `ui_updates`, heap dumps, memgraphs, budget breaches) are attached on their own.
+- Environment effects in the desktop's 3D view (#1378): `environment` (API and MCP) sets, per device,
+  a lit setting (the starter is `daylight`, with `time_of_day`, `weather`, `intensity`, `heading`,
+  `coating`, `brightness` and `render_quality`) that the glass over the live screen reflects with
+  Fresnel, sun glare that washes out contrast, rain and the hand's sway, at three quality levels
+  with a frame-time HUD and a governor that holds 60 fps. The device's own frames are untouched.
 
 ## [0.3.0] - 2026-12-01
 

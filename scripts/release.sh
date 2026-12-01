@@ -4,6 +4,7 @@
 # PR. Merging it runs .github/workflows/release.yml, which builds the binaries, publishes the
 # crates to crates.io and creates the tag and GitHub release.
 #   scripts/release.sh 0.2.0
+# It stops first if a publishable crate is not on crates.io yet (scripts/check-new-crates.sh).
 set -euo pipefail
 new="${1:?usage: scripts/release.sh <version>}"
 [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
@@ -15,6 +16,9 @@ cd "$(dirname "$0")/.."
   echo "working tree not clean" >&2
   exit 1
 }
+
+# A crate new to crates.io needs a manual first publish before CI can publish it (#1430).
+scripts/check-new-crates.sh
 
 git fetch -q origin main --tags
 git rev-parse -q --verify "refs/tags/v$new" >/dev/null && {

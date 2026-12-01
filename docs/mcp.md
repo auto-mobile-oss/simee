@@ -221,7 +221,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
 | `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake` |
 | `observe` | `screen`, `screenshot`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `logs`, `ui_updates`, `device_view` |
-| `settings` | `appearance`, `location`, `status_bar`, `clear_status_bar`, `content_size`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms` |
+| `settings` | `appearance`, `location`, `status_bar`, `clear_status_bar`, `content_size`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms`, `environment` |
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
 | `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read` (deprecated, use `prefs_read`), `defaults_write` (deprecated, use `prefs_write`), `reset_keychain` |
 | `prefs` | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` |
@@ -239,7 +239,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 ```
 
 `type` pastes text the US keyboard lacks through the device's clipboard (emu's clipboard pipe and
-Ctrl+V on Android, the pasteboard and Cmd+V on iOS), which then holds that text unless
+KEYCODE_PASTE over adb on Android, the pasteboard and Cmd+V on iOS), which then holds that text unless
 `restore_clipboard` is set (see `docs/api.md`).
 
 Every method is in one group (`sim_api::catalog::group`, a test fails for one that isn't), and
@@ -272,6 +272,7 @@ reverse):
 | `network_mock`, `network_mocks` | Android, iOS (mock rules in the inspecting proxy (#708): answer, delay or rewrite requests that match by method, host, path, query and headers, over HTTP/1.1 and HTTP/2; each flow a rule decided carries `mocked`. They act on what `network_inspect` decrypts or watches; `network_mock` is destructive, like `network_shape` (it changes what apps receive, and `body_file`s and a rules `file` are read from the host: regular files only, at most 16 MiB), and `network_mocks` reads ([api.md](api.md) "Mock rules")) |
 | `network_breakpoints`, `network_paused`, `network_release` | Android, iOS (breakpoints in the inspecting proxy (#709): a request, or its response, a rule matches is held until `network_release` lets it go, edited or as it was, or its `timeout_ms` (30 s by default, 120 s at most) runs out; over HTTP/1.1 and HTTP/2, on what `network_inspect` decrypts or watches. `network_breakpoints` and `network_release` are destructive, like `network_mock` (they pause traffic and change what the app receives); `network_paused` reads, with credential headers redacted; a flow a breakpoint held carries `breakpoint` ([api.md](api.md) "Breakpoints")) |
 | `certs`, `cert_install`, `cert_remove` | Android, iOS (the device's trusted CAs, system and user, and whether it trusts the host's simee inspection CA. Android: the system store apps read and, with root (a google_apis image), the user store; `cert_install` puts a CA in the system store until reboot or in the user store. iOS: the trust store's added roots and the runtime's own; `cert_install` through `simctl keychain add-root-cert` on a booted device. `cert_remove` takes away only what was added; both always confirm, and a read-only client is refused them) |
+| `environment` | Android, iOS (the environment the desktop's 3D view lights the device with, saved per device in simee's state directory, which the desktop reads; it changes how the device is drawn and never its frames; see [desktop.md](desktop.md#environment-effects)) |
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; a mute before API 35 sets the volume to 0 and the unmute restores it; API 34's volume is set as root, so a Play Store API 34 image can't change it) |

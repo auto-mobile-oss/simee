@@ -20,12 +20,15 @@ struct Frame {
     stage: vec4f,
     // The body's footprint on the floor: centre x, centre z, half width, half depth (world, mm).
     foot: vec4f,
+    // The environment (#1378), as environment.wgsl lays it out; env[0].x is 0 with none.
+    env: array<vec4f, 14>,
 }
 
 struct Draw {
     model: mat4x4f,
     // rgb: linear base colour; a: 0 a lit surface, 1 the live screen, 2 the floor's shadow,
-    // 3 a camera lens (a lit surface whose UVs run 0..1 across the lens).
+    // 3 a camera lens (a lit surface whose UVs run 0..1 across the lens), 4 a light that shines,
+    // 5 an instrument cluster's dials, 6 the sky seen through a windshield, 7 wood with a grain.
     base: vec4f,
     // x: metallic, y: roughness, z: a dielectric's reflectance at normal incidence,
     // w: the shadow's blur (mm).
@@ -134,6 +137,71 @@ fn outside(p: vec2f, b: vec2f) -> f32 {
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0);
 }
 
+
+// The cluster block's width over its height (sim_core's body::CLUSTER_ASPECT; a test holds the two).
+const CLUSTER_ASPECT: f32 = 2.6;
+
+fn hash21(p: vec2f) -> f32 {
+    return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453);
+}
+
+fn value_noise(p: vec2f) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21(i), hash21(i + vec2f(1.0, 0.0)), u.x), mix(hash21(i + vec2f(0.0, 1.0)), hash21(i + vec2f(1.0, 1.0)), u.x), u.y);
+}
+
+// Open-pore wood: long streaks along the panel with fine pores across them, as a gain on the base.
+fn grain(uv: vec2f) -> f32 {
+    let streak = value_noise(vec2f(uv.x * 5.0, uv.y * 70.0));
+    let pores = value_noise(vec2f(uv.x * 60.0, uv.y * 420.0));
+    return clamp(0.62 + 0.55 * streak + 0.22 * pores - 0.2, 0.45, 1.25);
+}
+
+// The soft environment beyond the windshield (v grows down): a deep sky into a hazy horizon, a
+// dark ground and a low sun.
+fn environment(uv: vec2f) -> vec3f {
+    var c = mix(vec3f(0.030, 0.075, 0.20), vec3f(0.30, 0.42, 0.60), smoothstep(0.0, 0.55, uv.y));
+    c = mix(c, vec3f(0.80, 0.77, 0.70), smoothstep(0.45, 0.84, uv.y));
+    c = mix(c, vec3f(0.07, 0.08, 0.08), smoothstep(0.86, 0.93, uv.y));
+    let d = length((uv - vec2f(0.72, 0.64)) * vec2f(2.4, 1.0));
+    return c + vec3f(1.0, 0.82, 0.55) * 0.55 * exp(-d * d * 16.0);
+}
+
+// One dial of the cluster at c (in height units, y down): a ring, ticks over a 270 degree sweep,
+// the share of it `value` has swept and a needle.
+fn dial(p: vec2f, c: vec2f, value: f32) -> f32 {
+    let q = p - c;
+    let r = length(q);
+    let sweep = fract((atan2(q.y, q.x) - 2.3562) / 6.2832);
+    let inside = step(sweep, 0.75);
+    let ring = (1.0 - smoothstep(0.008, 0.016, abs(r - 0.37))) * 0.35;
+    let arc = (1.0 - smoothstep(0.012, 0.02, abs(r - 0.345))) * inside * step(sweep, value * 0.75) * 1.0;
+    let t = fract(sweep / 0.075);
+    let ticks = (1.0 - smoothstep(0.0, 0.07, min(t, 1.0 - t))) * step(0.285, r) * step(r, 0.325) * inside * 0.7;
+    let a = 2.3562 + 6.2832 * 0.75 * value;
+    let tip = vec2f(cos(a), sin(a)) * 0.27;
+    let along = clamp(dot(q, tip) / dot(tip, tip), 0.0, 1.0);
+    let needle = 1.0 - smoothstep(0.006, 0.014, length(q - tip * along));
+    return clamp(ring + arc + ticks + needle * 0.9, 0.0, 1.0);
+}
+
+// The instrument cluster: two dials either side of a readout, glowing on dark glass.
+fn gauges(uv: vec2f) -> vec3f {
+    let p = (uv - vec2f(0.5)) * vec2f(CLUSTER_ASPECT, 1.0);
+    let ice = vec3f(0.30, 0.62, 1.0);
+    var lit = dial(p, vec2f(-0.66, 0.0), 0.62) + dial(p, vec2f(0.66, 0.0), 0.34);
+    // The readout between them: a speed, a row of small labels and a bar.
+    let digit = (1.0 - smoothstep(0.0, 0.015, outside(p - vec2f(0.0, -0.06), vec2f(0.14, 0.09)) + 0.012))
+        * step(0.5, value_noise(p * vec2f(28.0, 12.0)));
+    let labels = (1.0 - smoothstep(0.0, 0.01, outside(p - vec2f(0.0, 0.17), vec2f(0.22, 0.012))));
+    let bar = (1.0 - smoothstep(0.0, 0.01, outside(p - vec2f(-0.07, 0.27), vec2f(0.15, 0.014)))) * 0.8;
+    lit += digit * 0.9 + labels * 0.35 + bar;
+    let base = vec3f(0.004, 0.005, 0.008) + 0.01 * (1.0 - uv.y);
+    return base + ice * clamp(lit, 0.0, 1.0) * 1.2;
+}
+
 @fragment fn fs(v: V, @builtin(front_facing) facing: bool) -> @location(0) vec4f {
     let t = clamp(turned(v.uv, fr.flags.y), vec2f(0.0), vec2f(1.0));
     var frame = textureSample(screen, samp, fr.uv_rect.xy + t * fr.uv_rect.zw).rgb;
@@ -149,11 +217,16 @@ fn outside(p: vec2f, b: vec2f) -> f32 {
         return vec4f(fr.stage.rgb * (1.0 - a), 1.0);
     }
 
+    // A light that shines, and the sky beyond the windshield: their own colour, whatever lights them.
+    if (abs(dr.base.a - 4.0) < 0.5) { return vec4f(dr.base.rgb * 2.2, 1.0); }
+    if (abs(dr.base.a - 6.0) < 0.5) { return vec4f(environment(v.uv), 1.0); }
+
     var n = normalize(v.n);
     if (!facing) { n = -n; }
     var base = dr.base.rgb;
     var reflectance = dr.params.z;
-    if (dr.base.a > 2.5) {
+    if (abs(dr.base.a - 7.0) < 0.5) { base = base * grain(v.uv); }
+    if (abs(dr.base.a - 3.0) < 0.5) {
         // A lens: its front element bulges, so what it mirrors bends across it; a dark barrel
         // round a coated element, with a faint ring where the two meet.
         let c = (v.uv - vec2f(0.5)) * 2.0;
@@ -171,8 +244,19 @@ fn outside(p: vec2f, b: vec2f) -> f32 {
     let mirrored = to_camera(reflect(-e, n));
     let grazing = pow(1.0 - nv, 5.0);
 
+    if (abs(dr.base.a - 5.0) < 0.5) {
+        // The cluster: its dials, and the glass's reflection over them.
+        let glass = (reflectance + (1.0 - reflectance) * grazing) * studio(mirrored, rough);
+        return vec4f(gauges(v.uv) + vec3f(min(glass, 0.2) * 0.6), 1.0);
+    }
+
     if (abs(dr.base.a - 1.0) < 0.5) {
         // The live screen: its own pixels, and over them what the cover glass mirrors.
+        if (fr.env[0].x > 0.5) {
+            // An environment lights the glass: its own reflection, not the studio's (environment.wgsl).
+            let lit = frame * (1.0 - clamp(dr.params.w, 0.0, 1.0));
+            return vec4f(environment_glass(lit, n, e, v.uv), 1.0);
+        }
         let glass = (reflectance + (1.0 - reflectance) * grazing) * studio(mirrored, rough);
         // params.w dims a display turning off as a fold ends (0 full, 1 dark).
         let shown = frame * (1.0 - clamp(dr.params.w, 0.0, 1.0));

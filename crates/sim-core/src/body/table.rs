@@ -152,7 +152,7 @@ const fn phone(id: &'static str, name: &'static str, size: [f32; 3], px: (u32, u
     }
 }
 
-const IPHONES: [Phone; 10] = [
+const IPHONES: [Phone; 11] = [
     // Cosmic orange: an aluminium unibody, the plateau cut from it.
     Phone {
         housing: Housing::Plateau(38.0, 3),
@@ -160,6 +160,18 @@ const IPHONES: [Phone; 10] = [
         edge: 1.4,
         finish: finish(Surface::Aluminium, [0.80, 0.22, 0.045], Surface::Aluminium, [0.80, 0.22, 0.045]),
         ..phone("iPhone-17-Pro", "iPhone 17 Pro", [71.9, 150.0, 8.75], (1206, 2622), 460.0, 6.3)
+    },
+    // Apple's published size for the iPhone 18 Pro is the 17 Pro's: 71.9 x 150.0 x 8.75 mm, a 6.3
+    // inch 1206x2622 display at 460 ppi (apple.com/iphone-18-pro/specs, support.apple.com/en-us/148590),
+    // so its housing, keys and Camera Control are the 17 Pro's. Its island is the one iOS 27.2
+    // reports for the type (ios_display.rs), narrower than the 17 Pro's. Finish: deep blue
+    // aluminium, close to the 17 Pro's cosmic orange in kind.
+    Phone {
+        housing: Housing::Plateau(38.0, 3),
+        housing_height: 2.0,
+        edge: 1.4,
+        finish: finish(Surface::Aluminium, [0.14, 0.20, 0.36], Surface::Aluminium, [0.14, 0.20, 0.36]),
+        ..phone("iPhone-18-Pro", "iPhone 18 Pro", [71.9, 150.0, 8.75], (1206, 2622), 460.0, 6.3)
     },
     Phone {
         housing: Housing::Plateau(40.0, 3),
@@ -340,6 +352,7 @@ fn iphone(p: &Phone) -> Body {
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         finish: p.finish,
     }
 }
@@ -482,6 +495,7 @@ fn pixel(p: &Pixel) -> Body {
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         finish: p.finish,
     }
 }
@@ -637,6 +651,7 @@ fn ipad(p: &Tablet) -> Body {
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         finish: p.finish,
     }
 }
@@ -676,6 +691,7 @@ fn pixel_tablet() -> Body {
         crown: None,
         fold: None,
         extras: vec![Block::on_back(Role::Camera, c, -t / 2.0 - 0.5, 7.4, 0.1, 0.3)],
+        rings: Vec::new(),
         // Porcelain: a matte coated aluminium shell.
         finish: finish(Surface::MatteGlass, [0.66, 0.63, 0.57], Surface::MatteGlass, [0.70, 0.67, 0.61]),
     }
@@ -782,6 +798,7 @@ fn book(
         crown: None,
         fold: Some(FoldBody { panels, hinge: axis, screen_gap }),
         extras: Vec::new(),
+        rings: Vec::new(),
         finish: Finish::GRAPHITE,
     }
 }
@@ -1119,6 +1136,7 @@ fn generic_slab(g: &Spec) -> Body {
         crown: None,
         fold: None,
         extras,
+        rings: Vec::new(),
         finish: Finish::GRAPHITE,
     }
 }

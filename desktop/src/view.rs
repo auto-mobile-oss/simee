@@ -443,20 +443,15 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         .child(text("API").font(type_::BODY).color(t.text).grow(1.0))
         .child(el().key("api-status-dot").size(7.0, 7.0).radius(3.5).fill(dot))
         .child(text(word).key("api-status-word").font(type_::MONO_CAPTION).color(t.text_secondary));
-    // The pages of what isn't about one device either (#1348): the Android SDK's Tooling.
+    // The pages of what isn't about one device either (#1348): Tooling, the host's SDKs.
     let pages: Vec<El> = if s.layout == Layout::Placed {
         crate::placement::pages()
             .into_iter()
             .map(|pane| {
                 let open = s.layouts.page == Some(pane);
+                let key = format!("{}-toggle", pane.id());
                 nav_item(
-                    NavItem {
-                        key: "tooling-toggle",
-                        glyph: pane.icon(),
-                        label: pane.name(),
-                        hint: None,
-                        help: "The Android SDK: images, emulator, updates and cleanup, for every Android device",
-                    },
+                    NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint: None, help: crate::placement::page_help(pane) },
                     open,
                     s,
                     t,
@@ -609,6 +604,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
             .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
+            // The environment's frame-time HUD (#1378), over the bottom-left corner.
+            .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s)).flatten())
             // The dev overlays' readout (#190), over the opposite corner.
             .children(crate::overlays::readout(s)),
     );

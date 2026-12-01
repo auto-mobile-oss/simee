@@ -4376,6 +4376,8 @@ mod tests {
         "recording_delete",
         "audio_capture_stop",
         "camera_sources",
+        // The 3D view's environment: a file on the host, keyed by device id (#1378).
+        "environment",
     ];
 
     /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
