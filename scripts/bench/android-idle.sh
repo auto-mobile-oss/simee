@@ -83,7 +83,7 @@ android_port "$port"
 bench_start android-idle
 emu_ready
 read -r -a arm_list <<<"$arms"
-label() { case $1 in stock) echo "SDK emulator" ;; *) echo "$1" ;; esac; }
+label() { case $1 in stock) echo "SDK emulator" ;; *) echo "$1" ;; esac }
 avd="bench-idle-$$"
 avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd "$lcd"
 kind="first boot"

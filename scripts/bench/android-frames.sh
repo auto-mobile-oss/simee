@@ -74,7 +74,7 @@ android_port "$port"
 bench_start android-frames
 emu_ready
 read -r -a arm_list <<<"$arms"
-label() { case $1 in stock) echo "SDK emulator" ;; *) echo "$1" ;; esac; }
+label() { case $1 in stock) echo "SDK emulator" ;; *) echo "$1" ;; esac }
 extra() { [ "${1%%:*}" = stock ] && echo -no-snapshot-load; }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }
 avd="bench-frames-$$"

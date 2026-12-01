@@ -174,9 +174,9 @@ for a in "${arm_list[@]}"; do
     env ANDROID_HOME="$BENCH_SDK" ANDROID_SDK_ROOT="$BENCH_SDK" ${ANDROID_AVD_HOME:+ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
       EMU_QEMU="$qemu" "$BENCH_EMU" -create-avd "$shipped_avd" -sysdir "$IMAGE_DIR" -cores 4 -memory "$memory" \
       -profile software-lite >"$BENCH_WORK/create-shipped.log" 2>&1 || {
-        cat "$BENCH_WORK/create-shipped.log" >&2
-        bench_die "emu -create-avd -profile software-lite failed"
-      }
+      cat "$BENCH_WORK/create-shipped.log" >&2
+      bench_die "emu -create-avd -profile software-lite failed"
+    }
     bench_on_exit avd_delete "$shipped_avd"
     bench_log "created $shipped_avd: $(grep '^golden:' "$BENCH_WORK/create-shipped.log" | tail -1)"
     warm_up "$shipped_avd" "$BENCH_WORK/first-boot-shipped.log"

@@ -46,9 +46,9 @@ print(json.dumps([out, back, {"t": secs + lead, "type": "mark", "name": "end"}])
 PY
   SIMEE_MEDIA=1 SIMEE_VIEW=3d "$desktop_bin" --scene "$scene" --script "$work/script.json" --scale 2 --fps "$fps" \
     --duration "$(python3 -c "print($secs + $lead)")" --video "$work/raw.mp4" >/dev/null 2>"$work/err" || {
-      cat "$work/err" >&2
-      exit 1
-    }
+    cat "$work/err" >&2
+    exit 1
+  }
   ffmpeg -v error -y -ss "$lead" -i "$work/raw.mp4" -t "$secs" -vf "crop=$stage_crop,scale=660:780:flags=lanczos" \
     -c:v libx264 -crf 8 -preset slow -pix_fmt yuv420p -r "$fps" "$dest"
 }
