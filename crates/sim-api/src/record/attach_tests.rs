@@ -3,14 +3,16 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use sim_core::clock::{ClockMap, Snapshot};
 use sim_core::perf::record::{Manifest as PerfRecord, Records};
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
-use sim_core::recording::{Manifest, State, Video, VideoState};
+use sim_core::recording::Manifest;
+#[cfg(unix)]
+use sim_core::recording::{State, Video, VideoState};
 
 use super::read_tests::Rig;
 use super::*;
@@ -57,8 +59,9 @@ fn host_file(rig: &Rig, name: &str, body: &str) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
 /// Makes the finished recording `id` look like one a process is writing now.
-fn go_live(rig: &Rig, id: &str, dir: &Path) -> std::fs::File {
+fn go_live(rig: &Rig, id: &str, dir: &std::path::Path) -> std::fs::File {
     rig.rec.store.update("pixel", id, |m| m.state = State::Recording).unwrap();
     take::hold_live(dir).unwrap()
 }
