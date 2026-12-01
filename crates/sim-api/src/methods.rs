@@ -503,6 +503,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is \
          `unsupported` and says what to install. The last 8 decoded frames are kept in this process",
     ),
+    (
+        "recording_export",
+        "id, format(har), path, range?, redact?, reveal?",
+        "Write a recording out as a file at path (replacing what is there; readable by its owner only), never changing the recording. `har` is the recording's \
+         network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
+         so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
+         Credential headers and secret query values read [redacted] unless reveal is true (redact: false is refused: ask with reveal), which a read-only client \
+         can't ask for and everyone else confirms. Answers {id, format, path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped)",
+    ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (
         "contrast_check",
@@ -1268,6 +1277,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "recording",
     "recording_events",
     "recording_frame",
+    "recording_export",
     "recording_delete",
     "contrast_check",
     "tap",

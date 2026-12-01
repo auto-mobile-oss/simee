@@ -127,6 +127,31 @@ pub enum RecordingCmd {
     Events(EventsArgs),
     /// The screen at a time in a recording, written as a PNG.
     Frame(FrameArgs),
+    /// Write a recording out in another format (`har`: its network flows).
+    Export(ExportArgs),
+}
+
+/// `simee recording export`'s arguments.
+#[derive(clap::Args, Debug)]
+pub struct ExportArgs {
+    id: String,
+    /// The format: `har` (the network flows as HAR 1.2).
+    #[arg(long, value_parser = ["har"])]
+    format: String,
+    /// Where to write the file (replaced if there; readable by you only).
+    #[arg(short, long)]
+    out: std::path::PathBuf,
+    /// From this time (nanoseconds on the recording clock), inclusive.
+    #[arg(long)]
+    from_ns: Option<u64>,
+    /// Until this time, exclusive.
+    #[arg(long)]
+    to_ns: Option<u64>,
+    /// Secrets as recorded, not redacted (a person's call).
+    #[arg(long)]
+    reveal: bool,
+    #[arg(long)]
+    json: bool,
 }
 
 /// `simee recording events`'s arguments (their own type, so clap builds them in a frame of their own).
@@ -360,6 +385,7 @@ pub fn recording(command: RecordingCmd, api: &mut dyn Api, out: &mut dyn Write) 
         }
         RecordingCmd::Events(args) => events(args, api, out)?,
         RecordingCmd::Frame(args) => frame(args, api, out)?,
+        RecordingCmd::Export(args) => export(args, api, out)?,
     }
     Ok(())
 }
@@ -416,6 +442,35 @@ fn frame(args: FrameArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> 
         return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
     }
     writeln!(out, "{} (the frame at {} ns of {} ns asked, from {})", path.display(), number(&r["t_ns"]) as u64, t_ns, text(&r["source"]))?;
+    Ok(())
+}
+
+/// `simee recording export`: the file is written by the server, so its path is made absolute.
+fn export(args: ExportArgs, api: &mut dyn Api, out: &mut dyn Write) -> Result<()> {
+    let ExportArgs { id, format, out: path, from_ns, to_ns, reveal, json } = args;
+    let path = if path.is_absolute() { path } else { std::env::current_dir()?.join(path) };
+    let mut params = json!({"id": id, "format": format, "path": path.to_string_lossy()});
+    if from_ns.is_some() || to_ns.is_some() {
+        let range: serde_json::Map<String, Value> =
+            [("from_ns", from_ns), ("to_ns", to_ns)].into_iter().filter_map(|(k, v)| Some((k.to_owned(), json!(v?)))).collect();
+        params["range"] = Value::Object(range);
+    }
+    if reveal {
+        params["reveal"] = json!(true);
+    }
+    let r = api.call("recording_export", params)?;
+    if json {
+        return Ok(writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?);
+    }
+    let warnings = items(&r["warnings"]).iter().map(|w| w.as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+    writeln!(
+        out,
+        "{} ({} bytes, {}{})",
+        path.display(),
+        number(&r["bytes"]) as u64,
+        if r["redacted"] == json!(true) { "redacted" } else { "NOT redacted" },
+        if warnings.is_empty() { String::new() } else { format!("; {}", warnings.join(", ")) },
+    )?;
     Ok(())
 }
 
@@ -515,6 +570,7 @@ mod tests {
                 }
                 "recording" => json!({"id": "rec-1"}),
                 "recording_events" => json!({"rows": [{"t": 1, "type": "tap"}, {"t": 2, "type": "swipe"}], "next_cursor": "2:0"}),
+                "recording_export" => json!({"bytes": 321, "redacted": true, "warnings": [], "entries": 2}),
                 "recording_frame" => json!({"t_ns": 1_900_000_000u64, "requested_t_ns": 1_950_000_000u64, "source": "segments"}),
                 "recording_delete" => json!({"deleted": "rec-1"}),
                 _ => Value::Null,
@@ -681,5 +737,24 @@ mod tests {
             String::from_utf8(out).unwrap(),
             format!("{} (the frame at 1900000000 ns of 1950000000 ns asked, from segments)\n", png.display())
         );
+    }
+
+    #[test]
+    fn export_writes_to_an_absolute_path_and_says_whether_it_is_redacted() {
+        let mut api = Fake::default();
+        let mut out = Vec::new();
+        let file = std::env::temp_dir().join("x.har");
+        let args = ExportArgs {
+            id: "rec-1".into(),
+            format: "har".into(),
+            out: file.clone(),
+            from_ns: Some(5),
+            to_ns: None,
+            reveal: false,
+            json: false,
+        };
+        recording(RecordingCmd::Export(args), &mut api, &mut out).unwrap();
+        assert_eq!(api.calls[0].2, json!({"id": "rec-1", "format": "har", "path": file.to_string_lossy(), "range": {"from_ns": 5}}));
+        assert_eq!(String::from_utf8(out).unwrap(), format!("{} (321 bytes, redacted)\n", file.display()));
     }
 }

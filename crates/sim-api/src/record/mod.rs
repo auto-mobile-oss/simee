@@ -17,6 +17,9 @@
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
 
+mod export;
+#[cfg(test)]
+mod export_tests;
 mod feed;
 mod frame;
 mod owner;
@@ -54,7 +57,7 @@ use owner::{Guard, OwnerCache, Role, Server};
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
-pub(crate) const METHODS: [&str; 9] = [
+pub(crate) const METHODS: [&str; 10] = [
     "record_start",
     "record_stop",
     "record_status",
@@ -63,6 +66,7 @@ pub(crate) const METHODS: [&str; 9] = [
     "recording",
     "recording_events",
     "recording_frame",
+    "recording_export",
     "recording_delete",
 ];
 
@@ -468,6 +472,7 @@ impl Recorders {
             "recording" => self.recording(p),
             "recording_events" => self.events(p),
             "recording_frame" => self.frame(p),
+            "recording_export" => self.export(p),
             "recording_delete" => self.delete(need_id(p)?),
             other => Err(format!("unknown record method `{other}`")),
         }

@@ -19,8 +19,8 @@ use sim_core::recording::{Clock as RecordingClock, Device, LogTrack, Origin, Ori
 use super::tests::CountingMedia;
 use super::*;
 
-struct Rig {
-    rec: Arc<Recorders>,
+pub(super) struct Rig {
+    pub(super) rec: Arc<Recorders>,
     root: PathBuf,
 }
 
@@ -31,7 +31,7 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    fn new() -> Rig {
+    pub(super) fn new() -> Rig {
         static N: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!("simee-record-read-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&root).unwrap();
@@ -46,7 +46,7 @@ impl Rig {
     }
 
     /// A finished recording of device `pixel`: its id and directory.
-    fn make(&self) -> (String, PathBuf) {
+    pub(super) fn make(&self) -> (String, PathBuf) {
         let clock = RecordingClock::start("CLOCK_MONOTONIC", 1_000_000_000, 1_700_000_000_000_000_000);
         let device = Device {
             id: "pixel".into(),
@@ -64,7 +64,7 @@ impl Rig {
         (id, made.dir)
     }
 
-    fn call(&self, method: &str, p: Value) -> Result<Value, String> {
+    pub(super) fn call(&self, method: &str, p: Value) -> Result<Value, String> {
         self.rec.call(method, &p, &mut |_, _| Err("no device".into()))
     }
 
@@ -74,7 +74,7 @@ impl Rig {
 }
 
 /// Writes `rows` (each with its `t`) as a track file.
-fn write_track(path: &Path, rows: &[Value]) {
+pub(super) fn write_track(path: &Path, rows: &[Value]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut w = TrackWriter::open(path).unwrap();
     for row in rows {
@@ -83,7 +83,7 @@ fn write_track(path: &Path, rows: &[Value]) {
     w.flush().unwrap();
 }
 
-fn ms(n: i64) -> i64 {
+pub(super) fn ms(n: i64) -> i64 {
     n * 1_000_000
 }
 

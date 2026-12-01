@@ -4306,6 +4306,7 @@ mod tests {
         "recording",
         "recording_events",
         "recording_frame",
+        "recording_export",
         "recording_delete",
         "audio_capture_stop",
         "camera_sources",

@@ -111,6 +111,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "q" | "track" => Str,
         "reverse" => Bool,
         "keep" => Bool,
+        // recording_export (#1069): `range` is {from_ns?, to_ns?}.
+        "range" => Obj,
+        "redact" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,

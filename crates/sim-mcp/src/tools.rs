@@ -57,6 +57,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_rollback",
     // A plan reads every image once when it compacts, and a run deletes gigabytes.
     "tooling_cleanup",
+    // A recording's export may transcode or copy a long recording (design: record-playback.md, section 6).
+    "recording_export",
     // A replay waits up to its timeout_s (30 s by default) for the server's answer.
     "network_replay",
 ];
