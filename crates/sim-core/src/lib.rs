@@ -78,6 +78,7 @@ pub mod recording;
 pub mod redact;
 pub mod reuse;
 pub mod rotation;
+pub mod runtime_label;
 pub mod screen_hold;
 pub mod screenshot;
 pub mod segment;
