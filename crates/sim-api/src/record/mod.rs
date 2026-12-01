@@ -22,6 +22,7 @@ mod export;
 mod export_plan_tests;
 #[cfg(test)]
 mod export_tests;
+mod export_webm;
 mod feed;
 mod frame;
 #[cfg(any(feature = "inspect", test))]

@@ -3,8 +3,8 @@
 //!
 //! [`FORMATS`] is the registry: a format is a name and the function that writes it. `har` is the
 //! recording's network flows as HAR 1.2 ([`sim_core::recording::har`]); `perfetto` (#1068) is the
-//! whole timeline as a Perfetto trace ([`sim_core::recording::perfetto_export`]); `automobile_plan` (#1070) is the input events as an AutoMobile plan ([`sim_core::recording::plan_export`]); the other formats
-//! the design lists (`bundle`, `webm`) are issues of their own that add a row.
+//! whole timeline as a Perfetto trace ([`sim_core::recording::perfetto_export`]); `automobile_plan` (#1070) is the input events as an AutoMobile plan ([`sim_core::recording::plan_export`]); `webm` (#1067, `export_webm.rs`) is the
+//! transcoded video trimmed to the range; the other format the design lists (`bundle`) is an issue of its own that adds a row.
 //!
 //! Rows leave redacted unless `reveal`, by the rules `recording_events` applies to a flow
 //! (credential headers and secret query values `[redacted]`, [`super::read::redact_flow_row`]).
@@ -22,26 +22,27 @@ use sim_core::recording::plan_export;
 use sim_core::recording::track::TrackReader;
 use sim_core::redact;
 
+use super::export_webm::write_webm;
 use super::read::{inside, redact_flow_row};
 use super::{Recorders, need_id};
 use crate::params::{need_str, opt_bool};
 use crate::stream::opt_int;
 
 /// What a format's writer is given.
-struct Job<'a> {
-    manifest: &'a Manifest,
-    dir: &'a Path,
-    out: &'a Path,
+pub(super) struct Job<'a> {
+    pub(super) manifest: &'a Manifest,
+    pub(super) dir: &'a Path,
+    pub(super) out: &'a Path,
     /// `[from_ns, to_ns)` on the recording clock.
-    range: Option<(i64, i64)>,
-    reveal: bool,
+    pub(super) range: Option<(i64, i64)>,
+    pub(super) reveal: bool,
 }
 
 /// What a writer reports beyond the common `{path, bytes, redacted, warnings}`.
-struct Report {
-    bytes: u64,
-    warnings: Vec<String>,
-    extra: Value,
+pub(super) struct Report {
+    pub(super) bytes: u64,
+    pub(super) warnings: Vec<String>,
+    pub(super) extra: Value,
 }
 
 type Writer = fn(&Job<'_>) -> Result<Report, String>;
@@ -66,7 +67,7 @@ fn max_rows() -> usize {
 }
 
 /// The formats `recording_export` writes, by `format` name.
-const FORMATS: &[(&str, Writer)] = &[("har", write_har), ("perfetto", write_perfetto), ("automobile_plan", write_automobile_plan)];
+const FORMATS: &[(&str, Writer)] = &[("har", write_har), ("perfetto", write_perfetto), ("automobile_plan", write_automobile_plan), ("webm", write_webm)];
 
 fn known() -> String {
     FORMATS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")

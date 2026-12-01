@@ -131,7 +131,7 @@ pub enum RecordingCmd {
     Events(EventsArgs),
     /// The screen at a time in a recording, written as a PNG.
     Frame(FrameArgs),
-    /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline; `automobile_plan`: its input as an AutoMobile plan).
+    /// Write a recording out in another format (`har`: its network flows; `perfetto`: its timeline; `automobile_plan`: its input as an AutoMobile plan; `webm`: its video, trimmed).
     Export(ExportArgs),
 }
 
@@ -139,8 +139,8 @@ pub enum RecordingCmd {
 #[derive(clap::Args, Debug)]
 pub struct ExportArgs {
     id: String,
-    /// The format: `har` (the network flows as HAR 1.2) `perfetto` (the timeline, for ui.perfetto.dev) or `automobile_plan` (taps, swipes, text and keys as an AutoMobile test plan).
-    #[arg(long, value_parser = ["har", "perfetto", "automobile_plan"])]
+    /// The format: `har` (the network flows as HAR 1.2) `perfetto` (the timeline, for ui.perfetto.dev) `automobile_plan` (taps, swipes, text and keys as an AutoMobile test plan) or `webm` (the video, a keyframe-aligned copy of the range).
+    #[arg(long, value_parser = ["har", "perfetto", "automobile_plan", "webm"])]
     format: String,
     /// Where to write the file (replaced if there; readable by you only).
     #[arg(short, long)]

@@ -1,0 +1,391 @@
+//! `recording_export` format `webm` (#1067, design: docs/design/record-playback.md, section 6): the
+//! recording's video (and audio) as the WebM the transcode kept (#1048), trimmed to `range`.
+//!
+//! No range copies the file byte for byte. A range is a stream copy by the host's ffmpeg at low
+//! priority, never a re-encode: it starts at the Cue at or before `range.from_ns`, so the cut is
+//! keyframe-aligned and the answer's `start_ns` says where it really begins on the recording
+//! clock. The recording's `video.offset_ns` is applied once, by [`sim_core::webm::time_of`]. A
+//! recording whose video is still H.264 segments (or whose transcode failed) is refused with its
+//! state: nothing is muxed on the fly. Video is never redacted, so every export says
+//! `video_unredacted`.
+
+use std::fs::File;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::json;
+use sim_core::ffmpeg;
+use sim_core::hostfs::OpenOptionsExt as _;
+use sim_core::recording::VideoState;
+use sim_core::webm;
+
+use super::export::{Job, Report};
+use super::read::inside;
+
+/// The warning every `webm` export carries.
+const UNREDACTED: &str = "video_unredacted: the video is exported as recorded; `reveal` and `redact` don't apply to it";
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own ffmpeg, in place of the host's.
+    pub(super) static TEST_FFMPEG: std::cell::RefCell<Option<ffmpeg::Status>> = const { std::cell::RefCell::new(None) };
+}
+
+fn ffmpeg_status() -> ffmpeg::Status {
+    #[cfg(test)]
+    if let Some(s) = TEST_FFMPEG.with(|s| s.borrow().clone()) {
+        return s;
+    }
+    ffmpeg::status()
+}
+
+/// The arguments of the stream copy of `input` from `from_pts_ns` (a Cue's time) to `to_pts_ns`.
+fn args(input: &Path, out: &Path, from_pts_ns: u64, to_pts_ns: Option<u64>) -> Vec<String> {
+    let secs = |ns: u64| format!("{}.{:09}", ns / 1_000_000_000, ns % 1_000_000_000);
+    let mut a: Vec<String> = ["-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-ss"].map(String::from).into();
+    a.push(secs(from_pts_ns));
+    if let Some(to) = to_pts_ns {
+        a.extend(["-to".to_owned(), secs(to)]);
+    }
+    a.extend(["-i".to_owned(), input.display().to_string()]);
+    a.extend(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-f", "webm"].map(String::from));
+    a.push(out.display().to_string());
+    a
+}
+
+/// A new file next to `out`, readable by its owner only, to be renamed over `out` when whole.
+fn private_tmp(out: &Path) -> Result<(PathBuf, File), String> {
+    if out.is_dir() {
+        return Err(format!("{} is a directory: name the file to write", out.display()));
+    }
+    let mut name = out.file_name().ok_or_else(|| format!("{}: name the file to write", out.display()))?.to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = out.with_file_name(name);
+    let _ = std::fs::remove_file(&tmp);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("writing {}: {e}", out.display()))?;
+    Ok((tmp, file))
+}
+
+pub(super) fn write_webm(job: &Job<'_>) -> Result<Report, String> {
+    let video = job.manifest.video.as_ref().ok_or("the recording has no video")?;
+    let file = match (video.state, video.file.as_deref()) {
+        (VideoState::Webm, Some(file)) => file,
+        (state, _) => {
+            let state = format!("{state:?}").to_lowercase();
+            return Err(format!("unsupported: transcode pending (video state: {state}); export the WebM once the transcode has finished"));
+        }
+    };
+    let source = inside(job.dir, file)?;
+    let (tmp, mut sink) = private_tmp(job.out)?;
+    let done = trim(job, &source, &tmp, &mut sink, video.offset_ns);
+    drop(sink);
+    let report = done.and_then(|extra| {
+        let bytes = std::fs::metadata(&tmp).map_err(|e| format!("writing {}: {e}", job.out.display()))?.len();
+        std::fs::rename(&tmp, job.out).map_err(|e| format!("writing {}: {e}", job.out.display()))?;
+        Ok(Report { bytes, warnings: vec![UNREDACTED.to_owned()], extra })
+    });
+    if report.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    report
+}
+
+/// Fills `tmp` (open as `sink`) and answers the extra fields of the report.
+fn trim(job: &Job<'_>, source: &Path, tmp: &Path, sink: &mut File, offset_ns: u64) -> Result<serde_json::Value, String> {
+    let info = webm::parse(File::open(source).map_err(|e| format!("{}: {e}", source.display()))?)
+        .map_err(|e| format!("{}: {e}", source.display()))?;
+    let last = info.last_pts_ns.ok_or("the recording's WebM has no frames")?;
+    let (from_ns, to_ns) = job.range.map_or((0, None), |(from, to)| (from, (to != i64::MAX).then_some(to)));
+    let from_pts = webm::time_of(u64::try_from(from_ns).unwrap_or(0), offset_ns);
+    let to_pts = to_ns.map(|to| webm::time_of(u64::try_from(to).unwrap_or(0), offset_ns));
+    if from_pts > last {
+        return Err(format!(
+            "`range` starts at {from_ns} ns, after the video's last frame (at {} ns on the recording clock)",
+            webm::recording_time(last, offset_ns)
+        ));
+    }
+    // The cut starts at a keyframe: the Cue at or before the start, or the file's start.
+    let start_pts = info.seek_cue(from_pts, None).map_or(0, |c| c.time_ns);
+    if to_pts.is_some_and(|to| to <= start_pts) {
+        return Err(format!(
+            "`range` ends before the video's first frame at or before it (a keyframe at {} ns)",
+            webm::recording_time(start_pts, offset_ns)
+        ));
+    }
+    let end_pts = to_pts.map_or(last, |to| to.min(last));
+    let extra = json!({
+        "start_ns": webm::recording_time(start_pts, offset_ns),
+        "duration_ns": end_pts.saturating_sub(start_pts),
+        "copied": start_pts == 0 && to_pts.is_none(),
+        "redacted": false,
+    });
+    if start_pts == 0 && to_pts.is_none() {
+        let mut from = File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
+        std::io::copy(&mut from, sink).map_err(|e| format!("writing {}: {e}", job.out.display()))?;
+        sink.flush().and_then(|()| sink.sync_all()).map_err(|e| format!("writing {}: {e}", job.out.display()))?;
+        return Ok(extra);
+    }
+    let status = ffmpeg_status();
+    let ffmpeg::Status::Found(found) = &status else {
+        let ffmpeg::Status::Missing { why } = &status else { unreachable!() };
+        return Err(format!(
+            "unsupported: trimming the WebM needs ffmpeg and {why}; {}. Export without `range` to copy the whole file",
+            ffmpeg::install_hint_for(std::env::consts::OS)
+        ));
+    };
+    let mut argv = crate::transcode::priority_wrappers(std::env::consts::OS, |n| sim_core::exe::find(n).is_some()).concat();
+    argv.push(found.path.display().to_string());
+    argv.extend(args(source, tmp, start_pts, to_pts));
+    let (program, rest) = argv.split_first().ok_or("empty command")?;
+    let out = Command::new(program)
+        .args(rest)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("can't run {}: {e}", found.path.display()))?;
+    if !out.status.success() {
+        let log = String::from_utf8_lossy(&out.stderr);
+        let why = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no message");
+        return Err(format!("ffmpeg failed ({}): {why}", out.status));
+    }
+    Ok(extra)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::super::read_tests::Rig;
+    use super::*;
+    use serde_json::{Value, json};
+    use sim_core::recording::Video;
+
+    #[test]
+    fn the_copy_starts_at_the_cue_and_never_re_encodes() {
+        let a = args(Path::new("/r/video.webm"), Path::new("/o/out.webm"), 1_500_000_000, Some(4_000_000_005)).join(" ");
+        assert_eq!(
+            a,
+            "-y -hide_banner -nostdin -loglevel error -ss 1.500000000 -to 4.000000005 -i /r/video.webm -map 0 -c copy -avoid_negative_ts make_zero -f webm /o/out.webm"
+        );
+        assert!(!args(Path::new("a"), Path::new("b"), 0, None).contains(&"-to".to_owned()));
+    }
+
+    fn id_bytes(id: u32) -> Vec<u8> {
+        let b = id.to_be_bytes();
+        b[b.iter().take_while(|&&x| x == 0).count()..].to_vec()
+    }
+
+    fn el(id: u32, payload: &[u8]) -> Vec<u8> {
+        let n = payload.len() as u64;
+        let mut width = 1;
+        while n >= (1u64 << (7 * width)) - 1 {
+            width += 1;
+        }
+        let mut out = id_bytes(id);
+        out.extend_from_slice(&(n | 1 << (7 * width)).to_be_bytes()[8 - width..]);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn uint(id: u32, v: u64) -> Vec<u8> {
+        let b = v.to_be_bytes();
+        el(id, &b[b.iter().take_while(|&&x| x == 0).count().min(7)..])
+    }
+
+    /// A WebM of 4 s of video at 4 frames a second, a keyframe and a Cue every 2 s, the first frame at 0.
+    fn webm_bytes() -> Vec<u8> {
+        let track =
+            el(0xAE, &[uint(0xD7, 1), uint(0x83, 1), el(0x86, b"V_VP9"), el(0xE0, &[uint(0xB0, 64), uint(0xBA, 32)].concat())].concat());
+        let mut seg =
+            [el(0x1549_A966, &[uint(0x2A_D7B1, 1_000_000), el(0x4489, &4000f64.to_be_bytes())].concat()), el(0x1654_AE6B, &track)].concat();
+        let mut cues = Vec::new();
+        for c in 0..2u64 {
+            cues.push((c * 2000, seg.len() as u64));
+            let mut kids = vec![uint(0xE7, c * 2000)];
+            for f in 0..8i16 {
+                let mut b = vec![0x81];
+                b.extend_from_slice(&(f * 250).to_be_bytes());
+                b.push(if f == 0 { 0x80 } else { 0 });
+                b.extend_from_slice(&[7; 10]);
+                kids.push(el(0xA3, &b));
+            }
+            seg.extend(el(0x1F43_B675, &kids.concat()));
+        }
+        let points = cues
+            .iter()
+            .map(|&(t, o)| el(0xBB, &[uint(0xB3, t), el(0xB7, &[uint(0xF7, 1), uint(0xF1, o)].concat())].concat()))
+            .collect::<Vec<_>>()
+            .concat();
+        seg.extend(el(0x1C53_BB6B, &points));
+        [el(0x1A45_DFA3, &[uint(0x4286, 1), el(0x4282, b"webm")].concat()), el(0x1853_8067, &seg)].concat()
+    }
+
+    /// The recording's `video.webm` sits `OFFSET` after its origin.
+    const OFFSET: u64 = 500_000_000;
+
+    fn with_video(rig: &Rig, state: VideoState) -> String {
+        let (id, dir) = rig.make();
+        std::fs::write(dir.join("video.webm"), webm_bytes()).unwrap();
+        rig.rec
+            .store
+            .update("pixel", &id, |m| {
+                m.video = Some(Video {
+                    state,
+                    codec: "vp9".into(),
+                    file: (state == VideoState::Webm).then(|| "video.webm".into()),
+                    offset_ns: OFFSET,
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+        id
+    }
+
+    fn call(rig: &Rig, id: &str, out: &Path, extra: Value) -> Result<Value, String> {
+        let mut p = json!({"id": id, "format": "webm", "path": out.to_str().unwrap()});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        rig.call("recording_export", p)
+    }
+
+    fn out(rig: &Rig, name: &str) -> PathBuf {
+        rig.root.join(name)
+    }
+
+    #[test]
+    fn no_range_copies_the_file_byte_for_byte_and_says_the_video_is_not_redacted() {
+        let rig = Rig::new();
+        let id = with_video(&rig, VideoState::Webm);
+        let path = out(&rig, "all.webm");
+        // Needs no ffmpeg.
+        TEST_FFMPEG.with(|f| *f.borrow_mut() = Some(ffmpeg::Status::Missing { why: "none".into() }));
+        let answer = call(&rig, &id, &path, json!({})).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), webm_bytes());
+        assert_eq!((answer["copied"].as_bool(), answer["redacted"].as_bool()), (Some(true), Some(false)));
+        assert_eq!(answer["bytes"].as_u64(), Some(webm_bytes().len() as u64));
+        assert!(answer["warnings"][0].as_str().unwrap().starts_with("video_unredacted"), "{answer}");
+        // `reveal` changes nothing, and the answer still says so.
+        let again = call(&rig, &id, &out(&rig, "all2.webm"), json!({"reveal": true})).unwrap();
+        assert!(again["warnings"][0].as_str().unwrap().starts_with("video_unredacted"));
+        assert!(call(&rig, &id, &path, json!({"redact": false})).unwrap_err().contains("reveal"));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_recording_still_on_segments_answers_unsupported_with_its_state() {
+        let rig = Rig::new();
+        for (state, word) in [(VideoState::Segments, "segments"), (VideoState::Transcoding, "transcoding"), (VideoState::Failed, "failed")]
+        {
+            let id = with_video(&rig, state);
+            let path = out(&rig, "none.webm");
+            let e = call(&rig, &id, &path, json!({})).unwrap_err();
+            assert!(e.starts_with("unsupported: transcode pending") && e.contains(word), "{e}");
+            assert!(!path.exists());
+        }
+        let (bare, _) = rig.make();
+        assert!(call(&rig, &bare, &out(&rig, "x.webm"), json!({})).unwrap_err().contains("no video"));
+    }
+
+    #[test]
+    fn a_range_with_no_ffmpeg_is_refused_and_says_what_to_install() {
+        let rig = Rig::new();
+        let id = with_video(&rig, VideoState::Webm);
+        TEST_FFMPEG.with(|f| *f.borrow_mut() = Some(ffmpeg::Status::Missing { why: "ffmpeg isn't installed".into() }));
+        let path = out(&rig, "cut.webm");
+        let e = call(&rig, &id, &path, json!({"range": {"from_ns": 3_000_000_000u64}})).unwrap_err();
+        assert!(e.starts_with("unsupported: ") && e.contains("install ffmpeg"), "{e}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn ranges_outside_the_video_are_refused() {
+        let rig = Rig::new();
+        let id = with_video(&rig, VideoState::Webm);
+        let path = out(&rig, "late.webm");
+        // The video ends at 3.75 s of presentation time, 4.25 s on the recording clock.
+        let late = call(&rig, &id, &path, json!({"range": {"from_ns": 5_000_000_000u64}})).unwrap_err();
+        assert!(late.contains("after the video's last frame") && late.contains("4250000000"), "{late}");
+        // Before the first frame (0.5 s) and ending at 2.5 s, the cut would start at the Cue 2 s later.
+        let early = call(&rig, &id, &path, json!({"range": {"from_ns": 3_000_000_000u64, "to_ns": 2_600_000_000u64}})).unwrap_err();
+        assert!(early.contains("before it starts"), "{early}");
+        assert!(!path.exists());
+    }
+
+    /// An ffmpeg that records its arguments and copies the input it was given to the output.
+    #[cfg(unix)]
+    fn fake_ffmpeg(rig: &Rig, exit: i32) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (bin, log) = (rig.root.join("ffmpeg"), rig.root.join("ffmpeg.args"));
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\nprintf '%s\\n' \"$*\" >> '{}'\nif [ {exit} -ne 0 ]; then echo 'Invalid data' >&2; exit {exit}; fi\nprintf trimmed > \"$last\"\n",
+            log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (bin, log)
+    }
+
+    #[cfg(unix)]
+    fn use_ffmpeg(path: &Path) {
+        let report = ffmpeg::Report {
+            path: path.to_owned(),
+            origin: ffmpeg::Origin::Env,
+            version: "fake".into(),
+            video: true,
+            audio: Some("libopus"),
+        };
+        TEST_FFMPEG.with(|f| *f.borrow_mut() = Some(ffmpeg::Status::Found(report)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_range_is_a_stream_copy_from_the_cue_at_or_before_it_with_the_offset_applied_once() {
+        let rig = Rig::new();
+        let id = with_video(&rig, VideoState::Webm);
+        let (bin, log) = fake_ffmpeg(&rig, 0);
+        use_ffmpeg(&bin);
+        let path = out(&rig, "cut.webm");
+        // 3 s on the recording clock is 2.5 s of presentation time: the Cue at 2 s starts the copy.
+        let range = json!({"range": {"from_ns": 3_000_000_000u64, "to_ns": 4_000_000_000u64}});
+        let answer = call(&rig, &id, &path, range).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"trimmed");
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert!(args.contains("-ss 2.000000000 -to 3.500000000 -i "), "{args}");
+        assert!(args.contains("-c copy") && !args.contains("libvpx") && !args.contains("-c:v"), "{args}");
+        // The cut starts at the Cue, 2.5 s on the recording clock, and runs to the requested end.
+        assert_eq!(
+            (answer["start_ns"].as_u64(), answer["duration_ns"].as_u64(), answer["copied"].as_bool()),
+            (Some(2_500_000_000), Some(1_500_000_000), Some(false))
+        );
+        // A range starting on the Cue (2.5 s here) keeps the same start; one before the first frame starts at 0.
+        let on = call(&rig, &id, &out(&rig, "on.webm"), json!({"range": {"from_ns": 2_500_000_000u64}})).unwrap();
+        assert_eq!((on["start_ns"].as_u64(), on["duration_ns"].as_u64()), (Some(2_500_000_000), Some(1_750_000_000)));
+        let head = call(&rig, &id, &out(&rig, "head.webm"), json!({"range": {"to_ns": 1_500_000_000u64}})).unwrap();
+        assert_eq!((head["start_ns"].as_u64(), head["duration_ns"].as_u64()), (Some(500_000_000), Some(1_000_000_000)));
+        assert!(std::fs::read_to_string(&log).unwrap().lines().last().unwrap().contains("-ss 0.000000000 -to 1.000000000"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_ffmpeg_leaves_no_file_and_says_why() {
+        let rig = Rig::new();
+        let id = with_video(&rig, VideoState::Webm);
+        let (bin, _) = fake_ffmpeg(&rig, 3);
+        use_ffmpeg(&bin);
+        let path = out(&rig, "bad.webm");
+        let e = call(&rig, &id, &path, json!({"range": {"from_ns": 3_000_000_000u64}})).unwrap_err();
+        assert!(e.contains("ffmpeg failed") && e.contains("Invalid data"), "{e}");
+        let leftovers: Vec<_> = std::fs::read_dir(&rig.root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(!path.exists() && leftovers.is_empty(), "{leftovers:?}");
+    }
+}
