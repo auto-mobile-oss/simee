@@ -261,24 +261,37 @@ impl From<String> for Stop {
 /// Runs every pending job, one at a time, until none is left; `Ok(0)` when another process holds
 /// the host lock. Stops with the error when the host can't transcode at all (no ffmpeg).
 pub(crate) fn drain(store: &RecordingStore, env: &Env) -> Result<usize, String> {
-    let Some(_lock) = host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? else {
-        return Ok(0);
-    };
+    drain_with(store, env, &|| {})
+}
+
+/// The next recording waiting for a worker that no running take owns and `tried` doesn't hold.
+fn next_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Option<Manifest>, String> {
+    let next = store.list(None).map_err(|e| e.to_string())?.into_iter().find(|m| {
+        is_pending(m) && !tried.contains(&(m.device.id.clone(), m.id.clone())) && !crate::record::has_live_owner(store, &m.device.id, &m.id)
+    });
+    Ok(next)
+}
+
+/// [`drain`], calling `settled` once the last scan found nothing and the host lock is still held
+/// (the moment a take ending in another process loses its wakeup: its worker finds the lock taken).
+fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<usize, String> {
     let mut done = 0;
     let mut tried: Vec<(String, String)> = Vec::new();
     loop {
-        let next = store
-            .list(None)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .find(|m| is_pending(m) && !tried.contains(&(m.device.id.clone(), m.id.clone())));
-        let Some(m) = next else { return Ok(done) };
-        tried.push((m.device.id.clone(), m.id.clone()));
-        if crate::record::has_live_owner(store, &m.device.id, &m.id) {
-            continue;
+        let Some(_lock) = host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? else {
+            return Ok(done);
+        };
+        while let Some(m) = next_pending(store, &tried)? {
+            tried.push((m.device.id.clone(), m.id.clone()));
+            run_job(store, env, &m.device.id, &m.id)?;
+            done += 1;
         }
-        run_job(store, env, &m.device.id, &m.id)?;
-        done += 1;
+        settled();
+        drop(_lock);
+        // A worker that came while we held the lock went away empty-handed: look once more now it is free.
+        if next_pending(store, &tried)?.is_none() {
+            return Ok(done);
+        }
     }
 }
 

@@ -136,15 +136,20 @@ pub(super) fn acquire(store: &RecordingStore, device: &str) -> io::Result<Role> 
 /// file with no holder is a dead owner's, and ignored.
 pub(super) fn find(store: &RecordingStore, device: &str) -> Option<Info> {
     let dir = store.device_dir(device).ok()?;
-    let info = read_info(&dir)?;
     let lock = private_file().write(true).open(dir.join(LOCK)).ok()?;
-    match lock.try_lock_shared() {
-        Err(std::fs::TryLockError::WouldBlock) => Some(info),
-        _ => None,
+    if !matches!(lock.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)) {
+        return None;
     }
+    // Read after the lock is seen held: a new owner replaces its predecessor's file just after
+    // taking the lock, and a file read before that is the dead one's.
+    read_info(&dir).filter(|i| crate::inspect::alive(i.pid))
 }
 
-/// Sends `method` to the owner on `info`'s socket; its result, or its error as it said it.
+/// What the owner answers to `identity`: its build.
+pub(super) const IDENTITY: &str = "identity";
+
+/// Sends `method` to the owner on `info`'s socket; its result, or its error as it said it. The
+/// owner must be this build: the two sides share a protocol only within one.
 pub(super) fn call(info: &Info, method: &str, params: &Value) -> Result<Value, String> {
     #[cfg(not(unix))]
     {
@@ -164,7 +169,17 @@ fn call_unix(info: &Info, method: &str, params: &Value) -> Result<Value, String>
     // The owner may still be binding; a dead one's socket refuses at once.
     for _ in 0..25 {
         match crate::Client::connect(&info.socket) {
-            Ok(mut client) => return client.call(method, params),
+            Ok(mut client) => {
+                let ours = crate::forward::build();
+                let theirs = client.call(IDENTITY, &Value::Null)?;
+                if theirs["build"] != ours.as_str() {
+                    return Err(format!(
+                        "the recorder owner (pid {}) is build {}, not this process's {ours}: stop it (its recordings finish first) or use the same build",
+                        info.pid, theirs["build"]
+                    ));
+                }
+                return client.call(method, params);
+            }
             Err(e) => last = e.to_string(),
         }
         std::thread::sleep(Duration::from_millis(20));
