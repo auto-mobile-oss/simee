@@ -254,3 +254,21 @@ On an API 34 `google_apis` arm64 phone (1080x2400@420), and then the same on API
 9. `ANDROID_EMU_VK_ICD=lavapipe emu -avd <api34> -verbose ...`: expect
    `ANDROID_EMU_VK_ICD=lavapipe overridden: gfxstream gets kosmickrisp` and
    `VK_LOADER_DEBUG=driver` showing `libvulkan_kosmickrisp.dylib`.
+
+## 2026-12-01: API 34 phones go to the GLES encoder (#1290)
+
+On main `d5a1a6f3` (M3 Max, macOS 26.6.2) a fresh API 34 `google_apis` phone boots with its
+launcher resumed and SurfaceFlinger on, but every capture is black: the guest `screencap` is all
+zero bytes (3,682-byte PNG at 720x1280, 10,195 at 1080x2400), with 111 to 346 #412 errors per
+boot. It is not a regression: builds from before #1278 (`78d7683a`), before #1215 (`ff31427b`),
+#532 (`b8f64080`) and before #149 (`4899300a`, 2026-11-26) draw the same black screen on the
+same AVD. Nor is it the host driver: KosmicKrisp (`ANDROID_EMU_VK_ICD=kosmickrisp`), lavapipe
+(`-gpu lavapipe`, which compiles the pipeline) and a renderer with GL (`EMU_RENDERER_GL=1`) are
+all black, and so is the phone with google-xr's ANGLE keys (`skiagl`, `exposeN*` off). The
+image's ANGLE (2.1.24303, a 2024 build) is the difference: google-xr 34 (a 2026 build, which
+asks for `GuestAngle`) draws on main with 0 #412 errors. With `EMU_GUEST_EGL=emulation` the
+phone draws its launcher (boot completed in 15.8 s, against 9 to 10 s on ANGLE, no ANR).
+
+So `default_egl` gives API 34 images without `GuestAngle` the GLES encoder, as stock runs them:
+the phone, and TV and Automotive 34 (not checked on a device; their images don't ask for
+`GuestAngle` either). google-xr 34 stays on ANGLE. `EMU_GUEST_EGL=angle` restores ANGLE.
