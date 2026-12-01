@@ -1370,8 +1370,9 @@ const ANGLE_UI_KEYS: [&str; 4] = [
 /// - with `GuestAngle` alone, HWUI stays Skia GL (`skiagl`) and RenderEngine is the image's;
 /// - with either, ANGLE hides its non-conformant `exposeN*` extensions.
 ///
-/// Images with neither (API 34 and 35 phones, Automotive) keep their own choice: emu runs them
-/// on ANGLE where stock wouldn't, and stock gives them no `GuestAngle` keys to copy. The GLES
+/// Images with neither keep their own choice: API 35 phones and Automotive run on ANGLE where
+/// stock wouldn't, and stock gives them no `GuestAngle` keys to copy (API 34 images without
+/// `GuestAngle` take the GLES encoder by default, #1290). The GLES
 /// encoder (`EMU_GUEST_EGL=emulation`) gets none, as stock without `GuestAngle`.
 fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
     let mut out = vec![("androidboot.hardwareegl", egl.to_string())];
@@ -1618,9 +1619,9 @@ mod tests {
             let avd = s.env.load(name).expect("load");
             host_gpu_icd(&avd, default_egl(avd.api_level(), AngleImage::of(&avd)), kosmickrisp, asked)
         };
-        // API 30 to 33: the GLES encoder. API 34 and 35: Skia GL on the guest's ANGLE, whose
-        // pipelines MoltenVK can't compile (#412); KosmicKrisp draws API 35 but leaves API 34's
-        // screen blank (#495), so API 34 stays on MoltenVK. API 36: Skia on Vulkan (skiavk).
+        // API 30 to 34 (an API 34 image without `GuestAngle`, #1290): the GLES encoder. API 35:
+        // Skia GL on the guest's ANGLE, whose pipelines MoltenVK can't compile (#412), so it takes
+        // KosmicKrisp. API 36: Skia on Vulkan (skiavk).
         let want = [("r", 30, MoltenVk), ("t", 33, MoltenVk), ("u", 34, MoltenVk), ("v", 35, KosmicKrisp), ("w", 36, MoltenVk)];
         let wrong: Vec<String> = want
             .iter()
