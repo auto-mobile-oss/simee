@@ -54,7 +54,7 @@ pub struct LogPrefs {
 pub struct LogView {
     pub find: TextEdit,
     pub prefs: LogPrefs,
-    /// The window's settings were read into `prefs` ([`crate::sync_logs`]).
+    /// The window's settings were read into `prefs` ([`sync_main`]).
     pub loaded: bool,
     index: RefCell<Option<(u64, Rc<Index>)>>,
     marks: RefCell<Option<(u64, Rc<Marks>)>>,
