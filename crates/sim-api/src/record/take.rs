@@ -16,7 +16,7 @@ use sim_core::clock::{ClockMap, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_core::recording::events::Event;
 use sim_core::recording::feed::gap_warning;
 use sim_core::recording::track::{DiskSink, TrackSink, append_row};
-use sim_core::recording::{EventsTrack, NetworkTrack, RecordingStore, State, Transcode, Video, VideoState};
+use sim_core::recording::{EventsTrack, NetworkTrack, PerfTrack, RecordingStore, State, Transcode, Video, VideoState};
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 
@@ -112,6 +112,8 @@ pub(super) struct Take {
     events: Mutex<DiskSink>,
     /// `network/flows.jsonl`, opened by the first flow fed.
     network: Mutex<Option<(DiskSink, bool)>>,
+    /// `perf/samples.jsonl` (#1045), opened by the first sample fed, with the metrics seen.
+    perf: Mutex<Option<(DiskSink, Vec<String>)>>,
     /// Set under the track locks when [`Take::finish`] closes the files: a line fed after it is dropped.
     finished: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -181,6 +183,7 @@ impl Take {
             progress: Mutex::default(),
             events: Mutex::new(setup.events),
             network: Mutex::default(),
+            perf: Mutex::default(),
             finished: AtomicBool::new(false),
             worker: Mutex::default(),
         }
@@ -285,7 +288,8 @@ impl Take {
         match track {
             "events" => {}
             "network" => return self.feed_flow(mono_ns, body),
-            _ => return Err(format!("track `{track}` isn't fed to recordings: `events` and `network` are")),
+            "perf" => return self.feed_perf(mono_ns, body),
+            _ => return Err(format!("track `{track}` isn't fed to recordings: `events`, `network` and `perf` are")),
         }
         let t = i64::try_from(mono_ns.saturating_sub(self.origin_mono_ns)).unwrap_or(i64::MAX);
         let line = splice(&format!("{{\"t\":{t}"), body)?;
@@ -298,6 +302,36 @@ impl Take {
             Some(e) => Err(format!("events.jsonl: {e}")),
             None => Ok(()),
         }
+    }
+
+    /// Appends one perf sample (`{"m", "v"}`) to `perf/samples.jsonl` at the recording's time for
+    /// `mono_ns`; one from before the recording began isn't the recording's. The manifest names the
+    /// track when it appears and each metric when it first does.
+    fn feed_perf(&self, mono_ns: u64, body: &serde_json::Value) -> Result<(), String> {
+        let Some(t) = mono_ns.checked_sub(self.origin_mono_ns) else { return Ok(()) };
+        let t = i64::try_from(t).unwrap_or(i64::MAX);
+        let metric = body.get("m").and_then(|m| m.as_str()).ok_or("a perf sample has an `m` (its metric)")?.to_owned();
+        let line = splice(&format!("{{\"t\":{t}"), body)?;
+        let mut guard = self.perf.lock().unwrap_or_else(|p| p.into_inner());
+        if self.finished.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if guard.is_none() {
+            let sink = DiskSink::open(&self.dir.join(super::perf_window::FILE)).map_err(|e| format!("perf/samples.jsonl: {e}"))?;
+            *guard = Some((sink, Vec::new()));
+        }
+        let (sink, seen) = guard.as_mut().ok_or("no perf sink")?;
+        sink.append(t, line.as_bytes());
+        if let Some(e) = sink.error() {
+            return Err(format!("perf/samples.jsonl: {e}"));
+        }
+        if !seen.contains(&metric) {
+            seen.push(metric);
+            let metrics = seen.clone();
+            // The guard stays through the manifest write: `finish` can't close the track between them.
+            self.update(|m| m.tracks.perf = Some(PerfTrack { file: super::perf_window::FILE.into(), metrics }))?;
+        }
+        Ok(())
     }
 
     /// Appends a completed flow to `network/flows.jsonl`: it started at `mono_ns` and ran for
@@ -349,6 +383,21 @@ impl Take {
             })?;
         }
         Ok(())
+    }
+
+    /// Fills the gaps of `perf/samples.jsonl` from the perf store over the recording's wall-clock
+    /// span ending at `unix_ns`: the track's manifest entry, when there is one.
+    fn close_perf(&self, map: &ClockMap, unix_ns: u64) -> Option<PerfTrack> {
+        let from = map.snapshots.first()?.unix_ns / 1_000_000;
+        let window = (i64::try_from(from).ok()?, i64::try_from(unix_ns / 1_000_000 + 1).ok()?);
+        let store = sim_core::perf::store::Store::new(self.store.root().parent()?);
+        match super::perf_window::close(&self.dir, &self.device, &store, map, self.origin_mono_ns, window) {
+            Ok(track) => track,
+            Err(e) => {
+                self.warn(format!("error: {e}"));
+                None
+            }
+        }
     }
 
     fn update(&self, change: impl FnOnce(&mut sim_core::recording::Manifest)) -> Result<(), String> {
@@ -582,11 +631,16 @@ impl Take {
         if let Some(why) = flows.as_ref().and_then(|f| f.1.clone()) {
             self.warn(format!("error: network/flows.jsonl: {why}"));
         }
+        // The sink is closed before the window is read back and filled.
+        let closing = self.perf.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some((mut sink, _)) = closing {
+            sink.flush();
+        }
         let (mono, unix) = ((self.mono)(), (self.wall)());
-        let snapshots = {
+        let (snapshots, perf) = {
             let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
             map.add_snapshot(Snapshot { mono_ns: mono, unix_ns: unix });
-            map.snapshots.clone()
+            (map.snapshots.clone(), self.close_perf(&map, unix))
         };
         let (warnings, bytes, markers, flows_dropped) = {
             let p = self.progress();
@@ -612,6 +666,9 @@ impl Take {
                 track.dropped = flows_dropped;
             }
             m.clock.snapshots = snapshots;
+            if let Some(track) = perf {
+                m.tracks.perf = Some(track);
+            }
             for w in warnings {
                 if !m.warnings.contains(&w) {
                     m.warnings.push(w);

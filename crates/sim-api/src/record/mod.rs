@@ -18,6 +18,9 @@
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
 
 pub(crate) mod events;
+mod attach;
+#[cfg(test)]
+mod attach_tests;
 mod export;
 #[cfg(test)]
 mod export_plan_tests;
@@ -29,6 +32,7 @@ mod frame;
 #[cfg(any(feature = "inspect", test))]
 pub(crate) mod network;
 mod owner;
+mod perf_window;
 mod read;
 #[cfg(test)]
 mod read_tests;
@@ -66,7 +70,7 @@ use owner::{Guard, OwnerCache, Role, Server};
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
-pub(crate) const METHODS: [&str; 12] = [
+pub(crate) const METHODS: [&str; 13] = [
     "record_start",
     "record_stop",
     "record_status",
@@ -77,6 +81,7 @@ pub(crate) const METHODS: [&str; 12] = [
     "recording",
     "recording_events",
     "recording_frame",
+    "recording_attach",
     "recording_export",
     "recording_delete",
 ];
@@ -107,6 +112,7 @@ pub(crate) fn stop_all() {
 }
 
 pub use events::{as_source, note_input};
+pub(crate) use attach::auto_attach;
 pub(crate) use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
 
 /// Hands a line this process saw (an event, a flow) to whoever records `device`: this process's
@@ -196,6 +202,7 @@ fn global() -> Result<&'static Arc<Recorders>, String> {
             Arc::new(|p, screen| crate::stream::lookup(&mut Session::default(), p, screen)),
             Limits::from_var(std::env::var(queue::QUOTA_VAR).ok().as_deref()),
         );
+        perf_window::spawn(Arc::downgrade(&recorders));
         let reaper = recorders.clone();
         // Without it a lapsed lease is still seen by the next record call, but nothing else would end the take.
         let _ = std::thread::Builder::new().name("simee-record-leases".into()).spawn(move || {
@@ -329,8 +336,8 @@ struct Owned {
 const DRAIN: Duration = Duration::from_secs(2);
 
 /// The tracks other processes (and this one's taps) feed to a recording: input and device events,
-/// and the capture proxy's flows.
-const FED_TRACKS: [&str; 2] = ["events", "network"];
+/// the capture proxy's flows and the perf window's samples (#1045).
+const FED_TRACKS: [&str; 3] = ["events", "network", "perf"];
 
 /// What became of a line [`Recorders::feed`] was given.
 #[derive(Debug, PartialEq, Eq)]
@@ -542,6 +549,7 @@ impl Recorders {
             "recording" => self.recording(p),
             "recording_events" => self.events(p),
             "recording_frame" => self.frame(p),
+            "recording_attach" => self.attach(p),
             "recording_export" => self.export(p),
             "recording_delete" => self.delete(need_id(p)?),
             other => Err(format!("unknown record method `{other}`")),
@@ -990,7 +998,7 @@ impl Recorders {
     /// lines were lost on the way: each recording says `gap:<track>`.
     fn feed_local(&self, device: &str, track: &str, mono_ns: u64, body: &Value, dropped: u64) -> Result<usize, String> {
         if !FED_TRACKS.contains(&track) {
-            return Err(format!("track `{track}` isn't fed to recordings: `events` and `network` are"));
+            return Err(format!("track `{track}` isn't fed to recordings: `events`, `network` and `perf` are"));
         }
         let takes: Vec<Arc<Take>> = self.takes().values().filter(|t| t.device == device).cloned().collect();
         for take in &takes {

@@ -356,7 +356,9 @@ pub(crate) fn keep_ui_updates(
                 "top": top, "trace_file": trace_file,
             }),
         };
-        store.commit_artifact(manifest, &bytes).map(|m| m.id).map_err(err)
+        let m = store.commit_artifact(manifest, &bytes).map_err(err)?;
+        crate::record::auto_attach(store.root(), &m);
+        Ok(m.id)
     });
     match kept {
         Ok(id) => result["record"] = json!(id),
@@ -513,6 +515,9 @@ fn record_breach(
         f.write_all(&body)
     });
     let committed = written.map_err(err).and_then(|()| store.commit_record(manifest).map_err(err));
+    if let Ok(m) = &committed {
+        crate::record::auto_attach(store.root(), m);
+    }
     if committed.is_err() {
         // Nothing was committed, so the store doesn't list this directory: it goes.
         let _ = std::fs::remove_dir_all(&dir);
