@@ -43,6 +43,8 @@ pub fn scope(pane: PaneId) -> Scope {
         // The host's SDKs: Android system images, emulator and platform-tools, their updates and
         // the cleanup of images no device uses. Xcode runtimes and Apple setup join it (#864, #1357).
         PaneId::Tooling => Scope::Host,
+        // Every recording on the host, with no device named (#1065).
+        PaneId::Recordings => Scope::Host,
     }
 }
 
@@ -90,6 +92,7 @@ pub fn page(s: &State, pane: PaneId, leading: f32, t: Theme) -> El {
 pub fn page_help(pane: PaneId) -> &'static str {
     match pane {
         PaneId::Tooling => "The host's SDKs: Android images, emulator, updates and cleanup",
+        PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
         _ => "",
     }
 }
@@ -145,8 +148,11 @@ mod tests {
         let panes = inspector_panes();
         assert!(!panes.contains(&PaneId::Tooling));
         assert_eq!(panes.len() + pages().len(), PaneId::ALL.len());
-        assert_eq!(pages(), [PaneId::Tooling]);
+        assert!(!panes.contains(&PaneId::Recordings));
+        assert_eq!(pages().len(), 2);
+        assert!(pages().contains(&PaneId::Tooling) && pages().contains(&PaneId::Recordings));
         assert_eq!(scope(PaneId::Tooling), Scope::Host);
+        assert_eq!(scope(PaneId::Recordings), Scope::Host);
     }
 
     #[test]
