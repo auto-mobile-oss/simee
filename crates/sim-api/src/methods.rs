@@ -505,16 +505,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_export",
-        "id, format(har|perfetto), path, range?, redact?, reveal?",
+        "id, format(har|perfetto|automobile_plan), path, range?, redact?, reveal?",
         "Write a recording out as a file at path (replacing what is there; readable by its owner only), never changing the recording. `har` is the recording's \
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
          flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; attachments and the \
-         video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
+         video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. \
+         `automobile_plan` is the input events (tap, swipe, type, key, button) as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton; \
+         iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, \
+         so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
          and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
-         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows)",
+         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped)",
     ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (

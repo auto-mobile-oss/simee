@@ -3,8 +3,8 @@
 //!
 //! [`FORMATS`] is the registry: a format is a name and the function that writes it. `har` is the
 //! recording's network flows as HAR 1.2 ([`sim_core::recording::har`]); `perfetto` (#1068) is the
-//! whole timeline as a Perfetto trace ([`sim_core::recording::perfetto_export`]); the other formats
-//! the design lists (`bundle`, `webm`, `automobile_plan`) are issues of their own that add a row.
+//! whole timeline as a Perfetto trace ([`sim_core::recording::perfetto_export`]); `automobile_plan` (#1070) is the input events as an AutoMobile plan ([`sim_core::recording::plan_export`]); the other formats
+//! the design lists (`bundle`, `webm`) are issues of their own that add a row.
 //!
 //! Rows leave redacted unless `reveal`, by the rules `recording_events` applies to a flow
 //! (credential headers and secret query values `[redacted]`, [`super::read::redact_flow_row`]).
@@ -18,6 +18,7 @@ use sim_core::recording::Manifest;
 use sim_core::recording::events::{Event, Flow, LogLine, Sample};
 use sim_core::recording::har;
 use sim_core::recording::perfetto_export::{self, Input, Range, Segment};
+use sim_core::recording::plan_export;
 use sim_core::recording::track::TrackReader;
 use sim_core::redact;
 
@@ -65,7 +66,7 @@ fn max_rows() -> usize {
 }
 
 /// The formats `recording_export` writes, by `format` name.
-const FORMATS: &[(&str, Writer)] = &[("har", write_har), ("perfetto", write_perfetto)];
+const FORMATS: &[(&str, Writer)] = &[("har", write_har), ("perfetto", write_perfetto), ("automobile_plan", write_automobile_plan)];
 
 fn known() -> String {
     FORMATS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
@@ -278,4 +279,35 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
     let bytes = crate::inspect::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range))?;
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
+}
+
+/// `automobile_plan` (#1070): the input events as an AutoMobile plan ([`sim_core::recording::plan_export`]).
+fn write_automobile_plan(job: &Job<'_>) -> Result<Report, String> {
+    let redacted = !job.reveal;
+    let at = overlapping(job.range);
+    let (events, cut) = typed_rows::<Event>(
+        &job.dir.join("events.jsonl"),
+        |v| v["track"] == "input" && at(v),
+        |v| if redacted { redact::redact_event_row(v) } else { v.clone() },
+    )?;
+    let m = job.manifest;
+    let opts = plan_export::Options {
+        name: m.id.clone(),
+        platform: m.device.platform,
+        scale: m.device.screen.as_ref().map_or(1.0, |s| s.scale),
+        redacted,
+    };
+    let plan = plan_export::build(&events, &opts)?;
+    let mut warnings = Vec::new();
+    if cut {
+        warnings.push(format!("truncated:events: only the first {} rows of the range are in the file", max_rows()));
+    }
+    if plan.withheld > 0 {
+        warnings.push(format!(
+            "redacted_text: {} step(s) carry a placeholder and don't run as is; export with `reveal` for the content",
+            plan.withheld
+        ));
+    }
+    let bytes = crate::inspect::write_bytes_owner_only(job.out, plan.yaml.as_bytes())?;
+    Ok(Report { bytes, warnings, extra: json!({"steps": plan.steps, "skipped": plan.skipped}) })
 }
