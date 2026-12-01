@@ -209,7 +209,7 @@ simee call fold '{"device":"Fold","posture":"half-opened"}'
 simee call ca_debug '{"device":"booted","option":"blended-layers","on":true}'
 ```
 
-The desktop window serves the same API on `$TMPDIR/simee-desktop.sock`. Full reference:
+The desktop window serves the same API on `$TMPDIR/simee-desktop.sock` (`/tmp/simee-desktop-<hash>.sock` when that path is too long for a socket). Full reference:
 [docs/api.md](api.md).
 
 ## MCP server

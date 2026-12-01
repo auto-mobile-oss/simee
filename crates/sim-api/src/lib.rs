@@ -153,9 +153,29 @@ pub fn default_socket() -> PathBuf {
     std::env::temp_dir().join("simee.sock")
 }
 
-/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`.
+/// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`, or on a host where that
+/// is too long for a Unix socket (#1206) `/tmp/simee-desktop-<hash of $TMPDIR>.sock`, so every
+/// process with the same `$TMPDIR` still agrees on it.
 pub fn desktop_socket() -> PathBuf {
-    std::env::temp_dir().join("simee-desktop.sock")
+    fit_socket(&std::env::temp_dir(), "simee-desktop", Path::new("/tmp"))
+}
+
+/// `dir/<name>.sock`, or when that is over the socket path limit `short_dir/<name>-<hash>.sock`,
+/// the hash (FNV-1a, stable across releases) of `dir` so different directories keep different
+/// sockets. Windows pipes have no such limit.
+fn fit_socket(dir: &Path, name: &str, short_dir: &Path) -> PathBuf {
+    let path = dir.join(format!("{name}.sock"));
+    #[cfg(unix)]
+    if transport::check_socket_path(&path).is_err() {
+        let hash = dir
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+        return short_dir.join(format!("{name}-{hash:08x}.sock"));
+    }
+    let _ = short_dir;
+    path
 }
 
 /// What [`no_server_error`] starts with.
@@ -701,6 +721,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_state_dir_gets_a_short_desktop_socket_keyed_by_the_dir() {
+        let long = Path::new(
+            "/var/folders/zz/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/T/a-very-long-sandbox-name/more/and/more/and/more/and/more",
+        );
+        let short = fit_socket(long, "simee-desktop", Path::new("/tmp"));
+        assert!(transport::check_socket_path(&short).is_ok(), "{}", short.display());
+        assert!(short.starts_with("/tmp"), "{}", short.display());
+        assert_eq!(short, fit_socket(long, "simee-desktop", Path::new("/tmp")), "every process agrees");
+        let other = fit_socket(&long.join("x"), "simee-desktop", Path::new("/tmp"));
+        assert_ne!(short, other, "another dir, another socket");
+        // Neighbour: a path that fits is left alone.
+        assert_eq!(fit_socket(Path::new("/tmp/t"), "simee-desktop", Path::new("/tmp")), Path::new("/tmp/t/simee-desktop.sock"));
+    }
 
     #[test]
     fn help_and_errors_need_no_device() {
