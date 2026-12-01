@@ -99,6 +99,8 @@ jobs:
           - {target: x86_64-apple-darwin, os: macos-15-intel}
           - {target: x86_64-unknown-linux-gnu, os: ubuntu-latest}
           - {target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm}
+          # Android devices only on Windows (docs/development.md "Windows"); Scoop installs this zip.
+          - {target: x86_64-pc-windows-msvc, os: windows-latest}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -115,6 +117,7 @@ jobs:
           codesign --sign - --force --entitlements scripts/hypervisor.entitlements "target/$TARGET/dist/emu"
           codesign --display --entitlements - "target/$TARGET/dist/emu"
       - name: Package
+        if: runner.os != 'Windows'
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
@@ -131,6 +134,23 @@ jobs:
           cd dist
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          rm -r "$name"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          name="simee-v$VERSION-$TARGET"
+          mkdir -p "dist/$name/emulator"
+          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          cp "target/$TARGET/dist/simee.exe" "target/$TARGET/dist/emu.exe" "dist/$name/"
+          # simee starts emu as emulator/emu, as on the other targets; a zip has no hard links.
+          cp "target/$TARGET/dist/emu.exe" "dist/$name/emulator/emu.exe"
+          cd dist
+          7z a -tzip "$name.zip" "$name" > /dev/null
+          sha256sum "$name.zip" > "$name.zip.sha256"
           rm -r "$name"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -151,7 +171,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - run: cargo package --locked --workspace
+      # Members with publish = false (simee-whep-tests, xtask) are never packaged.
+      - run: cargo package --locked --workspace --exclude simee-whep-tests --exclude xtask
 
   # crates.io trusted publishing (OIDC): each crate's trusted publisher on crates.io is
   # repository kaeawc/simee, workflow release.yml, environment crates-io.
