@@ -17,7 +17,8 @@ use sim_core::platform::Platform;
 use crate::{Input, State};
 
 /// What Look around says it does on the status line.
-pub const LOOK_HELP: &str = "Look around: drag to turn, W A S D to walk, E and Q to rise and sink, the arrows to turn, Esc to stop";
+pub const LOOK_HELP: &str = "Look around: drag to turn, W A S D to walk, E and Q to rise and sink, the arrows to turn \
+                             (those keys don't type while it's on), Esc to stop";
 
 /// The selected device when it is a running Vision Pro.
 fn target(s: &State) -> Option<&str> {
@@ -38,8 +39,12 @@ pub fn wants_hover(s: &State) -> bool {
 
 /// The toolbar's Look around: on, or off again.
 pub fn toggle(s: &mut State) {
-    s.look_around = !s.look_around && applies(s);
     s.look_drag = None;
+    if !s.look_around && !applies(s) {
+        s.status = Some("Look around needs the Vision Pro running: boot it first".into());
+        return;
+    }
+    s.look_around = !s.look_around;
     s.status = Some(if s.look_around { LOOK_HELP.into() } else { "Look around off: a click pinches".into() });
 }
 
@@ -122,13 +127,16 @@ pub fn flush(s: &mut State) -> bool {
     if s.bezel.busy() {
         return s.gaze.is_some() || !s.head.is_empty();
     }
-    if let Some(step) = s.head.take() {
-        if step.turns() {
-            send(s, json!({"action": "look", "yaw": step.yaw, "pitch": step.pitch}));
-        }
-        if step.moves() {
-            let [dx, dy, dz] = step.by;
-            send(s, json!({"action": "move", "dx": dx, "dy": dy, "dz": dz}));
+    let steps = s.head.take();
+    if !steps.is_empty() {
+        // In the order they were made: each is a turn alone or a move alone.
+        for step in steps {
+            if step.turns() {
+                send(s, json!({"action": "look", "yaw": step.yaw, "pitch": step.pitch}));
+            } else {
+                let [dx, dy, dz] = step.by;
+                send(s, json!({"action": "move", "dx": dx, "dy": dy, "dz": dz}));
+            }
         }
         return s.gaze.is_some();
     }

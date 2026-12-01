@@ -2582,6 +2582,22 @@ mod tests {
         vision_nav::recenter(s);
         assert!(s.head.is_empty(), "a recenter drops the steps waiting");
         assert_eq!(nav_calls(&rt, 4)[3]["action"], "recenter");
+
+        // W then a drag, made while the line was busy: the walk goes out before the turn.
+        let s = &mut rt.state;
+        vision_nav::toggle(s);
+        assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("w".into()))));
+        assert!(vision_nav::input(s, &Input::Down(0.0, 0.0)));
+        assert!(vision_nav::input(s, &Input::Up(683.0, 0.0)));
+        vision_nav::flush(s);
+        let calls = nav_calls(&rt, 6);
+        assert_eq!((calls[4]["action"].as_str(), calls[5]["action"].as_str()), (Some("move"), Some("look")), "{calls:?}");
+
+        // Off a running Vision Pro, Look around says why it doesn't start.
+        let mut phone = polled_runtime(demo);
+        vision_nav::toggle(&mut phone.state);
+        assert!(!phone.state.look_around);
+        assert!(phone.state.status.as_deref().is_some_and(|m| m.contains("needs the Vision Pro running")), "{:?}", phone.state.status);
     }
 
     #[test]
