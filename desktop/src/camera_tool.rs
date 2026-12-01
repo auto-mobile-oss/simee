@@ -912,13 +912,22 @@ fn preview(s: &Env, id: Option<&str>, w: f32, h: f32, t: Theme) -> El {
     b
 }
 
-/// The drag hint: which camera a drop links (the selected target; `Both` links the two).
-fn drag_hint(target: Facing) -> String {
-    let camera = match target {
-        Facing::Both => "both cameras".to_owned(),
-        f => format!("its {} camera", f.id()),
-    };
-    format!("Drag a source onto the device to link {camera}, or drop an image or a movie file there.")
+/// What a drop links, for the selected target (`Both` links the two).
+fn drop_target(target: Facing) -> &'static str {
+    match target {
+        Facing::Back => "its back camera",
+        Facing::Front => "its front camera",
+        Facing::Both => "both cameras",
+    }
+}
+
+/// The drag hint: which camera a drop links.
+fn drag_hint(target: Facing) -> &'static str {
+    match target {
+        Facing::Back => "Drag a source onto the device to link its back camera, or drop an image or a movie file there.",
+        Facing::Front => "Drag a source onto the device to link its front camera, or drop an image or a movie file there.",
+        Facing::Both => "Drag a source onto the device to link both cameras, or drop an image or a movie file there.",
+    }
 }
 
 /// The permission banner: what blocks the previews and the button that fixes it.
@@ -1031,7 +1040,7 @@ fn tile<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
     let (layout_id, drag_id, drag_name) = (id.clone(), id.clone(), name.clone());
     let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t)
         .key(thumb_key(&src.id))
-        .help(if S::DRAG { format!("{name}: drag onto the device to link its {} camera", m.target.id()) } else { name.clone() })
+        .help(if S::DRAG { format!("{name}: drag onto the device to link {}", drop_target(m.target)) } else { name.clone() })
         .on_layout(move |s: &mut S, r: [f32; 4]| s.camera().laid_out(&layout_id, r))
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_thumb_drag(s, &drag_id, &drag_name, d, tx));
     let mut caption = row()
@@ -1134,7 +1143,7 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
     c = c.child(heading(&format!("SOURCES ({})", m.sources.len()), t)).child(target_switch::<S>(s, t));
     c = c.child(
         text(if S::DRAG {
-            drag_hint(m.target)
+            drag_hint(m.target).to_owned()
         } else {
             "Press a source's name to link it, or drop an image or a movie file on the device.".to_owned()
         })
@@ -1812,13 +1821,20 @@ mod tests {
     /// The drag hint, the thumbnail's tooltip and a drop all name the selected target (#1435).
     #[test]
     fn the_drag_hint_follows_the_selected_facing() {
-        for (facing, words) in [(Facing::Back, "its back camera"), (Facing::Front, "its front camera"), (Facing::Both, "both cameras")] {
-            assert!(drag_hint(facing).contains(words), "{facing:?}");
-            let mut rt = runtime(scene);
-            press(&mut rt, &format!("camera-target-{}", facing.id()));
-            let hint = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("camera-hint")).and_then(|e| e.text);
-            let hint = hint.expect("the hint is on screen");
-            assert!(hint.contains(words), "{facing:?}: {hint}");
+        for scene in [scene as fn(&mut State), android_scene] {
+            for facing in Facing::ALL {
+                let words = drop_target(facing);
+                assert!(drag_hint(facing).contains(words), "{facing:?}");
+                let mut rt = runtime(scene);
+                press(&mut rt, &format!("camera-target-{}", facing.id()));
+                let all = rt.elements();
+                let text = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text.clone());
+                let hint = text("camera-hint").expect("the hint is on screen");
+                assert!(hint.contains(words), "{facing:?}: {hint}");
+                let tile = all.iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("camera-thumb:"))).expect("a thumbnail");
+                let tip = tile.help.clone().unwrap_or_default();
+                assert!(tip.ends_with(&format!("link {words}")), "{facing:?}: {tip}");
+            }
         }
     }
 
