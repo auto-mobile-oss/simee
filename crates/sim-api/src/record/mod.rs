@@ -1055,7 +1055,7 @@ fn need_id(p: &Value) -> Result<&str, String> {
 }
 
 /// Marks `dir` as written by this process, for tests of other modules.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn hold_live_for_test(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     take::hold_live(dir)
 }
