@@ -2,7 +2,9 @@
 //! runner "installs" things. Nothing is installed and no command runs.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use sim_core::apple_setup::{Tool, XcodeState};
 use sim_core::platform::AppleOs;
@@ -335,7 +337,7 @@ fn sleeper(trap_term: bool) -> std::process::Child {
     use sim_core::hostfs::CommandExt;
     let mut cmd = std::process::Command::new("/bin/sh");
     // The trapping shell says `ready` once its trap is set, so a test never races it under load.
-    cmd.arg("-c").arg(if trap_term { "trap '' TERM; echo ready; while :; do sleep 1; done" } else { "sleep 60" });
+    cmd.arg("-c").arg(if trap_term { "trap '' TERM; echo ready; while :; do sleep 1; done" } else { "exec sleep 60" });
     let mut child = cmd
         .process_group(0)
         .stdin(std::process::Stdio::null())
@@ -350,6 +352,17 @@ fn sleeper(trap_term: bool) -> std::process::Child {
     child
 }
 
+/// Waits for every member of `group` to be gone: an orphaned member (the trapping shell's `sleep`)
+/// is reaped by init in its own time, so a test polls rather than asserting at once.
+#[cfg(unix)]
+fn gone(group: i32) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while group_alive(group) {
+        assert!(std::time::Instant::now() < deadline, "process group {group} still has members");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_hard_exit_signals_the_steps_group_even_when_it_ignores_sigterm() {
@@ -359,7 +372,7 @@ fn a_hard_exit_signals_the_steps_group_even_when_it_ignores_sigterm() {
     signal_group(group, Duration::from_millis(200));
     let status = child.wait().expect("wait");
     assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(9), "SIGTERM was ignored, so SIGKILL ended it: {status}");
-    assert!(!group_alive(group));
+    gone(group);
     // No step, no group: nothing is signaled.
     signal_group(0, Duration::from_millis(10));
 }
@@ -382,8 +395,9 @@ fn a_run_lock_naming_a_live_group_refuses_the_next_run() {
     assert!(h.ran.borrow().is_empty(), "nothing ran");
     // The group is left alone: it is the user's to stop.
     assert!(group_alive(i32::try_from(group).expect("pid")));
-    child.kill().expect("kill");
+    signal_group(i32::try_from(group).expect("pid"), Duration::from_millis(200));
     child.wait().expect("reap");
+    gone(i32::try_from(group).expect("pid"));
     // A record of a dead group is stale: the run goes on, and leaves the file empty.
     assert_eq!(h.call("run", with_token(want(), &token)).expect("run")["complete"], true);
     assert_eq!(std::fs::read_to_string(&path).expect("read"), "");

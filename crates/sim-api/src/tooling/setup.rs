@@ -297,7 +297,15 @@ fn lock_run(state: &Path) -> Result<std::fs::File, String> {
         .truncate(false)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    match f.try_lock() {
+    // A lock just let go can still read as held for a moment: a child another thread forked holds
+    // a copy of the descriptor until it execs. Wait that out briefly before calling it a second run.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let mut taken = f.try_lock();
+    while matches!(taken, Err(std::fs::TryLockError::WouldBlock)) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        taken = f.try_lock();
+    }
+    match taken {
         Ok(()) => {
             #[cfg(unix)]
             if let Some((pid, group)) = recorded_group(&std::fs::read_to_string(&path).unwrap_or_default()).filter(|(_, g)| group_alive(*g))

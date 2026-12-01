@@ -23,7 +23,7 @@ paired with, and the `xcode-select` path. The plan is the exact commands, in ord
 | When | Command |
 | --- | --- |
 | Homebrew is missing and an Xcode is to be installed | `/usr/bin/curl -fsSL -o <state dir>/tooling/setup/homebrew-install.sh https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh`, then `NONINTERACTIVE=1 /bin/bash <state dir>/tooling/setup/homebrew-install.sh` (Homebrew's official installer, from the default branch of github.com/Homebrew/install: downloaded to a file first, so a failed download stops the run instead of running nothing) |
-| `xcodes` or `aria2` is missing and an Xcode is to be installed | `<brew prefix>/bin/brew install xcodes aria2` (only what is missing; homebrew/core only, never a third-party tap; `HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set). The prefix is the installed brew's (`/usr/local` for an Intel Homebrew on Apple silicon), else where the installer puts it on this Mac |
+| `xcodes` or `aria2` is missing and an Xcode is to be installed | `$PREFIX/bin/brew install xcodes aria2` (only what is missing; homebrew/core only, never a third-party tap; `HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set). `$PREFIX` is the installed brew's (`/usr/local` for an Intel Homebrew on Apple silicon), else where the installer puts it on this Mac |
 | `--xcode` names a release that isn't installed | `xcodes install 26.4 --directory /Applications --aria2 <aria2c> --experimental-unxip --no-superuser --no-color` |
 | The license isn't accepted | `sudo <Xcode>/Contents/Developer/usr/bin/xcodebuild -license accept` |
 | The first launch isn't done | `sudo <Xcode>/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch` |
