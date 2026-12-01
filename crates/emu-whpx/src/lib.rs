@@ -325,8 +325,10 @@ impl Vcpu {
 /// The way to stop a [`Vcpu`] that is inside the guest: [`Vcpu::run`] takes `&mut self`, so the
 /// thread that runs it holds the only reference, and a stop request needs a handle of its own.
 /// Take one with [`Vcpu::canceller`] before the vCPU moves to its thread, and give it to whoever
-/// stops the guest. It keeps the partition alive but not the vCPU: after the vCPU is dropped,
-/// [`Canceller::cancel`] fails with an `HRESULT`.
+/// stops the guest. It keeps the partition alive but not the vCPU, and names the vCPU by its
+/// index: after the vCPU is dropped, [`Canceller::cancel`] fails with an `HRESULT`, unless a new
+/// vCPU was made at the same index since, which it then cancels. Drop the canceller with the vCPU
+/// it was taken from.
 #[derive(Clone)]
 pub struct Canceller {
     partition: Arc<Partition>,
@@ -386,13 +388,15 @@ mod tests {
         }
         #[repr(align(4096))]
         struct Page([u8; 4096]);
-        let mut page = Box::new(Page([0xF4; 4096]));
+        // Leaked: the guest may read it until the partition is gone, and a failed assert below must
+        // not free it first.
+        let page = Box::leak(Box::new(Page([0xF4; 4096])));
         // The reset vector is at 0xFFFF_FFF0: `jmp $` there.
         page.0[0xFF0] = 0xEB;
         page.0[0xFF1] = 0xFE;
         let partition = Partition::new(1, ApicMode::None).expect("partition");
-        // SAFETY: the page is aligned, 4096 bytes and outlives the partition's use of it (it is
-        // unmapped below, before the box drops).
+        // SAFETY: the page is aligned, 4096 bytes and leaked, so it outlives the partition on every
+        // path, a panic included.
         unsafe { partition.map(page.0.as_ptr(), 0xFFFF_F000, 4096, Access::RWX).expect("map") };
         let mut vcpu = Vcpu::new(&partition, 0).expect("vcpu");
         let canceller = vcpu.canceller();
