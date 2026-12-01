@@ -383,7 +383,9 @@ the research answer is "no equivalent that is reliable", which is what #415 aske
 
 - Perfetto/heapprofd recording (profiles, flamegraphs): #167's trace method, with heapprofd as one
   of its data sources. Analysis stays in `ui.perfetto.dev` (protobuf, above).
-- Leak paths and leak-pattern knowledge (LeakCanary): not built (#700). Retained sizes and
+- Leak-pattern knowledge (LeakCanary's list of what an Activity or Fragment should not be held by)
+  and field names on a path's edges: not built (#700). The shortest path from a GC root to a chosen
+  object is (`path_to`: a breadth-first search over the same graph). Retained sizes and
   dominators are: two streaming passes over the hprof into a compact graph (`u32` node numbers, ids
   resolved by binary search over the sorted object ids), dominators by Cooper, Harvey and Kennedy's
   iterative algorithm, `Reference.referent` not followed (docs/api.md "Android memory tools").
