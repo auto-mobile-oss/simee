@@ -362,7 +362,7 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
 | Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA, the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
 | Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
-| Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front, which share one feed on iOS | back and front independently |
+| Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front independently | back and front independently |
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what
@@ -419,8 +419,8 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
 
 - **This device:** the back and front cameras, each with a preview of the source the device gets,
   its name, its state (`linked`, `saved`, `relinked`, `permission missing`, …, with the API's fix
-  in the tooltip) and an unlink button. An iOS device's two cameras read one feed, so linking
-  either links both; the pane says so.
+  in the tooltip) and an unlink button. Each camera links on its own on both platforms (#691);
+  under an AVD's cameras a note says an unlinked one is the AVD's own.
 - **Sources:** the host's cameras (virtual ones, such as OBS Virtual Camera, badged) and the
   synthetic kinds that need no argument (test card, QR code, text, solid colour), as thumbnails.
   A source's caption links it to the camera the "Link to" switch names (Back, Front or Both); the
