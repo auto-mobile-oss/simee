@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -72,6 +73,35 @@ mod adb {
         }
     }
 
+    /// A clock the test moves: nothing a stream's deadlines read passes unless the test says so.
+    #[derive(Clone)]
+    struct TestClock(Arc<(Instant, std::sync::Mutex<Duration>)>);
+
+    impl TestClock {
+        fn new() -> TestClock {
+            TestClock(Arc::new((Instant::now(), Default::default())))
+        }
+
+        fn reader(&self) -> Clock {
+            let me = self.clone();
+            Arc::new(move || me.now())
+        }
+
+        fn now(&self) -> Instant {
+            self.0.0 + *self.0.1.lock().expect("clock")
+        }
+
+        fn advance(&self, by: Duration) {
+            *self.0.1.lock().expect("clock") += by;
+        }
+    }
+
+    /// Waits until the stream's reader has put a line in its ring (its first line is an event, not
+    /// a duration `answer` may run out of under load).
+    fn first_line(tail: &SharedTail) {
+        wait_for("the first line", || !lock(tail).ring.lines.is_empty());
+    }
+
     const DAY: Duration = Duration::from_secs(86_400);
     const A: &str = "emulator-5554";
     const B: &str = "emulator-5556";
@@ -85,7 +115,7 @@ mod adb {
         let rig = AdbRig::new("logs-two");
         rig.fake.logcat(A, &["11-29 10:00:00.000   1   1 I a-boot: first"]);
         rig.fake.logcat(B, &["11-29 10:00:00.000   2   2 I b-boot: first", "11-29 10:00:01.000   2   2 W b-boot: second"]);
-        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60));
+        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
 
         assert_eq!(read(&mut streams, &rig, A, 1), ["11-29 10:00:00.000   1   1 I a-boot: first"], "the backlog, before any line is added");
         assert_eq!(read(&mut streams, &rig, B, 2).len(), 2);
@@ -114,7 +144,7 @@ mod adb {
     fn the_stream_asks_adb_for_info_and_up_with_a_backlog() {
         let rig = AdbRig::new("logs-args");
         rig.fake.logcat(A, &["11-29 10:00:00.000   1   1 I tag: line"]);
-        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60));
+        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
         read(&mut streams, &rig, A, 1);
         assert!(rig.fake.calls().contains(&"logcat -v threadtime -T 500 *:I".to_owned()), "{:?}", rig.fake.calls());
         streams.kept.values().for_each(|k| lock(&k.tail).end());
@@ -123,24 +153,30 @@ mod adb {
     #[test]
     fn a_stream_nobody_reads_stops_and_one_that_is_read_keeps_running() {
         let rig = AdbRig::new("logs-idle");
+        let clock = TestClock::new();
         rig.fake.logcat(A, &["11-29 10:00:00.000   1   1 I tag: one"]);
-        let mut streams = Streams::new(RING_BYTES, Duration::from_millis(300));
-        read(&mut streams, &rig, A, 1);
+        let mut streams = Streams::new(RING_BYTES, Duration::from_millis(300), clock.reader());
+        let (tail, _) = streams.acquire(A, 1, &AdbSource(rig.adb(A))).expect("started");
+        first_line(&tail);
         let pid = rig.fake.logcat_pid(A).expect("started");
 
         // Read more often than the idle period, for longer than it: still the same process.
         for _ in 0..12 {
-            sleep(Duration::from_millis(50));
+            clock.advance(Duration::from_millis(50));
             assert_eq!(read(&mut streams, &rig, A, 1).len(), 1);
         }
         assert!(alive(pid), "a stream that is read keeps running");
         assert_eq!(rig.fake.logcat_pid(A), Some(pid));
 
-        // Nobody reads: it stops by itself, its process gone.
+        // Nobody reads for longer than the idle period: it stops by itself, its process gone.
+        clock.advance(Duration::from_millis(400));
         wait_for("the idle stop", || !alive(pid));
         assert!(lock(&streams.kept[A].tail).ended);
 
         // The next read starts a fresh one, with the device's backlog.
+        let (fresh, started) = streams.acquire(A, 1, &AdbSource(rig.adb(A))).expect("restarted");
+        assert!(started, "a new stream");
+        first_line(&fresh);
         assert_eq!(read(&mut streams, &rig, A, 1).len(), 1);
         let again = rig.fake.logcat_pid(A).expect("restarted");
         assert_ne!(again, pid);
@@ -151,7 +187,7 @@ mod adb {
     fn a_device_that_boots_again_gets_a_new_stream_and_the_old_one_stops() {
         let rig = AdbRig::new("logs-boot");
         rig.fake.logcat(A, &["11-29 10:00:00.000   1   1 I tag: line"]);
-        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60));
+        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
         read(&mut streams, &rig, A, 100);
         let first = rig.fake.logcat_pid(A).expect("first");
         read(&mut streams, &rig, A, 100);
@@ -184,7 +220,7 @@ mod adb {
     #[test]
     fn a_stream_whose_thread_cant_start_leaves_no_process_behind() {
         for failing in ["simee-logcat", "simee-logcat-idle"] {
-            let streams = Streams::new(RING_BYTES, Duration::from_secs(60));
+            let streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
             let spawn = |name: &str, job: Box<dyn FnOnce() + Send>| {
                 if name == failing {
                     return Err(std::io::Error::other("no threads"));
@@ -204,7 +240,7 @@ mod adb {
     #[test]
     fn a_silent_stream_is_answered_by_the_caller_on_every_call_and_kept() {
         let rig = AdbRig::new("logs-silent");
-        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60));
+        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
         let source = AdbSource(rig.adb(A));
         // Two reads, as a window that polls makes: neither is an empty answer that blanks its view.
         for call in 1..=3 {
@@ -222,7 +258,8 @@ mod adb {
     #[test]
     fn a_stream_that_stays_silent_is_stopped_and_not_started_again_at_once() {
         let rig = AdbRig::new("logs-silent-stop");
-        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60));
+        let clock = TestClock::new();
+        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), clock.reader());
         streams.silent = Duration::from_millis(200);
         let source = AdbSource(rig.adb(A));
         let (tail, _) = streams.acquire(A, 1, &source).expect("started");
@@ -233,7 +270,8 @@ mod adb {
         let start = Instant::now();
         while alive(pid) {
             assert!(start.elapsed() < Duration::from_secs(5), "the silent adb logcat is stopped");
-            let _ = answer(&tail, false, A, DAY, 10);
+            clock.advance(Duration::from_millis(50));
+            let _ = answer(&tail, false, A, DAY, 10, &clock.reader());
             sleep(Duration::from_millis(20));
         }
         let started = || rig.fake.calls().iter().filter(|c| c.starts_with("logcat ")).count();
@@ -244,11 +282,15 @@ mod adb {
         // Neighbour: a stream that printed something isn't a silent one, however long it runs.
         let other = AdbRig::new("logs-silent-neighbour");
         other.fake.logcat(A, &["11-29 10:00:00.000   1   1 I tag: one"]);
-        let mut live = Streams::new(RING_BYTES, Duration::from_secs(60));
+        let live_clock = TestClock::new();
+        let mut live = Streams::new(RING_BYTES, Duration::from_secs(60), live_clock.reader());
         live.silent = Duration::from_millis(200);
         let source = AdbSource(other.adb(A));
+        let (tail, _) = live.acquire(A, 1, &source).expect("started");
+        first_line(&tail);
         assert_eq!(live.lines(A, 1, DAY, 10, &source).expect("lines").len(), 1);
-        sleep(Duration::from_millis(600));
+        live_clock.advance(Duration::from_millis(600));
+        sleep(Duration::from_millis(150));
         assert_eq!(live.lines(A, 1, DAY, 10, &source).expect("still running").len(), 1);
         live.kept.values().for_each(|k| lock(&k.tail).end());
     }
@@ -267,7 +309,7 @@ mod adb {
             pid_wait: Duration::ZERO,
             deadlines: sim_android::apps::Deadlines::default(),
         });
-        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60));
+        let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
         let e = streams.lines(A, 1, DAY, 10, &source).expect_err("ended");
         assert!(e.contains("ended"), "{e}");
         // Not retried at once, so a poll every two seconds doesn't spawn adb every two seconds.
