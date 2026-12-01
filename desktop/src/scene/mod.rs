@@ -445,7 +445,8 @@ pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
         .on_layout(|s: &mut State, r: [f32; 4]| s.view3d.view.slot = [r[2], r[3]])
         .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| on_drag(s, d, tx.mods(), tx.clock()))
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, tx: &mut Tx| {
-            if on_pointer(s, [p.x, p.y], p.pressing) {
+            // The loupe is drawn by the view, so a move it follows is not live-only.
+            if on_pointer(s, [p.x, p.y], p.pressing) && !crate::overlays::follows_pointer(s) {
                 tx.live_only();
             }
         })
@@ -535,8 +536,14 @@ fn send(s: &mut State, phase: Phase, at: [f32; 2]) {
         Target::Device => Some(s.screen_size()),
         Target::Companion => s.companion.as_ref().map(|c| c.size),
     };
-    // The ruler and the magnifier take the pointer from the device, here as in the flat view (#190).
-    if let Some(size) = size.filter(|_| !crate::overlays::takes_pointer(s)) {
+    // The ruler and the magnifier take the pointer from the device, here as in the flat view
+    // (#190): the pixel the ray reaches measures or picks.
+    if touch.target == Target::Device
+        && crate::overlays::takes_pointer(s)
+        && let Some(size) = size
+    {
+        crate::overlays::on_point(s, phase, pick::pixel(uv, size));
+    } else if let Some(size) = size.filter(|_| !crate::overlays::takes_pointer(s)) {
         let (x, y) = pick::pixel(uv, size);
         s.inputs.push(match (touch.target, phase) {
             (Target::Device, Phase::Down) => Input::Down(x, y),
@@ -561,6 +568,11 @@ fn on_pointer(s: &mut State, at: [f32; 2], pressing: bool) -> bool {
     let over = hit.is_some();
     let same = over == s.view3d.view.over_screen;
     s.view3d.view.over_screen = over;
+    // The magnifier's loupe follows the pointer over the drawn screen, and goes with it.
+    match hit.filter(|h| h.target == Target::Device) {
+        Some(h) => crate::overlays::on_hover(s, pick::pixel(h.uv, s.screen_size())),
+        None => crate::overlays::on_leave(s),
+    }
     // With the stylus on, the pointer over the screen is the pen hovering, not over the ruler.
     if s.stylus && !pressing && !crate::overlays::takes_pointer(s) {
         match hit.filter(|h| h.target == Target::Device) {
@@ -578,6 +590,7 @@ fn on_pointer(s: &mut State, at: [f32; 2], pressing: bool) -> bool {
 /// The pointer left the slot or the screen: the pen goes out of range.
 fn leave(s: &mut State) {
     s.view3d.view.over_screen = false;
+    crate::overlays::on_leave(s);
     leave_pen(s);
 }
 
