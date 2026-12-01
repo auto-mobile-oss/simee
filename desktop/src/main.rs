@@ -165,6 +165,9 @@ pub enum Input {
     /// One sample of a touch that came in from the screen's edge: a drag that started on the
     /// bezel ([`bezel`]).
     Edge(f32, f32, Phase, sim_core::gesture::ScreenEdge),
+    /// One sample of a touch on a pair's head unit in the 3D view (#506, #1220), in its own
+    /// pixels: it goes to the iPhone's CarPlay display.
+    Companion(f32, f32, Phase),
     Key(KeyAction),
 }
 
@@ -282,6 +285,8 @@ pub struct State {
     /// The second device standing beside the selected one in the 3D view (a head unit showing
     /// the iPhone's CarPlay screen), when there is one ([`scene::Companion`]).
     pub companion: Option<scene::Companion>,
+    /// The 3D slot's pointer: the device's drag in progress and the stylus over it (#1220).
+    pub pointer3d: scene::Pointer,
     /// The screenshot previews in the window's bottom-right corner ([`shot_preview`]).
     pub previews: shot_preview::Previews,
     /// Seconds the mark has been moving (a job running, a device starting or stopping), and the
@@ -606,6 +611,7 @@ fn init() -> State {
     let (view3d, view3d_status) = scene::Toggle::from_process();
     State {
         companion: None,
+        pointer3d: scene::Pointer::default(),
         devices: Vec::new(),
         selected: std::env::var("SIMEE_DEVICE").ok(),
         pixels: Pixels::new(),
@@ -1314,6 +1320,7 @@ fn coalesce_moves(inputs: Vec<Input>) -> Vec<Input> {
     for input in inputs {
         if let (Input::Move(..), Some(Input::Move(..)))
         | (Input::Hover(..), Some(Input::Hover(..)))
+        | (Input::Companion(.., Phase::Move), Some(Input::Companion(.., Phase::Move)))
         | (Input::Edge(.., Phase::Move, _), Some(Input::Edge(.., Phase::Move, _))) = (&input, out.last())
         {
             out.pop();
@@ -1978,6 +1985,7 @@ fn apply(s: &State, input: Input) {
             return;
         }
         Input::Edge(x, y, phase, edge) => return edge_touch(s, x, y, phase, edge),
+        Input::Companion(x, y, phase) => return s.live.iter().for_each(|l| l.carplay_touch(x, y, phase)),
         Input::Key(_) | Input::Hover(..) | Input::Leave => return,
     };
     if let Some(live) = &s.live {
@@ -2306,8 +2314,9 @@ mod tests {
     }
 
     /// The 3D view lays its slot over the stage only: the toolbar and the panel still take
-    /// clicks, the flat screen stays laid out beneath (it is the scene's texture) and a drag
-    /// there sends no touch.
+    /// clicks, the flat screen stays laid out beneath (it is the scene's texture) and a press on
+    /// the drawn screen is one touch, at the pixel it is drawn over (#1220), never a second one
+    /// from the flat screen under it.
     #[test]
     fn three_d_view_covers_the_stage_and_leaves_the_controls_working() {
         let mut rt = runtime(three_d);
@@ -2322,10 +2331,301 @@ mod tests {
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
         rt.frame(1.0 / 60.0);
-        assert!(rt.state.inputs.is_empty(), "no touch through the 3D view: {:?}", rt.state.inputs);
+        // Face on, 1:1: the drawn screen is where the flat one lies, so its middle is its middle.
+        let (w, h) = rt.state.screen_size();
+        assert!(
+            matches!(rt.state.inputs.as_slice(), [Input::Down(dx, dy), Input::Up(ux, uy)]
+                if (dx - w as f32 / 2.0).abs() <= 1.0 && (dy - h as f32 / 2.0).abs() <= 1.0 && (dx, dy) == (ux, uy)),
+            "one touch, at the screen's middle: {:?}",
+            rt.state.inputs
+        );
+        rt.state.inputs.clear();
         press(&mut rt, "device-row:B2");
         // B2 is shut down: one click selects and boots it.
         assert_eq!(rt.state.actions, vec![Action::Select("B2".into()), Action::Boot("B2".into())]);
+    }
+
+    /// A running iPhone 17 in the 3D view, from a tilted camera (#1220).
+    fn iphone_3d(s: &mut State) {
+        select_running(s, "A1", (402, 874), Shape::Rounded);
+        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+    }
+
+    /// A running Pixel 9 in the 3D view, from a tilted camera (#1220).
+    fn pixel_3d(s: &mut State) {
+        select_running(s, "pixel_9", (360, 800), Shape::Rounded);
+        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        s.view3d.view = scene::View::new(scene::Preset::ThreeQuarter);
+    }
+
+    /// A scene with `id` running at `size` and the 3D view on, from the camera at `yaw` and
+    /// `pitch` degrees, the device rolled `spin` quarters clockwise in the scene.
+    fn view_3d(s: &mut State, yaw: f32, pitch: f32, spin: i32) {
+        s.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        let camera = scene::Camera { yaw: yaw.to_radians(), pitch: pitch.to_radians(), ..scene::Camera::default() };
+        s.view3d.view.camera = scene::Motion::still(camera);
+        s.view3d.view.spin = scene::Motion::still(-spin as f32 * std::f32::consts::FRAC_PI_2);
+    }
+
+    /// Where `uv` of `target`'s upright frame is drawn, in window points, with the slot's rect.
+    fn drawn_at(rt: &Runtime<State>, target: scene::Target, uv: [f32; 2]) -> Option<([f32; 2], [f32; 4])> {
+        let ([x, y, w, h], _) = rt.presented("scene-3d")?;
+        let p = scene::project(&rt.state, [w, h], target, uv)?;
+        Some(([x + p[0], y + p[1]], [x, y, w, h]))
+    }
+
+    /// Presses at window point `from`, drags through `via` to `to`, lets go, and takes what was
+    /// queued for the device.
+    fn gesture(rt: &mut Runtime<State>, from: [f32; 2], via: &[[f32; 2]], to: [f32; 2]) -> Vec<Input> {
+        rt.state.inputs.clear();
+        rt.pointer_down(from[0], from[1]);
+        rt.frame(1.0 / 60.0);
+        for p in via {
+            rt.pointer_move(p[0], p[1]);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_move(to[0], to[1]);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(to[0], to[1]);
+        rt.frame(1.0 / 60.0);
+        std::mem::take(&mut rt.state.inputs)
+    }
+
+    /// `input`'s pixel when it is a touch of `phase`.
+    fn at(input: &Input, phase: Phase) -> Option<(f32, f32)> {
+        match input {
+            Input::Down(x, y) if phase == Phase::Down => Some((*x, *y)),
+            Input::Move(x, y) if phase == Phase::Move => Some((*x, *y)),
+            Input::Up(x, y) if phase == Phase::Up => Some((*x, *y)),
+            _ => None,
+        }
+    }
+
+    fn within(got: Option<(f32, f32)>, want: (f32, f32), what: &str) {
+        let got = got.unwrap_or_else(|| panic!("{what}: no such input"));
+        assert!((got.0 - want.0).abs() <= 1.0 && (got.1 - want.1).abs() <= 1.0, "{what}: {got:?} vs {want:?}");
+    }
+
+    /// A tap, a swipe and a drag on the drawn screen of a tilted iPhone and a tilted Android phone
+    /// land on the device pixels they are drawn over, not on the flat screen beneath the slot.
+    #[test]
+    fn taps_swipes_and_drags_on_a_tilted_screen_reach_the_device_pixel_they_are_drawn_over() {
+        for (what, scene_fn, size) in [("iPhone", iphone_3d as fn(&mut State), (402.0, 874.0)), ("Pixel", pixel_3d, (360.0, 800.0))] {
+            let mut rt = runtime(scene_fn);
+            assert_eq!(rt.state.screen_size(), (size.0 as u32, size.1 as u32), "{what}");
+            // A tap on the middle of the third row of icons.
+            let tap = [0.25, 0.4];
+            let (at_tap, slot) = drawn_at(&rt, scene::Target::Device, tap).expect("drawn");
+            let want = (tap[0] * size.0, tap[1] * size.1);
+            let sent = gesture(&mut rt, at_tap, &[], at_tap);
+            within(sent.first().and_then(|i| at(i, Phase::Down)), want, &format!("{what} tap down"));
+            within(sent.last().and_then(|i| at(i, Phase::Up)), want, &format!("{what} tap up"));
+            // A swipe up the launcher: from the bottom third to the top third, through its middle.
+            let (from, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.8]).expect("drawn");
+            let (mid, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.5]).expect("drawn");
+            let (to, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.2]).expect("drawn");
+            let sent = gesture(&mut rt, from, &[mid], to);
+            within(sent.first().and_then(|i| at(i, Phase::Down)), (0.5 * size.0, 0.8 * size.1), &format!("{what} swipe down"));
+            within(sent.iter().find_map(|i| at(i, Phase::Move)), (0.5 * size.0, 0.5 * size.1), &format!("{what} swipe through"));
+            within(sent.last().and_then(|i| at(i, Phase::Up)), (0.5 * size.0, 0.2 * size.1), &format!("{what} swipe up"));
+            // Dragging the shade down past the screen's bottom edge goes on at the edge, not
+            // beyond it, and not to the camera.
+            let camera = rt.state.view3d.view.camera_now();
+            let (top, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.02]).expect("drawn");
+            let below = [top[0], slot[1] + slot[3] - 1.0];
+            let sent = gesture(&mut rt, top, &[], below);
+            within(sent.first().and_then(|i| at(i, Phase::Down)), (0.5 * size.0, 0.02 * size.1), &format!("{what} shade down"));
+            let up = sent.last().and_then(|i| at(i, Phase::Up)).expect("up");
+            assert!(up.1 > 0.9 * size.1 && up.1 <= size.1 - 1.0, "{what}: the drag past the edge ends on it: {up:?}");
+            assert_eq!(rt.state.view3d.view.camera_now(), camera, "{what}: the camera stayed");
+        }
+    }
+
+    /// The same point is the same pixel from any side the screen can be seen from, spun a
+    /// quarter, turned over, or turned by the guest's orientation; beside the screen and on a
+    /// screen turned away the press is the camera's.
+    #[test]
+    fn a_spun_or_rotated_device_maps_by_its_upright_frame_and_a_turned_away_screen_is_the_cameras() {
+        for spin in [1, 2, 3] {
+            let mut rt = runtime(|s| {
+                iphone_3d(s);
+                view_3d(s, 25.0, 15.0, 1);
+            });
+            rt.state.view3d.view.spin = scene::Motion::still(-spin as f32 * std::f32::consts::FRAC_PI_2);
+            rt.frame(1.0 / 60.0);
+            let (p, _) = drawn_at(&rt, scene::Target::Device, [0.3, 0.7]).expect("drawn");
+            let sent = gesture(&mut rt, p, &[], p);
+            within(sent.first().and_then(|i| at(i, Phase::Down)), (0.3 * 402.0, 0.7 * 874.0), &format!("spun {spin}"));
+        }
+        // The guest's own orientation: a landscape phone shown upright 800x360.
+        let mut rt = runtime(|s| {
+            turned_scene(s);
+            view_3d(s, -35.0, 20.0, 0);
+        });
+        assert_eq!(rt.state.screen_size(), (800, 360));
+        let (p, _) = drawn_at(&rt, scene::Target::Device, [0.8, 0.25]).expect("drawn");
+        let sent = gesture(&mut rt, p, &[], p);
+        within(sent.first().and_then(|i| at(i, Phase::Down)), (0.8 * 800.0, 0.25 * 360.0), "landscape");
+        // Beside the device the drag orbits.
+        let ([sx, sy, ..], _) = rt.presented("scene-3d").expect("slot");
+        let before = rt.state.view3d.view.camera_now();
+        let sent = gesture(&mut rt, [sx + 4.0, sy + 4.0], &[], [sx + 40.0, sy + 30.0]);
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_ne!(rt.state.view3d.view.camera_now(), before, "the camera moved");
+        // Turned over, the back faces the camera: there is no screen to touch.
+        let mut rt = runtime(|s| {
+            iphone_3d(s);
+            view_3d(s, 0.0, 0.0, 0);
+            s.view3d.view.flip = scene::Motion::still(std::f32::consts::PI);
+        });
+        let ([sx, sy, sw, sh], _) = rt.presented("scene-3d").expect("slot");
+        let before = rt.state.view3d.view.camera_now();
+        let sent = gesture(&mut rt, [sx + sw / 2.0, sy + sh / 2.0], &[], [sx + sw / 2.0 + 60.0, sy + sh / 2.0]);
+        assert!(sent.is_empty(), "no touch through the back: {sent:?}");
+        assert_ne!(rt.state.view3d.view.camera_now(), before, "the drag orbited");
+    }
+
+    /// A half-folded Duo: each panel's half of the inner screen maps to its own pixels through
+    /// the hinge, and a point the other panel stands in front of isn't pressed.
+    #[test]
+    fn a_half_folded_duo_maps_each_panel_to_its_own_half_and_a_covered_point_is_not_pressed() {
+        for scene_fn in [duo_half_scene as fn(&mut State), foldable_half_scene] {
+            let mut rt = runtime(scene_fn);
+            let (w, h) = rt.state.screen_size();
+            let (ow, oh) = (w as f32, h as f32);
+            let ([sx, sy, sw, sh], _) = rt.presented("scene-3d").expect("slot");
+            let mut seen = 0;
+            let mut hidden = 0;
+            let mut halves = [0, 0];
+            for u in [0.1, 0.3, 0.45, 0.55, 0.7, 0.9] {
+                for v in [0.1, 0.5, 0.9] {
+                    let uv = [u, v];
+                    let (p, _) = drawn_at(&rt, scene::Target::Device, uv).expect("drawn");
+                    let sent = gesture(&mut rt, p, &[], p);
+                    // The device's pixel is the point's own when nothing stands in front of it.
+                    let Some(down) = sent.first().and_then(|i| at(i, Phase::Down)) else {
+                        hidden += 1;
+                        continue;
+                    };
+                    // Whatever it pressed is drawn at that point of the slot.
+                    let back = scene::project(&rt.state, [sw, sh], scene::Target::Device, [down.0 / ow, down.1 / oh]).expect("drawn");
+                    assert!(
+                        (sx + back[0] - p[0]).abs() < 2.0 && (sy + back[1] - p[1]).abs() < 2.0,
+                        "{uv:?}: {down:?} is drawn at {back:?}, not {p:?}"
+                    );
+                    if (down.0 / ow - u).abs() < 0.01 && (down.1 / oh - v).abs() < 0.01 {
+                        seen += 1;
+                        halves[usize::from(u > 0.5)] += 1;
+                    }
+                }
+            }
+            assert!(
+                halves[0] > 0 && halves[1] > 0,
+                "points on both panels reach their own pixels: {halves:?} ({seen} of 18, {hidden} covered)"
+            );
+        }
+    }
+
+    /// A Pixel Fold folded most of the way and seen from the side its panels fold toward: the
+    /// near panel stands in front of part of the inner screen, which isn't pressed there (and
+    /// never reaches a wrong pixel instead); what the near panel leaves open is.
+    #[test]
+    fn a_panel_standing_in_front_of_the_inner_screen_hides_the_part_behind_it() {
+        for (angle, yaw) in [(40.0, 40.0), (20.0, 70.0)] {
+            let mut st = init();
+            foldable_scene(&mut st);
+            view_3d(&mut st, yaw, 10.0, 0);
+            scene::rest_hinge(&mut st, angle);
+            let mut rt = Runtime::new(st, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let (w, h) = rt.state.screen_size();
+            let (mut covered, mut open) = (0, 0);
+            for u in [0.1, 0.3, 0.45, 0.55, 0.7, 0.9] {
+                for v in [0.1, 0.5, 0.9] {
+                    let Some((p, _)) = drawn_at(&rt, scene::Target::Device, [u, v]) else { continue };
+                    match gesture(&mut rt, p, &[], p).first().and_then(|i| at(i, Phase::Down)) {
+                        None => covered += 1,
+                        Some((x, y)) => {
+                            assert!(
+                                (x / w as f32 - u).abs() < 0.01 && (y / h as f32 - v).abs() < 0.01,
+                                "{angle}/{yaw}: ({u}, {v}) reached {x},{y}"
+                            );
+                            open += 1;
+                        }
+                    }
+                }
+            }
+            assert!(covered > 0 && open > 0, "{angle}/{yaw}: {covered} covered, {open} open");
+        }
+    }
+
+    /// What a pointer move over the 3D view costs now that it casts a ray at the drawn body:
+    /// the scene rebuilt from the state and one ray, over the screen (stops at the first hit),
+    /// beside the body, and on the back of a body seen from behind (every part is tested).
+    /// `cargo test --release -- --ignored --nocapture pointer_cost`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn pointer_cost() {
+        let rt = runtime(iphone_3d);
+        let ([_, _, w, h], _) = rt.presented("scene-3d").expect("slot");
+        let (on, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.5]).expect("drawn");
+        let ([sx, sy, ..], _) = rt.presented("scene-3d").expect("slot");
+        let over = [on[0] - sx, on[1] - sy];
+        for (what, at) in [("over the screen", over), ("beside the body", [3.0, 3.0])] {
+            let n = 200;
+            let t = std::time::Instant::now();
+            for _ in 0..n {
+                let pick = scene::pick(&rt.state, [w, h]).expect("3D on");
+                std::hint::black_box(pick.at(at));
+            }
+            eprintln!("{what}: {:.3} ms per move (scene rebuilt and one ray)", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        }
+        let pick = scene::pick(&rt.state, [w, h]).expect("3D on");
+        let n = 2000;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(pick.at(over));
+        }
+        eprintln!("one ray over the screen: {:.3} ms", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+    }
+
+    /// The head unit beside an iPhone is the CarPlay display's: a tap on it is a CarPlay touch
+    /// at its own pixels, and the iPhone's screen beside it is the iPhone's.
+    #[test]
+    fn a_tap_on_the_companion_head_unit_is_a_carplay_touch_at_its_pixels() {
+        let mut rt = runtime(|s| {
+            scene::carplay_pair_scene(s);
+            view_3d(s, 0.0, 0.0, 0);
+        });
+        assert!(scene::paired(&rt.state), "the head unit stands beside the iPhone");
+        let (w, h) = (sim_core::carplay::WIDTH as f32, sim_core::carplay::HEIGHT as f32);
+        let (p, _) = drawn_at(&rt, scene::Target::Companion, [0.25, 0.5]).expect("the head unit is drawn");
+        let sent = gesture(&mut rt, p, &[], p);
+        assert!(
+            matches!(sent.first(), Some(Input::Companion(x, y, Phase::Down)) if (x - 0.25 * w).abs() <= 1.0 && (y - 0.5 * h).abs() <= 1.0),
+            "{sent:?}"
+        );
+        assert!(matches!(sent.last(), Some(Input::Companion(_, _, Phase::Up))), "{sent:?}");
+        let (p, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.5]).expect("the iPhone is drawn");
+        let sent = gesture(&mut rt, p, &[], p);
+        within(sent.first().and_then(|i| at(i, Phase::Down)), (0.5 * 402.0, 0.5 * 874.0), "the iPhone");
+    }
+
+    /// A pointer over the drawn screen is the device's cursor, beside it the open hand, and a
+    /// screen drawn at a tilt is hovered where it is drawn, not where the flat one lies.
+    #[test]
+    fn the_cursor_follows_the_drawn_screen() {
+        let mut rt = runtime(iphone_3d);
+        let (p, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.5]).expect("drawn");
+        rt.pointer_move(p[0], p[1]);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.view3d.view.over_screen);
+        let ([sx, sy, ..], _) = rt.presented("scene-3d").expect("slot");
+        rt.pointer_move(sx + 3.0, sy + 3.0);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.view3d.view.over_screen);
     }
 
     /// One click on the 3D view must not blur the device: keys still reach it.
@@ -2863,8 +3163,8 @@ mod tests {
         assert!(rt.state.actions.is_empty() && !rt.state.view3d.view.moving());
     }
 
-    /// The toolbar has Face on and Flip while the 3D view shows, and a drag on the 3D view
-    /// orbits the camera without touching the device.
+    /// The toolbar has Face on and Flip while the 3D view shows, and a drag beside the device
+    /// orbits the camera without touching it.
     #[test]
     fn the_3d_toolbar_and_a_drag_move_the_view() {
         let mut rt = polled_runtime(three_d);
@@ -2878,13 +3178,15 @@ mod tests {
         let before = rt.state.view3d.view.camera_now();
         let ([x, y, w, h], _) = rt.presented("scene-3d").expect("the 3D slot is drawn");
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-        rt.pointer_down(cx, cy);
+        // From the slot's corner, beside the device.
+        let (bx, by) = (x + 6.0, y + 6.0);
+        rt.pointer_down(bx, by);
         rt.frame(1.0 / 60.0);
-        rt.pointer_move(cx + 60.0, cy);
+        rt.pointer_move(bx + 60.0, by);
         rt.frame(1.0 / 60.0);
-        rt.pointer_move(cx + 120.0, cy + 20.0);
+        rt.pointer_move(bx + 120.0, by + 20.0);
         rt.frame(1.0 / 60.0);
-        rt.pointer_up(cx + 120.0, cy + 20.0);
+        rt.pointer_up(bx + 120.0, by + 20.0);
         rt.frame(1.0 / 60.0);
         let after = rt.state.view3d.view.camera_now();
         assert!(after.yaw < before.yaw && after.pitch > before.pitch, "{before:?} -> {after:?}");

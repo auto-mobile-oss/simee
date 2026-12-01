@@ -48,6 +48,34 @@ pub fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     [[f / aspect, 0.0, 0.0, 0.0], [0.0, f, 0.0, 0.0], [0.0, 0.0, far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]]
 }
 
+/// The inverse of `m`, none when it has none (Gauss-Jordan in f64: a projection's far/near
+/// ratio is large).
+pub fn invert(m: &Mat4) -> Option<Mat4> {
+    // Rows of `m` beside the identity.
+    let mut a = [[0.0f64; 8]; 4];
+    for r in 0..4 {
+        for c in 0..4 {
+            a[r][c] = f64::from(m[c][r]);
+        }
+        a[r][4 + r] = 1.0;
+    }
+    for col in 0..4 {
+        let pivot = (col..4).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+        if a[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, pivot);
+        let p = a[col][col];
+        a[col].iter_mut().for_each(|v| *v /= p);
+        let pivot_row = a[col];
+        for row in a.iter_mut().enumerate().filter(|(r, _)| *r != col).map(|(_, row)| row) {
+            let f = row[col];
+            row.iter_mut().zip(pivot_row).for_each(|(v, p)| *v -= f * p);
+        }
+    }
+    Some(std::array::from_fn(|c| std::array::from_fn(|r| a[r][4 + c] as f32)))
+}
+
 /// `m` applied to point `p`, divided through by w.
 pub fn apply(m: &Mat4, [x, y, z]: [f32; 3]) -> [f32; 3] {
     let v: [f32; 4] = std::array::from_fn(|r| m[0][r] * x + m[1][r] * y + m[2][r] * z + m[3][r]);
@@ -224,7 +252,13 @@ impl Camera {
     /// Projection times view for one frame of `f` in a slot of `size` device pixels, and the
     /// eye (world mm). `back`: the screen shown faces -z, so every yaw is from behind.
     pub fn solve(&self, f: &Framing, size: (u32, u32), back: bool) -> (Mat4, [f32; 3]) {
-        let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
+        self.solve_in(f, (size.0 as f32, size.1 as f32), back)
+    }
+
+    /// [`Camera::solve`] for a slot of `size` in any unit (the framing's `flat` in the same one):
+    /// the picture is the same in points as in the device pixels the compositor draws.
+    pub fn solve_in(&self, f: &Framing, size: (f32, f32), back: bool) -> (Mat4, [f32; 3]) {
+        let (w, h) = (size.0.max(1.0), size.1.max(1.0));
         let aspect = w / h;
         let t = (FOVY / 2.0).tan();
         let rotation = self.rotation(back);
@@ -375,22 +409,6 @@ pub fn bounds(points: impl Iterator<Item = [f32; 3]>) -> ([f32; 3], [f32; 3]) {
         return ([0.0; 3], [1.0; 3]);
     }
     (std::array::from_fn(|k| (lo[k] + hi[k]) / 2.0), std::array::from_fn(|k| (hi[k] - lo[k]) / 2.0))
-}
-
-/// Whether `p` is inside the quad `q` (corners in order, either winding, convex).
-pub fn in_quad(q: &[[f32; 2]; 4], [x, y]: [f32; 2]) -> bool {
-    let mut sign = 0.0f32;
-    for i in 0..4 {
-        let (a, b) = (q[i], q[(i + 1) % 4]);
-        let cross = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
-        if cross != 0.0 {
-            if sign != 0.0 && cross.signum() != sign {
-                return false;
-            }
-            sign = cross.signum();
-        }
-    }
-    sign != 0.0
 }
 
 #[cfg(test)]
@@ -637,18 +655,20 @@ mod tests {
     }
 
     #[test]
-    fn a_point_is_in_a_quad_of_either_winding() {
-        let q = [[0.0, 0.0], [10.0, 0.0], [10.0, 20.0], [0.0, 20.0]];
-        assert!(in_quad(&q, [5.0, 5.0]));
-        assert!(!in_quad(&q, [11.0, 5.0]));
-        assert!(!in_quad(&q, [5.0, -1.0]));
-        let mut r = q;
-        r.reverse();
-        assert!(in_quad(&r, [5.0, 19.0]));
-        // A skewed (projected) quad.
-        let s = [[0.0, 0.0], [10.0, 2.0], [9.0, 12.0], [1.0, 10.0]];
-        assert!(in_quad(&s, [5.0, 6.0]));
-        assert!(!in_quad(&s, [9.9, 0.5]));
-        assert!(!in_quad(&[[0.0; 2]; 4], [0.0, 0.0]), "a degenerate quad holds nothing");
+    fn a_matrix_times_its_inverse_is_the_identity() {
+        let (vp, _) = Camera { yaw: 0.6, pitch: -0.3, ..Camera::default() }.solve(
+            &Framing { center: [0.0; 3], half: [40.0, 80.0, 4.0], screen: [0.0; 3], screen_h: 160.0, flat: [0.0, 0.0, 400.0] },
+            (600, 800),
+            false,
+        );
+        let inv = invert(&vp).expect("a camera is invertible");
+        let id = mul(&vp, &inv);
+        for (c, col) in id.iter().enumerate() {
+            for (r, v) in col.iter().enumerate() {
+                let want = if c == r { 1.0 } else { 0.0 };
+                assert!((v - want).abs() < 1e-3, "{c},{r}: {v}");
+            }
+        }
+        assert_eq!(invert(&[[0.0; 4]; 4]), None, "a zero matrix has none");
     }
 }

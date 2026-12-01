@@ -97,11 +97,23 @@ You move the camera with the pointer (#155):
 | ⌘F, or the toolbar's Flip | Turns the device over to its back, and again to its front |
 | ⌘[ / ⌘] | Turns the device a quarter counter-clockwise / clockwise as seen on screen, from any side. This is the body only: the toolbar's Rotate still turns the guest |
 
-A drag that starts on the drawn screen belongs to the device. Touches through the projection
-come with #156; until then such a drag only says so in the status line. Hold ⌥ to orbit from
-there anyway. The pointer shows which is which: an open hand where a drag moves the camera
-(a closed one while it does), the arrow over the screen. Keys still go to the device: the view
-keys above are ⌘ shortcuts the device doesn't use.
+A press that lands on the drawn screen belongs to the device, from the press to the release: taps,
+long presses, swipes and drags reach it at the pixel the point is drawn over (#1220). The pointer
+is a ray from the eye through the point, cast at the triangles the scene draws, so a tilted,
+spun, half-folded or turned-by-the-guest device maps as it looks, with perspective: the hit
+triangle's UVs give the point on the screen face, which the roll the shader applies turns into
+the upright frame, which times the screen's size is the pixel (`scene/pick.rs`, a pure module
+with its own tests). A screen seen from behind or edge on, or under another part of the body
+(the other panel of a half-folded foldable), isn't pressed, so a drag there orbits. A drag that
+leaves the screen goes on in the plane of the face it began on, clamped to its edges, the way
+the flat view's bezel pulls a press onto the edge; a foldable's panels each have their own
+plane and hinge angle. On a pair the head unit's taps go to the iPhone's CarPlay display, at its
+own 800x480 pixels. With the stylus on, the pen hovers where the pointer is over the screen, and
+the ruler and the magnifier take the pointer from the device as they do flat. Hold ⌥ (or ⇧, which
+pans) to move the camera from the screen anyway. The pointer shows which is which: an open hand
+where a drag moves the camera (a closed one while it does), the arrow over the screen. Keys still
+go to the device: the view keys above are ⌘ shortcuts the device doesn't use. Scroll and pinch
+stay camera controls.
 
 Face on is the "2D" view of #253. The fitted views frame the whole body. Face on frames the
 live screen at one backdrop pixel per window pixel instead: its screen is pixel-identical to
@@ -158,7 +170,7 @@ housing, keys, knob and dash estimated).
   only the phone shows.
 - **Not yet.** A booted iPhone shows either its own screen or its CarPlay display in the window
   today (one capture at a time, #505), so the live window can't feed both at once yet; the
-  `carplay-pair` scene feeds both with synthetic frames. Touches on the 3D screens are #156.
+  `carplay-pair` scene feeds both with synthetic frames.
 
 When a screen is on the back of a device that doesn't fold, every view looks at the back. A
 turned device rolls the body with its panel, so the screen reads as the flat view shows it. An
