@@ -414,7 +414,7 @@ fn tag(au: &[u8]) -> u8 {
 
 /// Decodes to an 8x4 frame whose red is the sample's number and whose green is how many access
 /// units this call was given.
-fn fake_decode(_: &Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>, String> {
+pub(super) fn fake_decode(_: &Init, aus: &[Vec<u8>], keep: usize) -> Result<Vec<Frame>, String> {
     ASKED.with(|a| a.borrow_mut().push(aus.len()));
     Ok(aus[aus.len() - keep..]
         .iter()

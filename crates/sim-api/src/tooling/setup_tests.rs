@@ -189,6 +189,8 @@ fn options_parse() {
     assert_eq!((o.request.runtimes, o.request.select), (vec![AppleOs::TvOs], true));
 }
 
+// The commands are macOS's, and a Windows temp path (backslashes) is quoted in them.
+#[cfg(unix)]
 #[test]
 fn the_plan_saves_homebrews_installer_in_the_private_state_dir() {
     let h = Host::new("installer");

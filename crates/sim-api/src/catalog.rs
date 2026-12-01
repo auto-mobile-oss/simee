@@ -78,6 +78,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         // it twice changes nothing more; `recording` with `keep` sets a flag (`call_effect`).
         "record_start" | "record_mark" => Act,
         "record_stop" => Set,
+        // The ring (#1049) holds the screen in memory; arming it twice changes nothing. A save
+        // writes a new recording, as a start does.
+        "record_ring" => Set,
+        "record_save" => Act,
         "record_status" | "recordings" | "recording" | "recording_frame" => Read,
         // Rows leave redacted; `reveal` raises the call to Danger (`call_effect`, as `network_flows`).
         "recording_events" => Read,

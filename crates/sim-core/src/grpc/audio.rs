@@ -7,8 +7,9 @@ pub const SERVICE: &str = "/android.emulation.control.EmulatorController";
 
 /// The highest rate stock takes; above it a call is INVALID_ARGUMENT.
 pub const MAX_RATE: u32 = 48_000;
-/// The lowest rate this server takes (telephony's 8 kHz): a lower one would make each packet's
-/// real-time length, and the pacing that follows it, needlessly long.
+/// The lowest rate `injectAudio` takes here (telephony's 8 kHz): a lower one would make each
+/// packet's real-time length, and the pacing that follows it, needlessly long. `streamAudio`
+/// takes stock's 1 Hz.
 pub const MIN_RATE: u32 = 8_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,10 +72,21 @@ impl AudioFormat {
         Some(f)
     }
 
-    /// Why stock refuses this format (INVALID_ARGUMENT), if it does.
-    pub fn check(&self) -> Result<(), String> {
-        if !(MIN_RATE..=MAX_RATE).contains(&self.rate) {
-            return Err(format!("sampling rate {} Hz is not in {MIN_RATE}..={MAX_RATE}", self.rate));
+    /// Why stock refuses this `streamAudio` output format (INVALID_ARGUMENT), if it does: a rate
+    /// of 1 Hz to 48 kHz.
+    pub fn check_stream(&self) -> Result<(), String> {
+        self.check_rate(1)
+    }
+
+    /// Why this server refuses an `injectAudio` format: stock's range with the floor at
+    /// [`MIN_RATE`].
+    pub fn check_inject(&self) -> Result<(), String> {
+        self.check_rate(MIN_RATE)
+    }
+
+    fn check_rate(&self, min: u32) -> Result<(), String> {
+        if !(min..=MAX_RATE).contains(&self.rate) {
+            return Err(format!("sampling rate {} Hz is not in {min}..={MAX_RATE}", self.rate));
         }
         Ok(())
     }
@@ -160,10 +172,14 @@ mod tests {
         assert_eq!(f.encode(), [0x08, 0x80, 0xf7, 0x02, 0x10, 0x00, 0x18, 0x01, 0x20, 0x00]);
         assert_eq!(AudioFormat::decode(&f.encode()), Some(f));
         assert_eq!(AudioFormat::decode(&[]), Some(AudioFormat::default()), "an empty message is all defaults");
-        assert!(AudioFormat { rate: 96_000, ..f }.check().is_err());
-        assert!(AudioFormat::default().check().is_err(), "rate 0");
-        assert!(AudioFormat { rate: 7_999, ..f }.check().is_err(), "below 8 kHz");
-        assert!(AudioFormat { rate: 8_000, ..f }.check().is_ok());
+        assert!(AudioFormat { rate: 96_000, ..f }.check_stream().is_err());
+        assert!(AudioFormat { rate: 96_000, ..f }.check_inject().is_err());
+        assert!(AudioFormat::default().check_stream().is_err(), "rate 0");
+        assert!(AudioFormat::default().check_inject().is_err(), "rate 0");
+        assert!(AudioFormat { rate: 7_999, ..f }.check_inject().is_err(), "below 8 kHz");
+        assert!(AudioFormat { rate: 8_000, ..f }.check_inject().is_ok());
+        assert!(AudioFormat { rate: 1, ..f }.check_stream().is_ok(), "stock's floor");
+        assert!(AudioFormat { rate: 48_000, ..f }.check_stream().is_ok());
 
         let p = AudioPacket { format: Some(f), timestamp_us: 1_700_000_000_000_000, audio: vec![1, 2, 3, 4] };
         assert_eq!(AudioPacket::decode(&p.encode()), Some(p.clone()));

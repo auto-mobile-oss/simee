@@ -2,9 +2,9 @@
 //! over a fake screen backend, through the path an iOS simulator's camera reads: the source, the
 //! hub, the camera feed's Unix socket, and a reader speaking the capture shim's protocol
 //! ([`FeedReader`]: the 20-byte hello, then 32-byte frame headers and BGRA pixels, as
-//! `shims/ios-camera/hooks.m` reads them). A simulator's back and front cameras share its one feed
-//! (one socket per device), so each check runs a back and a front reader on it, at different sizes,
-//! at the same time (a thread each): the feed drops a reader that stops reading for its 2 s write
+//! `shims/ios-camera/hooks.m` reads them). Two readers of one feed (a camera two apps have open, or
+//! a shim given one socket for both cameras) are the hardest case, so each check runs a back and a
+//! front reader on it, at different sizes, at the same time (a thread each): the feed drops a reader that stops reading for its 2 s write
 //! timeout, so neither camera may wait while the other is checked.
 //!
 //! The checks are structural, never timed (a loaded CI runner breaks timing thresholds; every wait
@@ -122,8 +122,8 @@ fn serve(tag: &str, source: SourceSpec) -> (Arc<Hub>, Feed) {
     (hub, feed)
 }
 
-/// A simulator's back and front cameras: two shim sessions on the device's one feed, each at its
-/// own size and rate. Both are 4:3, as the fake screens are, so no edge of the counter strip is
+/// Two shim sessions on one feed (named for the cameras that once shared it), each at its own size
+/// and rate. Both are 4:3, as the fake screens are, so no edge of the counter strip is
 /// cropped, and their widths are multiples of 32, so the strip's cells scale whole. The front's
 /// size is no simple fraction of the back's, so a still fitted from the back's frame (instead of
 /// drawn at the front's size) differs from the one drawn.

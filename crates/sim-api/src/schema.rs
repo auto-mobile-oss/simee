@@ -115,6 +115,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "video" => Obj,
         "lease_s" => Int,
         "lease_token" | "label" => Str,
+        // record_ring and record_save (#1049): the window in seconds, the ring's byte budget.
+        "seconds" if matches!(method, "record_ring" | "record_save") => Int,
+        "bytes" if method == "record_ring" => Int,
+        "logs" if method == "record_ring" => Bool,
         // recording_events and recording_frame (#1050): a time is nanoseconds on the recording clock.
         "from_ns" | "to_ns" | "t_ns" => Int,
         "q" | "track" => Str,

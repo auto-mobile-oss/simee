@@ -492,7 +492,14 @@ simee call farm_status                     # the ceiling, devices running, the q
   `headroom`: per platform, how many more phones the host admits now booting one at a time,
   ceiling included, and the verdict and reasons for one more; and `recordings`: what the host's
   `recordings/` takes (`bytes`, `kept_bytes`, `quota`, and the `backlog` waiting for the
-  transcode with its `ceiling`).
+  transcode with its `ceiling`), with `rings`: the always-on rings of the answering process
+  (`devices`, `budget_bytes`, `resident_bytes` and `reserved_bytes`).
+- **Rings in admission** (#1049). A device's ring (`record_ring`) holds up to its byte budget in
+  memory (48 MiB by default). Admission counts the part not yet held (`reserved_bytes`: each
+  budget less what its ring holds now, which the host's free memory already reflects) as memory
+  in use, so a farm that arms rings on all its devices admits fewer boots. A ring lives in its
+  device's recorder owner, usually `simee serve`; admission and `farm_status` in that process
+  see it, and another process's admission doesn't.
 - **Where it lives**: `<state dir>/farm` (`$SIMEE_STATE_DIR`, else `~/Library/Application
   Support/simee` on macOS). Each queued boot is a file saying who it is, and a `.lock` file beside
   it held under an exclusive OS file lock for as long as it waits and boots (two files, since a

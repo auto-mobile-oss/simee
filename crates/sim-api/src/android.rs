@@ -230,6 +230,50 @@ fn audio(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
     }
 }
 
+/// `audio_capture_start` on a device simee's emu runs: its sound card's playback tap writes a WAV
+/// to `path`, or to a file of simee's own that the stop measures and removes. `mute` is refused:
+/// the tap can't silence the host output (a device simee boots without `audio` plays nothing on
+/// the host anyway). Answers in iOS's shape: `{capture_id, started}`.
+fn audio_capture_start(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    if opt_bool(p, "mute")? == Some(true) {
+        return Err("`mute` isn't available on Android: emu's tap can't silence the host output; a device booted without \
+                    `audio` (simee's default) plays nothing on the host"
+            .into());
+    }
+    let path = str_param(p, "path").map(std::path::Path::new);
+    let (id, file) = d.audio_capture_start(path)?;
+    Ok(json!({"capture_id": id, "started": {"device": d.info.name, "path": file.keep.then(|| file.path.display().to_string())}}))
+}
+
+/// `audio_capture_stop` for an Android capture (its id is `android-<avd>`): stops the tap and
+/// measures the file in iOS's result shape (frames, sample_rate, duration_ms, rms, peak, dbfs,
+/// path: null when simee chose the file), plus what Android adds: channels, dropped_frames, the
+/// guest's PCM format and peak_hz, the strongest tone's frequency (null for silence).
+pub fn audio_capture_stop(s: &mut Session, p: &Value) -> Result<Value, String> {
+    let id = need_str(p, "capture_id")?;
+    let avd = id.strip_prefix(sim_android::audio::CAPTURE_ID_PREFIX).ok_or_else(|| format!("no capture `{id}`"))?;
+    let android = s.backend().clone();
+    let d = android.device(avd).map_err(|e| format!("capture `{id}`: {e}"))?;
+    let c = d.audio_capture_stop()?;
+    let mut out = json!({
+        "frames": c.stats.frames,
+        "sample_rate": c.sample_rate,
+        "channels": c.channels,
+        "duration_ms": c.stats.duration_ms,
+        "rms": c.stats.rms,
+        "peak": c.stats.peak,
+        "dbfs": c.stats.dbfs,
+        "peak_hz": c.peak_hz,
+        "dropped_frames": c.tap.dropped_frames,
+        "format": c.tap.format,
+        "path": c.file.keep.then(|| c.file.path.display().to_string()),
+    });
+    if let Some(e) = c.tap.error {
+        out["error"] = json!(e);
+    }
+    Ok(out)
+}
+
 /// `fold`: `folded` (the console's `fold` or `unfold`), a hinge `angle`, or a `posture` (stock's
 /// names or ids: closed, half-opened, opened, flipped, tent); a `null` one is absent. Answers
 /// with the hinge as simee's emulator then has it (angle, posture, whether folded, the display
@@ -552,6 +596,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "processes" | "kill" | "exec" => debug(&android, &d, method, p),
         "logs" => crate::android_logs::logs(&android, &d, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
+        "audio_capture_start" => audio_capture_start(&d, p),
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
         m if crate::android_notify::METHODS.contains(&m) => crate::android_notify::call(&android, &d, m, p),
         m if crate::android_controls::METHODS.contains(&m) => crate::android_controls::call(&android, &d, m, p),
@@ -1134,18 +1179,100 @@ mod tests {
     }
 
     #[test]
-    fn audio_route_and_capture_stay_ios_only_and_say_why() {
-        for method in ["audio_route", "audio_capture_start", "audio_capture_stop"] {
-            let row = help_row(method);
-            assert_eq!(row["platforms"], json!(["ios"]), "{method}");
-            let description = row["doc"].as_str().unwrap_or_default();
-            assert!(description.contains("Android: not available"), "{method}: {description}");
-        }
+    fn audio_route_stays_ios_only_and_says_why() {
+        let row = help_row("audio_route");
+        assert_eq!(row["platforms"], json!(["ios"]));
+        assert!(row["doc"].as_str().unwrap_or_default().contains("Android: not available"), "{row}");
         let (mut s, root, adb, _emulator) = session("audioios");
         let err = run(&mut s, "audio_route", json!({"scope": "output", "uid": "default"})).expect_err("ios only");
         assert_eq!(err, "`audio_route` isn't available on Android devices (it works on iOS)");
         assert!(adb.calls().is_empty(), "{:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn audio_capture_records_what_the_guest_plays_through_emus_tap() {
+        for method in ["audio_capture_start", "audio_capture_stop"] {
+            assert_eq!(help_row(method)["platforms"], json!(["android", "ios"]), "{method}");
+        }
+        let (mut s, root, adb, emulator) = session("audiocap");
+        // A file of simee's own: measured, then removed, and no path in the result.
+        let started = run(&mut s, "audio_capture_start", json!({})).expect("start");
+        assert_eq!(started, json!({"capture_id": "android-phone", "started": {"device": "phone", "path": null}}));
+        let state = root.join("avd/phone.avd/simee");
+        assert!(state.join("audio-capture").exists());
+        let err = run(&mut s, "audio_capture_start", json!({})).expect_err("one per device");
+        assert!(err.contains("already capturing"), "{err}");
+        // The stop needs no device: the id names it.
+        let stopped = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-phone"})).expect("stop");
+        assert_eq!((&stopped["frames"], &stopped["sample_rate"], &stopped["channels"]), (&json!(24_000), &json!(48_000), &json!(2)));
+        assert_eq!((&stopped["duration_ms"], &stopped["dropped_frames"], &stopped["path"]), (&json!(500), &json!(0), &Value::Null));
+        assert_eq!(stopped["format"], json!("48000 Hz 2 ch s16"));
+        let hz = stopped["peak_hz"].as_f64().expect("a tone");
+        assert!((hz - sim_android::testing::FAKE_TONE_HZ).abs() < 2.0, "the guest's tone: {hz} Hz");
+        assert!((stopped["peak"].as_f64().expect("peak") - 0.25).abs() < 1e-3, "{stopped}");
+        assert!((stopped["dbfs"].as_f64().expect("dbfs") + 15.05).abs() < 0.1, "{stopped}");
+        let left: Vec<_> = std::fs::read_dir(&state).expect("state").flatten().map(|e| e.file_name()).collect();
+        assert!(!left.iter().any(|n| n.to_string_lossy().starts_with("capture-") || n == "audio-capture"), "{left:?}");
+        let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-phone"})).expect_err("stopped");
+        assert!(err.contains("no capture running"), "{err}");
+
+        // A path the caller names is kept and reported.
+        let path = root.join("tone.wav");
+        let started = run(&mut s, "audio_capture_start", json!({"path": path})).expect("start");
+        assert_eq!(started["started"]["path"], json!(path.display().to_string()));
+        let stopped = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-phone"})).expect("stop");
+        assert_eq!(stopped["path"], json!(path.display().to_string()));
+        let pcm = sim_core::wav::parse(&std::fs::read(&path).expect("kept")).expect("a WAV");
+        assert_eq!(pcm.frames(), 24_000);
+
+        // Refused before the console: a relative path, a file that exists, a host mute, a path the console would split, an unknown id.
+        let before = emulator.console.lock().expect("console").len();
+        let err = run(&mut s, "audio_capture_start", json!({"mute": true})).expect_err("no host mute");
+        assert!(err.contains("`mute` isn't available on Android"), "{err}");
+        let err = run(&mut s, "audio_capture_start", json!({"path": "tone.wav"})).expect_err("relative");
+        assert!(err.contains("must be absolute"), "{err}");
+        let err = run(&mut s, "audio_capture_start", json!({"path": path})).expect_err("exists");
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(std::fs::read(&path).expect("untouched").len(), 96_044, "the existing file is not truncated");
+        let err = run(&mut s, "audio_capture_start", json!({"path": "/tmp/a b.wav"})).expect_err("whitespace");
+        assert!(err.contains("whitespace"), "{err}");
+        assert_eq!(emulator.console.lock().expect("console").len(), before, "nothing sent");
+        let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-nope"})).expect_err("no such AVD");
+        assert!(err.starts_with("capture `android-nope`: "), "{err}");
+        assert!(adb.calls().is_empty(), "the tap needs no adb: {:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn audio_capture_needs_simees_emu() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-app-audiostock-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let _emulator = sim_android::testing::fake_stock_emulator(&android, "phone");
+        let mut s = Session::with_android(android);
+        let err = run(&mut s, "audio_capture_start", json!({})).expect_err("stock");
+        assert!(err.contains("needs simee's emu"), "{err}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn the_api_md_rows_of_the_audio_methods_agree_with_the_method_table() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
+            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
+            return;
+        };
+        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| m.starts_with("audio_")) {
+            let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
+            let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
+            assert!(api.contains(&row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
+        }
     }
 
     /// The iOS side is untouched: the same platforms and the same result shapes.
@@ -1192,12 +1319,16 @@ mod tests {
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 60})), Ok(Value::Null));
         assert_eq!(
             adb.calls(),
-            ["shell cmd media_session volume --stream 3 --get", "shell cmd media_session volume --stream 3 --set 15 --get"]
+            [
+                "shell cmd media_session volume --stream 3 --get",
+                "shell cmd media_session volume --stream 3 --set 15 --get",
+                "shell rm -f /data/local/tmp/simee-media-mute"
+            ]
         );
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["volume"], json!(60));
         // As on iOS, a level over 100 is 100: the stream's top index.
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 150})), Ok(Value::Null));
-        assert!(adb.calls().last().is_some_and(|c| c.ends_with("--set 25 --get")), "{:?}", adb.calls());
+        assert!(adb.calls().iter().any(|c| c.ends_with("--set 25 --get")), "{:?}", adb.calls());
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 0})), Ok(Value::Null));
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["streams"][2]["volume"], json!(0));
         let before = adb.calls().len();
@@ -1219,6 +1350,7 @@ mod tests {
                 "shell media volume --stream 3 --get",
                 "shell cmd media_session volume --stream 3 --set 25 --get",
                 "shell media volume --stream 3 --set 25 --get",
+                "shell rm -f /data/local/tmp/simee-media-mute",
             ]
         );
         std::fs::remove_dir_all(root).ok();
@@ -1239,15 +1371,56 @@ mod tests {
     }
 
     #[test]
-    fn audio_mute_on_api_34_says_what_the_image_lacks() {
+    fn audio_mute_on_api_34_sets_the_volume_to_0_and_restores_it() {
         let (mut s, root, adb, _emulator) = session("audio34");
         adb.image("api34");
-        let err = run(&mut s, "audio_mute", json!({"on": true})).expect_err("no adj-mute");
-        assert!(err.contains("API 35") && err.contains("API 34"), "{err}");
-        assert!(!adb.calls().iter().any(|c| c.contains("adj-mute")), "refused before sending it: {:?}", adb.calls());
-        // The volume and the state still work there.
+        // API 34 refuses the shell's VolumeCtrl: the set goes again as root.
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 40})), Ok(Value::Null));
-        assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["muted"], json!(false));
+        assert_eq!(
+            adb.calls()[1..],
+            [
+                "shell cmd media_session volume --stream 3 --set 10 --get",
+                "shell su 0 cmd media_session volume --stream 3 --set 10 --get",
+                "shell rm -f /data/local/tmp/simee-media-mute"
+            ]
+        );
+        let before = adb.calls().len();
+        assert_eq!(run(&mut s, "audio_mute", json!({"on": true})), Ok(json!({"muted": true})));
+        let calls = adb.calls()[before..].to_vec();
+        assert!(!calls.iter().any(|c| c.contains("adj-mute")), "never sent a command API 34 ignores: {calls:?}");
+        assert!(calls.contains(&"shell echo 10 > /data/local/tmp/simee-media-mute".to_owned()), "{calls:?}");
+        assert!(calls.contains(&"shell su 0 cmd media_session volume --stream 3 --set 0 --get".to_owned()), "{calls:?}");
+        let state = run(&mut s, "audio_state", json!({})).expect("state");
+        assert_eq!((&state["muted"], &state["settings"]["volume"]), (&json!(true), &json!(0)));
+        // Muting a muted stream keeps the volume it replaced.
+        assert_eq!(run(&mut s, "audio_mute", json!({"on": true})), Ok(json!({"muted": true})));
+        assert_eq!(run(&mut s, "audio_mute", json!({"on": false})), Ok(json!({"muted": false})));
+        let state = run(&mut s, "audio_state", json!({})).expect("state");
+        assert_eq!((&state["muted"], &state["settings"]["volume"]), (&json!(false), &json!(40)), "the volume came back");
+        // Unmuting an unmuted stream changes nothing; one muted some other way gets the middle.
+        let before = adb.calls().len();
+        assert_eq!(run(&mut s, "audio_mute", json!({"on": false})), Ok(json!({"muted": false})));
+        assert!(!adb.calls()[before..].iter().any(|c| c.contains("--set")), "{:?}", adb.calls());
+        assert_eq!(run(&mut s, "audio_volume", json!({"level": 0})), Ok(Value::Null));
+        assert_eq!(run(&mut s, "audio_mute", json!({"on": false})), Ok(json!({"muted": false})));
+        assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["volume"], json!(52));
+        // A volume set while muted forgets the kept index: the unmute doesn't restore a stale one.
+        assert_eq!(run(&mut s, "audio_volume", json!({"level": 40})), Ok(Value::Null));
+        assert_eq!(run(&mut s, "audio_mute", json!({"on": true})), Ok(json!({"muted": true})));
+        assert_eq!(run(&mut s, "audio_volume", json!({"level": 80})), Ok(Value::Null));
+        assert!(adb.calls().iter().any(|c| c == "shell rm -f /data/local/tmp/simee-media-mute"), "{:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn audio_on_api_34_without_root_says_why_the_volume_stays() {
+        let (mut s, root, adb, _emulator) = session("audio34noroot");
+        adb.image("api34");
+        adb.no_root();
+        let err = run(&mut s, "audio_volume", json!({"level": 40})).expect_err("no root");
+        assert!(err.contains("didn't change") && err.contains("no root shell"), "{err}");
+        let err = run(&mut s, "audio_mute", json!({"on": true})).expect_err("no root");
+        assert!(err.contains("no root shell"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }
 

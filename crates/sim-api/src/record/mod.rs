@@ -32,6 +32,9 @@ mod owner;
 mod read;
 #[cfg(test)]
 mod read_tests;
+mod ring;
+#[cfg(test)]
+mod ring_tests;
 mod segments;
 pub(crate) mod status;
 mod take;
@@ -63,11 +66,13 @@ use owner::{Guard, OwnerCache, Role, Server};
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
-pub(crate) const METHODS: [&str; 10] = [
+pub(crate) const METHODS: [&str; 12] = [
     "record_start",
     "record_stop",
     "record_status",
     "record_mark",
+    "record_ring",
+    "record_save",
     "recordings",
     "recording",
     "recording_events",
@@ -83,7 +88,8 @@ pub(crate) fn is_method(method: &str) -> bool {
 /// The methods that resolve the device's recorder owner instead of running where they are called
 /// or on a matching server: they never use the server-forwarding handshake (`forward::forwards`).
 /// The file-reading ones (`recordings`, `recording`) stay in the caller.
-pub(crate) const OWNER_ROUTED: [&str; 5] = ["record_start", "record_stop", "record_status", "record_mark", "recording_delete"];
+pub(crate) const OWNER_ROUTED: [&str; 7] =
+    ["record_start", "record_stop", "record_status", "record_mark", "record_ring", "record_save", "recording_delete"];
 
 /// The internal call one process sends an owner for what it saw: not in `METHODS`, not in `help`, not a tool.
 pub(crate) const FEED: &str = "record_feed";
@@ -113,6 +119,12 @@ pub(crate) fn feed_line(device: &str, track: &str, mono_ns: u64, body: Value) ->
     recorders.feed(device, track, mono_ns, body) != Fed::NoRecorder
 }
 
+/// The rings this process holds: how many, their budgets and what they hold now. Admission
+/// reserves what they may still grow to (`dd10ade` counts emu's guest RAM the same way, once).
+pub(crate) fn ring_usage() -> ring::RingUsage {
+    GLOBAL.get().map(|r| r.ring_usage()).unwrap_or_default()
+}
+
 /// What the host's recordings take and what waits for the transcode, for `farm_status`; `null`
 /// when the directory can't be read.
 pub(crate) fn host_usage() -> Value {
@@ -128,9 +140,15 @@ pub(crate) fn host_usage() -> Value {
             "kept_bytes": usage.iter().filter(|u| u.keep).map(|u| u.bytes).sum::<u64>(),
             "quota": limits.quota,
             "backlog": {"recordings": waiting.recordings, "bytes": waiting.bytes, "ceiling": limits.backlog},
+            "rings": rings_json(ring_usage()),
         }))
     };
     read().unwrap_or(Value::Null)
+}
+
+/// `farm_status`'s `rings`: the rings of the process that answers (each lives in its device's owner).
+fn rings_json(u: ring::RingUsage) -> Value {
+    json!({"devices": u.devices, "budget_bytes": u.budget, "resident_bytes": u.resident, "reserved_bytes": u.reserved()})
 }
 
 /// How long a take lives without `record_status {id, lease_token}`, when `lease_s` isn't given.
@@ -287,6 +305,14 @@ pub(crate) struct Recorders {
     /// Who owns a device that this process doesn't, for the events it feeds.
     owners: OwnerCache,
     feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
+    /// The always-on rings, by device (#1049).
+    rings: Mutex<HashMap<String, Arc<ring::DeviceRing>>>,
+    /// Whether this process outlives the call (a server, the desktop, `simee mcp`): only such a
+    /// process arms a ring.
+    long_lived: fn() -> bool,
+    /// Tests: this process is a one-shot caller.
+    #[cfg(test)]
+    short_lived: std::sync::atomic::AtomicBool,
     /// Whether a recorder exists, remembered for a moment, with its epoch: see `any_recorder`.
     seen: std::sync::atomic::AtomicU64,
 }
@@ -364,8 +390,21 @@ impl Recorders {
             owned: Mutex::default(),
             owners: OwnerCache::new(OWNER_TTL),
             feeders: Mutex::default(),
+            rings: Mutex::default(),
+            long_lived: if cfg!(test) { || true } else { crate::holds_across_calls },
+            #[cfg(test)]
+            short_lived: std::sync::atomic::AtomicBool::new(false),
             seen: Default::default(),
         })
+    }
+
+    /// Whether this process outlives the call, so may hold a ring.
+    fn is_long_lived(&self) -> bool {
+        #[cfg(test)]
+        if self.short_lived.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
+        (self.long_lived)()
     }
 
     fn owned(&self) -> MutexGuard<'_, HashMap<String, Owned>> {
@@ -399,8 +438,11 @@ impl Recorders {
         if let Some(info) = owner::find(&self.store, &device) {
             return owner::call(&info, method, p);
         }
-        if method != "record_start" {
+        if !starts_owner(method, p) {
             return self.call_local(method, p, lookup);
+        }
+        if method == "record_ring" && !self.is_long_lived() {
+            return Err(ring::NEEDS_LONG_LIVED.into());
         }
         match owner::acquire(&self.store, &device).map_err(|e| format!("recorder owner: {e}"))? {
             Role::Client(info) => owner::call(&info, method, p),
@@ -421,6 +463,8 @@ impl Recorders {
     fn device_of(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<String> {
         match opt_id(p) {
             Ok(Some(id)) if method != "record_start" => self.store.locate(id).ok().flatten(),
+            // `record_stop {device}` is answered (an error naming the takes) where they run.
+            Ok(None) if method == "record_stop" => lookup(p, false).ok().map(|t| t.udid),
             Ok(_) if !matches!(method, "record_stop" | "recording_delete") => lookup(p, false).ok().map(|t| t.udid),
             _ => None,
         }
@@ -441,7 +485,7 @@ impl Recorders {
                     match owned {
                         Some(result) => result,
                         // Not ours any more: a start asks again who owns the device, the rest read files.
-                        None if m == "record_start" => rec.call(m, p, &mut find),
+                        None if starts_owner(m, p) => rec.call(m, p, &mut find),
                         None => rec.call_local(m, p, &mut find),
                     }
                 }
@@ -474,7 +518,7 @@ impl Recorders {
         // The registry stays locked across both checks (always before `takes`): a start that
         // claims the device in between sees it still owned, and its take is counted here.
         let mut owned = self.owned();
-        let recording = self.takes().values().any(|t| t.device == device);
+        let recording = self.takes().values().any(|t| t.device == device) || self.rings().contains_key(device);
         if !recording && owned.get(device).is_some_and(|o| o.busy == 0) {
             owned.remove(device);
         }
@@ -485,7 +529,13 @@ impl Recorders {
         self.reap();
         match method {
             "record_start" => self.start(p, lookup),
-            "record_stop" => self.stop(need_id(p)?),
+            "record_stop" => match opt_id(p)? {
+                Some(id) => self.stop(id),
+                None if str_param(p, "device").is_some() => self.stop_by_device(p, lookup),
+                None => Err("missing `id`".into()),
+            },
+            "record_ring" => self.ring(p, lookup),
+            "record_save" => self.save(p, lookup),
             "record_status" => self.status(p, lookup),
             "record_mark" => self.mark(p, lookup),
             "recordings" => self.list(p),
@@ -686,7 +736,8 @@ impl Recorders {
             return Ok(status::of_manifest(&manifest, manifest.state.is_live()));
         }
         let takes: Vec<Value> = self.takes_on(p, lookup)?.iter().map(|t| status::live(t, now)).collect();
-        Ok(json!({"ring": "off", "takes": takes}))
+        let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).map_or_else(|| json!("off"), |r| r.status());
+        Ok(json!({"ring": ring, "takes": takes}))
     }
 
     /// The takes of this process on the device `p` names, oldest first.
@@ -712,14 +763,20 @@ impl Recorders {
             return Ok(json!({"t_ns": take.mark(label, "api")?}));
         }
         let takes = self.takes_on(p, lookup)?;
-        if takes.is_empty() {
-            return Err("no recording is running on that device: `record_start` one first".into());
+        let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid));
+        if takes.is_empty() && ring.is_none() {
+            return Err("no recording is running and no ring is armed on that device: `record_start` or `record_ring` first".into());
         }
         let mut marked = Vec::new();
         for take in &takes {
             marked.push(json!({"id": take.id, "t_ns": take.mark(label, "api")?}));
         }
-        Ok(json!({"t_ns": marked.last().map_or(Value::Null, |m| m["t_ns"].clone()), "marked": marked}))
+        let mut answer = json!({"t_ns": marked.last().map_or(Value::Null, |m| m["t_ns"].clone()), "marked": marked});
+        // The ring keeps the marker too, so a clip saved later carries it (on the ring's clock here).
+        if let Some(ring) = ring {
+            answer["ring_t_ns"] = json!(ring.mark(label, "api")?);
+        }
+        Ok(answer)
     }
 
     fn list(&self, p: &Value) -> Result<Value, String> {
@@ -858,6 +915,7 @@ impl Recorders {
         for take in &all {
             take.join();
         }
+        self.stop_rings();
         self.owned().clear();
     }
 
@@ -945,7 +1003,11 @@ impl Recorders {
             }
             take.feed(track, mono_ns, body)?;
         }
-        Ok(takes.len())
+        let ring = self.ring_of(device);
+        if let Some(ring) = &ring {
+            ring.feed(track, mono_ns, body)?;
+        }
+        Ok(takes.len() + usize::from(ring.is_some()))
     }
 
     /// `record_feed`, as an owner answers it.
@@ -960,6 +1022,12 @@ impl Recorders {
         let fed = self.feed_local(device, track, mono_ns, body, opt_int(p, "dropped")?.unwrap_or(0))?;
         Ok(json!({"fed": fed}))
     }
+}
+
+/// Whether `method` with `p` makes its process the device's owner when none is: a take's start,
+/// or a ring being armed.
+fn starts_owner(method: &str, p: &Value) -> bool {
+    method == "record_start" || (method == "record_ring" && ring::arms(p))
 }
 
 fn no_recording(id: &str) -> String {

@@ -531,9 +531,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "record_stop",
-        "id",
+        "id | device; iOS: set?",
         "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
-         recording returns it again)",
+         recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to \
+         disarm its ring",
     ),
     (
         "record_status",
@@ -546,7 +547,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "record_mark",
         "id | device, label; iOS: set?",
         "Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with \
-         `device`); returns its t_ns",
+         `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns",
+    ),
+    (
+        "record_ring",
+        "device, seconds?, bytes?, logs?; iOS: set?",
+        "The device's always-on ring: the last `seconds` (5 to 600) of its screen and events kept in memory, for record_save to keep. \
+         seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads \
+         {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission \
+         counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, \
+         the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults \
+         (30 fps, max_size 1280, 1 s GOP)",
+    ),
+    (
+        "record_save",
+        "device, seconds?, label?, keep?; iOS: set?",
+        "Write what the device's ring holds (its last `seconds`, or all of it) as a new recording (origin ring_save, keep false unless \
+         asked; label is the origin's reason) whose clock starts at the oldest segment kept; capture goes on. Refused over the \
+         recordings quota or the transcode backlog, as record_start is",
     ),
     (
         "recordings",
@@ -1038,7 +1056,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "audio_volume",
         "device, level(0-100); iOS: set?",
         "Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, \
-         the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images)",
+         the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images; as root on \
+         API 34, whose shell is refused)",
     ),
     (
         "audio_route",
@@ -1049,20 +1068,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "audio_capture_start",
-        "device, path?(.wav), mute?, set?",
-        "Capture this device's audio output with a process tap (no driver); mute silences it on the host meanwhile; returns capture_id. \
-         Android: not available yet: emu's sound card feeds one host sink, the host's output, and has no tap to record from (#265)",
+        "device, path?(.wav); iOS: mute?, set?",
+        "Capture this device's audio output; returns capture_id. iOS: a process tap (no driver); mute silences it on the host \
+         meanwhile. Android: emu's sound card's playback tap, the PCM the guest plays as it wrote it (a WAV at path, or a file \
+         of simee's that the stop measures and removes); one capture per device; simee's emu only",
     ),
     (
         "audio_capture_stop",
         "capture_id",
-        "Stop a capture: frames, duration_ms, rms, peak, dbfs, path. Android: not available, as audio_capture_start",
+        "Stop a capture: frames, sample_rate, duration_ms, rms, peak, dbfs, path. Android adds channels, dropped_frames, \
+         format and peak_hz (the strongest tone's frequency, null for silence)",
     ),
     (
         "audio_mute",
         "device, on; iOS: set?",
         "Silence (or restore) this device's audio; returns whether it is muted. iOS: on the host, a per-device null sink. Android: \
-         mutes the guest's media stream (`cmd audio adj-mute`, API 35 and later; earlier images have no command for it)",
+         mutes the guest's media stream: `cmd audio adj-mute` on API 35 and later; earlier images set its volume to 0 and the \
+         unmute restores the volume it had",
     ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
@@ -1084,7 +1106,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Saved with the device: \
          it comes back on every boot and survives a server restart. Android: a running device is relinked live through emu's console \
          (`camera link`), a shut-down one gets it at boot (-camera-back, -camera-front); a camera that was off at boot appears only \
-         after a reboot (the guest lists its cameras once). iOS: injects the camera shim device-wide and serves the source from the running server (needs `simee serve`; one feed per device, so back and front share it; apps already running need a relaunch)",
+         after a reboot (the guest lists its cameras once). iOS: injects the camera shim device-wide and serves the source from the running server (needs `simee serve`; back and front are linked independently, each on its own feed; apps already running need a relaunch)",
     ),
     (
         "camera_unlink",
@@ -1366,6 +1388,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "record_stop",
     "record_status",
     "record_mark",
+    "record_ring",
+    "record_save",
     "recordings",
     "recording",
     "recording_events",
@@ -1448,10 +1472,12 @@ const ALL_PLATFORMS: &[&str] = &[
     "push",
     "notify",
     "biometric",
-    // Android: the guest's media stream, over adb (#417).
+    // Android: the guest's media stream, over adb, and emu's playback tap (#417).
     "audio_state",
     "audio_volume",
     "audio_mute",
+    "audio_capture_start",
+    "audio_capture_stop",
     // Device links: iOS watch pairs through CoreSimulator, headset-phone links on both (#535).
     "link",
     "unlink",
@@ -1791,7 +1817,9 @@ pub(crate) fn host_admission(s: &Session, items: &[Item], concurrency: usize) ->
         return admit(h, items, concurrency, sim_host::admission::seed, &Limits::default());
     }
     let _ = s;
-    let host = HostState::from_report(&sim_host::global().report(sim_host::Thresholds::default()));
+    let mut host = HostState::from_report(&sim_host::global().report(sim_host::Thresholds::default()));
+    // What this process's rings may still grow to (#1049): what they hold is in the host's figures already.
+    host.reserve(crate::record::ring_usage().reserved());
     let est = sim_host::admission::estimator().lock().unwrap_or_else(|e| e.into_inner()).clone();
     admit(&host, items, concurrency, |p, f| est.cost(p, f), &Limits::default())
 }
@@ -2757,6 +2785,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 list.extend(sim_android::device_types());
             }
             serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        // An Android capture's id names its AVD (emu keeps the capture); an iOS one is a counter.
+        "audio_capture_stop" if str_param(p, "capture_id").is_some_and(|id| id.starts_with(sim_android::audio::CAPTURE_ID_PREFIX)) => {
+            crate::android::audio_capture_stop(&mut s.android, p)
         }
         "audio_capture_stop" => crate::ios::call(&mut s.ios, method, p),
         // Streams outlive the call: the process's own registry, which resolves `device` itself.
@@ -4992,6 +5024,11 @@ pub(crate) mod tests {
             "record_start",
             "starts an encoder on the device's frames and writes a recording: record.rs runs it on fakes and on the synthetic display",
         ),
+        (
+            "record_stop",
+            "with `device` it always refuses, naming the takes; with `id` it needs a take: record/ring_tests.rs and tests.rs run both",
+        ),
+        ("record_save", "needs an armed ring, which starts an encoder: record/ring_tests.rs runs it on fakes"),
         ("farm_ceiling", "writes the host's farm state: the farm tests run it on a directory of their own"),
         ("boot", "starts or stops emulators: the fake's advertisement names this process"),
         ("boot_many", "starts emulators"),

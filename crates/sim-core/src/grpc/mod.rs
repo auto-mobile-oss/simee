@@ -89,10 +89,17 @@ impl Deframer {
 /// Whether `a` and `b` are equal, in a time that depends on their lengths only (not on where they
 /// first differ): for comparing a secret, such as a bearer token, with what a client sent.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    ct_eq_by(a, b, |x, y| x ^ y)
+}
+
+/// [`ct_eq`] with the byte comparison passed in, so a test can count that it runs for every byte
+/// (an early exit on the first difference would skip some). Timing itself can't be asserted in a
+/// unit test: it is noise on a shared host.
+fn ct_eq_by(a: &[u8], b: &[u8], differ: impl Fn(u8, u8) -> u8) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    let diff = a.iter().zip(b).fold(0u8, |acc, (&x, &y)| acc | differ(x, y));
     std::hint::black_box(diff) == 0
 }
 
@@ -231,6 +238,25 @@ mod tests {
         assert!(!ct_eq(b"Bearer abc", b"Bearer ab"));
         assert!(!ct_eq(b"", b"x"));
         assert!(ct_eq(b"", b""));
+    }
+
+    #[test]
+    fn tokens_compare_every_byte_whatever_differs() {
+        let seen = std::cell::Cell::new(0);
+        let count = |x: u8, y: u8| {
+            seen.set(seen.get() + 1);
+            x ^ y
+        };
+        // A difference in the first byte, in the last, and none: each compares all eight.
+        for (a, b) in [(b"xearer a", b"Bearer a"), (b"Bearer x", b"Bearer a"), (b"Bearer a", b"Bearer a")] {
+            seen.set(0);
+            ct_eq_by(a, b, count);
+            assert_eq!(seen.get(), 8, "{a:?} against {b:?}");
+        }
+        // A length mismatch is public: it ends at once.
+        seen.set(0);
+        assert!(!ct_eq_by(b"Bearer", b"Bearer a", count));
+        assert_eq!(seen.get(), 0);
     }
 
     #[test]

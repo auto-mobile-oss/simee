@@ -359,7 +359,7 @@ mod tests {
         // process that is: forwarding them to "a matching server" would start a second recorder.
         assert_eq!(
             crate::record::OWNER_ROUTED,
-            ["record_start", "record_stop", "record_status", "record_mark", "recording_delete"],
+            ["record_start", "record_stop", "record_status", "record_mark", "record_ring", "record_save", "recording_delete"],
             "the owner's methods are pinned"
         );
         for m in crate::record::OWNER_ROUTED {

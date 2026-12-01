@@ -703,8 +703,19 @@ the guest never waits for it, and frames the queue can't take (a slow socket) ar
 counted. A capture holds what the guest plays, not wall-clock time: silence the guest doesn't
 queue isn't in it. A stream that changes format mid-capture has its new frames dropped and
 counted. A socket reader that pauses (a write that times out after 2 s) costs the frames it didn't take, counted as dropped; the capture ends when the peer closes, or when it stays paused for more than about 6 s in the middle of a frame. `stop` and emu's exit wait at most about 2 s for a stalled reader, then drop and count what is still queued. A file's WAV sizes are filled in on `stop`, when emu exits (power-off, `kill`, SIGINT/SIGTERM) and once a second while capturing, so a file from an emu that was killed hard opens with at most about a second of audio missing, plus whatever was still queued; a socket's say "unknown". Software mode
-(QEMU) has no tap. Not yet: the `audio_capture_start`/`audio_capture_stop` API methods for
-Android (#265).
+(QEMU) has no tap. The API's `audio_capture_start` and `audio_capture_stop` drive it (#417): a WAV at
+the caller's path or in `<avd>/simee/` (removed once measured), the stop's frames, RMS, peak, dBFS
+and `peak_hz` read from the file. Checked on API 34 and 36 `google_apis` phones (2026-12-01,
+release emu, `-no-audio`): a 3 s 1 kHz mono S16 tone played with `su 0 tinyplay` came back as
+48 kHz mono S16, `peak_hz` 999.98, -9.03 dBFS (the tone's level), no frames dropped. A tone played
+through AudioFlinger isn't checked yet: these images have no app for an `audio/wav` VIEW intent.
+
+`audio_mute` before API 35 sets the media volume to 0, keeping the index it replaced in the
+guest's `/data/local/tmp/simee-media-mute` for the unmute. On API 34 the shell's `cmd
+media_session volume` changes nothing (AudioService notes the app op `AUDIO_MEDIA_VOLUME` for the
+package `com.android.server.media` on uid 2000, fails and logs a SecurityException), so a set that
+didn't apply goes again through `su 0`; checked on an API 34 `google_apis` phone (volume 60, mute,
+unmute back to 60, 2026-12-01).
 
 **The gRPC service** (`apps/emu/src/grpc.rs`, #1336). emu serves the part of stock's
 `android.emulation.control.EmulatorController` that tools use for audio: `streamAudio` (what
@@ -725,16 +736,17 @@ stock). Every other method answers `UNIMPLEMENTED`. AutoMobile's `captureAudio` 
   which emu writes 0600 (owner only; on Windows the per-user directory's access list). The
   token is compared in constant time.
 - Limits, since anything on the host can connect before it authenticates: 8 connections at
-  once (more are closed on accept); 5 s from connecting to the first authenticated call,
+  once (a ninth replaces the oldest connection that hasn't authenticated; when all 8 have, it
+  is closed on accept, so a peer without the token can't lock out one that has it); 5 s from connecting to the first authenticated call,
   preface included, or the connection closes; a frame begun must arrive whole within 5 s and a
   write must complete within 5 s (a peer that stops reading is dropped); an authenticated
   connection with no call open closes after 60 s. Per connection: 4 calls at once (announced
   as `SETTINGS_MAX_CONCURRENT_STREAMS`; more get `RST_STREAM(REFUSED_STREAM)`), a header block
   (HEADERS plus CONTINUATIONs) of at most 16 KiB and a decoded header list of at most 16 KiB
   (`SETTINGS_MAX_HEADER_LIST_SIZE`, counted while decoding): past either, `GOAWAY
-  (ENHANCE_YOUR_CALM)` and close. A writer whose flow-control window stays shut for 10 s
+  (ENHANCE_YOUR_CALM)` and close. A `SETTINGS_MAX_FRAME_SIZE` outside 2^14..2^24-1 is `GOAWAY(PROTOCOL_ERROR)`, as RFC 9113 says. A writer whose flow-control window stays shut for 10 s
   resets its stream.
-- `injectAudio` takes 8 to 48 kHz, at most 1 s of audio per packet (AutoMobile sends 20 ms),
+- `streamAudio` takes an output rate of 1 Hz to 48 kHz, as stock does. `injectAudio` takes 8 to 48 kHz, at most 1 s of audio per packet (AutoMobile sends 20 ms),
   and paces it into the card at real time with a 300 ms lead on its own thread, never on the
   connection's reader. Its stream window is credited back as the audio is consumed (at most
   64 KiB waiting), so a fast client waits on flow control rather than filling memory. A

@@ -172,6 +172,20 @@ pub struct HostState {
 }
 
 impl HostState {
+    /// Takes `bytes` the host has promised but not yet handed out (the recorder's rings, #1049)
+    /// off its free memory, as if they were in use already.
+    pub fn reserve(&mut self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        if let Some(avail) = self.memory_available_bytes.as_mut() {
+            *avail = avail.saturating_sub(bytes);
+        }
+        if let (Some(total), Some(pct)) = (self.memory_total_bytes.filter(|&t| t > 0), self.memory_free_pct.as_mut()) {
+            *pct = (*pct - bytes as f64 / total as f64 * 100.0).max(0.0);
+        }
+    }
+
     pub fn from_report(r: &Report) -> HostState {
         let m = r.snapshot.memory.as_ref();
         HostState {
@@ -633,6 +647,31 @@ mod tests {
 
     fn judged(h: &HostState, it: &[Item]) -> Admission {
         admit(h, it, usize::MAX, seed, &Limits::default())
+    }
+
+    #[test]
+    fn a_reservation_comes_off_free_memory_on_both_hosts() {
+        let mut linux = host(16, 50.0, true, 8, 1.0, None);
+        linux.reserve(2 * GB);
+        assert_eq!(linux.memory_available_bytes, Some(6 * GB));
+        assert!((linux.memory_free_pct.expect("a percent") - 37.5).abs() < 1e-9);
+        let mut mac = host(16, 10.0, false, 8, 1.0, None);
+        mac.reserve(32 * GB);
+        assert_eq!((mac.memory_available_bytes, mac.memory_free_pct), (None, Some(0.0)));
+        let mut same = host(16, 50.0, true, 8, 1.0, None);
+        same.reserve(0);
+        assert_eq!(same.memory_available_bytes, Some(8 * GB));
+    }
+
+    #[test]
+    fn a_reserved_ring_budget_can_turn_admission_away() {
+        // 12 GiB available admits one Android phone and keeps the 8 GiB minimum; 1 GiB reserved
+        // for rings leaves less than that.
+        let mut h = host(16, 75.0, true, 16, 1.0, None);
+        let before = judged(&h, &items(1, Platform::Android, Some(FormFactor::Phone))).predicted.admissible;
+        h.reserve(GB);
+        let after = judged(&h, &items(1, Platform::Android, Some(FormFactor::Phone))).predicted.admissible;
+        assert_eq!((before, after), (1, 0));
     }
 
     #[test]
