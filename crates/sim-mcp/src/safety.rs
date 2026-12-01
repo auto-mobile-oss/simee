@@ -563,16 +563,19 @@ fn named_devices(tool: &str, args: &Value) -> Vec<String> {
     named
 }
 
-/// The members of the links a link method acts on that the call doesn't name: the link `link` (an
+/// The members of the links a link method (or a `boot {companions}`) acts on that the call doesn't name: the link `link` (an
 /// id) names, and for `unlink` and `link_status` by `device`, every link of that device (an `unlink`
 /// removes them all, and a status shows the other member). They are read from `links` in the call's
 /// set, since an id says no device. An id that isn't among them can't be checked, so it is an error.
 fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result<Vec<(Resolved, String)>, String> {
-    if !matches!(method, "link" | "unlink" | "link_status") {
+    // `boot {companions}` starts the devices linked to its device, which the call doesn't name.
+    let companions = method == "boot" && params.get("companions") == Some(&Value::Bool(true));
+    if !companions && !matches!(method, "link" | "unlink" | "link_status") {
         return Ok(Vec::new());
     }
     let id = params.get("link").and_then(Value::as_str);
     let device = params.get("device").and_then(Value::as_str).filter(|_| method != "link");
+    let device = if companions { device.or(Some("booted")) } else { device };
     if id.is_none() && device.is_none() {
         return Ok(Vec::new());
     }
