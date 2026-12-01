@@ -731,8 +731,8 @@ impl State {
     }
 }
 
-/// `init()` for the binary's startup: the layout `SIMEE_LAYOUT` names. `init()` itself never reads
-/// the environment, so tests don't see the host's.
+/// `init()` for the binary's startup: the layout `SIMEE_LAYOUT` names. `init()` itself doesn't
+/// read `SIMEE_LAYOUT`, so tests don't see the host's.
 fn init_startup() -> State {
     let mut s = init();
     s.layout = layouts::Layout::from_env();
@@ -741,9 +741,9 @@ fn init_startup() -> State {
 
 /// The window's state from its saved settings.
 #[cfg_attr(feature = "hot", allow(dead_code))]
-fn init_with(store: settings::Store) -> State {
+fn init_with(store: settings::Store, layout: layouts::Layout) -> State {
     let mut s = init();
-    s.layout = layouts::Layout::from_env();
+    s.layout = layout;
     panes::restore(&mut s, store);
     s.prefs.current.tool_layout.tidy();
     s
@@ -2212,7 +2212,7 @@ fn main() {
             .on_window(panes::remember_window)
             .on_close(popout::on_main_close)
             .on_quit(popout::on_main_close)
-            .init(move || init_with(store))
+            .init(move || init_with(store, layouts::Layout::from_env()))
             .compositor(scene::Scene::default());
         let app = match opened_at {
             Some(options) => app.window_options(options),

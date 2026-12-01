@@ -359,14 +359,32 @@ pub fn restore(s: &mut State, mut store: Store) {
 /// Which of the panes `c` chooses can't fit a window `window_w` wide (0, not laid out yet, fits
 /// both) beside the stage's [`STAGE_MIN`], even at their minimum widths: the inspector goes
 /// first, then the list.
-pub fn collapse(c: &Settings, window_w: f32) -> Collapsed {
+///
+/// `rail` is the rail layout ([`crate::layouts::Layout::Rail`]): its [`RAIL_W`](crate::layouts::RAIL_W)
+/// column takes room whenever the inspector isn't on screen (hidden, or collapsed here), so the
+/// list gives way for it.
+pub fn collapse(c: &Settings, window_w: f32, rail: bool) -> Collapsed {
     if window_w <= 0.0 {
         return Collapsed::default();
     }
     let room = window_w - STAGE_MIN;
     let (s_min, i_min) = (Side::Sidebar.range().min, Side::Inspector.range().min);
     let sidebar_min = if c.sidebar.visible { s_min } else { 0.0 };
-    Collapsed { sidebar: c.sidebar.visible && s_min > room, inspector: c.inspector.visible && sidebar_min + i_min > room }
+    let inspector = c.inspector.visible && sidebar_min + i_min > room;
+    // The inspector off screen, by choice or for room, is where the rail stands.
+    let rail_w = if rail && (inspector || !c.inspector.visible) && rail_fits(window_w) { crate::layouts::RAIL_W } else { 0.0 };
+    Collapsed { sidebar: c.sidebar.visible && s_min > room - rail_w, inspector }
+}
+
+/// Whether the rail's column fits a window `window_w` wide beside the stage's [`STAGE_MIN`] (0, not
+/// laid out yet, fits). In a window too narrow for it the rail isn't drawn: the stage comes first.
+pub fn rail_fits(window_w: f32) -> bool {
+    window_w <= 0.0 || window_w - STAGE_MIN >= crate::layouts::RAIL_W
+}
+
+/// Whether the rail layout's column is on screen: the inspector isn't, and the window has room.
+pub fn rail_shown(s: &State) -> bool {
+    s.layout == crate::layouts::Layout::Rail && !shown(s, Side::Inspector) && rail_fits(s.panes.window_w)
 }
 
 /// Whether `side` is on screen: chosen, and with room for it.
@@ -379,7 +397,7 @@ pub fn shown(s: &State, side: Side) -> bool {
 /// gives way. Nothing saved changes: a wider window gives the panes their widths back.
 pub fn shown_width(s: &State, side: Side) -> f32 {
     let c = &s.prefs.current;
-    let w = s.panes.window_w;
+    let w = if s.panes.window_w > 0.0 && rail_shown(s) { s.panes.window_w - crate::layouts::RAIL_W } else { s.panes.window_w };
     let inspector_min = if shown(s, Side::Inspector) { Side::Inspector.range().min } else { 0.0 };
     let sidebar = clamp(Side::Sidebar, c.sidebar.width, w, inspector_min);
     match side {
@@ -392,7 +410,7 @@ pub fn shown_width(s: &State, side: Side) -> f32 {
 /// logs each chosen pane the window collapses for room or has room for again. Every poll and
 /// every layout of the window.
 pub fn fit(s: &mut State) {
-    let (was, now) = (s.panes.collapsed, collapse(&s.prefs.current, s.panes.window_w));
+    let (was, now) = (s.panes.collapsed, collapse(&s.prefs.current, s.panes.window_w, s.layout == crate::layouts::Layout::Rail));
     if now == was {
         return;
     }
@@ -1045,12 +1063,21 @@ mod tests {
         runtime_with(scene, true)
     }
 
+    /// `runtime`, in the rail layout (the default) instead of the bare panes.
+    fn rail_runtime(scene: fn(&mut State)) -> Runtime<State> {
+        runtime_in(scene, true, crate::layouts::Layout::Rail)
+    }
+
     /// The window for `scene`, with the app's poll or (`polled` false: a scene the poll would
     /// change, as the admission sheet's demo device list) without it.
     fn runtime_with(scene: fn(&mut State), polled: bool) -> Runtime<State> {
+        // Most tests are of the panes themselves; the rail layout (the default) adds its own column.
+        runtime_in(scene, polled, crate::layouts::Layout::Panes)
+    }
+
+    fn runtime_in(scene: fn(&mut State), polled: bool, layout: crate::layouts::Layout) -> Runtime<State> {
         let mut s = crate::init();
-        // These tests are of the panes themselves; the rail layout (the default) adds its own column.
-        s.layout = crate::layouts::Layout::Panes;
+        s.layout = layout;
         scene(&mut s);
         let mut rt = Runtime::new(s, crate::admission::view, (1240.0, 870.0), Env::new(true, 2.0));
         if polled {
@@ -1332,7 +1359,7 @@ mod tests {
     fn panes_collapse_at_the_documented_widths() {
         let c = Settings::default();
         let at = |w| {
-            let k = collapse(&c, w);
+            let k = collapse(&c, w, false);
             (k.sidebar, k.inspector)
         };
         assert_eq!(at(0.0), (false, false), "not laid out yet");
@@ -1366,6 +1393,43 @@ mod tests {
         assert!(target(&rt, "device-list").is_none() && target(&rt, "pane-host").is_none());
         assert!(rt.find("narrow-note").is_some(), "the note at the minimum");
         assert_in_place(&rt, MIN_WINDOW.0, "at the minimum window");
+    }
+
+    /// The rail layout counts its column: the narrow scenes collapse the same panes, the toggles
+    /// stay in place at the minimum window, and the stage keeps [`STAGE_MIN`] at the minimum and
+    /// at about 600 with the list shown.
+    #[test]
+    fn the_rail_layout_keeps_the_stage_its_room() {
+        use crate::layouts::RAIL_W;
+        for scene in [crate::demo as fn(&mut State), panes_wide_scene, inspector_hidden_scene] {
+            let mut rt = rail_runtime(scene);
+            rt.set_viewport((800.0, 870.0), 2.0);
+            settle(&mut rt);
+            assert!(target(&rt, "pane-host").is_none() && target(&rt, "device-list").is_some());
+            assert!(target(&rt, "tool-rail").is_some(), "the rail stands where the panel was");
+        }
+        let mut rt = rail_runtime(crate::demo);
+        rt.set_viewport(MIN_WINDOW, 2.0);
+        settle(&mut rt);
+        assert!(target(&rt, "device-list").is_none() && target(&rt, "pane-host").is_none());
+        assert!(rt.find("narrow-note").is_some(), "the note at the minimum");
+        assert_in_place(&rt, MIN_WINDOW.0, "at the minimum window, rail");
+        let stage = target(&rt, "stage").expect("the stage");
+        assert!(stage[2] >= STAGE_MIN - 0.5, "the stage keeps its minimum at the minimum window: {stage:?}");
+        assert!(target(&rt, "tool-rail").is_none(), "no room for the rail at the minimum window");
+        // Beside the rail, the list shows only where the stage keeps its minimum.
+        let mut s = rail_runtime(crate::demo).state;
+        let c = s.prefs.current.clone();
+        let list_min = Side::Sidebar.range().min;
+        let edge = STAGE_MIN + RAIL_W + list_min;
+        assert!(!collapse(&c, edge, true).sidebar && collapse(&c, edge - 1.0, true).sidebar, "the list needs the rail's column too");
+        for w in [MIN_WINDOW.0, 600.0, edge, 1000.0] {
+            s.panes.window_w = w;
+            fit(&mut s);
+            let rail = if rail_shown(&s) { RAIL_W } else { 0.0 };
+            let list = if shown(&s, Side::Sidebar) { shown_width(&s, Side::Sidebar) } else { 0.0 };
+            assert!(w - rail - list >= STAGE_MIN - 0.5, "at {w}: the stage keeps its minimum ({rail} rail, {list} list)");
+        }
     }
 
     /// A pane hidden by hand stays hidden when the window narrows and widens again.

@@ -40,7 +40,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Layout::Panes => crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel),
         Layout::Rail => {
             let root = crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel);
-            if crate::panes::shown(s, crate::panes::Side::Inspector) { root } else { root.child(crate::layouts::rail(s, t)) }
+            if crate::panes::rail_shown(s) { root.child(crate::layouts::rail(s, t)) } else { root }
         }
         Layout::Grid => crate::layouts::grid(s, t, clock, leading, cx),
         Layout::Tabs => crate::layouts::tabs(s, t, clock, leading, reduced, stage, panel),

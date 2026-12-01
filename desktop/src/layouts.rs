@@ -48,8 +48,8 @@ impl Layout {
         }
     }
 
-    /// The layout `SIMEE_LAYOUT` names. Only the binary's startup calls this: `init()` never reads
-    /// the environment, so no test sees the host's.
+    /// The layout `SIMEE_LAYOUT` names. Only the binary's startup calls this: `init()` doesn't read
+    /// `SIMEE_LAYOUT`, and `init_with` takes the layout, so no test sees the host's.
     pub fn from_env() -> Layout {
         std::env::var("SIMEE_LAYOUT").map_or_else(|_| Layout::default(), |v| Layout::named(&v))
     }
@@ -83,8 +83,9 @@ pub const CARD_W: f32 = 400.0;
 /// The rail of the closed inspector: one button per pane, the selected pane marked.
 pub fn rail(s: &State, t: Theme) -> El {
     let selected = crate::sidebar::selected(s);
-    let mut r =
-        col().key("tool-rail").w(RAIL_W).min_w(RAIL_W).h_full().pt(TITLE_H).pb(8.0).px(10.0).gap(4.0).fill(crate::panes::pane_fill(t));
+    let mut r = col().key("tool-rail").w(RAIL_W).min_w(RAIL_W).h_full().pb(8.0).px(10.0).gap(4.0).fill(crate::panes::pane_fill(t));
+    // The top area moves the window (on macOS), as every column's does.
+    r = r.child(crate::panes::drag_band(row().key("rail-drag-band").w_full().h(TITLE_H).min_h(TITLE_H)));
     for pane in PaneId::ALL {
         let b = crate::debug::icon_button(format!("rail-{}", pane.id()), pane.icon(), pane.name(), false, t, move |s: &mut State| {
             crate::sidebar::select(s, pane, Cause::Button)
@@ -377,12 +378,33 @@ mod tests {
         assert_eq!(crate::init().layout, Layout::Rail);
     }
 
-    /// #1251 item 7: `init()` ignores the host's `SIMEE_LAYOUT`; only `from_env` reads it.
+    /// #1251 item 7: `init()` ignores the host's `SIMEE_LAYOUT`. Re-runs `no_flag_is_the_rail` in a
+    /// child process whose environment says `grid`, so the test never sets the environment itself.
     #[test]
-    fn init_never_reads_the_environment() {
-        let src = include_str!("main.rs");
-        let init = src.split("fn init() -> State {").nth(1).and_then(|r| r.split("\nfn ").next()).unwrap();
-        assert!(!init.contains("from_env"), "init() reads the environment");
+    fn init_ignores_simee_layout() {
+        let exe = std::env::current_exe().expect("the test binary");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", "layouts::tests::no_flag_is_the_rail", "--test-threads=1"])
+            .env("SIMEE_LAYOUT", "grid")
+            .output()
+            .expect("run the child");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "init() followed SIMEE_LAYOUT: {text}");
+    }
+
+    /// The rail's top area clears the traffic lights and moves the window from its blank part.
+    #[test]
+    fn the_rail_top_drags_the_window() {
+        let mut s = crate::init();
+        populate(&mut s, Layout::Rail, 4);
+        s.prefs.current.inspector.visible = false;
+        let mut rt = Runtime::new(s, crate::admission::view, (1340.0, 870.0), Env::new(true, 2.0));
+        rt.set_titlebar_inset(crate::panes::CHROME.titlebar_inset());
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("tool-rail").is_some());
+        crate::panes::assert_top_area_moves_window(&mut rt, "rail-drag-band");
     }
 
     /// The tab strip sits past the traffic lights and moves the window from its blank part.
