@@ -87,8 +87,7 @@ jobs:
   # The `simee` CLI and the `emu` emulator. macOS: Apple silicon, and Intel (#240) where `emu`
   # lists, creates and provisions AVDs but can't boot one (its VMM is Hypervisor.framework's arm64
   # API); `emu` is ad-hoc signed with the hypervisor entitlement, as `make emu-dist` does. Linux:
-  # `simee` and `emu` (KVM, or software mode without it). Not built: Windows (the API is a unix
-  # socket).
+  # `simee` and `emu` (KVM, or software mode without it).
   build:
     needs: version
     if: needs.version.outputs.mode != 'skip'

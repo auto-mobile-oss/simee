@@ -491,7 +491,7 @@ jobs:
           target/ci/emu -version
           out=$(target/ci/emu -accel-check 2>&1 || true)
           echo "$out"
-          case $out in *"Apple silicon"*) ;; *) echo "::error::emu -accel-check should say Hypervisor.framework needs Apple silicon"; exit 1 ;; esac
+          case $out in *"Intel Mac"*) ;; *) echo "::error::emu -accel-check should say an Intel Mac is not supported yet"; exit 1 ;; esac
 
   # The macOS builds beside lint-test, on one runner so a pull request takes two of the
   # account's macOS slots: the Android emulator's release binary (booting a guest needs nested
