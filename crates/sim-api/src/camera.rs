@@ -452,8 +452,9 @@ fn resolve_source(host: &dyn Host, source: &str, target: &[&str]) -> Result<Reso
     }
 }
 
-/// Checks a `device:` source against the device it names now: `booted` resolved (to its UDID, which
-/// is saved: whatever is booted later can't turn the link into a self-link), the resolved names
+/// Checks a `device:` source against the device it names now: `booted` or a name resolved (to the
+/// simulator's UDID or the AVD's id, which is saved: whatever is booted or created later can't
+/// turn the link into a self-link or another device's feed), the resolved names
 /// refused when they are the `target`'s own, and the region checked against the screen. A device
 /// that isn't there now passes as written.
 fn resolve_device(host: &dyn Host, device: &mut sim_camera::DeviceSpec, target: &[&str]) -> Result<(), String> {
@@ -463,10 +464,11 @@ fn resolve_device(host: &dyn Host, device: &mut sim_camera::DeviceSpec, target: 
         sim_camera::device::refuse_feedback(&SourceSpec::Device(named), target)
             .map_err(|e| if device.is_booted() { format!("device:booted is {name}: {e}") } else { e.to_string() })?;
     }
-    if device.is_booted()
-        && let Some(udid) = found.names.first()
-    {
-        device.device.clone_from(udid);
+    // The identity is saved, not the query: a name or id another device may come to answer
+    // (a second simulator of that name booting, an AVD created under it) would open that device
+    // instead of the one the policy approved.
+    if let Some(id) = found.names.first() {
+        device.device.clone_from(id);
     }
     if let Some(screen) = found.screen {
         sim_camera::device::check_region(&device.device, device.region, screen).map_err(|e| e.to_string())?;
@@ -2917,6 +2919,45 @@ mod tests {
         let mut s = ios.session(ios.env(true, false, true));
         run(&mut s, "camera_link", json!({"device": "phone", "facing": "back", "source": "device:booted:0,0,10,10"})).expect("other");
         assert_eq!(ios.f.saved(), "back=device:0000AAAA-1111-4222-8333-444455556666:0,0,10,10\n");
+    }
+
+    /// Two simulators called "My Phone", A allowed and B not: the link saves A's UDID, so B booting
+    /// later (the name now finding B) doesn't change which device the feed opens.
+    #[test]
+    fn a_device_name_is_saved_as_the_udid_it_resolved_to() {
+        const A: &str = "0000AAAA-1111-4222-8333-444455556666";
+        const B: &str = "0000BBBB-1111-4222-8333-444455556666";
+        let ios = Ios::new("dev-name-udid", false);
+        ios.f.host.device("My Phone", &[A, "My Phone"], Some((1179, 2556)));
+        let mut s = ios.session(ios.env(true, false, true));
+        let link = |s: &mut Session, source: &str| run(s, "camera_link", json!({"device": "phone", "facing": "back", "source": source}));
+        link(&mut s, "device:My Phone:0,0,10,10").expect("link");
+        assert_eq!(ios.f.saved(), format!("back=device:{A}:0,0,10,10\n"));
+        // A shuts down and B boots: the name finds B now, and the saved link still names A.
+        ios.f.host.devices.lock().expect("devices").clear();
+        ios.f.host.device("My Phone", &[B, "My Phone"], Some((1179, 2556)));
+        assert_eq!(ios.f.saved(), format!("back=device:{A}:0,0,10,10\n"));
+        // Linking the name again is the new decision, and saves B.
+        link(&mut s, "device:My Phone").expect("relink");
+        assert_eq!(ios.f.saved(), format!("back=device:{B}\n"));
+    }
+
+    /// A link to a simulator saves its UDID, not the written name, so an AVD created later under
+    /// that name can't take it over; a link to an AVD saves the AVD's id; a link to a stored name
+    /// no device has yet is saved as written and still opens by name.
+    #[test]
+    fn a_saved_device_link_is_the_identity_not_the_query() {
+        let ios = Ios::new("dev-avd-id", false);
+        ios.f.host.device("tablet", &["0000AAAA-1111-4222-8333-444455556666", "tablet"], None);
+        ios.f.host.device("Pixel_9", &["Pixel_9"], None);
+        let mut s = ios.session(ios.env(true, false, true));
+        let link = |s: &mut Session, source: &str| run(s, "camera_link", json!({"device": "phone", "facing": "back", "source": source}));
+        link(&mut s, "device:tablet").expect("simulator");
+        assert_eq!(ios.f.saved(), "back=device:0000AAAA-1111-4222-8333-444455556666\n");
+        link(&mut s, "device:Pixel_9").expect("avd");
+        assert_eq!(ios.f.saved(), "back=device:Pixel_9\n");
+        link(&mut s, "device:later").expect("not there yet");
+        assert_eq!(ios.f.saved(), "back=device:later\n");
     }
 
     #[test]
