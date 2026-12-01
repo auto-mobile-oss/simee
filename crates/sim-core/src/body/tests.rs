@@ -729,7 +729,7 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
 #[cfg(target_os = "macos")]
 const PINS: [(&str, u64); 33] = [
     ("iPhone-17-Pro", 0xc9740e0b61967805),
-    ("iPhone-18-Pro", 0x0), // TODO: take on macOS
+    ("iPhone-18-Pro", 0xbb9c2de90f74254d),
     ("iPhone-17-Pro-Max", 0x1ad48c4515623aba),
     ("iPhone-17", 0x8325e7495c86bfcd),
     ("iPhone-Air", 0xa8f0758a6a78e970),
