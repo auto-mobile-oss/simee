@@ -497,7 +497,7 @@ fn a_fifo_is_refused_at_once_not_opened() {
     let rig = Rig::new();
     let (id, dir) = rig.make();
     let fifo = rig.root.join("pipe");
-    rustix::fs::mknodat(rustix::fs::CWD, &fifo, rustix::fs::FileType::Fifo, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR, 0).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
     // A regression blocks in `open` for ever: the test times out instead of passing.
     let err = rig.call("recording_attach", json!({"id": id, "path": fifo, "kind": "perfetto"})).unwrap_err();
     assert!(err.contains("not a link, a pipe or a device"), "{err}");
