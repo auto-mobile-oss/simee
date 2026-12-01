@@ -145,7 +145,7 @@ pub(super) fn rows() -> Vec<Body> {
     rows
 }
 
-/// The id of the CarPlay head unit without its cabin ([`rows`]).
+/// The id of the CarPlay head unit without its cabin (a row of the table).
 pub const PAIR_UNIT: &str = "CarPlay-800x480-unit";
 
 /// A head unit with no row: the screen at its density in the same housing, keys, knob and dash.
