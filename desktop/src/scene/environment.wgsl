@@ -12,7 +12,8 @@
 //  5: rgb the ground, w the screen's luminance at white
 //  6-8: the device's pose, a rotation applied to the glass's normal (columns)
 //  9-10, 11-12: two lamps: xyz direction, w angular radius; rgb radiance, w on
-//  13: x wetness (unused by the shader today), y intensity
+//  13: x wetness (unused by the shader today), y intensity, z the share of reflected light the
+//      viewer's lenses pass (1 without polarized ones), w the share of the screen's own light they pass
 
 // The sun's disk as a Gaussian's sigma, radians (sim_core::environment::SUN_SIGMA).
 const SUN_SIGMA: f32 = 0.0023;
@@ -88,7 +89,7 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
     }
     // The viewer stands behind a face-on glass and hides what is there.
     let seen = 1.0 - VIEWER_BLOCK * smoothstep(0.86, 0.95, dot(d, normalize(vec3f(0.0, -0.25, 1.0))));
-    let c = shown + fres * light * seen / fr.env[5].w;
+    let c = shown * fr.env[13].w + fres * light * seen * fr.env[13].z / fr.env[5].w;
     // A knee at 0.8 rolls the sum off to white instead of clipping it.
     let over = max(c - vec3f(0.8), vec3f(0.0));
     return min(c, vec3f(0.8)) + 0.2 * (vec3f(1.0) - exp(-over / 0.2));

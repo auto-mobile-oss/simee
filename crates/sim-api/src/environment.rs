@@ -44,6 +44,11 @@ fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, Strin
     let name = str_param(p, "name");
     let (time_of_day, intensity, brightness) = (number(p, "time_of_day")?, number(p, "intensity")?, number(p, "brightness")?);
     let heading = number(p, "heading")?;
+    let (cloud_cover, tilt, roll) = (number(p, "cloud_cover")?, number(p, "tilt")?, number(p, "roll")?);
+    let polarized = match p.get("polarized") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or("`polarized` is true or false")?),
+    };
     let weather = str_param(p, "weather").map(Weather::parse).transpose()?;
     let coating = str_param(p, "coating").map(Coating::parse).transpose()?;
     let quality = match str_param(p, "render_quality") {
@@ -55,6 +60,10 @@ fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, Strin
         || intensity.is_some()
         || brightness.is_some()
         || heading.is_some()
+        || cloud_cover.is_some()
+        || tilt.is_some()
+        || roll.is_some()
+        || polarized.is_some()
         || weather.is_some()
         || coating.is_some()
         || quality.is_some();
@@ -65,12 +74,16 @@ fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, Strin
         // A new name starts over: its own time and weather.
         (Some(name), _) => Settings { name: name.to_owned(), ..Settings::default() },
         (None, Some(cur)) if !cur.is_off() => cur,
-        (None, _) => return Err("no environment is set on this device: give a `name` (one of daylight, off)".into()),
+        (None, _) => return Err("no environment is set on this device: give a `name` (one of daylight, sunlight, off)".into()),
     };
     s.time_of_day = time_of_day.or(s.time_of_day);
     s.intensity = intensity.or(s.intensity);
     s.brightness = brightness.or(s.brightness);
     s.heading = heading.or(s.heading);
+    s.cloud_cover = cloud_cover.or(s.cloud_cover);
+    s.tilt = tilt.or(s.tilt);
+    s.roll = roll.or(s.roll);
+    s.polarized = polarized.or(s.polarized);
     s.weather = weather.or(s.weather);
     s.coating = coating.or(s.coating);
     if let Some(q) = quality {
@@ -103,6 +116,7 @@ pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, Strin
         out["sun_elevation_deg"] = json!(r.sun_elevation);
         out["sun_lux"] = json!(r.sun_lux);
         out["screen_nits"] = json!(r.screen_nits);
+        out["contrast_ratio"] = json!(r.contrast_at(r.motion.pose(0.0)));
     }
     Ok(out)
 }
@@ -115,6 +129,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("simee-env-api-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Store::at(dir)
+    }
+
+    #[test]
+    fn sunlight_takes_cloud_tilt_roll_and_polarized_and_reports_its_contrast() {
+        let st = temp("sunlight");
+        let r = run(&st, "A1", &json!({"name": "sunlight", "time_of_day": 12.0, "tilt": 35.0})).expect("set");
+        let glint = r["contrast_ratio"].as_f64().expect("contrast");
+        assert_eq!(r["settings"]["tilt"], 35.0);
+        // Overrides stack on the saved settings; cloud and a lens each change the answer.
+        let cloudy = run(&st, "A1", &json!({"cloud_cover": 1.0})).expect("cloud");
+        assert_eq!(cloudy["settings"]["tilt"], 35.0, "kept");
+        assert!(cloudy["contrast_ratio"].as_f64().expect("c") > glint);
+        let lens = run(&st, "A1", &json!({"cloud_cover": 0.0, "polarized": true})).expect("lens");
+        assert_eq!(lens["settings"]["polarized"], true);
+        assert!(lens["contrast_ratio"].as_f64().expect("c") > glint);
+        for bad in [json!({"cloud_cover": 2.0}), json!({"tilt": 200.0}), json!({"roll": 300.0}), json!({"polarized": "yes"})] {
+            assert!(run(&st, "A1", &bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

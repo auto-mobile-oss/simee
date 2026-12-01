@@ -1127,15 +1127,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "environment",
-        "device?, name?(daylight|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
-         coating?(glossy|anti_reflective|matte), brightness?(0-1), heading?(-180-180), render_quality?(low|medium|high|auto)",
+        "device?, name?(daylight|sunlight|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
+         coating?(glossy|anti_reflective|matte), brightness?(0-1), heading?(-180-180), cloud_cover?(0-1), tilt?(-90-90), roll?(-180-180), polarized?, \
+         render_quality?(low|medium|high|auto)",
         "The environment the desktop's 3D view lights the device with, saved per device (#1378): glare, reflections and motion over \
          the screen's glass, as it looks outdoors in the sun. With no parameters, reads it. `name` sets a place (`off` clears it) and \
          starts from its own time and weather; the rest override the saved one: `time_of_day` (hours) sets the sun's place and \
          light, `weather` the sky and rain on the glass, `intensity` scales every light, `coating` the cover glass (glossy, \
          anti_reflective or matte), `brightness` the screen's own light against it (0-1), `heading` which way the user faces (degrees: the sun moves round the sky), `render_quality` pins the cost \
-         (`auto` follows the frame time). Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
-         `screen_nits`) and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
+         (`auto` follows the frame time). `sunlight` (#1379) is direct sun on the glass: `cloud_cover` (0 clear to 1 overcast) thins the sun, `tilt` leans the \
+         device back (degrees; the glint lands when tilt is about half the sun's elevation), `roll` turns it about its axis and `polarized` puts polarized sunglasses \
+         between the user and the glass. Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
+         `screen_nits`, `contrast_ratio`: the screen's white to black under the glare) and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
          and recordings stay the device's own, and taps and overlays work through the glass",
     ),
     (
