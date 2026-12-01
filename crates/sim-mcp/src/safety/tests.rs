@@ -634,9 +634,11 @@ fn a_policy_judges_the_device_the_platform_picks_when_an_ios_device_and_an_avd_s
     assert_eq!(tools::unknown_arguments("shutdown", &json!({"device": "x", "platform": "ios"})), None);
 }
 
-/// One AVD, `pixel`, running as `emulator-5554`. Asked for `android`, `info` finds it by any case,
-/// by its serial and as `booted`, as the stock lookups do; asked for `ios`, every name is a
-/// simulator with its own UDID; asked for no platform, `booted` is ambiguous while the AVD runs.
+/// One AVD, id `pixel` (display name `Studio Phone`), running as `emulator-5554`. Asked for
+/// `android`, `info` finds it by any case, by its serial and as `booted`, as the stock lookups do;
+/// asked for `ios`, every name is a simulator with its own UDID, and a `set` is a different
+/// device set whose simulators have other UDIDs; asked for no platform, `booted` is ambiguous
+/// while the AVD runs. A simulator is also named `Studio Phone`, like the AVD's display name.
 struct CameraSources;
 
 impl Backend for CameraSources {
@@ -645,13 +647,20 @@ impl Backend for CameraSources {
             "info" => {
                 let query = params["device"].as_str().unwrap_or("");
                 let avd = ["pixel", "emulator-5554", "booted"].iter().any(|n| query.eq_ignore_ascii_case(n));
+                let avd_row = json!({"udid": "pixel", "name": "Studio Phone", "state": "Booted"});
+                let sim = || {
+                    let custom = if params.get("set").is_some() { "CUSTOM-" } else { "" };
+                    json!({"udid": format!("{custom}SIM-{}", query.to_uppercase()), "name": query, "state": "Booted"})
+                };
                 let device = match params["platform"].as_str() {
-                    Some("android") if avd => json!({"udid": "AVD-PIXEL", "name": "pixel", "state": "Booted"}),
+                    Some("android") if avd => avd_row,
+                    // Android Studio's display name finds the AVD too, as `Android::device` does.
+                    Some("android") if query == "Studio Phone" => avd_row,
                     Some("android") => return Err(format!("no AVD `{query}`")),
-                    Some(_) => json!({"udid": format!("SIM-{}", query.to_uppercase()), "name": query, "state": "Booted"}),
+                    Some(_) => sim(),
                     None if query == "booted" => return Err("`booted` is ambiguous: an iOS simulator and an AVD run".into()),
-                    None if avd => json!({"udid": "AVD-PIXEL", "name": "pixel", "state": "Booted"}),
-                    None => json!({"udid": format!("SIM-{}", query.to_uppercase()), "name": query, "state": "Booted"}),
+                    None if avd => avd_row,
+                    None => sim(),
                 };
                 Ok(json!({"device": device}))
             }
@@ -661,8 +670,8 @@ impl Backend for CameraSources {
 }
 
 #[test]
-fn a_camera_source_is_an_avd_only_by_its_exact_name_as_sim_api_describes_it() {
-    let policy = Policy::parse(r#"{"default": {"devices": ["AVD-PIXEL", "SIM-OWN"]}}"#).expect("policy");
+fn a_camera_source_is_an_avd_only_by_its_exact_id_as_sim_api_describes_it() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["pixel", "SIM-OWN"]}}"#).expect("policy");
     let guard = Arc::new(Safety::new(policy, None)).guard(Arc::new(CameraSources), "agent");
     for platform in [None, Some("android"), Some("ios")] {
         let own = if platform == Some("ios") { "own" } else { "pixel" };
@@ -673,7 +682,7 @@ fn a_camera_source_is_an_avd_only_by_its_exact_name_as_sim_api_describes_it() {
             }
             guard.call("camera_link", &args)
         };
-        // Only the exact-case AVD name is the AVD.
+        // Only the exact-case AVD id is the AVD, whatever its display name is.
         assert_eq!(call("device:pixel"), Err("unexpected camera_link".into()), "{platform:?}");
         // Another case and an adb serial are the simulators sim-api films, which aren't listed.
         for source in ["device:PIXEL", "device:emulator-5554"] {
@@ -684,4 +693,34 @@ fn a_camera_source_is_an_avd_only_by_its_exact_name_as_sim_api_describes_it() {
         let refused = call("device:booted").expect_err("the booted simulator isn't listed");
         assert!(refused.starts_with(REFUSED) && refused.contains("SIM-BOOTED"), "{platform:?}: {refused}");
     }
+}
+
+/// A renamed AVD is still the AVD by its id, and its display name is the simulator sim-api films.
+#[test]
+fn a_camera_source_naming_a_renamed_avd_by_its_display_name_is_the_simulator() {
+    let only_avd = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["pixel", "own"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    // The id is the AVD, though its display name differs: allowed.
+    assert_eq!(only_avd.call("camera_link", &json!({"device": "own", "source": "device:pixel"})), Err("unexpected camera_link".into()));
+    // The display name is a simulator's name to sim-api: refused, not passed as the allowed AVD.
+    let refused = only_avd
+        .call("camera_link", &json!({"device": "own", "source": "device:Studio Phone"}))
+        .expect_err("the simulator named like the AVD isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("SIM-STUDIO PHONE"), "{refused}");
+    // Allowing the simulator's UDID is what lets that source through.
+    let sim = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["own", "SIM-STUDIO PHONE"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    assert_eq!(sim.call("camera_link", &json!({"device": "own", "source": "device:Studio Phone"})), Err("unexpected camera_link".into()));
+}
+
+/// sim-api looks a source simulator up in the default set whatever the call's `set` says, so a
+/// same-named simulator in a custom set doesn't stand for it.
+#[test]
+fn a_camera_source_is_judged_in_the_default_device_set_not_the_calls() {
+    let guard = Arc::new(Safety::new(Policy::parse(r#"{"default": {"devices": ["own", "CUSTOM-SIM-TWIN"]}}"#).expect("policy"), None))
+        .guard(Arc::new(CameraSources), "agent");
+    let refused = guard
+        .call("camera_link", &json!({"device": "own", "source": "device:twin", "set": "/tmp/custom"}))
+        .expect_err("the default set's simulator isn't listed");
+    assert!(refused.starts_with(REFUSED) && refused.contains("(SIM-TWIN)"), "{refused}");
 }

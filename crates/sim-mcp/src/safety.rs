@@ -572,7 +572,7 @@ fn device_queries(tool: &str, args: &Value) -> Vec<String> {
 /// camera hands the allowed device the forbidden one's screen.
 ///
 /// Returns the `device`s and, apart, the camera sources: sim-api resolves a source without the
-/// call's `platform` (`camera_device::describe`: an exact-case AVD name first, otherwise the
+/// call's `platform` (`camera_device::describe`: an exact-case AVD id first, otherwise the
 /// simulator, `booted` included), so the policy must too (`Guard::permit_source`).
 fn named_devices(tool: &str, args: &Value) -> (Vec<String>, Vec<String>) {
     let named = device_queries(tool, args);
@@ -962,14 +962,16 @@ impl Guard {
 
 impl Guard {
     /// Whether this client may touch the device a camera `source` shows, judged as sim-api's
-    /// `camera_device::describe` finds it: an AVD only when `query` is exactly an AVD's name
-    /// (`booted`, another case and an adb serial are not), otherwise an iOS simulator.
-    fn permit_source(&self, method: &str, query: &str, set: Option<&Value>) -> Result<(), String> {
+    /// `camera_device::describe` finds it: an AVD only when `query` is exactly an AVD's id
+    /// (`Env::has_avd`: its UDID, not its display name; `booted`, another case and an adb serial
+    /// are not), otherwise an iOS simulator. sim-api looks a simulator up in the default device
+    /// set whatever the call's `set` says, so the policy does too.
+    fn permit_source(&self, method: &str, query: &str) -> Result<(), String> {
         let android = json!("android");
         let exact_avd =
-            !query.eq_ignore_ascii_case("booted") && resolve_in(&*self.inner, query, set, Some(&android)).is_ok_and(|d| d.name == query);
+            !query.eq_ignore_ascii_case("booted") && resolve_in(&*self.inner, query, None, Some(&android)).is_ok_and(|d| d.udid == query);
         let platform = json!(if exact_avd { "android" } else { "ios" });
-        self.permit(method, query, set, Some(&platform))
+        self.permit(method, query, None, Some(&platform))
     }
 
     /// Whether this client may touch the device `query` names in the call's device set `set`, as
@@ -1029,7 +1031,7 @@ impl Guard {
             self.permit(method, &query, set, call_platform(params))?;
         }
         for source in sources {
-            self.permit_source(method, &source, set)?;
+            self.permit_source(method, &source)?;
         }
         // A link is named by its id, and an unlink by device removes every link of it: each member
         // of each is judged.
