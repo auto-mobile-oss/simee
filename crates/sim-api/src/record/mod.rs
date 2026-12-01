@@ -294,11 +294,11 @@ struct Owned {
     busy: usize,
 }
 
-/// The tracks other processes (and this one's taps) feed to a recording: input and device events,
-/// and the capture proxy's flows.
 /// How long a stop waits for the flows still queued for the recording.
 const DRAIN: Duration = Duration::from_secs(2);
 
+/// The tracks other processes (and this one's taps) feed to a recording: input and device events,
+/// and the capture proxy's flows.
 const FED_TRACKS: [&str; 2] = ["events", "network"];
 
 /// What became of a line [`Recorders::feed`] was given.
@@ -633,7 +633,8 @@ impl Recorders {
     fn stop(&self, id: &str) -> Result<Value, String> {
         // Flows queued for this take are appended first: they need the take registered.
         if let Some(take) = self.take(id) {
-            self.drain_local(&take);
+            let mark = self.backlog(&take);
+            self.drain_local(&take, mark, Instant::now() + DRAIN);
         }
         let taken = self.takes().remove(id);
         let ours = taken.is_some();
@@ -812,22 +813,37 @@ impl Recorders {
         }
     }
 
-    /// Waits (up to [`DRAIN`]) for the flows queued for `take`'s device to be appended, and says
-    /// in the recording's warnings (`gap:network`) when some were lost instead.
-    fn drain_local(&self, take: &Take) {
-        let feeder =
-            self.feeders.lock().unwrap_or_else(|p| p.into_inner()).get(&(take.device.clone(), "network:local".to_owned())).cloned();
-        if feeder.is_some_and(|f| f.drain(Instant::now() + DRAIN) > 0) {
-            take.warn(gap_warning("network"));
+    /// The flow queue of `take`'s device and where it stands now: what a stop must see written.
+    fn backlog(&self, take: &Take) -> Option<(Arc<feed::Feeder>, u64)> {
+        let key = (take.device.clone(), "network:local".to_owned());
+        let feeder = self.feeders.lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned()?;
+        let mark = feeder.mark();
+        Some((feeder, mark))
+    }
+
+    /// Waits until `deadline` for the flows queued before `backlog` was read to be appended, and
+    /// counts in the recording (`gap:network`, the network track's `dropped`) the ones that
+    /// weren't. Lines queued later, for the device's other takes, stay queued.
+    fn drain_local(&self, take: &Take, backlog: Option<(Arc<feed::Feeder>, u64)>, deadline: Instant) {
+        if let Some((feeder, mark)) = backlog {
+            let lost = feeder.drain(mark, deadline);
+            if lost > 0 {
+                take.lose_flows(lost);
+            }
         }
     }
 
     /// Ends every take, finishing its files, and lets go of the devices it owned.
     pub(crate) fn stop_all(&self) {
         let all: Vec<Arc<Take>> = self.takes().values().cloned().collect();
-        for take in &all {
-            self.drain_local(take);
-        }
+        // One deadline for all of them, each take waiting on its own thread.
+        let deadline = Instant::now() + DRAIN;
+        let marks: Vec<_> = all.iter().map(|take| self.backlog(take)).collect();
+        std::thread::scope(|scope| {
+            for (take, mark) in all.iter().zip(marks) {
+                scope.spawn(move || self.drain_local(take, mark, deadline));
+            }
+        });
         self.takes().clear();
         for take in &all {
             take.request_stop();
@@ -914,7 +930,11 @@ impl Recorders {
         let takes: Vec<Arc<Take>> = self.takes().values().filter(|t| t.device == device).cloned().collect();
         for take in &takes {
             if dropped > 0 {
-                take.warn(gap_warning(track));
+                if track == "network" {
+                    take.lose_flows(dropped);
+                } else {
+                    take.warn(gap_warning(track));
+                }
             }
             take.feed(track, mono_ns, body)?;
         }

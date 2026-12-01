@@ -238,6 +238,14 @@ pub struct NetworkTrack {
     /// proxy's connections and tunnels, by host). Absent from a recording that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Flows that were meant for this recording and never reached it (a full queue, a failed
+    /// send, or still unsent when the recording stopped).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub dropped: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

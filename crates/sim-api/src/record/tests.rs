@@ -1641,7 +1641,8 @@ mod flows {
         );
         assert_eq!(fed.unwrap(), json!({"fed": 1}));
         let stopped = b.call("record_stop", &json!({"id": id}), &mut devices).unwrap();
-        assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "gap:network"), "{stopped}");
+        assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "gap:network (3 flows lost)"), "{stopped}");
+        assert_eq!(stopped["tracks"]["network"]["dropped"], 3, "{stopped}");
     }
 
     #[test]
@@ -1659,5 +1660,64 @@ mod flows {
         assert!(!rig.dir("pixel", &id).join("network/flows.jsonl").exists(), "the track isn't reopened");
         assert_eq!(std::fs::read_to_string(rig.dir("pixel", &id).join("events.jsonl")).unwrap_or_default(), before);
         assert_eq!(rig.manifest(&id), done, "the manifest isn't rewritten after Complete");
+    }
+
+    /// A flow queue for `pixel` whose sends wait for the test: the owner is slow. Open the gate with one `()` per line.
+    fn stuck_flows(rig: &Rig) -> std::sync::mpsc::Sender<()> {
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let feeder = feed::Feeder::new(
+            64,
+            Arc::new(move |_| {
+                let _ = gate_rx.lock().unwrap().recv();
+                Ok(())
+            }),
+        );
+        rig.rec.feeders.lock().unwrap().insert(("pixel".into(), "network:local".into()), feeder);
+        gate_tx
+    }
+
+    fn queue_flows(rig: &Rig, n: u64) {
+        let feeder = rig.rec.feeders.lock().unwrap().get(&("pixel".to_owned(), "network:local".to_owned())).cloned().unwrap();
+        for i in 0..n {
+            feeder.push(feed::Line { mono_ns: i, body: json!({"method": "GET", "url": "u", "dur_ns": 1}) });
+        }
+    }
+
+    #[test]
+    fn flows_still_unsent_at_stop_are_counted_in_the_recording_and_other_takes_keep_theirs() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({})));
+        let gate = stuck_flows(&rig);
+        // One in flight and two queued behind it when the stop comes.
+        queue_flows(&rig, 3);
+        let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
+        let warnings = stopped["warnings"].as_array().unwrap();
+        assert!(warnings.iter().any(|w| w == "gap:network (2 flows lost)"), "{stopped}");
+        assert_eq!(rig.manifest(&id).tracks.network.unwrap().dropped, 2);
+        // The queue wasn't emptied: a later line's wait is for its own position only.
+        let feeder = rig.rec.feeders.lock().unwrap().get(&("pixel".to_owned(), "network:local".to_owned())).cloned().unwrap();
+        assert_eq!(feeder.len(), 2, "the stop discarded nothing");
+        for _ in 0..3 {
+            let _ = gate.send(());
+        }
+    }
+
+    #[test]
+    fn stop_all_drains_every_take_at_once() {
+        let rig = Rig::new();
+        let ids = [id_of(&rig.start(json!({}))), id_of(&rig.start(json!({})))];
+        let gate = stuck_flows(&rig);
+        queue_flows(&rig, 2);
+        let started = Instant::now();
+        rig.rec.stop_all();
+        // Each take waits the full DRAIN for a stuck owner: one after the other it would be twice that.
+        assert!(started.elapsed() < DRAIN * 2 - ms(300), "{:?}", started.elapsed());
+        for id in &ids {
+            assert_eq!(rig.manifest(id).tracks.network.unwrap().dropped, 1, "{id}");
+        }
+        for _ in 0..2 {
+            let _ = gate.send(());
+        }
     }
 }

@@ -507,6 +507,7 @@ fn rebuild(dir: &Path, device: &str, id: &str) -> Manifest {
             count: rows.len() as u64,
             bodies: dir.join("network/bodies").is_dir(),
             kind: None,
+            dropped: 0,
         });
     }
     if dir.join("perf/samples.jsonl").is_file() {

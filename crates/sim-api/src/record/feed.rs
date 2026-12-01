@@ -39,12 +39,14 @@ struct State {
     running: bool,
     /// A line taken and not yet sent.
     sending: bool,
+    /// Lines ever pushed: a line's position in the queue's history, which [`Feeder::mark`] reads.
+    pushed: u64,
 }
 
 impl Feeder {
     pub fn new(cap: usize, send: Arc<Send>) -> Arc<Feeder> {
         Arc::new(Feeder {
-            state: Mutex::new(State { queue: FeedQueue::new(cap), running: false, sending: false }),
+            state: Mutex::new(State { queue: FeedQueue::new(cap), running: false, sending: false, pushed: 0 }),
             wake: Condvar::new(),
             sent: Condvar::new(),
             send,
@@ -60,6 +62,7 @@ impl Feeder {
     pub fn push(self: &Arc<Feeder>, line: Line) -> bool {
         let mut state = self.state();
         let dropped = state.queue.push(line);
+        state.pushed += 1;
         if !state.running {
             let me = self.clone();
             if std::thread::Builder::new().name("simee-record-feed".into()).spawn(move || me.run()).is_ok() {
@@ -71,15 +74,29 @@ impl Feeder {
         dropped
     }
 
-    /// Waits until every line queued so far has been sent, or `deadline` passes; then drops what
-    /// is left and says how many lines were lost (queued, or dropped and not yet reported).
-    pub fn drain(&self, deadline: Instant) -> u64 {
+    /// The position after the newest line pushed: what [`Feeder::drain`] waits for.
+    pub fn mark(&self) -> u64 {
+        self.state().pushed
+    }
+
+    /// Waits until every line pushed before `mark` has been sent (or lost), or `deadline` passes;
+    /// returns at once when they have. How many of them were still unsent: they stay queued, so
+    /// lines pushed after `mark`, which other recordings of the device want, are never discarded.
+    /// The line being sent at the deadline isn't counted.
+    pub fn drain(&self, mark: u64, deadline: Instant) -> u64 {
         let mut state = self.state();
-        while !state.queue.is_empty() || state.sending {
-            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { break };
+        loop {
+            // The oldest line not yet settled: in flight, else at the queue's front.
+            let in_flight = u64::from(state.sending);
+            let oldest = state.pushed - state.queue.len() as u64 - in_flight;
+            if oldest >= mark {
+                return 0;
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+                return mark - oldest - in_flight;
+            };
             state = self.sent.wait_timeout(state, left).unwrap_or_else(|p| p.into_inner()).0;
         }
-        state.queue.abandon()
     }
 
     /// Lines waiting.
@@ -181,13 +198,79 @@ mod tests {
         for _ in 0..3 {
             gate_tx.send(()).unwrap();
         }
-        assert_eq!(feeder.drain(Instant::now() + Duration::from_secs(10)), 0);
+        assert_eq!(feeder.drain(feeder.mark(), Instant::now() + Duration::from_secs(10)), 0);
         assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 3, "all three were sent before drain returned");
         // Nothing opens the gate now: the deadline passes with one line in flight and one queued.
         feeder.push(line(3));
         feeder.push(line(4));
-        assert_eq!(feeder.drain(Instant::now() + Duration::from_millis(50)), 1, "the queued line is counted, the one in flight is not");
+        assert_eq!(
+            feeder.drain(feeder.mark(), Instant::now() + Duration::from_millis(50)),
+            1,
+            "the queued line is counted, the one in flight is not"
+        );
+        assert_eq!(feeder.len(), 1, "and it stays queued: it isn't discarded");
         gate_tx.send(()).unwrap();
+    }
+
+    #[test]
+    fn draining_stops_at_the_position_seen_and_returns_once_those_lines_are_sent() {
+        let (sent_tx, sent_rx) = mpsc::channel();
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let feeder = Feeder::new(
+            16,
+            Arc::new(move |fed: Fed<Line>| {
+                gate_rx.lock().unwrap().recv().unwrap();
+                sent_tx.send(fed.line.mono_ns).unwrap();
+                Ok(())
+            }),
+        );
+        for n in 0..2 {
+            feeder.push(line(n));
+        }
+        let mark = feeder.mark();
+        // Traffic for another take keeps arriving behind the mark, and the owner is slow for it.
+        for n in 2..6 {
+            feeder.push(line(n));
+        }
+        gate_tx.send(()).unwrap();
+        gate_tx.send(()).unwrap();
+        let started = Instant::now();
+        assert_eq!(feeder.drain(mark, Instant::now() + Duration::from_secs(30)), 0);
+        assert!(started.elapsed() < Duration::from_secs(20), "it didn't wait for the lines behind the mark");
+        assert_eq!(sent_rx.try_iter().collect::<Vec<_>>(), [0, 1]);
+        // The later lines are still there for whoever they were meant for.
+        for _ in 0..4 {
+            gate_tx.send(()).unwrap();
+        }
+        let rest: Vec<u64> = (0..4).map(|_| sent_rx.recv_timeout(Duration::from_secs(5)).unwrap()).collect();
+        assert_eq!(rest, [2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_line_pushed_behind_a_stuck_one_is_counted_only_up_to_the_mark() {
+        let (gate_tx, gate_rx) = mpsc::channel::<()>();
+        let gate_rx = Mutex::new(gate_rx);
+        let feeder = Feeder::new(
+            16,
+            Arc::new(move |_: Fed<Line>| {
+                gate_rx.lock().unwrap().recv().unwrap();
+                Ok(())
+            }),
+        );
+        for n in 0..3 {
+            feeder.push(line(n));
+        }
+        let mark = feeder.mark();
+        feeder.push(line(3));
+        assert_eq!(
+            feeder.drain(mark, Instant::now() + Duration::from_millis(50)),
+            2,
+            "lines 1 and 2; 0 is in flight, 3 is behind the mark"
+        );
+        for _ in 0..4 {
+            gate_tx.send(()).unwrap();
+        }
     }
 
     #[test]

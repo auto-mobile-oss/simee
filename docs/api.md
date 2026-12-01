@@ -1435,7 +1435,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   Another process's lines (events, flows) reach the owner through an internal `record_feed
   {device, track, mono_ns, line, dropped?}` (not a method: not in `help`, not an MCP tool) from
   a bounded queue per device and track that never makes the caller wait; a full one drops its
-  oldest line and the recording says `gap:<track>` in `warnings`. `sim_api::feed_recording` is
+  oldest line and the recording says `gap:<track>` in `warnings` (for flows with the count, `gap:network (3 flows lost)`, and the network track's `dropped`). A stop waits up to 2 s for the flows queued before it, no more, and leaves later ones for the device's other takes. `sim_api::feed_recording` is
   the call the dispatcher's event hook (#1041) uses; `mono_ns` is the host's monotonic clock, so
   each recording maps it to its own time.
 - **Network track.** A proxy `network_inspect` starts (iOS and Android) hands each flow it logs
