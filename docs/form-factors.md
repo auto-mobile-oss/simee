@@ -133,6 +133,20 @@ answers `xr hand` and `xr eye`, and stock's `xr_hand_event` and `xr_eye_event`, 
 unexpected message type". On this image, select with the pointer instead: `xr pointer X Y click` in mouse mode opens the
 app under the pointer. Pan and zoom drags move and scale the home panel.
 
+The guest decides the rest, and emu sends the same mouse events in every input mode (rechecked
+on main, #1137):
+
+- `xr input eye` switches (the guest logs "Switching to eye tracking input"), but the guest
+  still draws the simulated hands. In eye mode the gaze trails the pointer: a click about 1 s
+  after `pointer X Y move` sometimes selects the icon the gaze last rested on, one icon over.
+  After a 3 s pause, five of five clicks hit the aimed icon. Mouse mode has no lag.
+- In hand mode the button is a right-hand pinch. `xr gesture` poses the hands and selects
+  nothing. A pinch after a gesture, or a click that misses the panel, hides the launcher.
+- The launcher panel is a system panel. It hides when an app opens or when a click lands outside
+  it, and it stays hidden after the app is force-stopped. Neither `recenter`, HOME nor the HOME
+  intent shows it again. Stock 37.2.13 behaves the same. `adb shell input keyevent
+  KEYCODE_ALL_APPS` toggles it (the guest logs "Opening panel LAUNCHER in front of user").
+
 `--form-factor` on iOS only checks the device type; on Android it also shapes the new AVD (screen
 size, a foldable's hinge sensor). An image can't boot another family's form factor:
 
