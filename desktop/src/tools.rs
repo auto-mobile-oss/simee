@@ -1422,7 +1422,7 @@ mod tests {
         registry::toggle_favorite(&mut s, &tool);
         s.prefs.flush();
         let again = crate::settings::Store::open(path);
-        let mut next = crate::init_with(again);
+        let mut next = crate::init_with(again, crate::layouts::Layout::default());
         crate::demo(&mut next);
         let _ = std::fs::remove_dir_all(&dir);
         let slots = registry::layout(&next);
