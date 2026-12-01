@@ -7,8 +7,9 @@
 //!   grid never costs more than a fixed number of elements.
 //! - **Keep-out** ([`Keepout::of`]): the cutout (notch, Dynamic Island, punch hole) and the
 //!   rounded corners of simee's screen model ([`crate::body::Screen`]), scaled to the frame and
-//!   turned as the screen shows. These are the shape's own keep-out, not the OS's safe-area
-//!   insets: a status bar or a home indicator isn't in the model.
+//!   turned as the screen shows. That is the shape's own keep-out; for an Apple device type iOS
+//!   has reported ([`crate::ios_display`]), [`Keepout::with_display`] swaps in the system's
+//!   cutout and a full-screen app's safe-area insets (status bar and home indicator included).
 //! - **Ruler** ([`measure`], [`snap`]): the distance between two points in pixels and points,
 //!   and its angle; an end snaps to the strongest edge of high-contrast content near it.
 //! - **Colour** ([`pixel`], [`hsl`], [`contrast_label`]): a pixel's colour as hex, RGB and HSL,
@@ -18,6 +19,7 @@ use crate::body::{CutoutKind, MM_PER_INCH, Screen};
 use crate::contrast::{self, Rgb};
 use crate::form_factor::{Density, Shape};
 use crate::frame::Frame;
+use crate::ios_display::IosDisplay;
 use crate::rotation::{Rotation, rotate_rgba_into};
 
 /// The most grid lines drawn each way.
@@ -172,6 +174,18 @@ impl Keepout {
             round: screen.shape == Shape::Round,
             insets: insets.turned(turn),
         }
+    }
+
+    /// The keep-out as iOS reports it for the device type (`d`) instead of the model's: the
+    /// system's cutout and a full-screen app's safe-area insets for the orientation shown, on a
+    /// `panel` frame turned by `turn`. The corners stay the model's.
+    pub fn with_display(mut self, d: &IosDisplay, panel: (u32, u32), turn: Rotation) -> Keepout {
+        let (pw, ph) = (panel.0.max(1) as f32, panel.1.max(1) as f32);
+        if let Some((kind, r)) = d.cutout_px(panel) {
+            self.cutout = Some((kind, turn_rect(r, (pw, ph), turn)));
+        }
+        self.insets = d.safe_area_px(panel, turn);
+        self
     }
 
     /// The area clear of the keep-out: left, top, width, height.
@@ -448,6 +462,30 @@ mod tests {
             assert!(c[0] >= -1e-3 && c[1] >= -1e-3 && c[0] + c[2] <= k.size.0 + 1e-3 && c[1] + c[3] <= k.size.1 + 1e-3, "{turn:?} {c:?}");
             assert!((c[2] * c[3] - r[2] * r[3]).abs() < 1e-2);
         }
+    }
+
+    #[test]
+    fn an_iphone_17_keeps_out_what_ios_reports_upright_and_turned() {
+        // The table's iPhone 17 body and the iPhone 17's measured display, on its full frame.
+        let body = crate::body::get("iPhone-17").expect("body");
+        let d = crate::ios_display::get("iPhone-17").expect("measured");
+        let panel = (1206, 2622);
+        let k = Keepout::of(&body.screens[0], panel, Rotation::Deg0).with_display(d, panel, Rotation::Deg0);
+        let (_, r) = k.cutout.expect("island");
+        assert!(
+            (r[0] - 415.0).abs() < 0.01 && (r[1] - 42.0).abs() < 0.01 && (r[2] - 375.0).abs() < 0.01 && (r[3] - 110.0).abs() < 0.01,
+            "{r:?}"
+        );
+        // The outline starts where a full-screen app's content does: 62 pt down, 34 pt up.
+        assert_eq!(k.safe(), [0.0, 186.0, 1206.0, 2622.0 - 186.0 - 102.0]);
+        // The model alone already puts its island on the measured one (the body uses the table).
+        let model = Keepout::of(&body.screens[0], panel, Rotation::Deg0).cutout.expect("island").1;
+        assert!(model.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.05), "{model:?} vs {r:?}");
+        // Landscape, the top turned to the right: the island at the right edge, 62 pt each side.
+        let turned = Keepout::of(&body.screens[0], panel, Rotation::Deg90).with_display(d, panel, Rotation::Deg90);
+        let (_, t) = turned.cutout.expect("island");
+        assert!((t[0] - (2622.0 - 152.0)).abs() < 0.01 && (t[1] - 415.0).abs() < 0.01 && (t[2] - 110.0).abs() < 0.01, "{t:?}");
+        assert_eq!(turned.safe(), [186.0, 0.0, 2622.0 - 372.0, 1206.0 - 60.0]);
     }
 
     #[test]

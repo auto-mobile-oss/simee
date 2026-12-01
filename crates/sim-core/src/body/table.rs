@@ -301,10 +301,14 @@ fn iphone(p: &Phone) -> Body {
     };
     let [sw, sh] = screen.size();
     let top = sh / 2.0;
-    screen.cutout = p.cutout.map(|kind| match kind {
-        // The Dynamic Island: about 126x37 points, 11 points down.
-        CutoutKind::Island => Cutout { kind, center: [0.0, top - 1.8 - 3.1], size: [20.9, 6.2] },
-        CutoutKind::Notch | CutoutKind::PunchHole => Cutout { kind, center: [0.0, top - 2.7], size: [26.0, 5.4] },
+    // The island where iOS reports it for the type (11 to 20 points down, by model). A notch's
+    // reported keep-out is wider than the notch, so the model keeps its own.
+    let measured = crate::ios_display::get(p.id).and_then(|d| d.cutout_mm(p.ppi)).filter(|(k, ..)| *k == CutoutKind::Island);
+    screen.cutout = p.cutout.map(|kind| match (kind, measured) {
+        (CutoutKind::Island, Some((_, center, size))) => Cutout { kind, center, size },
+        // An island iOS hasn't been asked about: about 125x37 points, 11 points down.
+        (CutoutKind::Island, None) => Cutout { kind, center: [0.0, top - 1.8 - 3.1], size: [20.9, 6.2] },
+        (CutoutKind::Notch | CutoutKind::PunchHole, _) => Cutout { kind, center: [0.0, top - 2.7], size: [26.0, 5.4] },
     });
     let bezel = ((w - sw) / 2.0).min((h - sh) / 2.0);
     let (bump, extras) = iphone_cameras(p);

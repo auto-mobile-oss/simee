@@ -1,0 +1,367 @@
+//! What iOS itself reports about an Apple device type's display (#1355): the sensor housing it
+//! keeps content out of (the Dynamic Island or the notch) and the safe-area insets a full-screen
+//! app gets, portrait and landscape, in points.
+//!
+//! These are the device's own values, not a model. Each row was read from a booted simulator of
+//! that type by a probe app: the housing is `UIScreen`'s `_exclusionArea` (its `rect`, in points
+//! on the portrait screen, the region the system keeps out and draws the island in) and the insets
+//! are a root view's `safeAreaInsets` with the app full screen, upright and turned to landscape.
+//! Simulator framebuffers don't contain the island (the system draws it over the hardware cutout),
+//! so a screenshot can't give it. A type with no row has no measured values; its overlays fall
+//! back to simee's screen model ([`crate::overlay::Keepout::of`]).
+//!
+//! The desktop draws the safe-area outline and the cutout from these (`Keepout::with_display`),
+//! and the body table places an iPhone's Dynamic Island with them, so the 3D view's island is the
+//! one the system keeps out.
+
+use crate::body::CutoutKind;
+use crate::overlay::{Insets, Rect};
+use crate::rotation::Rotation;
+
+/// The source of every row.
+pub const SOURCE: &str = "measured on booted simulators (Xcode 26.6; iOS 26.5, the iPhone 18 Pro on iOS 27.2, where the iPhone 17 reads the same as on 26.5): UIScreen._exclusionArea.rect and a full-screen root view's safeAreaInsets, portrait and landscape";
+
+/// One device type's display as iOS reports it. Lengths are points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IosDisplay {
+    /// The device type's identifier without `com.apple.CoreSimulator.SimDeviceType.`.
+    pub id: &'static str,
+    /// Other device types with the same display (a memory variant of an iPad).
+    pub aliases: &'static [&'static str],
+    /// The screen, portrait: width and height.
+    pub points: (f32, f32),
+    /// Pixels per point.
+    pub scale: f32,
+    /// The sensor housing as the system keeps it out: left, top, width, height on the portrait
+    /// screen.
+    pub cutout: Option<(CutoutKind, Rect)>,
+    /// A full-screen app's safe area upright, and turned to landscape (either way round: the two
+    /// landscapes read the same on every row measured).
+    pub portrait: Insets,
+    pub landscape: Insets,
+}
+
+const fn insets(top: f32, left: f32, bottom: f32, right: f32) -> Insets {
+    Insets { top, right, bottom, left }
+}
+
+const fn island(x: f32, y: f32, w: f32, h: f32) -> Option<(CutoutKind, Rect)> {
+    Some((CutoutKind::Island, [x, y, w, h]))
+}
+
+/// One row per measured device type.
+pub const TABLE: &[IosDisplay] = &[
+    IosDisplay {
+        id: "iPhone-17",
+        aliases: &[],
+        points: (402.0, 874.0),
+        scale: 3.0,
+        cutout: island(138.333, 14.0, 125.0, 36.667),
+        portrait: insets(62.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 62.0, 20.0, 62.0),
+    },
+    IosDisplay {
+        id: "iPhone-17-Pro",
+        aliases: &[],
+        points: (402.0, 874.0),
+        scale: 3.0,
+        cutout: island(138.333, 14.0, 125.0, 36.667),
+        portrait: insets(62.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 62.0, 20.0, 62.0),
+    },
+    IosDisplay {
+        id: "iPhone-17-Pro-Max",
+        aliases: &[],
+        points: (440.0, 956.0),
+        scale: 3.0,
+        cutout: island(157.333, 14.0, 125.333, 36.667),
+        portrait: insets(62.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 62.0, 20.0, 62.0),
+    },
+    IosDisplay {
+        id: "iPhone-Air",
+        aliases: &[],
+        points: (420.0, 912.0),
+        scale: 3.0,
+        cutout: island(147.333, 20.0, 125.333, 36.667),
+        portrait: insets(68.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 68.0, 20.0, 68.0),
+    },
+    IosDisplay {
+        id: "iPhone-16e",
+        aliases: &[],
+        points: (390.0, 844.0),
+        scale: 3.0,
+        cutout: Some((CutoutKind::Notch, [90.0, 0.0, 210.0, 32.0])),
+        portrait: insets(47.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 47.0, 20.0, 47.0),
+    },
+    IosDisplay {
+        id: "iPhone-16",
+        aliases: &[],
+        points: (393.0, 852.0),
+        scale: 3.0,
+        cutout: island(134.0, 11.333, 125.0, 36.667),
+        portrait: insets(59.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 59.0, 20.0, 59.0),
+    },
+    IosDisplay {
+        id: "iPhone-16-Plus",
+        aliases: &[],
+        points: (430.0, 932.0),
+        scale: 3.0,
+        cutout: island(152.333, 11.333, 125.333, 36.667),
+        portrait: insets(59.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 59.0, 20.0, 59.0),
+    },
+    IosDisplay {
+        id: "iPhone-16-Pro",
+        aliases: &[],
+        points: (402.0, 874.0),
+        scale: 3.0,
+        cutout: island(138.333, 14.0, 125.0, 36.667),
+        portrait: insets(62.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 62.0, 20.0, 62.0),
+    },
+    IosDisplay {
+        id: "iPhone-16-Pro-Max",
+        aliases: &[],
+        points: (440.0, 956.0),
+        scale: 3.0,
+        cutout: island(157.333, 14.0, 125.333, 36.667),
+        portrait: insets(62.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 62.0, 20.0, 62.0),
+    },
+    // iOS 27.2: a narrower island than the 17 Pro's.
+    IosDisplay {
+        id: "iPhone-18-Pro",
+        aliases: &[],
+        points: (402.0, 874.0),
+        scale: 3.0,
+        cutout: island(153.667, 14.0, 94.667, 36.667),
+        portrait: insets(62.0, 0.0, 34.0, 0.0),
+        landscape: insets(0.0, 62.0, 20.0, 62.0),
+    },
+    // No cutout; landscape hides the status bar, so nothing is kept out.
+    IosDisplay {
+        id: "iPhone-SE-3rd-generation",
+        aliases: &[],
+        points: (375.0, 667.0),
+        scale: 2.0,
+        cutout: None,
+        portrait: insets(20.0, 0.0, 0.0, 0.0),
+        landscape: insets(0.0, 0.0, 0.0, 0.0),
+    },
+    // iPads: no cutout; the status bar (32 pt with iPadOS 26's window controls) and the home
+    // indicator keep the same insets either way round.
+    IosDisplay {
+        id: "iPad-Pro-11-inch-M4",
+        aliases: &["iPad-Pro-11-inch-M4-8GB", "iPad-Pro-11-inch-M4-16GB"],
+        points: (834.0, 1210.0),
+        scale: 2.0,
+        cutout: None,
+        portrait: insets(32.0, 0.0, 25.0, 0.0),
+        landscape: insets(32.0, 0.0, 25.0, 0.0),
+    },
+    IosDisplay {
+        id: "iPad-Pro-13-inch-M4",
+        aliases: &["iPad-Pro-13-inch-M4-8GB", "iPad-Pro-13-inch-M4-16GB"],
+        points: (1032.0, 1376.0),
+        scale: 2.0,
+        cutout: None,
+        portrait: insets(32.0, 0.0, 25.0, 0.0),
+        landscape: insets(32.0, 0.0, 25.0, 0.0),
+    },
+    IosDisplay {
+        id: "iPad-Air-11-inch-M3",
+        aliases: &[],
+        points: (820.0, 1180.0),
+        scale: 2.0,
+        cutout: None,
+        portrait: insets(32.0, 0.0, 25.0, 0.0),
+        landscape: insets(32.0, 0.0, 25.0, 0.0),
+    },
+    IosDisplay {
+        id: "iPad-Air-13-inch-M3",
+        aliases: &[],
+        points: (1024.0, 1366.0),
+        scale: 2.0,
+        cutout: None,
+        portrait: insets(32.0, 0.0, 25.0, 0.0),
+        landscape: insets(32.0, 0.0, 25.0, 0.0),
+    },
+    IosDisplay {
+        id: "iPad-mini-A17-Pro",
+        aliases: &[],
+        points: (744.0, 1133.0),
+        scale: 2.0,
+        cutout: None,
+        portrait: insets(32.0, 0.0, 25.0, 0.0),
+        landscape: insets(32.0, 0.0, 25.0, 0.0),
+    },
+    IosDisplay {
+        id: "iPad-A16",
+        aliases: &[],
+        points: (820.0, 1180.0),
+        scale: 2.0,
+        cutout: None,
+        portrait: insets(32.0, 0.0, 25.0, 0.0),
+        landscape: insets(32.0, 0.0, 25.0, 0.0),
+    },
+];
+
+/// The row for a device type (`com.apple.CoreSimulator.SimDeviceType.iPhone-17` or `iPhone-17`).
+pub fn get(device_type_id: &str) -> Option<&'static IosDisplay> {
+    let id = device_type_id.rsplit('.').next().unwrap_or(device_type_id);
+    TABLE.iter().find(|d| d.id == id || d.aliases.contains(&id))
+}
+
+impl IosDisplay {
+    /// The safe area in points for a screen shown turned clockwise by `turn` (the interface's
+    /// orientation): iOS reports the insets in the turned interface's own frame, and they aren't
+    /// the upright ones turned (an iPhone's landscape keeps the same margin left and right, and a
+    /// shorter home indicator).
+    pub fn safe_area_pt(&self, turn: Rotation) -> Insets {
+        if turn.is_sideways() { self.landscape } else { self.portrait }
+    }
+
+    /// The safe area in the pixels of a frame drawn `panel` (as the panel lies, portrait) and
+    /// shown turned by `turn`.
+    pub fn safe_area_px(&self, panel: (u32, u32), turn: Rotation) -> Insets {
+        let k = self.px_per_pt(panel);
+        let Insets { top, right, bottom, left } = self.safe_area_pt(turn);
+        Insets { top: top * k, right: right * k, bottom: bottom * k, left: left * k }
+    }
+
+    /// The cutout in the pixels of a frame drawn `panel`, as the panel lies (before any turn).
+    pub fn cutout_px(&self, panel: (u32, u32)) -> Option<(CutoutKind, Rect)> {
+        let k = self.px_per_pt(panel);
+        self.cutout.map(|(kind, [x, y, w, h])| (kind, [x * k, y * k, w * k, h * k]))
+    }
+
+    /// The cutout on a body's screen of `ppi`: its center relative to the screen's center (y up)
+    /// and its size, mm.
+    pub fn cutout_mm(&self, ppi: f32) -> Option<(CutoutKind, [f32; 2], [f32; 2])> {
+        let mm = self.scale * crate::body::MM_PER_INCH / ppi.max(f32::EPSILON);
+        let (w, h) = self.points;
+        self.cutout.map(|(kind, [x, y, cw, ch])| {
+            let center = [(x + cw / 2.0 - w / 2.0) * mm, (h / 2.0 - (y + ch / 2.0)) * mm];
+            (kind, center, [cw * mm, ch * mm])
+        })
+    }
+
+    /// The frame's pixels per point: its width over the portrait screen's, so a frame drawn smaller
+    /// than the panel (a headless scene) keeps the proportions.
+    fn px_per_pt(&self, panel: (u32, u32)) -> f32 {
+        panel.0.min(panel.1).max(1) as f32 / self.points.0.min(self.points.1).max(1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_device_type_finds_its_row_by_either_spelling() {
+        assert_eq!(get("com.apple.CoreSimulator.SimDeviceType.iPhone-17").map(|d| d.id), Some("iPhone-17"));
+        assert_eq!(get("iPhone-17-Pro-Max").map(|d| d.id), Some("iPhone-17-Pro-Max"));
+        assert!(get("iPhone-17-Pro-Maxi").is_none() && get("").is_none());
+    }
+
+    #[test]
+    fn every_row_is_whole_pixels_and_inside_its_screen() {
+        let mut ids = std::collections::HashSet::new();
+        for d in TABLE {
+            assert!(ids.insert(d.id) && d.aliases.iter().all(|a| ids.insert(a)), "{} listed twice", d.id);
+            let (w, h) = d.points;
+            assert!(w < h, "{}: portrait", d.id);
+            // A point length times the scale is a whole number of pixels (the values are thirds).
+            let px = |v: f32| (v * d.scale - (v * d.scale).round()).abs() < 0.01;
+            assert!(px(w) && px(h), "{}", d.id);
+            for i in [d.portrait, d.landscape] {
+                assert!(i.top + i.bottom < h && i.left + i.right < h, "{}: {i:?}", d.id);
+            }
+            if let Some((_, [x, y, cw, ch])) = d.cutout {
+                assert!([x, y, cw, ch].into_iter().all(px), "{}: whole pixels", d.id);
+                assert!(x >= 0.0 && y >= 0.0 && x + cw <= w && y + ch <= h, "{}: on the screen", d.id);
+                // Centered to within a pixel: iOS's rect is a third of a point off on some types.
+                assert!((x + cw / 2.0 - w / 2.0).abs() <= 1.0 / d.scale + 0.01, "{}: centered", d.id);
+                assert!(y + ch <= d.portrait.top, "{}: the safe area starts below the cutout", d.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_iphone_17_matches_what_ios_26_5_reports() {
+        // The values the owner's "AutoMobile CI iPhone (26.5)" (an iPhone 17) reports.
+        let d = get("iPhone-17").expect("row");
+        let (kind, r) = d.cutout_px((1206, 2622)).expect("island");
+        assert_eq!(kind, CutoutKind::Island);
+        // 125 x 36.67 pt from 14 pt down: 375 x 110 px from 42 px, centered on 1206 px.
+        assert!(close(r[0], 415.0) && close(r[1], 42.0) && close(r[2], 375.0) && close(r[3], 110.0), "{r:?}");
+        let up = d.safe_area_px((1206, 2622), Rotation::Deg0);
+        assert_eq!(up, Insets { top: 186.0, right: 0.0, bottom: 102.0, left: 0.0 });
+        // Landscape isn't the upright insets turned: 62 pt on both sides, 20 pt for the indicator.
+        for turn in [Rotation::Deg90, Rotation::Deg270] {
+            assert_eq!(d.safe_area_px((1206, 2622), turn), Insets { top: 0.0, right: 186.0, bottom: 60.0, left: 186.0 });
+        }
+        assert_ne!(d.safe_area_pt(Rotation::Deg90), d.portrait.turned(Rotation::Deg90));
+    }
+
+    #[test]
+    fn every_iphone_and_ipad_in_the_body_table_has_a_measured_display() {
+        use crate::form_factor::FormFactor;
+        use crate::platform::Platform;
+        for b in crate::body::all().iter().filter(|b| b.platform == Platform::Ios) {
+            if !matches!(b.form_factor, FormFactor::Phone | FormFactor::Tablet) {
+                continue;
+            }
+            let d = get(&b.id).unwrap_or_else(|| panic!("{} has no measured display", b.id));
+            let s = &b.screens[0];
+            assert_eq!(s.px, ((d.points.0 * d.scale) as u32, (d.points.1 * d.scale) as u32), "{}: the body's screen is iOS's", b.id);
+            // The body's island is the one iOS keeps out, to the pixel.
+            if let (Some(c), Some((CutoutKind::Island, r))) = (s.cutout, d.cutout_px(s.px)) {
+                let per_px = crate::body::MM_PER_INCH / s.ppi;
+                let top = (s.size()[1] / 2.0 - c.center[1] - c.size[1] / 2.0) / per_px;
+                assert!((top - r[1]).abs() < 0.05 && (c.size[0] / per_px - r[2]).abs() < 0.05, "{}: {top} vs {r:?}", b.id);
+            }
+        }
+    }
+
+    #[test]
+    fn landscape_is_what_ios_reports_not_portrait_turned() {
+        // An iPhone with an island: the same margin both sides, a shorter home indicator.
+        let pro = get("iPhone-16-Pro").expect("row");
+        assert_eq!(pro.safe_area_pt(Rotation::Deg270), Insets { top: 0.0, right: 62.0, bottom: 20.0, left: 62.0 });
+        // The SE hides its status bar in landscape; an iPad keeps its insets either way round.
+        assert_eq!(get("iPhone-SE-3rd-generation").expect("row").safe_area_pt(Rotation::Deg90), Insets::default());
+        let ipad = get("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-16GB").expect("an alias");
+        assert_eq!(ipad.safe_area_pt(Rotation::Deg90), ipad.safe_area_pt(Rotation::Deg0));
+    }
+
+    #[test]
+    fn a_frame_drawn_smaller_scales_by_its_own_pixels_per_point() {
+        // A headless scene draws the iPhone 17 at one pixel a point.
+        let d = get("iPhone-17").expect("row");
+        let (_, r) = d.cutout_px((402, 874)).expect("island");
+        assert!(close(r[1], 14.0) && close(r[3], 36.667), "{r:?}");
+        assert!(close(d.safe_area_px((402, 874), Rotation::Deg0).top, 62.0));
+        // The panel's size as it lies decides, whichever way round it is passed.
+        assert_eq!(d.safe_area_px((874, 402), Rotation::Deg0), d.safe_area_px((402, 874), Rotation::Deg0));
+    }
+
+    #[test]
+    fn the_island_in_millimeters_lands_back_on_its_pixels() {
+        let d = get("iPhone-17").expect("row");
+        let (_, center, size) = d.cutout_mm(460.0).expect("island");
+        let px = |mm: f32| mm * 460.0 / crate::body::MM_PER_INCH;
+        // 14 + 36.67 / 2 = 32.33 pt from the top: 437 - 32.33 = 404.67 pt above the middle.
+        // Its center is 200.83 pt across the 402 pt screen, as iOS reports it: 0.5 px left.
+        assert!(close(px(center[1]), 404.667 * 3.0) && close(px(center[0]), -0.5), "{center:?}");
+        assert!(close(px(size[0]), 375.0) && close(px(size[1]), 110.0), "{size:?}");
+    }
+}
