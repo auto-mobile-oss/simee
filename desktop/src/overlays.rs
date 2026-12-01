@@ -3,8 +3,10 @@
 //! Dev overlays section and the command palette.
 //!
 //! - **Grid** every 8 points (or pixels: the unit switches), and the **safe area**: the cutout and
-//!   the corners of simee's screen model ([`sim_core::overlay::Keepout`]). Both are laid out as
-//!   fractions of the screen, so they sit right from the first frame and follow a resize.
+//!   the corners of simee's screen model ([`sim_core::overlay::Keepout`]), or on an iPhone or iPad
+//!   iOS has reported, iOS's own cutout and safe-area insets ([`sim_core::ios_display`]). Both
+//!   are laid out as fractions of the screen, so they sit right from the first frame and follow a
+//!   resize.
 //! - **Ruler:** with it on, a drag on the screen measures instead of touching: pixels, points and
 //!   the angle, each end snapped to the nearest strong edge ([`sim_core::overlay::snap`]).
 //! - **Magnifier:** with it on, a loupe follows the pointer at 4, 8 or 16 points per device
@@ -401,9 +403,20 @@ fn panel(s: &State) -> (u32, u32) {
     if s.screen_rotation().is_sideways() { (h, w) } else { (w, h) }
 }
 
-/// The keep-out on the screen shown, in its pixels; `None` without a screen model.
+/// The keep-out on the screen shown, in its pixels; `None` without a screen model. On an Apple
+/// device type iOS has reported ([`sim_core::ios_display`]), the cutout and the safe area are
+/// iOS's own, not the model's.
 pub fn keepout(s: &State) -> Option<Keepout> {
-    Some(Keepout::of(&screen_of(s)?, panel(s), s.screen_rotation()))
+    let (panel, turn) = (panel(s), s.screen_rotation());
+    let k = Keepout::of(&screen_of(s)?, panel, turn);
+    let measured = s
+        .selected_info()
+        .filter(|d| d.platform == sim_core::platform::Platform::Ios && !s.carplay_shown())
+        .and_then(|d| sim_core::ios_display::get(&d.device_type_id));
+    Some(match measured {
+        Some(d) => k.with_display(d, panel, turn),
+        None => k,
+    })
 }
 
 /// Where the loupe goes, in the screen element's points: below and right of the pointer `p`,
@@ -797,6 +810,12 @@ mod tests {
         assert!(island[1] > screen[1] && island[1] < screen[1] + screen[3] * 0.05, "near the top: {island:?}");
         assert!(safe[1] >= island[1] + island[3] - 0.5, "the safe area starts below the island: {safe:?} {island:?}");
         assert!(safe[1] + safe[3] < screen[1] + screen[3], "and stops short of the corners");
+        // Exactly where iOS 26.5 puts them on an iPhone 17 (sim_core::ios_display): the island
+        // 125 x 36.67 pt from 14 pt down, the safe area from 62 pt down to 34 pt up.
+        let pt = screen[3] / 874.0;
+        let near = |got: f32, want_pt: f32| (got - want_pt * pt).abs() < 0.5;
+        assert!(near(island[1] - screen[1], 14.0) && near(island[3], 36.667) && near(island[2], 125.0), "{island:?} in {screen:?}");
+        assert!(near(safe[1] - screen[1], 62.0) && near(screen[1] + screen[3] - (safe[1] + safe[3]), 34.0), "{safe:?} in {screen:?}");
     }
 
     #[test]

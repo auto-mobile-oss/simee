@@ -711,8 +711,9 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
     // Every phone, tablet and foldable body and its mesh; the watches' own pin is in watch.rs.
     // #500 took these so that splitting the form factors into modules changed none of them;
     // #590 redrew every body (cover glass, band and back as separate parts, continuous corners,
-    // recessed keys, camera housings and lenses, finishes) and took them again. A change here is a
-    // change to how a device looks: update the values with the change.
+    // recessed keys, camera housings and lenses, finishes) and took them again; #1355 moved each
+    // Dynamic Island to where iOS reports it (ios_display.rs). A change here is a change to how a
+    // device looks: update the values with the change.
     let mut bodies: Vec<Arc<Body>> = all().to_vec();
     bodies.push(for_apple_type(&apple_type("iPhone-18-Pro", "iPhone 18 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
     bodies.extend(unlisted_foldables());
@@ -727,15 +728,15 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
 
 #[cfg(target_os = "macos")]
 const PINS: [(&str, u64); 32] = [
-    ("iPhone-17-Pro", 0xca0a0d6c9521e870),
-    ("iPhone-17-Pro-Max", 0x7698a8e3ebff3738),
-    ("iPhone-17", 0x657139fbbe497d4c),
-    ("iPhone-Air", 0x942893c90ba10552),
+    ("iPhone-17-Pro", 0xc9740e0b61967805),
+    ("iPhone-17-Pro-Max", 0x1ad48c4515623aba),
+    ("iPhone-17", 0x8325e7495c86bfcd),
+    ("iPhone-Air", 0xa8f0758a6a78e970),
     ("iPhone-16e", 0x364b999549eb4069),
-    ("iPhone-16", 0xe818ebad5919768d),
-    ("iPhone-16-Plus", 0x4787173c7fa83d64),
-    ("iPhone-16-Pro", 0xdb358cd56b5c5b79),
-    ("iPhone-16-Pro-Max", 0x920b61a663f7f6bd),
+    ("iPhone-16", 0x644592caa917f811),
+    ("iPhone-16-Plus", 0x3bcd34aff67d4205),
+    ("iPhone-16-Pro", 0xc8308334feae671e),
+    ("iPhone-16-Pro-Max", 0x79a7b0bb53d74c97),
     ("iPhone-SE-3rd-generation", 0xb5d65a91bd6044a9),
     ("pixel_9", 0x2f13072534d178fb),
     ("pixel_9_pro", 0xa565a6b7a76afbc8),
