@@ -88,6 +88,7 @@ pub mod shot;
 pub mod stream;
 pub mod stylus;
 pub mod support;
+pub mod textedit;
 pub mod timeline;
 pub mod tooling_apply;
 pub mod tooling_cleanup;

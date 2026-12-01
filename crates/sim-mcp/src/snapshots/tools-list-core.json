@@ -831,15 +831,26 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, text, restore_clipboard?, clipboard_settle_ms?; iOS: set?. Toolsets: core, input.",
+      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses what the US layout has and pastes the rest; clear first empties the focused field (Ctrl+A, Delete). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "clear": {
+            "type": "boolean"
+          },
           "clipboard_settle_ms": {
             "description": "milliseconds",
             "type": "integer"
           },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "keys",
+              "paste",
+              "auto"
+            ],
             "type": "string"
           },
           "platform": {
