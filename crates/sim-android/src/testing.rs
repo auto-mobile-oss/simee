@@ -1431,6 +1431,8 @@ shell)
       /bin/sh -c "$2" & wait $!; exit $?;;
     # exec's stop runs on the host's sh too: it signals only the group of the process exec started.
     "simee_start() "*) exec /bin/sh -c "$2";;
+    # `type`'s Paste key: injected, answered with nothing (`input` prints nothing on success).
+    "input keyevent "*) ;;
     *) echo "fake adb: unhandled: $2" >&2; exit 2;;
   esac;;
 *) echo "fake adb: unhandled: $*" >&2; exit 2;;

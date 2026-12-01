@@ -613,7 +613,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "type",
         "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?",
-        "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses what the US layout has and pastes the rest; clear first empties the focused field (Ctrl+A, Delete)",
+        "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace)",
     ),
     ("key", "device, usage; iOS: set?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
@@ -1197,7 +1197,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "select",
         "device, extent?(all|left|right|up|down|word_left|word_right|line_start|line_end), count?",
-        "Android: select text in the focused field with key presses: Ctrl+A for all, else Shift (and Ctrl for words) with the arrow, Home or End keys, `count` steps (default 1, at most 1000). `type` with `clear` empties the field first",
+        "Android: select text in the focused field with key presses: Ctrl+A for all, else Shift (and Ctrl for words) with the arrow, Home or End keys (before API 34, with no Ctrl, Alt forms), `count` steps (default 1, at most 1000). `type` with `clear` empties the field first",
     ),
     (
         "touchpad",
