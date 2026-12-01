@@ -4384,6 +4384,8 @@ mod tests {
         "camera_sources",
         // The 3D view's environment: a file on the host, keyed by device id (#1378).
         "environment",
+        // The 3D view's case color: the same kind of file (#1471).
+        "device_finish",
     ];
 
     /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
