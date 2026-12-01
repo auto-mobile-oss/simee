@@ -328,3 +328,77 @@ fn a_step_that_fails_says_how_and_what_it_printed() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A `sleep` in a group of its own, as a step is; the child so it can be reaped.
+#[cfg(unix)]
+fn sleeper(trap_term: bool) -> std::process::Child {
+    use sim_core::hostfs::CommandExt;
+    let mut cmd = std::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg(if trap_term { "trap '' TERM; while :; do sleep 1; done" } else { "sleep 60" });
+    cmd.process_group(0).stdin(std::process::Stdio::null()).spawn().expect("spawn")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_exit_signals_the_steps_group_even_when_it_ignores_sigterm() {
+    let mut child = sleeper(true);
+    let group = i32::try_from(child.id()).expect("pid");
+    // Let the shell install its trap.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(group_alive(group));
+    signal_group(group, Duration::from_millis(200));
+    let status = child.wait().expect("wait");
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(9), "SIGTERM was ignored, so SIGKILL ended it: {status}");
+    assert!(!group_alive(group));
+    // No step, no group: nothing is signaled.
+    signal_group(0, Duration::from_millis(10));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_lock_naming_a_live_group_refuses_the_next_run() {
+    let h = Host::new("orphan");
+    let token = h.call("plan", want()).expect("plan")["plan_token"].clone();
+    let mut child = sleeper(false);
+    let group = child.id();
+    let path = lock_path(&h.state);
+    sim_core::perf::private_dir(path.parent().expect("dir")).expect("dir");
+    std::fs::write(&path, format!("pid=4242 pgid={group}\n")).expect("record");
+    let e = h.call("run", with_token(want(), &token)).expect_err("refused");
+    assert!(
+        e.contains(&format!("process group {group}")) && e.contains("simee pid 4242") && e.contains(&format!("kill -TERM -- -{group}")),
+        "{e}"
+    );
+    assert!(h.ran.borrow().is_empty(), "nothing ran");
+    // The group is left alone: it is the user's to stop.
+    assert!(group_alive(i32::try_from(group).expect("pid")));
+    child.kill().expect("kill");
+    child.wait().expect("reap");
+    // A record of a dead group is stale: the run goes on, and leaves the file empty.
+    assert_eq!(h.call("run", with_token(want(), &token)).expect("run")["complete"], true);
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_running_step_is_recorded_in_run_lock_and_cleared_when_it_ends() {
+    let h = Host::new("record");
+    let lock = lock_run(&h.state).expect("lock");
+    let _record = Record::start(&lock);
+    let path = lock_path(&h.state);
+    let seen = RefCell::new(String::new());
+    let mut cmd = std::process::Command::new("/bin/sleep");
+    cmd.arg("30");
+    let cancelled = || {
+        *seen.borrow_mut() = std::fs::read_to_string(&path).unwrap_or_default();
+        true
+    };
+    assert_eq!(run_command(cmd, "test", &cancelled, Duration::from_millis(200)), Exec::Cancelled);
+    let seen = seen.into_inner();
+    let (pid, group) = recorded_group(&seen).unwrap_or_else(|| panic!("a record: {seen:?}"));
+    assert_eq!(pid, i32::try_from(std::process::id()).expect("pid"));
+    assert!(group > 1);
+    assert_eq!(std::fs::read_to_string(&path).expect("read"), "", "cleared when the step ended");
+    assert_eq!(recorded_group("pid=1 pgid=0"), None);
+    assert_eq!(recorded_group(""), None);
+}

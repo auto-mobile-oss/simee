@@ -298,7 +298,17 @@ fn lock_run(state: &Path) -> Result<std::fs::File, String> {
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) => {
+            #[cfg(unix)]
+            if let Some((pid, group)) = recorded_group(&std::fs::read_to_string(&path).unwrap_or_default()).filter(|(_, g)| group_alive(*g))
+            {
+                return Err(format!(
+                    "a step of an earlier `tooling_setup` run (simee pid {pid}) is still running in process group {group}: nothing was run. \
+                     Check it with `ps -g {group}`, stop it with `kill -TERM -- -{group}` (`kill -KILL -- -{group}` if it stays), then repeat this call"
+                ));
+            }
+            Ok(f)
+        }
         Err(std::fs::TryLockError::WouldBlock) => Err(format!(
             "another `tooling_setup` run is in progress on this host (it holds {}): nothing was run. Wait for it to finish or cancel it, then repeat this call",
             path.display()
@@ -341,6 +351,8 @@ pub fn run(v: &SetupView, o: &Options) -> Result<Value, String> {
     let given = given.trim().to_ascii_lowercase();
     // One run at a time: two would race the same installs and the same license.
     let _lock = lock_run(v.state)?;
+    #[cfg(unix)]
+    let _record = Record::start(&_lock);
     let probe = probe(v)?;
     let fresh = setup::plan(&probe, &o.request);
     let token = setup::token(&o.request, &fresh.lines());
@@ -496,6 +508,8 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
         Ok(c) => c,
         Err(e) => return Exec::Failed { status: "not started".into(), tail: e.to_string() },
     };
+    // Its group is on record until the step ends: a hard exit signals it, a later run sees it.
+    let _active = ActiveGroup::start(i32::try_from(child.id()).unwrap_or(0));
     // The end of what it prints (both streams), and its last line.
     let tail = Arc::new(Mutex::new(String::new()));
     let pump = |r: Option<Box<dyn Read + Send>>| {
@@ -555,6 +569,122 @@ pub(crate) fn run_command(mut cmd: std::process::Command, id: &str, cancelled: &
     }
     let tail = tail.lock().unwrap_or_else(PoisonError::into_inner).clone();
     if status.success() { Exec::Done } else { Exec::Failed { status: status.to_string(), tail } }
+}
+
+/// The process group of the step running now (0 while none): what a hard exit signals, since each
+/// step is in a group of its own that a terminal's Ctrl-C doesn't reach.
+#[cfg(unix)]
+static ACTIVE_PGID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(unix)]
+thread_local! {
+    /// The locked `run.lock` of the run on this thread: where a step's group is recorded.
+    static RECORD: std::cell::RefCell<Option<std::fs::File>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The run's claim on `run.lock`'s contents: dropped, it empties them.
+#[cfg(unix)]
+struct Record;
+
+#[cfg(unix)]
+impl Record {
+    fn start(lock: &std::fs::File) -> Record {
+        RECORD.with(|r| *r.borrow_mut() = lock.try_clone().ok());
+        Record
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Record {
+    fn drop(&mut self) {
+        write_record("");
+        RECORD.with(|r| *r.borrow_mut() = None);
+    }
+}
+
+/// Replaces the record in `run.lock` (this thread's run), if there is one.
+#[cfg(unix)]
+fn write_record(text: &str) {
+    use std::io::{Seek, SeekFrom, Write};
+    RECORD.with(|r| {
+        if let Some(mut f) = r.borrow().as_ref() {
+            let _ = f.set_len(0);
+            let _ = f.seek(SeekFrom::Start(0));
+            let _ = f.write_all(text.as_bytes());
+        }
+    });
+}
+
+/// `(simee pid, group)` from a `run.lock` record (`pid=<n> pgid=<n>`); `None` when empty or odd.
+#[cfg(unix)]
+fn recorded_group(text: &str) -> Option<(i32, i32)> {
+    let mut pid = None;
+    let mut group = None;
+    for word in text.split_whitespace() {
+        match word.split_once('=') {
+            Some(("pid", n)) => pid = n.parse().ok(),
+            Some(("pgid", n)) => group = n.parse().ok(),
+            _ => {}
+        }
+    }
+    group.filter(|g| *g > 1).map(|g| (pid.unwrap_or(0), g))
+}
+
+/// Whether process group `group` has a member (EPERM: one runs as root, which only sudo can
+/// signal: still there).
+#[cfg(unix)]
+fn group_alive(group: i32) -> bool {
+    let Some(group) = rustix::process::Pid::from_raw(group) else { return false };
+    match rustix::process::test_kill_process_group(group) {
+        Ok(()) => true,
+        Err(e) => e == rustix::io::Errno::PERM,
+    }
+}
+
+/// A running step's group, on record (the global, and `run.lock`) until dropped.
+#[cfg(unix)]
+struct ActiveGroup(i32);
+
+#[cfg(unix)]
+impl ActiveGroup {
+    fn start(group: i32) -> ActiveGroup {
+        ACTIVE_PGID.store(group, std::sync::atomic::Ordering::SeqCst);
+        write_record(&format!("pid={} pgid={group}\n", std::process::id()));
+        ActiveGroup(group)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ActiveGroup {
+    fn drop(&mut self) {
+        let _ = ACTIVE_PGID.compare_exchange(self.0, 0, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst);
+        write_record("");
+    }
+}
+
+/// How long a hard exit waits after SIGTERM before SIGKILL.
+#[cfg(unix)]
+const EXIT_GRACE: Duration = Duration::from_secs(2);
+
+/// What a hard exit (a second signal) does for the step running: SIGTERM to its group, SIGKILL
+/// after [`EXIT_GRACE`] if members remain. Allocation-free, and a no-op with no step.
+#[cfg(unix)]
+pub(crate) fn signal_active_group() {
+    signal_group(ACTIVE_PGID.load(std::sync::atomic::Ordering::SeqCst), EXIT_GRACE);
+}
+
+#[cfg(unix)]
+fn signal_group(group: i32, grace: Duration) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let Some(pid) = Pid::from_raw(group).filter(|p| p.as_raw_nonzero().get() > 1) else { return };
+    let _ = kill_process_group(pid, Signal::TERM);
+    let deadline = std::time::Instant::now() + grace;
+    while group_alive(group) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if group_alive(group) {
+        let _ = kill_process_group(pid, Signal::KILL);
+    }
 }
 
 /// SIGINT, SIGTERM, then SIGKILL to `child`'s process group (its id is the child's pid), each
