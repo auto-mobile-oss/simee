@@ -15,7 +15,10 @@ strict=0
 case "${1:-}" in
   --strict) strict=1 ;;
   "") ;;
-  *) echo "usage: scripts/check-new-crates.sh [--strict]" >&2; exit 2 ;;
+  *)
+    echo "usage: scripts/check-new-crates.sh [--strict]" >&2
+    exit 2
+    ;;
 esac
 cd "$(dirname "$0")/.."
 index="${SIMEE_CRATES_INDEX:-https://index.crates.io}"
