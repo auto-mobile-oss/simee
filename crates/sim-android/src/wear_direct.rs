@@ -109,9 +109,16 @@ pub fn prepare(phone: &Adb, pace: Pace) -> Result<Prepared, String> {
     let query = phone.deadlines.query;
     let mut done = Prepared::default();
     phone.shell(&direct::flag_command(true), query).map_err(|e| format!("setting the Wear flag on {}: {e}", phone.serial))?;
-    // The table is Play services' own: until Wear has run once it may not exist.
+    // The table is Play services' own: until Wear has run once it may not exist. A phone that
+    // hasn't got it is restarted once, so Play services starts with the flag in force and makes
+    // it; the wait for it takes half of `pace.wait`, so a table that never comes leaves the other
+    // half for nothing and the error names the table.
     let mut rows = 0;
-    wait_for(phone, pace, "make its connection table", || phone.server_rows().map(|n| rows = n).is_ok())?;
+    if phone.server_rows().map(|n| rows = n).is_err() {
+        phone.shell(&direct::stop_gms_command(), query)?;
+        let half = Pace { wait: pace.wait / 2, ..pace };
+        wait_for(phone, half, "make its connection table", || phone.server_rows().map(|n| rows = n).is_ok())?;
+    }
     if rows > 0 && listens(phone) {
         done.already = true;
         return Ok(done);
@@ -130,20 +137,20 @@ pub fn prepare(phone: &Adb, pace: Pace) -> Result<Prepared, String> {
     Ok(done)
 }
 
-/// Waits for both guests' Wearable dumps to say they are connected, the phone listing the watch's
-/// `node` and the watch listing a peer: what `link_status` reads afterwards.
+/// Waits for both guests' Wearable dumps to say they are connected, the phone listing a connected
+/// peer that is the watch (`node`, or the address of `watch`'s serial) and the watch listing one:
+/// what `link_status` reads afterwards. Another watch's connection on the phone doesn't count.
 pub fn verify(phone: &Adb, phone_name: &str, watch: &Adb, watch_name: &str, node: &str, pace: Pace) -> Result<(), String> {
     let mut last = String::new();
     let result = wait_for(phone, pace, "connect", || {
         let (p, w) = (phone.wearable_dump(), watch.wearable_dump());
         last = match (&p, &w) {
-            (Ok(p), Ok(w)) if p.has_connected(node) && w.connected && !w.peers.is_empty() => return true,
+            (Ok(p), Ok(w)) if p.has_connected(node, &watch.serial) && w.any_connected() => return true,
             (Ok(p), Ok(w)) => format!(
-                "{phone_name} lists {} peer(s) (connected: {}), {watch_name} {} (connected: {})",
-                p.peers.len(),
-                p.connected,
-                w.peers.len(),
-                w.connected
+                "{phone_name} lists {} connection(s) (none to {watch_name} up), {watch_name} {} (connected: {})",
+                p.len(),
+                w.len(),
+                w.any_connected()
             ),
             (Err(e), _) | (_, Err(e)) => e.clone(),
         };
@@ -275,6 +282,20 @@ mod tests {
     }
 
     #[test]
+    fn a_table_that_never_comes_ends_the_wait_and_says_so() {
+        let (rig, phone) = rig("direct-notable");
+        // The fake ends `nodb` at the first nudge; a phone whose Play services never makes the
+        // table is a count that never prints: the wait is the table's, not the port's.
+        rig.fake.wear("nodb", PHONE, "");
+        let e = prepare(&phone, Pace { wait: Duration::ZERO, poll: Duration::from_millis(1) }).expect_err("no table");
+        assert!(e.contains("connection table"), "{e}");
+        let calls = shell_calls(&rig, 0);
+        let at = |needle: &str| calls.iter().position(|c| c.contains(needle)).unwrap_or_else(|| panic!("no {needle} in {calls:?}"));
+        assert!(at("FLAG_OVERRIDE") < at("count(*)") && at("count(*)") < at("force-stop"), "{calls:?}");
+        assert!(calls.iter().all(|c| !c.contains("insert into")));
+    }
+
+    #[test]
     fn prepare_says_what_it_waited_for_when_the_port_never_opens() {
         let (_rig, phone) = rig("direct-timeout");
         let e = prepare(&phone, Pace { wait: Duration::ZERO, poll: Duration::from_millis(1) }).expect_err("no time");
@@ -293,9 +314,32 @@ mod tests {
         connected(&rig, WATCH, "phone-node");
         verify(&phone, "Pixel", &watch, "Wear", "watch-node", FAST).expect("both connected");
         let e = verify(&phone, "Pixel", &watch, "Wear", "other-node", Pace { wait: Duration::ZERO, ..FAST }).expect_err("not listed");
-        assert!(e.contains("Pixel lists 1 peer(s) (connected: true)"), "{e}");
+        assert!(e.contains("Pixel lists 1 connection(s) (none to Wear up)"), "{e}");
         rig.fake.wear("dump", WATCH, "IsConnected=false\n");
         assert!(verify(&phone, "Pixel", &watch, "Wear", "watch-node", Pace { wait: Duration::ZERO, ..FAST }).is_err());
+    }
+
+    #[test]
+    fn verify_is_per_watch_not_any_connected_watch() {
+        let (rig, phone) = rig("direct-two");
+        let watch = rig.adb(WATCH);
+        // The phone is connected to another watch only; the new one (`new-node`, emulator-5556) is not.
+        rig.fake.wear(
+            "dump",
+            PHONE,
+            "Connection[IsConnected=true, PeerNodeId=old-node, EmulatorAddr=emulator-5558]\n\
+             Connection[IsConnected=false, PeerNodeId=new-node, EmulatorAddr=emulator-5556]\n",
+        );
+        connected(&rig, WATCH, "phone-node");
+        let quick = Pace { wait: Duration::ZERO, ..FAST };
+        assert!(verify(&phone, "Pixel", &watch, "Wear", "new-node", quick).is_err());
+        rig.fake.wear(
+            "dump",
+            PHONE,
+            "Connection[IsConnected=true, PeerNodeId=new-node]\nConnection[IsConnected=false, PeerNodeId=old-node]\n",
+        );
+        verify(&phone, "Pixel", &watch, "Wear", "new-node", quick).expect("the new watch is up");
+        assert!(verify(&phone, "Pixel", &watch, "Wear", "old-node", quick).is_err(), "the dropped watch is not up");
     }
 
     #[test]
