@@ -703,8 +703,19 @@ the guest never waits for it, and frames the queue can't take (a slow socket) ar
 counted. A capture holds what the guest plays, not wall-clock time: silence the guest doesn't
 queue isn't in it. A stream that changes format mid-capture has its new frames dropped and
 counted. A socket reader that pauses (a write that times out after 2 s) costs the frames it didn't take, counted as dropped; the capture ends when the peer closes, or when it stays paused for more than about 6 s in the middle of a frame. `stop` and emu's exit wait at most about 2 s for a stalled reader, then drop and count what is still queued. A file's WAV sizes are filled in on `stop`, when emu exits (power-off, `kill`, SIGINT/SIGTERM) and once a second while capturing, so a file from an emu that was killed hard opens with at most about a second of audio missing, plus whatever was still queued; a socket's say "unknown". Software mode
-(QEMU) has no tap. Not yet: the `audio_capture_start`/`audio_capture_stop` API methods for
-Android (#265).
+(QEMU) has no tap. The API's `audio_capture_start` and `audio_capture_stop` drive it (#417): a WAV at
+the caller's path or in `<avd>/simee/` (removed once measured), the stop's frames, RMS, peak, dBFS
+and `peak_hz` read from the file. Checked on API 34 and 36 `google_apis` phones (2026-12-01,
+release emu, `-no-audio`): a 3 s 1 kHz mono S16 tone played with `su 0 tinyplay` came back as
+48 kHz mono S16, `peak_hz` 999.98, -9.03 dBFS (the tone's level), no frames dropped. A tone played
+through AudioFlinger isn't checked yet: these images have no app for an `audio/wav` VIEW intent.
+
+`audio_mute` before API 35 sets the media volume to 0, keeping the index it replaced in the
+guest's `/data/local/tmp/simee-media-mute` for the unmute. On API 34 the shell's `cmd
+media_session volume` changes nothing (AudioService notes the app op `AUDIO_MEDIA_VOLUME` for the
+package `com.android.server.media` on uid 2000, fails and logs a SecurityException), so a set that
+didn't apply goes again through `su 0`; checked on an API 34 `google_apis` phone (volume 60, mute,
+unmute back to 60, 2026-12-01).
 
 Checked on API 36 `google_apis` (phone, `android.hardware.audio@7.1-impl.ranchu`): the card
 is `/proc/asound` card 0 (`pcmC0D0p`, `pcmC0D0c`); AudioFlinger's primary output (48 kHz,

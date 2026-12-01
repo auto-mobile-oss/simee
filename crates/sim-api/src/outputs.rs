@@ -545,8 +545,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("audio_capture_start", "{capture_id: string, started: object}"),
     (
         "audio_capture_stop",
-        "{frames?: number, sample_rate?: number, duration_ms?: number, rms?: number, peak?: number, dbfs?: number, path?: string,
-            error?: string}",
+        "{frames?: number, sample_rate?: number, duration_ms?: number, rms?: number, peak?: number, dbfs?: number, path?: string|null,
+            error?: string, channels?: number, dropped_frames?: number, format?: string|null, peak_hz?: number|null}",
     ),
     ("audio_mute", "{muted: boolean}"),
     (

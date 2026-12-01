@@ -962,7 +962,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "audio_volume",
         "device, level(0-100); iOS: set?",
         "Device output volume. iOS: 100 = unity, for audio clients started afterwards. Android: the media stream's volume index, \
-         the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images)",
+         the level scaled to its range, live (`cmd media_session volume`, or `media volume` on older images; as root on \
+         API 34, whose shell is refused)",
     ),
     (
         "audio_route",
@@ -973,20 +974,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "audio_capture_start",
-        "device, path?(.wav), mute?, set?",
-        "Capture this device's audio output with a process tap (no driver); mute silences it on the host meanwhile; returns capture_id. \
-         Android: not available yet: emu's sound card feeds one host sink, the host's output, and has no tap to record from (#265)",
+        "device, path?(.wav); iOS: mute?, set?",
+        "Capture this device's audio output; returns capture_id. iOS: a process tap (no driver); mute silences it on the host \
+         meanwhile. Android: emu's sound card's playback tap, the PCM the guest plays as it wrote it (a WAV at path, or a file \
+         of simee's that the stop measures and removes); one capture per device; simee's emu only",
     ),
     (
         "audio_capture_stop",
         "capture_id",
-        "Stop a capture: frames, duration_ms, rms, peak, dbfs, path. Android: not available, as audio_capture_start",
+        "Stop a capture: frames, sample_rate, duration_ms, rms, peak, dbfs, path. Android adds channels, dropped_frames, \
+         format and peak_hz (the strongest tone's frequency, null for silence)",
     ),
     (
         "audio_mute",
         "device, on; iOS: set?",
         "Silence (or restore) this device's audio; returns whether it is muted. iOS: on the host, a per-device null sink. Android: \
-         mutes the guest's media stream (`cmd audio adj-mute`, API 35 and later; earlier images have no command for it)",
+         mutes the guest's media stream: `cmd audio adj-mute` on API 35 and later; earlier images set its volume to 0 and the \
+         unmute restores the volume it had",
     ),
     // Device cameras (#323): host cameras, virtual cameras and synthetic sources (`sim-camera`).
     (
@@ -1370,10 +1374,12 @@ const ALL_PLATFORMS: &[&str] = &[
     "push",
     "notify",
     "biometric",
-    // Android: the guest's media stream, over adb (#417).
+    // Android: the guest's media stream, over adb, and emu's playback tap (#417).
     "audio_state",
     "audio_volume",
     "audio_mute",
+    "audio_capture_start",
+    "audio_capture_stop",
     // Device links: iOS watch pairs through CoreSimulator, headset-phone links on both (#535).
     "link",
     "unlink",
@@ -2634,6 +2640,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 list.extend(sim_android::device_types());
             }
             serde_json::to_value(list).map_err(|e| e.to_string())
+        }
+        // An Android capture's id names its AVD (emu keeps the capture); an iOS one is a counter.
+        "audio_capture_stop" if str_param(p, "capture_id").is_some_and(|id| id.starts_with(sim_android::audio::CAPTURE_ID_PREFIX)) => {
+            crate::android::audio_capture_stop(&mut s.android, p)
         }
         "audio_capture_stop" => crate::ios::call(&mut s.ios, method, p),
         // Streams outlive the call: the process's own registry, which resolves `device` itself.

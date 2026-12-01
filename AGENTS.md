@@ -165,7 +165,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   files: SwiftUI view body evaluations per view, passes and time), `xctrace.rs` (xctrace's record
   and export arguments, the pairs it can't serve, exported tables and the SwiftUI instrument's), `compose_inspector.rs` (the Compose
   inspector agent's report: parsing, readable composable names, merging processes, retracing a minified app), `r8.rs` (R8
-  `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames), `perfetto.rs` (a Perfetto trace's
+  `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames), `wav.rs` (a captured WAV read back: its level and strongest tone), `perfetto.rs` (a Perfetto trace's
   ftrace print events and track events, read from the protobuf with no schema and no
   `trace_processor_shell`), `compose_trace.rs` (Compose's own trace sections as recomposition
   passes, per-frame work and per-composable counts, and the capture's config;
