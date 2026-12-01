@@ -502,7 +502,7 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
   companion is resolved first, so one that doesn't exist fails before anything is created. `plan`
   runs inside `link`, after the create: the new device's form factor is known only then (a
   `create` may leave it to the device type or system image). If `link` fails, the new device is
-  deleted again, as a cancelled `create` already is, and the error says so. The result is the
+  deleted again, as a canceled `create` already is, and the error says so. The result is the
   device with its `link`. Not yet: the new device and its companion are not admitted as one
   group (below).
 - `boot {device, companions?: bool}` (built, #1190): `true` boots the device and every device it is

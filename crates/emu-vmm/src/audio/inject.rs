@@ -73,7 +73,7 @@ impl Claim {
         let mut canceled = false;
         let n = self.push_at_or(rate, frames, Instant::now(), |wait| {
             canceled = !sleep_unless(wait, cancel);
-            !cancelled
+            !canceled
         });
         (!canceled).then_some(n)
     }
