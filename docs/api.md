@@ -1754,8 +1754,11 @@ simee perf check Pixel_9 --budget perf-budget.toml --baseline main --app com.exa
     "record":{"id":"budget_breach-…","kind":"budget_breach",…}}}
 ```
 
-The desktop's Performance pane doesn't draw breach markers or a pass/fail line yet. That waits
-on the sidebar's Performance pane (#662), and the live rules on the in-memory head come with it.
+The desktop's Performance pane doesn't draw breach markers or a pass/fail line yet. The logic is
+in `sim_core::perf::live` (#670): a `Head` of the newest samples, `Head::report` (the rules held to
+the newest window, the same verdicts as `perf_check`), `Head::breaches` (the spans to mark on a
+chart) and `live::summary` (the pane's one line). Only absolute rules are judged live; a baseline
+rule is `not_evaluated`. Drawing them waits on the Performance pane.
 
 ## Deprecated methods
 
