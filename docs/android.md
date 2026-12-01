@@ -725,16 +725,17 @@ stock). Every other method answers `UNIMPLEMENTED`. AutoMobile's `captureAudio` 
   which emu writes 0600 (owner only; on Windows the per-user directory's access list). The
   token is compared in constant time.
 - Limits, since anything on the host can connect before it authenticates: 8 connections at
-  once (more are closed on accept); 5 s from connecting to the first authenticated call,
+  once (a ninth replaces the oldest connection that hasn't authenticated; when all 8 have, it
+  is closed on accept, so a peer without the token can't lock out one that has it); 5 s from connecting to the first authenticated call,
   preface included, or the connection closes; a frame begun must arrive whole within 5 s and a
   write must complete within 5 s (a peer that stops reading is dropped); an authenticated
   connection with no call open closes after 60 s. Per connection: 4 calls at once (announced
   as `SETTINGS_MAX_CONCURRENT_STREAMS`; more get `RST_STREAM(REFUSED_STREAM)`), a header block
   (HEADERS plus CONTINUATIONs) of at most 16 KiB and a decoded header list of at most 16 KiB
   (`SETTINGS_MAX_HEADER_LIST_SIZE`, counted while decoding): past either, `GOAWAY
-  (ENHANCE_YOUR_CALM)` and close. A writer whose flow-control window stays shut for 10 s
+  (ENHANCE_YOUR_CALM)` and close. A `SETTINGS_MAX_FRAME_SIZE` outside 2^14..2^24-1 is `GOAWAY(PROTOCOL_ERROR)`, as RFC 9113 says. A writer whose flow-control window stays shut for 10 s
   resets its stream.
-- `injectAudio` takes 8 to 48 kHz, at most 1 s of audio per packet (AutoMobile sends 20 ms),
+- `streamAudio` takes an output rate of 1 Hz to 48 kHz, as stock does. `injectAudio` takes 8 to 48 kHz, at most 1 s of audio per packet (AutoMobile sends 20 ms),
   and paces it into the card at real time with a 300 ms lead on its own thread, never on the
   connection's reader. Its stream window is credited back as the audio is consumed (at most
   64 KiB waiting), so a fast client waits on flow control rather than filling memory. A
