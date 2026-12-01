@@ -151,7 +151,7 @@ fn answered(line: &str) -> Result<()> {
 
 impl Drop for HingeRelay {
     /// Closes the program's stdin once its last line is written, so it exits at EOF. A writer
-    /// still blocked after [`END_WITHIN`] means the program isn't reading (and is alive: a gone
+    /// still blocked after `END_WITHIN` means the program isn't reading (and is alive: a gone
     /// program would have failed the write), so it is killed.
     fn drop(&mut self) {
         drop(self.lines.take());

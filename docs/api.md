@@ -248,7 +248,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `swipe` | Android, iOS | device, x1, y1, x2, y2, duration_ms?, settle?, display?(main\|outer\|inner\|carplay\|car), edge?(top\|bottom\|left\|right; iOS); iOS: panel? | Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center |
 | `touch` | Android, iOS | device, x, y, phase(down\|move\|up), display?(main\|outer\|inner\|carplay), edge?(top\|bottom\|left\|right; iOS); iOS: panel? | One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too) |
 | `button` | Android, iOS | device, button(home\|lock\|side\|siri\|apple-pay\|action \| back\|volume-up\|volume-down\|recents\|menu\|up\|down\|left\|right\|select\|play-pause), hold_ms? | Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80) |
-| `type` | Android, iOS | device, text, restore_clipboard?, clipboard_settle_ms?; iOS: set? | Type on the hardware keyboard (iOS: a key report every 3 ms). Both platforms type US ASCII and control keys (Return, Tab, Escape, Backspace) as key events and paste other text (accents, other scripts, emoji). Android sets the guest clipboard through emu's clipboard pipe, waits until the pipe reports the clip delivered to the guest, and sends Ctrl+V; it needs simee's emu (a stock emulator refuses). iOS sets the device pasteboard (`simctl pbcopy`), reads it back to confirm, sends Cmd+V and pastes whole grapheme clusters within whole words (UIKit's smart insert spaces a paste inside a word; a decomposed accent, a keycap or an emoji sequence is never split). On iOS `clipboard_settle_ms` (default 500) is also the wait after every Cmd+V, the last included, before the next key, the next paste or the return, so a `key` or `type` that follows can't overtake the paste: raising it slows every paste, lowering it risks the paste landing after later keys. The clipboard then holds the pasted text, unless `restore_clipboard` is true, which puts the previous contents back `clipboard_settle_ms` after the last paste and answers `{clipboard_restored: true, …}`. Nothing says when the app read the clip, so a slow app can still paste the old text: raise the wait. Nor does anything say whether a paste landed: with no focused field, or a field that refuses paste, `type` still succeeds on both platforms (check the screen or the field). iOS restores only plain text: a pasteboard that held something else (an image) is left holding the old text or empty, and the answer says so (`not_restored`) |
+| `type` | Android, iOS | device, text, restore_clipboard?, clipboard_settle_ms?; iOS: set? | Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard |
 | `key` | Android, iOS | device, usage | Press a key by HID usage (iOS: down and up 3 ms apart) |
 | `open_url` | Android, iOS | device, url | Open a URL (Android: `am start -a VIEW`) |
 | `install` | Android, iOS | device, path | Install an .app (Android: an .apk with `adb install -r`, an .aab through bundletool when it is on the PATH) |
@@ -363,6 +363,39 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 - **`rotation`** is the degrees the display is at. It is `null` without adb, or when the guest's
   window manager doesn't answer in time.
 - **`note`** says why the guest stayed, or that it may only have been slow.
+
+## Typing text (`type`)
+
+Both platforms type US ASCII and the control keys (Return, Tab, Escape, Backspace) as key events and paste
+other text (accents, other scripts, emoji).
+
+- Android sets the guest clipboard through emu's clipboard pipe, waits until the pipe reports the clip delivered to the
+  guest, and sends Ctrl+V. It needs simee's emu (a stock emulator refuses).
+- iOS sets the device pasteboard (`simctl pbcopy`), reads it back to confirm, sends Cmd+V and pastes whole grapheme
+  clusters within whole words (UIKit's smart insert spaces a paste inside a word; a decomposed accent, a keycap or an
+  emoji sequence is never split).
+- On iOS `clipboard_settle_ms` (default 500) is also the wait after every Cmd+V, the last included, before the next
+  key, the next paste or the return, so a `key` or `type` that follows can't overtake the paste. Raising it slows every
+  paste; lowering it risks the paste landing after later keys.
+- The clipboard then holds the pasted text, unless `restore_clipboard` is true. That puts the previous contents back
+  `clipboard_settle_ms` after the last paste and answers `{clipboard_restored: true, ...}`.
+- Nothing says when the app read the clip, so a slow app can still paste the old text: raise the wait. Nor does
+  anything say whether a paste landed: with no focused field, or a field that refuses paste, `type` still succeeds on
+  both platforms (check the screen or the field).
+
+### What iOS's `restore_clipboard` puts back
+
+Only plain text is restored. Before the first paste `type` reads the pasteboard's text (`simctl pbpaste`) and its item
+types (`simctl pbinfo`: `Item <n>: <type>: Promised`, one line per item and type). The answer then says what is left:
+
+- `not_restored` lists the types that were not put back: an image item (`public.png`), or the image of a mixed item that
+  held an image and text (`public.png` beside `public.utf8-plain-text`; the text comes back, the image doesn't).
+  `note` says so.
+- If `pbinfo` fails, `type` still types and still restores the text. What else the pasteboard held is unknown, so
+  `not_restored` is `["unknown"]` and `reason` carries the error.
+- If the old text can't be read, `type` still types, nothing is restored (`clipboard_restored: false`, the pasted text
+  stays on the pasteboard) and `reason` says why.
+- A failure to put the text back is an error, as before.
 
 ## Android console ports
 

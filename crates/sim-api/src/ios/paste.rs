@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use sim_core::hid::{Direction, KEY_LEFT_GUI, KeyEvent, key_events};
 use sim_core::paste::{Run, split_runs_by_word};
+pub(super) use sim_core::pasteboard::Restore;
 
 /// The wait after a Cmd+V before the next key or pasteboard change (the next paste, or putting
 /// the old contents back): the app reads the pasteboard and inserts the text a moment after the
@@ -32,25 +33,8 @@ const PASTE_KEYS: [KeyEvent; 4] = [
 pub(super) trait Pasteboard {
     fn get(&self) -> Result<String, String>;
     fn set(&self, text: &str) -> Result<(), String>;
-    /// The pasteboard's items that hold no plain text (an image), by their first type.
-    fn non_text(&self) -> Result<Vec<String>, String>;
-}
-
-/// The items of a `simctl pbinfo` listing ("Item 1: public.png: Promised", one line per type)
-/// that have no plain-text type, each named by its first type, in order.
-pub(super) fn non_text_items(pbinfo: &str) -> Vec<String> {
-    let mut items: Vec<(String, Vec<String>)> = Vec::new();
-    for line in pbinfo.lines() {
-        let Some(rest) = line.trim().strip_prefix("Item ") else { continue };
-        let mut parts = rest.splitn(3, ": ");
-        let (Some(item), Some(kind)) = (parts.next(), parts.next()) else { continue };
-        match items.last_mut() {
-            Some((i, kinds)) if i == item => kinds.push(kind.into()),
-            _ => items.push((item.into(), vec![kind.into()])),
-        }
-    }
-    let text = |k: &String| k.ends_with("plain-text") || k == "public.text";
-    items.into_iter().filter(|(_, kinds)| !kinds.iter().any(text)).filter_map(|(_, kinds)| kinds.into_iter().next()).collect()
+    /// The types the pasteboard holds that restoring its text would lose (`sim_core::pasteboard`).
+    fn lost(&self) -> Result<Vec<String>, String>;
 }
 
 /// The pasteboard through `simctl pbcopy` / `pbpaste`, in the device's own set.
@@ -99,43 +83,63 @@ impl Pasteboard for Simctl<'_> {
         if out.status.success() { Ok(()) } else { Err(format!("simctl pbcopy: {}", String::from_utf8_lossy(&out.stderr).trim())) }
     }
 
-    fn non_text(&self) -> Result<Vec<String>, String> {
+    fn lost(&self) -> Result<Vec<String>, String> {
         let out = self.command("pbinfo").output().map_err(|e| format!("xcrun simctl pbinfo: {e}"))?;
         if !out.status.success() {
             return Err(format!("simctl pbinfo: {}", String::from_utf8_lossy(&out.stderr).trim()));
         }
-        Ok(non_text_items(&String::from_utf8_lossy(&out.stdout)))
+        Ok(sim_core::pasteboard::lost_types_in(&String::from_utf8_lossy(&out.stdout)))
     }
 }
 
 /// Types `text`: what the US key map types goes as key reports through `keys`, the rest is set on
 /// `board`, read back, and pasted with Cmd+V, and `settle` waits after each Cmd+V. With `restore`,
 /// the pasteboard's text from before is saved first and put back after the last paste's settle.
-/// Returns `None` when it didn't restore the pasteboard, else the items it couldn't put back: only
-/// text is restored, so a non-text item (an image, by its type) is lost. Nothing is sent when a
-/// pasteboard step fails before the first key.
+/// Returns `None` when it didn't try to restore, else what it did: only text is restored, so the
+/// other types the pasteboard held (an image, alone or beside text in one item) are lost and named.
+/// A pasteboard that can't be read before the paste (`pbinfo` or `pbpaste` fails) doesn't stop the
+/// typing: the text is typed anyway and the answer carries the reason. Nothing is sent when a
+/// pasteboard step fails before the first key, with no restore asked for.
 pub(super) fn type_text(
     text: &str,
     restore: bool,
     settle: &mut dyn FnMut(),
     board: &dyn Pasteboard,
     keys: &mut dyn FnMut(&[KeyEvent]) -> Result<(), String>,
-) -> Result<Option<Vec<String>>, String> {
+) -> Result<Option<Restore>, String> {
     let runs = split_runs_by_word(text);
     if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
         let events = key_events(text).map_err(|c| format!("no key for {c:?} on the US layout; nothing was typed"))?;
         keys(&events)?;
         return Ok(None);
     }
-    let saved = if restore { Some((board.get()?, board.non_text()?)) } else { None };
+    // What the pasteboard holds now, each part on its own: a failed read only costs that part.
+    let saved = restore.then(|| (board.get(), board.lost()));
     let typed = paste_runs(&runs, settle, board, keys);
     let Some((saved, lost)) = saved else { return typed.map(|()| None) };
+    let mut outcome = Restore::default();
+    let mut reasons = Vec::new();
+    match lost {
+        Ok(lost) => outcome.lost = lost,
+        Err(e) => reasons.push(e),
+    }
     // Put the old text back even when typing failed part way (the last paste has had its settle).
-    let restored = board.set(&saved).map_err(|e| format!("the pasteboard wasn't restored: {e}"));
-    match (typed, restored) {
-        (Ok(()), Ok(())) => Ok(Some(lost)),
-        (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
-        (Err(typing), Err(restore)) => Err(format!("{typing}; also, {restore}")),
+    // With no old text to put back the pasteboard keeps the pasted text, and the answer says so.
+    let mut failed = None;
+    match saved {
+        Ok(saved) => match board.set(&saved) {
+            Ok(()) => outcome.restored = true,
+            Err(e) => failed = Some(format!("the pasteboard wasn't restored: {e}")),
+        },
+        Err(e) => reasons.push(format!("the old text couldn't be read: {e}")),
+    }
+    if !reasons.is_empty() {
+        outcome.reason = Some(reasons.join("; "));
+    }
+    match (typed, failed) {
+        (Ok(()), None) => Ok(Some(outcome)),
+        (Err(e), None) | (Ok(()), Some(e)) => Err(e),
+        (Err(typing), Some(restore)) => Err(format!("{typing}; also, {restore}")),
     }
 }
 
@@ -189,17 +193,22 @@ mod tests {
         log: &'a RefCell<Vec<String>>,
         /// Set refuses with this.
         refuse: Option<&'static str>,
-        /// It holds an image too.
-        image: Option<()>,
+        /// What `pbinfo` says would be lost, or why it fails.
+        lost: Result<Vec<String>, String>,
+        /// Reading the text fails with this.
+        unreadable: Option<&'static str>,
     }
 
     impl Pasteboard for Fake<'_> {
         fn get(&self) -> Result<String, String> {
             self.log.borrow_mut().push("get".into());
-            Ok(self.text.borrow().clone())
+            match self.unreadable {
+                Some(why) if self.log.borrow().len() == 1 => Err(why.into()),
+                _ => Ok(self.text.borrow().clone()),
+            }
         }
-        fn non_text(&self) -> Result<Vec<String>, String> {
-            Ok(self.image.iter().map(|_| "public.png".to_string()).collect())
+        fn lost(&self) -> Result<Vec<String>, String> {
+            self.lost.clone()
         }
         fn set(&self, text: &str) -> Result<(), String> {
             if let Some(why) = self.refuse {
@@ -211,11 +220,11 @@ mod tests {
         }
     }
 
-    type Typed = Result<Option<Vec<String>>, String>;
+    type Typed = Result<Option<Restore>, String>;
 
     fn run(text: &str, restore: bool, refuse: Option<&'static str>) -> (Typed, Vec<String>, String) {
         let log = RefCell::new(Vec::new());
-        let board = Fake { text: RefCell::new("old".into()), log: &log, refuse, image: None };
+        let board = Fake { text: RefCell::new("old".into()), log: &log, refuse, lost: Ok(vec![]), unreadable: None };
         let mut keys = |k: &[KeyEvent]| {
             let s = if k == PASTE_KEYS { "cmd-v".to_string() } else { format!("keys {}", k.len()) };
             log.borrow_mut().push(s);
@@ -253,7 +262,7 @@ mod tests {
     #[test]
     fn restore_puts_the_old_text_back_after_the_last_paste() {
         let (r, log, left) = run("\u{e9}", true, None);
-        assert_eq!(r, Ok(Some(vec![])));
+        assert_eq!(r, Ok(Some(Restore { restored: true, ..Restore::default() })));
         assert_eq!(log, ["get", "set \u{e9}", "get", "cmd-v", "settle", "set old"], "one settle before the restore");
         assert_eq!(left, "old");
     }
@@ -272,29 +281,74 @@ mod tests {
     #[test]
     fn a_paste_that_fails_after_cmd_v_still_settles() {
         let log = RefCell::new(Vec::new());
-        let board = Fake { text: RefCell::new("old".into()), log: &log, refuse: None, image: None };
+        let board = Fake { text: RefCell::new("old".into()), log: &log, refuse: None, lost: Ok(vec![]), unreadable: None };
         let mut keys = |k: &[KeyEvent]| if k == PASTE_KEYS { Err("hid gone".to_string()) } else { Ok(()) };
         let r = type_text("\u{e9}", true, &mut || log.borrow_mut().push("settle".into()), &board, &mut keys);
         assert_eq!(r, Err("hid gone".into()));
         assert_eq!(log.into_inner(), ["get", "set \u{e9}", "get", "settle", "set old"]);
     }
 
-    #[test]
-    fn restore_says_which_non_text_items_it_lost() {
+    /// Types "é" with restore against a fake pasteboard; returns the answer, the log, and the text left.
+    fn restore_run(lost: Result<Vec<String>, String>, unreadable: Option<&'static str>) -> (Typed, Vec<String>, String) {
         let log = RefCell::new(Vec::new());
-        let board = Fake { text: RefCell::new(String::new()), log: &log, refuse: None, image: Some(()) };
-        let r = type_text("\u{e9}", true, &mut || {}, &board, &mut |_| Ok(()));
-        assert_eq!(r, Ok(Some(vec!["public.png".to_string()])));
+        let board = Fake { text: RefCell::new("old".into()), log: &log, refuse: None, lost, unreadable };
+        let mut keys = |k: &[KeyEvent]| {
+            if k == PASTE_KEYS {
+                log.borrow_mut().push("cmd-v".to_string());
+            }
+            Ok(())
+        };
+        let r = type_text("\u{e9}", true, &mut || {}, &board, &mut keys);
+        let left = board.text.borrow().clone();
+        (r, log.into_inner(), left)
     }
 
     #[test]
-    fn pbinfo_items_without_plain_text_are_non_text() {
-        let text = "Item 1: public.utf8-plain-text: Promised\nItem 1: public.plain-text: Promised\nItem 1: public.text: Promised\n";
-        assert!(non_text_items(text).is_empty());
-        let image = "Item 1: public.png: Promised\nItem 1: public.image: Promised\nItem 2: public.utf8-plain-text: Promised\n";
-        assert_eq!(non_text_items(image), ["public.png"]);
-        assert!(non_text_items("").is_empty(), "an empty pasteboard");
-        assert!(non_text_items("garbage\n").is_empty());
+    fn restore_says_which_types_it_lost() {
+        // An image item, or a mixed item's image: both come back as the types that are gone.
+        let (r, _, left) = restore_run(Ok(vec!["public.png".into()]), None);
+        assert_eq!(r, Ok(Some(Restore { restored: true, lost: vec!["public.png".into()], reason: None })));
+        assert_eq!(left, "old", "the text still comes back");
+    }
+
+    #[test]
+    fn a_failed_pbinfo_still_types_and_restores_the_text_with_the_reason() {
+        let (r, log, left) = restore_run(Err("simctl pbinfo: boom".into()), None);
+        let restore = r.unwrap().unwrap();
+        assert!(restore.restored);
+        assert!(restore.lost.is_empty());
+        assert_eq!(restore.reason.as_deref(), Some("simctl pbinfo: boom"));
+        assert!(log.iter().any(|l| l == "cmd-v"), "the text was pasted: {log:?}");
+        assert_eq!(left, "old");
+    }
+
+    #[test]
+    fn an_unreadable_pasteboard_still_types_and_says_nothing_was_restored() {
+        let (r, log, left) = restore_run(Ok(vec![]), Some("simctl pbpaste: boom"));
+        let restore = r.unwrap().unwrap();
+        assert!(!restore.restored);
+        assert!(restore.reason.as_deref().unwrap().contains("the old text couldn't be read: simctl pbpaste: boom"), "{restore:?}");
+        assert_eq!(left, "\u{e9}", "the pasted text stays");
+        assert_eq!(log.iter().filter(|l| l.starts_with("set")).count(), 1, "no restore set: {log:?}");
+    }
+
+    #[test]
+    fn a_failed_restore_set_is_an_error() {
+        struct Stubborn(RefCell<u32>);
+        impl Pasteboard for Stubborn {
+            fn get(&self) -> Result<String, String> {
+                Ok("\u{e9}".into())
+            }
+            fn set(&self, _: &str) -> Result<(), String> {
+                *self.0.borrow_mut() += 1;
+                if *self.0.borrow() > 1 { Err("gone".into()) } else { Ok(()) }
+            }
+            fn lost(&self) -> Result<Vec<String>, String> {
+                Ok(vec![])
+            }
+        }
+        let r = type_text("\u{e9}", true, &mut || {}, &Stubborn(RefCell::new(0)), &mut |_| Ok(()));
+        assert_eq!(r, Err("the pasteboard wasn't restored: gone".into()));
     }
 
     #[test]
@@ -314,7 +368,7 @@ mod tests {
             fn set(&self, _: &str) -> Result<(), String> {
                 Ok(())
             }
-            fn non_text(&self) -> Result<Vec<String>, String> {
+            fn lost(&self) -> Result<Vec<String>, String> {
                 Ok(Vec::new())
             }
         }
