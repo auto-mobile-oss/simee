@@ -1,8 +1,7 @@
 //! Where each pane lives by what it is about (#1348), a prototype behind `SIMEE_LAYOUT=placed`.
 //!
-//! Every pane is about one device, about every device of a platform (the SDK they run on), or
-//! about the whole host ([`Scope`]). The inspector beside the stage is for the first: the
-//! selected device's panes. The others are not about that device, so the prototype takes them
+//! Every pane is about one device or about the whole host ([`Scope`]). The inspector beside the
+//! stage is for the first: the selected device's panes. The others are not about that device, so the prototype takes them
 //! out of its tab bar and gives them a place of their own: a page in the left pane's bottom
 //! group, next to Resources and API ([`crate::view::sidebar_bottom`]), shown in the stage's place
 //! ([`page`]). Today only Tooling is such a pane. docs/design/desktop-layouts.md has the whole
@@ -11,7 +10,6 @@
 
 use rune::tok::{Theme, type_};
 use rune::{El, col, row, text};
-use sim_core::platform::Platform;
 
 use crate::layouts::Layout;
 use crate::sidebar::PaneId;
@@ -22,11 +20,11 @@ use crate::{Scene, State};
 pub enum Scope {
     /// The selected device: the inspector beside its screen.
     Device,
-    /// Every device of a platform, and the SDK or runtime set it runs on.
-    Platform(Platform),
-    // The whole host or fleet has no pane yet: Resources and API are entries of the left pane's
-    // bottom group, not `PaneId`s ([`crate::view::sidebar_bottom`]); the Recordings and Camera
-    // source catalogs will be (docs/design/desktop-layouts.md).
+    /// The whole host, whatever platforms its devices are: SDKs, runtimes and the setup they need.
+    /// Resources and API are entries of the left pane's bottom group, not `PaneId`s
+    /// ([`crate::view::sidebar_bottom`]); the Recordings and Camera source catalogs will be panes
+    /// of this scope (docs/design/desktop-layouts.md).
+    Host,
 }
 
 /// What `pane` is about. A match with no default arm, so a new pane has to be classified.
@@ -42,9 +40,9 @@ pub fn scope(pane: PaneId) -> Scope {
         | PaneId::Certificates
         | PaneId::Memory
         | PaneId::Camera => Scope::Device,
-        // The Android SDK: system images, emulator and platform-tools, their updates and the
-        // cleanup of images no device uses. Xcode runtimes join it (#864).
-        PaneId::Tooling => Scope::Platform(Platform::Android),
+        // The host's SDKs: Android system images, emulator and platform-tools, their updates and
+        // the cleanup of images no device uses. Xcode runtimes and Apple setup join it (#864, #1357).
+        PaneId::Tooling => Scope::Host,
     }
 }
 
@@ -76,7 +74,7 @@ pub fn page(s: &State, pane: PaneId, leading: f32, t: Theme) -> El {
         .gap(8.0)
         .center_y()
         .child(rune::icon(pane.icon(), 16.0).color(t.text))
-        .child(text(format!("{} · every {} device", pane.name(), platform_word(scope(pane)))).font(type_::TITLE).color(t.text));
+        .child(text(page_title(pane)).font(type_::TITLE).color(t.text));
     col().w_full().grow(1.0).min_w(0.0).child(crate::panes::stage_bar(s, leading, title)).child(
         col()
             .w_full()
@@ -88,11 +86,19 @@ pub fn page(s: &State, pane: PaneId, leading: f32, t: Theme) -> El {
     )
 }
 
-fn platform_word(scope: Scope) -> &'static str {
-    match scope {
-        Scope::Platform(Platform::Android) => "Android",
-        Scope::Platform(Platform::Ios) => "iOS",
+/// What a page's entry in the left pane's bottom group says on hover.
+pub fn page_help(pane: PaneId) -> &'static str {
+    match pane {
+        PaneId::Tooling => "The host's SDKs: Android images, emulator, updates and cleanup",
         _ => "",
+    }
+}
+
+/// The page's title: the pane's name and what it is about.
+fn page_title(pane: PaneId) -> String {
+    match scope(pane) {
+        Scope::Device => pane.name().to_owned(),
+        Scope::Host => format!("{} · this host", pane.name()),
     }
 }
 
@@ -140,7 +146,7 @@ mod tests {
         assert!(!panes.contains(&PaneId::Tooling));
         assert_eq!(panes.len() + pages().len(), PaneId::ALL.len());
         assert_eq!(pages(), [PaneId::Tooling]);
-        assert_eq!(scope(PaneId::Tooling), Scope::Platform(Platform::Android));
+        assert_eq!(scope(PaneId::Tooling), Scope::Host);
     }
 
     #[test]
@@ -172,6 +178,30 @@ mod tests {
             assert!(rt.find("sidebar-tab-tooling").is_none(), "{name}: no Tooling tab");
             assert!(rt.find("sidebar-tab-tools").is_some(), "{name}: the device's own tabs");
         }
+    }
+
+    /// #1412: a saved Tooling pane, the palette and ⌘⌥ digits open the page under `placed`, never
+    /// a Tooling body in the inspector; elsewhere they select the tab as before.
+    #[test]
+    fn tooling_routes_to_the_page_not_the_inspector() {
+        use crate::panes::Cause;
+        use crate::sidebar::{select, selected};
+        let mut s = crate::init();
+        s.layout = Layout::Placed;
+        s.prefs.current.pane = Some(PaneId::Tooling);
+        assert_eq!(selected(&s), PaneId::Tools, "a saved Tooling is the default tab");
+        select(&mut s, PaneId::Tooling, Cause::Key);
+        assert_eq!(s.layouts.page, Some(PaneId::Tooling));
+        assert_eq!(selected(&s), PaneId::Tools, "the inspector still shows a device pane");
+        let mut s = crate::init();
+        select(&mut s, PaneId::Tooling, Cause::Key);
+        assert_eq!((selected(&s), s.layouts.page), (PaneId::Tooling, None), "other layouts keep the tab");
+    }
+
+    #[test]
+    fn the_page_says_it_is_about_the_host() {
+        assert_eq!(page_title(PaneId::Tooling), "Tooling · this host");
+        assert!(page_help(PaneId::Tooling).contains("Android"));
     }
 
     #[test]
