@@ -1,6 +1,6 @@
 //! Live budget rules over a device's in-memory head (#670): what the desktop's Performance pane
 //! runs while it shows a device, with no store read. The rules and verdicts are
-//! [`budget::evaluate`]'s, so a live breach and a `perf_check` of the same window agree.
+//! [`evaluate`]'s, so a live breach and a `perf_check` of the same window agree.
 //!
 //! A [`Head`] holds the last few minutes of each metric's samples. [`Head::report`] holds the
 //! newest `window_ms` to the rules (the pane's pass/fail line), and [`Head::breaches`] slides that
