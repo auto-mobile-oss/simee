@@ -9,6 +9,7 @@ use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::rotation::Rotation;
 
+use crate::layouts::Layout;
 use crate::{Action, Input, State, icons};
 
 /// Seconds the pointer rests on an element before its tooltip shows.
@@ -33,15 +34,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    let root = crate::panes::layout(
-        s,
-        t,
-        leading,
-        cx.is_reduced_motion(),
-        sidebar(s, t, clock, leading),
-        stage(s, &tools, t, clock, leading),
-        panel,
-    );
+    let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading));
+    // The prototype layouts (#281) replace the arrangement; the default is the panes as ever.
+    let root = match s.layout {
+        Layout::Panes => crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel),
+        Layout::Rail => {
+            let root = crate::panes::layout(s, t, leading, reduced, sidebar(s, t, clock, leading), stage, panel);
+            if crate::panes::shown(s, crate::panes::Side::Inspector) { root } else { root.child(crate::layouts::rail(s, t)) }
+        }
+        Layout::Grid => crate::layouts::grid(s, t, clock, leading, cx),
+        Layout::Tabs => crate::layouts::tabs(s, t, clock, leading, reduced, stage, panel),
+    };
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
         None => root,
@@ -719,7 +722,7 @@ pub fn slot_data(s: &State) -> [f32; 4] {
 
 /// The live screen. Pointer positions are local to the element, which has exactly the device's
 /// aspect ratio, so they map to device pixels by scaling alone.
-fn screen(s: &State) -> El {
+pub fn screen(s: &State) -> El {
     // The size and the turn from one snapshot, so this redraw can't box one screen and turn
     // another (#957).
     let ((w, h), turn) = s.screen_view();
