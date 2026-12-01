@@ -112,6 +112,21 @@ pub fn count_sql() -> String {
     format!("select count(*) from connectionConfigurations where connectionType={NETWORK} and role={SERVER};")
 }
 
+/// Where Play services keeps the Phenotype overrides the flag broadcast writes.
+pub const PHENOTYPE_DB: &str = "/data/data/com.google.android.gms/databases/phenotype.db";
+
+/// 1 when `phenotype.db`'s `flag_overrides` table has its `source` column: the upgrade a fresh
+/// Play services makes on the first override (and loses that override with) is done.
+pub fn phenotype_ready_sql() -> String {
+    "select count(*) from pragma_table_info('flag_overrides') where name='source';".to_owned()
+}
+
+/// Runs [`phenotype_ready_sql`] as root, through the `sqlite3` at `sqlite`. Prints nothing useful
+/// (no number) when the database or table isn't there yet.
+pub fn phenotype_ready_command_as(root: Root, sqlite: &str) -> String {
+    root.wrap(&format!("if [ -f {PHENOTYPE_DB} ]; then {sqlite} {PHENOTYPE_DB} \"{}\"; else echo {NO_DATABASE}; fi", phenotype_ready_sql()))
+}
+
 /// The statement that removes the server row (all of its kind: the table holds one).
 pub fn delete_sql() -> String {
     format!("delete from connectionConfigurations where connectionType={NETWORK} and role={SERVER};")

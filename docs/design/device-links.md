@@ -296,7 +296,8 @@ screen on the phone may stay manual. Two mechanisms:
      serving, which is harmless; resetting it would take another debug boot.
    - On a freshly wiped Play phone (GMS 25.08.34) the first override broadcast makes Play services upgrade its
      Phenotype database (`Adding source column to flag_overrides`) and is lost: setup repeats the broadcast when
-     the table doesn't exist yet.
+     the table doesn't exist yet, after waiting (a quarter of the wait, then going on regardless) for
+     `flag_overrides` to have its `source` column.
    - A watch keeps the network id of the first phone it connected to. Linked to a phone whose data
      was wiped since (a new identity), it refuses it (`Wear_Transport: networkid mismatch` in the
      watch's logcat) and `verify` times out; wipe the watch's data too.
