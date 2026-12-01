@@ -306,7 +306,6 @@ impl Rec {
                 Done::Started(r) => {
                     self.starting = false;
                     match r {
-                        Ok(_) if self.device.as_deref().is_some_and(|d| d != device) => {}
                         Ok(v) => {
                             let id = v["id"].as_str().unwrap_or_default().to_owned();
                             self.status.take = Some(Take { id, t_ns: 0 });
@@ -911,24 +910,6 @@ mod tests {
     }
 
     #[test]
-    fn another_devices_start_result_leaves_this_devices_start_pending() {
-        let _g = serial();
-        let mut rec = started();
-        rec.starting = true;
-        let worker = rec.worker.as_ref().expect("worker");
-        worker.results.lock().unwrap().push(("B2".to_owned(), Done::Started(Ok(json!({"id": "take-b"})))));
-        assert!(rec.drain());
-        assert!(rec.starting, "A1's start is still in flight");
-        assert_eq!(rec.status().take, None, "B2's take is not A1's");
-        assert_eq!(rec.take_note(), None);
-        let worker = rec.worker.as_ref().expect("worker");
-        worker.results.lock().unwrap().push(("A1".to_owned(), Done::Started(Ok(json!({"id": "take-a"})))));
-        rec.drain();
-        assert!(!rec.starting);
-        assert_eq!(rec.status().take.as_ref().map(|t| t.id.as_str()), Some("take-a"));
-    }
-
-    #[test]
     fn a_start_that_fails_says_why_and_leaves_the_button_idle() {
         let _g = serial();
         *START.lock().unwrap_or_else(PoisonError::into_inner) = Some(Err("no H.264 encoder here; build with --features openh264"));
@@ -1218,7 +1199,7 @@ mod tests {
         let w = r.worker.as_ref().expect("a worker");
         w.results.lock().expect("lock").push(("B2".into(), Done::Started(Ok(json!({"id": "x"})))));
         r.drain();
-        assert!(!r.starting && r.status.take.is_none(), "B2's take isn't A1's");
+        assert!(r.starting && r.status.take.is_none(), "B2's take isn't A1's, and A1's start is still in flight");
         let w = r.worker.as_ref().expect("a worker");
         w.results.lock().expect("lock").push(("A1".into(), Done::Started(Ok(json!({"id": "y"})))));
         r.drain();
