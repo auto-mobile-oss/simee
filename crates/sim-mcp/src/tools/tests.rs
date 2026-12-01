@@ -375,6 +375,20 @@ fn recording_frame_returns_its_frame_as_an_image_and_takes_no_host_path() {
 }
 
 #[test]
+fn recording_attach_takes_a_perf_record_and_no_host_path() {
+    let tools = all();
+    let attach = tool(&tools, "recording_attach");
+    assert_eq!(attach["inputSchema"]["properties"].get("path"), None);
+    assert!(attach["inputSchema"]["properties"].get("record_id").is_some());
+    assert!(!attach["description"].as_str().expect("description").contains("path?"));
+    let fake = Fake::default();
+    let err =
+        run_plain(&fake, "recording_attach", &json!({"id": "r", "kind": "x", "path": "/home/me/.ssh/id_ed25519"})).expect_err("refused");
+    assert!(err.contains("`path` isn't available through MCP"), "{err}");
+    assert!(fake.called("recording_attach").is_empty(), "never reaches the API");
+}
+
+#[test]
 fn wait_idle_returns_its_still_screen_as_an_image_and_takes_no_host_path() {
     let tools = all();
     let wait = tool(&tools, "wait_idle");

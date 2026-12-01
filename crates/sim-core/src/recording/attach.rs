@@ -93,14 +93,18 @@ pub fn record_range(map: &ClockMap, origin_mono_ns: u64, t0_ms: i64, t1_ms: i64)
 }
 
 /// An attachment's range: the caller's `t0_ns` and `t1_ns` over the perf record's range, over the
-/// recording's whole span (`0` to `span_end_ns`). Refused when it ends before it starts.
-pub fn resolve_range(t0: Option<u64>, t1: Option<u64>, record: Option<(u64, u64)>, span_end_ns: u64) -> Result<(u64, u64), String> {
-    let (d0, d1) = record.unwrap_or((0, span_end_ns));
+/// recording's whole span (`0` to `limit_ns`, how far its clock has run). An end past the limit is
+/// cut to it; a start past it, or an end before the start, is refused.
+pub fn resolve_range(t0: Option<u64>, t1: Option<u64>, record: Option<(u64, u64)>, limit_ns: u64) -> Result<(u64, u64), String> {
+    let (d0, d1) = record.unwrap_or((0, limit_ns));
     let (t0, t1) = (t0.unwrap_or(d0), t1.unwrap_or(d1));
+    if t0 > limit_ns {
+        return Err(format!("`t0_ns` ({t0}) is after the end of the recording ({limit_ns} ns)"));
+    }
     if t1 < t0 {
         return Err(format!("`t1_ns` ({t1}) is before `t0_ns` ({t0})"));
     }
-    Ok((t0, t1))
+    Ok((t0, t1.min(limit_ns)))
 }
 
 /// Whether a perf record spanning `[t0_ms, t1_ms]` (Unix ms) belongs to a recording that started
@@ -239,6 +243,11 @@ mod tests {
         assert_eq!(resolve_range(Some(3), None, Some((2, 5)), 9), Ok((3, 5)));
         assert_eq!(resolve_range(None, Some(4), None, 9), Ok((0, 4)));
         assert!(resolve_range(Some(6), Some(5), None, 9).unwrap_err().contains("before"));
+        // Past the recording: the end is cut to it, a start is refused.
+        assert_eq!(resolve_range(None, Some(50), None, 9), Ok((0, 9)));
+        assert_eq!(resolve_range(None, None, Some((2, 50)), 9), Ok((2, 9)));
+        assert!(resolve_range(Some(10), None, None, 9).unwrap_err().contains("after the end"));
+        assert!(resolve_range(None, None, Some((12, 15)), 9).is_err());
         // A caller's start past the record's end is inverted, not clamped.
         assert!(resolve_range(Some(8), None, Some((2, 5)), 9).is_err());
     }

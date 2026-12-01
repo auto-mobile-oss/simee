@@ -197,6 +197,15 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          host's ffmpeg; without one the answer is `unsupported` and says what to install",
     ),
     (
+        "recording_attach",
+        "path",
+        "Attach a perf record's capture to a recording: its artifact (`record_id`, from `perf_records`: a Perfetto trace, an xctrace bundle, \
+         `ui_updates.json`, a heap dump, a memgraph, a budget breach) is linked or copied into the recording's `attachments/` under `name` and \
+         listed in its manifest with `kind` (default: the record's) and its range on the recording clock, `t0_ns` and `t1_ns` (default: the \
+         record's own, through the recording's clock; an end past the recording is cut to it). The same record twice is one attachment. Works on a \
+         running recording; records the perf store commits during one are attached on their own. A file on the host isn't offered over MCP",
+    ),
+    (
         "wait_idle",
         "path",
         "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
@@ -481,7 +490,13 @@ fn definition(method: &str, params: &str, doc: &str, ctx: &Ctx) -> Value {
     let (mut params, mut doc) = (params.to_string(), doc.to_string());
     if let Some((_, name, text)) = WITHHELD.iter().find(|(m, ..)| *m == method) {
         doc = (*text).to_owned();
-        params = params.split(", ").filter(|t| t != name && !t.starts_with(&format!("{name}?"))).collect::<Vec<_>>().join(", ");
+        params = params
+            .split(", ")
+            .filter(|t| t != name && !t.starts_with(&format!("{name}?")))
+            // An alternative (`record_id? | path?`) keeps the other side.
+            .map(|t| t.strip_suffix(&format!(" | {name}?")).unwrap_or(t))
+            .collect::<Vec<_>>()
+            .join(", ");
     }
     let mut tool = json!({
         "name": method,

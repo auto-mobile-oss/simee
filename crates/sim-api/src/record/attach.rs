@@ -86,10 +86,29 @@ impl Recorders {
     }
 }
 
+/// The most bytes a `path` attachment may copy in: a trace or a heap dump is well under it.
+pub(super) const MAX_BYTES: u64 = 256 << 20;
+/// The most files and directories a `path` attachment may hold.
+pub(super) const MAX_ENTRIES: u32 = 10_000;
+
+/// What is left of a copy's allowance.
+pub(super) struct Budget {
+    pub(super) bytes: u64,
+    pub(super) entries: u32,
+}
+
+/// How far the recording's clock has run, for a range's end: the span's end, or for one still
+/// recording (whose span only moves at a sealed segment) the host clock since its origin.
+fn range_limit(m: &Manifest) -> u64 {
+    if m.state.is_live() { m.span.t1_ns.max(sim_hostclock::mono_ns().saturating_sub(m.clock.origin_mono_ns)) } else { m.span.t1_ns }
+}
+
 /// Attaches `request` to the recording `id` of `device`: the entry added (the existing one when the
 /// same perf record is attached already) and every attachment after it. `seen` is the manifest the
 /// caller read, which only gives the range's defaults and the clock: what is attached is decided
-/// under the lock, from a fresh read.
+/// under the lock, from a fresh read. The copy is made first, under a hidden name in
+/// `attachments/` and outside the lock (a big file must not stall the take's own manifest and
+/// sample writes); the lock is held only to name it, rename it into place and record it.
 fn attach(store: &RecordingStore, device: &str, seen: &Manifest, request: Request) -> Result<(Attachment, Vec<Attachment>), String> {
     if !valid_kind(&request.kind) {
         return Err(format!(
@@ -98,10 +117,6 @@ fn attach(store: &RecordingStore, device: &str, seen: &Manifest, request: Reques
         ));
     }
     let src = request.source.path();
-    let meta = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    if meta.file_type().is_symlink() || !(meta.is_file() || meta.is_dir()) {
-        return Err(format!("{}: a regular file or a directory is attached, not a link or a device", src.display()));
-    }
     let name = file_name(request.name.as_deref(), &src.to_string_lossy())?;
     let record = match &request.source {
         Source::Record(_, r) => Some(r),
@@ -112,22 +127,38 @@ fn attach(store: &RecordingStore, device: &str, seen: &Manifest, request: Reques
         return Err("the recording's clock has no snapshot to place the record by".into());
     }
     let dir = store.dir(device, &seen.id).map_err(|e| e.to_string())?;
+    let attachments = dir.join("attachments");
+    // The same perf record twice is one attachment: no copy for it.
+    if let Some(r) = record
+        && let Ok(now) = store.open(device, &seen.id)
+        && let Some(a) = now.manifest.attachments.iter().find(|a| a.record_id.as_deref() == Some(r.id.as_str()))
+    {
+        return Ok((a.clone(), now.manifest.attachments));
+    }
+    let part = make_part(src, &attachments, record.is_some()).map_err(|e| format!("{}: {e}", src.display()))?;
     let explicit = request.name.is_some();
+    let placed = std::cell::RefCell::new(None::<PathBuf>);
     let result = store
-        .update(device, &seen.id, |m| -> Result<(Attachment, bool), String> {
-            // The same perf record twice is one attachment.
+        .update(device, &seen.id, |m| -> Result<Attachment, String> {
             if let Some(r) = record
                 && let Some(a) = m.attachments.iter().find(|a| a.record_id.as_deref() == Some(r.id.as_str()))
             {
-                return Ok((a.clone(), false));
+                return Ok(a.clone());
             }
-            let taken: Vec<&str> = m.attachments.iter().map(|a| a.name.as_str()).collect();
+            // Names taken by the manifest, and by files a failed attach left behind.
+            let mut taken: Vec<String> = m.attachments.iter().map(|a| a.name.clone()).collect();
+            if let Ok(rd) = fs::read_dir(&attachments) {
+                taken.extend(rd.filter_map(|e| e.ok()?.file_name().into_string().ok()));
+            }
+            let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
             if explicit && taken.contains(&name.as_str()) {
-                return Err(format!("`{name}` is an attachment of this recording already: pick another `name`"));
+                return Err(format!("`{name}` is in this recording's attachments already: pick another `name`"));
             }
             let name = unique_name(&taken, &name);
-            let (t0_ns, t1_ns) = resolve_range(request.t0, request.t1, from_record, m.span.t1_ns)?;
-            put(src, &dir.join("attachments"), &name, record.is_some()).map_err(|e| format!("attachments/{name}: {e}"))?;
+            let (t0_ns, t1_ns) = resolve_range(request.t0, request.t1, from_record, range_limit(m))?;
+            let dest = attachments.join(&name);
+            fs::rename(&part, &dest).map_err(|e| format!("attachments/{name}: {e}"))?;
+            *placed.borrow_mut() = Some(dest);
             let a = Attachment {
                 name: name.clone(),
                 path: format!("attachments/{name}"),
@@ -138,58 +169,121 @@ fn attach(store: &RecordingStore, device: &str, seen: &Manifest, request: Reques
                 extra: Default::default(),
             };
             m.attachments.push(a.clone());
-            Ok((a, true))
+            Ok(a)
         })
-        .map_err(|e| format!("manifest: {e}"))??;
+        .map_err(|e| format!("manifest: {e}"))
+        .and_then(|r| r);
+    let rm = |p: &Path| {
+        let _ = fs::remove_file(p).or_else(|_| fs::remove_dir_all(p));
+    };
+    match &result {
+        Ok(_) if placed.borrow().is_some() => {}
+        Ok(_) => rm(&part),
+        // A refused or failed attach leaves no file to block the name.
+        Err(_) => {
+            rm(&part);
+            if let Some(dest) = placed.borrow().as_ref() {
+                rm(dest);
+            }
+        }
+    }
+    let a = result?;
     let all = store.open(device, &seen.id).map(|r| r.manifest.attachments).map_err(|e| e.to_string())?;
-    Ok((result.0, all))
+    Ok((a, all))
 }
 
-/// Puts `src` at `<dir>/<name>` (a file, or a directory's tree), through a hidden name that is
-/// renamed into place, so a reader of `attachments/` sees all of it or none. `link` hard-links a
-/// file when the filesystem allows, and copies when it doesn't.
-fn put(src: &Path, dir: &Path, name: &str, link: bool) -> std::io::Result<()> {
-    sim_core::perf::private_dir(dir)?;
-    let (dest, part) = (dir.join(name), dir.join(format!(".{name}.part")));
-    if dest.exists() {
-        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "already there"));
-    }
-    let _ = fs::remove_file(&part).or_else(|_| fs::remove_dir_all(&part));
-    let built = if fs::metadata(src)?.is_dir() {
-        copy_tree(src, &part, 0)
-    } else if link && fs::hard_link(src, &part).is_ok() {
-        Ok(())
+/// Builds the attachment under a hidden name in `dir` and returns it: a file or a directory's tree
+/// from `src`, or for a perf record's file a hard link when the filesystem allows. A copy stops at
+/// [`MAX_BYTES`] and [`MAX_ENTRIES`] and takes nothing through a link; the source is opened and
+/// checked to be the file the path names, so a swap for a link between the check and the read is
+/// refused.
+fn make_part(src: &Path, dir: &Path, link: bool) -> Result<PathBuf, String> {
+    sim_core::perf::private_dir(dir).map_err(|e| e.to_string())?;
+    let tag = sim_core::entropy::hex(6).map_err(|e| e.to_string())?;
+    let part = dir.join(format!(".{tag}.part"));
+    let mut budget = Budget { bytes: MAX_BYTES, entries: MAX_ENTRIES };
+    let built = if link {
+        // A perf store's own artifact: any size, linked when it can be.
+        match fs::hard_link(src, &part) {
+            Ok(()) => Ok(()),
+            Err(_) if fs::metadata(src).is_ok_and(|m| m.is_dir()) => {
+                copy_tree(src, &part, 0, &mut Budget { bytes: u64::MAX, entries: u32::MAX })
+            }
+            Err(_) => copy_file(src, &part, &mut Budget { bytes: u64::MAX, entries: u32::MAX }),
+        }
     } else {
-        copy_file(src, &part)
+        match fs::symlink_metadata(src) {
+            Err(e) => Err(e.to_string()),
+            Ok(m) if m.is_dir() => copy_tree(src, &part, 0, &mut budget),
+            Ok(_) => copy_file(src, &part, &mut budget),
+        }
     };
-    built.and_then(|()| fs::rename(&part, &dest)).inspect_err(|_| {
-        let _ = fs::remove_file(&part).or_else(|_| fs::remove_dir_all(&part));
-    })
+    match built {
+        Ok(()) => Ok(part),
+        Err(e) => {
+            let _ = fs::remove_file(&part).or_else(|_| fs::remove_dir_all(&part));
+            Err(e)
+        }
+    }
 }
 
 /// How deep a directory attachment may nest: a bundle is a few levels, a loop is none.
 const MAX_DEPTH: usize = 16;
 
-fn copy_file(src: &Path, dest: &Path) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let mut from = fs::File::open(src)?;
-    let mut to = sim_core::perf::private_file().write(true).create_new(true).open(dest)?;
-    std::io::copy(&mut from, &mut to)?;
-    to.flush()
+/// Opens `src` for reading when it is a regular file that the path names itself, not through a
+/// link: the opened file and the path's own `lstat` must be the same file.
+pub(super) fn open_plain(src: &Path) -> Result<(fs::File, u64), String> {
+    use sim_core::hostfs::MetadataExt as _;
+    let named = || format!("{}: a regular file or a directory is attached, not a link or a device", src.display());
+    let file = fs::File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let (opened, path) = (file.metadata().map_err(|e| e.to_string())?, fs::symlink_metadata(src).map_err(|e| e.to_string())?);
+    if path.file_type().is_symlink() || !opened.is_file() || (opened.dev(), opened.ino()) != (path.dev(), path.ino()) {
+        return Err(named());
+    }
+    Ok((file, opened.len()))
 }
 
-fn copy_tree(src: &Path, dest: &Path, depth: usize) -> std::io::Result<()> {
-    if depth > MAX_DEPTH {
-        return Err(std::io::Error::other("a directory nested more than 16 levels"));
+pub(super) fn copy_file(src: &Path, dest: &Path, budget: &mut Budget) -> Result<(), String> {
+    use std::io::{Read as _, Write as _};
+    budget.entries = budget.entries.checked_sub(1).ok_or_else(|| format!("more than {MAX_ENTRIES} files and directories"))?;
+    let (from, len) = open_plain(src)?;
+    if len > budget.bytes {
+        return Err(format!("{} is over the {} MiB an attachment may copy", src.display(), MAX_BYTES >> 20));
     }
-    sim_core::perf::private_dir(dest)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
+    let mut to = sim_core::perf::private_file().write(true).create_new(true).open(dest).map_err(|e| e.to_string())?;
+    // The file may grow while it is read: the allowance bounds the read, not the size seen first.
+    let copied = std::io::copy(&mut from.take(budget.bytes.saturating_add(1)), &mut to).map_err(|e| e.to_string())?;
+    if copied > budget.bytes {
+        return Err(format!("{} is over the {} MiB an attachment may copy", src.display(), MAX_BYTES >> 20));
+    }
+    budget.bytes -= copied;
+    to.flush().map_err(|e| e.to_string())
+}
+
+fn copy_tree(src: &Path, dest: &Path, depth: usize, budget: &mut Budget) -> Result<(), String> {
+    use sim_core::hostfs::MetadataExt as _;
+    if depth > MAX_DEPTH {
+        return Err("a directory nested more than 16 levels".into());
+    }
+    budget.entries = budget.entries.checked_sub(1).ok_or_else(|| format!("more than {MAX_ENTRIES} files and directories"))?;
+    let before = fs::symlink_metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if !before.is_dir() {
+        return Err(format!("{}: a regular file or a directory is attached, not a link or a device", src.display()));
+    }
+    let entries: Vec<_> =
+        fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+    // The directory is still the one that was checked, not a link put in its place meanwhile.
+    let after = fs::symlink_metadata(src).map_err(|e| e.to_string())?;
+    if !after.is_dir() || (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+        return Err(format!("{} changed while it was read", src.display()));
+    }
+    sim_core::perf::private_dir(dest).map_err(|e| e.to_string())?;
+    for entry in entries {
         let (from, to) = (entry.path(), dest.join(entry.file_name()));
         // A link inside a bundle is left out: it could point anywhere on the host.
-        match entry.file_type()? {
-            t if t.is_dir() => copy_tree(&from, &to, depth + 1)?,
-            t if t.is_file() => copy_file(&from, &to)?,
+        match entry.file_type().map_err(|e| e.to_string())? {
+            t if t.is_dir() => copy_tree(&from, &to, depth + 1, budget)?,
+            t if t.is_file() => copy_file(&from, &to, budget)?,
             _ => {}
         }
     }
