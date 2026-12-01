@@ -615,7 +615,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "environment",
         r#"{device: string, environment: string, on: boolean, settings: object, environments: [{name: string, label: string, summary: string}],
-            summary?: string, sun_elevation_deg?: number, sun_lux?: number, screen_nits?: number}"#,
+            summary?: string, sun_elevation_deg?: number, sun_lux?: number, screen_nits?: number, contrast_ratio?: number}"#,
     ),
     ("network_env", "{*: string}"),
     ("console", "[string]"),

@@ -377,6 +377,23 @@ light (0 to 1) and `render_quality` pins `low`, `medium` or `high` (`auto`: foll
 `--scene environment`, `environment-glare`, `environment-coated`, `environment-rain` and
 `environment-low` render headless snapshots of them.
 
+**Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
+under a clear afternoon sun, with `time_of_day` sweeping the sun's elevation and azimuth, `cloud_cover`
+(0 clear to 1 overcast: the sun's disk dims with the square of the clear share, the sky blends toward
+the overcast one), `tilt` (the lean back, degrees; from a face-on viewer the glass mirrors the sky at
+twice its tilt, so the glint lands when the tilt is half the sun's elevation), `roll` and `polarized`.
+Polarized sunglasses pass 45% of the reflected light (the share a glass reflects is largely
+s-polarized) and, because a screen emits polarized light, cos²(roll) of the screen's own: all in
+portrait, the 3% floor in landscape (Malus's law). The HUD's third line and the API's
+`contrast_ratio` are the screen's white to black as the viewer reads it: `(white + reflected) /
+(black + reflected)` with the glass's reflection from a face-on viewer at the screen's center and a
+1000:1 native panel; against WCAG's 4.5:1 for body text and 3:1 for large it says `readable`, `large
+text only` or `washed out`. It is an estimate of one viewing direction, not a photometer. Dragging the
+tilt in the window isn't built; set it through the API. Scenes: `sunlight-noon` (the glint),
+`sunlight-golden` and `sunlight-overcast`. The effect is the same shader pass as the starter, with
+two more uniform values, so it adds no per-frame allocation, upload or recompile; a held pose also
+means nothing redraws while it is still.
+
 **The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
 the sky and ground in cd/m², the screen's own light in cd/m² too (2 to 1000 nits by brightness), so

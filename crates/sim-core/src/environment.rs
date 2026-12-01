@@ -28,6 +28,15 @@ use serde::{Deserialize, Serialize};
 
 /// The environment a device has when none is named, and what `environment` with no name resets to.
 pub const OFF: &str = "off";
+/// A screen's own white to black before any light lands on it (typical LCD-class panel; an OLED's
+/// is far higher, so this is the pessimistic end that glare then dominates anyway).
+pub const NATIVE_CONTRAST: f32 = 1000.0;
+/// The share of reflected light polarized lenses pass.
+pub const POLARIZED_GLARE: f32 = 0.45;
+/// The least of the screen's own light polarized lenses pass at any roll.
+pub const POLARIZED_FLOOR: f32 = 0.03;
+/// The share of the world the viewer's own body hides from a face-on glass (the shader's value).
+const VIEWER_BLOCK: f32 = 0.92;
 /// The 60 fps budget, milliseconds a frame may take.
 pub const BUDGET_MS: f32 = 1000.0 / 60.0;
 
@@ -193,19 +202,33 @@ pub enum MotionKind {
     Still,
     /// A hand's slow sway.
     Hand,
+    /// Held leaned back at the reading angle and steady: the pose is the setting's, nothing animates.
+    Held,
 }
 
 /// Every environment the system knows. The starter is `daylight`; #1379-#1383 add the others.
-pub const PRESETS: &[Preset] = &[Preset {
-    name: "daylight",
-    label: "Daylight",
-    summary: "Outdoors under an open sky: the sun, the sky's gradient and the ground, with the hand's slow sway.",
-    time_of_day: 15.0,
-    weather: Weather::Clear,
-    coating: Coating::Glossy,
-    lamps: &[],
-    motion: MotionKind::Hand,
-}];
+pub const PRESETS: &[Preset] = &[
+    Preset {
+        name: "daylight",
+        label: "Daylight",
+        summary: "Outdoors under an open sky: the sun, the sky's gradient and the ground, with the hand's slow sway.",
+        time_of_day: 15.0,
+        weather: Weather::Clear,
+        coating: Coating::Glossy,
+        lamps: &[],
+        motion: MotionKind::Hand,
+    },
+    Preset {
+        name: "sunlight",
+        label: "Direct sunlight",
+        summary: "Bright outdoor sun on the glass: a sun to sweep through the day, cloud cover, the device's tilt to it, and the contrast the screen keeps under the glare.",
+        time_of_day: 14.5,
+        weather: Weather::Clear,
+        coating: Coating::Glossy,
+        lamps: &[],
+        motion: MotionKind::Held,
+    },
+];
 
 pub fn preset(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name.trim()))
@@ -236,6 +259,19 @@ pub struct Settings {
     /// Pinned; unset follows the frame-time governor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<Quality>,
+    /// Cloud over the sun, 0 (clear) to 1 (overcast): thins the sun's disk and the sky's light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_cover: Option<f32>,
+    /// How far the device leans back, degrees (0 upright, positive turns the glass up toward the
+    /// sky): the tilt relative to the sun. Unset: the preset's hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilt: Option<f32>,
+    /// The device's turn about its own axis, degrees (0 portrait, 90 landscape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll: Option<f32>,
+    /// The viewer wears polarized sunglasses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polarized: Option<bool>,
 }
 
 /// The screen brightness a device has when the environment doesn't say.
@@ -274,6 +310,21 @@ impl Settings {
         {
             return Err(format!("`brightness` is 0 to 1, not {b}"));
         }
+        if let Some(c) = self.cloud_cover
+            && !(0.0..=1.0).contains(&c)
+        {
+            return Err(format!("`cloud_cover` is 0 (clear) to 1 (overcast), not {c}"));
+        }
+        if let Some(t) = self.tilt
+            && !(-90.0..=90.0).contains(&t)
+        {
+            return Err(format!("`tilt` is -90 to 90 degrees, not {t}"));
+        }
+        if let Some(r) = self.roll
+            && !(-180.0..=180.0).contains(&r)
+        {
+            return Err(format!("`roll` is -180 to 180 degrees, not {r}"));
+        }
         Ok(())
     }
 
@@ -284,6 +335,8 @@ impl Settings {
         let weather = self.weather.unwrap_or(p.weather);
         let mut r = Resolved::at(self.time_of_day.unwrap_or(p.time_of_day), weather, self.intensity.unwrap_or(1.0));
         r.face(self.heading.unwrap_or(0.0));
+        r.clouds(self.cloud_cover.unwrap_or(0.0));
+        r.polarized = self.polarized.unwrap_or(false);
         r.name = p.name;
         let (f0, rough) = self.coating.unwrap_or(p.coating).surface();
         // Water on the glass fills its micro-roughness.
@@ -292,6 +345,12 @@ impl Settings {
         r.lamps = p.lamps.iter().map(|l| l.scaled(r.intensity)).collect();
         r.screen_nits = screen_nits(self.brightness.unwrap_or(DEFAULT_BRIGHTNESS));
         r.motion = PoseMotion::of(p.motion);
+        if let Some(t) = self.tilt {
+            r.motion.rest.pitch = t;
+        }
+        if let Some(roll) = self.roll {
+            r.motion.rest.roll = roll;
+        }
         r.quality = self.quality;
         Ok(Some(r))
     }
@@ -335,6 +394,10 @@ pub struct Resolved {
     pub motion: PoseMotion,
     /// The quality the settings pin, if any.
     pub quality: Option<Quality>,
+    /// 0..1: cloud over a clear sky's sun.
+    pub cloud_cover: f32,
+    /// Polarized sunglasses between the viewer and the glass.
+    pub polarized: bool,
 }
 
 /// Linear interpolation in log space through (x, y) points sorted by x; clamps at the ends.
@@ -447,7 +510,82 @@ impl Resolved {
             screen_nits: screen_nits(DEFAULT_BRIGHTNESS),
             motion: PoseMotion::default(),
             quality: None,
+            cloud_cover: 0.0,
+            polarized: false,
         }
+    }
+
+    /// Puts `cover` (0..1) of cloud over a clear sky: the sun's disk dims faster than the sky does
+    /// (a thin veil still casts a shadow, a deck does not), and the sky, its light and the
+    /// ground's go toward the overcast ones. Another weather already has its own cloud.
+    pub fn clouds(&mut self, cover: f32) {
+        let c = cover.clamp(0.0, 1.0);
+        self.cloud_cover = c;
+        if c == 0.0 || self.weather != Weather::Clear {
+            return;
+        }
+        let deck = Resolved::at(self.time_of_day, Weather::Overcast, self.intensity);
+        let mix = |a: [f32; 3], b: [f32; 3]| [0, 1, 2].map(|i| a[i] + c * (b[i] - a[i]));
+        self.sun_lux *= (1.0 - c) * (1.0 - c);
+        self.sun_color = mix(self.sun_color, deck.sun_color);
+        self.zenith = mix(self.zenith, deck.zenith);
+        self.horizon = mix(self.horizon, deck.horizon);
+        self.ground = mix(self.ground, deck.ground);
+    }
+
+    /// The share of the glass's reflection that gets through the viewer's lenses: polarized ones
+    /// block most of the (largely s-polarized) light a glass reflects at these angles.
+    pub fn glare_scale(&self) -> f32 {
+        if self.polarized { POLARIZED_GLARE } else { 1.0 }
+    }
+
+    /// The share of the screen's own light the viewer's lenses pass when the device is rolled
+    /// `roll` degrees. An LCD or OLED emits linearly polarized light, so a polarizer passes
+    /// cos²(roll) of it: all in portrait, none in landscape (Malus's law). A floor keeps it from
+    /// going fully black, as stacks of films and lens tolerances do.
+    pub fn screen_scale(&self, roll: f32) -> f32 {
+        if self.polarized { roll.to_radians().cos().powi(2).max(POLARIZED_FLOOR) } else { 1.0 }
+    }
+
+    /// The light the glass sends to a viewer facing it straight on from the screen's center, at
+    /// `pose`, cd/m² (luminance): the sky and ground and the sun's lobe, times the Fresnel
+    /// reflectance, with the viewer's body hiding what is behind them (as the shader does).
+    pub fn reflected_nits(&self, pose: Pose) -> f32 {
+        let m = pose.matrix();
+        // The glass's normal in the world: the pose applied to +z, a row-major matrix's third column.
+        let n = [m[0][2], m[1][2], m[2][2]];
+        let e = [0.0, 0.0, 1.0];
+        let nv = n[2].max(0.0);
+        let d = reflect(e, n);
+        let fres = fresnel(self.f0, nv);
+        let sky = luma(self.sky(d));
+        let angle = dot(d, self.sun_dir).clamp(-1.0, 1.0).acos();
+        let sun = sun_glare_nits(self.sun_lux, 1.0, angle, self.roughness) * luma(self.sun_color);
+        let seen = 1.0 - VIEWER_BLOCK * smoothstep(0.86, 0.95, dot(d, normalize([0.0, -0.25, 1.0])));
+        fres * (sky + sun) * seen * self.glare_scale()
+    }
+
+    /// The sky overhead blending to the horizon's, the ground below, and a rough glass's blur of
+    /// them (the shader's `env_sky`).
+    fn sky(&self, d: [f32; 3]) -> [f32; 3] {
+        let up = smoothstep(0.0, 0.85, d[1]);
+        let lit = smoothstep(-0.04, 0.04, d[1]);
+        let blur = (self.roughness * 1.6).clamp(0.0, 0.7);
+        [0, 1, 2].map(|i| {
+            let sky = self.horizon[i] + up * (self.zenith[i] - self.horizon[i]);
+            let l = self.ground[i] + lit * (sky - self.ground[i]);
+            let mean = (self.ground[i] + self.horizon[i] + self.zenith[i]) / 3.0;
+            l + blur * (mean - l)
+        })
+    }
+
+    /// The contrast ratio of the screen's white to its black as the viewer reads it at `pose`:
+    /// [`contrast_ratio`] with the glass's reflection over both and the display's own
+    /// [`NATIVE_CONTRAST`] (what a readability check is after: 3:1 is the floor WCAG sets for
+    /// large text, 4.5:1 for body text).
+    pub fn contrast_at(&self, pose: Pose) -> f32 {
+        let white = self.screen_nits * self.screen_scale(pose.roll);
+        contrast_ratio(white, white / NATIVE_CONTRAST, self.reflected_nits(pose))
     }
 
     /// Turns the user to face `heading` degrees: the sun's azimuth moves by it.
@@ -530,6 +668,30 @@ impl Pose {
     }
 }
 
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let l = dot(v, v).sqrt().max(1e-9);
+    v.map(|c| c / l)
+}
+
+/// The direction `e` (toward the viewer) is mirrored to by a surface with normal `n`.
+fn reflect(e: [f32; 3], n: [f32; 3]) -> [f32; 3] {
+    let k = 2.0 * dot(e, n);
+    [0, 1, 2].map(|i| k * n[i] - e[i])
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+}
+
 fn mul3(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     let mut o = [[0.0; 3]; 3];
     for (i, row) in o.iter_mut().enumerate() {
@@ -574,6 +736,7 @@ impl PoseMotion {
         let s = |axis, degrees, hz, phase| Sway { axis, degrees, hz, phase };
         match kind {
             MotionKind::Still => PoseMotion::default(),
+            MotionKind::Held => PoseMotion { rest: Pose { pitch: HELD_PITCH, ..Pose::default() }, sways: Vec::new() },
             // A hand holding a phone drifts a few degrees, mostly slower than 1 Hz, with a faint tremor.
             MotionKind::Hand => PoseMotion {
                 // A phone read in the hand leans back about 25° from upright.
@@ -1014,5 +1177,109 @@ mod tests {
         assert!(lamp[0] == 1.0 && lamp[2] < 0.3);
         assert!(noon.iter().all(|c| *c > 0.8));
         assert!(sky[2] == 1.0 && sky[0] < 0.8);
+    }
+
+    fn sunlight(f: impl FnOnce(&mut Settings)) -> Resolved {
+        let mut s = Settings { name: "sunlight".into(), ..Settings::default() };
+        f(&mut s);
+        s.resolve().expect("ok").expect("on")
+    }
+
+    #[test]
+    fn sunlight_is_a_still_clear_noon_ish_sun_held_at_the_reading_angle() {
+        let r = sunlight(|_| {});
+        assert!(!r.motion.moves(), "nothing animates");
+        assert_eq!(r.motion.pose(3.0).pitch, HELD_PITCH);
+        assert!(r.sun_lux > 50_000.0 && r.weather == Weather::Clear);
+        assert_eq!(sunlight(|s| s.tilt = Some(40.0)).motion.pose(0.0).pitch, 40.0);
+        assert_eq!(sunlight(|s| s.roll = Some(90.0)).motion.pose(0.0).roll, 90.0);
+    }
+
+    #[test]
+    fn cloud_cover_dims_the_sun_faster_than_the_sky_and_ends_at_overcast() {
+        let clear = sunlight(|_| {});
+        let half = sunlight(|s| s.cloud_cover = Some(0.5));
+        let full = sunlight(|s| s.cloud_cover = Some(1.0));
+        near(half.sun_lux, clear.sun_lux * 0.25, 1.0);
+        assert_eq!(full.sun_lux, 0.0);
+        let overcast = sunlight(|s| s.weather = Some(Weather::Overcast));
+        for i in 0..3 {
+            near(full.zenith[i], overcast.zenith[i], 1e-3);
+            assert!(half.zenith[i] < clear.zenith[i] && half.zenith[i] > full.zenith[i]);
+        }
+        // Rain already is cloud: the cover changes nothing.
+        let rain = sunlight(|s| s.weather = Some(Weather::Rain));
+        assert_eq!(sunlight(|s| (s.weather, s.cloud_cover) = (Some(Weather::Rain), Some(0.3))).zenith, rain.zenith);
+        assert!(Settings { name: "sunlight".into(), cloud_cover: Some(1.5), ..Settings::default() }.check().is_err());
+        assert!(Settings { name: "sunlight".into(), tilt: Some(120.0), ..Settings::default() }.check().is_err());
+        assert!(Settings { name: "sunlight".into(), roll: Some(200.0), ..Settings::default() }.check().is_err());
+    }
+
+    #[test]
+    fn a_glass_tilted_to_mirror_the_sun_loses_most_of_its_contrast() {
+        // From a face-on viewer, a glass leaning back p degrees mirrors the sky at elevation 2p.
+        let sun_el = sun_elevation(12.0);
+        let at = |tilt: f32| {
+            let r = sunlight(|s| {
+                s.time_of_day = Some(12.0);
+                s.tilt = Some(tilt);
+            });
+            (r.reflected_nits(r.motion.pose(0.0)), r.contrast_at(r.motion.pose(0.0)))
+        };
+        let (mirror_nits, mirror_contrast) = at(sun_el / 2.0);
+        let (off_nits, off_contrast) = at(sun_el / 2.0 - 20.0);
+        assert!(mirror_nits > 20.0 * off_nits, "{mirror_nits} vs {off_nits}");
+        assert!(mirror_contrast < 1.5, "the glint buries the screen: {mirror_contrast}");
+        assert!(off_contrast > 2.0 * mirror_contrast, "{off_contrast}");
+        // No light, no loss: at night the native contrast is what is left.
+        let night = sunlight(|s| s.time_of_day = Some(0.5));
+        assert!(night.contrast_at(Pose::default()) > 500.0);
+    }
+
+    #[test]
+    fn contrast_follows_brightness_the_hour_the_cloud_and_the_coating() {
+        let pose = Pose { pitch: HELD_PITCH, ..Pose::default() };
+        let c = |f: fn(&mut Settings)| sunlight(f).contrast_at(pose);
+        let dim = c(|s| s.brightness = Some(0.2));
+        let bright = c(|s| s.brightness = Some(1.0));
+        assert!(bright > dim, "{bright} vs {dim}");
+        assert!(c(|s| s.cloud_cover = Some(1.0)) > c(|_| {}), "cloud softens the glare");
+        assert!(c(|s| s.coating = Some(Coating::AntiReflective)) > c(|_| {}), "an AR stack reflects less");
+        assert!(c(|s| s.time_of_day = Some(19.5)) > c(|_| {}), "dusk is dimmer than the afternoon");
+        assert!(sunlight(|_| {}).contrast_at(pose).is_finite());
+    }
+
+    #[test]
+    fn polarized_lenses_cut_glare_and_dim_the_screen_by_malus_law() {
+        let plain = sunlight(|s| s.time_of_day = Some(12.0));
+        let lens = sunlight(|s| {
+            s.time_of_day = Some(12.0);
+            s.polarized = Some(true);
+        });
+        let pose = plain.motion.pose(0.0);
+        near(lens.reflected_nits(pose), plain.reflected_nits(pose) * POLARIZED_GLARE, 1e-3 * plain.reflected_nits(pose));
+        assert_eq!((plain.screen_scale(90.0), plain.glare_scale()), (1.0, 1.0));
+        near(lens.screen_scale(0.0), 1.0, 1e-6);
+        near(lens.screen_scale(45.0), 0.5, 1e-4);
+        near(lens.screen_scale(90.0), POLARIZED_FLOOR, 1e-6);
+        // Landscape goes dark through the lens, so its contrast is worse than portrait's.
+        let (portrait, landscape) = (Pose::default(), Pose { roll: 90.0, ..Pose::default() });
+        assert!(lens.contrast_at(portrait) > lens.contrast_at(landscape));
+        assert_eq!(
+            plain.contrast_at(landscape),
+            plain.contrast_at(Pose { roll: 0.0, ..landscape }),
+            "no lens, no roll effect on the screen's light"
+        );
+    }
+
+    #[test]
+    fn the_shader_and_the_estimate_see_the_same_mirror() {
+        // The glass's normal from the pose leans up when pitched back; the mirror direction's
+        // elevation is twice the pitch.
+        let m = Pose { pitch: 20.0, ..Pose::default() }.matrix();
+        let n = [m[0][2], m[1][2], m[2][2]];
+        assert!(n[1] > 0.3, "{n:?}");
+        let d = reflect([0.0, 0.0, 1.0], n);
+        near(d[1].asin().to_degrees(), 40.0, 1e-3);
     }
 }

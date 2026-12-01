@@ -2226,6 +2226,10 @@ static SCENES: &[Scene] = &[
     ("environment-rain", scene::environment::rain_scene),
     ("environment-low", scene::environment::low_scene),
     ("environment-moving", scene::environment::moving_scene),
+    // Direct sunlight (#1379): noon with the glint on the glass, golden hour and full cloud.
+    ("sunlight-noon", scene::environment::sunlight_noon_scene),
+    ("sunlight-golden", scene::environment::sunlight_golden_scene),
+    ("sunlight-overcast", scene::environment::sunlight_overcast_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),
