@@ -198,17 +198,34 @@ jobs:
         with:
           path: ${{ runner.temp }}/golden.tar.zst
           key: golden-android-36-default-x86_64-${{ steps.golden-key.outputs.image }}-${{ hashFiles('crates/emu-ext4/**', 'crates/emu-avd/src/golden.rs', 'apps/emu/src/golden.rs') }}-v1
+      # A restored entry is checked too (#1248): one saved empty by an older run is a hit that
+      # holds no golden. It is dropped (on main, from the cache as well, so this run can save a good
+      # one under the key: entries are immutable) and the run goes on as on a miss.
       - name: Unpack the golden user data
+        id: golden-unpack
         if: matrix.accel == 'tcg' && steps.golden-cache.outputs.cache-hit == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.golden-cache.outputs.cache-primary-key }}
         run: |
           mkdir -p "$ANDROID_AVD_HOME"
           tar -xSf "$RUNNER_TEMP/golden.tar.zst" --zstd -C "$ANDROID_AVD_HOME"
-          du -sh "$ANDROID_AVD_HOME/.simee-golden"
+          if bash scripts/ci/golden-complete.sh "$ANDROID_AVD_HOME"; then
+            echo "complete=true" >> "$GITHUB_OUTPUT"
+            du -sh "$ANDROID_AVD_HOME/.simee-golden"
+          else
+            echo "::warning::the cached golden user data is incomplete; building without it"
+            echo "complete=false" >> "$GITHUB_OUTPUT"
+            rm -rf "$ANDROID_AVD_HOME/.simee-golden"
+            if [ "$GITHUB_REF" = refs/heads/main ]; then
+              gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY"
+            fi
+          fi
       # -no-golden (a first boot, which the next steps then test) unless there is a golden to
       # clone or this run saves one: main on a miss builds it here, one more boot, once per key.
       - name: Create the AVD
         env:
-          USE_GOLDEN: ${{ matrix.accel == 'tcg' && (steps.golden-cache.outputs.cache-hit == 'true' || github.ref == 'refs/heads/main') }}
+          USE_GOLDEN: ${{ matrix.accel == 'tcg' && ((steps.golden-cache.outputs.cache-hit == 'true' && steps.golden-unpack.outputs.complete == 'true') || github.ref == 'refs/heads/main') }}
         run: |
           if [ "$USE_GOLDEN" = true ]; then golden=(); else golden=(-no-golden); fi
           start=$(date +%s)
@@ -349,7 +366,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - if: always() && matrix.accel == 'tcg'
         env:
-          GOLDEN_HIT: ${{ steps.golden-cache.outputs.cache-hit == 'true' }}
+          GOLDEN_HIT: ${{ steps.golden-cache.outputs.cache-hit == 'true' && steps.golden-unpack.outputs.complete == 'true' }}
         run: |
           how="first boot, fresh user data"
           if [ "$GOLDEN_HIT" = true ]; then how="boot from the cached golden user data"; fi
@@ -357,13 +374,16 @@ jobs:
             "$how" "${EMU_BOOT_S:-0}" "${AVD_CREATE_S:-0}" >> "$GITHUB_STEP_SUMMARY"
       # Main on a miss: pack what the create step built, then drop this family's older entries.
       - name: Pack the golden user data
-        if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && steps.golden-cache.outputs.cache-hit != 'true' && success()
+        if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && (steps.golden-cache.outputs.cache-hit != 'true' || steps.golden-unpack.outputs.complete == 'false') && success()
         run: |
-          test -d "$ANDROID_AVD_HOME/.simee-golden"
+          # Nothing is packed, so nothing is saved, unless a golden is whole: a build that failed
+          # leaves only the lock and `.hashes`, and a cache entry of that is a hit forever (#1248).
+          # The tarball carries each golden's own `golden.ini` (`complete=yes`, its disks' sizes).
+          bash scripts/ci/golden-complete.sh "$ANDROID_AVD_HOME"
           tar -cSf "$RUNNER_TEMP/golden.tar.zst" --zstd -C "$ANDROID_AVD_HOME" \
             --exclude='.simee-golden/.hashes' --exclude='.simee-golden/*.lock' --exclude='.simee-golden/.*.partial-*' .simee-golden
           ls -l "$RUNNER_TEMP/golden.tar.zst"
-      - if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && steps.golden-cache.outputs.cache-hit != 'true' && success()
+      - if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && (steps.golden-cache.outputs.cache-hit != 'true' || steps.golden-unpack.outputs.complete == 'false') && success()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/golden.tar.zst
@@ -371,7 +391,7 @@ jobs:
       # Ages out the older keys (an image or format change makes a new one) so the 10 GB cache
       # keeps one: every entry of the family except the one just saved.
       - name: Drop older golden user data caches
-        if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && steps.golden-cache.outputs.cache-hit != 'true' && success()
+        if: github.ref == 'refs/heads/main' && matrix.accel == 'tcg' && (steps.golden-cache.outputs.cache-hit != 'true' || steps.golden-unpack.outputs.complete == 'false') && success()
         env:
           GH_TOKEN: ${{ github.token }}
           CURRENT: ${{ steps.golden-cache.outputs.cache-primary-key }}

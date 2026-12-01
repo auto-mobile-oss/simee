@@ -89,6 +89,7 @@ fi
 step "desktop-app test" bash scripts/test-desktop-app.sh
 # The bench summary that flags starved runs, on synthetic result lines.
 step "bench-summary test" bash scripts/test-android-bench-summary.sh
+step "golden-cache test" bash scripts/ci/test-golden-complete.sh
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0
   printf 'check: WARNING: %d linter(s) CI runs were skipped here: %s\n' "${#skipped[@]}" "${skipped[*]}" >&2

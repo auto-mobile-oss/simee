@@ -153,6 +153,7 @@ jobs:
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
       - run: bash scripts/test-xcode-env.sh
       - run: bash scripts/ci/test-mac-pool.sh
+      - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/test-desktop-app.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
