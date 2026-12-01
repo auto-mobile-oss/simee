@@ -1,7 +1,7 @@
 //! The Recordings pane (#1065, part of #1031): every recording on this host, newest first, with
 //! what each one is, how long and how big, and where its video is (waiting for the transcode,
 //! transcoding, WebM, failed). You can open one, keep it (pin it against the quota's pruning),
-//! rename it and delete it. The same `recordings`, `recording` and `recording_delete` methods the
+//! rename it, export it (`recording_export`) or attach a file (`recording_attach`), and delete it. The same `recordings`, `recording` and `recording_delete` methods the
 //! CLI and MCP use, on the debug panel's API worker ([`crate::debug`]); the pure part (order,
 //! words, sizes) is [`sim_core::recording::listing`].
 //!
@@ -19,7 +19,7 @@
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, col, row, text};
 use serde_json::{Value, json};
-use sim_core::recording::listing::{self, Row};
+use sim_core::recording::listing::{self, ExportFormat, Row};
 
 use crate::debug::{DebugAction, icon_button};
 use crate::sidebar::{PaneId, header};
@@ -38,6 +38,10 @@ pub enum Op {
     Keep(String, bool),
     /// `recording {id, label}`: name it (empty clears the name).
     Rename(String, String),
+    /// `recording_export {id, format, path}`; `reveal` asks for the secrets too (confirmed first).
+    Export { id: String, format: ExportFormat, reveal: bool, path: String },
+    /// `recording_attach {id, path, kind}`: a file or directory on this host.
+    Attach { id: String, path: String, kind: String },
 }
 
 impl Op {
@@ -47,8 +51,40 @@ impl Op {
             Op::Delete(id) => ("delete recording", "recording_delete", json!({"id": id})),
             Op::Keep(id, keep) => (if *keep { "keep recording" } else { "unpin recording" }, "recording", json!({"id": id, "keep": keep})),
             Op::Rename(id, label) => ("rename recording", "recording", json!({"id": id, "label": label})),
+            Op::Export { id, format, reveal, path } => {
+                let mut p = json!({"id": id, "format": format.id(), "path": path});
+                if *reveal && format.has_secrets() {
+                    p["reveal"] = json!(true);
+                }
+                ("export recording", "recording_export", p)
+            }
+            Op::Attach { id, path, kind } => ("attach to recording", "recording_attach", json!({"id": id, "path": path, "kind": kind})),
         }
     }
+}
+
+/// The form open under a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Write the recording out: the format, and whether secrets stay in.
+    Export { format: ExportFormat, reveal: bool },
+    /// Attach a file or directory: its path and kind are the model's fields.
+    Attach,
+}
+
+/// Whether `kind` is one `recording_attach` takes: lowercase letters, digits, `_` and `-`.
+pub fn kind_ok(kind: &str) -> bool {
+    !kind.is_empty() && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+/// Where an export is written: the file's name on the Desktop under `home`, else the temp directory.
+pub fn export_path(home: Option<std::path::PathBuf>, id: &str, format: ExportFormat) -> std::path::PathBuf {
+    let dir = home.map(|h| h.join("Desktop")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
+    dir.join(listing::export_file_name(id, format))
+}
+
+fn home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(Into::into)
 }
 
 /// The pane's state.
@@ -66,6 +102,11 @@ pub struct Model {
     pub rename: TextEdit,
     /// The search box.
     pub query: TextEdit,
+    /// The recording whose export or attach form is open.
+    pub form: Option<(String, Form)>,
+    /// The attach form's path and kind.
+    pub attach_path: TextEdit,
+    pub attach_kind: TextEdit,
     /// Unix milliseconds at the last listing: "3 min ago" counts from here.
     pub now_ms: u64,
     next_read: Option<f64>,
@@ -83,6 +124,9 @@ impl Model {
         }
         if self.editing.as_ref().is_some_and(|id| !self.rows.iter().any(|r| &r.id == id)) {
             self.editing = None;
+        }
+        if self.form.as_ref().is_some_and(|(id, _)| !self.rows.iter().any(|r| &r.id == id)) {
+            self.form = None;
         }
     }
 
@@ -107,6 +151,71 @@ impl Model {
         self.selected = Some(id.to_owned());
     }
 
+    /// Opens the export form under `id` (again: closes it), in the first format it can write.
+    pub fn toggle_export(&mut self, id: &str) {
+        if matches!(self.form, Some((ref f, Form::Export { .. })) if f == id) {
+            self.form = None;
+            return;
+        }
+        let first = self.row(id).and_then(|r| ExportFormat::ALL.into_iter().find(|f| f.offered_for(r)));
+        if let Some(format) = first {
+            self.form = Some((id.to_owned(), Form::Export { format, reveal: false }));
+            self.select(id);
+        }
+    }
+
+    /// Opens the attach form under `id` (again, with no path: closes it); a dropped file's path fills it.
+    pub fn toggle_attach(&mut self, id: &str, path: Option<String>) {
+        let open = matches!(self.form, Some((ref f, Form::Attach)) if f == id);
+        if open && path.is_none() {
+            self.form = None;
+            return;
+        }
+        if !open {
+            self.attach_path = TextEdit::default();
+            self.attach_kind = TextEdit::new("file".to_owned());
+        }
+        if let Some(p) = path {
+            self.attach_path = TextEdit::new(p);
+        }
+        self.form = Some((id.to_owned(), Form::Attach));
+        self.select(id);
+    }
+
+    /// Picks the export's format.
+    pub fn set_format(&mut self, format: ExportFormat) {
+        if let Some((_, Form::Export { format: f, .. })) = &mut self.form {
+            *f = format;
+        }
+    }
+
+    /// Flips whether the export keeps secrets.
+    pub fn toggle_reveal(&mut self) {
+        if let Some((_, Form::Export { reveal, .. })) = &mut self.form {
+            *reveal = !*reveal;
+        }
+    }
+
+    /// The export the open form asks for, written under `home`.
+    pub fn export_op(&self, home: Option<std::path::PathBuf>) -> Option<Op> {
+        let (id, Form::Export { format, reveal }) = self.form.as_ref()? else { return None };
+        let path = export_path(home, id, *format).to_string_lossy().into_owned();
+        Some(Op::Export { id: id.clone(), format: *format, reveal: *reveal && format.has_secrets(), path })
+    }
+
+    /// The attach the open form asks for, or what is wrong with it.
+    pub fn attach_op(&self) -> Result<Op, String> {
+        let Some((id, Form::Attach)) = self.form.as_ref() else { return Err("no attach form is open".into()) };
+        let (path, kind) = (self.attach_path.text.trim(), self.attach_kind.text.trim());
+        if path.is_empty() {
+            return Err("Say which file or directory to attach (or drop one on the recording)".into());
+        }
+        if !kind_ok(kind) {
+            return Err("The kind is lowercase letters, digits, _ and - (trace, log, screenshot…)".into());
+        }
+        Ok(Op::Attach { id: id.clone(), path: path.to_owned(), kind: kind.to_owned() })
+    }
+
     /// Starts renaming `id`, the field holding its name now.
     pub fn begin_rename(&mut self, id: &str) {
         let current = self.row(id).filter(|r| r.is_named()).map(|r| r.title().to_owned()).unwrap_or_default();
@@ -127,6 +236,9 @@ impl Model {
 
     /// What a change leaves behind in the pane (the listing follows it).
     pub fn did(&mut self, op: &Op) {
+        if matches!(op, Op::Export { .. } | Op::Attach { .. }) {
+            self.form = None;
+        }
         if let Op::Delete(id) = op {
             self.rows.retain(|r| &r.id != id);
             if self.selected.as_ref() == Some(id) {
@@ -180,6 +292,27 @@ fn keep(s: &mut State, id: &str, on: bool) {
 fn commit(s: &mut State) {
     if let Some(op) = s.debug.recordings.commit_rename() {
         s.actions.push(Action::Debug(DebugAction::Recordings(op)));
+    }
+}
+
+fn export(s: &mut State) {
+    let Some(op) = s.debug.recordings.export_op(home()) else { return };
+    let Op::Export { id, reveal: true, path, .. } = &op else {
+        s.actions.push(Action::Debug(DebugAction::Recordings(op)));
+        return;
+    };
+    // Secrets leave the host's store for a plain file: ask first, as the API's `reveal` does.
+    let about = format!("Export the recording “{id}” with its secrets (credential headers, typed text, tokens) unredacted to {path}");
+    let mut t = Tool::new("recording_export", "recording-export", "Export with secrets").about(about);
+    t.does = Does::Act(Action::Debug(DebugAction::Recordings(op.clone())));
+    (t.destructive, t.consequence) = (true, "The file holds everything the recording saw, in the clear.");
+    crate::palette::confirm(s, &t);
+}
+
+fn attach(s: &mut State) {
+    match s.debug.recordings.attach_op() {
+        Ok(op) => s.actions.push(Action::Debug(DebugAction::Recordings(op))),
+        Err(e) => s.status = Some(e),
     }
 }
 
@@ -290,21 +423,136 @@ fn row_el(r: &Row, selected: bool, editing: bool, now_ms: u64, m: &Model, dark: 
     for (i, w) in r.warnings.iter().enumerate() {
         c = c.child(text(w.clone()).key(key(&format!("warning-{i}"))).font(type_::LABEL).color(tok::accent(1, dark)).wrap());
     }
-    let (open_id, keep_id, rename_id, delete_id) = (id.clone(), id.clone(), id.clone(), id);
+    let (open_id, keep_id, rename_id, delete_id) = (id.clone(), id.clone(), id.clone(), id.clone());
+    let (export_id, attach_id, drop_id) = (id.clone(), id.clone(), id);
+    let form = m.form.as_ref().filter(|(f, _)| *f == r.id).map(|(_, f)| form_el(r, *f, m, t));
     let on = r.keep;
     let delete = icon_button(key("delete"), &icons::TRASH, "Delete…", false, t, move |s: &mut State| ask_delete(s, &delete_id));
-    c.child(
-        row()
-            .gap(4.0)
-            .child(icon_button(key("open"), &icons::PLAY, "Open", false, t, move |s: &mut State| open(s, &open_id)))
-            .child(icon_button(key("keep"), &icons::STAR, if on { "Unpin" } else { "Keep" }, true, t, move |s: &mut State| {
-                keep(s, &keep_id, !on)
-            }))
-            .child(icon_button(key("rename"), &icons::PEN, "Rename", false, t, move |s: &mut State| {
-                s.debug.recordings.begin_rename(&rename_id)
-            }))
-            .child(if r.can_delete() { delete } else { delete.disabled(true) }),
-    )
+    let mut c = c
+        .on_drop_files(move |s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx| {
+            if let Some(f) = files.first() {
+                s.debug.recordings.toggle_attach(&drop_id, Some(f.to_string_lossy().into_owned()));
+                tx.request_poll();
+            }
+        })
+        .child(
+            row()
+                .gap(4.0)
+                .child(icon_button(key("open"), &icons::PLAY, "Open", false, t, move |s: &mut State| open(s, &open_id)))
+                .child(icon_button(key("keep"), &icons::STAR, if on { "Unpin" } else { "Keep" }, true, t, move |s: &mut State| {
+                    keep(s, &keep_id, !on)
+                }))
+                .child(icon_button(key("rename"), &icons::PEN, "Rename", false, t, move |s: &mut State| {
+                    s.debug.recordings.begin_rename(&rename_id)
+                }))
+                .child(icon_button(key("export"), &icons::EXPORT, "Export…", false, t, move |s: &mut State| {
+                    s.debug.recordings.toggle_export(&export_id)
+                }))
+                .child(icon_button(key("attach"), &icons::PLUS, "Attach a file…", false, t, move |s: &mut State| {
+                    s.debug.recordings.toggle_attach(&attach_id, None)
+                }))
+                .child(if r.can_delete() { delete } else { delete.disabled(true) }),
+        );
+    if let Some(f) = form {
+        c = c.child(f);
+    }
+    c
+}
+
+fn field(
+    m_edit: &TextEdit,
+    key: &'static str,
+    label: &'static str,
+    hint: &'static str,
+    t: Theme,
+    on: fn(&mut State) -> &mut TextEdit,
+) -> El {
+    rune::text_input(m_edit, type_::MONO_CAPTION)
+        .key(key)
+        .label(label)
+        .placeholder(hint, t.text_secondary)
+        .single_line()
+        .color(t.text)
+        .w_full()
+        .h(24.0)
+        .px(4.0)
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .on_edit(on)
+}
+
+/// The export or attach form under a row.
+fn form_el(r: &Row, form: Form, m: &Model, t: Theme) -> El {
+    let mut c = col().key(format!("recording-{}-form", r.id)).w_full().gap(4.0).pt(2.0);
+    match form {
+        Form::Export { format, reveal } => {
+            let mut formats = row().gap(4.0);
+            for f in ExportFormat::ALL.into_iter().filter(|f| f.offered_for(r)) {
+                let on = f == format;
+                formats = formats.child(
+                    row()
+                        .key(format!("recording-export-{}", f.id()))
+                        .role("button")
+                        .label(f.label().to_owned())
+                        .checked(on)
+                        .h(24.0)
+                        .px(8.0)
+                        .center_y()
+                        .radius(radius::SM)
+                        .fill(if on { t.control_off } else { t.control_track })
+                        .on_press(move |s: &mut State| s.debug.recordings.set_format(f))
+                        .child(text(f.label().to_owned()).font(type_::LABEL).color(t.text)),
+                );
+            }
+            c = c.child(formats);
+            if format.has_secrets() {
+                c = c.child(
+                    row()
+                        .key("recording-export-reveal")
+                        .role("checkbox")
+                        .label("Keep secrets in the file")
+                        .checked(reveal)
+                        .gap(6.0)
+                        .center_y()
+                        .on_press(|s: &mut State| s.debug.recordings.toggle_reveal())
+                        .child(crate::debug::switch(reveal, t))
+                        .child(text("Keep secrets in the file (asks first)".to_owned()).font(type_::LABEL).color(t.text)),
+                );
+            }
+            let note_line = if format.has_secrets() && !reveal {
+                "Credential headers, typed text and tokens read [redacted]."
+            } else if format.has_secrets() {
+                "Secrets are written in the clear."
+            } else {
+                "The video is never redacted."
+            };
+            let path = export_path(home(), &r.id, format);
+            c = c.child(note("recording-export-note", format!("{note_line} Saves to {}", path.display()), t)).child(icon_button(
+                "recording-export-run",
+                &icons::EXPORT,
+                "Export",
+                true,
+                t,
+                export,
+            ));
+        }
+        Form::Attach => {
+            c = c
+                .child(field(
+                    &m.attach_path,
+                    "recording-attach-path",
+                    "File or directory to attach",
+                    "/path/to/file (or drop one here)",
+                    t,
+                    |s| &mut s.debug.recordings.attach_path,
+                ))
+                .child(field(&m.attach_kind, "recording-attach-kind", "Kind", "kind: trace, log, screenshot…", t, |s| {
+                    &mut s.debug.recordings.attach_kind
+                }))
+                .child(icon_button("recording-attach-run", &icons::PLUS, "Attach", true, t, attach));
+        }
+    }
+    c
 }
 
 /// The pane's body in the main window.
@@ -400,6 +648,26 @@ pub fn delete_scene(s: &mut State) {
     ask_delete(s, "20261201-110000");
 }
 
+/// `pane-recordings-empty`: a host with no recordings.
+pub fn empty_scene(s: &mut State) {
+    crate::sidebar::scene(s, PaneId::Recordings, false, true);
+    s.debug.recordings = Model::default();
+    s.debug.recordings.listed(&json!({"recordings": []}));
+}
+
+/// `recordings-export`: the export form open under a row.
+pub fn export_scene(s: &mut State) {
+    crate::sidebar::scene(s, PaneId::Recordings, false, true);
+    s.debug.recordings.toggle_export("20261201-110000");
+}
+
+/// `recordings-attach`: the attach form open under a row.
+pub fn attach_scene(s: &mut State) {
+    crate::sidebar::scene(s, PaneId::Recordings, false, true);
+    s.debug.recordings.toggle_attach("20261201-110000", Some("/tmp/perfetto-trace.pftrace".into()));
+    s.debug.recordings.attach_kind = TextEdit::new("trace".to_owned());
+}
+
 /// `recordings-rename`: a row's name being edited.
 pub fn rename_scene(s: &mut State) {
     crate::sidebar::scene(s, PaneId::Recordings, false, true);
@@ -426,7 +694,7 @@ mod tests {
         CALLS.lock().expect("calls").push((method.to_owned(), params.clone()));
         match method {
             "recordings" => ANSWER.lock().expect("answer").clone().ok_or_else(|| "no recordings store".to_owned()),
-            "recording" | "recording_delete" => Ok(json!({})),
+            "recording" | "recording_delete" | "recording_export" | "recording_attach" => Ok(json!({})),
             other => Err(format!("unexpected {other}")),
         }
     }
@@ -704,5 +972,137 @@ mod tests {
         assert_eq!(Op::Delete("a".into()).call().1, "recording_delete");
         assert_eq!(Op::Keep("a".into(), false).call().2, json!({"id": "a", "keep": false}));
         assert_eq!(Op::Rename("a".into(), String::new()).call().2, json!({"id": "a", "label": ""}), "empty clears the name");
+    }
+
+    #[test]
+    fn export_offers_the_formats_a_recording_can_write_and_redacts_by_default() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        press(&mut rt, "recording-20261201-110000-export");
+        assert!(info(&rt, "recording-export-har").is_some() && info(&rt, "recording-export-perfetto").is_some());
+        assert!(info(&rt, "recording-export-webm").is_none(), "its video is still transcoding");
+        press(&mut rt, "recording-export-perfetto");
+        assert!(texts(&rt, "recording-export-note").contains("[redacted]"), "{}", texts(&rt, "recording-export-note"));
+        press(&mut rt, "recording-export-run");
+        let [Action::Debug(DebugAction::Recordings(op))] = &rt.state.actions[..] else { panic!("one export: {:?}", rt.state.actions) };
+        let (label, method, params) = op.call();
+        assert_eq!((label, method), ("export recording", "recording_export"));
+        assert_eq!(params["format"], "perfetto");
+        assert!(params["path"].as_str().is_some_and(|p| p.ends_with("simee-recording-20261201-110000.pftrace")), "{params}");
+        assert!(params.get("reveal").is_none(), "no secrets unless asked");
+        assert!(rt.state.palette.pending.is_none());
+    }
+
+    #[test]
+    fn a_finished_webm_exports_as_webm_and_a_live_take_not_at_all() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        press(&mut rt, "recording-20261201-100000-export");
+        assert!(info(&rt, "recording-export-webm").is_some());
+        press(&mut rt, "recording-export-webm");
+        assert!(info(&rt, "recording-export-reveal").is_none(), "the video has no secrets to keep");
+        assert!(texts(&rt, "recording-export-note").contains("never redacted"));
+        press(&mut rt, "recording-20261201-120000-export");
+        assert!(
+            rt.state.debug.recordings.form.as_ref().is_some_and(|(id, _)| id == "20261201-100000"),
+            "a take being written has no export"
+        );
+    }
+
+    #[test]
+    fn keeping_secrets_in_an_export_asks_first() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        press(&mut rt, "recording-20261201-110000-export");
+        press(&mut rt, "recording-export-reveal");
+        press(&mut rt, "recording-export-run");
+        assert!(rt.state.actions.is_empty(), "nothing is written before the answer");
+        let tool = rt.state.palette.pending.clone().expect("the confirmation");
+        assert!(tool.destructive && tool.about.contains("unredacted"));
+        let Does::Act(Action::Debug(DebugAction::Recordings(op))) = &tool.does else { panic!("{:?}", tool.does) };
+        assert_eq!(op.call().2["reveal"], true);
+    }
+
+    #[test]
+    fn attach_needs_a_path_and_a_kind_and_sends_both() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        press(&mut rt, "recording-20261201-110000-attach");
+        assert_eq!(rt.state.debug.recordings.attach_kind.text, "file");
+        press(&mut rt, "recording-attach-run");
+        assert!(
+            rt.state.actions.is_empty() && rt.state.status.as_deref().is_some_and(|s| s.contains("which file")),
+            "{:?}",
+            rt.state.status
+        );
+        rt.update(|s, _| {
+            s.debug.recordings.attach_path = TextEdit::new("  /tmp/trace.pftrace ");
+            s.debug.recordings.attach_kind = TextEdit::new("Trace!");
+        });
+        press(&mut rt, "recording-attach-run");
+        assert!(rt.state.actions.is_empty() && rt.state.status.as_deref().is_some_and(|s| s.contains("lowercase")));
+        rt.update(|s, _| s.debug.recordings.attach_kind = TextEdit::new("trace"));
+        press(&mut rt, "recording-attach-run");
+        let [Action::Debug(DebugAction::Recordings(op))] = &rt.state.actions[..] else { panic!("{:?}", rt.state.actions) };
+        assert_eq!(op.call().1, "recording_attach");
+        assert_eq!(op.call().2, json!({"id": "20261201-110000", "path": "/tmp/trace.pftrace", "kind": "trace"}));
+    }
+
+    #[test]
+    fn a_dropped_file_fills_the_attach_form_and_the_forms_close_when_done() {
+        let mut m = Model::default();
+        demo(&mut m);
+        m.toggle_attach("20261128-090000", Some("/tmp/a.log".into()));
+        assert_eq!(m.attach_path.text, "/tmp/a.log");
+        assert_eq!(m.selected.as_deref(), Some("20261128-090000"));
+        m.toggle_attach("20261128-090000", Some("/tmp/b.log".into()));
+        assert_eq!(m.attach_path.text, "/tmp/b.log", "a second drop replaces the path and keeps the form open");
+        m.toggle_attach("20261128-090000", None);
+        assert!(m.form.is_none(), "pressing Attach again closes it");
+        m.toggle_export("20261128-090000");
+        m.did(&Op::Export { id: "x".into(), format: ExportFormat::Har, reveal: false, path: String::new() });
+        assert!(m.form.is_none(), "an export in flight closes its form");
+        m.toggle_export("20261128-090000");
+        m.listed(&json!({"recordings": []}));
+        assert!(m.form.is_none(), "a form of a row that is gone closes");
+        assert!(kind_ok("ui_updates") && kind_ok("heap-dump") && !kind_ok("") && !kind_ok("Trace") && !kind_ok("a b"));
+    }
+
+    #[test]
+    fn export_and_attach_go_through_the_api_without_a_device() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rt = live(fixture());
+        rt.state.debug.load_host();
+        pump(&mut rt.state);
+        CALLS.lock().expect("calls").clear();
+        rt.state.debug.recordings_do(Op::Attach { id: "a".into(), path: "/tmp/x".into(), kind: "log".into() });
+        rt.state.debug.recordings_do(Op::Export { id: "a".into(), format: ExportFormat::Har, reveal: false, path: "/tmp/a.har".into() });
+        pump(&mut rt.state);
+        let calls = CALLS.lock().expect("calls").iter().map(|(m, _)| m.clone()).collect::<Vec<_>>();
+        assert_eq!(calls, ["recording_attach", "recordings", "recording_export", "recordings"]);
+    }
+
+    #[test]
+    fn the_palette_finds_a_recording_by_name_and_opens_it() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        rt.update(|s, _| {
+            s.palette.query = TextEdit::new("checkout");
+        });
+        let found = crate::palette::items(&rt.state);
+        let item = found.iter().find(|i| i.key == "palette-recording:20261201-110000").expect("the named recording");
+        assert_eq!((item.label.as_str(), item.hint.as_str()), ("Checkout crash", "Recording"));
+        let item = item.clone();
+        crate::palette::run(&mut rt.state, &item, false);
+        assert!(rt.state.actions.contains(&Action::OpenRecording("20261201-110000".into())));
+        assert_eq!(rt.state.debug.recordings.selected.as_deref(), Some("20261201-110000"));
+    }
+
+    #[test]
+    fn the_empty_scene_says_how_to_make_a_recording() {
+        let mut rt = window(empty_scene);
+        rt.poll = None;
+        assert!(texts(&rt, "recordings-empty").contains("No recordings yet"));
+        assert!(info(&rt, "recordings-search").is_some(), "the search stays");
     }
 }

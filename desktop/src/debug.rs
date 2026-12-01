@@ -487,6 +487,11 @@ impl Debug {
         self.submit_host(Tag::Recordings, "recordings", json!({}));
     }
 
+    /// Reads the recordings again for the palette, which lists them by name wherever the window is.
+    pub fn refresh_recordings(&mut self) {
+        self.list_recordings();
+    }
+
     /// The pane on screen's load with no device on the stage: the recordings are the host's, so
     /// their pane needs none.
     pub fn load_host(&mut self) {

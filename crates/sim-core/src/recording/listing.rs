@@ -175,6 +175,12 @@ impl Row {
         age(now_ms.saturating_sub(self.started_unix_ms) / 1000)
     }
 
+    /// Whether the video is a finished WebM, which `webm` exports (anything else answers
+    /// `unsupported: transcode pending`).
+    pub fn has_webm(&self) -> bool {
+        self.video.as_ref().is_some_and(|v| v.state == VideoState::Webm)
+    }
+
     /// Whether `query` (case-insensitive, every word) names this recording: title, device, id,
     /// origin or a warning.
     pub fn matches(&self, query: &str) -> bool {
@@ -182,6 +188,65 @@ impl Row {
             format!("{} {} {} {} {}", self.title(), self.device, self.id, self.origin_label(), self.warnings.join(" ")).to_lowercase();
         query.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
     }
+}
+
+/// A format `recording_export` writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportFormat {
+    Har,
+    Perfetto,
+    AutomobilePlan,
+    Webm,
+}
+
+impl ExportFormat {
+    pub const ALL: [ExportFormat; 4] = [Self::Har, Self::Perfetto, Self::AutomobilePlan, Self::Webm];
+
+    /// The API's `format` value.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Har => "har",
+            Self::Perfetto => "perfetto",
+            Self::AutomobilePlan => "automobile_plan",
+            Self::Webm => "webm",
+        }
+    }
+
+    /// What a person calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Har => "HAR",
+            Self::Perfetto => "Perfetto",
+            Self::AutomobilePlan => "Test plan",
+            Self::Webm => "WebM",
+        }
+    }
+
+    /// What the file is named by.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Har => "har",
+            Self::Perfetto => "pftrace",
+            Self::AutomobilePlan => "yaml",
+            Self::Webm => "webm",
+        }
+    }
+
+    /// Whether `reveal` changes what is written (the video is never redacted).
+    pub fn has_secrets(self) -> bool {
+        self != Self::Webm
+    }
+
+    /// Whether `row` can be exported in this format right now: not while it is being recorded,
+    /// and a WebM only once the transcode finished.
+    pub fn offered_for(self, row: &Row) -> bool {
+        !row.is_live() && (self != Self::Webm || row.has_webm())
+    }
+}
+
+/// The file an export of recording `id` is written to: `simee-recording-<id>.<ext>`.
+pub fn export_file_name(id: &str, format: ExportFormat) -> String {
+    format!("simee-recording-{id}.{}", format.extension())
 }
 
 /// The rows `query` keeps, in order (all of them for an empty query).
@@ -380,5 +445,25 @@ mod tests {
         unpinned["keep"] = json!(false);
         let rows = parse(&json!({"recordings": [line("a", "complete", 1, video("webm", 12)), unpinned]}));
         assert_eq!(totals(&rows), (42, 1));
+    }
+
+    #[test]
+    fn exports_are_named_by_recording_and_format() {
+        assert_eq!(export_file_name("20261201-110000", ExportFormat::Har), "simee-recording-20261201-110000.har");
+        assert_eq!(ExportFormat::AutomobilePlan.id(), "automobile_plan");
+        assert!(ExportFormat::Har.has_secrets() && !ExportFormat::Webm.has_secrets());
+    }
+
+    #[test]
+    fn a_webm_export_waits_for_the_transcode_and_none_for_a_live_take() {
+        let rows = parse(&json!({"recordings": [
+            line("a", "complete", 1, video("webm", 5)),
+            line("b", "complete", 2, video("segments", 5)),
+            line("c", "recording", 3, video("segments", 5)),
+        ]}));
+        let by = |id: &str| rows.iter().find(|r| r.id == id).expect("row");
+        assert!(ExportFormat::Webm.offered_for(by("a")));
+        assert!(!ExportFormat::Webm.offered_for(by("b")) && ExportFormat::Har.offered_for(by("b")));
+        assert!(ExportFormat::ALL.iter().all(|f| !f.offered_for(by("c"))));
     }
 }
