@@ -142,14 +142,60 @@ fn a_recording_still_being_written_is_refused_and_one_whose_owner_died_is_not() 
     assert_eq!(export(&rig, &id, &path, json!({})).unwrap()["entries"], 1);
 }
 
+/// A recording with `n` one-second flows, one per second, the last of them long enough to reach
+/// back over the whole track's start: flow `k` is `https://api.test/<k>`.
+fn many(rig: &Rig, n: i64) -> String {
+    let (id, dir) = rig.make();
+    let rows: Vec<Value> = (0..n).map(|k| flow(k * 1_000, k * 1_000 + 500, &format!("https://api.test/{k}"), json!({}))).collect();
+    write_track(&dir.join("network/flows.jsonl"), &rows);
+    id
+}
+
+fn capped<T>(cap: usize, f: impl FnOnce() -> T) -> T {
+    super::export::TEST_MAX_ROWS.with(|c| c.set(Some(cap)));
+    let out = f();
+    super::export::TEST_MAX_ROWS.with(|c| c.set(None));
+    out
+}
+
 #[test]
 fn a_track_over_the_row_cap_is_cut_and_says_so() {
-    let dir = std::env::temp_dir().join(format!("simee-export-rows-{}", std::process::id()));
-    let file = dir.join("flows.jsonl");
-    let rows: Vec<Value> = (0..5).map(|i| flow(i, i + 1, "https://api.test/", json!({}))).collect();
-    write_track(&file, &rows);
-    assert!(!super::export::read_rows(&file, 5).unwrap().1);
-    let (got, truncated) = super::export::read_rows(&file, 3).unwrap();
-    assert_eq!((got.len(), truncated), (3, true));
-    let _ = std::fs::remove_dir_all(&dir);
+    let rig = Rig::new();
+    let id = many(&rig, 10);
+    let out = capped(4, || export(&rig, &id, &out_path(&rig, "cut.har"), json!({}))).unwrap();
+    assert_eq!(out["entries"], 4);
+    assert!(out["warnings"][0].as_str().unwrap().starts_with("truncated:network: only the first 4 rows"), "{out}");
+    let out = capped(10, || export(&rig, &id, &out_path(&rig, "fit.har"), json!({}))).unwrap();
+    assert_eq!((out["entries"].as_u64(), out["warnings"].clone()), (Some(10), json!([])));
+}
+
+#[test]
+fn the_cap_counts_only_rows_in_the_range() {
+    let rig = Rig::new();
+    let id = many(&rig, 10);
+    // Flows 6..=8 are in the range, past a cap of 4 counted from the start of the file.
+    let range = json!({"range": {"from_ns": ms(6_000), "to_ns": ms(9_000)}});
+    let path = out_path(&rig, "late.har");
+    let out = capped(4, || export(&rig, &id, &path, range)).unwrap();
+    assert_eq!((out["entries"].as_u64(), out["warnings"].clone()), (Some(3), json!([])));
+    let har: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(har["log"]["entries"][0]["request"]["url"], "https://api.test/6");
+    // A range with more flows than the cap is still cut, and says so.
+    let range = json!({"range": {"from_ns": ms(2_000), "to_ns": ms(9_000)}});
+    let out = capped(4, || export(&rig, &id, &out_path(&rig, "wide.har"), range)).unwrap();
+    assert_eq!(out["entries"], 4);
+    assert!(out["warnings"][0].as_str().unwrap().contains("truncated:network"), "{out}");
+}
+
+#[test]
+fn a_flow_that_starts_before_a_late_range_is_kept_without_counting_the_flows_before_it() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let mut rows: Vec<Value> = (0..10).map(|k| flow(k * 1_000, k * 1_000 + 500, &format!("https://api.test/{k}"), json!({}))).collect();
+    // Written last (completion order), started first, overlapping the range.
+    rows.push(flow(100, 8_200, "https://api.test/long", json!({})));
+    write_track(&dir.join("network/flows.jsonl"), &rows);
+    let range = json!({"range": {"from_ns": ms(8_000), "to_ns": ms(9_000)}});
+    let out = capped(2, || export(&rig, &id, &out_path(&rig, "long.har"), range)).unwrap();
+    assert_eq!((out["entries"].as_u64(), out["warnings"].clone()), (Some(2), json!([])));
 }

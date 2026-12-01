@@ -43,8 +43,23 @@ struct Report {
 type Writer = fn(&Job<'_>) -> Result<Report, String>;
 
 /// The most rows of one track an export holds in memory; a track with more is cut here and the
-/// export says so in `warnings` (`truncated:<track>`).
-pub(super) const MAX_ROWS: usize = 2_000_000;
+/// export says so in `warnings` (`truncated:<track>`). Only rows inside the requested range count.
+const MAX_ROWS: usize = 2_000_000;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own cap, in place of [`MAX_ROWS`].
+    pub(super) static TEST_MAX_ROWS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`MAX_ROWS`], or the calling test's cap.
+fn max_rows() -> usize {
+    #[cfg(test)]
+    if let Some(n) = TEST_MAX_ROWS.with(std::cell::Cell::get) {
+        return n;
+    }
+    MAX_ROWS
+}
 
 /// The formats `recording_export` writes, by `format` name.
 const FORMATS: &[(&str, Writer)] = &[("har", write_har)];
@@ -111,7 +126,11 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
     if !file.is_file() {
         return Err("the recording has no network track".into());
     }
-    let (rows, truncated) = read_rows(&file, MAX_ROWS)?;
+    // A flow is keyed by its start but written at completion, so one that overlaps the range can
+    // start before it, by any length: read the whole track and count only the flows that overlap.
+    let (from, to) = job.range.unwrap_or((i64::MIN, i64::MAX));
+    let overlaps = |row: &Value| row["t"].as_i64().is_some_and(|t| t < to) && row["end"].as_i64().is_some_and(|end| end > from);
+    let (rows, truncated, outside) = read_rows(&file, max_rows(), overlaps)?;
     let flows: Vec<Flow> = rows
         .into_iter()
         .map(|row| if job.reveal { row } else { redact_flow_row(&row) })
@@ -119,34 +138,44 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
         .collect();
     let mut warnings = Vec::new();
     if truncated {
-        warnings.push(format!("truncated:network: only the first {MAX_ROWS} rows are in the file"));
+        warnings.push(format!(
+            "truncated:network: only the first {} rows of the range are in the file; export a narrower `range` for the rest",
+            max_rows()
+        ));
     }
     let opts = har::Options { redacted: !job.reveal, range: job.range };
     let device = &job.manifest.device.id;
     let (file, report) = har::build(&flows, &job.manifest.clock, device, env!("CARGO_PKG_VERSION"), &opts);
     let bytes = crate::inspect::write_owner_only(job.out, &file)?;
-    Ok(Report { bytes, warnings, extra: json!({"entries": report.entries, "clipped": report.clipped, "skipped": report.skipped}) })
+    Ok(Report {
+        bytes,
+        warnings,
+        extra: json!({"entries": report.entries, "clipped": report.clipped, "skipped": report.skipped + outside}),
+    })
 }
 
-/// Every row of a track file as JSON, at most `max`; the flag says the track had more. Rows that
-/// aren't JSON are skipped. A flow is written at completion, so a format that clips by time reads
-/// them all and filters itself.
-pub(super) fn read_rows(file: &Path, max: usize) -> Result<(Vec<Value>, bool), String> {
+/// The rows of a track file as JSON that `keep` accepts, at most `max`; the flag says there were
+/// more, and the count is the rows `keep` refused (not kept in memory, and not counted toward
+/// `max`). Rows that aren't JSON are skipped.
+pub(super) fn read_rows(file: &Path, max: usize, keep: impl Fn(&Value) -> bool) -> Result<(Vec<Value>, bool, usize), String> {
     let mut reader = TrackReader::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let (mut rows, mut at) = (Vec::new(), None);
+    let (mut rows, mut at, mut refused) = (Vec::new(), None, 0);
     loop {
         let page = reader.range(i64::MIN, i64::MAX, 1024, at).map_err(|e| format!("{}: {e}", file.display()))?;
         for row in &page.rows {
+            let Ok(value) = row.parse::<Value>() else { continue };
+            if !keep(&value) {
+                refused += 1;
+                continue;
+            }
             if rows.len() == max {
-                return Ok((rows, true));
+                return Ok((rows, true, refused));
             }
-            if let Ok(value) = row.parse::<Value>() {
-                rows.push(value);
-            }
+            rows.push(value);
         }
         match page.next {
             Some(next) => at = Some(next),
-            None => return Ok((rows, false)),
+            None => return Ok((rows, false, refused)),
         }
     }
 }
