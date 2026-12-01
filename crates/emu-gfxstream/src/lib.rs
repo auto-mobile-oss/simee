@@ -93,6 +93,17 @@ pub mod capset {
     }
 }
 
+/// Renderer features: `"Name:value"` entries of [`Renderer::init_with_features`]'s list.
+pub mod features {
+    /// The highest Vulkan version the guest's physical device reports, whatever the host's
+    /// driver offers. The stock emulator (37.2.13) sets gfxstream's `GuestVulkanMaxApiVersion`
+    /// to 1.3.0 for every image (its log: "guestVulkanMaxApiVersion: 1.3.0"), and only its
+    /// `ANDROID_EMU_VK_ENABLE_1_4` lifts that. Without it a guest saw the host ICD's 1.4.323 where
+    /// stock shows 1.3.0 (`cmd gpu vkjson`, #1211). gfxstream takes only a version as the value
+    /// ("enabled" fails its init); a later entry in the list replaces this one.
+    pub const GUEST_VULKAN_MAX_API_VERSION: &str = "GuestVulkanMaxApiVersion:1.3.0";
+}
+
 /// `RendererFlags`.
 pub mod flags {
     pub const USE_EGL: u64 = 1 << 0;
