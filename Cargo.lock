@@ -2335,6 +2335,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-whpx"
+version = "0.2.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "simee-encode"
 version = "0.2.0"
 dependencies = [

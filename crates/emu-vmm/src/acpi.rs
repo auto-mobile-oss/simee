@@ -77,16 +77,16 @@ pub fn goldfish_pipe_ssdt(slot: u8, len: u32) -> Vec<u8> {
     table(*b"SSDT", 2, *b"GFSHPIPE", &body)
 }
 
-const ZERO: u8 = 0x00;
-const BYTE_PREFIX: u8 = 0x0a;
+pub(crate) const ZERO: u8 = 0x00;
+pub(crate) const BYTE_PREFIX: u8 = 0x0a;
 const WORD_PREFIX: u8 = 0x0b;
 const DWORD_PREFIX: u8 = 0x0c;
 const STRING_PREFIX: u8 = 0x0d;
 const SCOPE: u8 = 0x10;
 const BUFFER: u8 = 0x11;
-const NAME: u8 = 0x08;
+pub(crate) const NAME: u8 = 0x08;
 const METHOD: u8 = 0x14;
-const ROOT: u8 = 0x5c;
+pub(crate) const ROOT: u8 = 0x5c;
 const EXT: u8 = 0x5b;
 const OP_REGION: u8 = 0x80;
 const FIELD: u8 = 0x81;
@@ -100,14 +100,14 @@ const SYSTEM_IO: u8 = 0x01;
 const METHOD_SERIALIZED: u8 = 0x08;
 
 /// A 4-character name segment, padded with `_`.
-fn name_seg(s: &str) -> Vec<u8> {
+pub(crate) fn name_seg(s: &str) -> Vec<u8> {
     let mut b: Vec<u8> = s.bytes().take(4).collect();
     b.resize(4, b'_');
     b
 }
 
 /// `PkgLength` then `body`: the length counts itself (one to four bytes) and the body.
-fn pkg(body: Vec<u8>) -> Vec<u8> {
+pub(crate) fn pkg(body: Vec<u8>) -> Vec<u8> {
     let n = body.len();
     let mut out = if n + 1 < 0x40 {
         vec![(n + 1) as u8]
@@ -125,7 +125,7 @@ fn pkg(body: Vec<u8>) -> Vec<u8> {
     out
 }
 
-fn byte(v: u8) -> Vec<u8> {
+pub(crate) fn byte(v: u8) -> Vec<u8> {
     vec![BYTE_PREFIX, v]
 }
 
@@ -198,7 +198,7 @@ fn shift_right(a: Vec<u8>, n: Vec<u8>) -> Vec<u8> {
 
 /// A system description table: the 36-byte header (OEM "SIMEE", creator "SIME") and `body`, with
 /// its length and checksum (all bytes sum to zero).
-fn table(signature: [u8; 4], revision: u8, oem_table: [u8; 8], body: &[u8]) -> Vec<u8> {
+pub(crate) fn table(signature: [u8; 4], revision: u8, oem_table: [u8; 8], body: &[u8]) -> Vec<u8> {
     let len = 36 + body.len();
     let mut t = Vec::with_capacity(len);
     t.extend_from_slice(&signature);
