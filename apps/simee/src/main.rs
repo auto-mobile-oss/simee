@@ -2408,6 +2408,27 @@ mod tests {
         assert_eq!(with_set(Value::Null, Some("/s")), json!({"set": "/s"}));
     }
 
+    /// #1313: `record mark` takes the recording id positionally, like `record stop` and
+    /// `recording export`, and `--id` stays an alias.
+    #[test]
+    fn record_mark_takes_the_id_positionally_or_with_id() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied()));
+        for args in [
+            ["record", "mark", "tap", "rec-1"].as_slice(),
+            &["record", "mark", "tap", "--id", "rec-1"],
+            &["record", "mark", "tap", "--device", "pixel"],
+        ] {
+            parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        }
+        for args in [
+            &["record", "mark", "tap"][..],
+            &["record", "mark", "tap", "rec-1", "--device", "pixel"],
+            &["record", "mark", "tap", "rec-1", "--id", "rec-2"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+
     #[test]
     fn camera_file_sources_are_sent_as_absolute_paths() {
         let cwd = std::env::current_dir().expect("cwd");

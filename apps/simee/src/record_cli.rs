@@ -88,8 +88,12 @@ impl StartArgs {
 #[derive(clap::Args, Debug)]
 pub struct MarkArgs {
     label: String,
-    #[arg(long, conflicts_with = "device", required_unless_present = "device")]
+    /// The recording's id, as `record stop` and `record status` take it (or `--device`).
+    #[arg(conflicts_with_all = ["device", "id_flag"], required_unless_present_any = ["device", "id_flag"])]
     id: Option<String>,
+    /// The recording's id (an alias of the positional one).
+    #[arg(long = "id", conflicts_with = "device")]
+    id_flag: Option<String>,
     #[arg(long)]
     device: Option<String>,
     #[arg(long)]
@@ -283,7 +287,8 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
             }
             write!(out, "{}", stopped_text(&r))?;
         }
-        RecordCmd::Mark(MarkArgs { label, id, device, json }) => {
+        RecordCmd::Mark(MarkArgs { label, id, id_flag, device, json }) => {
+            let id = id.or(id_flag);
             let mut params = json!({"label": label});
             match (id, device) {
                 (Some(id), _) => params["id"] = json!(id),
@@ -667,10 +672,17 @@ mod tests {
     #[test]
     fn stop_mark_and_status_name_their_recording_or_device() {
         let mut api = Fake::default();
-        let out =
-            run_cmd(RecordCmd::Mark(MarkArgs { label: "tap".into(), id: Some("rec-1".into()), device: None, json: false }), &mut api, 0);
+        let out = run_cmd(
+            RecordCmd::Mark(MarkArgs { label: "tap".into(), id: Some("rec-1".into()), id_flag: None, device: None, json: false }),
+            &mut api,
+            0,
+        );
         assert_eq!(out, "marked at 1.500 s\n");
-        run_cmd(RecordCmd::Mark(MarkArgs { label: "tap".into(), id: None, device: Some("pixel".into()), json: false }), &mut api, 0);
+        run_cmd(
+            RecordCmd::Mark(MarkArgs { label: "tap".into(), id: None, id_flag: None, device: Some("pixel".into()), json: false }),
+            &mut api,
+            0,
+        );
         let out = run_cmd(
             RecordCmd::Status(StatusArgs { id: Some("rec-1".into()), device: None, lease_token: Some("tok".into()), json: false }),
             &mut api,
