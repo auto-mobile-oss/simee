@@ -108,7 +108,7 @@ impl Rotation {
     /// Where point `(x, y)` of the upright screen lies on the `raw` panel (its pixels as stored),
     /// as a continuous position: what an API touch in upright pixels becomes before it is
     /// normalized against the panel (#943). Unlike [`Rotation::screen_to_panel`] it keeps the
-    /// fraction (a point at a pixel's centre stays at the centre of the panel pixel shown there);
+    /// fraction (a point at a pixel's center stays at the center of the panel pixel shown there);
     /// points off the screen are clamped onto its edge.
     pub fn upright_to_panel(self, (x, y): (f64, f64), raw: (u32, u32)) -> (f64, f64) {
         let (w, h) = (f64::from(raw.0), f64::from(raw.1));
@@ -222,7 +222,7 @@ pub const ROTATION_TAGS: [(&str, char); 2] = [("WindowManager", 'I'), ("Activity
 /// Other displays' lines and anything else are None.
 pub fn guest_rotation(line: &str) -> Option<Rotation> {
     const CHANGED: &str = "Display id=0 rotation changed to ";
-    // Capitalised: WindowManager's per-display `Override config changes=` is the same change.
+    // Capitalized: WindowManager's per-display `Override config changes=` is the same change.
     const CONFIG: &str = "Config changes=";
     let (_, tag, message) = crate::logcat::parse_line(line)?;
     match tag {
@@ -407,7 +407,7 @@ mod tests {
     }
 
     /// An upright point lands on the panel pixel shown there, keeping its fraction, in every turn:
-    /// the centre of each upright pixel is the centre of the panel pixel [`Rotation::panel_to_screen`]
+    /// the center of each upright pixel is the center of the panel pixel [`Rotation::panel_to_screen`]
     /// shows at it, and a point off the screen is clamped onto its edge (#943).
     #[test]
     fn an_upright_point_lands_where_the_panel_shows_it() {
@@ -625,8 +625,8 @@ mod tests {
                         assert!(s.0 < tw && s.1 < th, "{r:?} {w}x{h}: ({x}, {y}) -> {s:?}");
                         assert_eq!(at(&dst, tw, s), y * w + x, "{r:?} {w}x{h} at ({x}, {y})");
                         // And a touch in that screen pixel lands back on it.
-                        let centre = (f64::from(s.0) + 0.5, f64::from(s.1) + 0.5);
-                        assert_eq!(r.screen_to_panel(centre, (w, h)), (x, y), "{r:?} {w}x{h}");
+                        let center = (f64::from(s.0) + 0.5, f64::from(s.1) + 0.5);
+                        assert_eq!(r.screen_to_panel(center, (w, h)), (x, y), "{r:?} {w}x{h}");
                         assert_eq!(r.screen_to_panel((f64::from(s.0), f64::from(s.1)), (w, h)), (x, y));
                     }
                 }

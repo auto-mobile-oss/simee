@@ -778,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_another_app_takes_dismisses_and_a_cancelled_one_keeps_it() {
+    fn a_drop_another_app_takes_dismisses_and_a_canceled_one_keeps_it() {
         let mut p = Previews::default();
         let id = shot(&mut p, "a", 0.0);
         let item = p.drag_item(id).expect("draggable");

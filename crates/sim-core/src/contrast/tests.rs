@@ -136,13 +136,13 @@ fn black_on_white_is_21_to_1() {
 }
 
 #[test]
-fn a_colour_against_itself_is_1_to_1() {
+fn a_color_against_itself_is_1_to_1() {
     assert!((contrast_ratio(rgb(0x3366cc), rgb(0x3366cc)) - 1.0).abs() < 1e-12);
 }
 
 #[test]
-fn the_well_known_grey_on_white_pairs() {
-    // #777 on white is the textbook "just fails 4.5:1"; #767676 is the lightest grey that passes.
+fn the_well_known_gray_on_white_pairs() {
+    // #777 on white is the textbook "just fails 4.5:1"; #767676 is the lightest gray that passes.
     let r = contrast_ratio(rgb(0x777777), rgb(0xffffff));
     assert!((r - 4.478).abs() < 0.005, "{r}");
     assert!(r < NORMAL_TEXT);
@@ -163,7 +163,7 @@ fn luminance_has_the_wcag_coefficients() {
 }
 
 #[test]
-fn colours_print_as_hex() {
+fn colors_print_as_hex() {
     assert_eq!(hex([0x77, 0x07, 0xff]), "#7707ff");
 }
 
@@ -292,7 +292,7 @@ fn a_plain_gradient_has_no_text() {
 
 #[test]
 fn text_on_a_gradient_is_judged_against_its_worst_background() {
-    // White to #d0d0d0 left to right; #767676 text is 4.54:1 on the white end and less on the grey.
+    // White to #d0d0d0 left to right; #767676 text is 4.54:1 on the white end and less on the gray.
     let mut f = gradient(600, 240, rgb(0xffffff), rgb(0xd0d0d0), false);
     let rect = draw_text(&mut f, 100, 100, 3, "Gradient Label", rgb(0x767676));
     let report = check(&f, &Options { region: None, scale: 2.0 });
@@ -329,15 +329,15 @@ fn dividers_and_panels_are_not_text() {
     assert_eq!(check(&f, &Options { region: None, scale: 2.0 }).regions, []);
 }
 
-/// A frame of `amp` wide noise around `base`, per channel or grey.
-fn noise(width: u32, height: u32, base: u8, amp: u8, grey: bool, seed: u64) -> Frame {
+/// A frame of `amp` wide noise around `base`, per channel or gray.
+fn noise(width: u32, height: u32, base: u8, amp: u8, gray: bool, seed: u64) -> Frame {
     let mut rng = Rng(seed);
     let mut f = solid(width, height, [base; 3]);
     let wiggle = |rng: &mut Rng| i32::from(rng.byte()) * i32::from(amp) / 255 - i32::from(amp) / 2;
     for y in 0..height {
         for x in 0..width {
             let g = wiggle(&mut rng);
-            let c = std::array::from_fn(|_| (i32::from(base) + if grey { g } else { wiggle(&mut rng) }).clamp(0, 255) as u8);
+            let c = std::array::from_fn(|_| (i32::from(base) + if gray { g } else { wiggle(&mut rng) }).clamp(0, 255) as u8);
             set(&mut f, x, y, c);
         }
     }
@@ -375,8 +375,8 @@ fn noise_and_photos_are_not_text() {
     let mut checked = 0;
     let mut false_positives = 0;
     for seed in 1..=4u64 {
-        for (amp, grey) in [(255, true), (255, false), (80, true), (40, false), (16, true), (8, false)] {
-            let f = noise(500, 700, 128, amp, grey, seed * 7919 + u64::from(amp));
+        for (amp, gray) in [(255, true), (255, false), (80, true), (40, false), (16, true), (8, false)] {
+            let f = noise(500, 700, 128, amp, gray, seed * 7919 + u64::from(amp));
             false_positives += check(&f, &Options { region: None, scale: 2.0 }).regions.len();
             checked += 1;
         }
@@ -485,17 +485,17 @@ fn boxes_at_the_frame_edge_are_clipped() {
     assert_eq!((out.width, out.height), (120, 80));
 }
 
-// ---- a labelled screen -------------------------------------------------------------------------
+// ---- a labeled screen -------------------------------------------------------------------------
 
-/// What the labelled screen holds: (text, ink box, foreground, whether it should be a finding).
+/// What the labeled screen holds: (text, ink box, foreground, whether it should be a finding).
 struct Label {
     rect: Rect,
     fail: bool,
 }
 
 /// An iPhone-sized (3 px a point) settings-like screen: a title, grouped cells with labels and
-/// secondary text of known colours, dividers, a filled button, a checkbox icon and a photo.
-fn labelled_screen() -> (Frame, Vec<Label>) {
+/// secondary text of known colors, dividers, a filled button, a checkbox icon and a photo.
+fn labeled_screen() -> (Frame, Vec<Label>) {
     let (w, h) = (1206u32, 2622u32);
     let mut f = solid(w, h, rgb(0xf2f2f7));
     let labels = std::cell::RefCell::new(Vec::new());
@@ -539,15 +539,15 @@ fn labelled_screen() -> (Frame, Vec<Label>) {
 }
 
 #[test]
-fn a_labelled_screen_has_every_failing_label_found_and_no_false_positives() {
-    let (f, labels) = labelled_screen();
+fn a_labeled_screen_has_every_failing_label_found_and_no_false_positives() {
+    let (f, labels) = labeled_screen();
     let report = check(&f, &Options { region: None, scale: 3.0 });
     let findings: Vec<&Region> = report.findings().collect();
     let expected: Vec<&Label> = labels.iter().filter(|l| l.fail).collect();
     let found = expected.iter().filter(|l| findings.iter().any(|r| overlaps(r.rect, l.rect))).count();
     let false_positives: Vec<&&Region> = findings.iter().filter(|r| !expected.iter().any(|l| overlaps(r.rect, l.rect))).collect();
     println!(
-        "labelled screen: {} labels, {} failing; found {found}, {} findings, {} false positives",
+        "labeled screen: {} labels, {} failing; found {found}, {} findings, {} false positives",
         labels.len(),
         expected.len(),
         findings.len(),
@@ -697,7 +697,7 @@ fn a_field_with_small_rounded_corners_does_not_hide_failing_text_inside_it() {
 
 #[test]
 fn a_small_ring_or_o_is_a_letter_not_a_frame() {
-    // A lone grey O or 0 of 20 to 40 px is text of 3.26:1, under 4.5:1; read as a box it would
+    // A lone gray O or 0 of 20 to 40 px is text of 3.26:1, under 4.5:1; read as a box it would
     // be a 3:1 component and pass.
     for d in [20, 28, 40] {
         for t in [2.0, 3.0] {
@@ -758,7 +758,7 @@ fn a_shadowed_card_with_dark_text_passes_and_its_edge_is_its_own_finding() {
 
 #[test]
 fn what_a_border_shadow_and_text_sweep_finds_is_what_the_text_says() {
-    // Light borders and shadows of several strengths round boxes of several sizes: the grey text
+    // Light borders and shadows of several strengths round boxes of several sizes: the gray text
     // inside is a finding in every one, never swallowed by the box.
     for (w, h) in [(300, 90), (200, 60), (130, 44)] {
         for radius in [0.0, 2.0, 4.0, 8.0] {
@@ -808,7 +808,7 @@ fn soft_card(page: u8, sigma: f64, alpha: f64, dy: f64, text: Rgb) -> (Frame, Re
 #[test]
 fn a_card_on_an_off_white_page_with_a_soft_shadow_does_not_hide_failing_text() {
     // The card is lighter than the page and the shadow darker: the border's first pixel is shadow and
-    // the next is the card, on the other side of the page's colour.
+    // the next is the card, on the other side of the page's color.
     for page in [0xfa, 0xf8, 0xf5, 0xff] {
         for (sigma, alpha, dy) in [(4.0, 0.3, 3.0), (3.0, 0.25, 2.0), (6.0, 0.4, 4.0), (2.0, 0.3, 1.0)] {
             let (f, text) = soft_card(page, sigma, alpha, dy, rgb(0x8e8e93));
@@ -911,7 +911,7 @@ fn what_is_not_a_hollow_box_is_not_a_frame() {
 #[test]
 #[ignore = "benchmark"]
 fn contrast_cost() {
-    let (f, _) = labelled_screen();
+    let (f, _) = labeled_screen();
     let opts = Options { region: None, scale: 3.0 };
     let mut times: Vec<f64> = (0..9)
         .map(|_| {
@@ -925,7 +925,7 @@ fn contrast_cost() {
     let noise = noise(1206, 2622, 128, 255, true, 5);
     let start = std::time::Instant::now();
     let regions = check(&noise, &opts).regions.len();
-    println!("check, labelled 1206x2622 screen: median {:.1} ms (min {:.1}, max {:.1})", times[4], times[0], times[8]);
+    println!("check, labeled 1206x2622 screen: median {:.1} ms (min {:.1}, max {:.1})", times[4], times[0], times[8]);
     println!("check, 1206x2622 full-range noise: {:.1} ms, {regions} regions", start.elapsed().as_secs_f64() * 1000.0);
     let start = std::time::Instant::now();
     let report = check(&f, &opts);

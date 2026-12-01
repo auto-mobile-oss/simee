@@ -761,7 +761,7 @@ mod tests {
         assert_eq!(carplay_switch(&shared, false, || false), Some(Switch::Attach));
     }
 
-    /// Neighbouring behaviour: a display that is still there is left alone, and the toggle's own
+    /// Neighboring behavior: a display that is still there is left alone, and the toggle's own
     /// off detaches.
     #[test]
     fn a_present_display_stays_and_the_toggle_still_attaches_and_detaches() {
@@ -920,7 +920,7 @@ mod tests {
         assert!(fake.wait(|f| f.presented.lock().unwrap().len() > shown), "presented again on show");
     }
 
-    /// Neighbouring behaviour: telling a shown window it shows, or a hidden one it hides, changes
+    /// Neighboring behavior: telling a shown window it shows, or a hidden one it hides, changes
     /// nothing, and a stopping thread leaves its hold.
     #[test]
     fn repeated_visibility_is_a_no_op_and_stop_ends_the_hold() {

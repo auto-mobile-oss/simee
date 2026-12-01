@@ -992,7 +992,7 @@ static int my_connectx(int fd, const sa_endpoints_t *ep, sae_associd_t aid, unsi
 }
 DYLD_INTERPOSE(my_connectx, connectx)
 
-// Closes that bypass `close`: the non-cancellable variant and guarded fds (SPI in libsystem_kernel).
+// Closes that bypass `close`: the non-cancelable variant and guarded fds (SPI in libsystem_kernel).
 extern int close_nocancel(int) __asm("_close$NOCANCEL");
 static int my_close_nocancel(int fd) {
     fd_reset(fd);

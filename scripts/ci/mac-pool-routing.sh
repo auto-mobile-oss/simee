@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Picks a runner for each of CI's two macOS jobs, `lint-test` and `emu-desktop`: the owner's Mac
-# (runners labelled `simee-mac`) or a GitHub-hosted `macos-26`. docs/development.md "Self-hosted
+# (runners labeled `simee-mac`) or a GitHub-hosted `macos-26`. docs/development.md "Self-hosted
 # macOS runners".
 #
 # CI's `mac-route` job runs the base branch's copy of this script (checked out alone, from the

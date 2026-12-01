@@ -1150,7 +1150,7 @@ encoded through the real loop, 10 s per run, medians of 3 rounds, defaults (Cons
 4 Mbit/s average, IDR every 2 s), OpenH264 built with `nasm`, 2026-11-27. Host: a Linux VM,
 Intel Xeon @ 2.20 GHz, 4 vCPUs, 3.8 GB, Ubuntu 22.04, kernel 6.1.189. Reproduce:
 `scripts/bench/encode-linux.sh` (`OPENH264_NO_ASM=1` for the no-`nasm` row). Latency includes the
-colour conversion and scaling. The method, PSNR, bitrate and IDR sizes, and what the numbers say
+color conversion and scaling. The method, PSNR, bitrate and IDR sizes, and what the numbers say
 are in [streaming.md](streaming.md#encode-cost-on-linux). Synthetic screens, so a real device's
 bitrate will differ; this VM's numbers are not comparable with the Apple M3 Max rows above, and
 aarch64 speed is not measured.

@@ -55,7 +55,7 @@ impl HostRange {
 /// The guest reads and writes this memory while device threads do the same through the
 /// accessors here, exactly like DMA on real hardware. Accessors copy bytes in and out and never
 /// hand out references into the mapping, so a racing guest can only produce stale or torn
-/// *values* — which virtio devices must already tolerate — never undefined behaviour in safe
+/// *values* — which virtio devices must already tolerate — never undefined behavior in safe
 /// callers. The integer accessors ([`GuestRam::read_u16`] and friends) are never torn at an
 /// aligned address: each is one atomic access there.
 pub struct GuestRam {

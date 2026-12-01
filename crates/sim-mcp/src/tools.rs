@@ -222,7 +222,7 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "path",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
          background, and reports those under 4.5:1 (normal text) or 3:1 (large text of about 18 pt, icons and controls) with their box, the \
-         two colours and the ratio. The screenshot with the findings boxed comes back as an image (one per appearance with appearance both, \
+         two colors and the ratio. The screenshot with the findings boxed comes back as an image (one per appearance with appearance both, \
          which on iOS checks the light and the dark UI, then leaves the device in `restore`; Android can't switch appearance yet). Text over \
          a photo or a busy background has no one background and isn't judged. region is {x, y, width, height} in pixels; scale is pixels per \
          point (default: the device's, else 1)",

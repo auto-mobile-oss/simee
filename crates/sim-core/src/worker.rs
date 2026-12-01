@@ -275,7 +275,7 @@ mod tests {
         let (release, stuck) = wedge(w, "s");
         let err = stuck.join().expect("thread").expect_err("timed out");
         assert!(err.contains("started the job") && err.contains("stuck"), "{err}");
-        // Neighbour: another key's worker is unaffected.
+        // Neighbor: another key's worker is unaffected.
         assert_eq!(w.run(&"other".to_owned(), |c: &mut Count| c.0).expect("other key"), 0);
         release.send(()).ok();
     }

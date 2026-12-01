@@ -9,7 +9,7 @@ description: >-
   directory under $RUNNER_WORKSPACE (simee-ci.noindex) that keeps dependencies built between jobs, the owner's
   rustup read-only, and Xcode chosen for this job only (DEVELOPER_DIR, never xcode-select).
   `cleanup` lists any process still running from the job's directories or its target directory,
-  without signalling it (the runner stops what its job started), removes the job's home and
+  without signaling it (the runner stops what its job started), removes the job's home and
   empties the runner's directory if the job grew it past its cap. docs/development.md
   "Self-hosted macOS runners".
 inputs:

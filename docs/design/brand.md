@@ -7,7 +7,7 @@ ring of facets on each pyramid. It is 1.5 times taller than it is wide and has 6
 never given eyes, a face or anything else that makes it a character.
 
 One description of the stone draws it everywhere. `crates/sim-core/src/mark/` holds its shape
-(`Cut::SIMEE`), its light and framing (`Style::MARK`, `Pose::LIGHT`, `Pose::GLOW`), its colours
+(`Cut::SIMEE`), its light and framing (`Style::MARK`, `Pose::LIGHT`, `Pose::GLOW`), its colors
 (`Tone`) and its motion states (`Motion`). The desktop window projects it live into Rune fills,
 and `scripts/brand.sh` writes every file in `assets/brand/` from it. To change the mark, change it
 there and run `scripts/brand.sh`. A `sim-core` test fails while the committed SVGs no longer match
@@ -63,9 +63,9 @@ parameters" gives the cut as JSON. These names map to `Cut`'s fields: `n` is `si
 
 The app icon's ground is a superellipse (exponent 5) 824 of 1024 units wide, Apple's icon grid
 body. The rasterizer (`sim_core::mark::raster`) samples each pixel 16 to 64 times and gives each
-sample to exactly one facet, so neighbouring facets meet with no seam.
+sample to exactly one facet, so neighboring facets meet with no seam.
 
-## Colours
+## Colors
 
 Each tone is a six-stop ramp, darkest facet to brightest.
 
@@ -81,7 +81,7 @@ Each tone is a six-stop ramp, darkest facet to brightest.
 
 The stone is simee's activity indicator. Each state is a pure function of time
 (`Motion::pose(t, …)`), so any frame can be drawn on its own. The shape never changes; speed,
-colour, position and roll carry the meaning.
+color, position and roll carry the meaning.
 
 | State | When | What it does |
 |---|---|---|
@@ -97,7 +97,7 @@ colour, position and roll carry the meaning.
 | `Attention` | A dialog needs the user | A short roll back and forth |
 | `Warning` | Slow frames, low disk | Citrine, a slow turn, a soft pulse |
 | `Error` | A command failed | Ruby, a shake that dies out |
-| `Offline` | The device is off | Smoke grey, still |
+| `Offline` | The device is off | Smoke gray, still |
 | `Rotate` | Orientation change | A quarter roll per change |
 | `Platform` | Moving between Android and iOS | Emerald and sapphire in turn |
 

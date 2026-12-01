@@ -75,7 +75,7 @@ impl SimFiles {
         };
         let nibbles: Vec<u8> = digits.bytes().filter(u8::is_ascii_digit).take(20).map(|d| d - b'0').collect();
         let bcd: Vec<u8> = nibbles.chunks(2).map(|p| p[0] | (p.get(1).copied().unwrap_or(0xf) << 4)).collect();
-        // Alpha identifier (18) | length | TON/NPI | dialling number (10) | CCP | EXT.
+        // Alpha identifier (18) | length | TON/NPI | dialing number (10) | CCP | EXT.
         rec[18] = (bcd.len() + 1) as u8;
         rec[19] = ton;
         rec[20..20 + bcd.len()].copy_from_slice(&bcd);

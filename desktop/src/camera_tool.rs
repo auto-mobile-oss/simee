@@ -10,7 +10,7 @@
 //!   that starts and stops the previews' captures, and [`crate::debug::Debug::camera_tick`] calls
 //!   it on every poll with whether the pane is the one on screen in a visible window with a
 //!   device running. Another pane, a closed sidebar, a hidden
-//!   or minimised window or no device releases every camera.
+//!   or minimized window or no device releases every camera.
 //! - The catalog is `camera_sources` (the host's cameras, virtual ones badged, and the synthetic
 //!   kinds that need no argument), shown as thumbnails. The links are `camera_links` for the
 //!   device on the stage. Linking and unlinking are `camera_link` and `camera_unlink`, each naming
@@ -254,7 +254,7 @@ fn friendly(prefix: &str) -> String {
         "pattern" => "Test card".into(),
         "qr" => "QR code".into(),
         "text" => "Text".into(),
-        "solid" => "Solid colour".into(),
+        "solid" => "Solid color".into(),
         other => other.to_owned(),
     }
 }
@@ -725,11 +725,11 @@ impl Model {
     }
 }
 
-/// Whether a drag that ended at `at` links the device whose screen is `screen`: it travelled far
-/// enough to be a drag, wasn't cancelled and ended on the screen.
-pub fn dropped_on(screen: [f32; 4], at: (f32, f32), travel: f32, cancelled: bool) -> bool {
+/// Whether a drag that ended at `at` links the device whose screen is `screen`: it traveled far
+/// enough to be a drag, wasn't canceled and ended on the screen.
+pub fn dropped_on(screen: [f32; 4], at: (f32, f32), travel: f32, canceled: bool) -> bool {
     let [x, y, w, h] = screen;
-    !cancelled && travel >= DRAG_THRESHOLD && w > 0.0 && h > 0.0 && at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
+    !canceled && travel >= DRAG_THRESHOLD && w > 0.0 && h > 0.0 && at.0 >= x && at.0 < x + w && at.1 >= y && at.1 < y + h
 }
 
 /// A thumbnail's drag (`id`, shown as `name`): it follows the pointer, the device lights up when
@@ -1204,7 +1204,7 @@ pub fn demo(m: &mut Model) {
         host("webcam:0x1424000005ac8600", "FaceTime HD Camera", false, "Apple Inc."),
         host("webcam:obs-virtual-camera", "OBS Virtual Camera", true, ""),
         host("webcam:0x8020000046d085c", "Logitech BRIO", false, "Logitech"),
-        host("pattern:testcard", "Test card", false, "colour bars, a moving marker, the frame number"),
+        host("pattern:testcard", "Test card", false, "color bars, a moving marker, the frame number"),
         host("qr:hello", "QR code", false, "a QR code of the text"),
     ];
     m.permission = Permission { status: "authorized".into(), ..Permission::default() };
@@ -1260,7 +1260,7 @@ mod tests {
             "sources": [
                 {"source": "webcam:cam0", "name": "FaceTime HD Camera", "kind": "built-in", "virtual": false, "manufacturer": "Apple Inc."},
                 {"source": "webcam:obs", "name": "OBS Virtual Camera", "kind": "virtual", "virtual": true, "manufacturer": null},
-                {"source": "pattern:testcard", "name": "pattern", "kind": "synthetic", "virtual": false, "description": "colour bars", "supported": true},
+                {"source": "pattern:testcard", "name": "pattern", "kind": "synthetic", "virtual": false, "description": "color bars", "supported": true},
                 {"source": "qr:hello", "name": "qr", "kind": "synthetic", "virtual": false, "description": "a QR code", "supported": true},
                 {"source": "image:/path/to/photo.jpg", "name": "image", "kind": "synthetic", "virtual": false, "description": "a still", "supported": true},
                 {"source": "video:/path/to/clip.mp4", "name": "video", "kind": "synthetic", "virtual": false, "description": "a movie", "supported": false}
@@ -1386,7 +1386,7 @@ mod tests {
         let screen = [100.0, 50.0, 200.0, 400.0];
         assert!(dropped_on(screen, (150.0, 100.0), 80.0, false));
         assert!(!dropped_on(screen, (150.0, 100.0), 2.0, false), "a press is not a drag");
-        assert!(!dropped_on(screen, (150.0, 100.0), 80.0, true), "cancelled");
+        assert!(!dropped_on(screen, (150.0, 100.0), 80.0, true), "canceled");
         assert!(!dropped_on(screen, (50.0, 100.0), 80.0, false), "left of it");
         assert!(!dropped_on(screen, (150.0, 460.0), 80.0, false), "below it");
         assert!(!dropped_on([0.0; 4], (0.0, 0.0), 80.0, false), "no screen laid out yet");
@@ -1691,7 +1691,7 @@ mod tests {
     }
 
     /// Dragging a webcam's thumbnail onto the device links its back camera (#324); a drag that
-    /// ends elsewhere, a cancelled one and a mere click link nothing.
+    /// ends elsewhere, a canceled one and a mere click link nothing.
     #[test]
     fn dragging_a_source_onto_the_device_links_its_back_camera() {
         for scene in [scene as fn(&mut State), android_scene] {
@@ -1911,7 +1911,7 @@ mod tests {
     // ----- the pane's visibility ----------------------------------------------------------------
 
     /// Capture runs only while the Camera pane is the one on screen in a visible window with a
-    /// device: another pane, a closed sidebar (no pane), a hidden or minimised window and no
+    /// device: another pane, a closed sidebar (no pane), a hidden or minimized window and no
     /// device each release every camera, on every poll, with or without a device.
     #[test]
     fn captures_stop_whenever_the_pane_cannot_be_seen() {
@@ -1947,7 +1947,7 @@ mod tests {
         d.camera_tick(None, true);
         released(&counts, opened);
         let opened = reopen(&mut d, &counts, opened);
-        // A hidden or minimised window.
+        // A hidden or minimized window.
         d.camera_tick(Some("A1"), false);
         released(&counts, opened);
         let opened = reopen(&mut d, &counts, opened);

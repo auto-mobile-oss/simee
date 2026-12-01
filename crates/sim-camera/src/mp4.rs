@@ -199,7 +199,7 @@ fn find_moov(file: &File, len: u64, name: &str) -> Result<Vec<u8>> {
     }
     Err(invalid(format!(
         "{name} has no movie header (moov); is it a movie file? (it holds: {})",
-        if kinds.is_empty() { "nothing recognisable".to_string() } else { kinds.join(", ") }
+        if kinds.is_empty() { "nothing recognizable".to_string() } else { kinds.join(", ") }
     )))
 }
 

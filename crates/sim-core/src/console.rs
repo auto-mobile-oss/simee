@@ -50,7 +50,7 @@ impl std::ops::BitOr for Effects {
 /// a line at an LF, and its words split at a CR); the stock console reads differently (a CR is
 /// dropped, a NUL ends a command, a line is 4095 bytes at most), so a front end that must not be
 /// fooled refuses a command with a control character instead of trusting this split (the MCP
-/// server does). It is a second line of defence.
+/// server does). It is a second line of defense.
 pub fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split(['\r', '\n']).map(str::trim).filter(|line| !line.is_empty())
 }

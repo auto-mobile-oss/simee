@@ -25,6 +25,19 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
   Fresnel, sun glare that washes out contrast, rain and the hand's sway, at three quality levels
   with a frame-time HUD and a governor that holds 60 fps. The device's own frames are untouched.
 
+### Changed
+
+- **Breaking:** American spelling throughout. Output fields and values renamed: `pacing.cancelled`
+  is `pacing.canceled` (`boot`, `boot_many` and the other admission-paced calls), `boot_many`'s
+  `cancelled: true` is `canceled: true`, the `cancelled` progress phase is `canceled`, a
+  `tooling_stage`, `tooling_apply`, `tooling_rollback` or `tooling_cleanup` item's `status:
+  "cancelled"` is `"canceled"`, and errors from a canceled call start `canceled:` (`canceled:
+  server shutting down` included). The Rust APIs `sim_api::call_cancelled` and
+  `emu_sdk::Error::Cancelled` are `call_canceled` and `Error::Canceled`. Camera sources take
+  `solid:gray`, and still take `solid:grey`. MCP's own names keep the spec's spelling: a
+  canceled task's status is still `cancelled`, and `notifications/cancelled` is unchanged.
+  `_typos.toml` now checks for `en-us`.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added
@@ -39,7 +52,7 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
   and `parked_since`, a stale ledger never reports parked, and `boot_many {park_spare}` parks the
   last n devices once they settle.
 - simee's mark, a cut emerald, drawn from one description in `sim_core::mark` (its cut, light,
-  colours and motion states): the macOS app icon (`.icns`), favicon, menu bar template, PNGs and
+  colors and motion states): the macOS app icon (`.icns`), favicon, menu bar template, PNGs and
   SVGs in `assets/brand/` (`scripts/brand.sh` redraws them), and in the desktop window the
   activity indicator beside a running job, each device's state in the list and the empty stage.
   `scripts/desktop-app.sh` bundles the window as `simee.app` with its icon, the iOS camera shim
@@ -149,7 +162,7 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
   hideable sections, favorites and a command palette (⌘⇧P); a step-by-step New device window;
   per-device jobs; pop any device out into its own window (⌘⇧O); ⌘S slides up a screenshot
   preview you can drag; dev overlays (grid, safe area, snapping ruler, pixel magnifier with
-  colour picks and WCAG contrast, #190); a versioned settings file for panes, frames and the
+  color picks and WCAG contrast, #190); a versioned settings file for panes, frames and the
   last device; a fuzzy device list with collapsible groups and boot on click; SIGINT and
   SIGTERM quit like ⌘Q; `SIMEE_SET` and `SIMEE_ANDROID_SERIALS` scope the list; a mock editor and
   Run button in the Network pane; and a Duo hinge slider that streams angles (#154, #190, #276,

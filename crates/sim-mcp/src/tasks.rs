@@ -1,12 +1,12 @@
 //! Tasks (the `io.modelcontextprotocol/tasks` extension): a long method call run on its own thread,
 //! with a handle the client polls (`tasks/get`) or is told about (`notifications/tasks`).
 //!
-//! Cancellation is cooperative, as the extension allows: a cancelled task is `cancelled` at once,
+//! Cancellation is cooperative, as the extension allows: a canceled task is `cancelled` at once,
 //! and the call sees the flag ([`Ctl`]) at its next safe point (#297). A `boot_many` starts no more
 //! devices and shuts down those it was booting, then returns the ones that finished, which the
-//! cancelled task keeps as its `result`; a `boot` shuts down the device it was booting; a `create`
+//! canceled task keeps as its `result`; a `boot` shuts down the device it was booting; a `create`
 //! or `clone` deletes what it made; a call only waiting (a boot held back by admission) stops
-//! waiting. Any other result of a cancelled task is thrown away: the work that can't be interrupted
+//! waiting. Any other result of a canceled task is thrown away: the work that can't be interrupted
 //! once running (an install, an erase) ends in the background. While it runs, the call's steps
 //! (devices booted of all, an install's phases) are the task's status message.
 
@@ -24,7 +24,7 @@ use crate::rpc::{INTERNAL_ERROR, META_SUBSCRIPTION, RpcError};
 const TTL: Duration = Duration::from_secs(3600);
 /// How often a client should poll.
 const POLL_MS: u64 = 1000;
-/// How many tasks' calls may be running at once. A cancelled task's call keeps running (the API
+/// How many tasks' calls may be running at once. A canceled task's call keeps running (the API
 /// can't interrupt it), so it counts until it ends.
 pub const MAX_RUNNING: usize = 8;
 
@@ -36,7 +36,7 @@ enum State {
     Completed(Value),
     Failed(Value),
     /// With the partial result the call returned after the cancel (a `boot_many`'s devices done).
-    Cancelled(Option<Value>),
+    Canceled(Option<Value>),
 }
 
 /// What a call last said about how far it is: its count of units (once it has counted any) and
@@ -66,11 +66,11 @@ impl Note {
 /// Told of each counted step of a call, on the call's thread.
 pub type OnStep = Arc<dyn Fn(&Note) + Send + Sync>;
 
-/// What a running call sees of its caller: whether the caller cancelled it, and what it last said
+/// What a running call sees of its caller: whether the caller canceled it, and what it last said
 /// about how far it is (shown in the task's status and in progress messages).
 #[derive(Clone, Default)]
 pub struct Ctl {
-    pub cancelled: Arc<AtomicBool>,
+    pub canceled: Arc<AtomicBool>,
     pub note: Arc<Mutex<Note>>,
     on_step: Vec<OnStep>,
 }
@@ -84,9 +84,9 @@ impl Ctl {
 
     /// The hooks that hand this to `sim-api`'s calls on the thread that runs them.
     pub fn hooks(&self) -> sim_api::CallHooks {
-        let (cancelled, note, on_step) = (self.cancelled.clone(), self.note.clone(), self.on_step.clone());
+        let (canceled, note, on_step) = (self.canceled.clone(), self.note.clone(), self.on_step.clone());
         sim_api::CallHooks {
-            cancelled: Box::new(move || cancelled.load(Ordering::Relaxed)),
+            canceled: Box::new(move || canceled.load(Ordering::Relaxed)),
             progress: Box::new(move |p: &sim_api::Progress| {
                 let now = {
                     let mut n = note.lock().unwrap_or_else(|e| e.into_inner());
@@ -139,7 +139,7 @@ struct Table {
 #[derive(Clone)]
 pub struct Tasks {
     table: Arc<Mutex<Table>>,
-    /// Calls running now, cancelled tasks' included.
+    /// Calls running now, canceled tasks' included.
     running: Arc<AtomicUsize>,
     ttl: Duration,
 }
@@ -228,15 +228,16 @@ impl Tasks {
                 task["error"] = error.clone();
                 ("failed", format!("{} failed: {}", e.method, error["message"].as_str().unwrap_or("internal error")))
             }
-            State::Cancelled(Some(partial)) => {
+            // `cancelled` is the Tasks extension's status name, spelled as the MCP spec spells it.
+            State::Canceled(Some(partial)) => {
                 task["result"] = partial.clone();
                 let done = e.ctl.say().map(|n| format!(" ({n})")).unwrap_or_default();
-                ("cancelled", format!("cancelled by the client; {} stopped and returned what it had done{done}, in `result`", e.method))
+                ("cancelled", format!("canceled by the client; {} stopped and returned what it had done{done}, in `result`", e.method))
             }
-            State::Cancelled(None) => (
+            State::Canceled(None) => (
                 "cancelled",
                 format!(
-                    "cancelled by the client; {} stops at its next safe point: a boot_many starts no more devices and shuts down \
+                    "canceled by the client; {} stops at its next safe point: a boot_many starts no more devices and shuts down \
                      those it was booting (its result keeps the ones done), a boot shuts down the device it was booting, a create or \
                      clone deletes what it made, a call waiting for admission stops waiting. Work that can't be interrupted once \
                      running (an install, an erase) finishes in the background and its result is discarded",
@@ -257,7 +258,7 @@ impl Tasks {
 
     /// Starts `work` on its own thread as a task for `method`. Its return value is the task's
     /// result (a `CallToolResult`). The handle (a `CreateTaskResult`'s fields) is returned at once;
-    /// with [`MAX_RUNNING`] calls running (cancelled tasks' too), it fails instead.
+    /// with [`MAX_RUNNING`] calls running (canceled tasks' too), it fails instead.
     pub fn create(&self, method: &str, work: impl FnOnce() -> Value + Send + 'static) -> Result<Value, String> {
         self.create_with(method, |_| work())
     }
@@ -280,7 +281,7 @@ impl Tasks {
             let running = self.running.load(Ordering::SeqCst);
             if running >= MAX_RUNNING {
                 return Err(format!(
-                    "{running} calls are already running (a cancelled task's call counts until it ends); wait for one to finish"
+                    "{running} calls are already running (a canceled task's call counts until it ends); wait for one to finish"
                 ));
             }
             self.running.fetch_add(1, Ordering::SeqCst);
@@ -317,15 +318,15 @@ impl Tasks {
         self.announce(&table, id);
     }
 
-    /// Records how a task ended, unless it was cancelled first, and tells its listeners. A
-    /// cancelled task keeps the result its call returned when that result says it is partial
-    /// (`cancelled: true`: what it finished before it stopped), and its listeners hear it again
+    /// Records how a task ended, unless it was canceled first, and tells its listeners. A
+    /// canceled task keeps the result its call returned when that result says it is partial
+    /// (`canceled: true`: what it finished before it stopped), and its listeners hear it again
     /// with that result; any other is discarded.
     fn finish(&self, id: &str, outcome: Result<Value, Value>) {
         let mut table = self.lock();
         let Some(entry) = table.entries.get_mut(id) else { return };
-        if let (State::Cancelled(partial @ None), Ok(result)) = (&mut entry.state, &outcome)
-            && result["structuredContent"]["cancelled"] == true
+        if let (State::Canceled(partial @ None), Ok(result)) = (&mut entry.state, &outcome)
+            && result["structuredContent"]["canceled"] == true
         {
             *partial = Some(result.clone());
             entry.updated = SystemTime::now();
@@ -368,8 +369,8 @@ impl Tasks {
         let mut table = self.lock();
         let Some(entry) = table.entries.get_mut(id) else { return false };
         if matches!(entry.state, State::Working) {
-            entry.ctl.cancelled.store(true, Ordering::Relaxed);
-            entry.state = State::Cancelled(None);
+            entry.ctl.canceled.store(true, Ordering::Relaxed);
+            entry.state = State::Canceled(None);
             entry.updated = SystemTime::now();
             entry.finished = Some(Instant::now());
             self.announce(&table, id);
@@ -459,20 +460,20 @@ mod tests {
     }
 
     #[test]
-    fn cancelling_a_working_task_discards_its_result() {
+    fn canceling_a_working_task_discards_its_result() {
         let tasks = Tasks::default();
         let (release, work) = gated();
         let id = tasks.create("boot", work).expect("create")["taskId"].as_str().expect("id").to_owned();
         assert!(tasks.cancel(&id));
-        let cancelled = tasks.get(&id).expect("task");
-        assert_eq!(cancelled["status"], "cancelled");
-        assert!(cancelled["statusMessage"].as_str().is_some_and(|m| m.contains("finishes in the background")));
-        // The call finishes; the task stays cancelled and carries no result.
+        let canceled = tasks.get(&id).expect("task");
+        assert_eq!(canceled["status"], "cancelled");
+        assert!(canceled["statusMessage"].as_str().is_some_and(|m| m.contains("finishes in the background")));
+        // The call finishes; the task stays canceled and carries no result.
         release.send(()).expect("release");
         std::thread::sleep(Duration::from_millis(50));
         let after = tasks.get(&id).expect("task");
         assert_eq!((after["status"].clone(), after.get("result")), (json!("cancelled"), None));
-        // Cancelling again, or a finished task, changes nothing; an unknown id isn't a task.
+        // Canceling again, or a finished task, changes nothing; an unknown id isn't a task.
         assert!(tasks.cancel(&id));
         assert!(!tasks.cancel("nope") && tasks.get("nope").is_none());
         let finished = tasks.create("boot", || json!({"content": []})).expect("create")["taskId"].as_str().expect("id").to_owned();
@@ -482,7 +483,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tasks_status_is_its_calls_last_step_and_a_cancelled_one_keeps_its_partial_result() {
+    fn a_tasks_status_is_its_calls_last_step_and_a_canceled_one_keeps_its_partial_result() {
         let tasks = Tasks::default();
         // Each side waits on the other with a deadline, never a bare barrier: a side that panics
         // fails the test instead of leaving the other waiting forever (#533).
@@ -497,10 +498,10 @@ mod tests {
                     go_rx.recv_timeout(WAIT).expect("the test read the step");
                     sim_api::call_progress("boot_many: 2 waiting at 5 s, admission hold: memory");
                     said_tx.send(()).ok();
-                    go_rx.recv_timeout(WAIT).expect("the test cancelled");
-                    // Cancelled meanwhile: it stops and says what it finished.
-                    assert!(sim_api::call_cancelled());
-                    json!({"content": [{"type": "text", "text": "partial"}], "structuredContent": {"cancelled": true, "failed": 4},
+                    go_rx.recv_timeout(WAIT).expect("the test canceled");
+                    // Canceled meanwhile: it stops and says what it finished.
+                    assert!(sim_api::call_canceled());
+                    json!({"content": [{"type": "text", "text": "partial"}], "structuredContent": {"canceled": true, "failed": 4},
                         "isError": false})
                 })
             })
@@ -573,13 +574,13 @@ mod tests {
     }
 
     #[test]
-    fn listeners_hear_a_cancelled_task_get_its_partial_result() {
+    fn listeners_hear_a_canceled_task_get_its_partial_result() {
         let tasks = Tasks::default();
         let (release, wait) = channel::<()>();
         let id = tasks
             .create("boot_many", move || {
                 wait.recv().ok();
-                json!({"content": [], "structuredContent": {"cancelled": true, "failed": 3}, "isError": false})
+                json!({"content": [], "structuredContent": {"canceled": true, "failed": 3}, "isError": false})
             })
             .expect("create")["taskId"]
             .as_str()
@@ -595,7 +596,7 @@ mod tests {
         release.send(()).expect("release");
         let notes: Vec<Value> =
             (0..2).map(|_| serde_json::from_str(&rx.recv_timeout(Duration::from_secs(5)).expect("note")).expect("json")).collect();
-        // Cancelled at once with nothing yet, then again with what the call had done.
+        // Canceled at once with nothing yet, then again with what the call had done.
         assert_eq!((notes[0]["params"]["status"].as_str(), notes[0]["params"].get("result")), (Some("cancelled"), None));
         assert_eq!(notes[1]["params"]["status"], "cancelled");
         assert_eq!(notes[1]["params"]["result"]["structuredContent"]["failed"], 3);
@@ -603,7 +604,7 @@ mod tests {
     }
 
     #[test]
-    fn at_most_eight_calls_run_at_once_even_if_their_tasks_are_cancelled() {
+    fn at_most_eight_calls_run_at_once_even_if_their_tasks_are_canceled() {
         let tasks = Tasks::default();
         let mut releases = Vec::new();
         for _ in 0..MAX_RUNNING {
@@ -614,7 +615,7 @@ mod tests {
         let (extra, work) = gated();
         assert!(tasks.create("boot", work).expect_err("full").contains("8 calls are already running"));
         drop(extra);
-        // Cancelling doesn't stop the calls, so it doesn't make room: create and cancel in a loop
+        // Canceling doesn't stop the calls, so it doesn't make room: create and cancel in a loop
         // can't start more boots than the limit.
         let ids: Vec<String> = tasks.lock().entries.keys().cloned().collect();
         for id in &ids {

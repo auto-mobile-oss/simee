@@ -1,10 +1,10 @@
 //! Synthetic screens for the tests and the Linux benchmark: no device needed, deterministic, and
-//! shaped like what a phone shows (flat colour, sharp edges, text-like detail, a scroll), not like
+//! shaped like what a phone shows (flat color, sharp edges, text-like detail, a scroll), not like
 //! camera video.
 
 use simee_encode::{Picture, PixelOrder};
 
-/// A tiny integer hash, so the same cell always gets the same colour.
+/// A tiny integer hash, so the same cell always gets the same color.
 fn hash(a: u32, b: u32) -> u32 {
     let mut h = a.wrapping_mul(0x9e37_79b1) ^ b.wrapping_mul(0x85eb_ca6b);
     h ^= h >> 15;
@@ -15,7 +15,7 @@ fn hash(a: u32, b: u32) -> u32 {
 /// What the picture shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Content {
-    /// An app drawer: a gradient wallpaper, a grid of coloured icons with text-like labels,
+    /// An app drawer: a gradient wallpaper, a grid of colored icons with text-like labels,
     /// scrolled by `scroll` pixels.
     Drawer,
     /// Every pixel different on every frame: the worst case for any encoder.

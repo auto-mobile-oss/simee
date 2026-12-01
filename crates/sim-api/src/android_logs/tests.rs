@@ -40,7 +40,7 @@ fn a_ring_keeps_the_newest_lines_of_a_window_and_drops_the_oldest_past_its_budge
     assert_eq!(ring.window(now, Duration::from_secs(60), 2), ["c", "d"], "the newest n, oldest first");
     assert_eq!(ring.window(now, Duration::from_secs(20), 10), ["c", "d"], "the lines of the last 20 s");
     assert_eq!(ring.window(now, Duration::from_secs(1), 10), Vec::<String>::new());
-    // Neighbour: a window longer than the host has been up still answers every line.
+    // Neighbor: a window longer than the host has been up still answers every line.
     assert_eq!(ring.window(now, Duration::from_secs(u64::MAX / 2), 10).len(), 4);
 
     let mut small = Ring::new(10);
@@ -280,8 +280,8 @@ mod adb {
         let e = streams.lines(A, 1, DAY, 10, &source).expect_err("backoff");
         assert!(e.contains("nothing for"), "{e}");
         assert_eq!(started(), 1, "a poll every two seconds doesn't start adb every two seconds");
-        // Neighbour: a stream that printed something isn't a silent one, however long it runs.
-        let other = AdbRig::new("logs-silent-neighbour");
+        // Neighbor: a stream that printed something isn't a silent one, however long it runs.
+        let other = AdbRig::new("logs-silent-neighbor");
         other.fake.logcat(A, &["11-29 10:00:00.000   1   1 I tag: one"]);
         let live_clock = TestClock::new();
         let mut live = Streams::new(RING_BYTES, Duration::from_secs(60), live_clock.reader());

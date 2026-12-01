@@ -491,7 +491,7 @@ pub fn wait_for(lines: &Mutex<Vec<String>>, n: usize) -> Vec<String> {
 /// `pidof`, `com.example.leaky` has two launcher activities (LeakCanary's alias second), and
 /// `am force-stop com.example.hang` never returns (it writes its PID to `hang.pid` beside the
 /// script first). `ps` lists a guest's processes (init, zygote, system_server, the native daemons,
-/// apps); `kill` succeeds (logged only: no host process is signalled) except on pids 520
+/// apps); `kill` succeeds (logged only: no host process is signaled) except on pids 520
 /// (surfaceflinger) and 530 (cameraserver), which need `su 0` (present for `-9`, missing for 530's
 /// `-15`); an `exec` line, and its stop, run on the host's `sh`; and the audio commands keep a
 /// media stream (index 5 of 0..25, unmuted at first) that `dumpsys audio` reports

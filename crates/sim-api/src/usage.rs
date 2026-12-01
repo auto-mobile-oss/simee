@@ -1,4 +1,4 @@
-//! `devices_usage`: the host sampler's per-device usage (`sim_host::usage`), each row labelled
+//! `devices_usage`: the host sampler's per-device usage (`sim_host::usage`), each row labeled
 //! with the device's name, platform and form factor from its backend's listing.
 
 use serde_json::{Value, json};
@@ -10,11 +10,11 @@ use crate::methods::Session;
 
 /// Every running device's usage, costliest first, with simee's own and the host's totals.
 pub fn devices_usage(s: &mut Session) -> Result<Value, String> {
-    labelled(s, &sim_host::global().usage())
+    labeled(s, &sim_host::global().usage())
 }
 
-/// `report` as `devices_usage` returns it: each row labelled from its backend's listing.
-pub(crate) fn labelled(s: &mut Session, report: &Report) -> Result<Value, String> {
+/// `report` as `devices_usage` returns it: each row labeled from its backend's listing.
+pub(crate) fn labeled(s: &mut Session, report: &Report) -> Result<Value, String> {
     // The simulator listing only when a simulator is running; an AVD's config only for AVDs running.
     let ios: Vec<DeviceInfo> = if report.devices.iter().any(|d| d.kind == Some(Kind::Simulator)) {
         crate::ios::call(&mut s.ios, "devices", &json!({"booted": true}))
@@ -40,7 +40,7 @@ pub(crate) fn host_ios_memory(report: &Report) -> Accounting {
     crate::ios_memory::accounting(report, &crate::ios_memory::HostSampler, std::env::consts::OS)
 }
 
-/// `report` as JSON, each device labelled from `ios` (by UDID) or `android` (by AVD name); a
+/// `report` as JSON, each device labeled from `ios` (by UDID) or `android` (by AVD name); a
 /// device neither knows (another device set, a stock emulator started without an AVD) keeps its
 /// id as its name and has no form factor.
 ///
@@ -159,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_labelled_and_sorted_by_cost() {
+    fn rows_are_labeled_and_sorted_by_cost() {
         const UDID: &str = "8B529975-BB5F-4ED5-8309-0FF04764BAE6";
         let g = |kind, id: &str, pid| Group { kind, id: id.into(), root: pid, pids: vec![pid] };
         let devices = vec![g(Kind::Simulator, UDID, 1), g(Kind::Emu, "fold", 2), g(Kind::Emulator, "qemu-system-aar pid 3", 3)];

@@ -3,7 +3,7 @@
 //! encoder gets them from here, on buffers this module keeps between frames, so a steady stream
 //! allocates nothing per frame.
 //!
-//! The colour is BT.709, limited range (Y 16..=235, chroma 16..=240), what a browser assumes for
+//! The color is BT.709, limited range (Y 16..=235, chroma 16..=240), what a browser assumes for
 //! HD video and what the encoder signals in the SPS. Each chroma sample is the mean of its 2x2
 //! block. Pure logic: it builds and tests on every host.
 
@@ -171,7 +171,7 @@ fn taps(source: usize, output: usize) -> usize {
 
 /// A box-ish downscale: each output pixel is the mean of an `nx` x `ny` grid of source pixels
 /// spread evenly over the area it covers (exact area averaging at integer ratios, a close one
-/// elsewhere), the colour order unchanged. The grid's rows are summed a whole row at a time first
+/// elsewhere), the color order unchanged. The grid's rows are summed a whole row at a time first
 /// (a loop the compiler vectorises), then each output pixel adds its `nx` columns of that sum.
 /// `columns` and `line` are scratch.
 fn scale(src: &Raster<'_>, dst: &mut [u8], (ow, oh): (usize, usize), columns: &mut Vec<usize>, line: &mut Vec<u16>) {
@@ -184,7 +184,7 @@ fn scale(src: &Raster<'_>, dst: &mut [u8], (ow, oh): (usize, usize), columns: &m
     columns.extend((0..ow).flat_map(|x| (0..nx).map(move |t| tap(x, t, nx, sw, ow) * 4)));
     line.resize(sw * 4, 0);
     // The mean as a multiply and a shift: `(sum + half) * recip >> 16` is exact for the sums here
-    // (at most 16 samples of 255) at every tap count, so a flat colour stays the same colour.
+    // (at most 16 samples of 255) at every tap count, so a flat color stays the same color.
     let count = (nx * ny) as u32;
     let (half, recip) = (count / 2, (65_536 + count / 2) / count);
     for (y, out_row) in dst.chunks_exact_mut(ow * 4).enumerate().take(oh) {
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(p.y(), [63, 63, 32, 32, 63, 63, 32, 32]);
         assert_eq!(p.u(), [102, 240]);
         assert_eq!(p.v(), [240, 118]);
-        // A mixed block is the mean: black and white make mid grey chroma.
+        // A mixed block is the mean: black and white make mid gray chroma.
         let row = [solid(1, 1, [0, 0, 0], PixelOrder::Bgra), solid(1, 1, [255, 255, 255], PixelOrder::Bgra)].concat();
         let mixed = [row.clone(), row].concat();
         let p = c.convert(&raster(&mixed, 2, 2, PixelOrder::Bgra), (2, 2)).expect("convert");
@@ -389,13 +389,13 @@ mod tests {
         assert_eq!(size, out);
         assert_eq!(first, again, "the second frame lands in the same buffers");
         let p = c.convert(&f, out).expect("convert");
-        assert!(p.y().iter().all(|&y| y == p.y()[0]), "a flat colour stays flat through the scaler");
+        assert!(p.y().iter().all(|&y| y == p.y()[0]), "a flat color stays flat through the scaler");
     }
 
     #[test]
-    fn flat_colours_survive_every_tap_count() {
+    fn flat_colors_survive_every_tap_count() {
         // Source sides over the output's by factors that need 1 to 4 taps per axis (and the
-        // odd ones in between): black, white and a mid colour come out unchanged.
+        // odd ones in between): black, white and a mid color come out unchanged.
         let mut c = Converter::new();
         for (sw, sh, ow, oh) in [(40u32, 40u32, 16u32, 16u32), (48, 30, 16, 16), (64, 64, 16, 16), (100, 20, 16, 16), (90, 90, 30, 18)] {
             for rgb in [[0, 0, 0], [255, 255, 255], [10, 200, 130]] {

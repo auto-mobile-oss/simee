@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use qrcodegen::{QrCode, QrCodeEcc};
 
-use crate::draw::{Canvas, Colour, GLYPH};
+use crate::draw::{Canvas, Color, GLYPH};
 use crate::error::{Error, Result};
 use crate::frame::{CameraFrame, FrameSpec, Tick, fill};
 use crate::id::{Pattern, SourceSpec};
@@ -26,8 +26,8 @@ pub fn open(source: &SourceSpec) -> Result<Box<dyn Source>> {
         SourceSpec::Text(text) => {
             let text = text.clone();
             Box::new(Still::new(move |spec| {
-                let mut c = Canvas::new(spec.width, spec.height, Colour::rgb(16, 16, 16));
-                c.centred_text(&text, Colour::WHITE, 16);
+                let mut c = Canvas::new(spec.width, spec.height, Color::rgb(16, 16, 16));
+                c.centered_text(&text, Color::WHITE, 16);
                 Ok(c.bgra)
             }))
         }
@@ -35,9 +35,9 @@ pub fn open(source: &SourceSpec) -> Result<Box<dyn Source>> {
             let (w, h, bgra) = load_image(path)?;
             Box::new(Still::new(move |spec| Ok(fill(w, h, &bgra, spec.width, spec.height))))
         }
-        SourceSpec::Solid(colour) => {
-            let colour = Colour::parse(colour)?;
-            Box::new(Still::new(move |spec| Ok(Canvas::new(spec.width, spec.height, colour).bgra)))
+        SourceSpec::Solid(color) => {
+            let color = Color::parse(color)?;
+            Box::new(Still::new(move |spec| Ok(Canvas::new(spec.width, spec.height, color).bgra)))
         }
         SourceSpec::Video(path) => return open_video(path),
         SourceSpec::Webcam(_) => return Err(Error::Invalid("a webcam is not a synthetic source".into())),
@@ -108,14 +108,14 @@ impl Source for Still {
 /// Modules of white around a QR code: the spec's minimum quiet zone.
 pub const QR_QUIET: i32 = 4;
 
-/// Black modules on white, as large as fit, centred.
+/// Black modules on white, as large as fit, centered.
 fn draw_qr(qr: &QrCode, width: u32, height: u32) -> Result<Vec<u8>> {
     let (module, x0, y0) = qr_layout(qr.size(), width, height)?;
-    let mut c = Canvas::new(width, height, Colour::WHITE);
+    let mut c = Canvas::new(width, height, Color::WHITE);
     for y in 0..qr.size() {
         for x in 0..qr.size() {
             if qr.get_module(x, y) {
-                c.rect(x0 + x as u32 * module, y0 + y as u32 * module, module, module, Colour::BLACK);
+                c.rect(x0 + x as u32 * module, y0 + y as u32 * module, module, module, Color::BLACK);
             }
         }
     }
@@ -251,21 +251,21 @@ fn decode_jpeg(bytes: &[u8]) -> std::result::Result<(u32, u32, Vec<u8>), String>
 }
 
 /// The test card's bars, left to right (75% bars, as SMPTE's).
-pub const BARS: [Colour; 7] = [
-    Colour::rgb(191, 191, 191),
-    Colour::rgb(191, 191, 0),
-    Colour::rgb(0, 191, 191),
-    Colour::rgb(0, 191, 0),
-    Colour::rgb(191, 0, 191),
-    Colour::rgb(191, 0, 0),
-    Colour::rgb(0, 0, 191),
+pub const BARS: [Color; 7] = [
+    Color::rgb(191, 191, 191),
+    Color::rgb(191, 191, 0),
+    Color::rgb(0, 191, 191),
+    Color::rgb(0, 191, 0),
+    Color::rgb(191, 0, 191),
+    Color::rgb(191, 0, 0),
+    Color::rgb(0, 0, 191),
 ];
 
 /// Bits in the test card's frame-number strip.
 pub const STRIP_BITS: u32 = 32;
 
 /// The test card: a strip across the top carrying the frame number as 32 black/white cells (most
-/// significant first, machine-readable after scaling), colour bars, a marker that moves each
+/// significant first, machine-readable after scaling), color bars, a marker that moves each
 /// frame, and the frame number, size and wall-clock time (UTC) as text, so a consumer can see
 /// both pacing and end-to-end latency.
 struct Testcard;
@@ -273,29 +273,29 @@ struct Testcard;
 impl Source for Testcard {
     fn frame(&mut self, spec: FrameSpec, tick: Tick) -> Result<CameraFrame> {
         let (w, h) = (spec.width, spec.height);
-        let mut c = Canvas::new(w, h, Colour::BLACK);
+        let mut c = Canvas::new(w, h, Color::BLACK);
         let strip = strip_height(h);
         let cell = w / STRIP_BITS;
         let seq = tick.seq as u32;
         for bit in 0..STRIP_BITS {
             if seq >> (STRIP_BITS - 1 - bit) & 1 == 1 {
-                c.rect(bit * cell, 0, cell, strip, Colour::WHITE);
+                c.rect(bit * cell, 0, cell, strip, Color::WHITE);
             }
         }
         let bars_top = strip + strip / 2;
         let bars_end = h * 5 / 8;
         let bar_w = w / BARS.len() as u32;
-        for (i, colour) in BARS.iter().enumerate() {
+        for (i, color) in BARS.iter().enumerate() {
             let x = i as u32 * bar_w;
             let width = if i == BARS.len() - 1 { w - x } else { bar_w };
-            c.rect(x, bars_top, width, bars_end.saturating_sub(bars_top), *colour);
+            c.rect(x, bars_top, width, bars_end.saturating_sub(bars_top), *color);
         }
         let band = (h / 16).max(2);
-        c.rect(0, bars_end, w, band, Colour::rgb(48, 48, 48));
+        c.rect(0, bars_end, w, band, Color::rgb(48, 48, 48));
         let marker_w = (w / 40).max(2);
         let step = (w / 60).max(1);
         let x = (tick.seq % u64::from((w / step).max(1))) as u32 * step;
-        c.rect(x, bars_end, marker_w, band, Colour::WHITE);
+        c.rect(x, bars_end, marker_w, band, Color::WHITE);
 
         let lines = [
             "SIMEE TESTCARD".to_string(),
@@ -309,7 +309,7 @@ impl Source for Testcard {
         for (i, line) in lines.iter().enumerate() {
             let y = text_top + i as u32 * (GLYPH + 2) * scale;
             let lw = line.len() as u32 * GLYPH * scale;
-            c.text(w.saturating_sub(lw) / 2, y, scale, line, Colour::WHITE);
+            c.text(w.saturating_sub(lw) / 2, y, scale, line, Color::WHITE);
         }
         Ok(CameraFrame::new(w, h, c.bgra, tick))
     }
@@ -395,9 +395,9 @@ mod tests {
         assert_ne!(frames[0].bgra(), frames[1].bgra(), "each frame differs");
         // The bars: sample the middle of each one below the strip.
         let y = 480 / 3;
-        for (i, colour) in BARS.iter().enumerate() {
+        for (i, color) in BARS.iter().enumerate() {
             let x = (640 / 7) * i as u32 + 640 / 14;
-            assert_eq!(frames[0].pixel(x, y), colour.bgra(), "bar {i}");
+            assert_eq!(frames[0].pixel(x, y), color.bgra(), "bar {i}");
         }
         // Scaled down, the strip still reads.
         let small = frames[3].fit(320, 240);
@@ -427,7 +427,7 @@ mod tests {
         assert!(module >= 2, "module {module}");
         let black = [0, 0, 0, 255];
         let white = [255, 255, 255, 255];
-        // Every module's centre (and the quiet zone around the code) has the colour it should.
+        // Every module's center (and the quiet zone around the code) has the color it should.
         for y in -QR_QUIET..qr.size() + QR_QUIET {
             for x in -QR_QUIET..qr.size() + QR_QUIET {
                 let px = (x0 as i32 + x * module as i32 + module as i32 / 2) as u32;
@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn text_is_drawn_centred_in_white() {
+    fn text_is_drawn_centered_in_white() {
         let s = spec(320, 240);
         let f = frame_of("text:Hello", s, Tick::start());
         assert_frame_shape(&f, s);
@@ -463,7 +463,7 @@ mod tests {
         let (min_x, max_x) = (lit.iter().map(|p| p.0).min().unwrap_or(0), lit.iter().map(|p| p.0).max().unwrap_or(0));
         let (min_y, max_y) = (lit.iter().map(|p| p.1).min().unwrap_or(0), lit.iter().map(|p| p.1).max().unwrap_or(0));
         let (cx, cy) = ((min_x + max_x) / 2, (min_y + max_y) / 2);
-        assert!(cx.abs_diff(160) < 20 && cy.abs_diff(120) < 20, "centre {cx},{cy}");
+        assert!(cx.abs_diff(160) < 20 && cy.abs_diff(120) < 20, "center {cx},{cy}");
         assert_eq!(f.pixel(0, 0), [16, 16, 16, 255]);
         assert_ne!(frame_of("text:World", s, Tick::start()).bgra(), f.bgra());
     }

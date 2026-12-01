@@ -85,8 +85,8 @@ pub fn t_of(rows: &[u64], line: usize) -> Option<u64> {
 /// (or, before the first row, the first `n` after `t`).
 pub fn window(rows: &[u64], t: u64, n: usize) -> std::ops::Range<usize> {
     let next = rows.partition_point(|&r| r <= t);
-    let centre = next.saturating_sub(1);
-    centre.saturating_sub(n)..(centre + n + 1).min(rows.len())
+    let center = next.saturating_sub(1);
+    center.saturating_sub(n)..(center + n + 1).min(rows.len())
 }
 
 /// The first row strictly after `t`.

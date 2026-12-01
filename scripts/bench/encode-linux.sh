@@ -10,7 +10,7 @@
 # Each round, for each --max-size (0: the full frame) and each rate in --fps, runs the
 # linux_bench example for --seconds (10): an app drawer scrolling on a screen of each --size (a
 # phone's 1080x2400 and a tablet's 2560x1600), presented at 60 fps and encoded at the cap through the real encode loop, and
-# records: frames encoded per second, per-frame encode latency median and p95 (the colour
+# records: frames encoded per second, per-frame encode latency median and p95 (the color
 # conversion and scaling included), the conversion on its own, CPU of the process (% of a core),
 # the luma PSNR of the decoded stream against what the encoder was given, output kbit/s, and the
 # first and the median IDR's size. The screens are rendered before the run, so the generator's
@@ -92,7 +92,7 @@ rows = [
     ("encoded, fps", j["encoded_fps"]),
     ("encode latency p50, ms", j["encode_ms_p50"]),
     ("encode latency p95, ms", j["encode_ms_p95"]),
-    ("colour conversion and scaling p50, ms", j["convert_ms_p50"]),
+    ("color conversion and scaling p50, ms", j["convert_ms_p50"]),
     ("process CPU, % of a core", j["cpu_pct_of_a_core"]),
     ("luma PSNR, dB", j["luma_psnr_db"]),
     ("output, kbit/s", j["kbit_s"]),

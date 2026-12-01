@@ -499,7 +499,7 @@ impl Fold {
 }
 
 /// The settings the display tool's `parse` printed (SpringBoard's own parser's, as hex), or the
-/// error it printed (`unavailable: ...` and `invalid: ...` stay recognisable to callers).
+/// error it printed (`unavailable: ...` and `invalid: ...` stay recognizable to callers).
 pub fn parsed_settings(stdout: &str, stderr: &str) -> Result<String, String> {
     let line = last_line(stdout);
     match line.strip_prefix("settings ") {
@@ -831,7 +831,7 @@ pub fn logged_screen<'a>(before: Screen, lines: impl IntoIterator<Item = &'a str
     let mut moved = None;
     for line in lines.into_iter().filter(|l| l.contains("SpringBoard")) {
         posed |= angle_in(line).is_some();
-        // A transition SpringBoard cancelled (the hinge stopped short) names the primary screen too.
+        // A transition SpringBoard canceled (the hinge stopped short) names the primary screen too.
         if let Some((_, transition)) = line.split_once("COMPLETED:").or_else(|| line.split_once("CANCELLED:")) {
             if transition.contains(".inner:pri") {
                 moved = Some(Screen::Inner);
@@ -1264,8 +1264,8 @@ mod tests {
         ];
         assert_eq!(logged_angle(tent_sweep), Some(70.0));
         assert_eq!(logged_screen(Screen::Outer, tent_sweep), Some(Screen::Outer), "a transition still in flight isn't a move");
-        let cancelled = "14:47:55.496 Df SpringBoard[59554:1b92e9b5] [com.apple.SpringBoard:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed [device:Lr cover:Ll]";
-        assert_eq!(logged_screen(Screen::Inner, [cancelled]), Some(Screen::Outer));
+        let canceled = "14:47:55.496 Df SpringBoard[59554:1b92e9b5] [com.apple.SpringBoard:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed [device:Lr cover:Ll]";
+        assert_eq!(logged_screen(Screen::Inner, [canceled]), Some(Screen::Outer));
     }
 
     fn owned(lines: &[&str]) -> Vec<String> {
@@ -1324,8 +1324,8 @@ mod tests {
         let started =
             format!("{SB}:DisplayContentMode] transitioning  .cover:aux .inner:pri (interactive) ← noted swap | 21.8° (0.12 fold:0.10)");
         assert_eq!(request_state(&owned(&[&request, &started, &stall])), RequestState::Open, "the screen isn't decided until the cancel");
-        let cancelled = format!("{SB}:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed");
-        assert_eq!(request_state(&owned(&[&request, &started, &stall, &cancelled])), RequestState::Ended);
+        let canceled = format!("{SB}:DisplayContentMode] CANCELLED:     .cover:pri .inner:aux | 70.0° (0.39 fold:0.00): closed");
+        assert_eq!(request_state(&owned(&[&request, &started, &stall, &canceled])), RequestState::Ended);
         assert_eq!(request_state(&owned(&[&request])), RequestState::Open);
         let deferral = format!(
             "{SB}:DeviceOrientationUpdateDeferral] Updated device orientation (surfaceType: .inner currentPose: 177.0° (0.98 fold:1.00): openFlat)"

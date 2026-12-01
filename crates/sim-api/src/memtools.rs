@@ -806,7 +806,7 @@ mod tests {
         assert!(e.contains("malloc_stack_logging: true"), "{e}");
         let e = finish(Tool::Heap, 7, &output(3, "", "heap[9]: something broke\n"), false).expect_err("failed");
         assert_eq!(e, "heap failed on pid 7 (exit 3): something broke");
-        let e = finish(Tool::Vmmap, 7, &Output { code: None, ..Output::default() }, false).expect_err("signalled");
+        let e = finish(Tool::Vmmap, 7, &Output { code: None, ..Output::default() }, false).expect_err("signaled");
         assert_eq!(e, "vmmap failed on pid 7 (a signal): no output");
     }
 

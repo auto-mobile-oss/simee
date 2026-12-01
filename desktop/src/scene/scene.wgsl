@@ -16,9 +16,9 @@ struct Frame {
     uv_rect: vec4f,
     // x: the backdrop holds sRGB-encoded values; y: quarter turns the body is rolled by.
     flags: vec4f,
-    // rgb: the stage's colour (linear); a: how dark the contact shadow gets at its middle.
+    // rgb: the stage's color (linear); a: how dark the contact shadow gets at its middle.
     stage: vec4f,
-    // The body's footprint on the floor: centre x, centre z, half width, half depth (world, mm).
+    // The body's footprint on the floor: center x, center z, half width, half depth (world, mm).
     foot: vec4f,
     // The environment (#1378), as environment.wgsl lays it out; env[0].x is 0 with none.
     env: array<vec4f, 14>,
@@ -26,7 +26,7 @@ struct Frame {
 
 struct Draw {
     model: mat4x4f,
-    // rgb: linear base colour; a: 0 a lit surface, 1 the live screen, 2 the floor's shadow,
+    // rgb: linear base color; a: 0 a lit surface, 1 the live screen, 2 the floor's shadow,
     // 3 a camera lens (a lit surface whose UVs run 0..1 across the lens), 4 a light that shines,
     // 5 an instrument cluster's dials, 6 the sky seen through a windshield, 7 wood with a grain.
     base: vec4f,
@@ -208,7 +208,7 @@ fn gauges(uv: vec2f) -> vec3f {
     if (fr.flags.x > 0.5) { frame = decode(frame); }
 
     if (abs(dr.base.a - 2.0) < 0.5) {
-        // The floor: the stage's colour, darkened under the body. Seen from below there is none.
+        // The floor: the stage's color, darkened under the body. Seen from below there is none.
         let blur = max(dr.params.w, 1.0);
         let d = outside(v.world.xz - fr.foot.xy, fr.foot.zw) / blur;
         let fall = clamp(1.0 - d, 0.0, 1.0);
@@ -217,7 +217,7 @@ fn gauges(uv: vec2f) -> vec3f {
         return vec4f(fr.stage.rgb * (1.0 - a), 1.0);
     }
 
-    // A light that shines, and the sky beyond the windshield: their own colour, whatever lights them.
+    // A light that shines, and the sky beyond the windshield: their own color, whatever lights them.
     if (abs(dr.base.a - 4.0) < 0.5) { return vec4f(dr.base.rgb * 2.2, 1.0); }
     if (abs(dr.base.a - 6.0) < 0.5) { return vec4f(environment(v.uv), 1.0); }
 

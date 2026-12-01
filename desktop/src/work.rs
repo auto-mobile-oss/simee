@@ -49,7 +49,7 @@ pub struct Worker<T> {
     pending: Arc<AtomicUsize>,
     /// Of those, the read-only queries ([`Worker::query`]): what input needn't wait behind.
     queries: Arc<AtomicUsize>,
-    cancelled: Arc<AtomicBool>,
+    canceled: Arc<AtomicBool>,
     outbox: Outbox,
 }
 
@@ -66,8 +66,8 @@ impl<T: Send + 'static> Worker<T> {
     pub fn start(name: &str, owned: T, outbox: Outbox) -> Worker<T> {
         let (tx, rx) = mpsc::channel::<Job<T>>();
         let pending = Arc::new(AtomicUsize::new(0));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let (left, stop, posts) = (pending.clone(), cancelled.clone(), outbox.clone());
+        let canceled = Arc::new(AtomicBool::new(false));
+        let (left, stop, posts) = (pending.clone(), canceled.clone(), outbox.clone());
         let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
             for job in rx {
                 let outcome = (!stop.load(Ordering::Acquire)).then(|| job(&owned));
@@ -79,7 +79,7 @@ impl<T: Send + 'static> Worker<T> {
                 left.fetch_sub(1, Ordering::AcqRel);
             }
         });
-        Worker { jobs: spawned.is_ok().then_some(tx), pending, queries: Arc::default(), cancelled, outbox }
+        Worker { jobs: spawned.is_ok().then_some(tx), pending, queries: Arc::default(), canceled, outbox }
     }
 
     /// Queues `job` behind the ones already queued; `false` (and the job dropped, which the
@@ -125,7 +125,7 @@ impl<T: Send + 'static> Worker<T> {
 
 impl<T> Drop for Worker<T> {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.canceled.store(true, Ordering::Release);
     }
 }
 

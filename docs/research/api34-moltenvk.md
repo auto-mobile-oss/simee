@@ -117,7 +117,7 @@ is `emu_gfxstream::gpu_icd`, and `host_gpu_icd` in `apps/emu/src/instance.rs` fe
 
 Whatever the environment said, gfxstream then gets the driver emu chose:
 `configure_environment` always sets `ANDROID_EMU_VK_ICD`, `VK_DRIVER_FILES` and
-`VK_ICD_FILENAMES` to it, and prints `ANDROID_EMU_VK_ICD=<name> honoured` or `... overridden`
+`VK_ICD_FILENAMES` to it, and prints `ANDROID_EMU_VK_ICD=<name> honored` or `... overridden`
 when the user had set one. So `=kosmickrisp` on a host where KosmicKrisp failed its probe, or a
 software or unknown name under `-gpu host`, no longer reaches gfxstream (software Vulkan is
 `-gpu lavapipe` or `-gpu swiftshader`). Every other variable (`ANGLE_DEFAULT_PLATFORM`,
@@ -175,9 +175,9 @@ The post-merge device check of #476 on main (`5736695`, M3 Max, macOS 26.6.2) ra
 | Check | API 34, KosmicKrisp | API 34, `=moltenvk` | API 35, KosmicKrisp | API 36, MoltenVK |
 | --- | --- | --- | --- | --- |
 | Boot log | `host Vulkan is KosmicKrisp`, `Graphics Adapter Vendor KosmicKrisp`, renderer init 479 ms, 0 `mvk-error`, no `kk_`/`mesa`/`VK_ERROR` | `[mvk-error] ... Render pipeline compile failed` (#412) | as intended | 0 `mvk-error`, 33 s fresh boot |
-| Home screen, guest `screencap` | 1 colour, all white (3 of 3, two boots) | 212 colours | 29,240 colours | 28,885 colours |
-| Home screen, `simee screenshot` | 1 colour, all black | drawn | drawn | drawn |
-| Gboard up (`mInputShown=true`) | 1 colour, all white | not measured | 145 colours, dominant share 0.52 | not measured |
+| Home screen, guest `screencap` | 1 color, all white (3 of 3, two boots) | 212 colors | 29,240 colors | 28,885 colors |
+| Home screen, `simee screenshot` | 1 color, all black | drawn | drawn | drawn |
+| Gboard up (`mInputShown=true`) | 1 color, all white | not measured | 145 colors, dominant share 0.52 | not measured |
 | #351 bench, 60 taps | 60 missed, 0 changed frames; guest kernel event to present median 25.07 ms, p99 81.61 ms | `no-boot` (second arm) | 60 of 60 seen, median 31.65 ms | not run |
 
 `sys.boot_completed` came at 56 s (155 s on the very first boot). So on KosmicKrisp the API 34
@@ -222,7 +222,7 @@ the guest GLES path is in doubt, a `screencap` of a single app that draws with p
 
 After #495, steps 1 to 4 apply to API 35 only. On API 34, expect `Graphics Adapter Vendor`
 MoltenVK, no `host Vulkan is KosmicKrisp` line, the #412 `mvk-error` lines, and a home screen
-drawn (about 200 colours or more, against 1 on KosmicKrisp). Step 7's TV 34 now expects MoltenVK,
+drawn (about 200 colors or more, against 1 on KosmicKrisp). Step 7's TV 34 now expects MoltenVK,
 and step 9 on API 34 prints `gfxstream gets moltenvk`.
 
 
@@ -240,14 +240,14 @@ On an API 34 `google_apis` arm64 phone (1080x2400@420), and then the same on API
    which reproduces #412.
 4. Gboard: `adb shell am start -a com.android.settings.action.SETTINGS_SEARCH`, then
    `adb shell dumpsys input_method | grep mInputShown=true`, then `adb exec-out screencap -p`.
-   Expect keys drawn: the dominant colour of the keyboard region is under 1.0, scored the way
+   Expect keys drawn: the dominant color of the keyboard region is under 1.0, scored the way
    `renderers.sh` scores it.
 5. An API 36 phone: no `host Vulkan is KosmicKrisp` line, `Graphics Adapter Vendor MoltenVK`,
    0 `mvk-error`, warm boot within its 3.7 to 4.1 s.
 6. Note API 34's warm boot time and renderer init (`renderer initialized in`) against MoltenVK's.
 7. A Google TV 34 AVD (`system-images/android-34/android-tv/arm64-v8a`): as steps 1 and 2 (the
    `host Vulkan is KosmicKrisp` line, 0 `mvk-error`), and the home screen drawn
-   (`adb exec-out screencap -p`, more than one colour).
+   (`adb exec-out screencap -p`, more than one color).
 8. A Wear OS 36 AVD (`system-images/android-36/android-wear-signed/arm64-v8a`): as step 5 (no
    KosmicKrisp line, MoltenVK). Note whether its UI draws and its `mvk-error` count: if it
    freezes like #412, it is a candidate for KosmicKrisp in a follow-up.

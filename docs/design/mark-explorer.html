@@ -170,7 +170,7 @@ section { display: flex; flex-direction: column; gap: 22px; scroll-margin-top: 2
     <div class="hero-text">
       <span class="eyebrow">simee · identity study</span>
       <h1>A cut emerald, two pyramids tall</h1>
-      <p class="lede">The mark is a bipyramid: a short crown on a longer pavilion, meeting at a ten-sided girdle, with a second, twisted ring of facets on each pyramid. It stands one and a half times taller than it is wide. In the app it is the activity indicator, and every state below is motion or colour. It has no face and never gets one.</p>
+      <p class="lede">The mark is a bipyramid: a short crown on a longer pavilion, meeting at a ten-sided girdle, with a second, twisted ring of facets on each pyramid. It stands one and a half times taller than it is wide. In the app it is the activity indicator, and every state below is motion or color. It has no face and never gets one.</p>
       <dl class="spec" id="heroSpec"></dl>
       <p class="muted" style="font-size:13px">Crown, girdle, pavilion and culet are the cutter's names for the top, the widest ring, the bottom and the tip. The workbench uses the same terms.</p>
     </div>
@@ -199,7 +199,7 @@ section { display: flex; flex-direction: column; gap: 22px; scroll-margin-top: 2
     <div class="sec-head"><div>
       <span class="eyebrow">02 · Motion states</span>
       <h2>What the stone does while simee works</h2>
-      <p class="muted">Each state maps to something simee is doing. Speed, colour, position and roll carry the meaning; the shape never changes. With reduced motion turned on, these start paused.</p>
+      <p class="muted">Each state maps to something simee is doing. Speed, color, position and roll carry the meaning; the shape never changes. With reduced motion turned on, these start paused.</p>
     </div></div>
     <div class="states" id="stateGrid"></div>
   </section>
@@ -256,7 +256,7 @@ section { display: flex; flex-direction: column; gap: 22px; scroll-margin-top: 2
       <div class="use w2"><span class="cap">App icon · light</span><div class="sizes" id="lightSizes"></div><p class="note">For the MCP App view and docs.</p></div>
       <div class="use w3"><span class="cap">Menu bar template</span>
         <div class="strip a" id="monoA"></div><div class="strip b" id="monoB"></div>
-        <p class="note">One colour. Facets differ only in opacity (100, 70 and 45%), which macOS template images keep. At 16 px the ridge and two or three facets survive.</p></div>
+        <p class="note">One color. Facets differ only in opacity (100, 70 and 45%), which macOS template images keep. At 16 px the ridge and two or three facets survive.</p></div>
       <div class="use w3"><span class="cap">Favicon · flat tones</span><div class="sizes" id="favSizes"></div><p class="note">Four flat tones, fully opaque.</p></div>
       <div class="use w3"><span class="cap">Device list</span><div class="devlist" id="devList"></div></div>
       <div class="use w3"><span class="cap">Buttons and lockups</span>
@@ -300,7 +300,7 @@ const PITCH = 0.22;
 
 const DEFAULTS = { n: 7, crown: 0.55, pav: 0.95, r: 0.5, band: 0, twist: 0, table: 0, culet: 0, crownRing: 0, crownTwist: 0, pavRing: 0, pavTwist: 0, star: 0, bulge: 1.07 };
 
-/* ---- geometry: rings from top to bottom, faces between neighbouring rings ---- */
+/* ---- geometry: rings from top to bottom, faces between neighboring rings ---- */
 function buildGem(params) {
   const p = Object.assign({}, DEFAULTS, params);
   const n = Math.max(3, Math.round(p.n)), step = TAU / n, R = p.r;
@@ -454,7 +454,7 @@ class GemView {
           const ec = tone2 && tT > 0 ? mix(ramp(tone, 0.97), ramp(tone2, 0.97), tT) : ramp(tone, 0.97);
           el.setAttribute('stroke', css(mix(ec, col, 0.3))); el.setAttribute('stroke-width', c.edgeW); el.setAttribute('stroke-opacity', 0.55);
         } else {
-          // Stroke each facet in its own colour so neighbouring facets meet without an anti-aliasing seam.
+          // Stroke each facet in its own color so neighboring facets meet without an anti-aliasing seam.
           el.setAttribute('stroke', css(col)); el.setAttribute('stroke-width', c.seamW); el.setAttribute('stroke-opacity', c.glass);
         }
       } else {
@@ -482,7 +482,7 @@ const STATES = [
   ['wiggle', 'Needs you', 'A permission dialog is up', 'A short roll back and forth.'],
   ['warn', 'Warning', 'Slow frame pacing, low disk', 'Citrine, a slow turn, a soft pulse.'],
   ['error', 'Error', 'A command failed', 'Ruby, and a hard shake that dies out.'],
-  ['offline', 'Offline', 'Device shut down', 'Smoke grey and still.'],
+  ['offline', 'Offline', 'Device shut down', 'Smoke gray and still.'],
   ['orient', 'Rotate', 'Orientation change', 'Rolls 90° per change, like the device.'],
   ['platform', 'Platform', 'Switching between Android and iOS', 'Emerald for Android, sapphire for iOS.'],
 ];

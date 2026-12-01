@@ -161,7 +161,7 @@ pub(crate) fn har(key: &str, device: &str, p: &Value, missing: &str) -> Result<V
     let (flows, stats) = with_proxies(|m| m.get(key).map(|px| px.export(opts.bodies))).ok_or_else(|| missing.to_owned())?;
     let har = sim_netshape::har::build(&flows, &stats, device, env!("CARGO_PKG_VERSION"), opts);
     // The bodies are held once more by the proxy's export and by the HAR: free the export, and
-    // serialise into the file instead of a third copy in memory.
+    // serialize into the file instead of a third copy in memory.
     drop(flows);
     let bytes = write_owner_only(std::path::Path::new(path), &har)?;
     let s = &har.log.simee;
@@ -389,7 +389,7 @@ fn mocks_path(key: &str) -> Result<PathBuf, String> {
 
 /// Writes `data` to `path` through a new file only its owner can read (0600), renamed into place:
 /// a file already at `path` is replaced, never written through with its own (wider) mode, and
-/// a reader never sees half a file. `value` is serialised straight into the file; the result is
+/// a reader never sees half a file. `value` is serialized straight into the file; the result is
 /// the file's size. Windows has no creation modes ([`sim_core::hostfs`]): there the file has the
 /// access its directory gives new files.
 pub(crate) fn write_owner_only(path: &std::path::Path, value: &impl serde::Serialize) -> Result<u64, String> {

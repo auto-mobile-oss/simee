@@ -1,11 +1,11 @@
 //! What a long call tells its caller while it runs, and how it hears that the caller gave up
 //! (#297). A front end (the MCP server) puts [`CallHooks`] on the thread that makes a call; the
 //! call reports its steps through them ([`call_step`]: devices booted of a `boot_many`, the phases
-//! of an `install`) and its waits ([`call_progress`]), and asks [`call_cancelled`] at its safe
+//! of an `install`) and its waits ([`call_progress`]), and asks [`call_canceled`] at its safe
 //! points. [`interruptible`] runs a backend call on a thread of its own, so a call that can't look
 //! at the flag itself (a boot in flight) is let go of at once, and undoes what it finishes after.
 //! Without hooks (the CLI, the socket API) a call runs as it always has, until the process shuts
-//! down: then [`call_cancelled`] is true for every call.
+//! down: then [`call_canceled`] is true for every call.
 
 use std::cell::RefCell;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -27,7 +27,7 @@ pub struct Progress {
 /// What the caller of a call on this thread hands it: a cancel flag the call polls at its safe
 /// points, and where it says how far it is (MCP's progress and task status).
 pub struct CallHooks {
-    pub cancelled: Box<dyn Fn() -> bool>,
+    pub canceled: Box<dyn Fn() -> bool>,
     pub progress: Box<dyn Fn(&Progress)>,
 }
 
@@ -52,10 +52,10 @@ pub(crate) fn has_call_hooks() -> bool {
     HOOKS.with(|h| h.borrow().is_some())
 }
 
-/// Whether the caller of the call on this thread cancelled it, or the process is shutting down
+/// Whether the caller of the call on this thread canceled it, or the process is shutting down
 /// (a SIGINT or SIGTERM, [`crate::shutdown`]): every call in flight stops at its next safe point.
-pub fn call_cancelled() -> bool {
-    crate::shutdown::shutting_down() || HOOKS.with(|h| h.borrow().as_ref().is_some_and(|h| (h.cancelled)()))
+pub fn call_canceled() -> bool {
+    crate::shutdown::shutting_down() || HOOKS.with(|h| h.borrow().as_ref().is_some_and(|h| (h.canceled)()))
 }
 
 fn report(p: &Progress) {
@@ -85,7 +85,7 @@ pub(crate) trait BootHook: Sync {
     fn start(&self, i: usize) -> Result<(), String>;
     /// Asked just before the backend boots device `i`, which is off at that instant (iOS: shut
     /// down; Android: no emulator runs it): `Ok` and the call has started it, so it is the call's
-    /// to shut down if cancelled; `Err(why)` boots it not (`why` is its error). Never asked for a
+    /// to shut down if canceled; `Err(why)` boots it not (`why` is its error). Never asked for a
     /// device that was booted or booting when its turn came: the call only waits on that one.
     fn launching(&self, i: usize) -> Result<(), String>;
     /// Device `i` finished, booted or not: its entry in `boot_many`'s `devices`.
@@ -154,7 +154,7 @@ impl<T> Handoff<T> {
         (Handoff { gone: Mutex::new(false), tx }, rx)
     }
 
-    /// Hands `result` to the caller; `Some(result)` back when the caller has gone (cancelled), for
+    /// Hands `result` to the caller; `Some(result)` back when the caller has gone (canceled), for
     /// the job to undo. Sent under the lock the caller takes to leave, so it is one or the other.
     pub(crate) fn give(&self, result: T) -> Option<T> {
         let gone = lock(&self.gone);
@@ -209,7 +209,7 @@ pub(crate) fn interruptible_watching<T: Send + 'static>(
             Ok(result) => return Ok(Some(result)),
             // This thread's handoff holds a sender too, so the end is the thread's, not the channel's.
             Err(RecvTimeoutError::Timeout) if thread.is_finished() => return rx.try_recv().map(Some).map_err(|_| ended()),
-            Err(RecvTimeoutError::Timeout) if call_cancelled() => return Ok(handoff.leave(&rx)),
+            Err(RecvTimeoutError::Timeout) if call_canceled() => return Ok(handoff.leave(&rx)),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(ended()),
         }
@@ -227,14 +227,14 @@ mod tests {
     /// Hooks whose cancel flag is `flag`, recording every step in `heard`.
     fn hooks(flag: &Arc<AtomicBool>, heard: &Arc<Mutex<Vec<Progress>>>) -> CallHooks {
         let (flag, heard) = (flag.clone(), heard.clone());
-        CallHooks { cancelled: Box::new(move || flag.load(Ordering::Relaxed)), progress: Box::new(move |p| lock(&heard).push(p.clone())) }
+        CallHooks { canceled: Box::new(move || flag.load(Ordering::Relaxed)), progress: Box::new(move |p| lock(&heard).push(p.clone())) }
     }
 
     #[test]
     fn steps_and_notes_reach_the_hooks_of_their_thread_only() {
         let (flag, heard) = (Arc::new(AtomicBool::new(false)), Arc::default());
         call_step("booting", 0, 2, "not heard: no hooks");
-        assert!(!has_call_hooks() && !call_cancelled());
+        assert!(!has_call_hooks() && !call_canceled());
         with_call_hooks(hooks(&flag, &heard), || {
             assert!(has_call_hooks());
             call_step("booting", 1, 2, "a booted");
@@ -268,7 +268,7 @@ mod tests {
             })
         });
         assert_eq!(got, Ok(Some(7)));
-        // Cancelled while the job runs: let go of within the watch interval, and the job, finishing
+        // Canceled while the job runs: let go of within the watch interval, and the job, finishing
         // later, gets its result back to undo.
         let (release, wait) = channel::<()>();
         let (undone_tx, undone) = channel::<u32>();

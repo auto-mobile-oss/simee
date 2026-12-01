@@ -1,7 +1,7 @@
 //! Which devices the window lists and selects: the whole host by default, or only what an
 //! automated run names (#554), so a smoke lane, a farm or a test never lists, auto-selects or
 //! boots the owner's devices. `SIMEE_SET` limits iOS to one CoreSimulator device set (as the API's
-//! `set` does; `SIMEE_IOS_DEVICE_SET`, which the API honours, is the fallback). Android is limited
+//! `set` does; `SIMEE_IOS_DEVICE_SET`, which the API honors, is the fallback). Android is limited
 //! by AVD name (#659): `SIMEE_ANDROID_AVDS` names the AVDs, running or not, and
 //! `SIMEE_ANDROID_SERIALS` names adb serials, whose AVDs the window lists from the first scan that
 //! sees them running on one and keeps through shutdown, restart (on any port) and boot. A custom

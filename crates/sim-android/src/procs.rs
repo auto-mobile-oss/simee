@@ -65,7 +65,7 @@ const PID_MARK: &str = "simee-exec-pid:";
 /// of clock ticks; `ps`'s date where there is no /proc).
 const PID_LINE_MAX: usize = 96;
 
-/// Processes the device can't run without, by `ps` name: signalling one reboots the framework or
+/// Processes the device can't run without, by `ps` name: signaling one reboots the framework or
 /// the guest (init restarts zygote, and the framework with it, when one of them dies; a `critical`
 /// one that dies again reboots the device), or cuts simee off from it (adbd).
 const ESSENTIAL: &[&str] = &[
@@ -483,7 +483,7 @@ garbage line
                 assert_eq!(err, format!("pid {pid} is {name}, which the device can't run without; pass force to signal it anyway"));
             }
         }
-        assert!(f.calls.calls().iter().all(|c| c.starts_with("shell ps ")), "nothing was signalled: {:?}", f.calls.calls());
+        assert!(f.calls.calls().iter().all(|c| c.starts_with("shell ps ")), "nothing was signaled: {:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
     }
 
@@ -636,7 +636,7 @@ garbage line
         let out = f.adb.exec("sh", &strings(&["-c", "printf %1003s x >&2"]), &[], limits).expect("exec");
         assert_eq!(out.stderr.len(), 1000);
         assert!(out.truncated, "3 bytes past the cap were dropped silently");
-        // The program had exited by itself: its status stands, and nothing is signalled.
+        // The program had exited by itself: its status stands, and nothing is signaled.
         assert_eq!(out.exit_code, Some(0));
         assert_eq!(f.calls.calls().len(), 1, "{:?}", f.calls.calls());
         std::fs::remove_dir_all(&f.root).ok();
@@ -667,7 +667,7 @@ garbage line
         assert!(!start.is_empty(), "no start time for {pid}");
         // The program exited and another process now has its pid: a later start time.
         f.adb.run(&["shell", &stop_line(pid, "1")], Duration::from_secs(5)).expect("stop");
-        assert!(other.try_wait().expect("try_wait").is_none(), "a process reusing the pid was signalled");
+        assert!(other.try_wait().expect("try_wait").is_none(), "a process reusing the pid was signaled");
         f.adb.run(&["shell", &stop_line(pid, &start)], Duration::from_secs(5)).expect("stop");
         let killed = gone(pid);
         let status = other.wait().expect("wait");

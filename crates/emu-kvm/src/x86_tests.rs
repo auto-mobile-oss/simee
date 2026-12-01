@@ -87,7 +87,7 @@ fn ioeventfd_stores_never_leave_the_kernel_and_other_values_still_exit() {
     let (vm, mut vcpu, _ram) = vm_with(&doorbell_loop(N));
     let bell = vm.ioeventfd(DOORBELL, Some(1)).expect("ioeventfd");
     assert_eq!(run_to_halt(&mut vcpu), 0, "no store reached userspace");
-    assert!(bell.drain(), "signalled");
+    assert!(bell.drain(), "signaled");
     assert!(!bell.drain(), "drained in one read (an eventfd counts)");
 }
 

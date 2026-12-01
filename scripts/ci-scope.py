@@ -349,7 +349,7 @@ def scan_rust(path, text=None):
         elif MOD_DECL.match(text, item):
             continue  # a gated child module: the module walk handles it
         elif USE_DECL.match(text, item):
-            continue  # a gated import changes no behaviour by itself
+            continue  # a gated import changes no behavior by itself
         else:
             uses.append((line(start), "item", parse_cfg(body)))
     for m in re.finditer(r"\bcfg!\s*\(", text):
@@ -640,7 +640,7 @@ def read_list():
 def macos_crates(crates):
     """{crate: reasons} for every crate the macOS job tests: those with macOS-specific code of
     their own, and those that build on macOS and depend (normal or dev, directly or through
-    another such crate) on one: a dependency's macOS behaviour reaches them at run time without a
+    another such crate) on one: a dependency's macOS behavior reaches them at run time without a
     cfg of theirs (simee's socket paths, sim-mcp through sim-api)."""
     derived = {n: macos_reasons(c) for n, c in crates.items()}
     derived = {n: r for n, r in derived.items() if r}

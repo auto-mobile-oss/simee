@@ -263,7 +263,7 @@ impl Gap {
             (Gap::App, Source::Proxy) => "The proxy sees connections, not the process that opened them",
             (Gap::App, Source::Socket) => "No process owns this socket that simee could read (another user's, without root)",
             (Gap::Path | Gap::Status, Source::Proxy) => {
-                "Not decrypted: turn on Inspect HTTPS in the Network pane (a pinned host stays tunnelled), so there's no path or status"
+                "Not decrypted: turn on Inspect HTTPS in the Network pane (a pinned host stays tunneled), so there's no path or status"
             }
             (Gap::Path | Gap::Status, Source::Socket) => "A socket, not a request: requests show with Inspect HTTPS on (the Network pane)",
             (Gap::Size, Source::Socket) => {
@@ -542,7 +542,7 @@ impl Stream {
                 other => (Outcome::Failed, Some(other.strip_prefix("failed: ").unwrap_or(other).to_owned())),
             };
             if f.inspect.as_deref() == Some("pinned") && error.is_none() {
-                error = Some(format!("pinned: {}", f.inspect_note.as_deref().unwrap_or("tunnelled undecrypted")));
+                error = Some(format!("pinned: {}", f.inspect_note.as_deref().unwrap_or("tunneled undecrypted")));
             }
             // A decrypted request's sizes are its bodies' (as AutoMobile's), else the bytes moved.
             let (sent, received) = match (f.request_body_size, f.response_body_size) {
@@ -951,7 +951,7 @@ fn red() -> Color {
     tok::accent(2, true)
 }
 
-/// The colour of a row's outcome: an HTTP status by its class (2xx green, 3xx yellow, 4xx and
+/// The color of a row's outcome: an HTTP status by its class (2xx green, 3xx yellow, 4xx and
 /// 5xx red, 0 red), else by how it ended.
 pub fn outcome_color(r: &Request, t: Theme) -> Color {
     match (r.status, r.outcome) {
@@ -2037,7 +2037,7 @@ mod tests {
         assert_eq!((feed.protocol.as_str(), feed.url()), ("h2", "https://api.example.com/v1/feed?page=2".to_owned()));
         assert_eq!(feed.response_headers[0], ("content-type".to_owned(), "application/json".to_owned()));
         assert_eq!(feed.bodies, Bodies::Unloaded);
-        // A failed 422 is coloured as one.
+        // A failed 422 is colored as one.
         let events = st.rows.iter().find(|r| r.method == "POST").expect("post");
         assert_eq!(outcome_color(events, tok::theme(true)), red());
         // Pinned: the error says so.
@@ -2842,7 +2842,7 @@ mod tests {
     }
 
     #[test]
-    fn status_colours_by_outcome() {
+    fn status_colors_by_outcome() {
         let t = tok::theme(true);
         let mut st = Stream::default();
         demo(&mut st, false);

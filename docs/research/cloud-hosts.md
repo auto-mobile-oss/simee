@@ -88,7 +88,7 @@ The guest was a 720x1280 phone, API 36 `default` x86_64, 4 vCPUs and 1536 MB, bo
 
 - **Steal says nothing.** It was 0.01% throughout, yet the warm boot took 289 to 718 s and the cold
   boot 907 to 1178 s. A Firecracker guest sees none of the contention on the machine below it, so
-  steal can show a noisy neighbour and cannot rule one out. The spread is real and its cause is
+  steal can show a noisy neighbor and cannot rule one out. The spread is real and its cause is
   not measured.
 - **Builds vary by 26% in wall time and 28% in CPU time** (38.4 to 48.5 s wall, 138.7 to 177.1 s
   CPU). CPU time is the figure that load inside the VM doesn't inflate, so the CPU itself ran at

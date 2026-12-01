@@ -60,8 +60,8 @@ each row's source note says so. No row carries a logo or a vendor asset.
 | Part | Drawn as |
 | --- | --- |
 | Front | One sheet of cover glass over the screen and the black border round it, flat on a phone and curving down to the band on a watch |
-| Band | Anodized aluminium, polished metal or brushed titanium, per row, with its edges rounded over |
-| Back | Glossy glass, matte glass, aluminium or ceramic, per row, in a colour close to one the maker sells |
+| Band | Anodized aluminum, polished metal or brushed titanium, per row, with its edges rounded over |
+| Back | Glossy glass, matte glass, aluminum or ceramic, per row, in a color close to one the maker sells |
 | Keys | Pills of the band's metal standing 0.35 to 0.4 mm proud of a dark recess cut where the band's outline is; the iPhone's Camera Control lies flush |
 | Cameras | The Pixel's bar under one cover glass, the iPhone 17 Pro's plateau, the islands and pills of the others, each with its lenses, flash and sensor windows; the Dynamic Island and a Pixel's punch hole on the screen |
 | Watch | Crown on a recessed collar, side button, back crystal, lugs and a band that drapes behind the case; the Ultra's flat crystal, crown guard and Action button |
@@ -73,7 +73,7 @@ floor. Every surface mirrors that studio by its roughness and Fresnel term, and 
 gathers it diffusely; highlights roll off instead of clipping. The body stands on a floor that
 shows only its contact shadow. Shading is in linear light into an sRGB target.
 
-The screen's pixels are never lit: the shader writes the device's own colour and adds what the
+The screen's pixels are never lit: the shader writes the device's own color and adds what the
 cover glass mirrors, at 45% of what the black border beside it shows and never more than 9% of
 full white. Face on (⌘0) that reflection is off, so the screen is the flat view's, pixel for
 pixel.
@@ -89,7 +89,7 @@ You move the camera with the pointer (#155):
 | Input | Does |
 |---|---|
 | Drag beside the device (anywhere the pointer is an open hand) | Orbit: the body turns with the pointer; the tilt stops 80° above or below |
-| ⇧-drag, or a two-finger trackpad drag | Pan: the body follows the fingers, up to half the stage off centre |
+| ⇧-drag, or a two-finger trackpad drag | Pan: the body follows the fingers, up to half the stage off center |
 | Mouse wheel, ⌘-scroll, or pinch | Zoom, up to 4x in or out, though never so close that the camera enters the body |
 | Two-finger trackpad rotation | Spins the device with the fingers (from the front or from behind), settling on the nearest quarter turn |
 | ⌘0, or the toolbar's Face on | Face on: the screen at 1:1, exactly where the flat view draws it, with the device turned back upright and to the front |
@@ -243,7 +243,7 @@ selected goes to the device it was meant for. The device's own fold changes swee
 hinge from where it is: an Android foldable's angle is asked for once a second while the 3D view
 shows it in the focused window, and every half second after an angle went out until two answers
 agree, never otherwise (the asks don't hold back typing); an iPhone Duo's screen in use says
-which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, colour
+which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, color
 pick and pop-out read the Duo's inner screen upright too. Scenes `duo`, `duo-half`, `duo-17` and
 `foldable-half` show it headless. The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
 keeps the keyboard on the device. Turning the 3D view off frees its render targets and the
@@ -405,13 +405,13 @@ quality levels, and measure it against the budget before it merges.
 The window is seamless, as Claude desktop is (`desktop/src/panes.rs`, #607). There is no title
 bar across it: the device list on the left, the stage in the middle and the panel on the right
 each run from the window's top edge to its bottom. On macOS the content fills the window under a
-transparent titlebar, and the traffic lights sit centred in a 40-point top area that every column
+transparent titlebar, and the traffic lights sit centered in a 40-point top area that every column
 has. The columns are told apart by their tone (the panes a step lighter than the stage in the
 dark theme) and a hairline on each pane's inner edge, never by a horizontal line.
 
 The stage's toolbar (the device's name and its actions menu, Boot, the device's buttons, the 3D
 cube) floats in the stage's top area on the stage's own background, with no border under it, and
-the device is centred in the space below it, so the toolbar never covers it. Device buttons that
+the device is centered in the space below it, so the toolbar never covers it. Device buttons that
 don't fit go into a … menu at the toolbar's end. The 3D toggle always stays.
 
 The empty parts of every column's top area move the window, and a double-click there zooms it as
@@ -504,7 +504,7 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
   in the tooltip) and an unlink button. Each camera links on its own on both platforms (#691);
   under an AVD's cameras a note says an unlinked one is the AVD's own.
 - **Sources:** the host's cameras (virtual ones, such as OBS Virtual Camera, badged) and the
-  synthetic kinds that need no argument (test card, QR code, text, solid colour), as thumbnails.
+  synthetic kinds that need no argument (test card, QR code, text, solid color), as thumbnails.
   A source's caption links it to the camera the "Link to" switch names (Back, Front or Both); the
   caption also says which cameras of this device use it. A listing that fails shows its error
   with Retry.
@@ -519,7 +519,7 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
   change of rate subscribes before it lets go, so a webcam stays open across it. **Capture runs
   only while the pane is visible:** on every poll of a window, with or without a device, the
   previews run only if the Camera is the pane on screen, the window is visible (not hidden or
-  minimised) and a device is running on its stage; another pane, a closed sidebar, a hidden window or no
+  minimized) and a device is running on its stage; another pane, a closed sidebar, a hidden window or no
   device releases every camera, so a webcam's light is
   on only while it is being looked at. A pop-out has its own pane, model and captures.
 - **Permission:** the previews use the app's own camera permission, which is also what the API's
@@ -556,7 +556,7 @@ Its rows and columns follow AutoMobile's desktop network table:
   narrower pane (the sidebar's 440-point default) each row takes two lines: Status, Method, Host
   and Path, then Time, Size, Duration and App; Category is the tabs' and Error the row's tooltip
   (#803). The table scrolls sideways when even that doesn't fit, its header stays on top, and
-  the status is coloured by outcome: green for 2xx or a request that went through, yellow for
+  the status is colored by outcome: green for 2xx or a request that went through, yellow for
   3xx, red for 4xx, 5xx, 0, a refusal or a failure.
 - **Around it:** a search over host, app, method, status and error; category tabs with counts
   (All, HTTP, HTTPS, SOCKS, DNS, TCP, UDP), marked while a category has rows you haven't looked
@@ -861,7 +861,7 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 
 | Variable | Effect |
 | --- | --- |
-| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honour, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
+| `SIMEE_SET=<dir>` | Lists only the iOS simulators in that CoreSimulator device set, as the API's `set` does. It must be an absolute path to an existing set. `SIMEE_IOS_DEVICE_SET`, which the API and CLI honor, is the fallback. At startup the desktop makes it the API's default set (`sim_api::use_device_set`), so boots, connections, edge touches, the debug pane, CarPlay and the socket it serves all use it. An empty `SIMEE_SET` is an error, not the default set. |
 | `SIMEE_ANDROID_SERIALS=a,b` | Lists only the AVDs running on those adb serials (`emulator-5700,emulator-5702`), and keeps listing each one after the first scan that sees it on one: through a shutdown, a restart on another port (Restart, `SIMEE_EMU_PORTS`) and the next boot (#659). An AVD it hasn't seen running on a listed serial since the window started isn't listed; set it empty to list no Android device. |
 | `SIMEE_ANDROID_AVDS=a,b` | Lists the AVDs with those names, running or shut down (#659): a lane's window can show its AVD before the first boot. With `SIMEE_ANDROID_SERIALS` too, an AVD is listed when either keeps it. |
 | `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
@@ -1015,7 +1015,7 @@ that changes nothing shown draws no frame. Whether it is on persists in the sett
 ⌘⌥F or View > Frame Rate (checked while on) shows a small translucent readout over the stage's
 top-left corner (`desktop/src/hud.rs`, #667): the frames the device presented in the last second
 (`60 fps`, or `idle` for a still screen, never `0 fps` in red), and on its second line the long
-frames over the last 5 s (`jank 2`) coloured green at none, amber at one or more, red at five or
+frames over the last 5 s (`jank 2`) colored green at none, amber at one or more, red at five or
 more (the thresholds the frame monitor and #670's budgets share), with `view 60`, the frames this
 window took for the device in the last second, so a slow device is told apart from a slow window.
 It is the one thing on the canvas besides the device: every data view is in the panel or the
@@ -1051,7 +1051,7 @@ the default button when offered, otherwise Cancel. "Why? See Resources" turns on
 [resource mode](#resource-mode) beside the sheet, with the host's verdict now. "Don't ask
 again for Android phone devices this session" skips the check for that platform and form
 factor on the next boots, until the window quits; it is remembered only when the sheet boots,
-not when it is cancelled. A check never blocks silently: one that fails or can't start boots
+not when it is canceled. A check never blocks silently: one that fails or can't start boots
 anyway and says so in the status bar. While the check runs, the status line says "Checking
 whether the host can take X…". The window boots one device at a time (the toolbar's
 Boot), so Boot N shows only for a request of several devices; it creates and clones no devices

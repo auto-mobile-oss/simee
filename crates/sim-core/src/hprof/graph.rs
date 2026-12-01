@@ -441,7 +441,7 @@ fn find(ids: &[u64], id: u64) -> Option<Node> {
     ids.binary_search(&id).ok().map(|i| i as Node + 1)
 }
 
-/// A graph in compressed rows: node `v`'s neighbours are `to[at[v]..at[v + 1]]`.
+/// A graph in compressed rows: node `v`'s neighbors are `to[at[v]..at[v + 1]]`.
 struct Csr {
     at: Vec<u32>,
     to: Vec<Node>,

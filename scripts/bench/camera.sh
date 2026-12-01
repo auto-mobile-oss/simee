@@ -23,7 +23,7 @@
 #               (capture, hub and HAL work in one process) and frames per second, --secs per arm.
 #   --android SERIAL  an emu device that is already booted, with its back camera linked at boot
 #               (the guest reads the camera list once): its back camera is relinked to a feed this
-#               run serves (flat colours numbering each frame, a centre box and its surround, which
+#               run serves (flat colors numbering each frame, a center box and its surround, which
 #               survive the guest's scaling, rotation, mirroring and YUV conversion, and number 3782
 #               frames before one repeats), the default camera app is opened, and --shots (30)
 #               screenshots (`adb exec-out screencap`) are matched to the frames sent: latency from

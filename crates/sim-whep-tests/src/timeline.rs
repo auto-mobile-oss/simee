@@ -1,5 +1,5 @@
 //! The measuring that needs no browser: stage timelines and their percentiles, freeze detection
-//! over frame-counter samples, and colour comparison. Unit-tested on its own.
+//! over frame-counter samples, and color comparison. Unit-tested on its own.
 
 use serde_json::{Value, json};
 
@@ -87,8 +87,8 @@ pub fn rate_bps(from: (f64, f64), to: (f64, f64)) -> Option<f64> {
     (seconds > 0.0 && bytes >= 0.0).then(|| bytes * 8.0 / seconds)
 }
 
-/// The sum of the channels' differences between two colours.
-pub fn colour_distance(a: [f64; 3], b: [u8; 3]) -> f64 {
+/// The sum of the channels' differences between two colors.
+pub fn color_distance(a: [f64; 3], b: [u8; 3]) -> f64 {
     a.iter().zip(b).map(|(x, y)| (x - f64::from(y)).abs()).sum()
 }
 
@@ -156,8 +156,8 @@ mod tests {
     }
 
     #[test]
-    fn colour_distance_sums_the_channels() {
-        assert_eq!(colour_distance([20.0, 40.0, 160.0], [20, 40, 160]), 0.0);
-        assert_eq!(colour_distance([30.0, 35.0, 160.0], [20, 40, 160]), 15.0);
+    fn color_distance_sums_the_channels() {
+        assert_eq!(color_distance([20.0, 40.0, 160.0], [20, 40, 160]), 0.0);
+        assert_eq!(color_distance([30.0, 35.0, 160.0], [20, 40, 160]), 15.0);
     }
 }

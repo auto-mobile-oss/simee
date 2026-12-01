@@ -5,7 +5,7 @@
 //! `<state dir>/tooling/registry.json`: `{"avd_homes": [entry], "device_sets": [entry]}`, each
 //! entry `{"path", "first_seen_unix", "last_seen_unix"}`. Appended by `create`, `clone` and
 //! `import`, under `registry.lock` so concurrent servers don't drop each other's entries.
-//! `tooling_inventory` only reads it (it is catalogued read-only). Nothing is removed: a home
+//! `tooling_inventory` only reads it (it is cataloged read-only). Nothing is removed: a home
 //! that's gone is reported as missing, never forgotten silently, and a file that doesn't parse is
 //! kept aside as `registry.json.corrupt-<unix time>` before a new one starts, never overwritten.
 

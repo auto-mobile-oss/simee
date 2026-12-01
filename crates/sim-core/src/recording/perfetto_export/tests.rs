@@ -412,7 +412,7 @@ fn every_counter_track_has_a_counter_descriptor() {
         ..Input::default()
     };
     let bytes = write(&i, Range::default());
-    // A metric with no recognised unit still gets one, with no unit name.
+    // A metric with no recognized unit still gets one, with no unit name.
     for name in ["perf frames.count", "perf cpu.pct", "logs logcat"] {
         assert!(has_counter_descriptor(&bytes, name), "{name}");
     }

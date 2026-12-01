@@ -8,7 +8,7 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
-/// Encodes a frame as an 8-bit PNG, favouring speed over size: screenshots are taken after nearly
+/// Encodes a frame as an 8-bit PNG, favoring speed over size: screenshots are taken after nearly
 /// every automated step. It is RGB when every alpha byte is 0xff (all of the iOS and Android
 /// frames: 25% fewer bytes to filter and compress), RGBA otherwise.
 pub fn encode_png(frame: &Frame) -> Result<Vec<u8>, String> {
@@ -84,7 +84,7 @@ pub fn shrink_png(png: &[u8], max_side: u32) -> Result<Vec<u8>, String> {
 }
 
 /// An opaque RGBA frame from tightly packed I420 planes, BT.709 limited range (Y 16..=235,
-/// chroma 16..=240): the colour `simee-encode` writes, so a decoded recording shows what the
+/// chroma 16..=240): the color `simee-encode` writes, so a decoded recording shows what the
 /// device showed. `None` when a plane is shorter than `width` x `height` says.
 pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) -> Option<Frame> {
     let (w, h) = (width as usize, height as usize);
@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn i420_bt709_limited_range_gives_back_the_primaries() {
-        // (Y, U, V) of white, black and BT.709 red, one pixel each in a 2x2 picture of one colour.
+        // (Y, U, V) of white, black and BT.709 red, one pixel each in a 2x2 picture of one color.
         for (yuv, rgb) in [((235u8, 128u8, 128u8), [255u8, 255, 255]), ((16, 128, 128), [0, 0, 0]), ((63, 102, 240), [255, 0, 0])] {
             let f = from_i420_bt709(2, 2, &[yuv.0; 4], &[yuv.1], &[yuv.2]).expect("planes");
             for px in f.rgba.chunks(4) {

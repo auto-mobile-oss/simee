@@ -398,7 +398,7 @@ pub struct Window {
     pub confirm: Option<crate::tools::Tool>,
     pub debug: crate::debug::Debug,
     synced: Option<crate::sidebar::Popout>,
-    /// Hidden or minimised: its Network requests stream asks for nothing.
+    /// Hidden or minimized: its Network requests stream asks for nothing.
     hidden: bool,
     /// Its framerate HUD (#667): on or off for this window, as the hub last heard it, and what
     /// it shows.
@@ -980,7 +980,7 @@ fn on_close(w: &mut Window, _: &mut Tx) {
 
 fn on_quit(_: &mut Window, _: &mut Tx) {}
 
-/// A hidden or minimised pop-out's Android screen reads no frames and its iOS device's capture
+/// A hidden or minimized pop-out's Android screen reads no frames and its iOS device's capture
 /// thread parks, as the main window's do.
 fn on_visibility(w: &mut Window, visible: bool, tx: &mut Tx) {
     w.hidden = !visible;
@@ -1226,7 +1226,7 @@ impl Bar {
 
 /// A pop-out (#607): seamless like the main window. Its toolbar floats in the window's top area
 /// beside the traffic lights, on the window's own background with no rule under it, and its
-/// empty parts move the window; the screen is centred below it.
+/// empty parts move the window; the screen is centered below it.
 pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     let t = tok::theme(true);
     let root = col().key("popout-window").w_full().h_full().fill(t.bg);

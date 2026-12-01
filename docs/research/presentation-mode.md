@@ -85,7 +85,7 @@ state, read in three places:
 
 The stage's background stays the theme's `bg`, which is also what the 3D scene clears to
 (`scene::background`, `scene/mod.rs`:620), so the flat and 3D views match. A black background
-(the device's own black bezel colour, what Simulator.app and QuickTime show) is the one option
+(the device's own black bezel color, what Simulator.app and QuickTime show) is the one option
 worth adding; a transparent window is not possible today (below).
 
 ### The status line while presenting
@@ -121,7 +121,7 @@ Android TV Back, Home, Power and the D-pad; a car head unit Back and Home.
 basic control on a phone or tablet and belong in the toolbar first (its overflow menu takes
 them when it's crowded), then in the strip by the rule above.
 
-**The strip.** A single row of the kept buttons, centred under the device, on the stage's
+**The strip.** A single row of the kept buttons, centered under the device, on the stage's
 background in a rounded pill a step lighter (the panes' tone, `panes::pane_fill`), the same
 32-point buttons the toolbar uses. It takes its own row (about 44 points), which the fitted
 window budgets, so it never covers the screen. It ends with one more button, "Hide controls", and
@@ -184,8 +184,8 @@ They are separate choices that combine:
   beside slides or an editor, be captured by window, and be moved by its background.
 - **Full screen** (⌃⌘F, the green button, View › Enter Full Screen, or the strip's context menu)
   is the system's own: a new Space, the menu bar and traffic lights hidden until the pointer
-  reaches the top. Combined with presentation, the device is centred at the largest size that
-  fits, on the background colour. Entering full screen doesn't turn on presentation and leaving
+  reaches the top. Combined with presentation, the device is centered at the largest size that
+  fits, on the background color. Entering full screen doesn't turn on presentation and leaving
   presentation doesn't leave full screen; each has its own switch.
 
 Presentation does not resize a full-screen window and does not refit a window the user sized
@@ -201,7 +201,7 @@ TV's held to `MAX_WINDOW_W`, as now) plus:
 - the 3D bleed when the 3D view is on (`scene::bleed`), as `fit_window_for` budgets it now;
 - the strip's row when controls show;
 - in windowed presentation on macOS, a 28-point top band for the traffic lights, because they
-  can't be hidden at run time (below). It is the background colour and moves the window.
+  can't be hidden at run time (below). It is the background color and moves the window.
 
 That is `fit_window_for` (`main.rs`:1623) with `chrome = 0` and a presentation `FIT_CHROME_H`;
 the function already takes the panes as a delta, so the change is a parameter, not a copy. A
@@ -212,7 +212,7 @@ The fit can't be exact today in two cases, both Rune gaps:
 1. **Small devices.** An Apple Watch's screen at 1.0x is about 200 by 240 points; the window's
    floor is 420 by 560 (`panes::MIN_WINDOW`), set once in `AppSpec::min_size` (`main.rs`:1859)
    and for pop-outs at open. A presenting window needs to lower its minimum while it presents
-   and restore it after. Until then a watch sits centred in a 420-wide window.
+   and restore it after. Until then a watch sits centered in a 420-wide window.
 2. **Keeping the shape on resize.** A user dragging the window's corner gets letterboxing: the
    screen keeps its aspect (`aspect_fit`) and the background fills the rest. AppKit's
    `contentAspectRatio` would keep the window itself in the device's shape; Rune has no way to
@@ -221,7 +221,7 @@ The fit can't be exact today in two cases, both Rune gaps:
 ## Device body and the 3D view
 
 The flat view draws no device body: the "bezel" in `bezel.rs` is the 24-point edge-gesture band
-in the stage colour, not hardware. The body (`sim_core::body`, docs/desktop.md "What a body looks
+in the stage color, not hardware. The body (`sim_core::body`, docs/desktop.md "What a body looks
 like") is drawn only by the 3D view, so Simulator.app's "Show Device Bezels" maps to the 3D view
 held face on: ⌘3 then ⌘0, the body in perspective with the live screen on its face.
 
@@ -308,7 +308,7 @@ a list of panes of length one so the split doesn't change their shape.
 
 ## Accessibility
 
-- The strip's buttons are the toolbar's (labelled, with tooltips naming their shortcuts); the
+- The strip's buttons are the toolbar's (labeled, with tooltips naming their shortcuts); the
   window's title becomes "Presenting iPhone 17" so VoiceOver names the mode.
 - Tab and the arrow keys go to the device (`keys.rs`:42-49), so keyboard users leave through
   ⌘⌥P, the View menu or the palette, never through a focus trap.
@@ -334,14 +334,14 @@ At the pin (`e9233e3`):
 
 Per the lane rules, the three gaps marked bold go to the orchestrator for anomalyco/rune issues
 (with a linked simee tracking issue each); presentation works around them with the top band, a
-centred watch and letterboxing until they land.
+centered watch and letterboxing until they land.
 
 ## Prior art
 
 - **Simulator.app** draws the device with its bezel by default (Window › Show Device Bezels
   turns it off), and has scale presets (Physical Size, Point Accurate, Pixel Accurate, Fit
   Screen); the window has a title bar and the hardware buttons are on the bezel or in the
-  Device menu, not a toolbar. Full screen shows the device centred on a dark background. There
+  Device menu, not a toolbar. Full screen shows the device centered on a dark background. There
   is no toolbar to hide, which is roughly the end state presentation reaches.
 - **Android Studio's Running Devices** puts the device in a tool window with a toolbar of
   controls beside it; the tool window can float or become its own window, and the IDE's
@@ -375,7 +375,7 @@ needed to check it (full screen, live resize, recording).
 | 4 | desktop: presentation in pop-out windows | The same switch, strip and fit in `popout::view`; `popout_presentation` in the settings | cloud-ready |
 | 5 | desktop: start in presentation with `--present` or `SIMEE_PRESENT` | Parse and strip the flag before `rune_args`; settings `presentation` object (controls, background, hint seen), not restoring the switch itself | cloud-ready |
 | 6 | desktop: volume up and down in the toolbar for phones and tablets | `Button::VolumeUp`/`VolumeDown` in `controls::for_device` on iOS and Android phones, tablets and foldables, so presentation's strip gets them by its rule | cloud-ready; needs-local to check the device reacts |
-| 7 | desktop: presenting in full screen, the device centred on a black or stage background | ⌃⌘F and the context menu through `Tx::set_full_screen`, the background option, no refit while full screen | needs-local |
+| 7 | desktop: presenting in full screen, the device centered on a black or stage background | ⌃⌘F and the context menu through `Tx::set_full_screen`, the background option, no refit while full screen | needs-local |
 | 8 | desktop: show touches and hide the idle pointer while presenting | Window-drawn contact circles (not in device frames), `Cursor::Hidden` after a still second | cloud-ready logic; needs-local for a recording check |
 | 9 | desktop: present with the device body (the 3D view face on) | "Show Device Body" in presentation turns the 3D view on held face on; blocked by #156 (touches on the 3D screen) | needs-local; after #156 |
 | 10 | desktop: presenting a split canvas | Hide per-pane chrome, fit the split, focus without a ring, a strip per pane; after #843's canvas lands | cloud-ready; after #843 |
@@ -395,7 +395,7 @@ Issues 1 to 5 make a usable presentation mode; 1 and 2 can be one PR if the stri
    or a hover reveal too?
 4. **Restoring.** Should a window that quit presenting open presenting next time, or only with
    `--present` (proposed)?
-5. **Background.** The stage's dark colour, black, or both as an option (proposed)?
+5. **Background.** The stage's dark color, black, or both as an option (proposed)?
 6. **Full screen.** Separate from presentation (proposed), or does presenting imply full screen?
 7. **Errors.** A short-lived pill over the canvas (proposed), or silent while presenting?
 8. **Windowed top band.** Until Rune can hide the traffic lights, accept a 28-point band above

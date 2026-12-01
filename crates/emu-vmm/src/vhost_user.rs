@@ -234,13 +234,13 @@ type Calls = Arc<RwLock<Vec<Option<OwnedFd>>>>;
 
 /// The device's interrupt, over its queues' call eventfds. The device model raises one
 /// interrupt for all its queues, so a raise signals each queue whose used ring moved since that
-/// queue was last signalled (read from guest RAM): signalling every queue cost the guest a
+/// queue was last signaled (read from guest RAM): signaling every queue cost the guest a
 /// spurious interrupt per completion, and devices such as vsock share one MSI vector between
 /// their queues, so each spurious call was a second interrupt.
 struct CallLine {
     calls: Calls,
     mem: Arc<GuestRam>,
-    /// Per queue: the guest address of its used ring's index, and the index last signalled.
+    /// Per queue: the guest address of its used ring's index, and the index last signaled.
     used: Vec<Option<(u64, AtomicU16)>>,
 }
 
@@ -1050,7 +1050,7 @@ mod tests {
     }
 
     /// Memory slots: regions added and removed one at a time, other fds' left alone, and RAM
-    /// recognised even when another of its regions came first.
+    /// recognized even when another of its regions came first.
     #[test]
     fn memory_slots_add_and_remove_regions_one_at_a_time() {
         let (mut fe, be) = Frontend::new();

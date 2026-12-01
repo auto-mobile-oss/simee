@@ -265,11 +265,11 @@ enum Shows {
     DeviceA(u32),
     DeviceB(u32),
     Black,
-    /// Anything else: a QR code, an image, a solid colour, a camera's picture.
+    /// Anything else: a QR code, an image, a solid color, a camera's picture.
     Other,
 }
 
-/// The test card's colour bars, where `synth`'s own test samples them: a frame without them isn't a
+/// The test card's color bars, where `synth`'s own test samples them: a frame without them isn't a
 /// test card, whatever its top strip reads (a black frame's strip reads 0).
 fn has_bars(f: &CameraFrame) -> bool {
     let y = f.height / 3;
@@ -310,7 +310,7 @@ fn device_b() -> Is<'static> {
     Is { name: "device B's screen".into(), check: Box::new(|f| matches!(shows(f), Shows::DeviceB(_))), still: false }
 }
 
-/// Exactly what `source` draws at the frame's size (and, for the fixture PNG, its own colours).
+/// Exactly what `source` draws at the frame's size (and, for the fixture PNG, its own colors).
 fn still(source: &SourceSpec) -> Is<'_> {
     Is {
         name: source.to_string(),
@@ -323,7 +323,7 @@ fn still(source: &SourceSpec) -> Is<'_> {
     }
 }
 
-/// The fixture PNG's quadrants, checked against the file's own colours: red, green / blue, yellow.
+/// The fixture PNG's quadrants, checked against the file's own colors: red, green / blue, yellow.
 fn quadrants_ok(f: &CameraFrame) -> bool {
     let (w, h) = (f.width, f.height);
     let want = [(w / 4, h / 4, [0, 0, 255, 255]), (3 * w / 4, h / 4, [0, 255, 0, 255]), (w / 4, 3 * h / 4, [255, 0, 0, 255])];
@@ -517,7 +517,7 @@ fn a_video_file_plays_and_loops_on_both_cameras() {
         let mut g = Guest::open(&svc, facing, area.clone(), conn);
         let clip_frame = Is { name: "a clip frame".into(), check: Box::new(|f| mov::which(f).is_some()), still: true };
         first(&mut g, &clip_frame);
-        let (mut seen, mut looped) = ([false; mov::COLOURS.len()], false);
+        let (mut seen, mut looped) = ([false; mov::COLORS.len()], false);
         let (mut last, mut prev): (Option<CameraFrame>, Option<usize>) = (None, None);
         let started = Instant::now();
         while !(looped && seen.iter().all(|&s| s)) {
@@ -552,7 +552,7 @@ impl Drop for Fixture {
     }
 }
 
-/// A 4x4 PNG of four colour quadrants: lossless, so the guest's RGB32 frame can be compared exactly.
+/// A 4x4 PNG of four color quadrants: lossless, so the guest's RGB32 frame can be compared exactly.
 fn png_fixture(tag: &str) -> Fixture {
     let path = PathBuf::from("/tmp").join(format!("emu-e2e-{tag}-{}.png", std::process::id()));
     let mut rgba = Vec::new();

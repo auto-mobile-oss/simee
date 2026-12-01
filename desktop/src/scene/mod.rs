@@ -463,7 +463,7 @@ pub fn shows_back(s: &State) -> bool {
 /// scrolls, pinches and rotations on it move the camera ([`View`]).
 /// It tells the compositor where that screen is in the same frame: the stage's padding (`inset`,
 /// points), the screen's aspect ratio and the body's [`bleed`], from which the view lays out the
-/// stage's margin and centres the screen in what's left ([`screen_rect_sides`]).
+/// stage's margin and centers the screen in what's left ([`screen_rect_sides`]).
 pub fn slot(inset: f32, aspect: f32, [kx, ky]: [f32; 2], view: &View) -> El {
     let cursor = if view.grabbing() {
         Cursor::Grabbing
@@ -674,7 +674,7 @@ fn mate(s: &State) -> Option<Mate> {
 
 /// The flat screen inside a slot at `rect` (`[x, y, w, h]`, device pixels) with `scale` device
 /// pixels per point, from the slot's payload `[inset, aspect, bleed x, bleed y]`: the largest
-/// rect of the screen's aspect inside the stage's margin, centred, as the view lays it out. The
+/// rect of the screen's aspect inside the stage's margin, centered, as the view lays it out. The
 /// margin on each side is the stage's padding (`inset`, points) or the body's bleed past the
 /// screen face on at 1:1 ([`bleed`], a share of the screen's width or height), whichever is
 /// wider ([`margin`]): so the 3D view's face-on body fits the slot at 1:1 at any size.
@@ -693,7 +693,7 @@ pub fn screen_rect_sides(rect: [f32; 4], scale: f32, [inset, aspect, left, up]: 
 }
 
 /// The flat screen of a pair's second device ([`Companion`]): the largest rect of its `aspect`
-/// inside the stage's right margin, centred, as the view lays it out (`view::right_margin` is
+/// inside the stage's right margin, centered, as the view lays it out (`view::right_margin` is
 /// the margin's one child). The scene samples this rect for the second body's screen, so it is the
 /// view's own layout, not a second guess at it; a test holds the two together.
 pub fn companion_rect(rect: [f32; 4], scale: f32, [inset, _, left, up]: [f32; 4], right: f32, aspect: f32) -> [f32; 4] {
@@ -721,7 +721,7 @@ pub fn inner_right(right: f32) -> f32 {
 }
 
 /// The largest rect of `aspect` (width over height, the area's own when it isn't a ratio) inside
-/// `area` (`[x, y, w, h]`), centred.
+/// `area` (`[x, y, w, h]`), centered.
 fn fit([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
     let (w, h) = (w.max(1.0), h.max(1.0));
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { w / h };
@@ -783,7 +783,7 @@ pub fn fit_bleed(s: &State) -> [f32; 2] {
     [(left + right) / 2.0, up]
 }
 
-/// What the scene is cleared to: the stage's colour (the window is always dark).
+/// What the scene is cleared to: the stage's color (the window is always dark).
 pub fn background() -> Color {
     rune::tok::theme(true).bg
 }
@@ -1492,9 +1492,9 @@ mod tests {
     }
 
     #[test]
-    fn the_screen_rect_is_the_flat_screen_centred_in_the_stage() {
+    fn the_screen_rect_is_the_flat_screen_centered_in_the_stage() {
         // A 1000x800 slot at (100, 50), 2 px a point, 10 points of padding: a 1:2 screen fills
-        // the 760 px high content box and is centred across its 960 px.
+        // the 760 px high content box and is centered across its 960 px.
         assert_eq!(screen_rect([100.0, 50.0, 1000.0, 800.0], 2.0, [10.0, 0.5, 0.0, 0.0]), [410.0, 70.0, 380.0, 760.0]);
         // A wide screen fills the width instead.
         assert_eq!(screen_rect([0.0, 0.0, 400.0, 400.0], 1.0, [0.0, 2.0, 0.0, 0.0]), [0.0, 100.0, 400.0, 200.0]);

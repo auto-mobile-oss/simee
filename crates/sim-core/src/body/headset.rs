@@ -98,7 +98,7 @@ fn headset_extras([w, h, t]: [f32; 3]) -> Vec<Block> {
     ]
 }
 
-/// The visor shell around a frame of `px` at `ppi` centred on the face, `size` its outline.
+/// The visor shell around a frame of `px` at `ppi` centered on the face, `size` its outline.
 fn headset(id: &str, name: String, platform: Platform, source: Source, size: [f32; 3], screen: Screen) -> Body {
     let [_, h, _] = size;
     let [sw, sh] = screen.size();
@@ -126,8 +126,8 @@ fn headset(id: &str, name: String, platform: Platform, source: Source, size: [f3
         fold: None,
         extras: headset_extras(size),
         rings: Vec::new(),
-        // A silver aluminium frame; the outside is the front glass block over it.
-        finish: Finish::new(Surface::Aluminium, [0.62, 0.62, 0.63], Surface::Aluminium, [0.62, 0.62, 0.63]),
+        // A silver aluminum frame; the outside is the front glass block over it.
+        finish: Finish::new(Surface::Aluminum, [0.62, 0.62, 0.63], Surface::Aluminum, [0.62, 0.62, 0.63]),
     }
 }
 
@@ -300,7 +300,7 @@ mod tests {
             let s = &b.screens[0];
             assert_eq!((s.display, s.face), (Display::Main, Face::Front), "{id}");
         }
-        // A headset's frame is centred and fills most of the visor's width.
+        // A headset's frame is centered and fills most of the visor's width.
         for id in ["Apple-Vision-Pro", "xr_headset_device"] {
             let b = row(id);
             let s = &b.screens[0];

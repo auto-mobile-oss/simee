@@ -43,7 +43,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             (Some(name), v) => d.sensor(name, v.as_deref()).map(|values| json!({"name": name, "values": values})),
         },
         "memory" => d.memory(android, target_mib(p)?).map(|r| memory_json(&r)),
-        _ => d.shake(&shake_options(p)?, &crate::call_cancelled).map(|()| Value::Null),
+        _ => d.shake(&shake_options(p)?, &crate::call_canceled).map(|()| Value::Null),
     }
 }
 
@@ -408,13 +408,13 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_shake_puts_the_accelerometer_back_and_returns_promptly() {
+    fn a_canceled_shake_puts_the_accelerometer_back_and_returns_promptly() {
         let mut f = fixture("shakecancel");
         run(&mut f, "sensor", json!({"name": "acceleration", "values": [0, 9.5, 1]})).expect("rest");
         console(&f);
         let asked = std::cell::Cell::new(0);
         let hooks = crate::CallHooks {
-            cancelled: Box::new(move || {
+            canceled: Box::new(move || {
                 asked.set(asked.get() + 1);
                 asked.get() > 3
             }),
@@ -422,8 +422,8 @@ mod tests {
         };
         let started = std::time::Instant::now();
         let err =
-            crate::with_call_hooks(hooks, || run(&mut f, "shake", json!({"duration_ms": 60000, "intensity": 20}))).expect_err("cancelled");
-        assert!(err.starts_with("cancelled"), "{err}");
+            crate::with_call_hooks(hooks, || run(&mut f, "shake", json!({"duration_ms": 60000, "intensity": 20}))).expect_err("canceled");
+        assert!(err.starts_with("canceled"), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
         assert_eq!(
             console(&f),

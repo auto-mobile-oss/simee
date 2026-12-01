@@ -3,7 +3,7 @@
 //!
 //! Corner radii, camera housings, lens sizes and button positions are not published by anyone;
 //! they are estimates, and each row's source note says so. A row's finish ([`Finish`]) is a
-//! material and a colour close to one the maker sells. No row carries a logo or a vendor asset.
+//! material and a color close to one the maker sells. No row carries a logo or a vendor asset.
 //!
 //! Phones, tablets and foldables live here. Each other form factor has a module of its own
 //! ([`watch`], [`tv`], [`car`], [`headset`]) with the same four items, which this table and
@@ -69,18 +69,18 @@ pub(super) fn rows() -> Vec<Body> {
 
 // --- Finishes ---
 
-const fn finish(frame: Surface, frame_colour: [f32; 3], back: Surface, back_colour: [f32; 3]) -> Finish {
-    Finish::new(frame, frame_colour, back, back_colour)
+const fn finish(frame: Surface, frame_color: [f32; 3], back: Surface, back_color: [f32; 3]) -> Finish {
+    Finish::new(frame, frame_color, back, back_color)
 }
 
-/// Silver anodized aluminium, back and band.
-const SILVER: Finish = finish(Surface::Aluminium, [0.74, 0.74, 0.75], Surface::Aluminium, [0.74, 0.74, 0.75]);
-/// Dark anodized aluminium, back and band.
-const SPACE_BLACK: Finish = finish(Surface::Aluminium, [0.055, 0.055, 0.06], Surface::Aluminium, [0.055, 0.055, 0.06]);
+/// Silver anodized aluminum, back and band.
+const SILVER: Finish = finish(Surface::Aluminum, [0.74, 0.74, 0.75], Surface::Aluminum, [0.74, 0.74, 0.75]);
+/// Dark anodized aluminum, back and band.
+const SPACE_BLACK: Finish = finish(Surface::Aluminum, [0.055, 0.055, 0.06], Surface::Aluminum, [0.055, 0.055, 0.06]);
 /// A warm white glass back in a pale satin band.
-const PORCELAIN: Finish = finish(Surface::Aluminium, [0.62, 0.58, 0.52], Surface::Glass, [0.72, 0.69, 0.63]);
+const PORCELAIN: Finish = finish(Surface::Aluminum, [0.62, 0.58, 0.52], Surface::Glass, [0.72, 0.69, 0.63]);
 /// A black glass back in a dark band.
-const OBSIDIAN: Finish = finish(Surface::Aluminium, [0.06, 0.06, 0.065], Surface::Glass, [0.016, 0.017, 0.02]);
+const OBSIDIAN: Finish = finish(Surface::Aluminum, [0.06, 0.06, 0.065], Surface::Glass, [0.016, 0.017, 0.02]);
 
 // --- Camera parts ---
 
@@ -153,24 +153,24 @@ const fn phone(id: &'static str, name: &'static str, size: [f32; 3], px: (u32, u
 }
 
 const IPHONES: [Phone; 11] = [
-    // Cosmic orange: an aluminium unibody, the plateau cut from it.
+    // Cosmic orange: an aluminum unibody, the plateau cut from it.
     Phone {
         housing: Housing::Plateau(38.0, 3),
         housing_height: 2.0,
         edge: 1.4,
-        finish: finish(Surface::Aluminium, [0.80, 0.22, 0.045], Surface::Aluminium, [0.80, 0.22, 0.045]),
+        finish: finish(Surface::Aluminum, [0.80, 0.22, 0.045], Surface::Aluminum, [0.80, 0.22, 0.045]),
         ..phone("iPhone-17-Pro", "iPhone 17 Pro", [71.9, 150.0, 8.75], (1206, 2622), 460.0, 6.3)
     },
     // Apple's published size for the iPhone 18 Pro is the 17 Pro's: 71.9 x 150.0 x 8.75 mm, a 6.3
     // inch 1206x2622 display at 460 ppi (apple.com/iphone-18-pro/specs, support.apple.com/en-us/148590),
     // so its housing, keys and Camera Control are the 17 Pro's. Its island is the one iOS 27.2
     // reports for the type (ios_display.rs), narrower than the 17 Pro's. Finish: deep blue
-    // aluminium, close to the 17 Pro's cosmic orange in kind.
+    // aluminum, close to the 17 Pro's cosmic orange in kind.
     Phone {
         housing: Housing::Plateau(38.0, 3),
         housing_height: 2.0,
         edge: 1.4,
-        finish: finish(Surface::Aluminium, [0.14, 0.20, 0.36], Surface::Aluminium, [0.14, 0.20, 0.36]),
+        finish: finish(Surface::Aluminum, [0.14, 0.20, 0.36], Surface::Aluminum, [0.14, 0.20, 0.36]),
         ..phone("iPhone-18-Pro", "iPhone 18 Pro", [71.9, 150.0, 8.75], (1206, 2622), 460.0, 6.3)
     },
     Phone {
@@ -179,9 +179,9 @@ const IPHONES: [Phone; 11] = [
         edge: 1.4,
         ..phone("iPhone-17-Pro-Max", "iPhone 17 Pro Max", [78.0, 163.4, 8.75], (1320, 2868), 460.0, 6.9)
     },
-    // Mist blue: colour-infused matte glass in an aluminium band.
+    // Mist blue: color-infused matte glass in an aluminum band.
     Phone {
-        finish: finish(Surface::Aluminium, [0.36, 0.45, 0.60], Surface::MatteGlass, [0.30, 0.40, 0.58]),
+        finish: finish(Surface::Aluminum, [0.36, 0.45, 0.60], Surface::MatteGlass, [0.30, 0.40, 0.58]),
         ..phone("iPhone-17", "iPhone 17", [71.5, 149.6, 7.95], (1206, 2622), 460.0, 6.3)
     },
     // Cloud white: a glass back in a polished titanium band.
@@ -198,18 +198,18 @@ const IPHONES: [Phone; 11] = [
         housing: Housing::Single(14.0),
         housing_height: 1.4,
         camera_control: false,
-        finish: finish(Surface::Aluminium, [0.76, 0.76, 0.76], Surface::MatteGlass, [0.80, 0.80, 0.79]),
+        finish: finish(Surface::Aluminum, [0.76, 0.76, 0.76], Surface::MatteGlass, [0.80, 0.80, 0.79]),
         ..phone("iPhone-16e", "iPhone 16e", [71.5, 146.7, 7.8], (1170, 2532), 460.0, 6.1)
     },
-    // Ultramarine and teal: colour-infused glass.
+    // Ultramarine and teal: color-infused glass.
     Phone {
         screen_radius: 9.1,
-        finish: finish(Surface::Aluminium, [0.22, 0.27, 0.62], Surface::MatteGlass, [0.16, 0.20, 0.60]),
+        finish: finish(Surface::Aluminum, [0.22, 0.27, 0.62], Surface::MatteGlass, [0.16, 0.20, 0.60]),
         ..phone("iPhone-16", "iPhone 16", [71.6, 147.6, 7.8], (1179, 2556), 460.0, 6.1)
     },
     Phone {
         screen_radius: 9.1,
-        finish: finish(Surface::Aluminium, [0.30, 0.50, 0.48], Surface::MatteGlass, [0.26, 0.48, 0.46]),
+        finish: finish(Surface::Aluminum, [0.30, 0.50, 0.48], Surface::MatteGlass, [0.26, 0.48, 0.46]),
         ..phone("iPhone-16-Plus", "iPhone 16 Plus", [77.8, 160.9, 7.8], (1290, 2796), 460.0, 6.7)
     },
     // Natural and desert titanium over matte glass.
@@ -227,7 +227,7 @@ const IPHONES: [Phone; 11] = [
         finish: finish(Surface::Titanium, [0.56, 0.45, 0.36], Surface::MatteGlass, [0.60, 0.50, 0.42]),
         ..phone("iPhone-16-Pro-Max", "iPhone 16 Pro Max", [77.6, 163.0, 8.25], (1320, 2868), 460.0, 6.9)
     },
-    // Midnight: a glass back in a rounded aluminium band.
+    // Midnight: a glass back in a rounded aluminum band.
     Phone {
         screen_radius: 0.0,
         cutout: None,
@@ -236,7 +236,7 @@ const IPHONES: [Phone; 11] = [
         edge: 2.0,
         action: false,
         camera_control: false,
-        finish: finish(Surface::Aluminium, [0.05, 0.055, 0.07], Surface::Glass, [0.014, 0.016, 0.024]),
+        finish: finish(Surface::Aluminum, [0.05, 0.055, 0.07], Surface::Glass, [0.014, 0.016, 0.024]),
         ..phone("iPhone-SE-3rd-generation", "iPhone SE (3rd generation)", [67.3, 138.4, 7.3], (750, 1334), 326.0, 4.7)
     },
 ];
@@ -437,7 +437,7 @@ const PIXELS: [Pixel; 5] = [
 
 /// A Pixel-style camera bar across the back of a phone `w` wide whose back is at `back` (z): the
 /// bar, its black cover glass, `lenses` lenses under it and a flash beside it. `cy` is the bar's
-/// centre line. As seen from the front, so the lenses (the back's left) are at +x.
+/// center line. As seen from the front, so the lenses (the back's left) are at +x.
 fn camera_bar(w: f32, cy: f32, back: f32, island: bool, lenses: u8) -> (Bump, Vec<Block>) {
     let (bw, bh, height) = if island { (w - 19.0, 20.5, 3.0) } else { (w - 1.2, 19.0, 2.8) };
     let top = back - height;
@@ -473,7 +473,7 @@ fn pixel(p: &Pixel) -> Body {
         published: Some(Published::Diagonal(p.inches)),
     };
     let [sw, sh] = screen.size();
-    // The front camera's punch hole, centred near the top.
+    // The front camera's punch hole, centered near the top.
     screen.cutout = Some(Cutout { kind: CutoutKind::PunchHole, center: [0.0, sh / 2.0 - 4.4], size: [3.7, 3.7] });
     let bezel = ((w - sw) / 2.0).min((h - sh) / 2.0);
     let (bump, extras) = camera_bar(w, h / 2.0 - 23.5, -t / 2.0, p.island, p.lenses);
@@ -552,7 +552,7 @@ const IPADS: [Tablet; 6] = [
         inches: 11.0,
         bump: ([9.0, 9.0], 0.8),
         volume_on_top: true,
-        finish: finish(Surface::Aluminium, [0.42, 0.50, 0.60], Surface::Aluminium, [0.42, 0.50, 0.60]),
+        finish: finish(Surface::Aluminum, [0.42, 0.50, 0.60], Surface::Aluminum, [0.42, 0.50, 0.60]),
     },
     Tablet {
         id: "iPad-Air-13-inch-M3",
@@ -564,7 +564,7 @@ const IPADS: [Tablet; 6] = [
         inches: 13.0,
         bump: ([9.0, 9.0], 0.8),
         volume_on_top: true,
-        finish: finish(Surface::Aluminium, [0.70, 0.66, 0.60], Surface::Aluminium, [0.70, 0.66, 0.60]),
+        finish: finish(Surface::Aluminum, [0.70, 0.66, 0.60], Surface::Aluminum, [0.70, 0.66, 0.60]),
     },
     Tablet {
         id: "iPad-mini-A17-Pro",
@@ -576,7 +576,7 @@ const IPADS: [Tablet; 6] = [
         inches: 8.3,
         bump: ([9.5, 9.5], 0.8),
         volume_on_top: true,
-        finish: finish(Surface::Aluminium, [0.38, 0.36, 0.48], Surface::Aluminium, [0.38, 0.36, 0.48]),
+        finish: finish(Surface::Aluminum, [0.38, 0.36, 0.48], Surface::Aluminum, [0.38, 0.36, 0.48]),
     },
     Tablet {
         id: "iPad-A16",
@@ -692,7 +692,7 @@ fn pixel_tablet() -> Body {
         fold: None,
         extras: vec![Block::on_back(Role::Camera, c, -t / 2.0 - 0.5, 7.4, 0.1, 0.3)],
         rings: Vec::new(),
-        // Porcelain: a matte coated aluminium shell.
+        // Porcelain: a matte coated aluminum shell.
         finish: finish(Surface::MatteGlass, [0.66, 0.63, 0.57], Surface::MatteGlass, [0.70, 0.67, 0.61]),
     }
 }
@@ -747,7 +747,7 @@ impl HingeSpec {
     }
 }
 
-/// A two-panel body folding about a hinge through its centre, the inner screen across both on the
+/// A two-panel body folding about a hinge through its center, the inner screen across both on the
 /// front, the outer screen (if any) on the back: of panel 0 for a book (a vertical hinge, panels
 /// left and right), of the lid (panel 1, on top) for a flip (a horizontal hinge).
 #[allow(clippy::too_many_arguments)]
@@ -1023,7 +1023,7 @@ pub(super) struct Spec<'a> {
 }
 
 impl Spec<'_> {
-    /// The main screen on the front face, centred: a round screen's corners are its radius, a
+    /// The main screen on the front face, centered: a round screen's corners are its radius, a
     /// rounded one's `radius`, a rectangle's square.
     pub fn screen(&self, radius: f32) -> Screen {
         let mut screen = Screen {

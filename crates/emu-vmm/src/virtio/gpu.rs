@@ -185,7 +185,7 @@ pub fn fence_handler() -> Arc<dyn Fn(Fence) + Send + Sync> {
 /// Longest a reset waits for the renderer to signal the fences the guest still waits on, so the
 /// work they stand for is done before the guest's mappings go and its contexts are released. They
 /// normally signal within a frame; a renderer stuck on one costs a reset (or a shutdown) this
-/// long, no more. One signalled later completes nothing ([`FenceIds`]).
+/// long, no more. One signaled later completes nothing ([`FenceIds`]).
 const FENCE_SETTLE: Duration = Duration::from_millis(100);
 
 /// The last fence id any GPU device gave the renderer (see [`FenceIds`]).
@@ -217,7 +217,7 @@ impl FenceIds {
         self.counter.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// Whether `f` is an earlier activation's fence (one the renderer signalled after its reset).
+    /// Whether `f` is an earlier activation's fence (one the renderer signaled after its reset).
     fn stale(&self, f: &Fence) -> bool {
         f.fence_id <= self.base
     }
@@ -401,7 +401,7 @@ struct Pending {
     len: u32,
 }
 
-/// Takes the requests signalled fence `f` completes out of `pending`: those on its timeline with
+/// Takes the requests signaled fence `f` completes out of `pending`: those on its timeline with
 /// a fence id up to its own.
 fn retire(pending: &mut Vec<Pending>, f: &Fence) -> Vec<Pending> {
     let ringed = f.flags & emu_gfxstream::FENCE_FLAG_RING_IDX != 0;
@@ -608,7 +608,7 @@ struct Worker {
     body: Vec<u8>,
 }
 
-/// When this activation's first command came and its first fence signalled (`-verbose`).
+/// When this activation's first command came and its first fence signaled (`-verbose`).
 struct Timing {
     activated: Instant,
     first_command: bool,
@@ -649,7 +649,7 @@ impl Worker {
         }
     }
 
-    /// Empties the device once the fences the guest still waits on have signalled or
+    /// Empties the device once the fences the guest still waits on have signaled or
     /// [`FENCE_SETTLE`] has passed: removes the guest's blob mappings and leaves its resources and
     /// contexts for the next activation ([`Release`]). Writes nothing to guest memory: after a
     /// reset the rings are no longer the device's.
@@ -664,7 +664,7 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
         }
-        let unsignalled = self.pending.len();
+        let unsignaled = self.pending.len();
         self.pending.clear();
         self.scanout = None;
         let r = &self.cfg.renderer;
@@ -677,9 +677,9 @@ impl Worker {
         for &id in &release.resources {
             self.cfg.window.forget(id);
         }
-        if self.cfg.verbose || trace() || unsignalled > 0 {
+        if self.cfg.verbose || trace() || unsignaled > 0 {
             eprintln!(
-                "emu: gpu reset: {} mappings removed in {} ms, {} contexts and {} resources left for the next boot; {unsignalled} of {waited} fences never signalled",
+                "emu: gpu reset: {} mappings removed in {} ms, {} contexts and {} resources left for the next boot; {unsignaled} of {waited} fences never signaled",
                 release.unmap.len(),
                 t.elapsed().as_millis(),
                 release.contexts.len(),
@@ -825,7 +825,7 @@ impl Worker {
             self.timing.fence_reported = true;
             let now = Instant::now();
             eprintln!(
-                "emu: gpu: first fence signalled {} ms after it was made ({} ms after activation)",
+                "emu: gpu: first fence signaled {} ms after it was made ({} ms after activation)",
                 now.saturating_duration_since(made).as_millis(),
                 self.timing.ms(now)
             );
@@ -1234,7 +1234,7 @@ mod tests {
         let mut renderer = FakeRenderer::default();
         let guest_ids = |v: &[Pending]| v.iter().map(|p| p.head).collect::<Vec<_>>();
         // The last boot: fences up to the guest's 4000 on (ctx 1, ring 0); the last hasn't
-        // signalled when the reset drops what was pending.
+        // signaled when the reset drops what was pending.
         let old = FenceIds::after(&COUNTER);
         let mut pending = Vec::new();
         for id in [3998, 3999, 4000] {
@@ -1331,7 +1331,7 @@ mod tests {
         route_fences(old, old_tx);
         handler(fence(None, 1));
         assert!(matches!(old_rx.try_recv(), Ok(Event::Fence(f)) if f.fence_id == 1));
-        // The device reset: its worker stopped, and a fence signalled late reaches no one.
+        // The device reset: its worker stopped, and a fence signaled late reaches no one.
         unroute_fences(old);
         handler(fence(None, 2));
         assert!(old_rx.try_recv().is_err());

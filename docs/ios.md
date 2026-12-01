@@ -87,7 +87,7 @@ as it is made, and the store files, which cfprefsd writes about every 10 s.
   one line on stderr) until a `snap` of it comes again. The feed reads at most 1 MiB of a line. While
   it waits the observer sits in the run loop with no timer. The feed signals it when the feed ends,
   the device shuts down, or its output can't be followed (a line that isn't one of these, or too
-  long); a helper that has exited (its output closed) is never signalled. It also exits by itself
+  long); a helper that has exited (its output closed) is never signaled. It also exits by itself
   when the host process exits (a process-exit source on the host's pid), or at its next line once
   its output is closed. Each wrapped class's handler keeps that class's own original, so a
   subclass's handler calling `super` runs each original once.

@@ -6,7 +6,7 @@
 //! - **Resources**: devices, runtimes and form factors, each device's info, screen, screenshot,
 //!   apps and (iOS) logs and processes, and an app's preferences ([`resources`]), with change
 //!   notifications for any of them, throttled by kind ([`watch`]).
-//! - **Tasks**: boot, create, install and the other long methods as pollable, cancellable tasks
+//! - **Tasks**: boot, create, install and the other long methods as pollable, cancelable tasks
 //!   ([`tasks`]).
 //! - **Prompts**: common workflows (boot and install, reproduce a bug, audit contrast, find
 //!   slowness, test across form factors) naming the tools to call and their toolsets ([`prompts`]).

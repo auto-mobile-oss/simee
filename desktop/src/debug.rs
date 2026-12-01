@@ -491,7 +491,7 @@ impl Debug {
     }
 
     /// The Camera pane's per-poll step, called on every poll of a window, with or without a
-    /// device: `visible` is the window on screen (not hidden or minimised). The previews capture
+    /// device: `visible` is the window on screen (not hidden or minimized). The previews capture
     /// only while the pane is the one on screen ([`Debug::pane`]), the window visible and a
     /// device (`udid`) running; otherwise every camera is released.
     pub fn camera_tick(&mut self, udid: Option<&str>, visible: bool) {
@@ -1234,8 +1234,8 @@ pub fn inspect_summary(v: &Value) -> String {
     }
     match v["pinned"].as_array().map_or(0, Vec::len) {
         0 => "on: decrypting the device's HTTPS with this host's simee CA".into(),
-        1 => "on: decrypting · 1 pinned host tunnelled".into(),
-        n => format!("on: decrypting · {n} pinned hosts tunnelled"),
+        1 => "on: decrypting · 1 pinned host tunneled".into(),
+        n => format!("on: decrypting · {n} pinned hosts tunneled"),
     }
 }
 
@@ -1785,7 +1785,7 @@ mod tests {
     /// A device adb doesn't list yet is retried like an offline one; a real failure (an
     /// unauthorized device) goes to the status line under the pane's name, not a variant's.
     #[test]
-    fn a_failed_read_is_labelled_by_its_pane() {
+    fn a_failed_read_is_labeled_by_its_pane() {
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), booting_call);
         d.aim("restart-b", true);
@@ -2419,7 +2419,7 @@ mod tests {
         assert!(d.due("log-c", 600.0).is_some());
         drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.tail_pending == 0);
 
-        // Neighbour: an iOS device's log is not polled (its Logs pane loads by its buttons), and
+        // Neighbor: an iOS device's log is not polled (its Logs pane loads by its buttons), and
         // nor is its Tools pane.
         for pane in [PaneId::Logs, PaneId::Tools] {
             let mut ios = logging("log-ios", false, Some(pane));

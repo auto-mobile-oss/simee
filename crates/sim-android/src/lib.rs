@@ -337,7 +337,7 @@ impl Android {
         sim_core::device::resolve_serial(&self.running_serials(), query)
     }
 
-    /// Every AVD, labelled with its form factor; running ones (simee or stock) are `Booted`.
+    /// Every AVD, labeled with its form factor; running ones (simee or stock) are `Booted`.
     pub fn devices(&self) -> Vec<DeviceInfo> {
         let avds = self.listed();
         let running = self.running_among(&avds);
@@ -1497,7 +1497,7 @@ impl Device {
             // confirm it is still a qemu running this AVD: never signal a reused PID.
             if !emu_avd::process_runs_avd(r.pid, &r.avd_name) {
                 return Err(format!(
-                    "{}: PID {} no longer looks like the stock emulator running it (its command line changed); not signalling it",
+                    "{}: PID {} no longer looks like the stock emulator running it (its command line changed); not signaling it",
                     self.info.name, r.pid
                 ));
             }
@@ -2196,7 +2196,7 @@ fn own_uid() -> Option<u32> {
 
 /// Whether `v` is a camera source emu takes (`-camera-back`): none, a stock value, `webcamN`, or
 /// `<kind>:<rest>` of a simee source kind (`device:` is passed as its feed, [`camera_arg`]). emu
-/// checks the rest (a colour, a path) itself.
+/// checks the rest (a color, a path) itself.
 fn camera_source_ok(v: &str) -> bool {
     if matches!(v, "none" | "emulated" | "virtualscene") {
         return true;
@@ -2795,8 +2795,8 @@ mod tests {
         let alive = other.try_wait().expect("wait").is_none();
         let _ = other.kill();
         let _ = other.wait();
-        assert!(alive, "the unrelated process was not signalled");
-        assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signalling"), "{err}");
+        assert!(alive, "the unrelated process was not signaled");
+        assert!(err.contains("no longer looks like the stock emulator") && err.contains("not signaling"), "{err}");
     }
 
     #[test]
@@ -2877,7 +2877,7 @@ mod tests {
     }
 
     #[test]
-    fn created_avds_list_as_labelled_android_devices() {
+    fn created_avds_list_as_labeled_android_devices() {
         let f = fixture("create");
         let phone = f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
         assert_eq!(

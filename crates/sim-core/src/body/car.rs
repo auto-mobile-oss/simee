@@ -199,7 +199,7 @@ fn head_unit(
         fold: None,
         extras: cabin.blocks,
         rings: cabin.rings,
-        // Gloss black glass over the display and a dark moulded back.
+        // Gloss black glass over the display and a dark molded back.
         finish: Finish::new(Surface::Plastic, [0.016, 0.016, 0.018], Surface::Plastic, [0.02, 0.02, 0.022]),
     }
 }
@@ -319,7 +319,7 @@ mod tests {
                 (Role::Trim, "the dash"),
                 (Role::Leather, "leather"),
                 (Role::Wood, "wood trim"),
-                (Role::Metal, "aluminium trim"),
+                (Role::Metal, "aluminum trim"),
                 (Role::Light, "ambient light"),
                 (Role::Gauge, "the cluster"),
                 (Role::Window, "the windshield"),
@@ -371,7 +371,7 @@ mod tests {
             let s = &b.screens[0];
             let [w, h, _] = b.size;
             let [l, r, bottom, t] = s.rect();
-            // The same bezel on the four sides, and a thin one: a few millimetres.
+            // The same bezel on the four sides, and a thin one: a few millimeters.
             let sides = [l + w / 2.0, w / 2.0 - r, bottom + h / 2.0, h / 2.0 - t];
             assert!(sides.iter().all(|d| close(*d, BEZEL, 1e-3)), "{what}: bezel {sides:?}");
             // The opening has the display's size: the screen part spans the rect, no more or less.
@@ -397,7 +397,7 @@ mod tests {
             // The outer corner is the display's radius and the bezel: concentric outlines.
             assert!(close(b.corner.radius, mesh::opening_radius(s, 2.0) + BEZEL, 1e-4), "{what}: corner {}", b.corner.radius);
             assert_eq!(b.corner.exponent, 2.0);
-            // The screen is centred in its housing, not lifted over a strip.
+            // The screen is centered in its housing, not lifted over a strip.
             assert_eq!(s.center, [0.0, 0.0], "{what}");
         }
     }

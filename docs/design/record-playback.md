@@ -490,7 +490,7 @@ into `video.webm` and removes them.
 | --- | --- |
 | libvpx linked into simee (`vpx` FFI crate) | Needs a C build and a new `unsafe` crate in AGENTS.md's allowlist (an owner call), for an encoder that is only used offline. Process isolation, cancel by kill and `nice` all come free with a subprocess. Not chosen. |
 | the host's own `ffmpeg` (`SIMEE_FFMPEG`, else `PATH`; `sim_core::ffmpeg`) | **Chosen** (owner decision, 2026-11-30). One tool does the H.264 demux, the VP9 and Opus encode and the WebM mux, and progress is machine-readable (`-progress pipe:1`). simee neither ships nor downloads one. |
-| `ffmpeg` pinned and provisioned by `emu-sdk` (verified download, like `tracing.rs`) | Built and dropped: hosting and licence-checking a build per host is a burden the user's own install avoids (#1047, #1076). Not chosen. |
+| `ffmpeg` pinned and provisioned by `emu-sdk` (verified download, like `tracing.rs`) | Built and dropped: hosting and license-checking a build per host is a burden the user's own install avoids (#1047, #1076). Not chosen. |
 | Browser MediaRecorder or WebCodecs in the desktop | No VP9 two-pass; a headless host (CLI, MCP, a farm) has no window. Not chosen. |
 
 **Finding it.** An explicit path (`SIMEE_FFMPEG`) wins and is the only one tried; else the first
@@ -506,8 +506,8 @@ is missing or lacks an encoder they say so with the host's install command (`bre
 `apt install ffmpeg`, `winget install ffmpeg`) and leave the recording as playable H.264, a correct if
 larger recording.
 
-**Licence.** simee doesn't distribute ffmpeg, so whichever build the user installed is their choice
-and simee doesn't check its licence (owner decision, 2026-11-30: no LGPL enforcement).
+**License.** simee doesn't distribute ffmpeg, so whichever build the user installed is their choice
+and simee doesn't check its license (owner decision, 2026-11-30: no LGPL enforcement).
 
 **Settings** (`transcode.preset`, default `size`):
 
@@ -631,12 +631,12 @@ The canvas holds the device alone today (`view.rs`: picker, screen and controls,
 framerate HUD overlaid in its top-left corner (`hud.rs`). The record control is the same kind of
 overlay:
 
-- **Button**: bottom of the stage, centred under the screen: a circle (record), becoming a rounded
+- **Button**: bottom of the stage, centered under the screen: a circle (record), becoming a rounded
   square with elapsed time while recording; click toggles `record_start` / `record_stop`. Shift-
   click starts with audio. Keyboard: ⌘⌥R. It is on **every platform and form factor** that has a
   display (the same rule the toolbar follows in `controls.rs`), and in pop-outs.
 - **Ring indicator**: when a ring is armed for the device, a small steady dot beside the button (the
-  mark's activity colours; `mark.rs`), with a tooltip "Last 60 s buffered, click to save". A **save**
+  mark's activity colors; `mark.rs`), with a tooltip "Last 60 s buffered, click to save". A **save**
   affordance on the dot calls `record_save`; the toast says where the recording is.
 - Both read `record_status` through the existing once-a-second feed the HUD uses (`hud.rs`'s
   `Feed`), nothing new polls while neither is on.
@@ -654,7 +654,7 @@ canvas into **playback mode**:
 
 - **Screen**: the decoded frame at the playhead, in the same surface the live device uses
   (`surface.rs` zero-copy on macOS; a CPU upload elsewhere). The device's bezel and rotation at that
-  time come from the recorded rotation/fold events. Live controls are disabled and labelled.
+  time come from the recorded rotation/fold events. Live controls are disabled and labeled.
 - **Decode**: a persistent decoder thread. macOS: VideoToolbox through `sim-coresim`'s existing
   boundary. VP9 for the WebM; H.264 (`Decoder`) for segments not yet transcoded. Whether VideoToolbox
   decodes VP9 on the target Macs (`VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)` and its
@@ -668,7 +668,7 @@ canvas into **playback mode**:
 - **Timeline**: one lane per track under the screen, in this order: video filmstrip (hover shows
   `recording_frame`; a 1 fps strip is generated on demand and cached in memory, not stored);
   input (taps as dots, swipes as ranges); device events; app lifecycle and crashes; network (flows
-  as ranges, coloured by status); logs (density, errors as ticks); perf (`frames.fps`, long frames,
+  as ranges, colored by status); logs (density, errors as ticks); perf (`frames.fps`, long frames,
   `cpu.pct`, `mem.footprint` as sparklines); attachments (ranges; double-click opens the file with
   `perf_record_open`); markers. Dragging selects a range; click or drag on any lane moves the
   cursor; the wheel zooms.
@@ -776,7 +776,7 @@ merge in; an issue lists what it needs.
 
 | # | Issue | Labels | Needs |
 | --- | --- | --- | --- |
-| 0 | [#1063](https://github.com/kaeawc/simee/issues/1063) record: spike: VideoToolbox VP9 decode and seek, and an ffmpeg source and licence per host (do first) | needs-local:device | - |
+| 0 | [#1063](https://github.com/kaeawc/simee/issues/1063) record: spike: VideoToolbox VP9 decode and seek, and an ffmpeg source and license per host (do first) | needs-local:device | - |
 | 1 | [#1034](https://github.com/kaeawc/simee/issues/1034) record: the recording clock and wall/guest mappings (sim_core::clock) | cloud-ready | - |
 | 2 | [#1035](https://github.com/kaeawc/simee/issues/1035) record: recording manifest and directory store (sim_core::recording) | cloud-ready | #1034 |
 | 3 | [#1036](https://github.com/kaeawc/simee/issues/1036) record: events.jsonl, logs, flows and perf track files with a seek index | cloud-ready | #1035 |

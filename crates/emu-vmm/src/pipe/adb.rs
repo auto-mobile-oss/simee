@@ -270,7 +270,7 @@ fn connect_vsock(p: Pending, vsock: Sender<WorkerEvent>, mm: Arc<Mutex<Matchmake
 /// of the guest's credit: a client that stops reading stops only its own guest sender, with at
 /// most vsock's receive buffer held here. Client bytes are read only while less than
 /// [`TO_GUEST_WINDOW`] waits for the guest, so a guest that reads slowly pushes back on the
-/// client through TCP instead of queueing without bound.
+/// client through TCP instead of queuing without bound.
 #[derive(Default)]
 struct TcpForward {
     stream: Option<Arc<TcpStream>>,

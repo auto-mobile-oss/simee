@@ -811,7 +811,7 @@ mod tests {
     #[test]
     fn a_parent_of_another_user_is_refused_even_when_nobody_else_can_write_it() {
         if !as_root() {
-            return; // handing a directory to another uid needs root; the judgement itself is tested above
+            return; // handing a directory to another uid needs root; the judgment itself is tested above
         }
         let p = parent("uparent", 0o755);
         chown(&p, 12345);

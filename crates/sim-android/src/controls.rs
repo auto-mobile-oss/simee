@@ -544,11 +544,11 @@ impl Device {
     }
 
     /// Shakes the device: the accelerometer swings along x for `shake.duration`, over one console
-    /// session, then reads what it read before. `cancelled` is asked before each swing; true stops
+    /// session, then reads what it read before. `canceled` is asked before each swing; true stops
     /// the shake with an error. The rest value is put back whatever happens (a failed swing, a
     /// cancel), over a fresh console connection when the session itself failed; a restore that
     /// fails too is part of the error.
-    pub fn shake(&self, shake: &Shake, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    pub fn shake(&self, shake: &Shake, canceled: &dyn Fn() -> bool) -> Result<(), String> {
         let port = self.running()?.console_port;
         let mut session = console::Session::open(port)?;
         let rest = parse_sensor("acceleration", &session.command("sensor get acceleration")?)?;
@@ -557,8 +557,8 @@ impl Device {
         let restore = sensor_set_command("acceleration", &rest)?;
         let mut result = Ok(());
         for a in &swings {
-            if cancelled() {
-                result = Err("cancelled: shake was cancelled".to_owned());
+            if canceled() {
+                result = Err("canceled: shake was canceled".to_owned());
                 break;
             }
             result = session.command(&sensor_set_command("acceleration", a)?).map(drop);

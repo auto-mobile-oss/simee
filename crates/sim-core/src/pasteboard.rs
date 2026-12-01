@@ -51,7 +51,7 @@ pub fn lost_types_in(pbinfo: &str) -> Result<Vec<String>, String> {
     let items = parse_pbinfo(pbinfo);
     let text = pbinfo.trim();
     if items.is_empty() && !text.is_empty() && text != "Pasteboard is empty." {
-        return Err(format!("simctl pbinfo: unrecognised output: {}", text.lines().next().unwrap_or("")));
+        return Err(format!("simctl pbinfo: unrecognized output: {}", text.lines().next().unwrap_or("")));
     }
     Ok(lost_types(&items))
 }
@@ -140,9 +140,9 @@ mod tests {
     }
 
     #[test]
-    fn unrecognised_output_is_unknown_not_a_complete_restore() {
+    fn unrecognized_output_is_unknown_not_a_complete_restore() {
         let err = lost_types_in("Pasteboard has 3 things\n").unwrap_err();
-        assert!(err.contains("unrecognised output"), "{err}");
+        assert!(err.contains("unrecognized output"), "{err}");
     }
 
     #[test]

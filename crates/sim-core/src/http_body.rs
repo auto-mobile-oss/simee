@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn honours_charset_and_bom() {
+    fn honors_charset_and_bom() {
         assert_eq!(decode(Some("text/plain; charset=ISO-8859-1"), &[b'c', b'a', b'f', 0xe9]).as_deref(), Some("café"));
         assert_eq!(decode(Some("text/plain; charset=\"windows-1252\""), &[0xe9]).as_deref(), Some("é"));
         assert_eq!(decode(Some("text/plain"), &[0xEF, 0xBB, 0xBF, b'h', b'i']).as_deref(), Some("hi"));

@@ -141,13 +141,13 @@ mod tests {
     const GROUPS: &str = include_str!("../../sim-core/testdata/xctrace-swiftui-update-groups-xcode27.2.xml");
 
     /// A stand-in `xctrace`: a shell script that answers `version`, `record` and `export` as
-    /// `behaviour` says, and logs its arguments.
+    /// `behavior` says, and logs its arguments.
     struct Fake {
         dir: PathBuf,
     }
 
     impl Fake {
-        fn new(name: &str, behaviour: &str) -> Self {
+        fn new(name: &str, behavior: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("simee-fake-xctrace-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("dir");
@@ -165,7 +165,7 @@ done
 case "$1" in
   version) echo "xctrace version 27.2 (27B52)" ;;
   record)
-    {behaviour}
+    {behavior}
     mkdir -p "$out"; echo "Output file saved as: $out" ;;
   export)
     case "$schema" in

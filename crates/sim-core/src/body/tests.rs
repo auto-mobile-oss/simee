@@ -152,7 +152,7 @@ fn screens_match_the_screen_simee_reports() {
     }
     // The pixels are simee's own: reference profiles, foldable definitions, the iPhone Duo. The
     // screen drawn on the body has the shape simee reports (its aspect, and at the density a
-    // generic body assumes, its size in millimetres).
+    // generic body assumes, its size in millimeters).
     for f in bodied() {
         let p = kind(Platform::Android, f).profile();
         let b = for_profile(&p).expect("body");
@@ -520,7 +520,7 @@ fn check_fold(b: &Body, vertical: bool, range: (f32, f32)) {
     for panel in [0, 1] {
         assert!(m.parts.iter().any(|p| p.panel == panel && p.role == Role::Screen(Display::Inner)), "{id}: inner screen on {panel}");
     }
-    // A point of panel 1 at `z`, on the line through its centre across the hinge.
+    // A point of panel 1 at `z`, on the line through its center across the hinge.
     let on_axis = |z: f32| {
         let mut p = [0.0, 0.0, z];
         p[a] = p1.center[a];
@@ -987,10 +987,10 @@ fn a_panels_skin_is_cover_glass_a_band_and_a_back() {
     let of_panel = |panel: usize| m.parts.iter().filter(|p| p.panel == panel).map(|p| p.role).take(3).collect::<Vec<_>>();
     assert_eq!(of_panel(0), [Role::Glass, Role::Shell, Role::Glass]);
     assert_eq!(of_panel(1), [Role::Glass, Role::Shell, Role::Back]);
-    // Every row says what it is made of, in colours a display can show.
+    // Every row says what it is made of, in colors a display can show.
     for b in all() {
         let f = b.finish;
-        assert!(f.frame_colour.iter().chain(&f.back_colour).all(|c| (0.0..=1.0).contains(c)), "{}", b.id);
+        assert!(f.frame_color.iter().chain(&f.back_color).all(|c| (0.0..=1.0).contains(c)), "{}", b.id);
     }
     assert_eq!(get("iPhone-16-Pro").expect("row").finish.frame, Surface::Titanium);
     assert_eq!(get("pixel_9_pro").expect("row").finish.back, Surface::MatteGlass);
@@ -1015,7 +1015,7 @@ fn keys_are_machined_into_the_band_where_its_outline_is() {
             assert_eq!(wider, 2, "{}: the recess shows all round its key", b.id);
         }
     }
-    // A phone's keys stand a fraction of a millimetre proud of a flat side.
+    // A phone's keys stand a fraction of a millimeter proud of a flat side.
     let phone = get("iPhone-17-Pro").expect("row");
     assert!(phone.buttons.iter().all(|k| k.depth <= 0.4), "{:?}", phone.buttons);
     let m = mesh(&phone);

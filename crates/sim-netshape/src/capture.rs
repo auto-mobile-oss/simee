@@ -829,7 +829,7 @@ mod tests {
     }
 
     /// `author`, `authority`, an ordinary `*_key` and a non-OAuth `code` are shown; keys that
-    /// guard something, an OAuth `code`, and every neighbour of those stay redacted.
+    /// guard something, an OAuth `code`, and every neighbor of those stay redacted.
     #[test]
     fn query_parameters_that_are_not_secrets_are_shown() {
         assert_eq!(redact_url("/posts?author=ann&authority=x.test&authuser=1"), "/posts?author=ann&authority=x.test&authuser=1");

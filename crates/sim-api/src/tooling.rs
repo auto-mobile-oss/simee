@@ -202,7 +202,7 @@ fn changing(s: &mut crate::methods::Session) -> Result<(Changing, Option<emu_sdk
             let mut sdk = emu_sdk::Sdk::new(root).map_err(|e| e.to_string())?;
             sdk.quiet = true;
             sdk.history = view.state.join(registry::DIR).join("history.jsonl");
-            sdk.hooks = emu_sdk::Hooks { cancelled: Some(std::sync::Arc::new(crate::progress::call_cancelled)), progress: None };
+            sdk.hooks = emu_sdk::Hooks { canceled: Some(std::sync::Arc::new(crate::progress::call_canceled)), progress: None };
             Some(sdk)
         }
         None => None,

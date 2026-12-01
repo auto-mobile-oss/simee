@@ -107,7 +107,7 @@ fn classify(text: &str) -> (Vec<&str>, Vec<bool>) {
     (clusters, pasted)
 }
 
-/// Joins neighbouring clusters entered the same way into runs.
+/// Joins neighboring clusters entered the same way into runs.
 fn join(clusters: &[&str], pasted: &[bool]) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for (g, &p) in clusters.iter().zip(pasted) {

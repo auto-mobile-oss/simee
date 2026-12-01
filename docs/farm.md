@@ -117,7 +117,7 @@ process); under load its samples are seconds apart, so it lags simee's own wait.
 ### Booting many at once: `boot_many` and K
 
 `boot_many` boots a list with at most K boots (and settle waits) in flight; each worker thread has
-its own service connection, so nothing in simee serialises the boots (the service's `boot` call
+its own service connection, so nothing in simee serializes the boots (the service's `boot` call
 itself returns in ~1-20 s). K sweep, 8 clones, time until all settled:
 
 | K | all settled (outside) | simee's own `all_s` |

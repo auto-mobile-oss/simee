@@ -11,7 +11,7 @@
 //!
 //! What is here is the skeleton the backend grows from: the probe ([`available`]), a [`Partition`]
 //! (create, processor count, the local APIC mode, setup, guest memory mappings) and its [`Vcpu`]s
-//! (create, run, and a [`Canceller`] to stop a run from another thread) with the exits decoded into [`Exit`]. Register access, the interrupt
+//! (create, run, and a [`Canceler`] to stop a run from another thread) with the exits decoded into [`Exit`]. Register access, the interrupt
 //! injection calls and the run loop's device dispatch come with the first boot (#247).
 use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
@@ -268,7 +268,7 @@ pub enum Exit {
     /// A load or store to unmapped guest memory (a device's registers): the guest address and
     /// the access (0 read, 1 write, 2 execute).
     Memory { gpa: u64, access: u8 },
-    /// [`Canceller::cancel`] (or the platform) interrupted the run.
+    /// [`Canceler::cancel`] (or the platform) interrupted the run.
     Canceled,
     /// An exit reason this skeleton doesn't decode yet.
     Other(i32),
@@ -316,26 +316,26 @@ impl Vcpu {
         })
     }
 
-    /// A handle that stops this vCPU's runs from another thread; see [`Canceller`].
-    pub fn canceller(&self) -> Canceller {
-        Canceller { partition: Arc::clone(&self.partition), index: self.index }
+    /// A handle that stops this vCPU's runs from another thread; see [`Canceler`].
+    pub fn canceler(&self) -> Canceler {
+        Canceler { partition: Arc::clone(&self.partition), index: self.index }
     }
 }
 
 /// The way to stop a [`Vcpu`] that is inside the guest: [`Vcpu::run`] takes `&mut self`, so the
 /// thread that runs it holds the only reference, and a stop request needs a handle of its own.
-/// Take one with [`Vcpu::canceller`] before the vCPU moves to its thread, and give it to whoever
+/// Take one with [`Vcpu::canceler`] before the vCPU moves to its thread, and give it to whoever
 /// stops the guest. It keeps the partition alive but not the vCPU, and names the vCPU by its
-/// index: after the vCPU is dropped, [`Canceller::cancel`] fails with an `HRESULT`, unless a new
-/// vCPU was made at the same index since, which it then cancels. Drop the canceller with the vCPU
+/// index: after the vCPU is dropped, [`Canceler::cancel`] fails with an `HRESULT`, unless a new
+/// vCPU was made at the same index since, which it then cancels. Drop the canceler with the vCPU
 /// it was taken from.
 #[derive(Clone)]
-pub struct Canceller {
+pub struct Canceler {
     partition: Arc<Partition>,
     index: u32,
 }
 
-impl Canceller {
+impl Canceler {
     /// Makes a [`Vcpu::run`] on another thread return [`Exit::Canceled`]: how a stop request
     /// reaches a vCPU that is inside the guest. Safe to call while `run` is going.
     pub fn cancel(&self) -> Result<()> {
@@ -370,11 +370,11 @@ mod tests {
         }
     }
 
-    /// What makes the stop path writable: the canceller moves to, and is shared with, other threads.
+    /// What makes the stop path writable: the canceler moves to, and is shared with, other threads.
     #[test]
-    fn the_canceller_can_be_used_from_another_thread() {
+    fn the_canceler_can_be_used_from_another_thread() {
         fn send_sync<T: Send + Sync>() {}
-        send_sync::<Canceller>();
+        send_sync::<Canceler>();
     }
 
     /// `cancel` while `run` is going on another thread ends the run with `Canceled`. The guest is
@@ -399,7 +399,7 @@ mod tests {
         // path, a panic included.
         unsafe { partition.map(page.0.as_ptr(), 0xFFFF_F000, 4096, Access::RWX).expect("map") };
         let mut vcpu = Vcpu::new(&partition, 0).expect("vcpu");
-        let canceller = vcpu.canceller();
+        let canceler = vcpu.canceler();
         let done = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&done);
         let runner = std::thread::spawn(move || {
@@ -410,7 +410,7 @@ mod tests {
         let start = std::time::Instant::now();
         while !done.load(Ordering::SeqCst) {
             assert!(start.elapsed() < std::time::Duration::from_secs(30), "run never returned");
-            canceller.cancel().expect("cancel");
+            canceler.cancel().expect("cancel");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(runner.join().expect("runner thread").expect("run"), Exit::Canceled);

@@ -743,7 +743,7 @@ fn red() -> Color {
     tok::accent(2, true)
 }
 
-/// The colour of a level, a thermal state or a verdict, mildest first.
+/// The color of a level, a thermal state or a verdict, mildest first.
 fn severity(word: &str) -> Color {
     match word {
         "normal" | "nominal" | "admit" => green(),
@@ -803,7 +803,7 @@ fn gauge(key: &str, label: &str, frac: Option<f64>, color: Color, value: String,
         .child(text(value).key(format!("gauge-{key}-value")).font(type_::MONO_CAPTION).color(t.text).w(76.0).truncate())
 }
 
-/// A coloured dot and a word.
+/// A colored dot and a word.
 fn chip(key: &str, word: &str, t: Theme) -> El {
     row()
         .key(key.to_string())

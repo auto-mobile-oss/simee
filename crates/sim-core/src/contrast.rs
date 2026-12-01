@@ -1,33 +1,33 @@
 //! A pixel-based WCAG contrast check: find text-like regions in a screenshot, estimate each one's
-//! foreground and background colours and report the ones below the contrast WCAG 2.x asks for.
+//! foreground and background colors and report the ones below the contrast WCAG 2.x asks for.
 //!
 //! No view hierarchy is read, so the check sees what a person sees and nothing else. The pipeline:
 //!
-//! 1. **Edges.** A pixel is an edge when it differs from its right or lower neighbour by at least
+//! 1. **Edges.** A pixel is an edge when it differs from its right or lower neighbor by at least
 //!    [`EDGE_STEP`] in some channel. The step is small on purpose: faint text is what this finds,
 //!    and its anti-aliased edges step by a fraction of its contrast.
 //! 2. **Blobs.** Each row's edge pixels are smeared into runs (gaps up to `gap` closed: letters
-//!    and words join), runs in neighbouring rows that overlap are united (union-find over runs, not
+//!    and words join), runs in neighboring rows that overlap are united (union-find over runs, not
 //!    pixels), and each united set is a candidate with a bounding box. Text joins into lines; a
 //!    photo or a noise field joins into one huge blob that the size rules drop.
-//! 3. **Two-colour fit.** Around a candidate the flat pixels of a ring just outside its box give
+//! 3. **Two-color fit.** Around a candidate the flat pixels of a ring just outside its box give
 //!    the background: a plane per channel when they fit one (a gradient), else their commonest
-//!    colour. The box's pixels that differ from it are ink; the ink farthest from the background
-//!    is the foreground (the stroke cores, which anti-aliasing doesn't reach). Text is two colours
+//!    color. The box's pixels that differ from it are ink; the ink farthest from the background
+//!    is the foreground (the stroke cores, which anti-aliasing doesn't reach). Text is two colors
 //!    and the blends between them, so the fraction of ink that lies on the line from background to
 //!    foreground ([`PURITY`]) is what separates text and icons from photos and texture.
 //! 4. **Ratio.** WCAG's contrast ratio between the foreground and the background, taking the worst
-//!    of the background's colours across the box (a gradient). Normal text needs 4.5:1; large text
+//!    of the background's colors across the box (a gradient). Normal text needs 4.5:1; large text
 //!    (about 18 pt) and graphics such as icons 3:1.
 //!
-//! Limits, stated plainly: text over a photo or a busy background has no single background colour
+//! Limits, stated plainly: text over a photo or a busy background has no single background color
 //! and is skipped, not judged; bold text isn't told from regular, so 14 pt bold text is held to
 //! the normal-text ratio; size comes from the ink height of a line, so a line with no ascenders or
 //! descenders reads a little smaller than its font size (the stricter threshold).
 
 use crate::frame::Frame;
 
-/// Smallest neighbour difference, in any channel, that makes a pixel an edge.
+/// Smallest neighbor difference, in any channel, that makes a pixel an edge.
 pub const EDGE_STEP: u8 = 6;
 /// A pixel this close (largest channel difference) to its background isn't ink.
 const INK_STEP: i32 = 8;
@@ -48,7 +48,7 @@ const MAX_INK_PT: f64 = 80.0;
 /// Squarish candidates at least this tall (points) are icons and controls, not text.
 const COMPONENT_PT: f64 = 16.0;
 
-/// A colour, 8-bit sRGB.
+/// A color, 8-bit sRGB.
 pub type Rgb = [u8; 3];
 
 /// A rectangle of pixels.
@@ -92,7 +92,7 @@ pub struct Region {
     pub rect: Rect,
     pub kind: Kind,
     pub foreground: Rgb,
-    /// The background colour the ratio was worst against.
+    /// The background color the ratio was worst against.
     pub background: Rgb,
     pub ratio: f64,
 }
@@ -133,7 +133,7 @@ impl Report {
     }
 }
 
-/// The relative luminance of an sRGB colour (WCAG 2.x), 0 (black) to 1 (white).
+/// The relative luminance of an sRGB color (WCAG 2.x), 0 (black) to 1 (white).
 pub fn luminance([r, g, b]: Rgb) -> f64 {
     let lin = |c: u8| {
         let c = f64::from(c) / 255.0;
@@ -142,7 +142,7 @@ pub fn luminance([r, g, b]: Rgb) -> f64 {
     0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
 }
 
-/// The WCAG contrast ratio of two colours, 1 to 21, whichever is lighter.
+/// The WCAG contrast ratio of two colors, 1 to 21, whichever is lighter.
 pub fn contrast_ratio(a: Rgb, b: Rgb) -> f64 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
@@ -172,7 +172,7 @@ impl<'a> Img<'a> {
         [self.data[i], self.data[i + 1], self.data[i + 2]]
     }
 
-    /// Whether the pixel differs from its right or lower neighbour by [`EDGE_STEP`].
+    /// Whether the pixel differs from its right or lower neighbor by [`EDGE_STEP`].
     fn is_edge(&self, x: usize, y: usize) -> bool {
         let p = self.px(x, y);
         (x + 1 < self.w && step(p, self.px(x + 1, y))) || (y + 1 < self.h && step(p, self.px(x, y + 1)))
@@ -221,7 +221,7 @@ fn find(parent: &mut [u32], mut i: u32) -> u32 {
     i
 }
 
-/// Candidate blobs: smeared edge runs united across neighbouring rows.
+/// Candidate blobs: smeared edge runs united across neighboring rows.
 fn blobs(img: &Img, scale: f64) -> Vec<Blob> {
     let (gap, bridge) = (gap(scale), bridge(scale));
     let mut runs: Vec<Run> = Vec::new();
@@ -256,7 +256,7 @@ fn blobs(img: &Img, scale: f64) -> Vec<Blob> {
             runs.push(Run { x0: x0 as u32, x1: last as u32, y: y as u32, edges });
             parent.push(parent.len() as u32);
         }
-        // Unite with the runs of the rows above (this one's neighbours and the bridged rows).
+        // Unite with the runs of the rows above (this one's neighbors and the bridged rows).
         for py in y.saturating_sub(bridge + 1)..y {
             let (from, to) = (row_start[py], row_start[py + 1]);
             let mut j = from;
@@ -308,7 +308,7 @@ impl Plane {
     }
 }
 
-/// The least squares plane through `samples` (u, v, colour) and its worst channel's rms residual;
+/// The least squares plane through `samples` (u, v, color) and its worst channel's rms residual;
 /// `None` when the samples don't pin a plane down.
 fn fit_plane(samples: &[(f32, f32, [u8; 3])]) -> Option<(Plane, f32)> {
     let n = samples.len() as f64;
@@ -350,8 +350,8 @@ fn fit_plane(samples: &[(f32, f32, [u8; 3])]) -> Option<(Plane, f32)> {
     Some((plane, worst))
 }
 
-/// The commonest colour among `samples` (4 bits a channel), averaged over its bin.
-fn mode_colour(samples: impl Iterator<Item = [u8; 3]> + Clone) -> Option<[f32; 3]> {
+/// The commonest color among `samples` (4 bits a channel), averaged over its bin.
+fn mode_color(samples: impl Iterator<Item = [u8; 3]> + Clone) -> Option<[f32; 3]> {
     let key = |c: [u8; 3]| usize::from(c[0] >> 4) << 8 | usize::from(c[1] >> 4) << 4 | usize::from(c[2] >> 4);
     let mut counts = vec![0u32; 4096];
     for c in samples.clone() {
@@ -370,7 +370,7 @@ fn mode_colour(samples: impl Iterator<Item = [u8; 3]> + Clone) -> Option<[f32; 3
 }
 
 /// The background around `rect`: the flat pixels of a ring outside it (a plane when they fit
-/// one, else their commonest colour), or the commonest colour inside when the ring is no use.
+/// one, else their commonest color), or the commonest color inside when the ring is no use.
 fn background(img: &Img, rect: Rect) -> Option<Plane> {
     let (x0, y0, x1, y1) = (rect.x as i64, rect.y as i64, (rect.x + rect.width) as i64, (rect.y + rect.height) as i64);
     let (gapw, thick) = (2i64, 3i64);
@@ -397,28 +397,28 @@ fn background(img: &Img, rect: Rect) -> Option<Plane> {
         }
     }
     if samples.len() >= 8 {
-        let colours = || samples.iter().map(|s| s.2);
-        let (lo, hi) = colours().fold(([255u8; 3], [0u8; 3]), |(lo, hi), c| {
+        let colors = || samples.iter().map(|s| s.2);
+        let (lo, hi) = colors().fold(([255u8; 3], [0u8; 3]), |(lo, hi), c| {
             (std::array::from_fn(|i| lo[i].min(c[i])), std::array::from_fn(|i| hi[i].max(c[i])))
         });
         let range = (0..3).map(|i| hi[i] - lo[i]).max().unwrap_or(0);
         if range <= 4 {
-            return mode_colour(colours()).map(Plane::flat);
+            return mode_color(colors()).map(Plane::flat);
         }
         if let Some((plane, rms)) = fit_plane(&samples)
             && rms <= 3.0
         {
             return Some(plane);
         }
-        let mode = mode_colour(colours())?;
+        let mode = mode_color(colors())?;
         let near = |c: [u8; 3]| (0..3).all(|i| (f32::from(c[i]) - mode[i]).abs() <= 24.0);
-        return mode_colour(colours().filter(|&c| near(c))).map(Plane::flat);
+        return mode_color(colors().filter(|&c| near(c))).map(Plane::flat);
     }
     let inside = (rect.y..rect.y + rect.height).flat_map(|y| (rect.x..rect.x + rect.width).map(move |x| img.px(x as usize, y as usize)));
-    mode_colour(inside).map(Plane::flat)
+    mode_color(inside).map(Plane::flat)
 }
 
-/// What the two-colour fit of a candidate found.
+/// What the two-color fit of a candidate found.
 struct Fit {
     fg: Rgb,
     background: Plane,
@@ -549,7 +549,7 @@ pub fn check(frame: &Frame, opts: &Options) -> Report {
             continue;
         }
         let kind = classify(rect, scale);
-        // The worst background across the box: its centre and near-corners (a gradient moves).
+        // The worst background across the box: its center and near-corners (a gradient moves).
         let worst = [(0.0, 0.0), (-0.4, -0.4), (0.4, -0.4), (-0.4, 0.4), (0.4, 0.4)]
             .iter()
             .map(|&(u, v)| round(f.background.at(u, v)))
@@ -571,11 +571,11 @@ fn near(a: Rgb, b: Rgb, tol: u8) -> bool {
     (0..3).all(|i| a[i].abs_diff(b[i]) <= tol)
 }
 
-/// A hollow box (a field, a card, an outlined button, a pill): a uniform line of one colour along
-/// all four sides, different from what is outside, and not the same colour a little way in (that is
+/// A hollow box (a field, a card, an outlined button, a pill): a uniform line of one color along
+/// all four sides, different from what is outside, and not the same color a little way in (that is
 /// a filled shape). The line follows the box's outline, so rounded and capsule corners count; it is
-/// thin next to the box, so a big hollow letter or a ring icon does not. Returns the border colour
-/// and the colour outside it.
+/// thin next to the box, so a big hollow letter or a ring icon does not. Returns the border color
+/// and the color outside it.
 fn thin_frame(img: &Img, r: Rect) -> Option<(Rgb, Rgb)> {
     let (w, h) = (i64::from(r.width), i64::from(r.height));
     if w < 12 || h < 12 {
@@ -596,7 +596,7 @@ fn thin_frame(img: &Img, r: Rect) -> Option<(Rgb, Rgb)> {
     if outside.len() < 8 {
         return None;
     }
-    let out = round(mode_colour(outside.iter().copied())?);
+    let out = round(mode_color(outside.iter().copied())?);
     if outside.iter().filter(|&&c| near(c, out, 12)).count() * 10 < outside.len() * 8 {
         return None;
     }
@@ -606,7 +606,7 @@ fn thin_frame(img: &Img, r: Rect) -> Option<(Rgb, Rgb)> {
     let min_side = w.min(h);
     let thickest = min_side / 10 + 1;
     let reach = min_side / 6 + 3;
-    // Where the scan `i` along a side crosses the border: how far in it starts, its colour (the more
+    // Where the scan `i` along a side crosses the border: how far in it starts, its color (the more
     // inked of its first two pixels: an antialiased edge is a blend) and its thickness.
     let probe = |side: usize, i: i64| -> Option<(i64, Rgb, i64)> {
         let at = |d: i64| match side {
@@ -617,7 +617,7 @@ fn thin_frame(img: &Img, r: Rect) -> Option<(Rgb, Rgb)> {
         };
         let d = (0..=reach).find(|&d| at(d).is_some_and(|c| !near(c, out, INK_STEP as u8)))?;
         let ink = |c: Rgb| (0..3).map(|k| c[k].abs_diff(out[k])).max().unwrap_or(0);
-        // The side of the outside colour a pixel is on: a shadow is darker than the page, a card lighter.
+        // The side of the outside color a pixel is on: a shadow is darker than the page, a card lighter.
         let above = |c: Rgb| (0..3).map(|k| i32::from(c[k]) - i32::from(out[k])).sum::<i32>() > 0;
         let first = at(d)?;
         let (start, c) = match at(d + 1) {
@@ -629,7 +629,7 @@ fn thin_frame(img: &Img, r: Rect) -> Option<(Rgb, Rgb)> {
         let run = (start..=start + 2 * thickest).take_while(|&d| at(d).is_some_and(|p| near(p, c, tol))).count() as i64;
         Some((d, c, run))
     };
-    // Each side is judged on its own: one colour along its length, but opposite sides may differ (a
+    // Each side is judged on its own: one color along its length, but opposite sides may differ (a
     // card's drop shadow darkens its bottom edge).
     let mut sides = [[0u8; 3]; 4];
     let mut thin_sides = 0;
@@ -639,7 +639,7 @@ fn thin_frame(img: &Img, r: Rect) -> Option<(Rgb, Rgb)> {
     for side in 0..4 {
         let span = if side < 2 { xs.clone() } else { ys.clone() };
         let probes: Vec<Option<(i64, Rgb, i64)>> = span.map(|i| probe(side, i)).collect();
-        let c = round(mode_colour(probes.iter().flatten().map(|p| p.1))?);
+        let c = round(mode_color(probes.iter().flatten().map(|p| p.1))?);
         let mine = |p: &Option<(i64, Rgb, i64)>| p.is_some_and(|(_, pc, run)| near(pc, c, 12) && run <= 2 * thickest);
         if probes.iter().filter(|p| mine(p)).count() * 10 < probes.len() * 9 {
             return None;
@@ -708,8 +708,8 @@ fn contains(outer: Rect, inner: Rect) -> bool {
         && inner.y + inner.height <= outer.y + outer.height
 }
 
-/// Whether two regions are neighbouring glyphs or words of one line: overlapping mostly in height,
-/// within a line's height of each other, and the same two colours (a letter's
+/// Whether two regions are neighboring glyphs or words of one line: overlapping mostly in height,
+/// within a line's height of each other, and the same two colors (a letter's
 /// counter reads them swapped: its ring is the ink around it).
 fn same_line(a: &Region, b: &Region) -> bool {
     let near = |p: Rgb, q: Rgb| (0..3).all(|i| p[i].abs_diff(q[i]) <= 16);

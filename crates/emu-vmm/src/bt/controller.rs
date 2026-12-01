@@ -1,7 +1,7 @@
 //! A dual-mode (BR/EDR + LE) Bluetooth controller with no radio: it answers the commands the
 //! guest's two HCI hosts send — the Linux kernel's own init when `/dev/vhci` registers `hci0`,
 //! then Android's stack over the HAL's user channel — and finds no peers. Inquiry and LE scans
-//! report nothing, pages time out, and an LE connection attempt waits until it is cancelled.
+//! report nothing, pages time out, and an LE connection attempt waits until it is canceled.
 //!
 //! What it claims is deliberately small, because both hosts send only what the controller says
 //! it supports: Bluetooth 4.2, legacy advertising and scanning, Secure Simple Pairing, no SCO, no
@@ -100,7 +100,7 @@ pub const COMMANDS: &[(u16, u16)] = &[
 
 /// HCI and LMP version 4.2.
 pub const VERSION: u8 = 0x08;
-/// The company ID the spec reserves for tests (no vendor-specific behaviour keys off it).
+/// The company ID the spec reserves for tests (no vendor-specific behavior keys off it).
 pub const MANUFACTURER: u16 = 0xFFFF;
 
 /// LMP features page 0: 3- and 5-slot packets, encryption, role switch, sniff (byte 0); EDR 2 Mb/s
@@ -491,7 +491,7 @@ impl Controller {
                     return Some(fail(status::COMMAND_DISALLOWED, &[]));
                 }
                 let mut e = ok(&[]);
-                // The cancelled attempt ends with LE Connection Complete, Unknown Connection
+                // The canceled attempt ends with LE Connection Complete, Unknown Connection
                 // Identifier (Vol 4 Part E 7.8.13).
                 if self.masked(ev::LE_META) && self.state.le_event_mask & 1 != 0 {
                     let mut c = vec![ev::LE_CONNECTION_COMPLETE, status::UNKNOWN_CONNECTION];
@@ -673,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn an_le_connection_waits_until_cancelled() {
+    fn an_le_connection_waits_until_canceled() {
         let mut c = Controller::new(ADDR);
         let (e, _) = c.command(&cmd(op::LE_CREATE_CONNECTION, &[0; 25]));
         assert_eq!(e, [vec![0x0f, 0x04, 0x00, 0x01, 0x0d, 0x20]]);
