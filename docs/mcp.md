@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `carplay`, `export`, `import`, `mem_leaks`, `mem_heap`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup` as pollable, cancellable tasks |
+| Tasks | `boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `mem_leaks`, `mem_heap`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup` as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -240,7 +240,9 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 
 `type` pastes text the US keyboard lacks through the device's clipboard (emu's clipboard pipe and
 KEYCODE_PASTE over adb on Android, the pasteboard and Cmd+V on iOS), which then holds that text unless
-`restore_clipboard` is set (see `docs/api.md`).
+`restore_clipboard` is set (see `docs/api.md`). A `type` call takes at most 5,000 characters (Android
+presses a key every 5 ms, so a call can run for tens of seconds) and is a task for a client with the tasks
+extension. A `tools/call` with `sync: true` is answered inline instead (the device view's calls, which treat any result as done).
 
 Every method is in one group (`sim_api::catalog::group`, a test fails for one that isn't), and
 `core` is a list there too. `tools/list` holds what was picked; a call to a tool that isn't served
@@ -449,7 +451,7 @@ context.
 ## Tasks
 
 A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a blocked call, for
-`boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `shutdown`, `export`, `import`,
+`boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `export`, `import`,
 `mem_leaks`, `mem_heap` and `ui_updates` (seconds each; see their notes in docs/api.md): the result
 has `resultType: "task"`, a `taskId`, `pollIntervalMs` (1 s) and `ttlMs` (an hour). The methods are
 a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.

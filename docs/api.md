@@ -391,10 +391,14 @@ other text (accents, other scripts, emoji).
   whole, and pastes text with any other character whole, pressing only its control keys (Return, Tab, Escape,
   Backspace): Gboard commits a typed key asynchronously, so a key just before a paste could land after it (#1410).
   iOS is always `auto`, by word; it refuses `mode` other than `auto` and `clear`.
+- `text` is at most 5,000 characters per call (`sim_core::paste::MAX_TYPE_CHARS`, `maxLength` in the schema); a longer
+  one is an error naming the cap, before anything is sent. Android's keys cost a console round trip and 5 ms each, so
+  a call can run for tens of seconds, and over MCP `type` is a task (#1420). Send longer text in several calls.
 - Android types one key stroke every 5 ms: a burst with no gap lost stretches of text in Gboard on API 34 to 36.
 - Android's `clear: true` empties the focused field first (Ctrl+A, then Delete). `select` extends a selection with
   key presses (`all`, or Shift with the arrows, Ctrl+Shift for words, Shift+Home/End for a line) so a later `type`
-  replaces it. Images before API 34 map no Ctrl key (their `qwerty2.idc` picks `qwerty.kl`, under stock's
+  replaces it. The API level is the image's, else the running guest's `ro.build.version.sdk` over adb; with neither known, `clear` and
+  `select` take the Alt forms (they work on every image; a Ctrl chord on one without Ctrl types its letter). Images before API 34 map no Ctrl key (their `qwerty2.idc` picks `qwerty.kl`, under stock's
   emulator too), so there `clear` is Alt+Down, Shift+Alt+Up, then Backspace, `all` is the first two, a line end is
   Shift+Alt+Left or Right, and word steps are refused.
 - The app sees a paste: no IME composing events and no per-character `TextWatcher` calls.

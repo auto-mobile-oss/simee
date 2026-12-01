@@ -831,7 +831,7 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?. Toolsets: core, input.",
+      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "clear": {
@@ -868,6 +868,8 @@
             "type": "string"
           },
           "text": {
+            "description": "at most 5000 characters per call; send longer text in several calls",
+            "maxLength": 5000,
             "type": "string"
           }
         },

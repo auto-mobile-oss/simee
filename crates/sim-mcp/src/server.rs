@@ -384,6 +384,9 @@ struct Call {
     /// A retried request's `inputResponses` and `requestState`.
     retry: Value,
     started: Instant,
+    /// The request's `sync: true`: answer inline even when the method is a task for this client
+    /// (the device view's calls, which treat any result as the answer).
+    sync: bool,
 }
 
 /// What came of asking for a call's confirmation.
@@ -650,7 +653,14 @@ impl Inner {
         // What a retried request adds (the answer to a question, and which one): nothing else of
         // the request is needed after it is parsed.
         let retry = ["requestState", "inputResponses"].iter().filter_map(|k| params.get(*k).map(|v| ((*k).to_owned(), v.clone())));
-        let call = Call { client, name, args, retry: Value::Object(retry.collect()), started: Instant::now() };
+        let call = Call {
+            client,
+            name,
+            args,
+            retry: Value::Object(retry.collect()),
+            started: Instant::now(),
+            sync: params.get("sync") == Some(&json!(true)),
+        };
         let progress = ctx.progress_token.clone().filter(|_| tools::LONG_RUNNING.contains(&call.name.as_str()));
         // Once the process is shutting down a call isn't run: it is answered, and audited, as cancelled.
         let Some(held) = self.drain.enter() else {
@@ -676,7 +686,7 @@ impl Inner {
                 }
             },
         };
-        if tools::as_task(&call.name, ctx) {
+        if !call.sync && tools::as_task(&call.name, ctx) {
             // The task's thread outlives this request, so it is counted on its own.
             let Some(held) = self.drain.enter() else {
                 return Ok(call.refused(&self.safety, SHUTTING_DOWN.to_owned(), era));

@@ -82,10 +82,11 @@ pub fn keyboard_has(code: u16) -> bool {
 /// `qwerty2.idc` that says `keyboard.layout = qwerty`, and `qwerty.kl` maps neither Ctrl nor
 /// Paste (`dumpsys input` on API 31, 32 and 33: `KeyLayoutFile: /vendor/usr/keylayout/qwerty.kl`,
 /// scan codes 29 and 135 give key code 0), so under stock's emulator too a Ctrl chord types its
-/// letter. API 34 to 36 use `qwerty2.kl`, which has them. An unknown level is taken to have them.
+/// letter. API 34 to 36 use `qwerty2.kl`, which has them. An unknown level is taken to lack them: the Alt forms work on every image, while a Ctrl chord
+/// on an image without Ctrl types its letter into the field.
 /// Shift, Alt, Backspace and the D-pad are in both.
 pub fn keyboard_has_ctrl(api_level: Option<u32>) -> bool {
-    api_level.is_none_or(|api| api >= 34)
+    api_level.is_some_and(|api| api >= 34)
 }
 
 /// Sensor protocol names in handle order (handle = index; android/hw-sensors.h), as the goldfish
@@ -245,7 +246,7 @@ mod tests {
         assert!(!keyboard_has_ctrl(Some(33)));
         assert!(keyboard_has_ctrl(Some(34)));
         assert!(keyboard_has_ctrl(Some(36)));
-        assert!(keyboard_has_ctrl(None), "unknown: as the newest images");
+        assert!(!keyboard_has_ctrl(None), "unknown: the Alt forms work on every image");
     }
 
     #[test]
