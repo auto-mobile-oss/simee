@@ -20,6 +20,8 @@ struct Frame {
     stage: vec4f,
     // The body's footprint on the floor: centre x, centre z, half width, half depth (world, mm).
     foot: vec4f,
+    // The environment (#1378), as environment.wgsl lays it out; env[0].x is 0 with none.
+    env: array<vec4f, 14>,
 }
 
 struct Draw {
@@ -173,6 +175,11 @@ fn outside(p: vec2f, b: vec2f) -> f32 {
 
     if (abs(dr.base.a - 1.0) < 0.5) {
         // The live screen: its own pixels, and over them what the cover glass mirrors.
+        if (fr.env[0].x > 0.5) {
+            // An environment lights the glass: its own reflection, not the studio's (environment.wgsl).
+            let lit = frame * (1.0 - clamp(dr.params.w, 0.0, 1.0));
+            return vec4f(environment_glass(lit, n, e, v.uv), 1.0);
+        }
         let glass = (reflectance + (1.0 - reflectance) * grazing) * studio(mirrored, rough);
         // params.w dims a display turning off as a fold ends (0 full, 1 dark).
         let shown = frame * (1.0 - clamp(dr.params.w, 0.0, 1.0));

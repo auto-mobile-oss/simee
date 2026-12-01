@@ -279,6 +279,8 @@ pub struct State {
     pub view3d: scene::Toggle,
     /// The API's scene this window follows (#156).
     pub scene_follow: scene::follow::Follow,
+    /// The environment the 3D view lights the device with (#1378).
+    pub envfx: scene::environment::Live,
     /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
     /// ([`scene::Hinge`], #154).
     pub hinge: scene::Hinge,
@@ -676,6 +678,7 @@ fn init() -> State {
         view3d,
         scene_follow: scene::follow::Follow::default(),
         hinge: scene::Hinge::default(),
+        envfx: scene::environment::Live::default(),
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
@@ -1685,6 +1688,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
     changed |= scene::poll_hinge(s, t, tx);
+    changed |= scene::environment::poll(s, t, tx);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
     changed |= s.previews.step(t);
     if let Some(secs) = s.previews.wake_in(t) {
@@ -2149,6 +2153,13 @@ static SCENES: &[Scene] = &[
     ("hud", hud::scene),
     ("hud-android", hud::scene_android),
     ("hud-3d", hud::scene_3d),
+    // Environment effects over the 3D view's glass (#1378).
+    ("environment", scene::environment::scene),
+    ("environment-glare", scene::environment::glare_scene),
+    ("environment-coated", scene::environment::coated_scene),
+    ("environment-rain", scene::environment::rain_scene),
+    ("environment-low", scene::environment::low_scene),
+    ("environment-moving", scene::environment::moving_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),
@@ -2540,6 +2551,42 @@ mod tests {
             assert!(up.1 > 0.9 * size.1 && up.1 <= size.1 - 1.0, "{what}: the drag past the edge ends on it: {up:?}");
             assert_eq!(rt.state.view3d.view.camera_now(), camera, "{what}: the camera stayed");
         }
+    }
+
+    /// An environment lights the glass (#1378), and the hand's sway runs: a tap still lands on the
+    /// device pixel it is drawn over, a drag goes on past the screen's edge as before, and the
+    /// dev overlays are still drawn over the screen and still take the pointer.
+    #[test]
+    fn taps_and_overlays_work_through_the_environments_glass() {
+        fn lit(s: &mut State) {
+            iphone_3d(s);
+            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.envfx.started = Some(std::time::Instant::now());
+        }
+        fn lit_overlays(s: &mut State) {
+            overlays::scene(s);
+            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+        }
+        let mut rt = runtime(lit);
+        assert!(rt.state.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
+        for _ in 0..3 {
+            let tap = [0.25, 0.4];
+            let (at_tap, _) = drawn_at(&rt, scene::Target::Device, tap).expect("drawn");
+            let sent = gesture(&mut rt, at_tap, &[], at_tap);
+            within(sent.first().and_then(|i| at(i, Phase::Down)), (0.25 * 402.0, 0.4 * 874.0), "tap down");
+            within(sent.last().and_then(|i| at(i, Phase::Up)), (0.25 * 402.0, 0.4 * 874.0), "tap up");
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        // The same view without an environment draws the screen at the same place.
+        let plain = runtime(iphone_3d);
+        assert_eq!(drawn_at(&rt, scene::Target::Device, [0.5, 0.5]), drawn_at(&plain, scene::Target::Device, [0.5, 0.5]));
+        // The dev overlays are Rune layers over the screen element, not part of the scene: they
+        // are drawn and take the pointer as before while an environment is set (3D draws them with
+        // #1354).
+        let rt = runtime(lit_overlays);
+        assert!(rt.state.envfx.resolved().is_some());
+        assert!(rt.find("overlay-grid-x0").is_some(), "the grid is over the screen");
+        assert!(overlays::takes_pointer(&rt.state), "the ruler still takes the pointer");
     }
 
     /// The same point is the same pixel from any side the screen can be seen from, spun a

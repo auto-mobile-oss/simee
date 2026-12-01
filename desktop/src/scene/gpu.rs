@@ -26,7 +26,7 @@ const SAMPLES: u32 = 4;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Bytes of the frame uniform (`Frame` in scene.wgsl) and of one draw's (`Draw`).
-const FRAME_BYTES: u64 = 192;
+const FRAME_BYTES: u64 = 192 + super::environment::VEC4 as u64 * 16;
 const DRAW_BYTES: u64 = 96;
 /// How dark the contact shadow is at its middle (a share of the stage's colour taken away), how
 /// far it fades beyond the body's footprint and how far under the body the floor lies, the last
@@ -482,16 +482,22 @@ impl Compositor<State> for Scene {
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
         let Some(gpu) = self.gpu.as_mut() else { return };
         gpu.ready = false;
+        // An environment lights the glass (#1378); its frame time is measured while it does.
+        let env = super::environment::draw_of(&f.rt.state);
+        let began = env.is_some().then(super::environment::frame_begin);
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
             if site.mark != MARK {
                 return;
             }
             match phase {
-                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, &job),
+                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, &job, env.as_ref()),
                 EffectPhase::Draw(pass) => gpu.blit(device, queue, pass, site),
             }
         });
         self.drew = gpu.ready;
+        if let Some(began) = began {
+            super::environment::frame_end(began);
+        }
     }
 
     fn draws_own(&self) -> bool {
@@ -687,7 +693,7 @@ impl Gpu {
     fn new(device: &wgpu::Device, key: DeviceKey) -> Gpu {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl")).into()),
         });
         let frame_layout = textured_layout(device, FRAME_BYTES);
         let draw_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -857,6 +863,7 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         site: &EffectSite<'_>,
         job: &Job,
+        env: Option<&super::environment::Draw>,
     ) {
         let Some(backdrop) = site.backdrop else { return };
         let r = site.instance.rect;
@@ -892,6 +899,8 @@ impl Gpu {
         // The floor lies just under the turned body, which casts its footprint on it.
         let floor = Floor::under(center, half);
         let bg = super::background();
+        // The sky tints the stage the floor and the clear color share.
+        let bg = env.map_or([bg.r, bg.g, bg.b], |e| e.stage);
         // The glass's reflection leaves the live screen as the view comes face on (1:1).
         let sheen = screen_sheen(&job.camera);
         let bd = backdrop.texture();
@@ -906,8 +915,9 @@ impl Gpu {
             }
             frame.extend([uv[0] / bw, uv[1] / bh, uv[2] / bw, uv[3] / bh]);
             frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, 0.0, 0.0]);
-            frame.extend([bg.r, bg.g, bg.b, SHADOW]);
+            frame.extend([bg[0], bg[1], bg[2], SHADOW]);
             frame.extend(floor.foot);
+            frame.extend(env.map_or([0.0; super::environment::VEC4 * 4], |e| e.uniform));
             bytes(&frame)
         };
         queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters));
@@ -998,7 +1008,7 @@ impl Gpu {
                 })
             })
             .collect();
-        let [cr, cg, cb] = [bg.r, bg.g, bg.b].map(f64::from);
+        let [cr, cg, cb] = bg.map(f64::from);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("simee scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1340,7 +1350,7 @@ mod tests {
     #[test]
     fn uniform_layouts_match_the_shader() {
         // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot (8 vec4).
-        assert_eq!(FRAME_BYTES, 64 + 8 * 16);
+        assert_eq!(FRAME_BYTES, 64 + (8 + super::super::environment::VEC4 as u64) * 16);
         // model, base, params.
         assert_eq!(DRAW_BYTES, 64 + 2 * 16);
         assert_eq!(bytes(&[1.0, -2.0]).len(), 8);

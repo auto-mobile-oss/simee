@@ -589,6 +589,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             links: [@camera_link]}"#,
     ),
     ("camera_links", "[@camera_link]"),
+    (
+        "environment",
+        r#"{device: string, environment: string, on: boolean, settings: object, environments: [{name: string, label: string, summary: string}],
+            summary?: string, sun_elevation_deg?: number, sun_lux?: number, screen_nits?: number}"#,
+    ),
     ("network_env", "{*: string}"),
     ("console", "[string]"),
     ("battery", "{level: number, ac: boolean, status: string, health: string, present: boolean}"),
