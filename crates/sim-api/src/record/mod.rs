@@ -294,6 +294,9 @@ struct Owned {
 
 /// The tracks other processes (and this one's taps) feed to a recording: input and device events,
 /// and the capture proxy's flows.
+/// How long a stop waits for the flows still queued for the recording.
+const DRAIN: Duration = Duration::from_secs(2);
+
 const FED_TRACKS: [&str; 2] = ["events", "network"];
 
 /// What became of a line [`Recorders::feed`] was given.
@@ -301,7 +304,9 @@ const FED_TRACKS: [&str; 2] = ["events", "network"];
 pub(crate) enum Fed {
     /// Appended to this process's own recordings of the device (how many).
     Local(usize),
-    /// Queued for the device's owner in another process.
+    /// Queued: for the device's owner in another process, or (a flow) for this process's own
+    /// recordings, whose thread appends it off the caller's. [`Recorders::stop`] drains the
+    /// latter, so a flow logged before a stop is in the recording.
     Queued,
     /// Nobody records the device.
     NoRecorder,
@@ -624,6 +629,10 @@ impl Recorders {
 
     /// Ends a take of this process (or, finished already, answers what it left): its manifest.
     fn stop(&self, id: &str) -> Result<Value, String> {
+        // Flows queued for this take are appended first: they need the take registered.
+        if let Some(take) = self.take(id) {
+            self.drain_local(&take);
+        }
         let taken = self.takes().remove(id);
         let ours = taken.is_some();
         if let Some(take) = taken {
@@ -801,9 +810,23 @@ impl Recorders {
         }
     }
 
+    /// Waits (up to [`DRAIN`]) for the flows queued for `take`'s device to be appended, and says
+    /// in the recording's warnings (`gap:network`) when some were lost instead.
+    fn drain_local(&self, take: &Take) {
+        let feeder =
+            self.feeders.lock().unwrap_or_else(|p| p.into_inner()).get(&(take.device.clone(), "network:local".to_owned())).cloned();
+        if feeder.is_some_and(|f| f.drain(Instant::now() + DRAIN) > 0) {
+            take.warn(gap_warning("network"));
+        }
+    }
+
     /// Ends every take, finishing its files, and lets go of the devices it owned.
     pub(crate) fn stop_all(&self) {
-        let all: Vec<Arc<Take>> = self.takes().drain().map(|(_, t)| t).collect();
+        let all: Vec<Arc<Take>> = self.takes().values().cloned().collect();
+        for take in &all {
+            self.drain_local(take);
+        }
+        self.takes().clear();
         for take in &all {
             take.request_stop();
         }

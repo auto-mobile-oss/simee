@@ -50,6 +50,13 @@ impl<T> FeedQueue<T> {
         self.dropped += n;
     }
 
+    /// Empties the queue; how many lines were lost: the ones discarded and the drops not yet reported.
+    pub fn abandon(&mut self) -> u64 {
+        let lost = self.lines.len() as u64 + std::mem::take(&mut self.dropped);
+        self.lines.clear();
+        lost
+    }
+
     pub fn len(&self) -> usize {
         self.lines.len()
     }
@@ -67,6 +74,17 @@ pub fn gap_warning(track: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abandoning_counts_the_lines_and_the_unreported_drops() {
+        let mut q = FeedQueue::new(2);
+        for n in 0..5 {
+            q.push(n);
+        }
+        assert_eq!(q.abandon(), 5, "two held and three dropped");
+        assert!(q.is_empty());
+        assert_eq!(q.abandon(), 0);
+    }
 
     #[test]
     fn a_full_queue_drops_the_oldest_and_says_how_many() {
