@@ -1,0 +1,211 @@
+//! The desktop's windows as one set (#1459, epic #1461): pure logic, no Rune and no devices.
+//!
+//! The main window and every pop-out each hold a split tree ([`crate::split::Tree`]). Panes move
+//! between them, and a device is in one window at a time, so it streams once however many windows
+//! are open. This module says which window a key names ([`MAIN`], [`popout_key`]), which key a new
+//! pop-out takes ([`next_key`]), where a drag that leaves its window lands ([`drop_at`]: a pane in
+//! another window, the blank part of another window, or outside every window, which opens a new
+//! one), and which saved pop-outs reopen at launch with which devices ([`restore_plan`]).
+//!
+//! [`crate::popout`] runs it: the `Hub` the windows share keeps each window's [`Geometry`] and pane
+//! rectangles, and carries a moving pane's connection from one window to the other.
+
+use std::collections::BTreeMap;
+
+use crate::split::{self, PaneId, Tree, Zone};
+
+/// The main window's key, in the settings' `stage_splits` and in the hub.
+pub const MAIN: &str = "main";
+
+/// The prefix of a pop-out window's key: `popout-1`, `popout-2`, …
+const POPOUT: &str = "popout-";
+
+/// Pop-out `n`'s key.
+pub fn popout_key(n: u32) -> String {
+    format!("{POPOUT}{n}")
+}
+
+/// The number in a pop-out's key; `None` for the main window's or any other.
+pub fn popout_number(key: &str) -> Option<u32> {
+    key.strip_prefix(POPOUT)?.parse().ok().filter(|&n| n > 0)
+}
+
+/// The key a new pop-out takes: the smallest number no key in `taken` has (the windows open now
+/// and those saved to reopen), so keys stay short and a closed window's is reused.
+pub fn next_key<'a>(taken: impl IntoIterator<Item = &'a str>) -> String {
+    let used: Vec<u32> = taken.into_iter().filter_map(popout_number).collect();
+    let n = (1..).find(|n| !used.contains(n)).expect("a free number");
+    popout_key(n)
+}
+
+/// Where a window's content is on the desktop: its top-left and size in physical pixels, and the
+/// pixels per point (`rune::WindowPlacement`'s).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geometry {
+    pub position: (i32, i32),
+    pub size: (u32, u32),
+    pub scale: f64,
+}
+
+impl Geometry {
+    /// A desktop point in this window's points, when it is inside the window.
+    pub fn local(&self, (x, y): (i32, i32)) -> Option<[f32; 2]> {
+        if self.scale <= 0.0 {
+            return None;
+        }
+        let (dx, dy) = (i64::from(x) - i64::from(self.position.0), i64::from(y) - i64::from(self.position.1));
+        let inside = dx >= 0 && dy >= 0 && dx < i64::from(self.size.0) && dy < i64::from(self.size.1);
+        inside.then(|| [(dx as f64 / self.scale) as f32, (dy as f64 / self.scale) as f32])
+    }
+}
+
+/// One window as the drop finder sees it: its key, where it is, and where its panes are (window
+/// points; one pane's rectangle is its whole stage while it isn't split).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Window {
+    pub key: String,
+    pub geometry: Option<Geometry>,
+    pub panes: Vec<(PaneId, [f32; 4])>,
+}
+
+/// Where a drag let go outside the window it started in.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Drop {
+    /// On a pane of another window, at that zone.
+    Pane { window: String, pane: PaneId, zone: Zone },
+    /// On another window, away from its panes (its toolbar, a sidebar): beside its focused pane.
+    Window(String),
+    /// Outside every window: the pane opens in a new window there.
+    Outside((i32, i32)),
+    /// Inside the window it started in: the window's own drop handled it, or nothing happens.
+    Own,
+}
+
+/// Where a drag from window `from` that let go at desktop point `at` lands. Windows are checked
+/// in `windows`' order (the front one first, as the hub keeps them); one whose place isn't known
+/// (headless, minimized) is passed over.
+pub fn drop_at(windows: &[Window], from: &str, at: (i32, i32)) -> Drop {
+    for w in windows {
+        let Some(p) = w.geometry.and_then(|g| g.local(at)) else { continue };
+        if w.key == from {
+            return Drop::Own;
+        }
+        return match w.panes.iter().find_map(|&(id, r)| split::zone_at(r, p).map(|z| (id, z))) {
+            Some((pane, zone)) => Drop::Pane { window: w.key.clone(), pane, zone },
+            None => Drop::Window(w.key.clone()),
+        };
+    }
+    Drop::Outside(at)
+}
+
+/// The pop-outs to reopen at launch, from the saved trees (`stage_splits`) and the keys that were
+/// open when the app quit, in key order: each tree repaired, with a device the main window (or an
+/// earlier pop-out) already shows taken out of it, since a device is in one window at a time. A
+/// window left with nothing to show doesn't reopen.
+pub fn restore_plan(trees: &BTreeMap<String, Tree>, open: impl IntoIterator<Item = String>) -> Vec<(String, Tree)> {
+    let mut shown: Vec<String> = trees.get(MAIN).map(Tree::devices).unwrap_or_default();
+    let mut keys: Vec<String> = open.into_iter().filter(|k| popout_number(k).is_some()).collect();
+    keys.sort_by_key(|k| popout_number(k));
+    keys.dedup();
+    let mut out = Vec::new();
+    for key in keys {
+        let Some(mut tree) = trees.get(&key).cloned() else { continue };
+        tree.repair();
+        for d in &shown {
+            if tree.shows(d) {
+                tree.remove_device(d);
+            }
+        }
+        if tree.is_empty() {
+            continue;
+        }
+        shown.extend(tree.devices());
+        out.push((key, tree));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::split::Edge;
+
+    #[test]
+    fn keys_name_the_main_window_and_numbered_pop_outs() {
+        assert_eq!(popout_key(3), "popout-3");
+        assert_eq!(popout_number("popout-3"), Some(3));
+        assert_eq!(popout_number(MAIN), None);
+        assert_eq!(popout_number("popout-0"), None);
+        assert_eq!(popout_number("popout-x"), None);
+        assert_eq!(next_key([]), "popout-1");
+        assert_eq!(next_key(["main", "popout-1", "popout-3"]), "popout-2", "a closed window's number is reused");
+        assert_eq!(next_key(["popout-2", "popout-1"]), "popout-3");
+    }
+
+    #[test]
+    fn a_desktop_point_maps_into_a_window() {
+        let g = Geometry { position: (100, 200), size: (800, 600), scale: 2.0 };
+        assert_eq!(g.local((100, 200)), Some([0.0, 0.0]));
+        assert_eq!(g.local((500, 400)), Some([200.0, 100.0]));
+        assert_eq!(g.local((900, 200)), None, "past its right edge");
+        assert_eq!(g.local((99, 300)), None);
+        assert_eq!(Geometry { scale: 0.0, ..g }.local((150, 250)), None);
+    }
+
+    fn windows() -> Vec<Window> {
+        vec![
+            Window {
+                key: MAIN.into(),
+                geometry: Some(Geometry { position: (0, 0), size: (2000, 1600), scale: 2.0 }),
+                panes: vec![(1, [300.0, 50.0, 400.0, 700.0])],
+            },
+            Window {
+                key: "popout-1".into(),
+                geometry: Some(Geometry { position: (2200, 0), size: (1600, 1200), scale: 2.0 }),
+                panes: vec![(1, [10.0, 40.0, 380.0, 540.0]), (2, [400.0, 40.0, 380.0, 540.0])],
+            },
+            Window { key: "popout-2".into(), geometry: None, panes: vec![(1, [0.0, 0.0, 400.0, 400.0])] },
+        ]
+    }
+
+    #[test]
+    fn a_drag_lands_on_another_windows_pane_its_blank_part_or_outside() {
+        let w = windows();
+        // The pop-out's second pane's middle: (400 + 190, 40 + 270) points.
+        let at = (2200 + 590 * 2, 310 * 2);
+        assert_eq!(drop_at(&w, MAIN, at), Drop::Pane { window: "popout-1".into(), pane: 2, zone: Zone::Center });
+        // Its first pane's left edge.
+        assert_eq!(
+            drop_at(&w, MAIN, (2200 + 12 * 2, 300 * 2)),
+            Drop::Pane { window: "popout-1".into(), pane: 1, zone: Zone::Edge(Edge::Left) }
+        );
+        // Its toolbar.
+        assert_eq!(drop_at(&w, MAIN, (2200 + 200, 20)), Drop::Window("popout-1".into()));
+        // The main window's pane, from the pop-out.
+        assert_eq!(drop_at(&w, "popout-1", (1000, 800)), Drop::Pane { window: MAIN.into(), pane: 1, zone: Zone::Center });
+        // Back over the window it started in.
+        assert_eq!(drop_at(&w, MAIN, (10, 10)), Drop::Own);
+        // Nowhere: a new window. A window with no known place (headless) is no target.
+        assert_eq!(drop_at(&w, MAIN, (5000, 3000)), Drop::Outside((5000, 3000)));
+    }
+
+    #[test]
+    fn saved_pop_outs_reopen_with_devices_no_other_window_shows() {
+        let mut trees = BTreeMap::new();
+        let mut main = Tree::new(Some("A".into()));
+        main.split(1, Edge::Right, Some("B".into()), false);
+        trees.insert(MAIN.to_owned(), main);
+        let mut one = Tree::new(Some("B".into()));
+        one.split(1, Edge::Right, Some("C".into()), true);
+        trees.insert("popout-1".to_owned(), one);
+        trees.insert("popout-2".to_owned(), Tree::new(Some("C".into())));
+        trees.insert("popout-3".to_owned(), Tree::new(Some("D".into())));
+        trees.insert("popout-4".to_owned(), Tree::new(Some("E".into())));
+        let plan = restore_plan(&trees, ["popout-3".into(), "popout-1".into(), "popout-2".into(), "popout-9".into(), MAIN.into()]);
+        let keys: Vec<&str> = plan.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["popout-1", "popout-3"], "in key order; popout-2's only device is popout-1's; 9 has no tree; 4 wasn't open");
+        assert_eq!(plan[0].1.devices(), ["C"], "B is the main window's");
+        assert!(plan[0].1.focused().view3d, "C keeps its 3D");
+        assert_eq!(plan[1].1.devices(), ["D"]);
+    }
+}
