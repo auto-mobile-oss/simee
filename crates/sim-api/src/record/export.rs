@@ -47,7 +47,7 @@ type Writer = fn(&Job<'_>) -> Result<Report, String>;
 
 /// The most rows of one track an export holds in memory; a track with more is cut here and the
 /// export says so in `warnings` (`truncated:<track>`). Only rows inside the requested range count.
-const MAX_ROWS: usize = 2_000_000;
+const MAX_ROWS: usize = 100_000;
 
 #[cfg(test)]
 thread_local! {
@@ -131,9 +131,7 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
     }
     // A flow is keyed by its start but written at completion, so one that overlaps the range can
     // start before it, by any length: read the whole track and count only the flows that overlap.
-    let (from, to) = job.range.unwrap_or((i64::MIN, i64::MAX));
-    let overlaps = |row: &Value| row["t"].as_i64().is_some_and(|t| t < to) && row["end"].as_i64().is_some_and(|end| end > from);
-    let (rows, truncated, outside) = read_rows(&file, max_rows(), overlaps)?;
+    let (rows, truncated, outside) = read_rows(&file, max_rows(), flow_overlaps(job.range))?;
     let flows: Vec<Flow> = rows
         .into_iter()
         .map(|row| if job.reveal { row } else { redact_flow_row(&row) })
@@ -155,6 +153,18 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
         warnings,
         extra: json!({"entries": report.entries, "clipped": report.clipped, "skipped": report.skipped + outside}),
     })
+}
+
+/// Which flow rows overlap `range`: one that starts before it ends and ends after it starts.
+fn flow_overlaps(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
+    let (from, to) = range.unwrap_or((i64::MIN, i64::MAX));
+    move |row| row["t"].as_i64().is_some_and(|t| t < to) && row["end"].as_i64().is_some_and(|end| end > from)
+}
+
+/// Which rows of a point-in-time track (events, log lines, samples) have `t` in `[from, to)`.
+fn at_in(range: Option<(i64, i64)>) -> impl Fn(&Value) -> bool {
+    let (from, to) = range.unwrap_or((i64::MIN, i64::MAX));
+    move |row| row["t"].as_i64().is_some_and(|t| t >= from && t < to)
 }
 
 /// The rows of a track file as JSON that `keep` accepts, at most `max`; the flag says there were
@@ -183,13 +193,17 @@ pub(super) fn read_rows(file: &Path, max: usize, keep: impl Fn(&Value) -> bool) 
     }
 }
 
-/// Every row of the track at `path` that parses as `T` once `redact` has been applied, and whether
-/// the track had more than [`MAX_ROWS`]. A track the recording never wrote is empty.
-fn typed_rows<T: DeserializeOwned>(path: &Path, redact: impl Fn(&Value) -> Value) -> Result<(Vec<T>, bool), String> {
+/// Every row of the track at `path` that `keep` accepts and that parses as `T` once `redact` has
+/// been applied, and whether more than the cap were kept. A track the recording never wrote is empty.
+fn typed_rows<T: DeserializeOwned>(
+    path: &Path,
+    keep: impl Fn(&Value) -> bool,
+    redact: impl Fn(&Value) -> Value,
+) -> Result<(Vec<T>, bool), String> {
     if !path.is_file() {
         return Ok((Vec::new(), false));
     }
-    let (rows, cut) = read_rows(path, MAX_ROWS)?;
+    let (rows, cut, _) = read_rows(path, max_rows(), keep)?;
     Ok((rows.iter().filter_map(|v| serde_json::from_value(redact(v)).ok()).collect(), cut))
 }
 
@@ -218,26 +232,30 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     let (dir, redacted) = (job.dir, !job.reveal);
     let mut warnings = Vec::new();
     let keep = |v: &Value| v.clone();
-    let (events, cut) = typed_rows::<Event>(&dir.join("events.jsonl"), |v| if redacted { redact::redact_event_row(v) } else { keep(v) })?;
+    let at = at_in(job.range);
+    let (events, cut) =
+        typed_rows::<Event>(&dir.join("events.jsonl"), &at, |v| if redacted { redact::redact_event_row(v) } else { keep(v) })?;
     if cut {
-        warnings.push(format!("truncated:events: only the first {MAX_ROWS} rows are in the file"));
+        warnings.push(format!("truncated:events: only the first {} rows of the range are in the file", max_rows()));
     }
     let mut logs = Vec::new();
     for track in &job.manifest.tracks.logs {
         let path = inside(dir, &track.file)?;
-        let (rows, cut) = typed_rows::<LogLine>(&path, |v| if redacted { redact::redact_log_row(v) } else { keep(v) })?;
+        let (rows, cut) = typed_rows::<LogLine>(&path, &at, |v| if redacted { redact::redact_log_row(v) } else { keep(v) })?;
         if cut {
-            warnings.push(format!("truncated:logs: only the first {MAX_ROWS} rows are in the file"));
+            warnings.push(format!("truncated:logs: only the first {} rows of the range are in the file", max_rows()));
         }
         logs.push((track.source.clone(), rows));
     }
-    let (flows, cut) = typed_rows::<Flow>(&dir.join("network/flows.jsonl"), |v| if redacted { redact_flow_row(v) } else { keep(v) })?;
+    let (flows, cut) = typed_rows::<Flow>(&dir.join("network/flows.jsonl"), flow_overlaps(job.range), |v| {
+        if redacted { redact_flow_row(v) } else { keep(v) }
+    })?;
     if cut {
-        warnings.push(format!("truncated:network: only the first {MAX_ROWS} rows are in the file"));
+        warnings.push(format!("truncated:network: only the first {} rows of the range are in the file", max_rows()));
     }
-    let (samples, cut) = typed_rows::<Sample>(&dir.join("perf/samples.jsonl"), keep)?;
+    let (samples, cut) = typed_rows::<Sample>(&dir.join("perf/samples.jsonl"), &at, keep)?;
     if cut {
-        warnings.push(format!("truncated:perf: only the first {MAX_ROWS} rows are in the file"));
+        warnings.push(format!("truncated:perf: only the first {} rows of the range are in the file", max_rows()));
     }
     let rows = json!({"events": events.len(), "logs": logs.iter().map(|l| l.1.len()).sum::<usize>(), "flows": flows.len(), "samples": samples.len()});
     let m = job.manifest;
