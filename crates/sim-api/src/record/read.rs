@@ -1,0 +1,243 @@
+//! `recording_events` (#1050, design: docs/design/record-playback.md section 6, "Paging"): a page
+//! of one track's rows, in time order, through [`TrackReader`] and its seek index.
+//!
+//! A cursor is `<t_ns>:<line>` ([`Cursor`]), which a page hands back as `next_cursor` and a call
+//! takes as `cursor`: forward, the next page starts strictly after it; with `reverse`, the page is
+//! the newest rows strictly before it (still in ascending order), so a pane pages both ways from
+//! the playhead. `q` and the redaction are applied to a row before it counts toward `limit`, so a
+//! page is full whenever the track has that many matching rows.
+//!
+//! Rows leave the host redacted unless `reveal` ([`sim_core::redact`], and the HAR rules for a
+//! flow): `q` searches the row as it is returned, so a search can't confirm a secret's value.
+
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::{Value, json};
+use sim_core::recording::Manifest;
+use sim_core::recording::track::{Cursor, TrackReader};
+use sim_core::redact;
+
+use super::{Recorders, need_id};
+use crate::params::{need_str, opt_bool, str_param};
+use crate::stream::opt_int;
+
+/// Rows in a page when `limit` isn't given, and the most one page holds.
+const DEFAULT_LIMIT: usize = 100;
+const MAX_LIMIT: usize = 1000;
+/// Rows read from the track at a time while looking for those that match.
+const BATCH: usize = 256;
+
+/// The four tracks of a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Track {
+    Events,
+    Logs,
+    Network,
+    Perf,
+}
+
+impl Track {
+    pub(super) fn parse(name: &str) -> Result<Track, String> {
+        Ok(match name {
+            "events" => Track::Events,
+            "logs" => Track::Logs,
+            "network" => Track::Network,
+            "perf" => Track::Perf,
+            other => return Err(format!("`track` is events, logs, network or perf, not `{other}`")),
+        })
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Track::Events => "events",
+            Track::Logs => "logs",
+            Track::Network => "network",
+            Track::Perf => "perf",
+        }
+    }
+}
+
+/// `<t_ns>:<line>` as a cursor.
+fn parse_cursor(text: &str) -> Result<Cursor, String> {
+    text.split_once(':')
+        .and_then(|(t, line)| Some(Cursor { t_ns: t.parse().ok()?, line: line.parse().ok()? }))
+        .ok_or_else(|| format!("`{text}` isn't a cursor (`<t_ns>:<line>`, as `next_cursor` gives it)"))
+}
+
+fn format_cursor(c: Cursor) -> String {
+    format!("{}:{}", c.t_ns, c.line)
+}
+
+/// A manifest's file name as a path under the recording, refused when it climbs out of it.
+fn inside(dir: &Path, file: &str) -> Result<PathBuf, String> {
+    let rel = Path::new(file);
+    if rel.components().all(|c| matches!(c, Component::Normal(_))) && !file.is_empty() {
+        Ok(dir.join(rel))
+    } else {
+        Err(format!("the manifest names `{file}`, which isn't a file inside the recording"))
+    }
+}
+
+/// The track file a call reads, and the log source it chose.
+fn track_file(manifest: &Manifest, dir: &Path, track: Track, source: Option<&str>) -> Result<(PathBuf, Option<String>), String> {
+    if source.is_some() && track != Track::Logs {
+        return Err("`source` names a log file: it applies to the `logs` track only".into());
+    }
+    match track {
+        Track::Events => Ok((dir.join("events.jsonl"), None)),
+        Track::Network => Ok((dir.join("network/flows.jsonl"), None)),
+        Track::Perf => Ok((dir.join("perf/samples.jsonl"), None)),
+        Track::Logs => {
+            let logs = &manifest.tracks.logs;
+            let names = || logs.iter().map(|l| l.source.as_str()).collect::<Vec<_>>().join(", ");
+            let chosen = match (source, logs.as_slice()) {
+                (_, []) => return Err("the recording has no logs track".into()),
+                (None, [only]) => only,
+                (None, _) => return Err(format!("the recording has several log sources ({}): pass `source`", names())),
+                (Some(s), _) => logs.iter().find(|l| l.source == s).ok_or_else(|| format!("no log source `{s}` (it has {})", names()))?,
+            };
+            Ok((inside(dir, &chosen.file)?, Some(chosen.source.clone())))
+        }
+    }
+}
+
+/// The text `q` searches in a row.
+fn row_text(track: Track, row: &Value) -> String {
+    let text = |key: &str| row.get(key).map_or_else(String::new, |v| v.as_str().map_or_else(|| v.to_string(), str::to_owned));
+    match track {
+        Track::Events => format!("{} {} {}", text("type"), text("src"), row.get("args").map_or_else(String::new, Value::to_string)),
+        Track::Logs => format!("{} {}", text("tag"), text("msg")),
+        Track::Network => format!("{} {} {}", text("method"), text("url"), text("status")),
+        Track::Perf => text("m"),
+    }
+}
+
+/// A flow row as it leaves the host: the URL's secret query values and every credential header
+/// replaced, as `network_har` writes them ([`sim_netshape::capture`]).
+pub(super) fn redact_flow_row(row: &Value) -> Value {
+    let mut out = row.clone();
+    let Some(fields) = out.as_object_mut() else { return out };
+    if let Some(Value::String(url)) = fields.get_mut("url") {
+        *url = sim_netshape::capture::redact_url(url);
+    }
+    if let Some(Value::Object(headers)) = fields.get_mut("headers") {
+        let pairs: Vec<(String, String)> =
+            headers.iter().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect();
+        *headers = sim_netshape::capture::redact(&pairs).into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+    }
+    out
+}
+
+fn redact_row(track: Track, row: &Value) -> Value {
+    match track {
+        Track::Events => redact::redact_event_row(row),
+        Track::Logs => redact::redact_log_row(row),
+        Track::Network => redact_flow_row(row),
+        Track::Perf => row.clone(),
+    }
+}
+
+impl Recorders {
+    /// `recording_events`.
+    pub(super) fn events(&self, p: &Value) -> Result<Value, String> {
+        // The id is checked last: the schema test reads each required parameter before it.
+        let track = Track::parse(need_str(p, "track")?)?;
+        let limit = match opt_int(p, "limit")? {
+            None => DEFAULT_LIMIT,
+            Some(0) => return Err("`limit` is at least 1".into()),
+            Some(n) => usize::try_from(n).unwrap_or(MAX_LIMIT).min(MAX_LIMIT),
+        };
+        let clamp = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let from = opt_int(p, "from_ns")?.map_or(0, clamp);
+        let to = opt_int(p, "to_ns")?.map_or(i64::MAX, clamp);
+        let cursor = str_param(p, "cursor").map(parse_cursor).transpose()?;
+        let reverse = opt_bool(p, "reverse")?.unwrap_or(false);
+        let reveal = opt_bool(p, "reveal")?.unwrap_or(false);
+        let query = str_param(p, "q").filter(|q| !q.is_empty()).map(str::to_lowercase);
+
+        let id = need_id(p)?;
+        let (device, manifest) = self.read(id)?;
+        let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
+        let (path, source) = track_file(&manifest, &dir, track, str_param(p, "source"))?;
+        let mut reader = match TrackReader::open(&path) {
+            Ok(reader) => reader,
+            // A track the recording never wrote reads as empty only where a take always has one.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && track == Track::Events => {
+                return Ok(page_json(id, track, source, Vec::new(), None, reveal));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("the recording has no {} track", track.name())),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+
+        let mut rows: Vec<(Cursor, Value)> = Vec::new();
+        let mut more = false;
+        let mut at = cursor;
+        'pages: loop {
+            let io = |e: std::io::Error| format!("{}: {e}", path.display());
+            let page = if reverse { reader.range_rev(from, to, BATCH, at) } else { reader.range(from, to, BATCH, at) }.map_err(io)?;
+            let ordered: Box<dyn Iterator<Item = &sim_core::recording::track::Row>> =
+                if reverse { Box::new(page.rows.iter().rev()) } else { Box::new(page.rows.iter()) };
+            for row in ordered {
+                let Ok(parsed) = row.parse::<Value>() else { continue };
+                let shown = if reveal { parsed } else { redact_row(track, &parsed) };
+                if query.as_ref().is_some_and(|q| !row_text(track, &shown).to_lowercase().contains(q)) {
+                    continue;
+                }
+                if rows.len() == limit {
+                    more = true;
+                    break 'pages;
+                }
+                rows.push((row.cursor, shown));
+            }
+            match page.next {
+                Some(next) => at = Some(next),
+                None => break,
+            }
+        }
+        if reverse {
+            rows.reverse();
+        }
+        // Where the next call goes on: after the last row going forward, before the first going back.
+        let next = more.then(|| if reverse { rows.first() } else { rows.last() }).flatten().map(|(c, _)| *c);
+        Ok(page_json(id, track, source, rows, next, reveal))
+    }
+}
+
+fn page_json(id: &str, track: Track, source: Option<String>, rows: Vec<(Cursor, Value)>, next: Option<Cursor>, reveal: bool) -> Value {
+    let mut out = json!({
+        "id": id,
+        "track": track.name(),
+        "rows": rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+        "next_cursor": next.map(format_cursor),
+        "redacted": !reveal && track != Track::Perf,
+    });
+    if let Some(source) = source {
+        out["source"] = json!(source);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_cursor_round_trips_and_a_bad_one_says_what_it_should_be() {
+        let c = Cursor { t_ns: 1_500_000_000, line: 2 };
+        assert_eq!(parse_cursor(&format_cursor(c)), Ok(c));
+        for bad in ["", "7", "a:b", "7:", ":1", "7:-1"] {
+            assert!(parse_cursor(bad).unwrap_err().contains("<t_ns>:<line>"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_track_file_stays_inside_the_recording() {
+        let dir = Path::new("/r/rec");
+        assert_eq!(inside(dir, "logs/logcat.jsonl"), Ok(PathBuf::from("/r/rec/logs/logcat.jsonl")));
+        for bad in ["../x", "/etc/passwd", "logs/../../x", ""] {
+            assert!(inside(dir, bad).is_err(), "{bad}");
+        }
+    }
+}

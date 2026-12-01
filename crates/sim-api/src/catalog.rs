@@ -78,7 +78,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // it twice changes nothing more; `recording` with `keep` sets a flag (`call_effect`).
         "record_start" | "record_mark" => Act,
         "record_stop" => Set,
-        "record_status" | "recordings" | "recording" => Read,
+        "record_status" | "recordings" | "recording" | "recording_frame" => Read,
+        // Rows leave redacted; `reveal` raises the call to Danger (`call_effect`, as `network_flows`).
+        "recording_events" => Read,
         "recording_delete" => Destroy,
         // The performance store: reads, opening a record on the host, and deleting. Retention reads
         // with no parameters; with them it prunes at once what the new limits drop (`records_gb: 0`

@@ -196,6 +196,11 @@ fn to_ticks(ns: u64, timescale: u32) -> u64 {
     (u128::from(ns) * u128::from(timescale) / 1_000_000_000) as u64
 }
 
+/// Ticks of a `timescale` clock as nanoseconds (rounded down): the one conversion the other way.
+pub fn ticks_to_ns(ticks: u64, timescale: u32) -> u64 {
+    (u128::from(ticks) * 1_000_000_000 / u128::from(timescale.max(1))) as u64
+}
+
 /// The NAL units of an Annex B stream (3- or 4-byte start codes; trailing zeros dropped).
 fn annex_b_units(stream: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();

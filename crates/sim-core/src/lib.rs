@@ -28,6 +28,7 @@ pub mod entropy;
 pub mod exe;
 pub mod ffmpeg;
 pub mod fmp4;
+pub mod fmp4_read;
 pub mod fold;
 pub mod form_factor;
 pub mod frame;

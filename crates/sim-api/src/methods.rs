@@ -484,6 +484,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "id, keep?",
         "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false)",
     ),
+    (
+        "recording_events",
+        "id, track(events|logs|network|perf), source?, from_ns?, to_ns?, q?, limit?(100, at most 1000), cursor?, reverse?, reveal?",
+        "A page of one track of a recording, rows in time order (`rows`, each the track's line as it was written) with `next_cursor`: events (input, device, app, \
+         markers), logs (`source` picks one log file when there are several), network (flows) or perf (samples). from_ns is inclusive and to_ns exclusive, in \
+         nanoseconds on the recording clock; q is a case-insensitive substring of the row's text (an event's type and arguments, a log's tag and message, a \
+         flow's method and URL, a sample's metric). Pass next_cursor back as cursor for the next page; with reverse the page is the newest rows before the \
+         cursor (still oldest first), to page back from a time. Secrets are redacted (arguments, log messages, credential headers and secret query values) \
+         unless reveal is true, which a read-only client can't ask for and everyone else confirms",
+    ),
+    (
+        "recording_frame",
+        "id, t_ns, max_size?, scale?, format?(png|jpeg), quality?, path?",
+        "The screen at a time in a recording, as screenshot returns it (written to path, else base64 in `png`), with `t_ns` of the frame actually shown: the last \
+         one at or before the time (the first for an earlier time, the last for a later one), `requested_t_ns` and `source` (segments or webm). H.264 segments \
+         decode with OpenH264 (a Linux build with the openh264 feature) or the host's ffmpeg; a WebM needs the host's ffmpeg; without one the answer is \
+         `unsupported` and says what to install. The last 8 decoded frames are kept in this process",
+    ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (
         "contrast_check",
@@ -1239,6 +1257,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "record_mark",
     "recordings",
     "recording",
+    "recording_events",
+    "recording_frame",
     "recording_delete",
     "contrast_check",
     "tap",

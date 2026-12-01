@@ -1,6 +1,6 @@
 //! Recordings (`record_start`, `record_stop`, `record_status`, `record_mark`, `recordings`,
-//! `recording`, `recording_delete`; #1040, epic #1031, design: docs/design/record-playback.md
-//! sections 3 and 6).
+//! `recording`, `recording_delete`; #1040, epic #1031, and the read side, `recording_events` and
+//! `recording_frame`: #1050; design: docs/design/record-playback.md sections 3 and 6).
 //!
 //! A take is a subscription to the device's shared encoder ([`sim_encode::hub`]: a stream to the
 //! same device shares its encode, and a second recorder adds none), muxed into 2 s fMP4 segments
@@ -12,6 +12,10 @@
 //! `record_status {id, lease_token}` renews it. A status by `device`, or by `id` without the
 //! token, reads and never renews, so a poller can't keep an abandoned take alive.
 
+mod frame;
+mod read;
+#[cfg(test)]
+mod read_tests;
 mod segments;
 pub(crate) mod status;
 mod take;
@@ -39,8 +43,17 @@ use crate::transcode::Preset;
 use take::{Setup, Take};
 
 /// The record methods, in the table's order.
-pub(crate) const METHODS: [&str; 7] =
-    ["record_start", "record_stop", "record_status", "record_mark", "recordings", "recording", "recording_delete"];
+pub(crate) const METHODS: [&str; 9] = [
+    "record_start",
+    "record_stop",
+    "record_status",
+    "record_mark",
+    "recordings",
+    "recording",
+    "recording_events",
+    "recording_frame",
+    "recording_delete",
+];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -186,6 +199,9 @@ pub(crate) struct Recorders {
     store: RecordingStore,
     mono: fn() -> u64,
     wall: fn() -> u64,
+    /// What decodes an H.264 GOP and what finds ffmpeg for a WebM: the host's, and a test's own.
+    decode: frame::DecodeGop,
+    ffmpeg: fn() -> sim_core::ffmpeg::Status,
     start_timeout: Duration,
     takes: Mutex<HashMap<String, Arc<Take>>>,
     /// Whether a finished take starts the transcode worker (off under test).
@@ -205,6 +221,8 @@ impl Recorders {
             store: RecordingStore::new(root),
             mono: sim_hostclock::mono_ns,
             wall: wall_ns,
+            decode: frame::decoder(),
+            ffmpeg: sim_core::ffmpeg::status,
             start_timeout: START_TIMEOUT,
             takes: Mutex::default(),
             transcode_worker: !cfg!(test),
@@ -228,6 +246,8 @@ impl Recorders {
             "record_mark" => self.mark(p, lookup),
             "recordings" => self.list(p),
             "recording" => self.recording(p),
+            "recording_events" => self.events(p),
+            "recording_frame" => self.frame(p),
             "recording_delete" => self.delete(need_id(p)?),
             other => Err(format!("unknown record method `{other}`")),
         }

@@ -179,6 +179,9 @@ simee record stop <id>                         # seals the last segment, complet
 simee recordings [device] [--limit N] [--cursor C]   # newest first
 simee recording show <id>                      # the manifest, as JSON
 simee recording keep <id> [--unpin]            # pin against pruning, or not
+simee recording events <id> --track events|logs|network|perf [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
+                                                  # a page of rows, one JSON object a line, then `more: --cursor C`; redacted unless --reveal
+simee recording frame <id> <t_ns> [-o out.png] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
 simee recording rm <id>                        # delete (a running one is refused)
 ```
 

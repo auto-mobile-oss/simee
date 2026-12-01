@@ -83,6 +83,31 @@ pub fn shrink_png(png: &[u8], max_side: u32) -> Result<Vec<u8>, String> {
     encode_rgba(w, h, &rgba)
 }
 
+/// An opaque RGBA frame from tightly packed I420 planes, BT.709 limited range (Y 16..=235,
+/// chroma 16..=240): the colour `simee-encode` writes, so a decoded recording shows what the
+/// device showed. `None` when a plane is shorter than `width` x `height` says.
+pub fn from_i420_bt709(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) -> Option<Frame> {
+    let (w, h) = (width as usize, height as usize);
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    if y.len() < w * h || u.len() < cw * ch || v.len() < cw * ch {
+        return None;
+    }
+    let mut rgba = vec![0u8; w * h * 4];
+    for (row, out) in rgba.chunks_exact_mut(w * 4).enumerate() {
+        for (col, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let c = i32::from(y[row * w + col]) - 16;
+            let d = i32::from(u[row / 2 * cw + col / 2]) - 128;
+            let e = i32::from(v[row / 2 * cw + col / 2]) - 128;
+            let luma = 298 * c + 128;
+            px[0] = ((luma + 459 * e) >> 8).clamp(0, 255) as u8;
+            px[1] = ((luma - 55 * d - 136 * e) >> 8).clamp(0, 255) as u8;
+            px[2] = ((luma + 541 * d) >> 8).clamp(0, 255) as u8;
+            px[3] = 0xff;
+        }
+    }
+    Some(Frame { width, height, rgba })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +204,17 @@ mod tests {
         assert!(encode_png(&Frame { width: 2, height: 2, rgba: vec![0; 4] }).is_err());
         assert!(encode_rgba(2, 2, &[0; 4]).is_err());
         assert_eq!(encode_rgba(1, 1, &[1, 2, 3, 4]), encode_png(&Frame { width: 1, height: 1, rgba: vec![1, 2, 3, 4] }));
+    }
+
+    #[test]
+    fn i420_bt709_limited_range_gives_back_the_primaries() {
+        // (Y, U, V) of white, black and BT.709 red, one pixel each in a 2x2 picture of one colour.
+        for (yuv, rgb) in [((235u8, 128u8, 128u8), [255u8, 255, 255]), ((16, 128, 128), [0, 0, 0]), ((63, 102, 240), [255, 0, 0])] {
+            let f = from_i420_bt709(2, 2, &[yuv.0; 4], &[yuv.1], &[yuv.2]).expect("planes");
+            for px in f.rgba.chunks(4) {
+                assert!((0..3).all(|i| px[i].abs_diff(rgb[i]) <= 3) && px[3] == 255, "{yuv:?} gave {px:?}, wanted {rgb:?}");
+            }
+        }
+        assert!(from_i420_bt709(2, 2, &[0; 3], &[0], &[0]).is_none(), "a short plane is refused");
     }
 }

@@ -104,6 +104,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "video" => Obj,
         "lease_s" => Int,
         "lease_token" | "label" => Str,
+        // recording_events and recording_frame (#1050): a time is nanoseconds on the recording clock.
+        "from_ns" | "to_ns" | "t_ns" => Int,
+        "q" | "track" => Str,
+        "reverse" => Bool,
         "keep" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,

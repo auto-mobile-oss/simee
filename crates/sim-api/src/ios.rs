@@ -4141,6 +4141,8 @@ mod tests {
         "record_stop",
         "recordings",
         "recording",
+        "recording_events",
+        "recording_frame",
         "recording_delete",
         "audio_capture_stop",
         "camera_sources",

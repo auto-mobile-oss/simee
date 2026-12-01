@@ -68,13 +68,23 @@ const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "toolin
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
-/// with `reveal: true` (decrypted bodies and credential headers as sent), `network_har` with
+/// with `reveal: true` (decrypted bodies and credential headers as sent), `recording_events`
+/// with `reveal: true` (a recording's rows unredacted), `network_har` with
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
 /// `tooling_cleanup` with `dry_run: false` (the plan itself only reads).
-pub const CONFIRM_SOMETIMES: &[&str] =
-    &["prefs_batch", "console", "network_flows", "network_har", "farm_ceiling", "tooling_policy", "tooling_pin", "tooling_cleanup"];
+pub const CONFIRM_SOMETIMES: &[&str] = &[
+    "prefs_batch",
+    "console",
+    "network_flows",
+    "recording_events",
+    "network_har",
+    "farm_ceiling",
+    "tooling_policy",
+    "tooling_pin",
+    "tooling_cleanup",
+];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
 pub fn may_confirm(tool: &str) -> bool {
@@ -94,6 +104,9 @@ pub fn confirm_sentence(tool: &str) -> String {
         "prefs_batch" => "when an op deletes a key",
         "console" => "for a command that stops the emulator (`kill`, `avd stop`) or deletes a snapshot, unless this client booted it",
         "network_flows" => "with `reveal: true` (decrypted bodies and credential headers as sent; a read-only client can't ask for it)",
+        "recording_events" => {
+            "with `reveal: true` (typed text, tokens and credential headers as recorded; a read-only client can't ask for it)"
+        }
         "network_har" => "with `bodies: true` or `reveal: true` (decrypted bodies, or credential headers as sent, written to the file)",
         "tooling_policy" => {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
@@ -783,6 +796,11 @@ fn what_it_does(
         "network_flows" => {
             format!("read the decrypted HTTPS of {on} unredacted: request and response bodies, bearer tokens, cookies and API keys")
         }
+        "recording_events" => format!(
+            "read the `{}` track of recording `{}` unredacted: text typed on the device, tokens, passwords and credential headers as they were recorded",
+            text("track"),
+            text("id")
+        ),
         "network_har" => {
             let what = match (args.get("bodies") == Some(&Value::Bool(true)), args.get("reveal") == Some(&Value::Bool(true))) {
                 (true, true) => "request and response bodies, bearer tokens, cookies and API keys",
@@ -999,7 +1017,10 @@ impl Guard {
         // A recording is named by its id too, and judged by the device it records, which its manifest
         // says. One that can't be read can't be checked, so the call is refused.
         if self.policy.devices.is_some()
-            && matches!(method, "record_status" | "record_stop" | "record_mark" | "recording" | "recording_delete")
+            && matches!(
+                method,
+                "record_status" | "record_stop" | "record_mark" | "recording" | "recording_events" | "recording_frame" | "recording_delete"
+            )
             && let Some(id) = params.get("id").and_then(Value::as_str)
         {
             let manifest = self.inner.call("recording", &json!({"id": id}))?;
