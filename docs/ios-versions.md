@@ -12,6 +12,54 @@ device type of the iOS 27.1 and `iOS-27-2-iPhone19-4` runtimes), `simee boot`, w
 `cargo run -p simee-coresim --example frame_watch -- <udid>`. The AutoMobile harness
 (`scripts/automobile-harness.sh`) ran on the oldest and newest runtimes.
 
+## Set up Xcode
+
+`simee tooling setup` (the API's `tooling_setup_plan` and `tooling_setup`, #1357) gets a Mac to an
+Xcode and its simulator runtimes with the user's own installers; simee bundles none of them. It
+plans first from what is there: Homebrew (`brew`), `xcodes` and `aria2c` with their versions, each
+Xcode with whether its license is accepted and its first launch done, the runtimes its SDKs are
+paired with, and the `xcode-select` path. The plan is the exact commands, in order:
+
+| When | Command |
+| --- | --- |
+| Homebrew is missing and an Xcode is to be installed | `/usr/bin/curl -fsSL -o <state dir>/tooling/setup/homebrew-install.sh https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh`, then `NONINTERACTIVE=1 /bin/bash <state dir>/tooling/setup/homebrew-install.sh` (Homebrew's official installer, from the default branch of github.com/Homebrew/install: downloaded to a file first, so a failed download stops the run instead of running nothing) |
+| `xcodes` or `aria2` is missing and an Xcode is to be installed | `$PREFIX/bin/brew install xcodes aria2` (only what is missing; homebrew/core only, never a third-party tap; `HOMEBREW_NO_ASK=1` where `HOMEBREW_ASK` is set). `$PREFIX` is the installed brew's (`/usr/local` for an Intel Homebrew on Apple silicon), else where the installer puts it on this Mac |
+| `--xcode` names a release that isn't installed | `xcodes install 26.4 --directory /Applications --aria2 <aria2c> --experimental-unxip --no-superuser --no-color` |
+| The license isn't accepted | `sudo <Xcode>/Contents/Developer/usr/bin/xcodebuild -license accept` |
+| The first launch isn't done | `sudo <Xcode>/Contents/Developer/usr/bin/xcodebuild -runFirstLaunch` |
+| `--select`, and `xcode-select` names another | `sudo /usr/bin/xcode-select -s <Xcode>/Contents/Developer` |
+| A `--runtime` (default iOS) isn't paired with an installed runtime | `<Xcode>/Contents/Developer/usr/bin/xcodebuild -downloadPlatform iOS` |
+
+Without `--xcode` it sets up the Xcode simee uses, else the one `xcode-select` names, else the
+newest installed. The plan also names every license it accepts: the Xcode and Apple SDKs
+Agreement, with its version (`licenseID` in the app's `LicenseInfo.plist`) when the Xcode is
+installed already; it covers the runtimes `-downloadPlatform` fetches, and the Command Line Tools
+Homebrew's installer adds when they are missing.
+
+**One consent.** The plan carries a token that hashes the options and every command. The CLI shows
+the plan and asks once; `--plan-token` runs a plan reviewed earlier. `--json` goes only with
+`--plan` (the plan as JSON) or `--plan-token`, so the question is never asked for a plan you
+haven't seen. Planning installs and runs nothing, but saves the plan under its token in
+`<state dir>/tooling/setup/plans/` (the newest 20, none older than a day), which a run checks its
+token against. The API runs nothing without
+the token, and a plan that changed (another Xcode, a new step) needs a new one. A plan that is a
+part of the reviewed one, because steps were done since, runs what is left. The MCP server asks the
+user before every `tooling_setup`, so an agent can't accept a license on its own.
+
+**What stays yours.** A step that needs root runs as `sudo -n`: when sudo wants a password the run
+stops and names the command to type in your terminal, then `simee tooling setup` again finishes the
+plan. `xcodes` signs in to Apple with your Apple ID: simee never reads, stores or types it or your
+password. When xcodes has no session the run stops and asks you to run `xcodes signin` in your own
+terminal. One run at a time: a second `tooling setup` while one runs is refused (`run.lock`). Each
+step runs in its own process group, so cancelling the call stops what it started (xcodes and its
+downloads, sudo and the command it runs): SIGINT, then SIGTERM and SIGKILL 5 seconds apart. Each
+step (a failed one with its exit status and reason) and each accepted license (name, version,
+Xcode, time) is logged to `<state dir>/tooling/setup/log.jsonl`, which only you can read (0600, in
+a 0700 directory).
+
+xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
+speedup.
+
 ## iPhone
 
 | Feature | iOS 18.0 | iOS 18.6 | iOS 26.5 | iOS 27.0 | iOS 27.1 (Duo) | iOS 27.2 | iOS 27.2 (Duo) |

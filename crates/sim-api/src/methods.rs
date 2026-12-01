@@ -131,6 +131,38 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `platform: ios` cleans simulator disk instead, with the same two steps, token and policy: `sim_cache` (one per device that isn't running: `Library/Caches` and `tmp` in each of its app, plugin and app-group containers are emptied and kept, status `cleared`; documents and preferences stay) and `sim_runtime` (a runtime disk image no device uses and no installed Xcode's SDK is paired with, removed with `simctl runtime delete`; kept when the inventory can't settle it); `older_than_days` limits both by last use; `compact`, `include_devices`, `devices` and `all_devices` are Android's and refused; macOS only",
     ),
     (
+        "tooling_setup_plan",
+        "platform?(ios), xcode?, runtimes?, select?",
+        "Plan a guided Apple setup (#1357; macOS only): reads what the host has (Homebrew, `xcodes` and `aria2c` with their versions and \
+         what each is for; every Xcode with its license and first-launch state and the runtimes its SDKs are paired with; the \
+         `xcode-select` path) and returns the exact commands that would run, in order, in `steps` (`id`, `what`, `command`, `sudo`, \
+         `installs`, `accepts`), every license they accept by name in `licenses` (the Xcode and Apple SDKs Agreement, with its version \
+         when known), `notes` and a `plan_token`. Installs, accepts and runs nothing; it saves the plan under its token in \
+         `<state dir>/tooling/setup/plans/` (0700; the newest 20, none older than a day), which a run checks its token against. `xcode` names a release to set up (`26.4`; installed with \
+         `xcodes install --experimental-unxip --no-superuser`, aria2 when present); without it, the Xcode simee uses, or the newest \
+         installed (`blocked` when there is none). Homebrew, xcodes and aria2 are planned only when an Xcode is to be installed: \
+         `brew install` of what is missing (homebrew/core only, into the detected brew's prefix), and when brew is missing Homebrew's \
+         official installer from the default branch of github.com/Homebrew/install, downloaded first with `curl -fsSL -o` to \
+         `<state dir>/tooling/setup/homebrew-install.sh` (a failed download stops the run) and then run with `NONINTERACTIVE=1`. Then `sudo xcodebuild -license accept` and `-runFirstLaunch` where needed, `sudo xcode-select -s` with `select: true`, \
+         and `xcodebuild -downloadPlatform` for each of `runtimes` (iOS, watchOS, tvOS, visionOS; default iOS) not paired with an \
+         installed runtime. Nothing is bundled: every command is the user's own tool",
+    ),
+    (
+        "tooling_setup",
+        "platform?(ios), xcode?, runtimes?, select?, plan_token",
+        "Run a reviewed guided-setup plan (#1357; macOS only): the same options as `tooling_setup_plan` and its `plan_token`, which is \
+         the one consent for everything the plan lists, the Homebrew install and the licenses it accepts included. A token that isn't \
+         the plan's, or options that differ, run nothing and return the new plan as `status: replanned`; a plan that is a part of the \
+         reviewed one (steps done since) runs what is left, the rest `already_done`. Steps run in order without prompts (`HOMEBREW_NO_ASK=1` \
+         where `HOMEBREW_ASK` is set); one that needs root runs as `sudo -n`, and when sudo wants a password the run stops with \
+         `needs_terminal` and the command to type in your terminal, then repeat the call with the same token. simee never handles an \
+         Apple ID: when xcodes has no session the run stops with `needs_sign_in` (run `xcodes signin` in your terminal). One run at \
+         a time: a second while one runs is refused. Each step runs in its own process group; a cancelled call sends it SIGINT, then \
+         SIGTERM and SIGKILL 5 s apart. Per step `status`: `done`, `already_done`, `needs_terminal`, `needs_sign_in`, `failed`, \
+         `cancelled`, `not_run`; `licenses_accepted` (name, `license_id`, Xcode version and build, time) and every step (a failed \
+         one with its exit and reason) are logged to `<state dir>/tooling/setup/log.jsonl` (0600)",
+    ),
+    (
         "tooling_policy",
         "download?(ask|auto|never), apply?(ask|auto|never), delete?(ask|auto|never), window?, lock?, snapshot_lock?",
         "The approval policy for simee's tooling updates and cleanup (#863), per action class (download, apply, delete): `ask` (a \

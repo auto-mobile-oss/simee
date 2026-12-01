@@ -60,6 +60,9 @@ pub const CONFIRM: &[&str] = &[
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",
+    // Guided Apple setup (#1357): installs Homebrew, formulae, an Xcode and runtimes, and accepts
+    // Apple's license, under the reviewed plan's token. An agent never accepts a license alone.
+    "tooling_setup",
 ];
 
 /// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
@@ -791,6 +794,7 @@ fn what_it_does(
                  refused while a running device uses it unless `when` is `idle`, which waits for it"
             )
         }
+        "tooling_setup" => sim_api::setup_consent(args),
         "tooling_rollback" => format!(
             "restore `{}`'s rollback copy: the installed revision is replaced by the one before it (refused while a running device uses it unless `when` is `idle`)",
             text("item")

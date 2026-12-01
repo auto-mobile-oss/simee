@@ -146,6 +146,10 @@ simee screenshot booted out.png
 simee tap booted 600 1300
 ```
 
+No Xcode yet? `simee tooling setup --xcode 26.4` prints every command it would run (Homebrew,
+`xcodes`, `aria2`, `xcodebuild -license accept`, the runtime download) and every license it would
+accept, asks once, then runs them with your own tools: [docs/ios-versions.md](docs/ios-versions.md#set-up-xcode).
+
 Android, with no Android Studio and no Java:
 
 ```bash

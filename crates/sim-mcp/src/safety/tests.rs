@@ -826,3 +826,19 @@ fn a_bare_camera_source_both_kinds_answer_to_is_judged_as_both_and_android_needs
     let refused = call("device:android:emulator-5554").expect_err("not an exact id");
     assert!(refused.starts_with(REFUSED) && refused.contains("emulator-5554"), "{refused}");
 }
+
+#[test]
+fn a_setup_confirmation_names_the_request_and_the_license() {
+    // A token no saved plan has: the request is still named, and the license the plan would accept.
+    let args = json!({"xcode": "26.4", "runtimes": ["iOS", "watchOS"], "select": true, "plan_token": "fedcba9876543210"});
+    let text = what_it_does("tooling_setup", &args, &[], None, &[]);
+    for want in [
+        "`fedcba9876543210`",
+        "Xcode 26.4.0",
+        "the iOS, watchOS runtimes",
+        "xcode-select pointed at it",
+        "YOU ACCEPT the Xcode and Apple SDKs Agreement",
+    ] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+}

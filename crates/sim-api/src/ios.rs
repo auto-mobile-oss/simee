@@ -4316,7 +4316,9 @@ mod tests {
                 // A bundle's manifest says whose it is; with none to read, `platform` does.
                 "import" => p["platform"] = json!("ios"),
                 // The host's tools: a platform they refuse stops them before they scan this host.
-                "tooling_inventory" | "tooling_check" | "tooling_cleanup" => p["platform"] = json!("none"),
+                "tooling_inventory" | "tooling_check" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" => {
+                    p["platform"] = json!("none");
+                }
                 _ => {}
             }
             let result = crate::methods::call(&mut s, method, &p);
@@ -4337,6 +4339,9 @@ mod tests {
         "tooling_inventory",
         "tooling_check",
         "tooling_cleanup",
+        // Guided Apple setup (#1357): Homebrew, xcodes and xcodebuild in subprocesses.
+        "tooling_setup_plan",
+        "tooling_setup",
         "admission_check",
         // The 3D view's scene: state of this process (#156).
         "scene_get",

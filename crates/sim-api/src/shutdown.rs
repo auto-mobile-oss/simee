@@ -119,17 +119,26 @@ pub fn watch(first: impl FnOnce(i32) + Send + 'static) -> std::io::Result<()> {
         for sig in signals.forever() {
             let Some(shutdown) = first.take() else {
                 say!("simee: a second {}: exiting now", name(sig));
-                exit(sig);
+                hard_exit(sig);
             };
             SIGNAL.store(sig, Ordering::SeqCst);
             say!("simee: {}: shutting down (a second Ctrl-C or SIGTERM exits at once)", name(sig));
             if let Err(e) = std::thread::Builder::new().name("simee-shutdown".into()).spawn(move || shutdown(sig)) {
                 say!("simee: cannot start the shutdown ({e}): exiting now");
-                exit(sig);
+                hard_exit(sig);
             }
         }
     })?;
     Ok(())
+}
+
+/// [`exit`] for a stuck shutdown: first stops the setup step running, if any (SIGTERM, then
+/// SIGKILL to its group, which is its own and so never got the terminal's Ctrl-C), so it isn't
+/// orphaned beside the next run. Nothing here allocates.
+#[cfg(unix)]
+fn hard_exit(sig: i32) -> ! {
+    crate::tooling::setup::signal_active_group();
+    exit(sig)
 }
 
 /// Windows has no signals, and its console events aren't watched yet (#245): nothing is watched,
