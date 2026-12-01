@@ -538,6 +538,8 @@ fn the_record_toolset_is_not_in_core_and_a_call_to_it_names_the_toolset() {
         "record_stop",
         "record_status",
         "record_mark",
+        "record_ring",
+        "record_save",
         "recordings",
         "recording",
         "recording_events",

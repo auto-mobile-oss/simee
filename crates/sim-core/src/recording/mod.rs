@@ -28,6 +28,7 @@ pub mod manifest;
 pub mod perfetto_export;
 pub mod plan_export;
 pub mod queue;
+pub mod ring;
 pub mod store;
 pub mod track;
 

@@ -315,13 +315,21 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
                 return print_json(out, &r);
             }
             match r["takes"].as_array() {
-                Some(takes) if takes.is_empty() => writeln!(out, "nothing is recording on that device here (ring: {})", text(&r["ring"]))?,
+                Some(takes) if takes.is_empty() => writeln!(out, "nothing is recording on that device here (ring: {})", ring_text(&r["ring"]))?,
                 Some(takes) => takes.iter().try_for_each(|t| writeln!(out, "{}", status_line(t)))?,
                 None => writeln!(out, "{}", status_line(&r))?,
             }
         }
     }
     Ok(())
+}
+
+/// A ring as `record_status {device}` gives it: `off`, or its window and what it holds.
+fn ring_text(ring: &Value) -> String {
+    match ring.as_str() {
+        Some(s) => s.to_owned(),
+        None => format!("armed, {} s, {} bytes held", ring["seconds"], ring["fill"]),
+    }
 }
 
 /// `simee recordings`'s arguments (their own type, so clap builds them in a frame of their own).

@@ -1,0 +1,389 @@
+//! `record_ring` and `record_save` (#1049) on fake media: the hub's real loop on a fake source and
+//! encoder (an IDR every second), cut by the take's own cutter into the ring.
+
+#![allow(clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sim_core::device::DeviceState;
+use sim_core::fmp4::TIMESCALE;
+use sim_core::fmp4_read::{read_init, read_segment};
+use sim_core::recording::{Manifest, OriginKind, State, VideoState};
+
+use super::tests::CountingMedia;
+use super::*;
+use crate::stream::Target;
+
+struct Rig {
+    rec: Arc<Recorders>,
+    root: PathBuf,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.rec.stop_all();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn devices(p: &Value, _: bool) -> Result<Target, String> {
+    let state = match p["device"].as_str().unwrap_or("pixel") {
+        "pixel" => DeviceState::Booted,
+        "off" => DeviceState::Shutdown,
+        other => return Err(format!("no device matches `{other}`")),
+    };
+    let udid = p["device"].as_str().unwrap_or("pixel");
+    Ok(Target {
+        platform: Platform::Android,
+        udid: udid.into(),
+        name: udid.into(),
+        state,
+        avd_dir: None,
+        screen: Some((96, 160)),
+        set: None,
+    })
+}
+
+impl Rig {
+    fn new() -> Rig {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!("simee-record-ring-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&root).unwrap();
+        let rec = Recorders::new(
+            root.join("recordings"),
+            Arc::new(crate::stream::SystemClock),
+            Arc::new(CountingMedia::default()),
+            Arc::new(Hubs::new()),
+            Arc::new(devices),
+        );
+        Rig { rec, root }
+    }
+
+    fn other(&self) -> Arc<Recorders> {
+        Recorders::new(
+            self.root.join("recordings"),
+            Arc::new(crate::stream::SystemClock),
+            Arc::new(CountingMedia::default()),
+            Arc::new(Hubs::new()),
+            Arc::new(devices),
+        )
+    }
+
+    fn call(&self, method: &str, p: Value) -> Result<Value, String> {
+        self.rec.call(method, &p, &mut devices)
+    }
+
+    fn arm(&self, seconds: u64) -> Value {
+        self.call("record_ring", json!({"device": "pixel", "seconds": seconds})).expect("record_ring")
+    }
+
+    /// Waits until the ring holds `n` sealed segments.
+    fn wait_segments(&self, n: u64) {
+        self.wait_for("segments", n);
+    }
+
+    /// Waits until the ring's `key` in `record_ring`'s answer reaches `n`.
+    fn wait_for(&self, key: &str, n: u64) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.call("record_ring", json!({"device": "pixel"})).unwrap()[key].as_u64().unwrap_or(0) < n {
+            assert!(Instant::now() < deadline, "timed out waiting for {n} {key}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn manifest(&self, id: &str) -> Manifest {
+        serde_json::from_value(self.call("recording", json!({"id": id})).unwrap()).unwrap()
+    }
+}
+
+fn index(dir: &Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(dir.join("video/index.jsonl")).unwrap();
+    text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+/// What a saved clip's files must say: a recording that reads back through the store and the
+/// fMP4 reader, starting at an IDR whose first sample maps to 0. Returns its index.
+fn check_saved(rig: &Rig, saved: &Value) -> (Manifest, Vec<Value>) {
+    let id = saved["id"].as_str().unwrap();
+    let m = rig.manifest(id);
+    assert_eq!((m.state, m.origin.kind, m.keep), (State::Complete, OriginKind::RingSave, false));
+    let video = m.video.as_ref().unwrap();
+    assert_eq!((video.state, video.offset_ns, video.tfdt_base_ns), (VideoState::Segments, 0, saved["tfdt_base_ns"].as_u64().unwrap()));
+    assert!(m.clock.origin_mono_ns > 0);
+    let dir = PathBuf::from(saved["dir"].as_str().unwrap());
+    let init = read_init(&std::fs::read(dir.join("video/init.mp4")).unwrap()).unwrap();
+    let lines = index(&dir);
+    assert!(!lines.is_empty());
+    assert_eq!(lines[0]["t_ns"], 0, "the saved clock starts at the oldest segment");
+    let mut bytes = std::fs::metadata(dir.join("video/init.mp4")).unwrap().len();
+    for (n, line) in lines.iter().enumerate() {
+        assert_eq!(line["seq"], n);
+        let media = std::fs::read(dir.join(format!("video/seg-{n:06}.m4s"))).unwrap();
+        bytes += media.len() as u64;
+        let seg = read_segment(&media).unwrap();
+        assert!(seg.samples[0].keyframe, "segment {n} starts at an IDR");
+        let first = seg.time_ns(0, init.timescale, video.tfdt_base_ns).unwrap();
+        assert_eq!(first, line["t_ns"].as_u64().unwrap(), "segment {n}: the index's time is the sample's, rebased");
+        assert_eq!(line["idr_t_ns"][0], line["t_ns"]);
+    }
+    for pair in lines.windows(2) {
+        assert!(pair[0]["end_ns"].as_u64() <= pair[1]["t_ns"].as_u64(), "in order: {pair:?}");
+    }
+    assert_eq!(init.timescale, TIMESCALE);
+    assert_eq!(video.bytes, bytes);
+    assert_eq!(m.span.t1_ns, lines.last().unwrap()["end_ns"].as_u64().unwrap());
+    (m, lines)
+}
+
+#[test]
+fn nothing_arms_a_ring_and_reading_one_that_is_off_says_so() {
+    let rig = Rig::new();
+    assert_eq!(rig.call("record_ring", json!({"device": "pixel"})).unwrap(), json!({"armed": false, "device": "pixel"}));
+    assert_eq!(rig.call("record_status", json!({"device": "pixel"})).unwrap()["ring"], "off");
+    assert!(rig.rec.owned().is_empty(), "a read makes no owner");
+    assert_eq!(rig.call("record_ring", json!({"device": "pixel", "seconds": 0})).unwrap()["armed"], false);
+}
+
+#[test]
+fn ring_parameters_are_checked() {
+    let rig = Rig::new();
+    let err = |p: Value| rig.call("record_ring", p).unwrap_err();
+    assert!(err(json!({"device": "pixel", "seconds": 4})).contains("5 to 600"));
+    assert!(err(json!({"device": "pixel", "seconds": 601})).contains("5 to 600"));
+    assert!(err(json!({"device": "pixel", "seconds": 10, "bytes": 1000})).contains("at least"));
+    assert!(err(json!({"device": "pixel", "bytes": 1 << 22})).contains("give `seconds`"));
+    assert!(err(json!({"device": "off", "seconds": 10})).contains("isn't booted"));
+    assert!(rig.rec.rings().is_empty());
+}
+
+#[test]
+fn arming_twice_changes_nothing_resizing_keeps_the_ring_and_zero_disarms() {
+    let rig = Rig::new();
+    let armed = rig.arm(30);
+    assert_eq!((armed["armed"].as_bool(), armed["seconds"].as_u64(), armed["bytes"].as_u64()), (Some(true), Some(30), Some(48 << 20)));
+    assert_eq!(armed["owner"], std::process::id());
+    let ring = rig.rec.ring_of("pixel").unwrap();
+    let again = rig.arm(30);
+    assert_eq!(again["seconds"], 30);
+    assert!(Arc::ptr_eq(&ring, &rig.rec.ring_of("pixel").unwrap()), "the same ring");
+    let resized = rig.call("record_ring", json!({"device": "pixel", "seconds": 10, "bytes": 2 << 20})).unwrap();
+    assert_eq!((resized["seconds"].as_u64(), resized["bytes"].as_u64()), (Some(10), Some(2 << 20)));
+    assert!(Arc::ptr_eq(&ring, &rig.rec.ring_of("pixel").unwrap()), "resized in place");
+    // Seconds alone keep the bytes asked for before.
+    assert_eq!(rig.arm(20)["bytes"], 2 << 20);
+    let status = rig.call("record_status", json!({"device": "pixel"})).unwrap();
+    assert_eq!((status["ring"]["armed"].as_bool(), status["ring"]["seconds"].as_u64()), (Some(true), Some(20)));
+    assert!(rig.rec.owned().contains_key("pixel"), "the ring's process owns the device");
+    assert_eq!(rig.call("record_ring", json!({"device": "pixel", "seconds": 0})).unwrap()["armed"], false);
+    assert!(rig.rec.ring_of("pixel").is_none());
+    assert!(rig.rec.owned().is_empty(), "and lets go of it with the ring");
+}
+
+#[test]
+fn a_one_shot_process_is_refused_a_ring_but_may_read_one() {
+    let rig = Rig::new();
+    rig.rec.short_lived.store(true, Ordering::SeqCst);
+    let err = rig.call("record_ring", json!({"device": "pixel", "seconds": 60})).unwrap_err();
+    assert!(err.contains("long-lived") && err.contains("simee serve"), "{err}");
+    assert!(rig.rec.owned().is_empty(), "it never became the owner");
+    assert_eq!(rig.call("record_ring", json!({"device": "pixel"})).unwrap()["armed"], false);
+}
+
+#[test]
+fn a_save_without_a_ring_or_with_an_empty_one_says_so() {
+    let rig = Rig::new();
+    let err = rig.call("record_save", json!({"device": "pixel"})).unwrap_err();
+    assert!(err.contains("no ring is armed"), "{err}");
+    rig.rec.insert_idle_ring("pixel");
+    let err = rig.rec.save(&json!({"device": "pixel"}), &mut devices).unwrap_err();
+    assert!(err.contains("holds no video yet"), "{err}");
+    assert!(rig.rec.store.list(None).unwrap().is_empty(), "nothing is left behind");
+}
+
+#[test]
+fn a_save_is_a_valid_recording_that_starts_at_an_idr_with_the_tracks_rebased() {
+    let rig = Rig::new();
+    rig.arm(5);
+    // Before the window: it goes with the segments it belongs to.
+    let early = sim_hostclock::mono_ns();
+    rig.rec.feed("pixel", "events", early, json!({"kind": "tap", "src": "api"}));
+    // Until a segment has been evicted after the early tap: the ring is full.
+    rig.wait_for("evicted", 2);
+    let mark = rig.call("record_mark", json!({"device": "pixel", "label": "bug"})).unwrap();
+    assert!(mark["ring_t_ns"].as_u64().is_some(), "the ring keeps the marker: {mark}");
+    let now = sim_hostclock::mono_ns();
+    rig.rec.feed("pixel", "events", now, json!({"kind": "tap", "src": "api"}));
+    // A flow that opened before the ring did and is still open in its window.
+    rig.rec.feed("pixel", "network", now - 30_000_000_000, json!({"dur_ns": 30_000_000_000u64, "host": "example.com"}));
+    // Flows are appended off the caller's thread.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.call("record_ring", json!({"device": "pixel"})).unwrap()["lines"]["network"] != 1 {
+        assert!(Instant::now() < deadline, "the flow reaches the ring");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let held = rig.call("record_ring", json!({"device": "pixel"})).unwrap();
+    assert!(held["held_ns"].as_u64().unwrap() <= 7_000_000_000, "5 s plus at most one segment: {held}");
+    let saved = rig.call("record_save", json!({"device": "pixel", "label": "after the crash"})).unwrap();
+    let (m, lines) = check_saved(&rig, &saved);
+    assert_eq!(m.origin.reason.as_deref(), Some("after the crash"));
+    let span = m.span.t1_ns;
+    // The window plus or minus one segment, and the open segment the save sealed apart.
+    assert!((4_000_000_000..=10_000_000_000).contains(&span), "span {span}");
+    assert!(lines.len() >= 2);
+    assert_eq!(m.markers, 1);
+    let dir = PathBuf::from(saved["dir"].as_str().unwrap());
+    let events: Vec<Value> =
+        std::fs::read_to_string(dir.join("events.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(events.len(), 2, "the marker and the late tap; the early tap fell out of the window: {events:?}");
+    // Rows run to the save: the last tap may follow the last frame by its encode.
+    assert!(events.iter().all(|e| e["t"].as_u64().unwrap() <= span + 1_000_000_000), "{events:?}");
+    assert_eq!(events[0]["track"], "marker");
+    let flows = std::fs::read_to_string(dir.join("network/flows.jsonl")).unwrap();
+    let flow: Value = serde_json::from_str(flows.trim()).unwrap();
+    assert_eq!((flow["t"].as_u64(), flow["clipped"].as_bool(), flow["host"].as_str()), (Some(0), Some(true), Some("example.com")));
+    assert_eq!(m.tracks.network.as_ref().unwrap().count, 1);
+    // Capture goes on.
+    let after = rig.call("record_ring", json!({"device": "pixel"})).unwrap();
+    assert_eq!((after["armed"].as_bool(), after["saves"].as_u64()), (Some(true), Some(1)));
+}
+
+#[test]
+fn two_saves_share_no_files_and_keep_is_asked_for() {
+    let rig = Rig::new();
+    rig.arm(10);
+    rig.wait_segments(2);
+    let a = rig.call("record_save", json!({"device": "pixel"})).unwrap();
+    let b = rig.call("record_save", json!({"device": "pixel", "seconds": 1, "keep": true})).unwrap();
+    assert_ne!(a["id"], b["id"]);
+    assert_ne!(a["dir"], b["dir"]);
+    let (ma, _) = check_saved(&rig, &a);
+    let bid = b["id"].as_str().unwrap();
+    assert!(rig.manifest(bid).keep, "keep: true pins it");
+    assert!(rig.rec.store.update("pixel", bid, |m| m.keep = false).is_ok());
+    let (mb, _) = check_saved(&rig, &b);
+    assert!(mb.span.t1_ns <= ma.span.t1_ns + 4_000_000_000, "the last second's segments, plus the open one");
+    rig.call("recording_delete", json!({"id": a["id"]})).unwrap();
+    check_saved(&rig, &b);
+}
+
+#[test]
+fn saves_while_the_ring_is_written_are_each_consistent() {
+    let rig = Rig::new();
+    rig.arm(5);
+    rig.wait_segments(1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut saved = 0;
+    while Instant::now() < deadline {
+        let s = rig.call("record_save", json!({"device": "pixel"})).unwrap();
+        check_saved(&rig, &s);
+        saved += 1;
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert!(saved >= 10);
+    assert_eq!(rig.call("record_ring", json!({"device": "pixel"})).unwrap()["saves"], saved);
+}
+
+#[test]
+fn record_stop_by_device_names_the_takes_and_the_ring() {
+    let rig = Rig::new();
+    rig.arm(10);
+    let id = rig.call("record_start", json!({"device": "pixel"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let err = rig.call("record_stop", json!({"device": "pixel"})).unwrap_err();
+    assert!(err.contains(&id) && err.contains("seconds: 0"), "{err}");
+    assert_eq!(rig.call("record_stop", json!({"id": id})).unwrap()["state"], "complete");
+    assert!(rig.rec.owned().contains_key("pixel"), "the ring still holds the device after its take ends");
+    assert!(rig.rec.ring_of("pixel").is_some());
+}
+
+#[test]
+fn a_take_and_the_ring_share_one_encode() {
+    let rig = Rig::new();
+    rig.arm(10);
+    let take = rig.call("record_start", json!({"device": "pixel"})).unwrap();
+    assert_eq!(take["shared_encoder"], true, "{take}");
+    rig.call("record_stop", json!({"id": take["id"]})).unwrap();
+}
+
+#[test]
+fn admission_counts_the_rings_budget() {
+    let rig = Rig::new();
+    assert_eq!(rig.rec.ring_usage(), ring::RingUsage::default());
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 10, "bytes": 8 << 20})).unwrap();
+    rig.wait_segments(1);
+    let usage = rig.rec.ring_usage();
+    assert_eq!((usage.devices, usage.budget), (1, 8 << 20));
+    assert!(usage.resident > 0 && usage.resident < usage.budget);
+    assert_eq!(usage.reserved(), usage.budget - usage.resident);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ring_in_one_process_is_read_marked_and_saved_from_another() {
+    let rig = Rig::new();
+    rig.arm(10);
+    rig.wait_segments(1);
+    let other = rig.other();
+    let call = |method: &str, p: Value| other.call(method, &p, &mut devices);
+    assert_eq!(call("record_status", json!({"device": "pixel"})).unwrap()["ring"]["armed"], true);
+    assert!(call("record_mark", json!({"device": "pixel", "label": "x"})).unwrap()["ring_t_ns"].is_u64());
+    let saved = call("record_save", json!({"device": "pixel"})).unwrap();
+    assert!(other.rings().is_empty(), "the ring is the owner's alone");
+    let (m, _) = check_saved(&rig, &saved);
+    assert_eq!(m.markers, 1);
+    // A second arm from the other process resizes the owner's ring.
+    assert_eq!(call("record_ring", json!({"device": "pixel", "seconds": 20})).unwrap()["seconds"], 20);
+    assert_eq!(rig.rec.ring_of("pixel").unwrap().settings().seconds, 20);
+}
+
+/// A baseline SPS for a 96x160 picture, then a PPS (as `tests.rs`'s).
+const SPS: [u8; 8] = [0x67, 0x42, 0xc0, 0x1e, 0xda, 0x18, 0x56, 0x80];
+const PPS: [u8; 4] = [0x68, 0xce, 0x3c, 0x80];
+
+/// Unit `n`: an IDR every 30, its number (mod 256) in the slice's third byte (what `fake_decode` paints).
+fn numbered(n: u64) -> sim_encode::stream::AccessUnit {
+    let tag = n as u8;
+    let (idr, delta) = ([0x65, 0x88, tag, 0, 7], [0x41, 0x9a, tag, 0x80]);
+    let nals: Vec<&[u8]> = if n.is_multiple_of(30) { vec![&SPS, &PPS, &idr] } else { vec![&delta] };
+    let data = nals.iter().flat_map(|nal| [&[0, 0, 0, 1][..], nal].concat()).collect();
+    sim_encode::stream::AccessUnit {
+        data,
+        pts: Duration::ZERO,
+        keyframe: n.is_multiple_of(30),
+        heartbeat: false,
+        encode_time: Duration::ZERO,
+    }
+}
+
+#[test]
+fn a_save_of_a_ring_that_ran_ten_minutes_starts_at_zero_and_shows_each_frame_at_its_time() {
+    let rig = Rig::new();
+    *rig.rec.decode.lock().unwrap() = super::read_tests::fake_decode;
+    rig.rec.insert_idle_ring("pixel");
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 5})).unwrap();
+    // Ten minutes into the ring's clock, 360 frames at 30 fps: 12 s, of which the 5 s window keeps the last.
+    const START: u64 = 600_000_000_000;
+    let at = |n: u64| START + n * 1_000_000_000 / 30;
+    for n in 0..360u64 {
+        rig.rec.ring_unit("pixel", numbered(n), at(n)).unwrap();
+    }
+    let saved = rig.call("record_save", json!({"device": "pixel"})).unwrap();
+    let (m, lines) = check_saved(&rig, &saved);
+    let base = m.video.as_ref().unwrap().tfdt_base_ns;
+    // The oldest retained segment starts at an IDR (a multiple of 30 frames) well past the ring's start.
+    let first = (0..360).find(|&n| sim_core::fmp4::tick_floor_ns(at(n), TIMESCALE) == base).expect("the base is a frame's time");
+    assert_eq!(first % 30, 0, "the clip starts at an IDR, frame {first}");
+    assert!(first >= 90, "older segments were evicted: frame {first}");
+    assert_eq!(lines[0]["t_ns"], 0);
+    let id = saved["id"].as_str().unwrap();
+    let path = rig.root.join("frame.png");
+    for n in [first, first + 1, first + 29, first + 30, 300, 359] {
+        let t = sim_core::fmp4::tick_floor_ns(at(n), TIMESCALE) - base;
+        let out = rig.call("recording_frame", json!({"id": id, "t_ns": t, "path": path.to_str()})).unwrap();
+        let frame = sim_core::frame::decode_png(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((u64::from(frame.rgba[0]), out["t_ns"].as_u64()), (n % 256, Some(t)), "frame {n} at {t} ns");
+    }
+    // Time 0 is the oldest frame kept.
+    rig.call("recording_frame", json!({"id": id, "t_ns": 0, "path": path.to_str()})).unwrap();
+    assert_eq!(u64::from(sim_core::frame::decode_png(&std::fs::read(&path).unwrap()).unwrap().rgba[0]), first % 256);
+}
