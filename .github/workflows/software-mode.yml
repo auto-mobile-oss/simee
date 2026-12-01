@@ -218,7 +218,7 @@ jobs:
             echo "complete=false" >> "$GITHUB_OUTPUT"
             rm -rf "$ANDROID_AVD_HOME/.simee-golden"
             if [ "$GITHUB_REF" = refs/heads/main ]; then
-              gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY"
+              gh cache delete "$KEY" --repo "$GITHUB_REPOSITORY" || echo "::warning::couldn't delete the incomplete cache entry $KEY; the save below may be refused"
             fi
           fi
       # -no-golden (a first boot, which the next steps then test) unless there is a golden to

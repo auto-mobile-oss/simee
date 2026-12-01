@@ -69,7 +69,7 @@ check "a missing disk fails" "$(is fails_with "$h" "cache.img: missing")"
 
 h="$work/nouserdata"
 golden "$h" g complete=yes
-sed -i 's/^disks=.*/disks=cache.img:100/' "$h/.simee-golden/g/golden.ini"
+printf '%s\n' disks=cache.img:100 image=x complete=yes >"$h/.simee-golden/g/golden.ini"
 check "a golden without userdata.img fails" "$(is fails_with "$h" "no userdata.img")"
 
 h="$work/mixed"
