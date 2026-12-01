@@ -4520,6 +4520,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// The methods whose docs/api.md row is checked against METHODS.
+    const CHECKED_ROWS: [&str; 2] = ["carplay", "type"];
+
+    /// docs/api.md's table row for a method says what METHODS says: params and description. The
+    /// long detail goes in a section under the table (as `type`'s does), not in the row, so the
+    /// two can't drift apart (#1180: `carplay` did twice).
+    #[test]
+    fn the_docs_rows_say_what_methods_says() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let Ok(api) = std::fs::read_to_string(root.join("docs/api.md")) else {
+            eprintln!("skipped: not in the simee workspace, so docs/api.md isn't here");
+            return;
+        };
+        let mut differ = Vec::new();
+        for (method, params, doc) in METHODS.iter().filter(|(m, ..)| CHECKED_ROWS.contains(m)) {
+            let labels: Vec<&str> = platforms(method).iter().map(|p| p.label()).collect();
+            let row = format!("| `{method}` | {} | {} | {} |", labels.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
+            if !api.lines().any(|l| l == row) {
+                differ.push(row);
+            }
+        }
+        assert!(differ.is_empty(), "docs/api.md's rows differ from METHODS; each should be\n{}", differ.join("\n"));
+    }
+
     #[test]
     fn android_devices_export_to_bundles_and_import_under_new_names() {
         let (mut s, root) = short_android_session("bundle");

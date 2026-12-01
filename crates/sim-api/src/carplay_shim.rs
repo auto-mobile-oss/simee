@@ -159,6 +159,11 @@ fn ensure_running_within(launchctl: &mut Launchctl<'_>, wait: Duration) -> Resul
     if until_running(launchctl)? {
         return Ok(());
     }
+    // The lock is dropped between calls: a `carplay off` or a shutdown hook that finished during
+    // the wait took the shim out, and a kickstart now would start CarPlayApp again under it.
+    if !sim_core::dyld::holds(&crate::launchd_env::getenv(launchctl, sim_core::dyld::VAR)?, LIBRARY.owned) {
+        return Err("CarPlay was turned off while it was starting, so CarPlayApp wasn't restarted".to_owned());
+    }
     // A failed `kickstart` is no answer of its own: the job's state is.
     let _ = launchctl(&strings(&["kickstart", &format!("system/{CARPLAY_APP_JOB}")]), &[]);
     if until_running(launchctl)? {
@@ -283,11 +288,16 @@ mod tests {
         assert_eq!(ensure_running_within(&mut run(&mut d), Duration::ZERO), Ok(()));
         assert!(!d.calls.iter().any(|c| c[0] == "kickstart"), "{:?}", d.calls);
         // Not running: kickstarted once, then running.
-        let mut d = Launchd { kickstarts: true, ..Default::default() };
+        let mut d = Launchd { kickstarts: true, ..Launchd::with_dyld(SHIM) };
         assert_eq!(ensure_running_within(&mut run(&mut d), Duration::ZERO), Ok(()));
         assert_eq!(d.calls.iter().filter(|c| c[0] == "kickstart").count(), 1);
+        // Turned off meanwhile (the shim is gone): no kickstart.
+        let mut d = Launchd { kickstarts: true, ..Default::default() };
+        let e = ensure_running_within(&mut run(&mut d), Duration::ZERO).expect_err("off");
+        assert!(e.contains("turned off"), "{e}");
+        assert!(!d.calls.iter().any(|c| c[0] == "kickstart") && !d.app_running, "{:?}", d.calls);
         // Never running: an error, not a black display reported as attached.
-        let mut d = Launchd::default();
+        let mut d = Launchd::with_dyld(SHIM);
         let e = ensure_running_within(&mut run(&mut d), Duration::ZERO).expect_err("never");
         assert!(e.contains("CarPlayApp isn't running") && e.contains("kickstart"), "{e}");
     }
