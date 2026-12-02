@@ -2,13 +2,16 @@
 //!
 //! The form factor's module, as [`super::table`] asks of each: [`ENABLED`], [`rows`] and
 //! [`generic`]. A television is a thin panel slab with a narrow bezel and a pedestal and base as
-//! `Role::Stand` [`super::Block`]s below it; the Apple TV rows also put the Apple TV 4K box and the
-//! Siri Remote on the surface beside the set.
+//! `Role::Stand` [`super::Block`]s below it and a molded housing on its back; the Apple TV rows
+//! put the Apple TV 4K box and the Siri Remote on the surface beside the set, an Android TV the
+//! Google TV Streamer and its voice remote (#1470).
 //!
 //! A TV's screen is drawn at its panel's size, not at the density simee reports: Android TV's
 //! 320 dpi is a UI density (a 1080p AVD is `xhdpi`, though its panel is 55 inches), and tvOS reports
 //! scale 1. The diagonal is 55 inches, nominal, as the SDK's TV definitions say, and the density
 //! follows from it.
+
+use std::f32::consts::FRAC_PI_2;
 
 use super::table::{Spec, reference_shape};
 use super::*;
@@ -24,9 +27,8 @@ pub(super) const SIZES_BY_DPI: bool = false;
 /// The nominal panel diagonal, inches: the SDK's TV definitions (`tv.xml`) are all 55".
 const DIAGONAL: f32 = 55.0;
 
-const ANDROID_TV: &str =
-    "Android SDK tv.xml: diagonal and resolution; bezel, thickness and stand estimated (no maker publishes a stand for the emulated set)";
-const APPLE_TV: &str = "no television published: a nominal 55 inch 16:9 set on a generic stand, with the Apple TV 4K box and Siri Remote at Apple's tech specs (apple.com/apple-tv-4k/specs); bezel, stand and the box's and remote's corner radii estimated";
+const ANDROID_TV: &str = "Android SDK tv.xml: diagonal and resolution; bezel, thickness and stand estimated (no maker publishes a stand for the emulated set); the Google TV Streamer and its voice remote at Google's tech specs, their corner radii and buttons estimated";
+const APPLE_TV: &str = "no television published: a nominal 55 inch 16:9 set on a generic stand, with the Apple TV 4K box and Siri Remote at Apple's tech specs (apple.com/apple-tv-4k/specs); bezel, stand, the box's and remote's corner radii, ports and button layout estimated";
 const TV_GENERIC: &str = "no published dimensions: a nominal 55 inch television at the screen's pixels (the density follows from the diagonal), with generic bezels and stand";
 
 /// Bezel on every side, mm: the thin frame of an edge-lit panel.
@@ -38,6 +40,12 @@ const THICKNESS: f32 = 14.0;
 const APPLE_TV_BOX: [f32; 3] = [93.24, 31.0, 93.24];
 /// The Siri Remote (3rd generation) lying on its back: length, thickness, width, mm.
 const SIRI_REMOTE: [f32; 3] = [136.0, 9.25, 35.0];
+/// The Google TV Streamer lying as it stands: length (across), height, width (front to back), mm
+/// (support.google.com/chromecast/answer/3046409).
+const STREAMER: [f32; 3] = [161.56, 26.67, 75.6];
+/// The Google TV Streamer Voice Remote lying on its back: length, thickness, width, mm (Google's
+/// tech specs).
+const VOICE_REMOTE: [f32; 3] = [137.0, 16.0, 38.0];
 
 /// One TV row: a device type id, its name and its panel's pixels.
 struct Tv {
@@ -105,13 +113,20 @@ fn television(id: &str, name: &str, platform: Platform, source: Source, px: (u32
         block(Role::Stand, [0.0, (neck_top + neck_bottom) / 2.0, 0.0], [neck_w, neck + 8.0, 24.0], 4.0, 3.0),
         block(Role::Stand, [0.0, (base_top + floor) / 2.0, 0.0], [base_w, base, base_d], 5.0, 3.0),
     ];
+    // The back: a molded housing over the lower part of the panel's back, where the boards and
+    // the speakers are.
+    extras.push(block(Role::Trim, [0.0, -0.12 * h, -THICKNESS / 2.0 - 9.0], [0.62 * w, 0.52 * h, 20.0], 18.0, 6.0));
+    // On the surface, the box to the stand's right and the remote in front of it to the left: an
+    // Apple TV 4K and the Siri Remote, else a Google TV Streamer and its voice remote.
+    let ([box_w, ..], [remote_l, ..]) = if apple { (APPLE_TV_BOX, SIRI_REMOTE) } else { (STREAMER, VOICE_REMOTE) };
+    let box_at = [base_w / 2.0 + 60.0 + box_w / 2.0, floor, 0.0];
+    let remote_at = [-(base_w / 2.0 + 60.0 + remote_l / 2.0), floor, 40.0];
     if apple {
-        // On the surface, the box to the stand's right and the remote in front of it to the left.
-        let [bw, bh, bd] = APPLE_TV_BOX;
-        let box_x = base_w / 2.0 + 60.0 + bw / 2.0;
-        extras.push(block(Role::Trim, [box_x, floor + bh / 2.0, 0.0], [bw, bh, bd], 6.0, 8.0));
-        let [rl, rt, rw] = SIRI_REMOTE;
-        extras.push(block(Role::Trim, [-(base_w / 2.0 + 60.0 + rl / 2.0), floor + rt / 2.0, 40.0], [rl, rt, rw], rt / 2.0 - 0.25, 2.0));
+        extras.extend(apple_tv_box(box_at));
+        extras.extend(siri_remote(remote_at));
+    } else {
+        extras.extend(streamer(box_at));
+        extras.extend(voice_remote(remote_at));
     }
 
     Body {
@@ -131,9 +146,99 @@ fn television(id: &str, name: &str, platform: Platform, source: Source, px: (u32
         fold: None,
         extras,
         rings: Vec::new(),
-        // A black molded set: a gloss bezel under the panel's glass, a plastic back.
-        finish: Finish::new(Surface::Plastic, [0.012, 0.012, 0.014], Surface::Plastic, [0.016, 0.016, 0.018]),
+        // A dark gunmetal aluminum frame round the panel's glass, a black plastic back.
+        finish: Finish::new(Surface::Aluminum, [0.045, 0.046, 0.05], Surface::Plastic, [0.016, 0.016, 0.018]),
     }
+}
+
+/// A block lying flat on the surface: `plan` across (x) and front to back (z) with its corners
+/// rounded in that plane, `height` tall, its bottom at `at`'s y. Turned a quarter about x, so its
+/// own y runs back (-z) and its own z up.
+fn lying(role: Role, at: [f32; 3], plan: [f32; 2], height: f32, corner: f32, bevel: f32) -> Block {
+    Block { tilt: FRAC_PI_2, ..block(role, [at[0], at[1] + height / 2.0, at[2]], [plan[0], plan[1], height], corner, bevel) }
+}
+
+/// A disc or pill lying on a flat top at `top` (y): `plan` across and front to back, standing
+/// `proud` and sunk 0.2 mm into it.
+fn on_top(role: Role, at: [f32; 2], top: f32, plan: [f32; 2], proud: f32) -> Block {
+    let r = plan[0].min(plan[1]) / 2.0;
+    lying(role, [at[0], top - 0.2, at[1]], plan, proud + 0.2, r, (0.4 * proud).min(0.3))
+}
+
+/// The Apple TV 4K standing at `at` (the middle of its foot): a black box rounded in plan, a
+/// glossy black top, the status light on the front and the ports on the back.
+fn apple_tv_box([x, floor, z]: [f32; 3]) -> Vec<Block> {
+    let [bw, bh, bd] = APPLE_TV_BOX;
+    let top = floor + bh;
+    let mut glossy = on_top(Role::Lens, [x, z], top - 0.1, [bw - 6.0, bd - 6.0], 0.25);
+    glossy.corner = Corner::round(9.0);
+    let mut out = vec![lying(Role::Trim, [x, floor, z], [bw, bd], bh, 12.0, 3.0), glossy];
+    // The status light, on the front toward the right.
+    out.push(block(Role::Flash, [x + 0.3 * bw, floor + 0.45 * bh, z + bd / 2.0 - 0.3], [3.0, 1.5, 1.0], 0.75, 0.1));
+    // HDMI, Ethernet and power along the back, each a metal shell standing out of the black.
+    let back = z - bd / 2.0 - 0.15;
+    for (dx, [pw, ph], r) in [(-24.0, [15.0, 5.5], 1.2), (0.0, [16.0, 13.5], 1.0), (26.0, [10.0, 10.0], 5.0)] {
+        out.push(block(Role::LensRing, [x + dx, floor + 0.45 * bh, back], [pw, ph, 0.6], r, 0.1));
+    }
+    out
+}
+
+/// The Siri Remote lying on its back at `at`, its clickpad toward +x: an aluminum body (its
+/// edges rounded over), the black clickpad with the center button's ring, the power button
+/// beside it, and Back, TV, Play/Pause, Mute and the volume rocker in two columns below.
+fn siri_remote([x, floor, z]: [f32; 3]) -> Vec<Block> {
+    let [rl, rt, rw] = SIRI_REMOTE;
+    let top = floor + rt;
+    let pad = x + rl / 2.0 - 22.0;
+    let mut out = vec![
+        lying(Role::Metal, [x, floor, z], [rl, rw], rt, 9.0, rt / 2.0 - 0.6),
+        on_top(Role::Lens, [pad, z], top, [30.0, 30.0], 0.2),
+        on_top(Role::LensRing, [pad, z], top + 0.2, [13.0, 13.0], 0.05),
+        on_top(Role::Lens, [pad, z], top + 0.25, [12.0, 12.0], 0.05),
+        on_top(Role::Trim, [x + rl / 2.0 - 5.5, z - 12.0], top - 0.4, [5.0, 5.0], 0.25),
+    ];
+    // Two columns either side of the middle: the right one (+z, the remote's right as it lies
+    // clickpad up and away) has the volume rocker across the last two rows.
+    let (col, key) = (8.5, 10.5);
+    for (row, side) in [(0.0, -1.0), (0.0, 1.0), (1.0, -1.0), (2.0, -1.0)] {
+        out.push(on_top(Role::Trim, [pad - 30.0 - 14.0 * row, z + side * col], top - 0.2, [key, key], 0.3));
+    }
+    out.push(on_top(Role::Trim, [pad - 51.0, z + col], top - 0.2, [key + 14.0, key], 0.3));
+    // The Siri button on the right side.
+    out.push(block(Role::Trim, [pad - 18.0, floor + rt / 2.0, z + rw / 2.0 + 0.1], [9.0, 3.0, 1.0], 1.5, 0.3));
+    out
+}
+
+/// The Google TV Streamer lying at `at`: a Porcelain soft-touch pebble, its long side across
+/// the front, the status light on its face.
+fn streamer([x, floor, z]: [f32; 3]) -> Vec<Block> {
+    let [sl, sh, sd] = STREAMER;
+    vec![
+        lying(Role::AudioStrap, [x, floor, z], [sl, sd], sh, 30.0, 8.0),
+        block(Role::Flash, [x, floor + 0.6 * sh, z + sd / 2.0 - 0.3], [2.4, 2.4, 1.0], 1.2, 0.1),
+    ]
+}
+
+/// The Google TV Streamer Voice Remote lying at `at`, its D-pad toward +x: a Porcelain pebble,
+/// the D-pad's ring round the select button, then Back and the Hazel Home button, the assistant
+/// and the input keys below.
+fn voice_remote([x, floor, z]: [f32; 3]) -> Vec<Block> {
+    let [rl, rt, rw] = VOICE_REMOTE;
+    let top = floor + rt;
+    let pad = x + rl / 2.0 - 24.0;
+    // Each key stands out of a dark seam a little wider than itself.
+    let key = |at: [f32; 2], d: f32, base: f32, proud: f32, role| {
+        [on_top(Role::Trim, at, base, [d + 1.4, d + 1.4], 0.15), on_top(role, at, base, [d, d], proud)]
+    };
+    let mut out = vec![lying(Role::AudioStrap, [x, floor, z], [rl, rw], rt, rw / 2.0 - 0.5, 6.0)];
+    out.extend(key([pad, z], 30.0, top - 0.6, 0.9, Role::AudioStrap));
+    out.extend(key([pad, z], 13.0, top + 0.3, 0.5, Role::AudioStrap));
+    for (dx, dz, role) in
+        [(-28.0, -8.0, Role::AudioStrap), (-28.0, 8.0, Role::Trim), (-42.0, -8.0, Role::AudioStrap), (-42.0, 8.0, Role::AudioStrap)]
+    {
+        out.extend(key([pad + dx, z + dz], 8.5, top - 0.8, 0.8, role));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -216,21 +321,29 @@ mod tests {
             // The pedestal reaches into the body's bottom edge (no gap) and hangs below it.
             let top = stands(&b).iter().map(|x| x.center[1] + x.size[1] / 2.0).fold(f32::MIN, f32::max);
             assert!(top > -bh / 2.0 && lowest < -bh / 2.0, "{}: joins the panel", b.id);
-            // Everything else rests on the surface the stand stands on.
-            for x in b.extras.iter().filter(|x| x.role != Role::Stand) {
-                assert!((x.center[1] - x.size[1] / 2.0 - lowest).abs() < 1e-3, "{}: {:?} rests on the surface", b.id, x.role);
+            // The box and the remote rest on the surface the stand stands on; the housing is on
+            // the panel's back.
+            for x in accessories(&b) {
+                assert!((foot(x) - lowest).abs() < 1e-3, "{}: {:?} rests on the surface", b.id, x.role);
             }
+            let housing = b.extras.iter().find(|x| x.role == Role::Trim && x.tilt == 0.0).expect("a housing on the back");
+            assert!(housing.center[2] + housing.size[2] / 2.0 < 0.0 && housing.size[0] < bw, "{}: behind the panel", b.id);
         }
     }
 
     #[test]
     fn the_apple_tv_box_and_siri_remote_stand_beside_the_set_at_apples_sizes() {
-        for id in ["Apple-TV-4K-3rd-generation-4K", "Apple-TV-4K-3rd-generation-1080p"] {
+        // A lying block's size is across, front to back, then height.
+        let apple = [(Role::Trim, [93.24, 93.24, 31.0]), (Role::Metal, [136.0, 35.0, 9.25])];
+        let google = [(Role::AudioStrap, [161.56, 75.6, 26.67]), (Role::AudioStrap, [137.0, 38.0, 16.0])];
+        for (id, want) in
+            [("Apple-TV-4K-3rd-generation-4K", apple), ("Apple-TV-4K-3rd-generation-1080p", apple), ("tv_1080p", google), ("tv_4k", google)]
+        {
             let b = row(id);
-            let sizes: Vec<[f32; 3]> = b.extras.iter().filter(|x| x.role == Role::Trim).map(|x| x.size).collect();
-            assert_eq!(sizes, [[93.24, 31.0, 93.24], [136.0, 9.25, 35.0]], "{id}");
+            let got: Vec<(Role, [f32; 3])> = accessories(&b).iter().map(|x| (x.role, x.size)).collect();
+            assert_eq!(got, want, "{id}");
             let [bw, ..] = b.size;
-            for x in b.extras.iter().filter(|x| x.role == Role::Trim) {
+            for x in accessories(&b) {
                 assert!(x.center[0].abs() - x.size[0] / 2.0 > 0.0, "{id}: apart from the middle");
                 // Beside the base, not under it or inside the panel's footprint.
                 let base = &stands(&b)[1];
@@ -238,8 +351,26 @@ mod tests {
                 assert!(x.center[0].abs() < bw, "{id}: near the set");
             }
         }
-        // The SDK's sets have no accessories.
-        assert!(row("tv_1080p").extras.iter().all(|x| x.role == Role::Stand));
+        // On every box and remote, its keys, lights and ports: more than a plain block.
+        for id in ["Apple-TV-4K-3rd-generation-4K", "tv_4k"] {
+            let b = row(id);
+            assert!(b.extras.iter().any(|x| x.role == Role::Flash), "{id}: a status light");
+            assert!(b.extras.len() > 10, "{id}: {} parts", b.extras.len());
+            assert!(!b.has_small_parts(), "{id}: drawn whole at any detail");
+        }
+        // The Siri Remote's clickpad is black glass round a ringed center button.
+        let b = row("Apple-TV-4K-3rd-generation-4K");
+        assert_eq!(b.extras.iter().filter(|x| x.role == Role::LensRing).count(), 4, "the center button's ring and three ports");
+    }
+
+    /// The boxes and remotes: the blocks lying on the surface that are bigger than a key.
+    fn accessories(b: &Body) -> Vec<&Block> {
+        b.extras.iter().filter(|x| x.tilt == FRAC_PI_2 && x.size[0] > 50.0 && x.size[2] > 5.0).collect()
+    }
+
+    /// The bottom of a block: a lying block's height is its own z.
+    fn foot(x: &Block) -> f32 {
+        x.center[1] - if x.tilt == FRAC_PI_2 { x.size[2] } else { x.size[1] } / 2.0
     }
 
     #[test]
@@ -252,7 +383,8 @@ mod tests {
         let s = &b.screens[0];
         assert!((s.diagonal_inches() - DIAGONAL).abs() < 0.01, "{} in", s.diagonal_inches());
         assert_eq!(s.published, None);
-        assert!(b.extras.iter().all(|x| x.role == Role::Stand), "no Apple accessories on Android");
+        assert!(b.extras.iter().all(|x| x.role != Role::Metal), "no Siri Remote on Android");
+        assert_eq!(accessories(&b).len(), 2, "a streamer and its remote");
         // An Apple TV type the table doesn't list gets the box and remote with its generic set.
         let ty = DeviceTypeInfo {
             identifier: "com.apple.CoreSimulator.SimDeviceType.Apple-TV-8K".into(),
@@ -267,7 +399,7 @@ mod tests {
         };
         let a = for_apple_type(&ty).expect("generic");
         assert!(a.shows((7680, 4320)) && matches!(a.source, Source::Generic(_)));
-        assert_eq!(a.extras.len(), 4);
+        assert_eq!(accessories(&a).iter().map(|x| x.role).collect::<Vec<_>>(), [Role::Trim, Role::Metal]);
         assert!(Arc::ptr_eq(&a, &for_apple_type(&ty).expect("again")), "cached");
     }
 

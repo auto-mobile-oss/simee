@@ -29,7 +29,7 @@ const SURFACE_DUO: &str =
     "Microsoft Surface Duo tech specs: open size, display diagonal and pixel density; corner radii and buttons estimated";
 pub(super) const GENERIC: &str =
     "no published dimensions: derived from the screen simee reports (its pixels at its density), with generic bezels";
-const IPHONE_DUO: &str = "no published dimensions: derived from its two screens as the simulator reports them (duo.rs) at an assumed 460 ppi, with generic bezels";
+const IPHONE_DUO: &str = "no published dimensions: derived from its two screens as the simulator reports them (duo.rs) at an assumed 460 ppi, with generic bezels; the camera plateau and colors follow the iPhone 17 Pro's (estimates)";
 
 /// The screen outline simee's model gives a kind.
 pub(super) fn reference_shape(platform: Platform, form_factor: FormFactor) -> Shape {
@@ -77,8 +77,6 @@ const fn finish(frame: Surface, frame_color: [f32; 3], back: Surface, back_color
 
 /// Silver anodized aluminum, back and band.
 const SILVER: Finish = finish(Surface::Aluminum, [0.74, 0.74, 0.75], Surface::Aluminum, [0.74, 0.74, 0.75]);
-/// Dark anodized aluminum, back and band.
-const SPACE_BLACK: Finish = finish(Surface::Aluminum, [0.055, 0.055, 0.06], Surface::Aluminum, [0.055, 0.055, 0.06]);
 
 // --- Camera parts ---
 
@@ -558,7 +556,10 @@ struct Tablet {
     bump: ([f32; 2], f32),
     /// The volume keys sit on the top edge beside the top button (else on the right side).
     volume_on_top: bool,
-    finish: Finish,
+    /// A True Tone flash beside the lens (iPad mini; the Pro's is on its island).
+    flash: bool,
+    /// What it is sold in, its finish first ([`colors::colorways`]).
+    colors: &'static [Colorway],
 }
 
 const IPADS: [Tablet; 6] = [
@@ -572,7 +573,8 @@ const IPADS: [Tablet; 6] = [
         inches: 11.0,
         bump: ([18.5, 30.0], 1.1),
         volume_on_top: false,
-        finish: SPACE_BLACK,
+        flash: false,
+        colors: &colors::IPAD_PRO,
     },
     Tablet {
         id: "iPad-Pro-13-inch-M4",
@@ -584,7 +586,8 @@ const IPADS: [Tablet; 6] = [
         inches: 13.0,
         bump: ([18.5, 30.0], 1.1),
         volume_on_top: false,
-        finish: SILVER,
+        flash: false,
+        colors: &colors::IPAD_PRO_13,
     },
     Tablet {
         id: "iPad-Air-11-inch-M3",
@@ -596,7 +599,8 @@ const IPADS: [Tablet; 6] = [
         inches: 11.0,
         bump: ([9.0, 9.0], 0.8),
         volume_on_top: true,
-        finish: finish(Surface::Aluminum, [0.42, 0.50, 0.60], Surface::Aluminum, [0.42, 0.50, 0.60]),
+        flash: false,
+        colors: &colors::IPAD_AIR_11,
     },
     Tablet {
         id: "iPad-Air-13-inch-M3",
@@ -608,7 +612,8 @@ const IPADS: [Tablet; 6] = [
         inches: 13.0,
         bump: ([9.0, 9.0], 0.8),
         volume_on_top: true,
-        finish: finish(Surface::Aluminum, [0.70, 0.66, 0.60], Surface::Aluminum, [0.70, 0.66, 0.60]),
+        flash: false,
+        colors: &colors::IPAD_AIR_13,
     },
     Tablet {
         id: "iPad-mini-A17-Pro",
@@ -620,7 +625,8 @@ const IPADS: [Tablet; 6] = [
         inches: 8.3,
         bump: ([9.5, 9.5], 0.8),
         volume_on_top: true,
-        finish: finish(Surface::Aluminum, [0.38, 0.36, 0.48], Surface::Aluminum, [0.38, 0.36, 0.48]),
+        flash: true,
+        colors: &colors::IPAD_MINI,
     },
     Tablet {
         id: "iPad-A16",
@@ -632,7 +638,8 @@ const IPADS: [Tablet; 6] = [
         inches: 11.0,
         bump: ([9.0, 9.0], 0.8),
         volume_on_top: true,
-        finish: SILVER,
+        flash: false,
+        colors: &colors::IPAD_A16,
     },
 ];
 
@@ -659,17 +666,39 @@ fn ipad(p: &Tablet) -> Body {
         corner: if round { Corner::round(bw / 2.0) } else { Corner::continuous(5.6) },
         height,
     };
-    // One lens in a round bump; a wide lens, a LiDAR window and a flash on the Pro's island.
-    let top = -t / 2.0 - height;
+    // One lens in a round bump, its glass in a dark machined ring, the microphone beside it (and
+    // the mini's flash below it); the Pro's island holds the wide lens, the LiDAR scanner in its
+    // ring, the flash, the ambient light sensor and a microphone.
+    let (back, top) = (-t / 2.0, -t / 2.0 - height);
     let [cx, cy] = bump.center;
-    let extras = if round {
-        vec![Block::on_back(Role::Camera, [cx, cy], top, bw - 2.4, 0.1, 0.3)]
+    let mut extras = if round {
+        let mut parts = vec![
+            Block::on_back(Role::LensRing, [cx, cy], top, bw - 1.4, 0.12, 0.3),
+            Block::on_back(Role::Camera, [cx, cy], top - 0.12, bw - 3.2, 0.06, 0.2),
+            Block::on_back(Role::Trim, [cx - bw / 2.0 - 3.0, cy], back, 1.2, 0.04, 0.2),
+        ];
+        if p.flash {
+            parts.push(flash([cx, cy - bw / 2.0 - 4.2], back, 3.6));
+        }
+        parts
     } else {
         let mut parts = lens([cx, cy + bh / 2.0 - bw / 2.0], top, bw - 5.0, 0.7).to_vec();
-        parts.push(Block::on_back(Role::Camera, [cx, cy - 4.5], top, 5.0, 0.08, 0.3));
+        parts.push(Block::on_back(Role::LensRing, [cx, cy - 4.5], top, 6.6, 0.12, 0.3));
+        parts.push(Block::on_back(Role::Camera, [cx, cy - 4.5], top - 0.12, 5.0, 0.06, 0.2));
         parts.push(flash([cx, cy - bh / 2.0 + 5.5], top, 4.6));
+        parts.push(Block::on_back(Role::Trim, [cx - bw / 2.0 + 2.6, cy - 4.5], top, 1.5, 0.04, 0.2));
+        parts.push(Block::on_back(Role::Trim, [cx + bw / 2.0 - 2.4, cy - bh / 2.0 + 5.5], top, 1.0, 0.04, 0.2));
+        // The Smart Connector's three contacts down the back's far long edge, where the Magic
+        // Keyboard meets it with the camera at the top.
+        for dy in [-5.0, 0.0, 5.0] {
+            parts.push(Block::on_back(Role::Polish, [-w / 2.0 + 9.0, dy], back, 1.8, 0.06, 0.2));
+        }
         parts
     };
+    // Along the bottom edge: the USB-C port between two speaker grilles.
+    let edge =
+        |x: f32, len: f32, across: f32| Block::new(Role::Trim, [x, -h / 2.0 + 0.2, 0.0], [len, 0.8, across], Corner::round(0.3), 0.05);
+    extras.extend([edge(0.0, 8.4, 2.4), edge(-w / 2.0 + 30.0, 24.0, 1.0), edge(w / 2.0 - 30.0, 24.0, 1.0)]);
     let key = |name, side, at, length| Button { name, side, at, length, depth: 0.35, width: 2.2 };
     let mut buttons = vec![key("top", Side::Top, w / 2.0 - 22.0, 15.0)];
     if p.volume_on_top {
@@ -696,7 +725,7 @@ fn ipad(p: &Tablet) -> Body {
         fold: None,
         extras,
         rings: Vec::new(),
-        finish: p.finish,
+        finish: p.colors[0].finish,
     }
 }
 
@@ -1005,8 +1034,18 @@ fn surface_duo() -> Body {
     );
     let key = |name, at, length| Button { name, side: Side::Right, at, length, depth: 0.35, width: 2.0 };
     b.buttons = vec![key("power", h / 2.0 - 30.0, 12.0), key("volume", h / 2.0 - 52.0, 20.0)];
+    // The USB-C port in the right half's bottom edge, and its one camera in the right half's top
+    // bezel on the inside (the Duo has none on the back), a lens in a dark ring.
+    let camera = |role, d: f32, proud: f32| {
+        Block::new(role, [w / 2.0 - 12.0, h / 2.0 - 7.5, t / 2.0 + (proud - 0.2) / 2.0], [d, d, proud + 0.2], Corner::round(d / 2.0), 0.05)
+    };
+    b.extras = vec![
+        Block::new(Role::Trim, [w / 4.0, -h / 2.0 + 0.2, 0.0], [8.4, 0.8, 2.2], Corner::round(0.3), 0.05),
+        camera(Role::LensRing, 3.6, 0.06),
+        camera(Role::Camera, 2.4, 0.1),
+    ];
     // Glacier: white glass on both outer faces.
-    b.finish = finish(Surface::Plastic, [0.74, 0.74, 0.74], Surface::Glass, [0.80, 0.80, 0.80]);
+    b.finish = colors::SURFACE_DUO[0].finish;
     b
 }
 
@@ -1072,7 +1111,7 @@ fn iphone_duo() -> Body {
     // The inner screen as the simulator stores it is 2007x2853, a landscape panel stored portrait;
     // the body carries it the way it lies unfolded, 2853x2007 (see [`Screen`] for how a frame
     // goes onto it). One panel across the hinge, so one face.
-    generic_book(
+    let mut b = generic_book(
         "iPhone-Duo",
         "iPhone Duo",
         Platform::Ios,
@@ -1083,7 +1122,33 @@ fn iphone_duo() -> Body {
         Shape::Rounded,
         HingeSpec { range: (duo::CLOSED as f32, duo::OPEN as f32), ..HingeSpec::default() },
         3.0,
-    )
+    );
+    let [w, h, t] = b.size;
+    let (bump, extras) = duo_plateau(w / 2.0, h, t);
+    b.bump = Some(bump);
+    b.extras = extras;
+    b.finish = colors::IPHONE_DUO[0].finish;
+    b
+}
+
+/// The iPhone Duo's camera plateau (#1470), as an iPhone 17 Pro's: across the top of the back of
+/// the half without the cover screen (panel 1, `panel` wide), cut from the unibody's aluminum,
+/// three lenses in its metal rings toward the outer edge (the back's top left as it is held
+/// folded), the flash and the LiDAR window at the hinge end. As seen from the front.
+fn duo_plateau(panel: f32, h: f32, t: f32) -> (Bump, Vec<Block>) {
+    let (tall, height, margin) = (26.0, 1.8, 3.2);
+    let bw = panel - 2.0 * margin;
+    let c = [panel / 2.0, h / 2.0 - margin - tall / 2.0];
+    let top = -t / 2.0 - height;
+    let (d, x, dy) = (0.41 * tall, c[0] + bw / 2.0 - 0.29 * tall, 0.24 * tall);
+    let mut parts = Vec::new();
+    parts.extend(lens([x, c[1] + dy], top, d, 1.0));
+    parts.extend(lens([x, c[1] - dy], top, d, 1.0));
+    parts.extend(lens([x - 0.445 * tall, c[1]], top, d, 1.0));
+    let near = c[0] - bw / 2.0 + 0.26 * tall;
+    parts.push(flash([near, c[1] + dy], top, 5.2));
+    parts.push(Block::on_back(Role::Camera, [near, c[1] - dy], top, 4.6, 0.08, 0.3));
+    (Bump { center: c, size: [bw, tall], corner: Corner::continuous(6.0), height }, parts)
 }
 
 // --- Generic bodies ---

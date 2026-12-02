@@ -85,21 +85,53 @@ const HEADSETS: [Headset; 2] = [
     },
 ];
 
-/// The parts every headset has, from its size: the light seal, the front glass and the straps.
+/// The parts every headset has, from its size (#1470, after the first Android XR headset sold,
+/// the Galaxy XR): the light seal, the glossy black front glass with the passthrough and tracking
+/// cameras and the depth sensor on it, the forehead rest, and the halo band: an arm down each side
+/// to a cradle round the back of the head, with the fit dial on it.
 fn headset_extras([w, h, t]: [f32; 3]) -> Vec<Block> {
     let radius = 0.2 * h;
     let seal_depth = 0.18 * t;
-    let strap = [0.07 * w, 0.3 * h, 1.1 * t + 0.6 * w];
-    let top = [0.3 * w, 0.07 * w, strap[2]];
-    vec![
+    let reach = 1.1 * t + 0.6 * w;
+    let arm = [0.05 * w, 0.16 * h, reach];
+    // The arms rise toward the back of the head, `lift` at their far ends.
+    let rise = 0.22_f32;
+    let lift = reach * rise.sin();
+    let cradle = [w + 2.0 * arm[0], 0.18 * h, 0.08 * w];
+    let back = -reach + cradle[2] / 2.0;
+    let glass = -t / 2.0 - 2.0;
+    let arm_block = |x: f32| Block { tilt: -rise, ..block(Role::Strap, [x, lift / 2.0, -reach / 2.0], arm, corner(0.02 * w, 2.0), 1.5) };
+    let mut out = vec![
         // A lip around the eye-side face: its front sits just behind the face, so only the rim
         // beyond the shell shows.
         block(Role::Trim, [0.0, 0.0, t / 2.0 - 2.0 - seal_depth / 2.0], [w + 6.0, h + 6.0, seal_depth], corner(radius + 3.0, 3.0), 0.0),
-        block(Role::Lens, [0.0, 0.0, -t / 2.0 - 0.5], [0.8 * w, 0.62 * h, 3.0], corner(0.2 * h, 3.0), 0.8),
-        block(Role::Strap, [-w / 2.0, 0.0, -strap[2] / 2.0], strap, corner(0.02 * w, 2.0), 1.5),
-        block(Role::Strap, [w / 2.0, 0.0, -strap[2] / 2.0], strap, corner(0.02 * w, 2.0), 1.5),
-        block(Role::Strap, [0.0, h / 2.0, -top[2] / 2.0], top, corner(0.02 * w, 2.0), 1.5),
-    ]
+        // The glass across nearly the whole outside, the frame's metal a rim round it.
+        block(Role::Lens, [0.0, 0.0, -t / 2.0 - 0.5], [0.9 * w, 0.8 * h, 3.0], corner(0.28 * h, 3.0), 0.8),
+        arm_block(-w / 2.0),
+        arm_block(w / 2.0),
+        block(Role::Strap, [0.0, lift, back], cradle, corner(0.1 * h, 2.5), 4.0),
+        // The fit dial on the cradle's back.
+        Block::on_back(Role::Knob, [0.0, lift], back - cradle[2] / 2.0, 0.18 * h, 7.0, 1.0),
+        // The forehead rest: a cushion on the shell's top edge reaching toward the face.
+        block(Role::Seal, [0.0, h / 2.0 + 4.0, t / 2.0 - 12.0], [0.45 * w, 14.0, 26.0], corner(7.0, 2.0), 5.0),
+    ];
+    // Two passthrough cameras low on the glass, a tracking camera toward each corner and the depth
+    // sensor in the middle, each lens in a dark ring.
+    let camera = |at: [f32; 2], d: f32| {
+        [Block::on_back(Role::LensRing, at, glass, d + 3.0, 0.5, 0.3), Block::on_back(Role::Camera, at, glass - 0.5, d, 0.2, 0.3)]
+    };
+    for (at, d) in [
+        ([0.17 * w, -0.12 * h], 10.0),
+        ([-0.17 * w, -0.12 * h], 10.0),
+        ([0.36 * w, 0.24 * h], 5.0),
+        ([-0.36 * w, 0.24 * h], 5.0),
+        ([0.36 * w, -0.22 * h], 5.0),
+        ([-0.36 * w, -0.22 * h], 5.0),
+        ([0.0, 0.18 * h], 4.0),
+    ] {
+        out.extend(camera(at, d));
+    }
+    out
 }
 
 /// The visor shell around a frame of `px` at `ppi` centered on the face, `size` its outline.
@@ -125,13 +157,16 @@ fn headset(id: &str, name: String, platform: Platform, source: Source, size: [f3
         bevel,
         screens: vec![screen],
         bump: None,
-        buttons: Vec::new(),
+        // The volume keys toward the right of the top edge, the top button toward the left.
+        buttons: [("volume-up", 0.36), ("volume-down", 0.27), ("top", -0.3)]
+            .map(|(name, at)| Button { name, side: Side::Top, at: at * size[0], length: 12.0, depth: 1.0, width: 0.07 * size[2] })
+            .to_vec(),
         crown: None,
         fold: None,
         extras: headset_extras(size),
         rings: Vec::new(),
-        // A silver aluminum frame; the outside is the front glass block over it.
-        finish: Finish::new(Surface::Aluminum, [0.62, 0.62, 0.63], Surface::Aluminum, [0.62, 0.62, 0.63]),
+        // Silver Shadow: a satin silver frame; the outside is the front glass block over it.
+        finish: super::colors::XR_HEADSET[0].finish,
     }
 }
 
@@ -239,6 +274,34 @@ fn ai_glasses(id: &str, name: String, platform: Platform, source: Source, px: (u
     let mut extras: Vec<Block> =
         [-eye, eye].iter().map(|&x| block(Role::Lens, [x, lens_y, -t / 2.0 - 0.5], [lens_w, lens_h, 2.4], lens_corner, 0.6)).collect();
     extras.extend([-1.0, 1.0].map(|s| block(Role::Strap, [s * (w / 2.0 - 2.0), 0.0, -temple[2] / 2.0], temple, corner(1.5, 2.0), 0.8)));
+    // On the outside (#1470): a raised rim of the frame round each lens, the hinges' metal where
+    // the temples meet the front, and the camera and its privacy light high on the front's ends.
+    let rim = corner(0.3 * lens_h + 2.0, 2.5);
+    extras.extend([-eye, eye].map(|x| block(Role::Bump, [x, lens_y, -t / 2.0 - 0.3], [lens_w + 4.0, lens_h + 4.0, 1.6], rim, 0.5)));
+    extras.extend(
+        [-1.0, 1.0].map(|s| block(Role::Metal, [s * (w / 2.0 - 2.0), 0.0, -t / 2.0 - 2.5], [4.6, 6.0, 5.0], corner(1.2, 2.0), 0.5)),
+    );
+    let high = lens_y + lens_h / 2.0 + 2.2;
+    let face = -t / 2.0 - 1.1;
+    extras.push(Block::on_back(Role::LensRing, [-(w / 2.0 - 13.0), high], face, 3.6, 0.3, 0.3));
+    extras.push(Block::on_back(Role::Camera, [-(w / 2.0 - 13.0), high], face - 0.3, 2.4, 0.1, 0.2));
+    extras.push(Block::on_back(Role::Flash, [w / 2.0 - 13.0, high], face, 2.0, 0.15, 0.3));
+    // On the eye side, the frame round both lenses: the bridge, the end pieces, and a rim above
+    // and below each lens, each reaching 2 mm over the lens's edge and never over the HUD (the
+    // lens is 6 mm wider and taller than it).
+    let (inner, outer) = (eye - lens_w / 2.0, eye + lens_w / 2.0);
+    let (top, bottom, m) = (lens_y + lens_h / 2.0, lens_y - lens_h / 2.0, 3.0);
+    let front = |x0: f32, x1: f32, y0: f32, y1: f32| {
+        block(Role::Bump, [(x0 + x1) / 2.0, (y0 + y1) / 2.0, t / 2.0], [x1 - x0, y1 - y0, 0.8], corner(1.0, 2.0), 0.3)
+    };
+    extras.push(front(-inner - 2.0, inner + 2.0, -h / 2.0 + m + 2.0, h / 2.0 - m));
+    for s in [-1.0, 1.0] {
+        let (x0, x1) = if s > 0.0 { (inner, outer) } else { (-outer, -inner) };
+        extras.push(front(x0, x1, top - 2.0, h / 2.0 - m));
+        extras.push(front(x0, x1, -h / 2.0 + m, bottom + 2.0));
+        let (e0, e1) = if s > 0.0 { (outer - 2.0, w / 2.0 - m) } else { (-w / 2.0 + m, -outer + 2.0) };
+        extras.push(front(e0, e1, -h / 2.0 + 9.0, h / 2.0 - 9.0));
+    }
     Body {
         id: id.to_owned(),
         aliases: Vec::new(),
@@ -257,7 +320,7 @@ fn ai_glasses(id: &str, name: String, platform: Platform, source: Source, px: (u
         extras,
         rings: Vec::new(),
         // Black acetate frames.
-        finish: Finish::new(Surface::Plastic, [0.014, 0.014, 0.016], Surface::Plastic, [0.014, 0.014, 0.016]),
+        finish: super::colors::AI_GLASSES[0].finish,
     }
 }
 

@@ -4,6 +4,7 @@
 //! The form factor's module, as [`super::table`] asks of each: [`ENABLED`], [`rows`] and
 //! [`generic`]. Straps, lugs and extra rows go here (as [`super::Body::extras`]), nowhere else.
 
+use super::colors;
 use super::table::{GENERIC, Spec, reference_shape};
 use super::*;
 
@@ -35,19 +36,13 @@ struct Watch {
     action: bool,
     /// The band's width at the lugs, mm.
     band: f32,
-    finish: Finish,
+    /// What it is sold in, its finish first ([`colors::colorways`]): the case's metal, back and
+    /// sides alike, the sensors under a dark crystal in the back's middle.
+    colors: &'static [Colorway],
 }
 
-/// Polished natural titanium over a dark ceramic back, the crystal curving down to the band.
-const NATURAL: Finish = Finish::new(Surface::Polished, [0.58, 0.56, 0.52], Surface::Ceramic, [0.02, 0.02, 0.022]).wrapped();
-/// Jet black: polished anodized aluminum.
-const JET: Finish = Finish::new(Surface::Polished, [0.02, 0.02, 0.022], Surface::Ceramic, [0.02, 0.02, 0.022]).wrapped();
-/// Starlight satin aluminum.
-const STARLIGHT: Finish = Finish::new(Surface::Aluminum, [0.70, 0.67, 0.61], Surface::Ceramic, [0.03, 0.03, 0.032]).wrapped();
-/// Brushed titanium under a flat sapphire crystal (no wrap): the Ultra.
-const ULTRA: Finish = Finish::new(Surface::Titanium, [0.50, 0.48, 0.44], Surface::Ceramic, [0.025, 0.025, 0.027]);
-/// A Wear OS case: polished silver aluminum under a domed crystal.
-const WEAR_CASE: Finish = Finish::new(Surface::Polished, [0.66, 0.66, 0.67], Surface::Plastic, [0.03, 0.03, 0.033]).wrapped();
+/// A Wear OS case with no row: a Pixel Watch's polished silver aluminum under a domed crystal.
+const WEAR_CASE: Finish = colors::PIXEL_WATCH_45[0].finish;
 
 const fn apple_watch(id: &'static str, name: &'static str, size: [f32; 3], px: (u32, u32), area: f32, corner: f32) -> Watch {
     Watch {
@@ -62,7 +57,7 @@ const fn apple_watch(id: &'static str, name: &'static str, size: [f32; 3], px: (
         crown: 6.2,
         action: false,
         band: apple_band(size[1]),
-        finish: NATURAL,
+        colors: &colors::APPLE_WATCH_SERIES_10,
     }
 }
 
@@ -78,11 +73,11 @@ const WATCHES: [Watch; 10] = [
     apple_watch("Apple-Watch-Series-10-46mm", "Apple Watch Series 10 (46mm)", [39.0, 46.0, 9.7], (416, 496), 1220.0, 12.5),
     apple_watch("Apple-Watch-Series-10-42mm", "Apple Watch Series 10 (42mm)", [36.0, 42.0, 9.7], (374, 446), 989.0, 11.5),
     Watch {
-        finish: JET,
+        colors: &colors::APPLE_WATCH_SERIES_11,
         ..apple_watch("Apple-Watch-Series-11-46mm", "Apple Watch Series 11 (46mm)", [39.0, 46.0, 9.7], (416, 496), 1220.0, 12.5)
     },
     Watch {
-        finish: JET,
+        colors: &colors::APPLE_WATCH_SERIES_11,
         ..apple_watch("Apple-Watch-Series-11-42mm", "Apple Watch Series 11 (42mm)", [36.0, 42.0, 9.7], (374, 446), 989.0, 11.5)
     },
     Watch {
@@ -90,7 +85,7 @@ const WATCHES: [Watch; 10] = [
         bevel: 1.3,
         crown: 7.2,
         action: true,
-        finish: ULTRA,
+        colors: &colors::APPLE_WATCH_ULTRA,
         ..apple_watch("Apple-Watch-Ultra-2-49mm", "Apple Watch Ultra 2 (49mm)", [44.0, 49.0, 14.4], (410, 502), 1185.0, 9.5)
     },
     // Ultra 3 (Apple tech specs: 49mm case as the Ultra 2's, 422x514 at 1245 mm²) and SE 3 (the
@@ -101,22 +96,22 @@ const WATCHES: [Watch; 10] = [
         bevel: 1.3,
         crown: 7.2,
         action: true,
-        finish: ULTRA,
+        colors: &colors::APPLE_WATCH_ULTRA,
         ..apple_watch("Apple-Watch-Ultra-3-49mm", "Apple Watch Ultra 3 (49mm)", [44.0, 49.0, 14.4], (422, 514), 1245.0, 9.5)
     },
     Watch {
         bevel: 3.0,
-        finish: STARLIGHT,
+        colors: &colors::APPLE_WATCH_SE_3,
         ..apple_watch("Apple-Watch-SE-3-44mm", "Apple Watch SE 3 (44mm)", [38.0, 44.0, 10.7], (368, 448), 977.0, 11.5)
     },
     Watch {
         bevel: 3.0,
-        finish: STARLIGHT,
+        colors: &colors::APPLE_WATCH_SE_3,
         ..apple_watch("Apple-Watch-SE-3-40mm", "Apple Watch SE 3 (40mm)", [34.0, 40.0, 10.7], (324, 394), 759.0, 10.5)
     },
     Watch {
         bevel: 3.0,
-        finish: STARLIGHT,
+        colors: &colors::APPLE_WATCH_SE_2,
         ..apple_watch(
             "Apple-Watch-SE-44mm-2nd-generation",
             "Apple Watch SE (44mm) (2nd generation)",
@@ -128,7 +123,7 @@ const WATCHES: [Watch; 10] = [
     },
     Watch {
         bevel: 3.0,
-        finish: STARLIGHT,
+        colors: &colors::APPLE_WATCH_SE_2,
         ..apple_watch(
             "Apple-Watch-SE-40mm-2nd-generation",
             "Apple Watch SE (40mm) (2nd generation)",
@@ -180,6 +175,7 @@ fn wear(&(id, name, px, round, band): &WearRow) -> Body {
     let [sw, sh] = screen.size();
     let screen = Screen { corner_radius: if round { sw.min(sh) / 2.0 } else { 0.0 }, ..screen };
     let mut body = wear_case(Platform::Android, id, name.to_owned(), screen, Source::Generic(WEAR_SDK), 4.5);
+    body.finish = colors::colorways(id).first().map_or(WEAR_CASE, |c| c.finish);
     with_band(&mut body, band);
     body
 }
@@ -208,7 +204,6 @@ fn watch(p: &Watch) -> Body {
     if p.action {
         buttons.push(Button { name: "action", side: Side::Left, at: 0.02 * h, length: 0.27 * h, depth: 0.5, width: 0.3 * t });
     }
-    let dome = 0.72 * w.min(h);
     let mut body = Body {
         id: p.id.to_owned(),
         aliases: Vec::new(),
@@ -226,23 +221,106 @@ fn watch(p: &Watch) -> Body {
         fold: None,
         extras: Vec::new(),
         rings: Vec::new(),
-        finish: p.finish,
+        finish: p.colors[0].finish,
     };
     body.extras = straps(&body, p.band);
-    body.extras.push(back_crystal(t, dome));
+    body.extras.extend(apple_back(&body, 0.72 * w.min(h)));
     if p.action {
         // The crown guard: a block of the case's metal the crown and side button stand out of.
         let guard_block = [guard + 1.2, 0.56 * h, 0.66 * t];
         body.extras.push(Block::new(Role::Bump, [w / 2.0 + (guard - 1.2) / 2.0, 0.01 * h, 0.0], guard_block, Corner::round(1.4), 1.2));
+    } else {
+        // The microphone's hole in the right side, between the crown and the side button.
+        let crown_low = 0.16 * h - p.crown / 2.0;
+        let button_high = -0.14 * h + 0.1 * h;
+        body.extras.push(Block::new(
+            Role::Trim,
+            [w / 2.0 - 0.2, (crown_low + button_high) / 2.0, 0.0],
+            [0.6, 1.0, 1.0],
+            Corner::round(0.3),
+            0.1,
+        ));
     }
+    body.extras.extend(speaker_slots(&body));
     body
+}
+
+/// An Apple Watch's back (#1470): the case's metal round the dark sensor crystal, the heart-rate
+/// sensors in a machined ring in its middle, and the two band-release buttons near the top and
+/// bottom edges, each a satin pill in a dark slot.
+fn apple_back(body: &Body, dome: f32) -> Vec<Block> {
+    let [_, h, t] = body.size;
+    let mut out = vec![back_crystal(t, dome)];
+    out.extend(sensors(-t / 2.0 - DOME, dome));
+    let y = h / 2.0 - body.bevel - 1.6;
+    for sign in [1.0, -1.0] {
+        out.push(pill(Role::Trim, [0.0, sign * y], -t / 2.0, [9.0, 2.6], 0.06, 0.3));
+        out.push(pill(Role::Satin, [0.0, sign * y], -t / 2.0, [7.4, 1.5], 0.22, 0.3));
+    }
+    out
+}
+
+/// How far the back crystal stands proud of the back, mm.
+const DOME: f32 = 0.9;
+
+/// The optical heart-rate sensor on top of a back crystal `dome` wide whose top is at `z`: a
+/// polished ring of the case's metal, black glass inside it, four photodiodes round the LEDs in the middle.
+fn sensors(z: f32, dome: f32) -> Vec<Block> {
+    let mut out = vec![
+        Block::on_back(Role::Polish, [0.0, 0.0], z, 0.46 * dome, 0.06, 0.1),
+        Block::on_back(Role::Lens, [0.0, 0.0], z, 0.40 * dome, 0.1, 0.1),
+    ];
+    let r = 0.12 * dome;
+    for (x, y) in [(r, r), (-r, r), (-r, -r), (r, -r)] {
+        out.push(Block::on_back(Role::Camera, [x, y], z - 0.1, 0.07 * dome, 0.04, 0.05));
+    }
+    out.push(Block::on_back(Role::Flash, [0.0, 0.0], z - 0.1, 0.08 * dome, 0.04, 0.05));
+    out
+}
+
+/// A rounded slot or pill lying on the back face at `z`, `size` across (x) and down (y), standing
+/// `proud` and sunk `sink` into the back.
+fn pill(role: Role, at: [f32; 2], z: f32, size: [f32; 2], proud: f32, sink: f32) -> Block {
+    let corner = Corner::round(size[0].min(size[1]) / 2.0);
+    Block::new(role, [at[0], at[1], z + (sink - proud) / 2.0], [size[0], size[1], proud + sink], corner, (0.3 * proud).min(0.1))
+}
+
+/// The speaker's two slots along the left side, one above the other, on the side's straight
+/// (clear of the corners' curve) and below an Action button when there is one.
+fn speaker_slots(body: &Body) -> Vec<Block> {
+    let [w, h, t] = body.size;
+    // The straight part of the left side, and of it what an Action button leaves.
+    let flat = if body.corner.radius >= w.min(h) / 2.0 { 3.5 } else { (h / 2.0 - body.corner.radius).max(1.5) };
+    let (low, high) = match body.buttons.iter().find(|k| k.side == Side::Left) {
+        Some(k) => (-flat + 0.5, k.at - k.length / 2.0 - 1.0),
+        None => (-flat + 0.5, flat - 0.5),
+    };
+    let length = (high - low).min(10.0);
+    if length < 2.0 {
+        return Vec::new();
+    }
+    let y = (low + high) / 2.0;
+    let z = (0.08 * t).min(0.8);
+    [z, -z].map(|z| Block::new(Role::Trim, [-w / 2.0 + 0.25, y, z], [0.8, length, 0.7], Corner::round(0.35), 0.1)).to_vec()
 }
 
 /// The back crystal a watch's sensors sit under: a shallow glass dome on the back.
 fn back_crystal(t: f32, diameter: f32) -> Block {
-    let mut dome = Block::on_back(Role::Lens, [0.0, 0.0], -t / 2.0, diameter, 0.9, 0.3);
+    let mut dome = Block::on_back(Role::Lens, [0.0, 0.0], -t / 2.0, diameter, DOME, 0.3);
     dome.bevel = 0.8;
     dome
+}
+
+/// A Wear OS watch's back (a Pixel Watch's): the dark sensor dome in a polished collar, the
+/// heart-rate sensors in its middle and the four charging pins below them.
+fn wear_back(t: f32, dome: f32) -> Vec<Block> {
+    let mut out = vec![back_crystal(t, dome), Block::on_back(Role::Polish, [0.0, 0.0], -t / 2.0, dome + 1.8, 0.45, 0.3)];
+    let top = -t / 2.0 - DOME;
+    out.extend(sensors(top, dome));
+    for i in 0..4 {
+        out.push(Block::on_back(Role::Polish, [-3.3 + 2.2 * i as f32, -0.30 * dome], top, 1.1, 0.08, 0.1));
+    }
+    out
 }
 
 /// A watch with no published dimensions: the screen at its density in a generic case, round
@@ -286,7 +364,7 @@ fn wear_case(platform: Platform, id: &str, name: String, screen: Screen, source:
         vec![Button { name: "button", side: Side::Right, at: -0.2 * h, length: 0.17 * h, depth: 0.3, width: 2.8 }]
     };
     let crown = Crown { side: Side::Right, at: if round { 0.0 } else { 0.1 * h }, diameter: 6.0, length: 2.2 };
-    Body {
+    let mut body = Body {
         id: id.to_owned(),
         aliases: Vec::new(),
         name,
@@ -301,10 +379,13 @@ fn wear_case(platform: Platform, id: &str, name: String, screen: Screen, source:
         buttons,
         crown: Some(crown),
         fold: None,
-        extras: vec![back_crystal(t, 0.62 * w.min(h))],
+        extras: wear_back(t, 0.62 * w.min(h)),
         rings: Vec::new(),
         finish: WEAR_CASE,
-    }
+    };
+    let slots = speaker_slots(&body);
+    body.extras.extend(slots);
+    body
 }
 
 /// The side button of a round Wear OS case, below the crown at 3 o'clock (Pixel Watch style).
