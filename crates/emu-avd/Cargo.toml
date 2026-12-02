@@ -25,9 +25,11 @@ thiserror.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
-# Process checks the standard library lacks on Windows (`emu_hvf::host`).
+# Process checks the standard library lacks on Windows (`emu_hvf::host`), and private directories
+# made with their own access list (`sim_winpipe::create_dir_with_sddl`).
 [target.'cfg(windows)'.dependencies]
 emu-hvf.workspace = true
+sim-winpipe.workspace = true
 
 [features]
 # Fixture system images for other crates' tests (`testing`).

@@ -9,6 +9,29 @@
 //! own flow, with its status, URL, headers and (up to the inspector's limit) bodies; plain HTTP
 //! requests are logged the same way. Without one, nothing is decrypted or read past the first
 //! request line.
+//!
+//! # Overhead budget (#208)
+//!
+//! With no limits set the proxy should cost a device next to nothing. `scripts/bench/proxy.sh`
+//! (the `proxy_bench` example) measures it on loopback, direct against proxied in one process,
+//! and these are the most the proxy may add, unshaped and with inspection off. The HTTPS
+//! inspector (#182) is held to the same budget once it is measured the same way.
+//!
+//! | Measure | Budget | Linux VM, 2026-12-02 (direct → proxied, median of 5) |
+//! | --- | --- | --- |
+//! | New connection to the first byte (`CONNECT` and its `200` first), p50 | +0.25 ms | 0.067 → 0.192 ms |
+//! | Small request on a new connection (absolute form), p50 | +0.25 ms | 0.093 → 0.227 ms |
+//! | 64-byte round trip in an open tunnel, p50 | +50 µs | 31 → 62 µs |
+//! | Throughput down one tunnel | at least 75% of direct | 2935 → 3231 MB/s |
+//! | Host CPU per MB moved | +0.5 ms | 0.47 → 0.64 ms |
+//! | Requests per second, 8 clients, a new connection each | at least 25% of direct | 10265 → 3064 |
+//!
+//! Those numbers are from a 4-core x86_64 Linux VM (`proxy.sh --rounds 5`), not a published row;
+//! docs/benchmarks.md takes one from a quiet Mac. Before this budget the relay read 16 KiB at a
+//! time, eight times the system calls of the direct path for a bulk transfer: 1140 MB/s and +0.94
+//! ms of CPU per MB on the same VM. It now grows its reads to 256 KiB while they fill and no rate
+//! applies (`RELAY_MAX`). The next cost is per connection: a thread for the connection and one
+//! more for its second direction, which caps new connections at about a third of direct.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
@@ -298,7 +321,11 @@ impl Shared {
 
     /// Sleeps so this direction's traffic stays under the profile's rate (shared by all flows).
     pub(crate) fn pace(&self, bytes: usize, up: bool, host: &str) {
-        let kbps = self.profile().rate_kbps(host, up);
+        self.pace_at(bytes, up, self.profile().rate_kbps(host, up));
+    }
+
+    /// [`Shared::pace`] at a rate the caller already looked up (0: unlimited).
+    fn pace_at(&self, bytes: usize, up: bool, kbps: u32) {
         if kbps == 0 || bytes == 0 {
             return;
         }
@@ -1011,6 +1038,28 @@ impl Watch {
     }
 }
 
+/// A relay's first read size, and the one it keeps while its direction is rate-limited, so the
+/// pacing sleeps stay short and even. Most connections move little and never grow past it.
+const RELAY_MIN: usize = 16 * 1024;
+
+/// The largest read an unlimited relay grows to. Each read and write is a system call: at 16 KiB
+/// a bulk transfer made eight times the calls of the direct path, and was the proxy's top cost
+/// (the module docs' budget, #208).
+const RELAY_MAX: usize = 256 * 1024;
+
+/// The relay's next read size after a read of `n` bytes into `len`: double while reads fill it
+/// and the direction is unlimited (`kbps` 0), up to [`RELAY_MAX`]; back to [`RELAY_MIN`] once a
+/// rate applies.
+fn relay_size(len: usize, n: usize, kbps: u32) -> usize {
+    if kbps != 0 {
+        RELAY_MIN
+    } else if n == len {
+        (len * 2).min(RELAY_MAX)
+    } else {
+        len
+    }
+}
+
 /// Pumps both directions until either side closes, shaping each chunk (and showing it to `watch`).
 /// Returns (up, down) bytes.
 pub(crate) fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &str, watch: Option<&Watch>) -> (u64, u64) {
@@ -1020,7 +1069,7 @@ pub(crate) fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &
     // The last direction data moved, for request/response turnaround latency.
     let last_up = Arc::new(AtomicBool::new(true));
     let pump = |mut from: TcpStream, mut to: TcpStream, up: bool, last_up: Arc<AtomicBool>, s: &Shared| -> u64 {
-        let mut buf = [0u8; 16 * 1024];
+        let mut buf = vec![0u8; RELAY_MIN];
         let mut total = 0u64;
         loop {
             let n = match from.read(&mut buf) {
@@ -1031,11 +1080,13 @@ pub(crate) fn tunnel(s: &Shared, client: TcpStream, upstream: TcpStream, host: &
                 w.feed(s, up, &buf[..n], Instant::now());
             }
             turnaround(s, host, up, &last_up);
-            s.pace(n, up, host);
+            let kbps = s.profile().rate_kbps(host, up);
+            s.pace_at(n, up, kbps);
             if to.write_all(&buf[..n]).is_err() {
                 break;
             }
             total += n as u64;
+            buf.resize(relay_size(buf.len(), n, kbps), 0);
         }
         let _ = to.shutdown(Shutdown::Write);
         total
@@ -1624,6 +1675,19 @@ mod tests {
         assert!(!mocking.down(s, "a.test", None, b"x", &device, &origin, &|_| {}), "the relay ends");
         assert!(!mocking.settle());
         std::fs::remove_dir_all(proxy_dir).ok();
+    }
+
+    #[test]
+    fn a_relay_grows_while_reads_fill_it_and_unlimited() {
+        assert_eq!(relay_size(RELAY_MIN, 100, 0), RELAY_MIN, "a short read keeps the size");
+        assert_eq!(relay_size(RELAY_MIN, RELAY_MIN, 0), 2 * RELAY_MIN);
+        let mut len = RELAY_MIN;
+        for _ in 0..10 {
+            len = relay_size(len, len, 0);
+        }
+        assert_eq!(len, RELAY_MAX, "it stops at the most");
+        assert_eq!(relay_size(RELAY_MAX, RELAY_MAX, 750), RELAY_MIN, "a rate brings it back");
+        assert_eq!(relay_size(RELAY_MIN, RELAY_MIN, 750), RELAY_MIN, "and keeps it there");
     }
 
     #[test]

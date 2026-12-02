@@ -654,11 +654,13 @@ pub const LOGCAT_ROTATE_BYTES: u64 = 4 << 20;
 const LOGCAT_SPOOL_DEPTH: usize = 1024;
 
 /// How long an exit waits for logcat's writer to finish its queue ([`flush_output`]): a writer
-/// stuck on a pipe nobody reads doesn't hold the exit up longer.
+/// stuck on a pipe nobody reads doesn't hold the exit up longer. A regular file's drain isn't
+/// bounded by it: the exit writes the queue itself, after at most the one chunk the writer thread
+/// is in (`Spool::drained_inline`), and loses none of it.
 pub const LOGCAT_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Before an `_exit`: logcat's queued output written ([`LOGCAT_DRAIN_LIMIT`] at most; a tail it
-/// didn't reach is said on stderr), then stdout and stderr flushed. A writer that didn't catch up
+/// Before an `_exit`: logcat's queued output written ([`LOGCAT_DRAIN_LIMIT`] at most to stdout or
+/// a FIFO; a tail it didn't reach is said on stderr), then stdout and stderr flushed. A writer that didn't catch up
 /// may be stuck inside a write to stdout (`-logcat` into a pipe nobody reads), holding its lock,
 /// so stdout is left as it is then: its own lines end in newlines, which already flushed them.
 /// A `forced` exit (the guest may still be logging) never flushes stdout: the writer can be
@@ -2354,9 +2356,10 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
             spool.send(line.as_bytes());
             want.push_str(&line);
         }
-        // The exit's own bound: the drain writes a file's queue itself, so a writer thread at
-        // utility priority that gets no turn on a loaded host doesn't lose the tail (#1592).
-        flush_output_with(Some(&spool), false, LOGCAT_DRAIN_LIMIT, || {});
+        // No time at all: the drain writes a file's queue itself, after at most the chunk the
+        // writer thread is in, so a writer thread at utility priority that gets no turn on a
+        // loaded host, or is preempted mid-burst, doesn't lose the tail (#1592, #1674).
+        flush_output_with(Some(&spool), false, std::time::Duration::ZERO, || {});
         assert_eq!(spool.dropped(), 0);
         assert_eq!(std::fs::read_to_string(&path).expect("read"), want);
         let _ = std::fs::remove_dir_all(&dir);
