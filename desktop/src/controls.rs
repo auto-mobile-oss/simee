@@ -2,11 +2,12 @@
 //! buttons, rotation and appearance (an iPhone on iOS 26 or earlier its CarPlay display too); an Apple Watch its crown (press and turn) and side button; an
 //! Apple TV the Siri Remote; Android devices Back/Home/Recents and power, a foldable its hinge
 //! postures, a watch its rotary input, a TV its D-pad, an XR headset head turns and recentering,
-//! a head unit only what it has.
+//! a Vision Pro Look around and head turns, a head unit only what it has.
 
 use rune::Icon;
 use sim_core::device::DeviceInfo;
 use sim_core::form_factor::{FormFactor, Posture};
+use sim_core::headnav::{BUTTON_TURN, Step};
 use sim_core::hid::Button;
 use sim_core::platform::Platform;
 use sim_core::xr::XrCommand;
@@ -50,8 +51,15 @@ pub fn for_device(d: &DeviceInfo) -> Vec<Control> {
                 out.push(button("dpad-select", &icons::SELECT, "Select", Button::DpadCenter));
                 out.push(control("appearance-button", &icons::MOON, "Appearance", Action::ToggleAppearance));
             }
+            // Vision Pro: Look around (a drag and the keys move the head, `crate::vision_nav`),
+            // head turns and recentering.
             FormFactor::Vision => {
+                let turn = |yaw| Action::Head(Step { yaw, ..Step::default() });
                 out.push(button("home-button", &icons::HOME, "Home", Button::Home));
+                out.push(control("look-around", &icons::EYE, "Look around (drag, W A S D, arrows)", Action::ToggleLookAround));
+                out.push(control("look-left", &icons::CHEVRON_LEFT, "Look left", turn(BUTTON_TURN)));
+                out.push(control("recenter", &icons::SELECT, "Recenter", Action::Recenter));
+                out.push(control("look-right", &icons::CHEVRON_RIGHT, "Look right", turn(-BUTTON_TURN)));
                 out.push(control("appearance-button", &icons::MOON, "Appearance", Action::ToggleAppearance));
             }
             _ => {
@@ -186,7 +194,19 @@ mod tests {
             ["home-button", "side-button", "crown-up", "crown-down", "screenshot-button", "shutdown-button"]
         );
         assert!(apple(FormFactor::Tv).contains(&"dpad-select") && !apple(FormFactor::Tv).contains(&"lock-button"));
-        assert_eq!(apple(FormFactor::Vision), ["home-button", "appearance-button", "screenshot-button", "shutdown-button"]);
+        assert_eq!(
+            apple(FormFactor::Vision),
+            [
+                "home-button",
+                "look-around",
+                "look-left",
+                "recenter",
+                "look-right",
+                "appearance-button",
+                "screenshot-button",
+                "shutdown-button"
+            ]
+        );
         // Every Apple button control names a button that form factor has.
         for f in [FormFactor::Phone, FormFactor::Tablet, FormFactor::Watch, FormFactor::Tv, FormFactor::Vision] {
             for c in for_device(&device(Platform::Ios, f)) {

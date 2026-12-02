@@ -337,7 +337,7 @@ on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘]
 | iPhone / iPad | Home, Lock, Rotate, Appearance |
 | Apple Watch | Crown press, Side button, Crown up / down |
 | Apple TV | Menu, TV, arrows and Select (the Siri Remote), Appearance |
-| Apple Vision Pro | Home, Appearance |
+| Apple Vision Pro | Home, Look around, Look left / Recenter / Look right, Appearance |
 | Android phone | Back, Home, Recents, Power, Rotate |
 | Android tablet | the above, plus Stylus (the pointer becomes a pen: moving over the screen hovers, dragging draws) |
 | Android foldable | the above, plus Fold / Half open / Unfold (folded, the view takes the outer screen's shape) |
@@ -345,6 +345,30 @@ on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘]
 | Android TV | Back, Home, Power, D-pad and Select |
 | Android Automotive | Back, Home |
 | Android XR | Back, Home, Power, Look left / Recenter / Look right |
+
+A Vision Pro takes no touch: a click is a pinch where the pointer is, a drag a held pinch, and the
+gaze follows the pointer as it moves over the screen, so what a click would select lights up
+first (the API's `vision gaze`, sent only when the line to the device is idle, so a slow device
+gazes at the pointer's latest place). **Look around** (the eye) turns the pointer and keys to the
+head instead (#1135): a drag turns it, the world following the pointer at 90° per screen width
+(the 4K screen's field of view); W A S D walk 10 cm forward, left, back and right, E and Q rise
+and sink, and the arrows turn 5° (a held key repeats); Esc or the button again stops, and other
+keys still type. Look left and right turn 15°, Recenter puts the head back where it booted. Each
+step is the API's `vision look` or `vision move`, on the same line as the pinches; steps made while
+the device is busy fold into one (`sim_core::headnav`). A pop-out window pinches and gazes but has
+no Look around yet.
+
+On any headset (a Vision Pro, an Android XR headset or glasses), **hold ⌘ and move the mouse** over
+the flat screen to turn the head, no click needed: moving right turns right and moving up looks up,
+at 90° per screen width. Letting go of ⌘ stops it, and pressing it again starts from where the
+pointer is, so the view never jumps. The status line says so when the pointer first comes over a
+headset's screen. A Vision Pro gets `vision look`, Android XR the console's `xr rotate` (radians,
+relative), one call in flight at a time with the moves made meanwhile folded into the next. In
+split view the pane under the pointer gets the head: a ⌘ move over a headset's pane that isn't
+focused focuses it, as a touch does, and turns that device's head; plain hover and the gaze never
+move focus, and only the focused pane's Vision Pro gazes. A
+headset shows flat even with the 3D view on, since its screen is what matters; ⌘3 with it on screen
+shows its body, and ⌘3 again goes back to flat.
 
 iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly). Android
 frames stream from the emulator's display socket. The canvas shows the device alone. Everything
@@ -386,7 +410,7 @@ the body's own (the default, so nothing changes until you choose) and a `#rrggbb
 is the API's `device_finish`, saved per device under `<state dir>/finish/` (private files), so the
 CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors), an agent and the
 panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
-frames. **Environment** picks off, daylight or direct sunlight and steps its time of day, sun angle
+frames. **Environment** picks off or one of the environments (a chip each) and steps its time of day, sun angle
 (`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
 device, so every window showing a device agrees; per-pane state with split view (#1457) comes with
 that work. Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and
@@ -408,6 +432,31 @@ tilt in the window isn't built; set it through the API. Scenes: `sunlight-noon` 
 `sunlight-golden` and `sunlight-overcast`. The effect is the same shader pass as the starter, with
 two more uniform values, so it adds no per-frame allocation, upload or recompile; a held pose also
 means nothing redraws while it is still.
+
+**Forest hike** (#1381) is the `forest` environment: a trail at 13:00 under a broadleaf canopy
+(`sim_core::environment::FOREST_CANOPY`), read while walking. The leaves hide 88% of the sky (a
+closed canopy's sky view, as hemispherical photographs measure it, is 5-20%), so the glass mirrors
+mostly them, lit green from above, with the trunks and understory at the horizon and a dim forest
+floor; the stage takes their green. The sun's full light reaches the device only through the gaps:
+each is a pinhole that throws an image of the sun's 0.53° disk, the gap's height / 108 across (Smith
+et al., 1989, *Ecology* 70: "Penumbral effects on sunlight penetration in plant communities"), so a
+canopy 12 m up throws sunflecks about 11 cm across, a phone's size. Where one lands the sun glints in
+the glass and lights the screen's surface, whose diffuse reflection, ρE/π with ρ = 1% for a phone's
+front stack, lifts the blacks as a bright patch: at the default brightness the HUD's third line and
+the API's `shade_contrast_ratio` and `sunfleck_contrast_ratio` read readable in the shade and washed
+out in a fleck (`Resolved::dapple_contrast`, the same face-on estimate as sunlight's). The flecks
+are an animated projected pattern, not geometry (the light-cookie technique): value noise over an
+integer hash, so every GPU draws the same pattern, thresholded at the canopy's open share and
+carried down the screen at the walk's 1.1 m/s with the wind drifting it. The device sways with a
+walking hand (`MotionKind::Walk`: a bob per step at 1.8 steps a second, a roll and turn per stride,
+over the hand's slow drift). Quality: `low` draws one layer of leaves with hard edges, `medium` adds
+a second, smaller layer that sways on its own and the penumbra at a gap's edge, `high` a third of
+fluttering single leaves. `cloud_cover`, `time_of_day`, `heading`, `brightness`, `coating` and
+`polarized` apply as elsewhere; the canopy itself isn't a parameter yet. Not built: a textured
+background (the stage is the forest's light as one color, the extreme of a camera's defocus) and the
+pattern's size on a screen other than a phone's (it assumes a 7 x 15 cm screen). Scenes: `forest`
+(a fleck across the screen's lower half, its top in shade), `forest-low`, `forest-overcast` and
+`forest-walking`.
 
 **The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
@@ -989,7 +1038,8 @@ screen at least 420), double-click it for the default width. To hide and show th
   faint neutral highlight under the pointer and a stronger one while pressed, never the accent;
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), Resources (⌘⌥R),
   checked while it shows, the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
-  screen, and [Frame Rate](#frame-rate) (⌘⌥F), checked while on;
+  screen, [Frame Rate](#frame-rate) (⌘⌥F), checked while on, and [Tabs Layout](#tabs-layout)
+  (⌘⌥T), checked while the tabs show;
 - the shortcuts alone on every platform.
 
 A pane slides in and out through its outer edge while the stage widens or narrows with it, on
@@ -1029,11 +1079,42 @@ in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-
 stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the
 traffic lights.
 
+### Tabs layout
+
+Two layouts are supported (#281): the rail, the default, and tabs (#1352, `desktop/src/tabs.rs`).
+The View menu's Tabs Layout (⌘⌥T) and the switch in the left pane's top area (at the tab strip's
+end once the tabs show) move between them, and the settings keep the choice; `SIMEE_LAYOUT`
+overrides it for one run.
+
+A tab strip runs across the window's top, past the traffic lights, and its blank parts move the
+window. Each tab is a group of devices with its count; the list beside the stage holds only the
+open tab's devices, in the list's sort.
+
+- **Groups.** Your own groups come first (a farm, a project, a test run), in the order you made
+  them, then one tab per runtime for the devices in none, the most devices first. Every device is
+  in exactly one tab.
+- **Booted** at the strip's end is a filter, not a tab: on, each tab lists only its devices that
+  are up, and runtime tabs left empty go (your groups stay, to drag into).
+- **Making and filling groups.** `+` makes a group, opens it and selects its name to type over.
+  Drag a device row onto a group's tab to move it there (the tab lights while it would take it),
+  and onto its own runtime's tab to take it out of its group. Right-click a group's tab to Rename
+  or Delete Group; deleting a group deletes no device, they go back to their runtimes' tabs.
+- **Overflow.** Tabs that don't fit go, from the end, into a More menu (… and how many) at the
+  strip's end, each with its count. The open tab always stays in the strip: when it would not
+  fit, the tabs before it make room. A pick in More opens that tab in the strip.
+- **The host's panes** follow #1348's placement: Tooling is a page from the list's bottom group
+  (beside Resources and API), shown in the stage's place, and the inspector holds the device's
+  panes only.
+
+The grouping, order, filter and overflow are `sim_core::device_groups` with unit tests; the
+headless scenes `tabs-5`, `tabs-30`, `tabs-100`, `tabs-overflow`, `tabs-more`, `tabs-booted`,
+`tabs-menu`, `tabs-light` and `tabs-tooling` render it.
+
 The window keeps its layout in a small versioned JSON file (`desktop/src/settings.rs`):
 `~/Library/Application Support/simee/desktop.json` on macOS, `$XDG_CONFIG_HOME/simee/` (or
 `~/.config/simee/`) on Linux, `%APPDATA%\simee\` on Windows; `SIMEE_DESKTOP_SETTINGS` names
 another file. It holds the panes' widths and visibility, the last selected device, the panel's
-sidebar's pane (`pane`) and each pop-out's sidebar (`popout_panes`), the window's size and position, the Tools pane's section order, collapsed and hidden sections and pinned tools (`tool_layout`), the screenshot folder (`screenshot_dir`; the Desktop when unset
+sidebar's pane (`pane`) and each pop-out's sidebar (`popout_panes`), the layout (`layout`: `rail` or `tabs`) with the tabs layout's groups (`device_groups`, by UDID or AVD name; a device the scan no longer lists leaves its group), Booted filter (`tabs_booted`) and open tab (`open_tab`), the window's size and position, the Tools pane's section order, collapsed and hidden sections and pinned tools (`tool_layout`), the screenshot folder (`screenshot_dir`; the Desktop when unset
 or missing), and the device list's collapsed and hidden groups, hidden devices, sort and focus
 history, and the hidden tools, order and favorites for the organization work that follows. It is read at start and written half a second
 after changes stop, and again as the window closes, through a temporary file renamed over it.

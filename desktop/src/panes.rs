@@ -695,7 +695,7 @@ pub fn show(s: &mut State, side: Side, cause: Cause) {
 }
 
 /// ⌘⌥S shows or hides the sidebar, ⌘⌥I the inspector, ⌘⌥R the sidebar's resource mode, ⌘⌥F the
-/// framerate HUD; ⌘⌥L and ⌘⌥N pick the sidebar's Logs and Network panes.
+/// framerate HUD, ⌘⌥T the tabs layout; ⌘⌥L and ⌘⌥N pick the sidebar's Logs and Network panes.
 pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = ViewItem::for_key(k) else { return false };
     sliding(s, tx, |s| item.perform(s, Cause::Key));
@@ -716,16 +716,19 @@ pub enum ViewItem {
     Data(PaneId),
     /// ⌘⌥F: the framerate HUD over the stage (#667, [`crate::hud`]).
     FrameRate,
+    /// ⌘⌥T: the tabs layout, or back to the rail (#1352, [`crate::layouts::toggle_tabs`]).
+    TabsLayout,
 }
 
 impl ViewItem {
-    pub const ALL: [ViewItem; 6] = [
+    pub const ALL: [ViewItem; 7] = [
         ViewItem::Sidebar,
         ViewItem::Inspector,
         ViewItem::Resources,
         ViewItem::Data(PaneId::Logs),
         ViewItem::Data(PaneId::Network),
         ViewItem::FrameRate,
+        ViewItem::TabsLayout,
     ];
 
     /// Its shortcut as macOS writes it: "⌘⌥S".
@@ -741,6 +744,7 @@ impl ViewItem {
             ViewItem::Resources => 'r',
             ViewItem::Data(v) => v.letter().unwrap_or('?'),
             ViewItem::FrameRate => 'f',
+            ViewItem::TabsLayout => 't',
         }
     }
 
@@ -761,6 +765,7 @@ impl ViewItem {
             ViewItem::Data(PaneId::Network) => "view-network",
             ViewItem::Data(_) => "view-logs",
             ViewItem::FrameRate => "view-frame-rate",
+            ViewItem::TabsLayout => "view-tabs-layout",
         }
     }
 
@@ -773,6 +778,7 @@ impl ViewItem {
             ViewItem::Resources => shown(s, Side::Sidebar) && s.prefs.current.resources.visible,
             ViewItem::Data(v) => crate::sidebar::on_screen(s) == Some(v),
             ViewItem::FrameRate => s.prefs.current.frame_rate,
+            ViewItem::TabsLayout => s.layout == crate::layouts::Layout::Tabs,
         }
     }
 
@@ -787,6 +793,7 @@ impl ViewItem {
             (ViewItem::Resources, _) => "Resources",
             (ViewItem::Data(v), _) => v.name(),
             (ViewItem::FrameRate, _) => "Frame Rate",
+            (ViewItem::TabsLayout, _) => "Tabs Layout",
         }
     }
 
@@ -797,6 +804,7 @@ impl ViewItem {
             ViewItem::Resources => crate::resources::toggle(s, cause),
             ViewItem::Data(v) => crate::sidebar::select(s, v, cause),
             ViewItem::FrameRate => crate::hud::toggle_main(s),
+            ViewItem::TabsLayout => crate::layouts::toggle_tabs(s),
         }
     }
 
@@ -815,7 +823,7 @@ impl ViewItem {
 pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
     let item = |a: ViewItem, action: fn(&mut State, &mut Tx)| {
         let shortcut = format!("cmd+alt+{}", a.key()).parse().expect("a valid shortcut");
-        let checked = matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate) && a.on(s);
+        let checked = matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate | ViewItem::TabsLayout) && a.on(s);
         rune::MenuItem::new(a.title(s), action).id(a.id()).menu("View").key_equivalent(shortcut).keys_first().checked(checked)
     };
     vec![
@@ -825,6 +833,7 @@ pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
         item(ViewItem::Data(PaneId::Logs), |s, tx| ViewItem::Data(PaneId::Logs).pick(s, tx)),
         item(ViewItem::Data(PaneId::Network), |s, tx| ViewItem::Data(PaneId::Network).pick(s, tx)),
         item(ViewItem::FrameRate, |s, tx| ViewItem::FrameRate.pick(s, tx)),
+        item(ViewItem::TabsLayout, |s, tx| ViewItem::TabsLayout.pick(s, tx)),
         // Settings… in the app menu, after About, where macOS apps put it (#1370).
         rune::MenuItem::new(format!("{}…", crate::settings_window::TITLE), |s: &mut State, tx: &mut Tx| {
             crate::settings_window::open(s, tx)
@@ -1291,7 +1300,7 @@ mod tests {
     fn the_view_menu_hides_and_shows_the_panes() {
         let mut rt = runtime(crate::demo);
         let titles = |rt: &Runtime<State>| ViewItem::ALL.map(|a| a.title(&rt.state));
-        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network", "Frame Rate"]);
+        assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network", "Frame Rate", "Tabs Layout"]);
         assert!(!ViewItem::Resources.on(&rt.state));
         for item in [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources] {
             rt.update(move |s, tx| item.pick(s, tx));
@@ -1315,10 +1324,17 @@ mod tests {
         assert!(target(&rt, "pane-host").is_some() && crate::sidebar::selected(&rt.state) == PaneId::Logs, "the panel as it was");
         assert_eq!(
             ViewItem::ALL.map(ViewItem::id),
-            ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate"]
+            ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate", "view-tabs-layout"]
         );
         #[cfg(target_os = "macos")]
-        assert_eq!(menu(&rt.state).len(), 6);
+        assert_eq!(menu(&rt.state).len(), 7);
+        // Tabs Layout switches the window to tabs and back to the rail, checked while on (#1352).
+        rt.update(|s, tx| ViewItem::TabsLayout.pick(s, tx));
+        settle(&mut rt);
+        assert!(ViewItem::TabsLayout.on(&rt.state) && target(&rt, "group-tabs").is_some());
+        rt.update(|s, tx| ViewItem::TabsLayout.pick(s, tx));
+        settle(&mut rt);
+        assert!(!ViewItem::TabsLayout.on(&rt.state) && target(&rt, "group-tabs").is_none());
     }
 
     /// #559, #560: a window too narrow for the panel collapses it with a note on the stage, logs

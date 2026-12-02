@@ -288,6 +288,23 @@ impl Android {
         self.running_among(&self.listed())
     }
 
+    /// The command line the running instance `r` was started with, its program first, and where it
+    /// was read: its advertisement's `cmdline` (emu writes one; stock 37.x does with gRPC on), else
+    /// the process's own as the host lists it (words split at spaces); `None` when neither says.
+    pub fn instance_command_line(&self, r: &Running) -> Option<(Vec<String>, sim_core::relaunch::Source)> {
+        use sim_core::relaunch::Source;
+        let advertised = self
+            .running_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read_to_string(dir.join(format!("pid_{}.ini", r.pid))).ok())
+            .and_then(|text| emu_avd::parse_ini(&text).get("cmdline").map(|v| sim_core::relaunch::parse_cmdline(v)))
+            .filter(|words| !words.is_empty());
+        advertised.map(|w| (w, Source::Advertised)).or_else(|| {
+            let words: Vec<String> = self.stock.host_args(r.pid)?.split_whitespace().map(String::from).collect();
+            (!words.is_empty()).then_some((words, Source::ProcessTable))
+        })
+    }
+
     /// Every AVD with its directory resolved once ([`Env::content_dir`], `None` where its pointer
     /// can't be read), for a listing to look at each AVD's lock and config without resolving it
     /// twice.
@@ -1078,6 +1095,46 @@ fn stale_note(emu: &Path, checkout: &Path) -> Option<String> {
     })
 }
 
+/// The most [`Device::check_launch`]'s dry run may take: it reads the AVD's config and stats its
+/// image's files, well under a second.
+const LAUNCH_CHECK_WAIT: Duration = Duration::from_secs(30);
+
+/// Runs `cmd` (an emu dry run) to its end within `wait`: `Err` with its last line on stderr when it
+/// fails, can't start or runs past `wait` (then it is killed).
+fn launch_check(mut cmd: Command, wait: Duration) -> Result<(), String> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child =
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("starting {program}: {e}"))?;
+    // The dry run says little; reading stderr on its own thread keeps a full pipe from stalling it.
+    let mut stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(s) = stderr.as_mut() {
+            let _ = std::io::Read::read_to_string(s, &mut text);
+        }
+        text
+    });
+    let deadline = Instant::now() + wait;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} -dry-run took more than {} s", wait.as_secs()));
+            }
+            Err(e) => return Err(format!("waiting for {program}: {e}")),
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    Err(if last.is_empty() { format!("{program} -dry-run exited ({status})") } else { last.to_owned() })
+}
+
 /// How long [`Device::rotate`] waits for the guest to follow the turn before it says it stayed:
 /// the guest's orientation listener settles on the new gravity first (a fraction of a second),
 /// slower on a busy host.
@@ -1360,6 +1417,16 @@ impl Device {
             cmd
         };
         self.boot_launching(android, timeout, command, &launching)
+    }
+
+    /// Whether emu would start this AVD as [`Device::boot_with_flags`] would with `port` and
+    /// `flags`: the same command line with `-dry-run`, which runs emu's own parser on it and checks
+    /// the image's files without booting or touching anything. `Err` is emu's last line on stderr.
+    /// Asked before a running instance is stopped to be started again (#1265).
+    pub fn check_launch(&self, port: Option<u16>, flags: &[&str]) -> Result<(), String> {
+        let mut cmd = self.launch_command(port, false);
+        cmd.arg("-dry-run").args(flags);
+        launch_check(cmd, LAUNCH_CHECK_WAIT)
     }
 
     /// This AVD as it runs now, when this `Device` (read earlier) says it isn't running but an
@@ -4401,5 +4468,83 @@ mod stop_tests {
         assert_eq!(stop_request(Os::Unix, Some(5554), 7), StopRequest::Interrupt, "SIGINT needs no console");
         assert_eq!(stop_request(Os::Windows, Some(5554), 7), StopRequest::Console(5554));
         assert_eq!(stop_request(Os::Windows, None, 7), StopRequest::CtrlBreak(7), "no console yet: Ctrl+Break to its group");
+    }
+}
+
+#[cfg(test)]
+mod relaunch_tests {
+    use super::*;
+
+    /// A host whose only process is PID 42, started as `args`.
+    struct ArgsHost(&'static str);
+
+    impl listing::Host for ArgsHost {
+        fn start(&self, _: i32) -> Option<u64> {
+            None
+        }
+        fn args(&self, pid: i32) -> Option<String> {
+            (pid == 42).then(|| self.0.to_owned())
+        }
+        fn listening(&self, _: i32) -> Vec<u16> {
+            Vec::new()
+        }
+        fn pids(&self) -> Vec<i32> {
+            vec![42]
+        }
+    }
+
+    fn running(pid: i32) -> Running {
+        Running { pid, avd_name: "pixel".into(), console_port: 5556, adb_port: 5557, avd_dir: None, simee: pid == 7 }
+    }
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_check_passes_on_success_and_gives_the_last_line_on_failure() {
+        assert_eq!(launch_check(sh("echo plan; echo note >&2"), Duration::from_secs(10)), Ok(()));
+        let e = launch_check(
+            sh("echo 'emu: warning' >&2; echo \"emu: error: unexpected argument '300'\" >&2; echo >&2; exit 1"),
+            Duration::from_secs(10),
+        );
+        assert_eq!(e, Err("emu: error: unexpected argument '300'".into()));
+        let e = launch_check(sh("exit 3"), Duration::from_secs(10)).expect_err("failed");
+        assert!(e.starts_with("/bin/sh -dry-run exited"), "{e}");
+        let e = launch_check(sh("sleep 5"), Duration::from_millis(100)).expect_err("too slow");
+        assert!(e.contains("took more than"), "{e}");
+        let e = launch_check(Command::new("/nonexistent/emu"), Duration::from_secs(1)).expect_err("missing");
+        assert!(e.starts_with("starting /nonexistent/emu"), "{e}");
+    }
+
+    #[test]
+    fn an_instance_command_line_comes_from_its_advertisement_else_the_process_table() {
+        let root = std::env::temp_dir().join(format!("sa-relaunch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("running");
+        std::fs::create_dir_all(&dir).expect("running dir");
+        let env = Env { sdk_root: None, avd_home: root.join("avd") };
+        let mut android =
+            Android::with_host(env, std::sync::Arc::new(ArgsHost("/sdk/emulator/qemu/qemu-system-aarch64 -avd pixel -cores 6")));
+        android.running_dir = Some(dir.clone());
+        std::fs::write(
+            dir.join("pid_7.ini"),
+            "port.serial=5556\navd.name=pixel\ncmdline=\"/x/emu\" \"-avd\" \"pixel\" \"-memory\" \"4096\" \"-gpu\" \"swiftshader_indirect\"\nemulator=simee\n",
+        )
+        .expect("ad");
+        let (simee, source) = android.instance_command_line(&running(7)).expect("advertised");
+        assert_eq!(source, sim_core::relaunch::Source::Advertised);
+        assert_eq!(simee, ["/x/emu", "-avd", "pixel", "-memory", "4096", "-gpu", "swiftshader_indirect"]);
+        assert_eq!(sim_core::relaunch::carried_flags(&simee), ["-memory", "4096", "-gpu", "swiftshader_indirect"]);
+        // Stock 36.x advertises nothing: its command line is the process's.
+        let (stock, source) = android.instance_command_line(&running(42)).expect("from ps");
+        assert_eq!(source, sim_core::relaunch::Source::ProcessTable);
+        assert_eq!(sim_core::relaunch::carried_flags(&stock), ["-cores", "6"]);
+        assert_eq!(android.instance_command_line(&running(43)), None, "gone, and never advertised");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

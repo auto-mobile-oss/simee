@@ -224,8 +224,11 @@ fn the_layout_changes_at_once_unless_simee_layout_chose_it() {
     press(&mut rt, "settings-layout-tabs");
     assert_eq!(rt.state.layout, Layout::Tabs, "applied now");
     assert_eq!(rt.state.prefs.current.layout, "tabs");
+    // Through the layouts' own `choose` (#1533): a page only the tabs layout has goes with it.
+    rt.update(|s, _| s.layouts.page = Some(crate::sidebar::PaneId::Tooling));
     press(&mut rt, "settings-layout-rail");
-    assert_eq!((rt.state.layout, rt.state.prefs.current.layout.as_str()), (Layout::Rail, ""), "the default is stored as none");
+    assert_eq!((rt.state.layout, rt.state.prefs.current.layout.as_str()), (Layout::Rail, "rail"));
+    assert_eq!(rt.state.layouts.page, None, "the rail has no pages");
     // With SIMEE_LAYOUT set, the choice is kept for later and the window keeps its layout.
     rt.update(|s, _| s.settings_ui.layout_env = Some("panes".into()));
     rt.update(|s, _| s.layout = Layout::Panes);
@@ -239,11 +242,10 @@ fn the_layout_changes_at_once_unless_simee_layout_chose_it() {
 }
 
 #[test]
-fn simee_layout_wins_over_the_setting_at_start() {
-    assert_eq!(Layout::chosen(None, ""), Layout::Rail, "the default");
-    assert_eq!(Layout::chosen(None, "tabs"), Layout::Tabs, "the setting");
-    assert_eq!(Layout::chosen(Some("grid"), "tabs"), Layout::Grid, "the variable wins");
-    assert_eq!(Layout::chosen(Some("  "), "tabs"), Layout::Tabs, "an empty variable is unset");
+fn the_offered_layouts_are_kept_by_their_ids() {
+    for l in LAYOUTS {
+        assert_eq!(Layout::saved(l.id()), l, "{l:?} is kept by the settings");
+    }
     for l in [Layout::Panes, Layout::Rail, Layout::Grid, Layout::Tabs, Layout::Placed] {
         assert_eq!(Layout::named(l.id()), l, "{l:?} round-trips by its id");
     }

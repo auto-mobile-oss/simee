@@ -204,12 +204,14 @@ pub fn apply(s: &mut State, change: Change) {
             None
         }
         Change::Layout(layout) => {
-            c.layout = if layout == Layout::default() { String::new() } else { layout.id().to_owned() };
             // `SIMEE_LAYOUT` keeps the layout it chose; the choice is kept for the next start without it.
-            match &s.settings_ui.layout_env {
-                Some(env) => Some(format!("SIMEE_LAYOUT={env} chooses the layout; {} is kept for when it is unset", layout_name(layout))),
+            match s.settings_ui.layout_env.clone() {
+                Some(env) => {
+                    c.layout = layout.id().to_owned();
+                    Some(format!("SIMEE_LAYOUT={env} chooses the layout; {} is kept for when it is unset", layout_name(layout)))
+                }
                 None => {
-                    s.layout = layout;
+                    crate::layouts::choose(s, layout);
                     None
                 }
             }
@@ -1132,7 +1134,7 @@ fn general<W: Host>(m: &Model, t: Theme) -> El {
 fn layout<W: Host>(m: &Model, t: Theme) -> El {
     let f = &m.facts;
     let locked = f.layout_env.is_some();
-    let chosen = if locked { Layout::named(&f.settings.layout) } else { f.layout };
+    let chosen = if locked { Layout::saved(&f.settings.layout) } else { f.layout };
     let layouts = row().gap(6.0).children(LAYOUTS.into_iter().map(|l| {
         segment::<W>(format!("settings-layout-{}", l.id()), layout_name(l), chosen == l, true, t, move |m| {
             m.outbox.push(Change::Layout(l));

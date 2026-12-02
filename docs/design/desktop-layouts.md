@@ -78,6 +78,28 @@ beside the stage holds only the open tab's devices.
   many runtimes needs an overflow menu.
 - A device is in two tabs when booted (Booted and its runtime).
 
+### (c) as shipped (#1352)
+
+Tabs became a supported layout beside the rail (`desktop/src/tabs.rs`; the grouping, order,
+filter and overflow are `sim_core::device_groups`). What changed from the prototype above:
+
+- The user's own groups come first, saved in the settings; a device is dragged onto a group's tab
+  to join it. Runtime tabs hold the devices in no group.
+- Booted is a filter at the strip's end, not a tab: a booted device is listed once, in its group.
+- Tabs that don't fit go into a More menu, the open tab always kept in the strip (the priority+
+  pattern: the Chrome modern-web-guidance tabs guide and Salesforce's Lightning tabs keep the
+  selected tab out of the overflow and hide the tabs before it instead).
+- Tooling is a page from the list's bottom group, as #1348 places it, not an inspector tab.
+- The View menu's Tabs Layout (⌘⌥T) and a switch in the window choose the layout; the settings
+  keep it, and `SIMEE_LAYOUT` overrides it for a run.
+
+| 30 devices, two groups | 100 devices, the open group kept past More | More open | Light |
+|---|---|---|---|
+| ![](desktop-layouts/tabs-groups-30.png) | ![](desktop-layouts/tabs-groups-overflow.png) | ![](desktop-layouts/tabs-groups-more.png) | ![](desktop-layouts/tabs-groups-light.png) |
+
+Scenes: `tabs-5`, `tabs-30`, `tabs-100`, `tabs-overflow`, `tabs-more`, `tabs-booted`, `tabs-menu`,
+`tabs-light`, `tabs-tooling` (`cd desktop && cargo test tabs` renders them and drives the strip).
+
 ## Comparison
 
 | | Today | (a) Rail | (b) Grid | (c) Tabs |
@@ -98,7 +120,8 @@ devices' state together, which is what #701's resource mode and #277 want, and i
 device into the three-pane window.
 
 Decision (owner, #281): (a) is the default window. Build toward (c), and keep (b) as a fleet
-overview. The stage toolbar gap noted under (a) remains.
+overview. The stage toolbar gap noted under (a) remains. Updated (owner, 2026-12-01): (a) and (c)
+are the supported layouts; (c) shipped in #1352 (above).
 
 # Where each pane and tool lives, by scope (#1348)
 
