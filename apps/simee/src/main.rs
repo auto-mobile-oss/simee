@@ -227,6 +227,10 @@ enum Cmd {
         /// The link's kind with --companion (watch-phone, headset-phone, ...), inferred when left out.
         #[arg(long, requires = "companion")]
         kind: Option<String>,
+        /// Tag the device as made by this (`test`, `lane`), so `simee reclaim --created-by` can tell
+        /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
+        #[arg(long, env = "SIMEE_CREATED_BY")]
+        created_by: Option<String>,
     },
     /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
@@ -1418,7 +1422,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind } => {
+        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind, created_by } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
@@ -1430,6 +1434,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(companion) = companion {
                 params["companion"] = json!(companion);
                 params["kind"] = json!(kind);
+            }
+            if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
+                params["created_by"] = json!(tag);
             }
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
@@ -2880,6 +2887,23 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let result = run(cli.command, transport, &mut out, &mut err);
         (String::from_utf8(out).expect("utf-8"), String::from_utf8(err).expect("utf-8"), result.err().map(|e| e.to_string()))
+    }
+
+    /// `create --created-by` tags the device for `reclaim --created-by` (#1495); a bad tag
+    /// creates nothing.
+    #[test]
+    fn create_tags_the_device_it_makes() {
+        let root = android_root("created-by");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        let made = outputs(&mut local, &["create", "scratch", "--platform", "android", "--system-image", image, "--created-by", "lane"]);
+        assert_eq!((made.0.as_str(), made.2), ("scratch\n", None));
+        let config = std::fs::read_to_string(root.join("avd/scratch.avd/config.ini")).expect("config");
+        assert!(config.lines().any(|l| l == "simee.created_by=lane"), "{config}");
+        let bad = outputs(&mut local, &["create", "bad", "--platform", "android", "--system-image", image, "--created-by", "Lane"]);
+        assert!(bad.2.as_deref().is_some_and(|e| e.contains("isn't a tag")), "{bad:?}");
+        assert!(!root.join("avd/bad.avd").exists());
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[cfg(unix)]

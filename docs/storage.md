@@ -95,6 +95,19 @@ simee storage-mark pixel_9 --keep          # never reclaimed (--unkeep undoes it
 simee storage-mark lane-1 --created-by lane
 ```
 
+Devices made for tests and lanes can be tagged as they are made, so a cleanup never has to guess
+from their names:
+
+```bash
+simee create lane-1 --platform android --system-image <image> --created-by lane
+SIMEE_CREATED_BY=test scripts/my-e2e.sh   # every `simee create` the script runs is tagged `test`
+```
+
+`create {created_by}` writes the AVD's `config.ini` key (below) on Android and a `storage_mark` tag
+on iOS, checks the tag before anything is made, and deletes the new device again if the tag can't
+be written, so a device a lane made is never left untagged. `simee reclaim --created-by lane` then
+selects those and nothing else.
+
 A kept mark keeps any item `storage` lists: devices, images, runtimes, recordings and stubs. Marking
 an id `storage` doesn't list is refused and marks nothing (clearing a mark on something already
 gone still works). Marks live in `<state dir>/storage/marks.json`. An AVD can also carry its creator in its
@@ -105,7 +118,6 @@ until it is fixed, rather than forgetting what was kept.
 
 - The desktop's Storage page (a bar of where the space goes, sortable groups, the suggestions as
   buttons) isn't built; the desktop lists the methods as tools.
-- `create` doesn't tag the devices lanes and tests make; tag them with `storage-mark` or the AVD
-  config key.
+- `clone` and `import` don't take `created_by` yet; tag their devices with `storage-mark`.
 - Sizes don't subtract blocks APFS clones share.
 - Emulator snapshots inside an AVD count as part of that device; they aren't listed apart.
