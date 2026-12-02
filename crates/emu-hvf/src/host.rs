@@ -31,9 +31,18 @@ impl Qos {
 ///
 /// It is not inherited: a thread created afterwards with `std::thread::spawn` starts at
 /// `QOS_CLASS_DEFAULT` (`sys/qos.h`: "the default QOS class for threads created by
-/// pthread_create() without an attribute specifying a QOS class"), so each thread that matters
-/// sets its own.
+/// pthread_create() without an attribute specifying a QOS class"; libpthread's
+/// `_pthread_attr_default.qosclass` is `THREAD_QOS_LEGACY`), so each thread that matters sets its
+/// own. The class is a request: the task's role can cap it (a process with no application role
+/// gets `USER_INTERACTIVE` and `USER_INITIATED` squashed to LEGACY, a daemon's `USER_INTERACTIVE`
+/// to `USER_INITIATED`, `task_policy.c`), and [`qos`] reads the request back, not what ran.
+/// docs/research/frame-path-qos.md.
 pub fn set_qos(qos: Qos) {
+    SET_HERE.with(|c| c.set(Some(qos)));
+    apply_qos(qos);
+}
+
+fn apply_qos(qos: Qos) {
     #[cfg(target_os = "macos")]
     {
         // SAFETY: plain value arguments; affects only the calling thread's scheduling.
@@ -41,6 +50,201 @@ pub fn set_qos(qos: Qos) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = qos;
+}
+
+thread_local! {
+    /// The class [`set_qos`] or [`set_qos_once`] gave this thread, if either did.
+    static SET_HERE: std::cell::Cell<Option<Qos>> = const { std::cell::Cell::new(None) };
+}
+
+/// Readies the calling thread for work a frame waits on: `USER_INTERACTIVE` ([`set_qos`]), so it
+/// runs ahead of the default-class threads of a busy host, and its wakeups come on time: the
+/// class brings timer latency tier 0 with it (`thread_policy.c`'s `qos_latency_qos` table maps
+/// `THREAD_QOS_USER_INTERACTIVE` to `LATENCY_QOS_TIER_0`), the tier [`set_timer_latency_tier0`]
+/// sets on an unclassed thread. Never both: the tier's policy removes the class, and then the
+/// class is refused ([`set_timer_latency_tier0`]). For `display-frames`, `post-ticker`, the
+/// vCPUs and the desktop's frame reader (docs/research/frame-path-qos.md). A no-op off macOS. The
+/// class cut the guest's missed frames under load on a Mac, the tier fixed vsync wakeups (#1619),
+/// each measured on its own.
+pub fn set_frame_thread() {
+    set_qos(Qos::UserInteractive);
+}
+
+/// [`set_qos`] for a callback that runs on a thread this process didn't create (a native
+/// library's worker calling back into us): the first call on a thread sets its class, later ones
+/// cost a thread-local read, and a thread [`set_qos`] already classed keeps its class. Returns
+/// whether this call set it. It reaches only threads that call us; a library thread that never
+/// does keeps `QOS_CLASS_DEFAULT`, and `thread_policy_set(THREAD_QOS_POLICY)` on another thread is
+/// refused outside developer boots (`thread_policy.c`: `allow_qos_policy_set`).
+pub fn set_qos_once(qos: Qos) -> bool {
+    SET_HERE.with(|slot| set_once(slot, qos, apply_qos))
+}
+
+fn set_once(slot: &std::cell::Cell<Option<Qos>>, qos: Qos, apply: impl FnOnce(Qos)) -> bool {
+    if slot.get().is_some() {
+        return false;
+    }
+    slot.set(Some(qos));
+    apply(qos);
+    true
+}
+
+/// What xnu validates a real-time request against (`osfmk/kern/sched_rt.c`,
+/// `sched_realtime_timebase_init`): the smallest computation, 50 us.
+pub const REALTIME_MIN_COMPUTATION_NS: u64 = 50_000;
+/// The largest computation, 50 ms.
+pub const REALTIME_MAX_COMPUTATION_NS: u64 = 50_000_000;
+
+/// A Mach time-constraint (real-time) policy for the calling thread, in nanoseconds: the thread
+/// wakes every `period_ns`, needs `computation_ns` of CPU, and has to have had it by
+/// `constraint_ns` after waking (`mach/thread_policy.h`, `thread_time_constraint_policy`).
+/// Real-time threads run above every timeshare one (priority 97 and up, QoS classes top out
+/// at 46), so it is for the one or two threads that must hit each frame, with a small computation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Realtime {
+    period_ns: u64,
+    computation_ns: u64,
+    constraint_ns: u64,
+}
+
+/// Why a [`Realtime`] was refused or didn't apply.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RealtimeError {
+    #[error("computation {0} ns is outside {REALTIME_MIN_COMPUTATION_NS}..={REALTIME_MAX_COMPUTATION_NS} ns, which the kernel refuses")]
+    Computation(u64),
+    #[error("constraint {constraint} ns is below computation {computation} ns")]
+    Constraint { computation: u64, constraint: u64 },
+    #[error("constraint {constraint} ns is past the period {period} ns")]
+    Period { period: u64, constraint: u64 },
+    #[error("a time doesn't fit the kernel's 32-bit absolute-time field")]
+    Overflow,
+    #[error("thread_policy_set failed: kern_return {0}")]
+    Kernel(i32),
+}
+
+impl Realtime {
+    /// Checks what the kernel does (`thread_policy.c`: constraint >= computation, computation
+    /// within the bounds above) and that the constraint fits the period (0: aperiodic).
+    pub fn new(period_ns: u64, computation_ns: u64, constraint_ns: u64) -> Result<Realtime, RealtimeError> {
+        if !(REALTIME_MIN_COMPUTATION_NS..=REALTIME_MAX_COMPUTATION_NS).contains(&computation_ns) {
+            return Err(RealtimeError::Computation(computation_ns));
+        }
+        if constraint_ns < computation_ns {
+            return Err(RealtimeError::Constraint { computation: computation_ns, constraint: constraint_ns });
+        }
+        if period_ns != 0 && constraint_ns > period_ns {
+            return Err(RealtimeError::Period { period: period_ns, constraint: constraint_ns });
+        }
+        Ok(Realtime { period_ns, computation_ns, constraint_ns })
+    }
+
+    pub fn period_ns(self) -> u64 {
+        self.period_ns
+    }
+
+    pub fn constraint_ns(self) -> u64 {
+        self.constraint_ns
+    }
+
+    /// The computation the kernel keeps: below half the constraint it is raised to half
+    /// ("to avoid unintended preemption and associated timer interrupts"), at most the maximum.
+    pub fn computation_ns(self) -> u64 {
+        self.computation_ns.max(self.constraint_ns / 2).min(REALTIME_MAX_COMPUTATION_NS)
+    }
+
+    /// `[period, computation, constraint]` in mach absolute-time units for a timebase of
+    /// `numer/denom` ns per unit (`mach_timebase_info`: 125/3 on Apple silicon, 1/1 on Intel).
+    #[cfg(any(target_os = "macos", test))]
+    fn absolute(self, numer: u32, denom: u32) -> Result<[u32; 3], RealtimeError> {
+        let conv = |ns: u64| {
+            let abs = u128::from(ns) * u128::from(denom) / u128::from(numer.max(1));
+            u32::try_from(abs).map_err(|_| RealtimeError::Overflow)
+        };
+        Ok([conv(self.period_ns)?, conv(self.computation_ns)?, conv(self.constraint_ns)?])
+    }
+
+    /// The inverse of [`Realtime::absolute`], for reading a policy back.
+    #[cfg(any(target_os = "macos", test))]
+    fn from_absolute(abs: [u32; 3], numer: u32, denom: u32) -> Realtime {
+        let conv = |a: u32| u64::from(a) * u64::from(numer) / u64::from(denom.max(1));
+        Realtime { period_ns: conv(abs[0]), computation_ns: conv(abs[1]), constraint_ns: conv(abs[2]) }
+    }
+}
+
+/// Makes the calling thread real-time with `policy`. `Ok(false)` off macOS (nothing applied).
+///
+/// The thread must block between arrivals: a real-time thread that computes for
+/// `max_unsafe_rt_quanta` (100) quanta without blocking is demoted by the scheduler's fail-safe
+/// (`sched_prim.c`), and its quantum is capped at that budget (`thread_quantum_init`). The
+/// scheduler orders real-time threads by deadline (`wake time + constraint`), and a
+/// computation or constraint larger than needed makes the thread look like a bigger reservation to
+/// every other real-time thread on the host. Like the latency tier it drops the thread's QoS class
+/// (see [`set_timer_latency_tier0`]); the thread is real-time without one. Not undone by [`set_qos`]: the thread stays real-time
+/// until it exits, or asks for `THREAD_STANDARD_POLICY`.
+pub fn set_realtime(policy: Realtime) -> Result<bool, RealtimeError> {
+    #[cfg(target_os = "macos")]
+    {
+        let (numer, denom) = timebase();
+        let [period, computation, constraint] = policy.absolute(numer, denom)?;
+        let mut info = libc::thread_time_constraint_policy { period, computation, constraint, preemptible: 1 };
+        // SAFETY: `pthread_mach_thread_np(pthread_self())` names the calling thread; the policy
+        // pointer references a live local of THREAD_TIME_CONSTRAINT_POLICY_COUNT integers.
+        let rc = unsafe {
+            libc::thread_policy_set(
+                libc::pthread_mach_thread_np(libc::pthread_self()),
+                libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+                (&raw mut info).cast(),
+                libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+            )
+        };
+        if rc != 0 {
+            return Err(RealtimeError::Kernel(rc));
+        }
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = policy;
+        Ok(false)
+    }
+}
+
+/// The calling thread's real-time policy as the kernel holds it (its computation as the kernel
+/// kept it, see [`Realtime::computation_ns`]); `None` when the thread isn't real-time, and off
+/// macOS.
+pub fn realtime() -> Option<Realtime> {
+    #[cfg(target_os = "macos")]
+    {
+        let (numer, denom) = timebase();
+        let mut info = libc::thread_time_constraint_policy { period: 0, computation: 0, constraint: 0, preemptible: 0 };
+        let mut count = libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+        let mut default: libc::boolean_t = 0;
+        // SAFETY: as `set_realtime`; `count` and `default` are live locals the call writes.
+        let rc = unsafe {
+            libc::thread_policy_get(
+                libc::pthread_mach_thread_np(libc::pthread_self()),
+                libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+                (&raw mut info).cast(),
+                &mut count,
+                &mut default,
+            )
+        };
+        // `default`: the thread has no such policy, and `info` holds the defaults.
+        (rc == 0 && default == 0).then(|| Realtime::from_absolute([info.period, info.computation, info.constraint], numer, denom))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Nanoseconds per mach absolute-time unit, as `(numer, denom)`. libc marks `mach_timebase_info`
+/// deprecated in favor of the `mach2` crate; one call isn't worth a dependency.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+fn timebase() -> (u32, u32) {
+    let mut info = libc::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: the out-pointer references a live local.
+    let rc = unsafe { libc::mach_timebase_info(&mut info) };
+    if rc != 0 || info.numer == 0 || info.denom == 0 { (1, 1) } else { (info.numer, info.denom) }
 }
 
 /// Asks the kernel to fire the calling thread's timers within about 1 ms of their deadline
@@ -53,6 +257,13 @@ pub fn set_qos(qos: Qos) {
 /// every guest timer interrupt, the guest composer's vsync included (#1619). Tier 0's leeway is an
 /// eighth of the wait up to 1 ms. Measured on this host with 16.7 ms waits: tier 1 mean 2.2 ms
 /// late, max 4.2; tier 0 mean 0.9, max 1.0.
+///
+/// It opts the thread out of QoS classes, in either order: a legacy `thread_policy_set` removes
+/// the thread's class (`thread_policy.c`: "Threads without static_param set reset their QoS when
+/// other policies are applied"), and a thread without one can't take one again
+/// (`pthread_workqueue.c`'s `bsdthread_set_self`: "Threads opted out of QoS can't change QoS",
+/// `EPERM`), so [`qos`] reads `None` either way, as macOS CI showed. For a classed thread use the
+/// class's own tier instead ([`set_frame_thread`]). [`set_realtime`] removes the class too.
 pub fn set_timer_latency_tier0() {
     #[cfg(target_os = "macos")]
     {
@@ -143,6 +354,120 @@ mod tests {
             .join()
             .expect("thread");
             assert_eq!(back, cfg!(target_os = "macos").then_some(q));
+        }
+    }
+
+    /// A foreign thread's callback sets its class once; a thread `set_qos` classed keeps it.
+    #[test]
+    fn set_once_applies_once_per_thread_and_never_over_set_qos() {
+        use std::cell::Cell;
+        let slot = Cell::new(None);
+        let mut applied = Vec::new();
+        assert!(set_once(&slot, Qos::UserInteractive, |q| applied.push(q)));
+        assert!(!set_once(&slot, Qos::Utility, |q| applied.push(q)), "second call is a read");
+        assert_eq!(applied, [Qos::UserInteractive]);
+
+        let (first, second, read) = std::thread::spawn(|| {
+            let first = set_qos_once(Qos::UserInteractive);
+            let second = set_qos_once(Qos::UserInteractive);
+            (first, second, qos())
+        })
+        .join()
+        .expect("thread");
+        assert!(first && !second);
+        assert_eq!(read, cfg!(target_os = "macos").then_some(Qos::UserInteractive));
+
+        let own = std::thread::spawn(|| {
+            set_qos(Qos::UserInitiated);
+            (set_qos_once(Qos::UserInteractive), qos())
+        })
+        .join()
+        .expect("thread");
+        assert!(!own.0, "a thread set_qos classed is left alone");
+        assert_eq!(own.1, cfg!(target_os = "macos").then_some(Qos::UserInitiated));
+    }
+
+    /// The frame thread's class holds (and counts as `set_qos` for `set_qos_once`); the tier it
+    /// brings has no read-back, so a Mac run of the plan's step 0 is what shows it.
+    #[test]
+    fn set_frame_thread_classes_the_thread() {
+        let (class, once) = std::thread::spawn(|| {
+            set_frame_thread();
+            (qos(), set_qos_once(Qos::Utility))
+        })
+        .join()
+        .expect("thread");
+        assert_eq!(class, cfg!(target_os = "macos").then_some(Qos::UserInteractive));
+        assert!(!once, "set_qos_once leaves a classed thread alone");
+    }
+
+    /// A latency tier and a class exclude each other on macOS, in either order: the tier's policy
+    /// removes the class, and a thread without one is refused one. What macOS CI read back (#1626's
+    /// runs); off macOS both read `None`. A class alone holds (above).
+    #[test]
+    fn a_latency_tier_and_a_class_exclude_each_other() {
+        let read = |tier_first: bool| {
+            std::thread::spawn(move || {
+                if tier_first {
+                    set_timer_latency_tier0();
+                    set_qos(Qos::UserInteractive);
+                } else {
+                    set_qos(Qos::UserInteractive);
+                    set_timer_latency_tier0();
+                }
+                qos()
+            })
+            .join()
+            .expect("thread")
+        };
+        assert_eq!(read(true), None, "the tier first: the class is refused");
+        assert_eq!(read(false), None, "the class first: the tier removes it");
+    }
+
+    #[test]
+    fn realtime_checks_what_the_kernel_checks() {
+        let frame = 16_666_667;
+        assert!(Realtime::new(frame, 2_000_000, 8_000_000).is_ok());
+        assert_eq!(Realtime::new(frame, 10_000, 1_000_000), Err(RealtimeError::Computation(10_000)));
+        assert_eq!(Realtime::new(frame, 60_000_000, 60_000_000), Err(RealtimeError::Computation(60_000_000)));
+        assert!(matches!(Realtime::new(frame, 4_000_000, 2_000_000), Err(RealtimeError::Constraint { .. })));
+        assert!(matches!(Realtime::new(frame, 2_000_000, 20_000_000), Err(RealtimeError::Period { .. })));
+        assert!(Realtime::new(0, 2_000_000, 20_000_000).is_ok(), "aperiodic: no period to fit");
+        // Below half the constraint the kernel keeps half of it.
+        let r = Realtime::new(frame, 1_000_000, 8_000_000).expect("valid");
+        assert_eq!(r.computation_ns(), 4_000_000);
+        assert_eq!(Realtime::new(frame, 6_000_000, 8_000_000).expect("valid").computation_ns(), 6_000_000);
+    }
+
+    /// Nanoseconds to absolute time and back on Apple silicon's 125/3 timebase and Intel's 1/1.
+    #[test]
+    fn realtime_converts_to_absolute_time_and_back() {
+        let r = Realtime::new(16_666_667, 2_000_000, 8_000_000).expect("valid");
+        assert_eq!(r.absolute(125, 3).expect("fits"), [400_000, 48_000, 192_000]);
+        let back = Realtime::from_absolute(r.absolute(125, 3).expect("fits"), 125, 3);
+        assert_eq!((back.period_ns(), back.constraint_ns()), (16_666_666, 8_000_000));
+        assert_eq!(r.absolute(1, 1).expect("fits"), [16_666_667, 2_000_000, 8_000_000]);
+        // 50 ms at 3/125 units a ns is fine; 200 s is past u32.
+        let long = Realtime::new(0, 2_000_000, 8_000_000_000).expect("valid");
+        assert_eq!(long.absolute(1, 1), Err(RealtimeError::Overflow));
+    }
+
+    /// Off macOS nothing is applied and nothing reads back; on a Mac the policy reads back as
+    /// asked (the computation as the kernel kept it) and a thread that never asked has none.
+    #[test]
+    fn realtime_applies_and_reads_back() {
+        let r = Realtime::new(16_666_667, 4_000_000, 8_000_000).expect("valid");
+        let (before, applied, after) = std::thread::spawn(move || (realtime(), set_realtime(r), realtime())).join().expect("thread");
+        assert_eq!(before, None);
+        if cfg!(target_os = "macos") {
+            assert_eq!(applied, Ok(true));
+            let got = after.expect("real-time after set");
+            // Whole timebase units: within one unit (125/3 ns) of the request.
+            assert!(got.period_ns().abs_diff(r.period_ns()) < 42 && got.constraint_ns().abs_diff(r.constraint_ns()) < 42);
+            assert!(got.computation_ns().abs_diff(r.computation_ns()) < 42);
+        } else {
+            assert_eq!(applied, Ok(false));
+            assert_eq!(after, None);
         }
     }
 

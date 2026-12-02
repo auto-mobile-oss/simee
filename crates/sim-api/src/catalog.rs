@@ -53,6 +53,10 @@ pub fn effect(method: &str) -> Option<Effect> {
     Some(match method {
         "prefs_stores" | "prefs_read" | "prefs_watch" => Read,
         "prefs_write" | "prefs_delete" | "prefs_batch" => Destroy,
+        // An app's SQLite databases (#185): listing, the schema and a query read (read-only, a
+        // query on `-readonly` and `query_only`); `db_exec` writes the app's live data, as `prefs_write` does.
+        "db_list" | "db_tables" | "db_query" => Read,
+        "db_exec" => Destroy,
         // A device's trusted CAs (#685): installing one changes what the device trusts, as
         // `network_inspect` does; removing one takes trust away.
         "certs" => Read,
@@ -343,6 +347,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "mem_vmmap" | "mem_history" | "mem_meminfo" | "memory" | "crash_reports" | "console" => Debug,
         "containers" | "ls" | "read" | "write" | "rm" | "du" | "clear_container" | "defaults_read" | "defaults_write"
         | "reset_keychain" => Files,
+        // An app's databases are files in its containers, reached as `ls` and `read` reach them.
+        "db_list" | "db_tables" | "db_query" | "db_exec" => Files,
         "prefs_stores" | "prefs_read" | "prefs_write" | "prefs_delete" | "prefs_batch" | "prefs_watch" => Prefs,
         "network_shape"
         | "network_state"
@@ -452,6 +458,7 @@ mod tests {
             "prefs_write",
             "prefs_delete",
             "prefs_batch",
+            "db_exec",
             "exec",
             "launch",
             "push",
@@ -466,7 +473,7 @@ mod tests {
             let e = effect(m).expect(m);
             assert!(e.destructive() && !e.read_only(), "{m}");
         }
-        for m in ["devices", "screenshot", "logs", "processes", "prefs_read", "mem_leaks"] {
+        for m in ["devices", "screenshot", "logs", "processes", "prefs_read", "mem_leaks", "db_list", "db_tables", "db_query"] {
             assert!(effect(m).is_some_and(Effect::read_only), "{m}");
         }
         assert!(!effect("tap").expect("tap").idempotent() && effect("appearance").expect("appearance").idempotent());

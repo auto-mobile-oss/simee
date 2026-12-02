@@ -414,7 +414,7 @@ android_boot() {
     emu*)
       bin=$BENCH_EMU
       track_cmd=$bin
-      own=(-verbose)
+      own=(-verbose -profile full)
       ;;
     *) bench_die "arm $arm: expected emu, stock or emu:K=V" ;;
   esac

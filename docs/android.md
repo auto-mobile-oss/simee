@@ -135,9 +135,9 @@ numbers against stock on the same host ([benchmarks](benchmarks.md#not-yet-measu
 | `scripts/` | Cargo runner that signs with the hypervisor entitlement, SDK overlay (`make shim`), AutoMobile harness (`make harness-android DEVICE=emulator-5554`) |
 
 simee's state for an AVD lives in `<avd>/simee/` (disks, `console.log`, `emu.log`,
-`display.sock`, `frames-<pid>-<n>.ring`, `thumbnail.png`); the stock emulator's files beside it
+`display.sock`, `thumbnail.png`; a frame ring is POSIX shared memory `/simee-<pid>-<n>` with an empty `frames-<pid>-<n>.shm` beside it to find it by after a crash, or a `frames-<pid>-<n>.ring` file where the host has no shared memory); the stock emulator's files beside it
 are never touched. Logs and frames can show what is on the device's screen, so the directory is
-the user's alone (0700) and the logs, rings and thumbnail are 0600 (#1553). Whatever makes the
+the user's alone (0700) and the logs, ring files, marks and thumbnail are 0600 (#1553). Whatever makes the
 directory first (emu, its launcher, a clone, the `thumbnail` method) goes through
 `emu_avd::private`, which also tightens a wider directory left from before when it is the
 user's own (another user's, or a link, is left as it is). Windows has no modes: there the
@@ -404,6 +404,15 @@ EMU_QEMU=/path/to/qemu-system-x86_64 emu -avd phone   # QEMU 11.1 or newer; with
 emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM or fail)
 ```
 
+A QEMU with simee's patches (the PCID soft TLB and the lazily flushed jump cache, what each does
+and how it measured: [research/tcg-jump-cache.md](research/tcg-jump-cache.md)) comes from one
+script: it downloads the pinned release (SHA-256 checked), applies `scripts/qemu/patches/*.patch`
+and builds `qemu-system-x86_64` for software mode, under `~/.cache/simee/qemu`:
+
+```bash
+export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --no-patches for the stock release
+```
+
 - **KVM when the host has it.** emu probes KVM the way QEMU will use it: `/dev/kvm` opens with
   what QEMU needs (`emu_kvm::open`, whose error says how to fix a missing or denied device), it
   creates a VM (which fails with EBUSY on kernels before 6.12 while VirtualBox or VMware holds
@@ -484,8 +493,20 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
   The two halves do not add: 30 Hz is what lowers the idle cost and the smaller screen is what
   lowers the swiping cost and frame times, and the profile gets about a tenth less idle CPU and
   about 17% less swiping CPU, with no more frames and no faster boot or less memory. It is
-  opt-in because apps see the smaller, slower display; a default AVD stays 720x1280 at 60 Hz. It
-  applies to phone images only (the other form factors have screens of their own and are refused),
+  a created AVD stays 720x1280 at 60 Hz because apps see the smaller, slower display. **A
+  headless software-mode boot defaults to it** (#1655): with `-no-window`, `CI` set in the
+  environment, or no `DISPLAY`/`WAYLAND_DISPLAY`, `emu -avd NAME` boots the guest at 540x960 and
+  30 Hz for that boot only and prints which display it chose (`emu: display profile
+  software-lite (...): headless software mode by default (-no-window); -profile full keeps the
+  AVD's own display`). `-profile full` keeps the AVD's own display, `-profile software-lite`
+  forces the profile on a phone's boot with a window (a TV, watch or other form factor keeps its
+  screen and the banner says why), and an AVD that sets its own `hw.lcd.vsync` keeps
+  its refresh rate and one whose screen isn't the created 720x1280@320 keeps its screen. Only
+  phone images are shrunk. Only software mode reads `-profile` at boot: a boot on the hypervisor
+  (Apple silicon, arm64 Linux) gives the guest the AVD's own display, accepts `-profile full` and
+  refuses `-profile software-lite` with what to do instead (#1681). The AVD's files are not touched, so an existing AVD boots at the
+  smaller size over user data settled at its own (the guest re-lays out its density; boot a fresh
+  AVD from `-create-avd -profile software-lite` for a settled golden). It applies to phone images only (the other form factors have screens of their own and are refused),
   RAM and vCPUs stay as `-memory` and `-cores` say, and an explicit `-lcd` wins over its screen. An image's
   golden user data is keyed by screen size, so the first software-lite AVD of an image boots once
   to settle its own golden. `scripts/bench/software-profile.sh --arms "default lcd540 vsync30 lite shipped"` reproduces the table (the software-lite column is its `shipped` arm).
@@ -1019,6 +1040,9 @@ simee serves.
 
 What has mattered so far, measured with `sample` and the `-verbose` exit counters:
 
+- **Thread classes on the frame path (a hypothesis, not yet measured).** Every thread a frame
+  crosses, the QoS class and timer tier each gets, and the plan for measuring frame gaps with and
+  without a compile running: [research/frame-path-qos.md](research/frame-path-qos.md).
 - **GLES over the goldfish pipe (API 29–30): the renderer's own render channels.** These
   images' GLES encoder writes its stream to an `opengles` pipe per guest GL thread. The stock
   emulator serves that pipe from `libandroid-emu-shared` (`EmuglPipe`), not from the renderer
@@ -1251,8 +1275,12 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   memory. A new ring is written out in full when it's made (so a full disk is an error rather than a
   `SIGBUS`), which costs its first frames 20–60 ms here, once per ring. Frames scale on one thread below 16 MiB of input and in up to 4
   bands above: two threads were slower than one on this VM (likely SMT siblings), four faster.
-  Rings live in `<avd>/simee/`, a disk-backed file on macOS whose dirty pages the system writes
-  back periodically (benchmark rigs on Linux use `/dev/shm`). With a GL backend the direct Vulkan
+  A ring is POSIX shared memory (`/simee-<pid>-<n>`, #1652), so its dirty pages have no file to
+  be written back to; where `shm_open` fails it is a file in `<avd>/simee/` as before. It is made
+  once for the screen's whole size (width × height, which every turn and every fold posture of
+  it fits within), so a rotation or fold reuses it instead of paying the write-out (#1653); only a
+  screen that grows past it gets a new ring. The macOS disk-write and first-frame-after-rotation
+  measurements are still owed (`docs/benchmarks.md`, "Not yet measured"). With a GL backend the direct Vulkan
   readback is checked against the GL one on its first 3 frames and turned off if they differ
   (`EMU_READBACK=gl` turns it off outright); a Vulkan-only renderer has only the direct one.
 - **Vulkan-only renderer.** With a GL backend, gfxstream gives every color buffer a GL texture
@@ -1501,9 +1529,11 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
   `-logcat TAGS` or `-logcat-output FILE` is given (through a bounded queue that drops rather
   than stall the console worker; FILE rolls over at 4 MiB). Before an exit, emu waits up to
-  500 ms for that queue's writer thread; for a regular FILE the exit writes the queue itself
-  whenever the writer thread isn't mid-write, so a utility-priority thread that gets no turn on a
-  loaded host doesn't lose the last lines (#1592). It never does that for stdout or a FIFO,
+  500 ms for that queue's writer thread; for a regular FILE the exit writes the queue itself: it
+  stops the writer thread taking new chunks, waits for the one chunk it may be in (even one
+  preempted mid-write), then writes the rest, so a utility-priority thread that gets no turn on a
+  loaded host doesn't lose the last lines (#1592, #1674). That drain has no time bound: a FILE on
+  a filesystem that stops answering holds the exit up. It never does that for stdout or a FIFO,
   where a reader that stopped would leave the exit stuck. sim-android starts emu with
   `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which `logs` answers from when adb can't
   read the device.
@@ -1651,7 +1681,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     nothing, so neither works for a device someone has to see. Not yet measured: what fills the
     140 MB of Metal memory emu has beyond stock (color buffers, the display server's readback,
     MoltenVK's heaps).
-  - Not in the process: the frame ring (`<avd>/simee/frames-*.ring`) is mapped only while a
+  - Not in the process: the frame ring (shared memory `/simee-<pid>-<n>`, or `<avd>/simee/frames-*.ring`) is mapped only while a
     client asks for it (none did in these runs). Disks are read and written with `preadv` and
     `pwritev`, so their cache is the host's file cache, not emu's footprint.
   - `-balloon` at idle: 2183 MB in total before the driver loaded (guest RAM 1875 MB, on a

@@ -7,6 +7,7 @@
 //! `seek_write`, which move the file's cursor (don't mix them with `Read`/`Write` on one
 //! handle); [`MetadataExt`] has no inode or change time; [`PermissionsExt`] only knows read-only;
 //! [`OpenOptionsExt::mode`], [`DirBuilderExt::mode`] and [`CommandExt::process_group`] do nothing.
+//! A directory that must be private there is made with [`PRIVATE_DIR_SDDL`] instead.
 
 use std::fs::Metadata;
 
@@ -17,6 +18,16 @@ pub use std::os::unix::process::CommandExt;
 
 #[cfg(windows)]
 pub use windows::{CommandExt, DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+/// The security descriptor, as SDDL, a directory unix would make 0700 gets on Windows, where
+/// [`DirBuilderExt::mode`] does nothing: a protected list (`P`: nothing comes from the parent)
+/// giving full access to SYSTEM, the Administrators and the directory's owner (Owner Rights) and
+/// nobody else, inherited by every file and folder made in it (`OICI`). The parent alone isn't
+/// enough: `%TEMP%` is the profile's for a user but `C:\Windows\Temp` for a service running as
+/// SYSTEM, and `SIMEE_STATE_DIR` or an AVD home can name a shared folder. CPython's `os.mkdir`
+/// with mode 0o700 does the same since 3.12.4 (CVE-2024-4030). `sim-winpipe`'s
+/// `create_dir_with_sddl` makes a directory with it.
+pub const PRIVATE_DIR_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
 
 /// The `CreateProcess` flag that makes a child the root of its own process group, the target of
 /// `GenerateConsoleCtrlEvent` (its group id is the child's PID).
@@ -222,6 +233,24 @@ mod tests {
         let mut command = Command::new("any");
         command.process_group(0);
         std::fs::OpenOptions::new().mode(0o600);
+    }
+
+    #[test]
+    fn a_private_dir_is_for_system_the_administrators_and_its_owner_alone_and_passes_that_down() {
+        let list = PRIVATE_DIR_SDDL.strip_prefix("D:P").expect("a protected DACL and nothing else (no owner, group or SACL)");
+        let entries: Vec<Vec<&str>> = list
+            .strip_prefix('(')
+            .and_then(|l| l.strip_suffix(')'))
+            .expect("entries")
+            .split(")(")
+            .map(|e| e.split(';').collect())
+            .collect();
+        let trustees: Vec<&str> = entries.iter().map(|e| e[5]).collect();
+        assert_eq!(trustees, ["SY", "BA", "OW"], "SYSTEM, Administrators, Owner Rights; never Everyone (WD) or Users (BU)");
+        for entry in &entries {
+            // Allow, inherited by files and folders, full access, no object types.
+            assert_eq!(entry[..5], ["A", "OICI", "FA", "", ""], "{entry:?}");
+        }
     }
 
     #[test]

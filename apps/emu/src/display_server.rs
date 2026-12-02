@@ -4,8 +4,8 @@
 //! a new one, at most every [`DEFAULT_INTERVAL`] (or what the client asked for with `fps <n>`),
 //! read back once however many clients and screenshots want it ([`FrameStore::latest`]).
 //!
-//! A client that sends `shm` gets its frames through a shared ring: a file in `<avd>/simee/`
-//! this process maps, writes each frame into (downscaled straight into its slot), and announces
+//! A client that sends `shm` gets its frames through a shared ring: POSIX shared memory
+//! (`/simee-<pid>-<n>`; a file in `<avd>/simee/` where the host has none) this process maps, writes each frame into (downscaled straight into its slot), and announces
 //! with a 32-byte record; only that record crosses the socket. Other clients get the RGBA rows on
 //! the socket, as before.
 //!
@@ -61,8 +61,11 @@ impl Drop for DisplayServer {
         {
             let prefix = ring_prefix();
             for e in entries.flatten() {
-                if e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".ring")) {
-                    let _ = std::fs::remove_file(e.path());
+                let path = e.path();
+                match e.file_name().to_str() {
+                    Some(n) if n.starts_with(&prefix) && n.ends_with(".ring") => drop(std::fs::remove_file(path)),
+                    Some(n) if n.starts_with(&prefix) && n.ends_with(SHM_MARK) => remove_marked_shm(&path),
+                    _ => {}
                 }
             }
         }
@@ -98,11 +101,31 @@ pub fn start(
                 }
                 let Ok(conn) = conn else { continue };
                 let (d, i, s, dir) = (display.clone(), inputs.clone(), stop.clone(), dir.clone());
-                let _ = std::thread::Builder::new().name("display-client".into()).spawn(move || client(conn, d, i, s, dir));
+                let _ = std::thread::Builder::new().name("display-client".into()).spawn(move || {
+                    // Touch and keys go from here to the guest: the class the vCPUs run at.
+                    emu_hvf::host::set_qos(emu_hvf::host::Qos::UserInitiated);
+                    client(conn, d, i, s, dir)
+                });
             }
         })
         .ok()?;
     Some(DisplayServer { path })
+}
+
+/// An experiment, off unless `EMU_FRAME_RT` is set: makes the calling frame thread real-time for
+/// a 60 Hz frame (a 3 ms computation, due within 6 ms of each wakeup). The thread blocks between
+/// frames, which a real-time thread must; whether it helps under host load is
+/// docs/research/frame-path-qos.md "Measurement plan", unmeasured.
+fn frame_thread_realtime() {
+    use emu_hvf::host::{Realtime, set_realtime};
+    if std::env::var_os("EMU_FRAME_RT").is_none() {
+        return;
+    }
+    match Realtime::new(16_666_667, 3_000_000, 6_000_000).and_then(set_realtime) {
+        Ok(true) => eprintln!("emu: display-frames is real-time (EMU_FRAME_RT)"),
+        Ok(false) => eprintln!("emu: EMU_FRAME_RT: real-time threads are macOS only"),
+        Err(e) => eprintln!("emu: EMU_FRAME_RT: {e}"),
+    }
 }
 
 /// What a client asked for.
@@ -214,9 +237,14 @@ fn client(conn: UnixStream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<e
                 display.wake();
                 if let Some(writer) = writer.take() {
                     let (display, wants, stop, dir) = (display.clone(), wants.clone(), stop.clone(), dir.clone());
-                    let _ = std::thread::Builder::new()
-                        .name("display-frames".into())
-                        .spawn(move || frames(writer, &display, &wants, &stop, &dir));
+                    let _ = std::thread::Builder::new().name("display-frames".into()).spawn(move || {
+                        // The last hop on emu's side of every frame: read back, copied and
+                        // sent in the frame's own interval, so it mustn't queue behind other
+                        // default-class work (docs/research/frame-path-qos.md).
+                        emu_hvf::host::set_frame_thread();
+                        frame_thread_realtime();
+                        frames(writer, &display, &wants, &stop, &dir)
+                    });
                 }
             }
             (Input::Shared, _) => wants.shared.store(true, Ordering::Relaxed),
@@ -520,9 +548,13 @@ fn shared_frame(
     let ring = match ring {
         Some(r) if r.fits(header.len) => r,
         _ => {
-            // A new size (or the first frame): a new ring.
+            // The first frame, or one past what the screen was when the ring was made: a new ring,
+            // for the screen's whole size so a turn or a fold (every view of it, upright or
+            // turned, holds no more) keeps using it.
             *ring = None;
-            ring.insert(Ring::create(dir, u64::from(header.len))?)
+            let (full_w, full_h) = display.full_size();
+            let largest = u64::from(full_w) * u64::from(full_h) * 4;
+            ring.insert(Ring::create(dir, largest.max(u64::from(header.len)))?)
         }
     };
     let mut ok = false;
@@ -553,10 +585,15 @@ fn shared_frame(
     Ok(Some(Out::Shared { header, slot, announce }))
 }
 
-/// A frame ring this process writes (layout in `sim_core::stream::ring`): a private file in the
-/// AVD's `simee/`, removed when the ring is dropped.
+/// A frame ring this process writes (layout in `sim_core::stream::ring`): POSIX shared memory
+/// named `/simee-<pid>-<n>` where the host has it, so its dirty pages never go to disk, else a
+/// private file in the AVD's `simee/`. Removed when the ring is dropped.
 struct Ring {
+    /// What the client is told: the shared memory name, or the file's path.
     path: PathBuf,
+    /// For a shared memory ring, the empty file in `simee/` that names it for [`remove_stale_rings`]
+    /// (macOS can't list shared memory), removed with it.
+    mark: Option<PathBuf>,
     map: SharedMap,
     layout: ring::Layout,
     next: u32,
@@ -566,26 +603,86 @@ struct Ring {
 
 static RING_IDS: AtomicU64 = AtomicU64::new(0);
 
+/// Marks a shared memory ring in `simee/`: `frames-<pid>-<n>.shm`.
+const SHM_MARK: &str = ".shm";
+
 /// This process's ring names start with this.
 fn ring_prefix() -> String {
     format!("frames-{}-", std::process::id())
 }
 
 impl Ring {
-    /// A new ring for frames of up to `frame_bytes`, named for this process
-    /// (`frames-<pid>-<n>.ring`) so a crashed emulator's rings can be found and removed.
-    ///
-    /// The file is written out in full before it's mapped: its blocks are allocated (a full disk
-    /// is an error here, not a `SIGBUS` when a frame lands in a hole) and its pages are resident
-    /// before the first frame.
+    /// A new ring for frames of up to `frame_bytes`: shared memory if the host can, else a file
+    /// (`frames-<pid>-<n>.ring`). Either is named for this process so a crashed emulator's rings
+    /// can be found and removed.
     fn create(dir: &Path, frame_bytes: u64) -> std::io::Result<Ring> {
+        Ring::or_file(Ring::create_shm(dir, frame_bytes), dir, frame_bytes)
+    }
+
+    /// `shm` if it was made; else the file ring, after saying why (a host with no shared memory,
+    /// a full `/dev/shm`, a sandbox).
+    fn or_file(shm: std::io::Result<Ring>, dir: &Path, frame_bytes: u64) -> std::io::Result<Ring> {
+        shm.or_else(|e| {
+            if e.kind() != std::io::ErrorKind::Unsupported {
+                eprintln!("emu: display: no shared memory frame ring ({e}); using a file");
+            }
+            Ring::create_file(dir, frame_bytes)
+        })
+    }
+
+    /// The ring in a POSIX shared memory object, `/simee-<pid>-<n>`, skipping names a previous
+    /// process with this PID left behind.
+    fn create_shm(dir: &Path, frame_bytes: u64) -> std::io::Result<Ring> {
+        let layout = ring::Layout::new(RING_SLOTS, frame_bytes);
+        let mut tries = 0;
+        let (name, file) = loop {
+            let id = RING_IDS.fetch_add(1, Ordering::Relaxed);
+            let name = ring::shm_name(std::process::id(), id)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Unsupported, "ring name too long for shared memory"))?;
+            match emu_hvf::shm::create(&name) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 16 => tries += 1,
+                other => break other.map(|f| (name, f))?,
+            }
+        };
+        // The mark first: a crash after the object exists leaves something to find it by.
+        let mark = dir.join(format!("{}{}{SHM_MARK}", ring_prefix(), name.rsplit('-').next().unwrap_or("0")));
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&mark)
+            // Sized and mapped, then touched through the mapping: macOS can't `pwrite` a shared
+            // memory object, only map it. Touching makes its pages resident before the first frame.
+            .and_then(|_| SharedMap::new(&file, layout.file_len() as usize))
+            .map(|mut map| {
+                map.as_mut_slice().fill(0);
+                map
+            });
+        match made {
+            Ok(mut map) => {
+                map.as_mut_slice()[..ring::FILE_HEADER_LEN].copy_from_slice(&layout.encode());
+                Ok(Ring { path: PathBuf::from(name), mark: Some(mark), map, layout, next: 0, announced: false })
+            }
+            Err(e) => {
+                let _ = emu_hvf::shm::unlink(&name);
+                let _ = std::fs::remove_file(&mark);
+                Err(e)
+            }
+        }
+    }
+
+    /// The ring in a file in `dir`, written out in full before it's mapped: its blocks are
+    /// allocated (a full disk is an error here, not a `SIGBUS` when a frame lands in a hole) and
+    /// its pages are resident before the first frame.
+    fn create_file(dir: &Path, frame_bytes: u64) -> std::io::Result<Ring> {
         let layout = ring::Layout::new(RING_SLOTS, frame_bytes);
         let (path, file) = Ring::open_new(dir)?;
         let ring = Ring::fill_zero(&file, layout.file_len()).and_then(|()| SharedMap::new(&file, layout.file_len() as usize));
         match ring {
             Ok(mut map) => {
                 map.as_mut_slice()[..ring::FILE_HEADER_LEN].copy_from_slice(&layout.encode());
-                Ok(Ring { path, map, layout, next: 0, announced: false })
+                Ok(Ring { path, mark: None, map, layout, next: 0, announced: false })
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&path);
@@ -654,7 +751,13 @@ impl Ring {
 
 impl Drop for Ring {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        match &self.mark {
+            Some(mark) => {
+                let _ = emu_hvf::shm::unlink(&self.path.to_string_lossy());
+                let _ = std::fs::remove_file(mark);
+            }
+            None => drop(std::fs::remove_file(&self.path)),
+        }
     }
 }
 
@@ -669,14 +772,48 @@ fn process_gone(pid: i32) -> bool {
     u32::try_from(pid).is_ok_and(|p| !emu_hvf::host::process_alive(p))
 }
 
-/// Removes rings left by emulators that are gone (a crash skips their cleanup).
+/// Removes the shared memory ring a mark in `simee/` names (`frames-<pid>-<n>.shm`), then the mark.
+fn remove_marked_shm(mark: &Path) {
+    let id = mark.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(SHM_MARK)).and_then(|n| n.strip_prefix("frames-"));
+    if let Some((pid, n)) = id.and_then(|id| id.split_once('-')).and_then(|(p, n)| Some((p.parse().ok()?, n.parse().ok()?)))
+        && let Some(name) = ring::shm_name(pid, n)
+    {
+        let _ = emu_hvf::shm::unlink(&name);
+    }
+    let _ = std::fs::remove_file(mark);
+}
+
+/// Removes rings left by emulators that are gone (a crash skips their cleanup): ring files, and
+/// the shared memory rings their marks in `dir` name. Where shared memory is files (Linux:
+/// `/dev/shm`), also the ones no mark names (a crash between the object and its mark, or an AVD
+/// directory since deleted).
 fn remove_stale_rings(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let Some(name) = name.to_str().filter(|n| n.ends_with(".ring") || n.ends_with(SHM_MARK)) else { continue };
+            let Some(pid) = name.strip_prefix("frames-").and_then(|n| n.split('-').next()?.parse::<i32>().ok()) else { continue };
+            if process_gone(pid) {
+                if name.ends_with(SHM_MARK) {
+                    remove_marked_shm(&e.path());
+                } else {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    remove_stale_dev_shm(Path::new("/dev/shm"));
+}
+
+/// Unlinks `simee-<pid>-<n>` objects in `shm_dir` whose process is gone.
+#[cfg(target_os = "linux")]
+fn remove_stale_dev_shm(shm_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(shm_dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name();
-        let Some(name) = name.to_str().filter(|n| n.ends_with(".ring")) else { continue };
-        let Some(pid) = name.strip_prefix("frames-").and_then(|n| n.split('-').next()?.parse::<i32>().ok()) else { continue };
-        if process_gone(pid) {
+        let Some((pid, _)) = name.to_str().and_then(|n| ring::parse_shm_name(&format!("/{n}"))) else { continue };
+        if i32::try_from(pid).is_ok_and(process_gone) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -761,8 +898,11 @@ mod tests {
 
         fn rings(&self) -> Vec<String> {
             let Ok(entries) = std::fs::read_dir(self.dir.join("simee")) else { return Vec::new() };
-            let mut names: Vec<String> =
-                entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.ends_with(".ring")).collect();
+            let mut names: Vec<String> = entries
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.ends_with(".ring") || n.ends_with(SHM_MARK))
+                .collect();
             names.sort();
             names
         }
@@ -1005,11 +1145,147 @@ mod tests {
         let server = start(&avd, Arc::new(FrameStore::default()), Arc::new(Mutex::new(None)), stop.clone());
         assert!(server.is_some(), "serving");
         assert_eq!(mode(&dir), 0o700, "tightened");
-        let ring = Ring::create(&dir, 100).expect("ring");
+        let ring = Ring::create_file(&dir, 100).expect("ring");
         assert_eq!(mode(&ring.path), 0o600);
+        // A shared memory ring has no file: its mark is empty and the object is the user's alone.
+        let shm = Ring::create_shm(&dir, 100).expect("shm ring");
+        assert_eq!(mode(shm.mark.as_ref().expect("mark")), 0o600, "{:?}", shm.mark);
         stop.store(true, Ordering::Relaxed);
-        drop((ring, server));
+        drop((ring, shm, server));
         let _ = std::fs::remove_dir_all(avd);
+    }
+
+    /// #1653: a turn changes the frame's size, not its area, and a view (a fold's posture) only
+    /// shrinks it: the ring made for the first frame is the one every later frame goes through.
+    #[test]
+    fn rotating_a_frame_stream_creates_no_new_ring() {
+        let rig = Rig::new("turn");
+        let (_d, reader) = rig.connect(true, 1080);
+        let mut frames = Frames::new(reader);
+        // Landscape first: with a 1080 wide client it is sent a third of the size, so the first
+        // frame is much smaller than what portrait sends next.
+        rig.store.posted(2424, 1080);
+        let (h, _) = frames.next_frame().expect("landscape");
+        assert_eq!((h.width, h.height), (808, 360));
+        let first = rig.rings();
+        assert_eq!(first.len(), 1, "{first:?}");
+        rig.store.posted(1080, 2424);
+        let (h, rgba) = frames.next_frame().expect("portrait");
+        assert_eq!((h.width, h.height, h.frame), (1080, 2424, 2));
+        assert_eq!(rgba, pixels(1080, 2424, 2));
+        assert_eq!(rig.rings(), first, "the portrait frame fits the ring the landscape one made");
+        for n in 3..=6u64 {
+            let (w, h) = if n % 2 == 1 { (2424, 1080) } else { (1080, 2424) };
+            rig.store.posted(w, h);
+            assert_eq!(frames.next_frame().expect("frame").0.frame, n);
+        }
+        assert_eq!(rig.rings(), first, "and every turn after");
+        // A fold clips the frame to a view: smaller again, the same ring.
+        rig.store.set_view(Some((0, 0, 540, 1200)));
+        rig.store.posted(1080, 2424);
+        // (A view counts the frame again, so the numbers skip.)
+        assert!(frames.next_frame().expect("folded").0.frame >= 7);
+        assert_eq!(rig.rings(), first);
+        // A screen that grows past what the ring was made for (a resolution change) gets a new one.
+        rig.store.set_view(None);
+        rig.store.posted(1080, 3000);
+        assert!(frames.next_frame().expect("grown").0.frame >= 8);
+        assert_ne!(rig.rings(), first);
+        assert_eq!(frames.torn, 0);
+    }
+
+    /// #1652: a ring is POSIX shared memory named for the process, removed with the ring.
+    #[test]
+    fn a_ring_is_shared_memory_named_for_the_process() {
+        let root = scratch("shm");
+        let dir = root.join("simee");
+        let ring = Ring::create(&dir, 100).expect("ring");
+        let name = ring.path.to_str().expect("name").to_owned();
+        let (pid, n) = ring::parse_shm_name(&name).expect("a shared memory name");
+        assert_eq!(pid, std::process::id());
+        assert!(name.len() <= ring::SHM_NAME_MAX, "{name}");
+        let mark = ring.mark.clone().expect("mark");
+        assert_eq!(mark.file_name().and_then(|f| f.to_str()), Some(format!("frames-{pid}-{n}.shm").as_str()));
+        assert_eq!(std::fs::metadata(&mark).expect("mark").len(), 0, "the mark holds nothing");
+        assert!(emu_hvf::shm::open_read(&name).is_ok(), "the object exists");
+        assert!(
+            std::fs::read_dir(&dir).expect("dir").flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".ring")),
+            "no file ring"
+        );
+        drop(ring);
+        assert_eq!(emu_hvf::shm::open_read(&name).expect_err("unlinked").kind(), std::io::ErrorKind::NotFound);
+        assert!(!mark.exists());
+        // A name a previous process with this PID left behind is skipped.
+        let next = RING_IDS.load(Ordering::Relaxed);
+        let taken = ring::shm_name(std::process::id(), next).expect("name");
+        let _old = emu_hvf::shm::create(&taken).expect("left behind");
+        let ring = Ring::create_shm(&dir, 100).expect("ring");
+        assert_ne!(ring.path.to_str(), Some(taken.as_str()));
+        drop(ring);
+        emu_hvf::shm::unlink(&taken).expect("unlink");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #1652: where there's no shared memory (or none to spare) the ring is the file it was.
+    #[test]
+    fn a_ring_falls_back_to_a_file() {
+        let root = scratch("fallback");
+        let dir = root.join("simee");
+        for why in [std::io::ErrorKind::Unsupported, std::io::ErrorKind::StorageFull] {
+            let ring = Ring::or_file(Err(why.into()), &dir, 100).expect("file ring");
+            assert!(ring.mark.is_none() && ring.path.starts_with(&dir), "{:?}", ring.path);
+            assert!(ring.path.extension().is_some_and(|e| e == "ring"));
+            assert!(ring.path.exists());
+            drop(ring);
+        }
+        // A shared memory ring that was made is kept.
+        let made = Ring::create_shm(&dir, 100).expect("shm");
+        let name = made.path.clone();
+        let kept = Ring::or_file(Ok(made), &dir, 100).expect("kept");
+        assert_eq!(kept.path, name);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// #1652: a crashed emulator's shared memory rings are found by their marks, by PID.
+    #[test]
+    fn stale_shared_memory_rings_go() {
+        let root = scratch("stale-shm");
+        let dir = root.join("simee");
+        // PIDs never reach this (Linux caps them at 2^22, macOS at 99999).
+        let dead = ring::shm_name(2_147_483_646, 3).expect("name");
+        let live = ring::shm_name(std::process::id(), 900_000).expect("name");
+        let _objects: Vec<_> = [&dead, &live].map(|n| emu_hvf::shm::create(n).expect("object")).into();
+        let (dead_mark, live_mark) = (dir.join("frames-2147483646-3.shm"), dir.join(format!("frames-{}-900000.shm", std::process::id())));
+        for m in [&dead_mark, &live_mark] {
+            std::fs::write(m, b"").expect("mark");
+        }
+        remove_stale_rings(&dir);
+        assert!(!dead_mark.exists() && emu_hvf::shm::open_read(&dead).is_err(), "the dead process's ring and mark");
+        assert!(live_mark.exists() && emu_hvf::shm::open_read(&live).is_ok(), "ours stays");
+        emu_hvf::shm::unlink(&live).expect("unlink");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stale_dev_shm_rings_go_without_marks() {
+        let dir = scratch("devshm");
+        let me = format!("simee-{}-5", std::process::id());
+        for name in ["simee-2147483646-1", me.as_str(), "simee-x-1", "other-2147483646-1"] {
+            std::fs::write(dir.join(name), b"").expect("write");
+        }
+        remove_stale_dev_shm(&dir);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .expect("dir")
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n != "simee")
+            .collect();
+        left.sort();
+        let mut want = vec![me, "simee-x-1".to_owned(), "other-2147483646-1".to_owned()];
+        want.sort();
+        assert_eq!(left, want);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1021,7 +1297,7 @@ mod tests {
         for id in next..next + 3 {
             std::fs::write(dir.join(format!("{}{id}.ring", ring_prefix())), b"old").expect("write");
         }
-        let ring = Ring::create(&dir, 100).expect("ring");
+        let ring = Ring::create_file(&dir, 100).expect("ring");
         assert!(std::fs::read(&ring.path).expect("ring").len() as u64 == ring.layout.file_len(), "written out in full");
         let other = dir.join("frames-1-0.ring");
         std::fs::write(&other, b"").expect("write");

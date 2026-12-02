@@ -32,6 +32,7 @@ mod export_tests;
 mod export_webm;
 mod feed;
 mod frame;
+pub(crate) mod logs;
 #[cfg(any(feature = "inspect", test))]
 pub(crate) mod network;
 mod owner;
@@ -126,6 +127,7 @@ pub(crate) fn stop_all() {
 
 pub(crate) use attach::auto_attach;
 pub use events::{as_source, note_input};
+pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub(crate) use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
 
 /// Hands a line this process saw (an event, a flow) to whoever records `device`: this process's
@@ -228,6 +230,15 @@ fn global() -> Result<&'static Arc<Recorders>, String> {
     }))
 }
 
+/// Gives this process's recorders what starts a device's log sources for a recording that wants
+/// its logs (`record_start {logs}`, the default): a host process that reads a device's logs itself
+/// hands them over this way. Until simee starts the live sources (#1043) a recording has no log
+/// lines without it.
+pub fn set_log_sources(sources: Arc<LogSources>) -> Result<(), String> {
+    global()?.set_log_sources(sources);
+    Ok(())
+}
+
 /// What `record_start` asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Options {
@@ -239,6 +250,8 @@ pub(crate) struct Options {
     lease: Option<Duration>,
     keep: Option<bool>,
     preset: Preset,
+    /// Whether to read the device's logs into the recording (#1042).
+    logs: bool,
 }
 
 impl Options {
@@ -278,6 +291,7 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
             Some(Value::String(s)) => Preset::parse(s)?,
             Some(other) => return Err(format!("`transcode` is size, fast or off, not {other}")),
         },
+        logs: opt_bool(p, "logs")?.unwrap_or(true),
     };
     encoder_config(&options).validate().map_err(|e| e.to_string())?;
     Ok(options)
@@ -327,6 +341,9 @@ pub(crate) struct Recorders {
     feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
     /// The always-on rings, by device (#1049).
     rings: Mutex<HashMap<String, Arc<ring::DeviceRing>>>,
+    /// What starts a device's log sources for a take that wants its logs (#1042): none until the
+    /// live sources exist (#1043); a test's fakes.
+    log_sources: std::sync::RwLock<Arc<logs::LogSources>>,
     /// The Android devices recorded here whose guest rotations become events (#1344).
     rotations: Mutex<HashMap<String, sim_android::display::RotationWatch>>,
     /// Whether this process outlives the call (a server, the desktop, `simee mcp`): only such a
@@ -413,12 +430,24 @@ impl Recorders {
             owners: OwnerCache::new(OWNER_TTL),
             feeders: Mutex::default(),
             rings: Mutex::default(),
+            log_sources: std::sync::RwLock::new(Arc::new(logs::no_sources)),
             rotations: Mutex::default(),
             long_lived: if cfg!(test) { || true } else { crate::holds_across_calls },
             #[cfg(test)]
             short_lived: std::sync::atomic::AtomicBool::new(false),
             seen: Default::default(),
         })
+    }
+
+    /// Starts `device`'s log sources.
+    fn log_sources_for(&self, device: &str, platform: Platform) -> Result<Vec<logs::LogSource>, String> {
+        let sources = self.log_sources.read().unwrap_or_else(|p| p.into_inner()).clone();
+        sources(device, platform)
+    }
+
+    /// Starts a device's log sources from now on (tests: fakes).
+    pub(crate) fn set_log_sources(&self, sources: Arc<logs::LogSources>) {
+        *self.log_sources.write().unwrap_or_else(|p| p.into_inner()) = sources;
     }
 
     /// Whether this process outlives the call, so may hold a ring.
@@ -695,6 +724,12 @@ impl Recorders {
         }
         take.set_lease_until(options.lease.map(|l| self.clock.now() + l));
         self.watch_rotations(&target);
+        if options.logs {
+            match self.log_sources_for(&target.udid, target.platform) {
+                Ok(sources) => take.start_logs(sources),
+                Err(e) => take.warn(format!("error: logs: {e}")),
+            }
+        }
         let mut started = json!({
             "id": id,
             "lease_token": take.lease_token(),

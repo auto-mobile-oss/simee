@@ -371,7 +371,14 @@ enum Cmd {
     },
     /// Create a device as a copy of a shut-down one (iOS: a simulator; Android: an AVD from a
     /// golden booted once under simee); prints its UDID (an AVD's name).
-    Clone { template: String, name: String },
+    Clone {
+        template: String,
+        name: String,
+        /// Tag the device as made by this (`test`, `lane`), so `simee reclaim --created-by` can tell
+        /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
+        #[arg(long, env = "SIMEE_CREATED_BY")]
+        created_by: Option<String>,
+    },
     /// Pack a shut-down device into a portable bundle (a .tar file, else a new directory) with no
     /// host path in it; prints its sizes. Android: an AVD's simee disks; iOS: a simulator's data
     /// directory, without its caches.
@@ -386,6 +393,10 @@ enum Cmd {
         /// Use another installed revision of the same system image (API level, tag, ABI).
         #[arg(long)]
         allow_mismatch: bool,
+        /// Tag the device as made by this (`test`, `lane`), so `simee reclaim --created-by` can tell
+        /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
+        #[arg(long, env = "SIMEE_CREATED_BY")]
+        created_by: Option<String>,
     },
     /// Shut a device down.
     Shutdown { device: String },
@@ -498,12 +509,25 @@ enum Cmd {
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
     /// Show or choose the case color the desktop's 3D view draws a device in: `default`, a color's
-    /// name (`deep-blue`) or `#rrggbb`. `--body` (a device type) lists that body's colors.
+    /// name (`deep-blue`) or `#rrggbb`. `--body` (a device type) lists that body's colors, no
+    /// device needed; `--bodies` lists the device types `--body` accepts.
     Finish {
-        device: String,
+        /// The device; leave it out with `--body` or `--bodies`.
+        #[arg(required_unless_present_any = ["body", "bodies"])]
+        device: Option<String>,
         finish: Option<String>,
+        /// A device type (`iPhone-17-Pro`, `pixel_9`): list its colors.
         #[arg(long)]
         body: Option<String>,
+        /// List every device type with a 3D body (`--platform`, `--form-factor` narrow it).
+        #[arg(long, conflicts_with_all = ["device", "body"])]
+        bodies: bool,
+        /// `--bodies`: only this platform's (`ios`, `android`).
+        #[arg(long, requires = "bodies")]
+        platform: Option<String>,
+        /// `--bodies`: only this form factor's (`phone`, `watch`, ...).
+        #[arg(long, requires = "bodies")]
+        form_factor: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1642,8 +1666,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: {} left disabled", text(l))?;
             }
         }
-        Cmd::Clone { template, name } => {
-            let d = call("clone", json!({"device": template, "name": name}))?;
+        Cmd::Clone { template, name, created_by } => {
+            let mut params = json!({"device": template, "name": name});
+            if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
+                params["created_by"] = json!(tag);
+            }
+            let d = call("clone", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
         }
         Cmd::Export { device, to } => {
@@ -1670,8 +1698,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: left out the contents of {caches} cache and tmp directories")?;
             }
         }
-        Cmd::Import { from, name, allow_mismatch } => {
-            let r = call("import", json!({"from": absolute(&from), "name": name, "allow_mismatch": allow_mismatch}))?;
+        Cmd::Import { from, name, allow_mismatch, created_by } => {
+            let mut params = json!({"from": absolute(&from), "name": name, "allow_mismatch": allow_mismatch});
+            if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
+                params["created_by"] = json!(tag);
+            }
+            let r = call("import", params)?;
             writeln!(out, "{}", text(&r["device"]["udid"]))?;
             writeln!(err, "simee: {}", text(&r["note"]))?;
             if r["mismatch"].is_string() {
@@ -1771,20 +1803,23 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             lines(out, &call("apps", params)?)?
         }
-        Cmd::Finish { device, finish, body, json } => {
-            let mut params = json!({"device": device});
-            if let Some(f) = finish {
-                params["finish"] = f.into();
-            }
-            if let Some(b) = body {
-                params["body"] = b.into();
-            }
-            let r = call("device_finish", params)?;
+        Cmd::Finish { device, finish, body, bodies, platform, form_factor, json } => {
+            let r = call("device_finish", finish_params(device, finish, body, bodies, platform, form_factor))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
                 return Ok(());
             }
-            writeln!(out, "{}: {}", text(&r["device"]), text(&r["finish"]))?;
+            if let Some(rows) = r["bodies"].as_array() {
+                for b in rows {
+                    writeln!(out, "{}\t{}\t{}\t{}", text(&b["id"]), text(&b["platform"]), text(&b["form_factor"]), text(&b["name"]))?;
+                }
+                return Ok(());
+            }
+            if r.get("device").is_some() {
+                writeln!(out, "{}: {}", text(&r["device"]), text(&r["finish"]))?;
+            } else {
+                writeln!(out, "{} ({})", text(&r["body"]), text(&r["name"]))?;
+            }
             for sw in items(&r["swatches"]) {
                 writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
             }
@@ -2403,6 +2438,27 @@ fn lines(out: &mut dyn Write, v: &Value) -> Result<()> {
     Ok(())
 }
 
+/// `simee finish`'s parameters: a device's finish, a body's colors (no device) or every body.
+fn finish_params(
+    device: Option<String>,
+    finish: Option<String>,
+    body: Option<String>,
+    bodies: bool,
+    platform: Option<String>,
+    form_factor: Option<String>,
+) -> Value {
+    let mut params = json!({});
+    for (key, value) in [("device", device), ("finish", finish), ("body", body), ("platform", platform), ("form_factor", form_factor)] {
+        if let Some(v) = value {
+            params[key] = v.into();
+        }
+    }
+    if bodies {
+        params["bodies"] = true.into();
+    }
+    params
+}
+
 /// The elements of a JSON array (none for anything else).
 fn items(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
@@ -3017,6 +3073,40 @@ mod tests {
         (String::from_utf8(out).expect("utf-8"), String::from_utf8(err).expect("utf-8"), result.err().map(|e| e.to_string()))
     }
 
+    /// #1567: `finish --body` lists a body's colors with no device, `--bodies` the types it takes,
+    /// and an unknown type says where to find them; a finish still needs a device.
+    #[test]
+    fn finish_lists_a_body_and_the_bodies_without_a_device() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(parse(&["finish"]).is_err(), "a device, a body or the bodies");
+        assert!(matches!(parse(&["finish", "--body", "pixel_9"]), Ok(Cmd::Finish { device: None, .. })));
+        assert!(matches!(parse(&["finish", "Pixel", "peony"]), Ok(Cmd::Finish { device: Some(_), finish: Some(_), .. })));
+        assert!(parse(&["finish", "Pixel", "--bodies"]).is_err(), "--bodies names no device");
+        assert!(parse(&["finish", "--platform", "ios"]).is_err(), "--platform narrows --bodies");
+        assert_eq!(
+            finish_params(None, None, None, true, Some("ios".into()), Some("watch".into())),
+            json!({"bodies": true, "platform": "ios", "form_factor": "watch"})
+        );
+        assert_eq!(
+            finish_params(Some("P".into()), Some("peony".into()), None, false, None, None),
+            json!({"device": "P", "finish": "peony"})
+        );
+
+        let root = android_root("finish");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let (out, _, e) = outputs(&mut local, &["finish", "--body", "iPhone-17-Pro"]);
+        assert_eq!(e, None);
+        assert!(out.starts_with("iPhone-17-Pro (") && out.contains("\n  cosmic-orange (Cosmic Orange) #"), "{out}");
+        let (out, _, e) = outputs(&mut local, &["finish", "--bodies", "--platform", "android", "--form-factor", "phone"]);
+        assert_eq!(e, None);
+        assert!(out.lines().any(|l| l.starts_with("pixel_9\tandroid\tphone\t")), "{out}");
+        assert!(out.lines().all(|l| l.contains("\tandroid\tphone\t")), "{out}");
+        let (_, _, e) = outputs(&mut local, &["finish", "--body", "iphone-17-pro"]);
+        let e = e.expect("unknown");
+        assert!(e.contains("nearest: `iPhone-17-Pro`") && e.contains("simee finish --bodies"), "{e}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// `create --created-by` tags the device for `reclaim --created-by` (#1495); a bad tag
     /// creates nothing.
     #[test]
@@ -3029,6 +3119,27 @@ mod tests {
         let config = std::fs::read_to_string(root.join("avd/scratch.avd/config.ini")).expect("config");
         assert!(config.lines().any(|l| l == "simee.created_by=lane"), "{config}");
         let bad = outputs(&mut local, &["create", "bad", "--platform", "android", "--system-image", image, "--created-by", "Lane"]);
+        assert!(bad.2.as_deref().is_some_and(|e| e.contains("isn't a tag")), "{bad:?}");
+        assert!(!root.join("avd/bad.avd").exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `clone --created-by` tags the copy as `create --created-by` does (#1495); a bad tag
+    /// clones nothing.
+    #[test]
+    fn clone_tags_the_copy_it_makes() {
+        let root = android_root("clone-created-by");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        assert_eq!(outputs(&mut local, &["create", "golden", "--platform", "android", "--system-image", image]).2, None);
+        let state = emu_avd::state_dir(&root.join("avd/golden.avd"));
+        std::fs::create_dir_all(&state).expect("state dir");
+        std::fs::write(state.join("userdata.img"), [0u8; 16]).expect("user data");
+        let made = outputs(&mut local, &["clone", "golden", "copy", "--created-by", "lane"]);
+        assert_eq!((made.0.as_str(), made.2), ("copy\n", None));
+        let config = std::fs::read_to_string(root.join("avd/copy.avd/config.ini")).expect("config");
+        assert!(config.lines().any(|l| l == "simee.created_by=lane"), "{config}");
+        let bad = outputs(&mut local, &["clone", "golden", "bad", "--created-by", "Lane"]);
         assert!(bad.2.as_deref().is_some_and(|e| e.contains("isn't a tag")), "{bad:?}");
         assert!(!root.join("avd/bad.avd").exists());
         std::fs::remove_dir_all(root).ok();

@@ -2847,6 +2847,11 @@ static SCENES: &[Scene] = &[
         s.dark = false;
     }),
     ("perf-pass", perf_pane::pass_scene),
+    ("perf-records", perf_pane::records_scene),
+    ("perf-records-light", |s| {
+        perf_pane::records_scene(s);
+        s.dark = false;
+    }),
     ("resources-memory", resources::memory_scene),
     ("popped", popout::scene),
     ("admission", admission::scene),
