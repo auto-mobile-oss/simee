@@ -217,7 +217,10 @@ the screen 12° up; the app's own presets are unchanged.
   quality the hologram's colors split a hair apart (chromatic aberration). Those, the grain and rib
   bumps and the brushed metal's stretched reflection (3 samples at medium, 5 at high) are off at
   low quality, which the low mesh always gets (the paint is its flat color there); patterns finer
-  than a pixel fade to their average.
+  than a pixel fade to their average. Only the patterned materials (carbon, the leathers, grilles,
+  worn paint) take the pixel's derivatives and pick a pattern plane, and only a cabin turns the
+  normal into the body's frame, so a phone's fragments pay for neither (#1532): `dr` is a uniform,
+  so the branch keeps the derivatives in uniform control flow.
 
 - **The opening is the display.** The housing's glass opening is the screen's rect exactly (a test
   holds the screen part of the mesh to it for each CarPlay size, each Android unit and the
@@ -234,11 +237,15 @@ the screen 12° up; the app's own presets are unchanged.
 - **Detail levels.** `body::Detail::High` is every part with smooth corners (about 140k triangles
   for the CarPlay row and its cabin of some 1,100 sculpts, 181k for the ultrawide unit, between
   100k and 500k triangles held by a test; built once and cached); `Detail::Low` has coarser corners
-  and edges, torus parts of fewer segments, knurled rings without their ridges, lofts with every
-  other section and point, and none of the `Role::Detail` blocks, minor rings or minor sculpts
+  and edges, knurled rings without their ridges, lofts with every other section and point, and
+  none of the `Role::Detail` blocks or minor sculpts
   (stitches, dark keys and readout cells, bolts, switches), under a quarter of the triangles (about
   33k). The scene uses Low for a body with small parts (a head unit's cabin) when the compositor is on a CPU adapter
-  (lavapipe, WARP), and High for every other body and on a GPU (#1441); `SIMEE_SCENE_DETAIL=low|high` overrides it. Every sculpt of a role is one
+  (lavapipe, WARP), and High for every other body and on a GPU (#1441); `SIMEE_SCENE_DETAIL=low|high` overrides it.
+  The low mesh draws its materials at low quality (no leather grain, rim light, spill or clear coat),
+  and so does a body with small parts on a CPU adapter even when `SIMEE_SCENE_DETAIL=high` asks for
+  the High mesh (#1532): the mesh is what was asked for, the effects are not. `SIMEE_SCENE_QUALITY=low|medium|high`
+  forces the materials' quality on any adapter. Every sculpt of a role is one
   part, so the cabin is 30 draws at High (28 at Low), fewer than the first pass's 67. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
   build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
   `docs/benchmarks.md` lists them under "Not yet measured".
@@ -653,9 +660,31 @@ nothing. The sway redraws the scene from a timer without rebuilding the window's
 HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
 `sim-core` does no file I/O. Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
 
+**The frame log** (#1384). `SIMEE_FRAME_LOG=<file>` makes the window (live or headless) append a
+JSON line for every metered frame of the 3D view: `interval_ms` (null when frames are more than
+250 ms apart: a still scene waking, or a software rasterizer that slow, and then the governor is
+not fed), `cpu_ms`, `gpu_ms` (the scene passes' timestamp queries whose readback arrived that
+frame, summed over split panes), `render_ms` (what the governor was fed), `quality` and `pinned`.
+A `step` line records each change the governor makes (`from`, `to`, and the frame cost that ended
+the window), a `reset` line each time it starts over at `high`, and an `adapter` line names the
+GPU, its backend and whether it has timestamp queries (without them no `gpu_ms` comes). With the
+log on, the 3D view is metered with no environment too, for the baseline. The line is written
+after the frame's CPU time is taken. To read a live window's governor:
+`SIMEE_FRAME_LOG=/tmp/frames.jsonl cargo run --release`, then
+`python3 -I scripts/bench/environment.py steps /tmp/frames.jsonl`.
+
+`--scene environment-bench` draws the environment `SIMEE_ENVIRONMENT` holds (the saved settings'
+JSON, `{"name": "daylight", "quality": "low"}`, or `off`; a key the settings don't have, such as
+the API's `render_quality`, is refused, exit status 2) on `SIMEE_BENCH_DEVICES` phones (1 to 9,
+split panes in a square-ish grid) in the 3D view, the hand's sway running.
+`simee-desktop --list-environments` prints the presets it can draw.
+`scripts/bench/environment.sh` runs it over every environment and quality
+([benchmarks.md](benchmarks.md#desktop-environment-effects)).
+
 **Adding an environment** is a row in `sim_core::environment::PRESETS` (its time, weather, coating,
 lamps and motion) with a test, plus a `--scene`. Add what it needs to `environment.wgsl` behind the
-quality levels, and measure it against the budget before it merges.
+quality levels, and measure it against the budget before it merges: `scripts/bench/environment.sh`
+picks a new preset up with no change (`--environments <name>` for it alone).
 
 ## Window layout
 
@@ -1276,6 +1305,32 @@ defaults with one line in the status bar. It is copied aside first
 (`desktop.json.<why>-<secs>.bak`) and never deleted; if even the copy fails, nothing is saved
 that session. Headless runs never read or write it. The window names the file it uses on
 stderr as it starts (`simee-desktop: settings: <path>`).
+
+### Settings window (#1370)
+
+What is set once rather than used while working, for the host and every device, has a window of
+its own (`desktop/src/settings_window.rs`): ⌘, opens it, as do Settings… in the app menu on
+macOS and the Settings entry in the left pane's bottom group (between Resources and API, pressed
+while the window is open). Opened again, it comes forward. It follows the macOS settings window
+in Apple's Human Interface Guidelines: a toolbar of pages that always marks the open one, the
+title naming the page, no OK or Cancel (each change applies as it is made), a fixed size, and it
+reopens on the page last left (`settings_page`). ⌘W closes it, and it closes with the main window.
+
+| Page | What it sets | Where it goes |
+|---|---|---|
+| General | The screenshot folder (an absolute path; empty is the Desktop) and the device list's sort | `screenshot_dir`, `device_sort` |
+| Layout | The window's layout, rail (the default) or tabs, applied at once; resetting the panes' widths and the Tools pane's sections (pinned tools stay), and showing every hidden device and group | `layout`, `sidebar`, `inspector`, `tool_layout`, `hidden_devices`, `hidden_groups` |
+| Android | The console ports the window's boots pick from, checked as `emu` checks `SIMEE_EMU_PORTS`; it takes effect at the next start | `emu_ports` |
+| Tooling | The tooling approval policy per class (ask, auto, never), the maintenance window, a lock file from what is installed, and pins | `tooling_policy` and `tooling_pin`, the same state the CLI and MCP use |
+| API & MCP | Where the window serves the API (or why it doesn't), how MCP clients reach the host, and the settings file in use | Read only: `SIMEE_SOCKET` and `simee mcp`'s flags set them |
+
+`SIMEE_LAYOUT` and `SIMEE_EMU_PORTS` still win over the settings; the pages say so while they are
+set, and keep the choice for when they are unset. An edit made in the window goes to the main
+window's settings, which write it as they write any change. A field saves on Return or when it
+loses focus; one that doesn't parse says why under it and saves nothing. The headless scenes
+`settings`, `settings-light`, `settings-layout`, `settings-android`, `settings-tooling`,
+`settings-tooling-light` and `settings-api` draw its pages over the main window, because headless
+runs open no native windows (#1362); the pages' elements are the same either way.
 
 ## Resource mode
 

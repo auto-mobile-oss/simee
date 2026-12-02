@@ -1,6 +1,6 @@
 //! The cabin round a car head unit (#1376): the dash it is set into, an instrument binnacle, a
 //! steering yoke, a center console, vents, door cards, seats and a floor, and a windshield onto the
-//! city at night. As the rest of a body, it is data: [`Block`]s, [`Ring`]s and [`Sculpt`]s the mesh
+//! city at night. As the rest of a body, it is data: [`Block`]s and [`Sculpt`]s the mesh
 //! draws and the scene shades by [`Role`], with no brand marks and no carmaker's or game's design.
 //!
 //! The design is simee's own retro-futurist cockpit (#1450), seen from over the driver's shoulder:
@@ -24,8 +24,8 @@
 //!
 //! Everything is sized from the housing (`w` x `h` x `t`, mm) through one unit `u`, the mean of
 //! its width and height, so a landscape, a portrait and an ultrawide unit each get a cabin in
-//! proportion. Parts under [`Role::Detail`], minor rings and minor sculpts (stitches, dark keys,
-//! bolts) are what [`super::Detail::Low`] leaves out.
+//! proportion. Parts under [`Role::Detail`] and minor sculpts (stitches, dark keys, bolts) are
+//! what [`super::Detail::Low`] leaves out.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -33,12 +33,11 @@ use super::sculpt::{
     AXES, Form, Knurl, Sculpt, V3, add, along, at, circle, cross, dot, frame, length, normalize, place, rounded_polygon, scale, sub, sweep,
     turned,
 };
-use super::{Block, Corner, Ring, Role};
+use super::{Block, Corner, Role};
 
 /// What the cabin is made of, to the scene.
 pub(super) struct Cabin {
     pub blocks: Vec<Block>,
-    pub rings: Vec<Ring>,
     pub sculpts: Vec<Sculpt>,
 }
 
@@ -72,7 +71,6 @@ fn round(radius: f32) -> Corner {
 #[derive(Default)]
 struct Builder {
     blocks: Vec<Block>,
-    rings: Vec<Ring>,
     sculpts: Vec<Sculpt>,
     /// Whether what is added now is a minor part (Low detail leaves it out).
     minor: bool,
@@ -480,7 +478,7 @@ pub(super) fn cabin(w: f32, h: f32, t: f32) -> Cabin {
         seat(&mut b, &d, x);
     }
     glasshouse(&mut b, &d);
-    Cabin { blocks: b.blocks, rings: b.rings, sculpts: b.sculpts }
+    Cabin { blocks: b.blocks, sculpts: b.sculpts }
 }
 
 /// The pad across the top of the dash: a faceted wedge in matte suede (no glare in the glass) whose nose juts furthest
