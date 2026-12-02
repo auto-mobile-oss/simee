@@ -157,11 +157,14 @@ fn agent_in(dir: &Path, sdk_root: Option<&Path>, abi: Abi) -> Result<PathBuf, St
     }
     let tools = Toolchain::find(sdk_root)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let source = dir.join("compose_inspector.c");
+    // The source and the output carry this process's id and the ABI and are renamed or removed
+    // after: two calls (two processes, or both ABIs at once) may build at the same time.
+    let source = dir.join(format!("compose_inspector.{}.{}.c", abi.name(), std::process::id()));
     std::fs::write(&source, SOURCE).map_err(|e| format!("{}: {e}", source.display()))?;
-    // Built under a name of this process's own and renamed: two calls may build at once.
     let building = dir.join(format!("{}.{}.building", agent_name(abi), std::process::id()));
-    tools.build(abi, &source, &building)?;
+    let built = tools.build(abi, &source, &building);
+    let _ = std::fs::remove_file(&source);
+    built?;
     std::fs::rename(&building, &out).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(out)
 }
@@ -763,8 +766,17 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("simee-insp-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for abi in [Abi::Arm64, Abi::X86_64] {
-            let built = match agent_in(&dir, sdk.as_deref(), abi) {
+        // The two builds are independent processes: run them side by side, so the test takes the
+        // longer one's time, not the sum (the CPU-starved CI job is what stretched it past 30 s).
+        let built: Vec<_> = std::thread::scope(|scope| {
+            let jobs = [Abi::Arm64, Abi::X86_64].map(|abi| {
+                let (dir, sdk) = (&dir, sdk.as_deref());
+                scope.spawn(move || (abi, agent_in(dir, sdk, abi)))
+            });
+            jobs.into_iter().map(|job| job.join().expect("build thread")).collect()
+        });
+        for (abi, result) in built {
+            let built = match result {
                 Ok(path) => path,
                 // A clang without that target (Apple's has both; some distro builds have one).
                 Err(e) if e.contains("unknown target") || e.contains("No available targets") => {

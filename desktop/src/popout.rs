@@ -160,6 +160,9 @@ pub struct Hub {
     frame_rates: Vec<(String, bool)>,
     /// Pop-outs' "Keep the last 60 s" as it was changed, by device, for the settings ([`crate::record`]).
     pub(crate) keep_rings: Vec<(String, bool)>,
+    /// The devices whose ring the settings keep, as the main window last mirrored them, so a
+    /// pop-out follows a change made anywhere.
+    pub(crate) kept: std::collections::BTreeSet<String>,
     /// Wakes the main window for what's returned.
     main_waker: Option<Waker>,
     /// Pop-outs opened so far, for unique window keys.
@@ -623,6 +626,9 @@ fn move_out(s: &mut State) -> bool {
     let n = {
         let mut hub = s.popouts.hub.borrow_mut();
         hub.main_waker = s.waker.clone();
+        if w.keep_ring {
+            hub.kept.insert(udid.clone());
+        }
         hub.open.push(Open { udid: udid.clone(), window: None, waker: None, stopped: false });
         hub.opened += 1;
         hub.opened
@@ -765,6 +771,9 @@ fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
 fn poll_record(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     let device = w.device.as_ref().filter(|d| !d.stopped()).map(|d| d.info.udid.clone());
     let on = !w.hidden;
+    if let Some(udid) = &device {
+        w.keep_ring = w.hub.borrow().kept.contains(udid);
+    }
     let changed = w.rec.poll(on, device.as_deref(), w.keep_ring, t, tx);
     if let Some(note) = w.rec.take_note() {
         w.status = Some(note);
@@ -782,7 +791,15 @@ fn record_op(w: &mut Window, op: crate::record::Op) {
         crate::record::Op::Save => w.rec.save(&udid),
         crate::record::Op::KeepRing => {
             w.keep_ring = !w.keep_ring;
-            w.hub.borrow_mut().keep_rings.push((udid, w.keep_ring));
+            {
+                let mut hub = w.hub.borrow_mut();
+                if w.keep_ring {
+                    hub.kept.insert(udid.clone());
+                } else {
+                    hub.kept.remove(&udid);
+                }
+                hub.keep_rings.push((udid, w.keep_ring));
+            }
             if let Some(wake) = &w.hub.borrow().main_waker {
                 wake();
             }
@@ -2240,8 +2257,6 @@ mod tests {
         crate::panes::set_test_placement(None, (2880, 1800));
     }
 
-    /// #850: a pop-out reopened at a saved frame off its device's shape is reshaped to it at the
-    /// same height; one already on its shape is kept.
     /// #1053: a pop-out has its own record button and ring dot over its stage, for its own device,
     /// and its "Keep the last 60 s" goes to the settings through the main window.
     #[test]
@@ -2277,6 +2292,38 @@ mod tests {
         assert!(again.state.keep_ring);
     }
 
+    /// #1053: with the selected device out in a window of its own, a press or key in the main
+    /// window leaves it alone (the main stage shows another device), and the setting changed from
+    /// the main window reaches the pop-out's ring dot.
+    #[test]
+    fn the_main_window_leaves_a_popped_out_device_to_its_window_and_the_pop_out_follows_the_setting() {
+        let mut main = main_window(two_running);
+        main.state.selected = Some("A1".into());
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        main.state.selected = Some("A1".into());
+        let said = main.state.status.clone();
+        crate::record::apply_main(&mut main.state, crate::record::Op::KeepRing);
+        assert!(!crate::record::keeping(&main.state, "A1"), "not the popped-out device's setting");
+        assert_eq!(main.state.status, said, "nothing said about a device the stage doesn't show");
+        // Changed from the main window's side: the pop-out reads it live.
+        crate::record::set_keep(&mut main.state, "A1", true);
+        settle(&mut main);
+        for _ in 0..4 {
+            win.frame(1.0 / 60.0);
+        }
+        assert!(win.state.keep_ring, "turned on in the settings");
+        assert!(win.find(crate::record::RING_KEY).is_some(), "the dot waits for the ring");
+        crate::record::set_keep(&mut main.state, "A1", false);
+        settle(&mut main);
+        for _ in 0..4 {
+            win.frame(1.0 / 60.0);
+        }
+        assert!(!win.state.keep_ring, "turned off in the settings");
+    }
+
+    /// #850: a pop-out reopened at a saved frame off its device's shape is reshaped to it at the
+    /// same height; one already on its shape is kept.
     #[test]
     fn a_saved_frame_off_its_shape_reopens_on_it() {
         let shape = Some((MIN_W, 848.0));
