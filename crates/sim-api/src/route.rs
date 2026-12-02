@@ -581,7 +581,9 @@ mod tests {
         assert_eq!((out["state"].clone(), out["platform"].clone(), out["points"].clone()), (json!("playing"), json!("android"), json!(3)));
         until("the end", || state("route-end")["state"] == "finished" && players()[&key(Platform::Android, "route-end")].lock().done);
         let sent = r.sent();
-        assert!(sent.len() >= 3, "first, at least one in between, and the end: {sent:?}");
+        // The first and the end, and as many between as the interval fits: a thread that wakes
+        // late on a loaded host goes straight to where the deadline says, which may be the end.
+        assert!(sent.len() >= 2, "the first and the end: {sent:?}");
         assert_eq!(sent[0].latitude, 37.0);
         assert_eq!((sent.last().expect("end").latitude, sent.last().expect("end").speed_mps), (37.002, 0.0));
         assert!(sent.windows(2).all(|w| w[0].distance_m <= w[1].distance_m), "{sent:?}");
@@ -637,7 +639,7 @@ mod tests {
         let o = start(line(2, 0.1), json!({"speed": 10, "interval_ms": 100, "loop": true}));
         start_with(Platform::Android, "route-replace", o, a.make()).expect("first");
         let first = players()[&key(Platform::Android, "route-replace")].clone();
-        let o = start(line(2, 0.1), json!({"speed": 20}));
+        let o = start(line(2, 0.1), json!({"speed": 20, "interval_ms": 60000}));
         start_with(Platform::Android, "route-replace", o, b.make()).expect("second");
         until("the first to stop", || first.lock().done);
         assert_eq!(b.sent().len(), 1);
