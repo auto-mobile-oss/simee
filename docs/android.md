@@ -1019,6 +1019,9 @@ simee serves.
 
 What has mattered so far, measured with `sample` and the `-verbose` exit counters:
 
+- **Thread classes on the frame path (a hypothesis, not yet measured).** Every thread a frame
+  crosses, the QoS class and timer tier each gets, and the plan for measuring frame gaps with and
+  without a compile running: [research/frame-path-qos.md](research/frame-path-qos.md).
 - **GLES over the goldfish pipe (API 29–30): the renderer's own render channels.** These
   images' GLES encoder writes its stream to an `opengles` pipe per guest GL thread. The stock
   emulator serves that pipe from `libandroid-emu-shared` (`EmuglPipe`), not from the renderer

@@ -719,7 +719,11 @@ impl PostTicker {
         });
         let t = ticker.clone();
         let pace = Pace { interval, tail, probe };
-        let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || t.run(&*sink, width, height, &pace));
+        let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || {
+            // It decides when a post is noticed: its wakeups are the frame's first hop.
+            emu_hvf::host::set_qos(emu_hvf::host::Qos::UserInteractive);
+            t.run(&*sink, width, height, &pace)
+        });
         match spawned {
             Ok(h) => *ticker.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(h),
             Err(e) => eprintln!("emu: post-ticker: {e}; host frames won't update"),

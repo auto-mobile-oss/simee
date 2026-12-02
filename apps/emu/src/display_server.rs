@@ -98,11 +98,31 @@ pub fn start(
                 }
                 let Ok(conn) = conn else { continue };
                 let (d, i, s, dir) = (display.clone(), inputs.clone(), stop.clone(), dir.clone());
-                let _ = std::thread::Builder::new().name("display-client".into()).spawn(move || client(conn, d, i, s, dir));
+                let _ = std::thread::Builder::new().name("display-client".into()).spawn(move || {
+                    // Touch and keys go from here to the guest: the class the vCPUs run at.
+                    emu_hvf::host::set_qos(emu_hvf::host::Qos::UserInitiated);
+                    client(conn, d, i, s, dir)
+                });
             }
         })
         .ok()?;
     Some(DisplayServer { path })
+}
+
+/// An experiment, off unless `EMU_FRAME_RT` is set: makes the calling frame thread real-time for
+/// a 60 Hz frame (a 3 ms computation, due within 6 ms of each wakeup). The thread blocks between
+/// frames, which a real-time thread must; whether it helps under host load is
+/// docs/research/frame-path-qos.md "Measurement plan", unmeasured.
+fn frame_thread_realtime() {
+    use emu_hvf::host::{Realtime, set_realtime};
+    if std::env::var_os("EMU_FRAME_RT").is_none() {
+        return;
+    }
+    match Realtime::new(16_666_667, 3_000_000, 6_000_000).and_then(set_realtime) {
+        Ok(true) => eprintln!("emu: display-frames is real-time (EMU_FRAME_RT)"),
+        Ok(false) => eprintln!("emu: EMU_FRAME_RT: real-time threads are macOS only"),
+        Err(e) => eprintln!("emu: EMU_FRAME_RT: {e}"),
+    }
 }
 
 /// What a client asked for.
@@ -214,9 +234,14 @@ fn client(conn: UnixStream, display: Arc<FrameStore>, inputs: Arc<Mutex<Option<e
                 display.wake();
                 if let Some(writer) = writer.take() {
                     let (display, wants, stop, dir) = (display.clone(), wants.clone(), stop.clone(), dir.clone());
-                    let _ = std::thread::Builder::new()
-                        .name("display-frames".into())
-                        .spawn(move || frames(writer, &display, &wants, &stop, &dir));
+                    let _ = std::thread::Builder::new().name("display-frames".into()).spawn(move || {
+                        // The last hop on emu's side of every frame: read back, copied and
+                        // sent in the frame's own interval, so it mustn't queue behind other
+                        // default-class work (docs/research/frame-path-qos.md).
+                        emu_hvf::host::set_qos(emu_hvf::host::Qos::UserInteractive);
+                        frame_thread_realtime();
+                        frames(writer, &display, &wants, &stop, &dir)
+                    });
                 }
             }
             (Input::Shared, _) => wants.shared.store(true, Ordering::Relaxed),
