@@ -52,11 +52,11 @@ impl Op {
             Op::Keep(id, keep) => (if *keep { "keep recording" } else { "unpin recording" }, "recording", json!({"id": id, "keep": keep})),
             Op::Rename(id, label) => ("rename recording", "recording", json!({"id": id, "label": label})),
             Op::Export { id, format, reveal, path } => {
-                let mut p = json!({"id": id, "format": format.id(), "path": path});
+                let mut p = json!({"id": id, "format": format.id(), "path": path, "replace": false});
                 if *reveal && format.has_secrets() {
                     p["reveal"] = json!(true);
                 }
-                ("export recording", "recording_export", p)
+                (EXPORT_LABEL, "recording_export", p)
             }
             Op::Attach { id, path, kind } => ("attach to recording", "recording_attach", json!({"id": id, "path": path, "kind": kind})),
         }
@@ -77,17 +77,48 @@ pub fn kind_ok(kind: &str) -> bool {
     !kind.is_empty() && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// Where an export is written: the file's name on the Desktop under `home`, else the temp
-/// directory; a name an earlier export took gets `-2`, `-3`… so one never replaces another.
+/// Where an export is first tried: the file's name on the Desktop under `home`, else the temp
+/// directory. The API refuses a name that is taken (`replace: false`) and [`call`] tries the next.
 pub fn export_path(home: Option<std::path::PathBuf>, id: &str, format: ExportFormat) -> std::path::PathBuf {
     let dir = home.map(|h| h.join("Desktop")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
-    let name = listing::export_file_name(id, format);
-    let first = dir.join(&name);
-    if !first.exists() {
-        return first;
+    dir.join(listing::export_file_name(id, format))
+}
+
+/// What the status line calls an export.
+pub const EXPORT_LABEL: &str = "export recording";
+
+/// The last `-N` suffix [`call`] tries before giving up.
+pub const MAX_SUFFIX: u32 = 99;
+
+/// `path` with `-n` before its extension: `a/x.har` is `a/x-2.har` for 2.
+pub fn suffixed(path: &str, n: u32) -> String {
+    let name_at = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    match path[name_at..].rfind('.') {
+        Some(dot) => format!("{}-{n}{}", &path[..name_at + dot], &path[name_at + dot..]),
+        None => format!("{path}-{n}"),
     }
-    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
-    (2..).map(|n| dir.join(format!("{stem}-{n}.{ext}"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
+/// Runs `method` through `call`. An export asks not to replace a file (`replace: false`); when the
+/// API says the name is taken it is tried again as `-2`, `-3`… up to [`MAX_SUFFIX`], so an earlier
+/// export is never overwritten, atomically (no look-then-write). The answer's `path` is the file
+/// written. Anything else goes straight through.
+pub fn call(call: &mut dyn FnMut(&Value) -> Result<Value, String>, method: &str, params: &Value) -> Result<Value, String> {
+    if method != "recording_export" || params["replace"] != json!(false) {
+        return call(params);
+    }
+    let first = params["path"].as_str().unwrap_or_default().to_owned();
+    let mut tried = params.clone();
+    for n in 1..=MAX_SUFFIX {
+        if n > 1 {
+            tried["path"] = json!(suffixed(&first, n));
+        }
+        match call(&tried) {
+            Err(e) if e.contains("already exists") => {}
+            other => return other,
+        }
+    }
+    Err(format!("{first} and its -2 to -{MAX_SUFFIX} names are all taken: move or delete some exports"))
 }
 
 fn home() -> Option<std::path::PathBuf> {
@@ -993,7 +1024,8 @@ mod tests {
         press(&mut rt, "recording-export-run");
         let [Action::Debug(DebugAction::Recordings(op))] = &rt.state.actions[..] else { panic!("one export: {:?}", rt.state.actions) };
         let (label, method, params) = op.call();
-        assert_eq!((label, method), ("export recording", "recording_export"));
+        assert_eq!((label, method), (EXPORT_LABEL, "recording_export"));
+        assert_eq!(params["replace"], false);
         assert_eq!(params["format"], "perfetto");
         assert!(params["path"].as_str().is_some_and(|p| p.ends_with("simee-recording-20261201-110000.pftrace")), "{params}");
         assert!(params.get("reveal").is_none(), "no secrets unless asked");
@@ -1113,17 +1145,62 @@ mod tests {
         assert!(info(&rt, "recordings-search").is_some(), "the search stays");
     }
 
+    /// A fake `recording_export` over a set of taken paths: refuses one as the API does.
+    fn exporting(taken: &[&str]) -> (std::cell::RefCell<Vec<String>>, std::cell::RefCell<Vec<String>>) {
+        (std::cell::RefCell::new(taken.iter().map(|s| (*s).to_owned()).collect()), std::cell::RefCell::new(Vec::new()))
+    }
+
+    fn export_to(files: &(std::cell::RefCell<Vec<String>>, std::cell::RefCell<Vec<String>>), path: &str) -> Result<Value, String> {
+        let op = Op::Export { id: "r1".into(), format: ExportFormat::Har, reveal: false, path: path.into() };
+        let (_, method, params) = op.call();
+        call(
+            &mut |p: &Value| {
+                let at = p["path"].as_str().unwrap_or_default().to_owned();
+                files.1.borrow_mut().push(at.clone());
+                assert_eq!(p["replace"], false, "an export never asks to replace");
+                if files.0.borrow().contains(&at) {
+                    return Err(format!("{at} already exists: pick another name, or pass `replace: true`"));
+                }
+                files.0.borrow_mut().push(at.clone());
+                Ok(json!({"path": at}))
+            },
+            method,
+            &params,
+        )
+    }
+
     #[test]
-    fn an_export_never_replaces_an_earlier_one() {
-        let home = std::env::temp_dir().join(format!("simee-export-name-{}", std::process::id()));
-        let desk = home.join("Desktop");
-        std::fs::create_dir_all(&desk).expect("desktop");
-        let at = |h: &std::path::Path| export_path(Some(h.to_owned()), "r1", ExportFormat::Har);
-        assert_eq!(at(&home), desk.join("simee-recording-r1.har"));
-        std::fs::write(desk.join("simee-recording-r1.har"), b"x").expect("first");
-        assert_eq!(at(&home), desk.join("simee-recording-r1-2.har"));
-        std::fs::write(desk.join("simee-recording-r1-2.har"), b"x").expect("second");
-        assert_eq!(at(&home), desk.join("simee-recording-r1-3.har"));
-        std::fs::remove_dir_all(&home).ok();
+    fn two_exports_to_the_same_name_both_succeed_with_different_files() {
+        let files = exporting(&[]);
+        let a = export_to(&files, "/d/simee-recording-r1.har").expect("first");
+        let b = export_to(&files, "/d/simee-recording-r1.har").expect("second");
+        let c = export_to(&files, "/d/simee-recording-r1.har").expect("third");
+        assert_eq!(
+            [&a, &b, &c].map(|v| v["path"].as_str().unwrap_or_default().to_owned()),
+            ["/d/simee-recording-r1.har", "/d/simee-recording-r1-2.har", "/d/simee-recording-r1-3.har"]
+        );
+    }
+
+    #[test]
+    fn the_retry_is_bounded_and_only_for_a_taken_name() {
+        let taken: Vec<String> = std::iter::once("/d/x.har".to_owned()).chain((2..=MAX_SUFFIX).map(|n| suffixed("/d/x.har", n))).collect();
+        let files = exporting(&taken.iter().map(String::as_str).collect::<Vec<_>>());
+        let e = export_to(&files, "/d/x.har").unwrap_err();
+        assert!(e.contains("all taken") && files.1.borrow().len() == MAX_SUFFIX as usize, "{e}");
+        let other = call(
+            &mut |_| Err("recording is still being recorded".into()),
+            "recording_export",
+            &json!({"path": "/d/y.har", "replace": false}),
+        );
+        assert_eq!(other.unwrap_err(), "recording is still being recorded", "other refusals stop at once");
+        let plain = call(&mut |p| Ok(p.clone()), "recording_attach", &json!({"path": "/d/y"}));
+        assert_eq!(plain.expect("through"), json!({"path": "/d/y"}));
+    }
+
+    #[test]
+    fn suffixes_go_before_the_extension_of_the_file_name_only() {
+        assert_eq!(suffixed("/a.b/x.har", 2), "/a.b/x-2.har");
+        assert_eq!(suffixed("/a.b/x", 3), "/a.b/x-3");
+        assert_eq!(suffixed("x.webm", 9), "x-9.webm");
     }
 }

@@ -321,7 +321,7 @@ fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> O
         for (tag, seq, method, params) in rx {
             let device = params["device"].as_str().unwrap_or_default().to_owned();
             let app = params["bundle_id"].as_str().map(str::to_owned);
-            let result = call(&mut session, method, &params);
+            let result = crate::recordings::call(&mut |p| call(&mut session, method, p), method, &params);
             if let Ok(mut r) = results.lock() {
                 r.push((tag, seq, device, app, result));
             }
@@ -1098,7 +1098,11 @@ impl Debug {
                     {
                         self.inspect_refusal = None;
                     }
-                    status = Some(format!("{label}: done"));
+                    // An export says which file it wrote: a taken name got a -N suffix.
+                    status = Some(match value["path"].as_str() {
+                        Some(path) if label == crate::recordings::EXPORT_LABEL => format!("{label}: saved {path}"),
+                        _ => format!("{label}: done"),
+                    });
                 }
             }
         }
