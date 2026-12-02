@@ -12,7 +12,7 @@
 //! A refresh captures only a device that is running: it never boots one, and on a parked
 //! simulator it reads the display's surface as `screenshot` does, leaving it parked (the method is
 //! among `sim_core::park`'s host-answered reads). `shutdown` keeps the last frame first
-//! ([`keep_last`]); `delete` removes an iOS device's file ([`forget`]; an AVD's goes with it).
+//! ([`keep_last`]); `erase` and `delete` remove the file ([`forget`]): it showed what they wipe.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -83,13 +83,26 @@ fn capture(s: &mut Session, t: &Target, long: u32) -> Result<Frame, String> {
     }
 }
 
-/// Writes `frame` to `path` as a PNG: a temporary file beside it, renamed over the old one.
+/// Writes `frame` to `path` as a PNG: a temporary file beside it, renamed over the old one. A
+/// device's screen can hold anything (a password, a one-time code, a chat), so the file is the
+/// user's alone (0600), and a directory made for it is too (0700), as emu's frame rings are.
 pub(crate) fn save(path: &Path, frame: &Frame) -> Result<(), String> {
+    use sim_core::hostfs::{DirBuilderExt as _, OpenOptionsExt as _};
+    use std::io::Write as _;
     let png = sim_core::frame::encode_png(frame)?;
     let dir = path.parent().ok_or_else(|| format!("{}: no directory", path.display()))?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join(format!(".{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("thumbnail"), std::process::id()));
-    std::fs::write(&tmp, &png).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+    // A leftover from a run that died keeps its mode: made afresh, so 0600 applies.
+    let _ = std::fs::remove_file(&tmp);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(&png))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    written.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", path.display())
     })
@@ -161,12 +174,12 @@ pub(crate) fn keep_last(s: &mut Session, p: &Value) {
     }
 }
 
-/// An iOS device's thumbnail file, to remove once it's deleted (an AVD's goes with its directory).
+/// A device's thumbnail file, to remove once it's erased or deleted.
 pub(crate) fn file_of(s: &mut Session, p: &Value) -> Option<PathBuf> {
-    target(s, p).ok().filter(|t| t.platform == Platform::Ios).and_then(|t| t.path)
+    target(s, p).ok().and_then(|t| t.path)
 }
 
-/// Removes a deleted device's thumbnail, if it had one.
+/// Removes an erased or deleted device's thumbnail, if it had one.
 pub(crate) fn forget(path: Option<PathBuf>) {
     if let Some(path) = path {
         let _ = std::fs::remove_file(path);
@@ -198,6 +211,10 @@ mod tests {
         save(&path, &Frame { width: 1, height: 1, rgba: vec![0, 0, 0, 255] }).expect("again");
         let names: Vec<_> = std::fs::read_dir(path.parent().expect("dir")).expect("list").flatten().map(|e| e.file_name()).collect();
         assert_eq!(names, [std::ffi::OsString::from(thumb::FILE)]);
+        // A screen can hold a password: the user's alone, and the directory made for it too.
+        use sim_core::hostfs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).expect("stat").permissions().mode() & 0o777;
+        assert_eq!((mode(&path), mode(path.parent().expect("dir"))), (0o600, 0o700));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -250,7 +267,22 @@ mod tests {
         std::fs::remove_file(&file).expect("remove");
         keep_last(&mut s, &json!({"device": "keep"}));
         assert!(file.is_file(), "kept before the shutdown");
-        assert_eq!(file_of(&mut s, &json!({"device": "keep"})), None, "an AVD's thumbnail goes with its directory");
+        assert_eq!(file_of(&mut s, &json!({"device": "keep"})), Some(file.clone()), "erase and delete remove it");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #1351 review: an erased device's kept frame showed what the erase wiped, so it goes too.
+    #[test]
+    fn erase_removes_the_kept_frame() {
+        let (mut s, root, _android) = android("erase", "wiped");
+        let file = root.join("avd/wiped.avd/simee").join(thumb::FILE);
+        save(&file, &Frame { width: 1, height: 1, rgba: vec![9, 9, 9, 255] }).expect("save");
+        let kept = crate::methods::call(&mut s, "thumbnail", &json!({"device": "wiped"})).expect("kept");
+        assert!(kept["captured_ms"].is_u64(), "{kept}");
+        crate::methods::call(&mut s, "erase", &json!({"device": "wiped"})).expect("erase");
+        assert!(!file.exists(), "removed with the content it showed");
+        let after = crate::methods::call(&mut s, "thumbnail", &json!({"device": "wiped"})).expect("read");
+        assert_eq!(after["label"], "no frame yet");
         let _ = std::fs::remove_dir_all(root);
     }
 

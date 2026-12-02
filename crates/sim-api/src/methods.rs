@@ -2807,8 +2807,8 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
     let deleted = (method == "delete").then(|| resolve(s, p).ok().map(|(_, id)| id)).flatten();
-    // A deleted simulator's thumbnail goes too (an AVD's is in its directory).
-    let thumbnail = if method == "delete" { crate::thumbnail::file_of(s, p) } else { None };
+    // An erased or deleted device's kept frame goes too: it showed what was wiped (#1351).
+    let thumbnail = if matches!(method, "delete" | "erase") { crate::thumbnail::file_of(s, p) } else { None };
     let outcome =
         if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p)) } else { dispatch_method(s, method, p) };
     // Its saved 3D look (case color, environment) goes with it, so a new device of the same id starts plain.

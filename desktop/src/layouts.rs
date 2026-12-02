@@ -271,7 +271,9 @@ pub fn grid(s: &State, t: Theme, clock: Option<f32>, leading: f32, cx: &mut Cx<S
     .child(toggle);
     // The capture worker reads which rows are in view from here (`thumbs::poll`).
     s.thumbs.geometry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).per_row = per_row;
-    let rows = crate::list::order(s).len().div_ceil(per_row);
+    // Worked out once per view build, not once per row the window mounts.
+    let order: std::rc::Rc<[usize]> = crate::list::order(s).into();
+    let rows = order.len().div_ceil(per_row);
     // Only the rows in view (and a little past) are built: a few hundred devices cost what a
     // screenful does, and a tile out of view draws no thumbnail.
     let tiles = col().key("grid-tiles").w_full().px(16.0).pt(4.0).pb(16.0).growth(GrowthSpec::default()).virtual_rows(
@@ -279,7 +281,6 @@ pub fn grid(s: &State, t: Theme, clock: Option<f32>, leading: f32, cx: &mut Cx<S
         ROW_H,
         |_: &State, r| std::borrow::Cow::Owned(format!("grid-row-{r}")),
         move |s: &State, r| {
-            let order = crate::list::order(s);
             let mut cells = row().h(ROW_H).gap(GAP);
             for &i in order.iter().skip(r * per_row).take(per_row) {
                 cells = cells.child(tile(s, i, t, clock));
