@@ -450,7 +450,7 @@ mod tests {
         let long = ring::shm_name(4_194_304, 99_999_999).expect("fits");
         assert!(long.len() <= ring::SHM_NAME_MAX, "{long}");
         assert_eq!(ring::shm_name(4_194_304, u64::MAX), None, "20-digit counts don't fit");
-        // File paths and look-alikes are not shm names.
+        // File paths and similar names are not shm names.
         for other in ["/tmp/frames-1-0.ring", "/simee-1-0/x", "/simee-x-0", "/simee-1-", "/simee--1", "simee-1-0", "/simee-1-0-2"] {
             assert_eq!(ring::parse_shm_name(other), None, "{other}");
         }
