@@ -627,8 +627,13 @@ impl Ring {
             .truncate(true)
             .mode(0o600)
             .open(&mark)
-            .and_then(|_| Ring::fill_zero(&file, layout.file_len()))
-            .and_then(|()| SharedMap::new(&file, layout.file_len() as usize));
+            // Sized and mapped, then touched through the mapping: macOS can't `pwrite` a shared
+            // memory object, only map it. Touching makes its pages resident before the first frame.
+            .and_then(|_| SharedMap::new(&file, layout.file_len() as usize))
+            .map(|mut map| {
+                map.as_mut_slice().fill(0);
+                map
+            });
         match made {
             Ok(mut map) => {
                 map.as_mut_slice()[..ring::FILE_HEADER_LEN].copy_from_slice(&layout.encode());
