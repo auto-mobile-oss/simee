@@ -801,8 +801,8 @@ impl PostTicker {
         let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || {
             // It decides when a post is noticed: its wakeups are the frame's first hop, and
             // macOS's default timer leeway (a quarter of a wait, up to 5 ms) would push a sleep
-            // past the next frame's post (#1619). Class and tier before `run`, which sets neither:
-            // a tier set after the class would drop it (`set_frame_thread`).
+            // past the next frame's post (#1619). The class, and with it latency tier 0, before
+            // `run`, which sets neither (`set_frame_thread`).
             emu_hvf::host::set_frame_thread();
             t.run(&*sink, width, height, &pace)
         });
