@@ -1,5 +1,6 @@
-//! The sidebar's Performance pane (#670): the device's recorded metrics as charts, the spans where
-//! a budget rule was breached marked on them, and one pass/fail line from `perf_check`.
+//! The sidebar's Performance pane (#670, #664): the device's recorded metrics as charts over a
+//! [`Range`], the spans where a budget rule was breached marked on them, every perf record in the
+//! range as a marker that opens it, and one pass/fail line from `perf_check`.
 //!
 //! - **The budget** is [`crate::settings::Settings::perf_budget`] (a `.toml` or `.json` file in
 //!   `perf_check`'s format, docs/api.md "Budgets and regression checks"), else
@@ -9,10 +10,18 @@
 //!   the platform can't evaluate says why. The pane asks with `fail_on: "never"` and applies the
 //!   error rule itself, so a pane left open on a failing device doesn't write a `budget_breach`
 //!   record every second; an explicit check (`simee perf check`, MCP) still records one.
-//! - **The markers** are the budget's rules slid along the charts' last [`SPAN_S`] seconds in
-//!   [`STEP_MS`] steps (`sim_core::perf::live::Head::breaches`, the verdicts `perf_check` gives),
-//!   shaded on the chart of the rule's metric; `budget_breach` records an explicit check kept are
-//!   ticks on the time axis.
+//! - **The range** is 1 m, 15 m (the default), 1 h or 24 h ([`Range`]). Up to 15 minutes the
+//!   charts are the raw 1 s samples; past it they are the store's 10 s or 1 min points, so a day
+//!   is 1,440 points a metric, not 86,400.
+//! - **The bands** are the budget's rules slid along raw samples in [`STEP_MS`] steps
+//!   (`sim_core::perf::live::Head::breaches`, the verdicts `perf_check` gives), shaded on the chart
+//!   of the rule's metric. A rule judges 1 s samples, so past 15 minutes the scan reads the raw
+//!   last [`SCAN_S`] seconds beside the chart's points: the bands cover the last 15 minutes of an
+//!   hour or a day.
+//! - **The records** are every record `perf_series` returns for the range (traces, heap dumps,
+//!   hangs, audits, budget breaches…): a marker each at its span `[t0, t1]` in a lane under the
+//!   charts, which opens the record in its tool (`perf_record_open`, as the recordings timeline
+//!   does). `budget_breach` records are also ticks on the charts of the rules they breached.
 //!
 //! Cost: the pane asks at most once every [`INTERVAL`], one request at a time, and only while it
 //! is on screen ([`crate::sidebar::loading`]: the selected pane, the sidebar open, the window
@@ -45,8 +54,8 @@ pub const INTERVAL: f64 = 1.0;
 /// The window `perf_check` judges for the line, and each step of the breach scan judges.
 pub const WINDOW_S: i64 = 60;
 
-/// What the charts show: the last five minutes.
-pub const SPAN_S: i64 = 300;
+/// How much raw history the breach scan reads past 15 minutes: the in-memory head's span.
+pub const SCAN_S: i64 = 900;
 
 /// How far the breach scan's window moves each step.
 pub const STEP_MS: i64 = 1000;
@@ -57,6 +66,80 @@ pub const DEFAULT_BUDGET: &str =
 
 /// A chart's height, in points.
 const CHART_H: f32 = 56.0;
+
+/// The records lane's height, and the narrowest a marker is drawn (an instant, or a short span on
+/// a day's axis), in points.
+const LANE_H: f32 = 16.0;
+const MARK_W: f32 = 6.0;
+
+// ----- the range --------------------------------------------------------------------------------
+
+/// What the charts span: a dashboard's quick ranges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Range {
+    M1,
+    #[default]
+    M15,
+    H1,
+    H24,
+}
+
+impl Range {
+    pub const ALL: [Range; 4] = [Range::M1, Range::M15, Range::H1, Range::H24];
+    pub const DEFAULT: Range = Range::M15;
+
+    pub const fn secs(self) -> i64 {
+        match self {
+            Range::M1 => 60,
+            Range::M15 => 900,
+            Range::H1 => 3600,
+            Range::H24 => 86_400,
+        }
+    }
+
+    /// The step the charts ask for: raw up to 15 minutes, then the 10 s and 1 min tiers.
+    pub const fn step_s(self) -> i64 {
+        match self {
+            Range::M1 | Range::M15 => 1,
+            Range::H1 => 10,
+            Range::H24 => 60,
+        }
+    }
+
+    /// Whether the charts are raw samples, so the breach scan reads them too.
+    pub const fn raw(self) -> bool {
+        self.step_s() == 1
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Range::M1 => "1 m",
+            Range::M15 => "15 m",
+            Range::H1 => "1 h",
+            Range::H24 => "24 h",
+        }
+    }
+
+    /// Its key's suffix: `perf-range:15m`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Range::M1 => "1m",
+            Range::M15 => "15m",
+            Range::H1 => "1h",
+            Range::H24 => "24h",
+        }
+    }
+
+    /// As a sentence ends: `the last 15 minutes`.
+    pub fn words(self) -> &'static str {
+        match self {
+            Range::M1 => "the last minute",
+            Range::M15 => "the last 15 minutes",
+            Range::H1 => "the last hour",
+            Range::H24 => "the last 24 hours",
+        }
+    }
+}
 
 // ----- the snapshot -----------------------------------------------------------------------------
 
@@ -101,8 +184,23 @@ pub struct Mark {
     pub help: String,
 }
 
-/// One metric's chart, as geometry in a unit square: x from the left edge (0, [`SPAN_S`] ago) to
-/// the right (1, now), y from the bottom (0, `lo`) to the top (1, `hi`).
+/// A perf record in the range, as a marker on the records lane: its span in the charts' 0-1 time
+/// axis, clipped to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Marker {
+    pub id: String,
+    /// One of `sim_core::perf::record::KINDS`.
+    pub kind: String,
+    pub x0: f32,
+    pub x1: f32,
+    /// What it is and when: `Trace, 4m 00s to 3m 00s ago`.
+    pub label: String,
+    /// Its id, app, tool and summary, and how to open it.
+    pub help: String,
+}
+
+/// One metric's chart, as geometry in a unit square: x from the left edge (0, the range's start)
+/// to the right (1, now), y from the bottom (0, `lo`) to the top (1, `hi`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chart {
     pub metric: String,
@@ -124,9 +222,14 @@ pub struct Snapshot {
     pub device: String,
     /// The budget's source, as the pane names it.
     pub budget: String,
+    /// The range the charts span.
+    pub range: Range,
     pub line: Line,
     pub charts: Vec<Chart>,
-    /// Why there are no charts: the series couldn't be read.
+    /// Every record in the range, in time order.
+    pub markers: Vec<Marker>,
+    /// Why there are no charts (the series couldn't be read), or no breach bands on them (the
+    /// raw samples a longer range scans couldn't be).
     pub series_error: Option<String>,
 }
 
@@ -193,10 +296,56 @@ pub fn line(check: &Result<Value, String>) -> Line {
     Line { verdict, text, help }
 }
 
-/// How long ago `ms` before now is, as the pane says it: `45s`, `3m 20s`.
+/// How long ago `ms` before now is, as the pane says it: `45s`, `3m 20s`, `1h 02m`.
 fn ago(ms: i64) -> String {
     let s = (ms.max(0) + 500) / 1000;
-    if s < 60 { format!("{s}s") } else { format!("{}m {:02}s", s / 60, s % 60) }
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// A record kind as the pane names it.
+fn kind_name(kind: &str) -> &str {
+    match kind {
+        "trace" => "Trace",
+        "hprof" => "Heap dump",
+        "memgraph" => "Memory graph",
+        "mem_report" => "Memory report",
+        "long_frames" => "Long frames",
+        "hang" => "Hang",
+        "app_death" => "App death",
+        "audit" => "Audit",
+        "budget_breach" => "Budget breach",
+        "ui_updates" => "UI updates",
+        other => other,
+    }
+}
+
+/// A record from `perf_series`' `records` as a marker on an axis from `from` to `to` (Unix ms);
+/// `None` for one with no id or span, or wholly outside the axis.
+fn marker(r: &Value, from: i64, to: i64) -> Option<Marker> {
+    let (id, kind, t0) = (r["id"].as_str()?, r["kind"].as_str()?, r["t0"].as_i64()?);
+    let t1 = r["t1"].as_i64().unwrap_or(t0).max(t0);
+    if t1 < from || t0 > to {
+        return None;
+    }
+    let x = |t: i64| ((t - from) as f64 / (to - from).max(1) as f64).clamp(0.0, 1.0) as f32;
+    let when = if t1 == t0 { format!("{} ago", ago(to - t0)) } else { format!("{} to {} ago", ago(to - t0), ago(to - t1)) };
+    let mut help = format!("{} {id}", kind_name(kind));
+    for (key, word) in [("app", ""), ("tool", "by "), ("open_with", "opens in ")] {
+        if let Some(v) = r[key].as_str() {
+            help.push_str(&format!(" · {word}{v}"));
+        }
+    }
+    help.push_str(&format!("\n{when}"));
+    let breached: Vec<&str> = r["summary"]["breached"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !breached.is_empty() {
+        help.push_str(&format!("\nBreached {}", breached.join(", ")));
+    }
+    help.push_str("\nClick to open it (perf_record_open)");
+    Some(Marker { id: id.to_owned(), kind: kind.to_owned(), x0: x(t0), x1: x(t1), label: format!("{}, {when}", kind_name(kind)), help })
 }
 
 /// Whether a rule's limit is in its metric's own unit, so it can be drawn on the chart.
@@ -207,52 +356,86 @@ fn drawn_limit(r: &Rule) -> Option<f64> {
     }
 }
 
+/// What the worker's calls answered: `perf_check`, `perf_series` for the charts, and, for a range
+/// past 15 minutes, `perf_series` over the raw last [`SCAN_S`] seconds for the breach scan.
+#[derive(Clone, Debug)]
+pub struct Answers {
+    pub check: Result<Value, String>,
+    pub series: Result<Value, String>,
+    /// `None`: the charts are raw, and the scan reads them.
+    pub scan: Option<Result<Value, String>>,
+}
+
+impl Answers {
+    pub fn new(check: Result<Value, String>, series: Result<Value, String>) -> Answers {
+        Answers { check, series, scan: None }
+    }
+}
+
+/// A series' finite `(t, mean)` points for `metric` from a `perf_series` answer.
+fn points(series: &Value, metric: &str) -> Vec<(i64, f64)> {
+    let listed: &[Value] = series["series"].as_array().map_or(&[], Vec::as_slice);
+    listed
+        .iter()
+        .find(|s| s["metric"] == metric)
+        .and_then(|s| s["points"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["t"].as_i64()?, p["mean"].as_f64()?)))
+        .filter(|(_, v)| v.is_finite())
+        .collect()
+}
+
 impl Snapshot {
     /// A snapshot that says why the pane can't check.
     fn failed(device: &str, budget: String, why: String) -> Snapshot {
         Snapshot {
             device: device.to_owned(),
             budget,
+            range: Range::DEFAULT,
             line: Line { verdict: Verdict::Error, text: format!("Can't check: {why}"), help: why },
             charts: Vec::new(),
+            markers: Vec::new(),
             series_error: None,
         }
     }
 
-    /// The pane's snapshot from a `perf_check` answer and a `perf_series` answer (over the last
-    /// [`SPAN_S`] seconds, step 1 s) for `rules` on a `platform` device, at `now` (Unix ms).
-    pub fn build(
-        device: &str,
-        budget: String,
-        rules: &[Rule],
-        platform: Platform,
-        check: &Result<Value, String>,
-        series: &Result<Value, String>,
-        now: i64,
-    ) -> Snapshot {
-        let line = line(check);
-        let (series, series_error) = match series {
+    /// The pane's snapshot over `range` from the worker's `answers` for `rules` on a `platform`
+    /// device, at `now` (Unix ms).
+    pub fn build(device: &str, budget: String, rules: &[Rule], platform: Platform, range: Range, answers: &Answers, now: i64) -> Snapshot {
+        let line = line(&answers.check);
+        let (series, mut series_error) = match &answers.series {
             Ok(v) => (v, None),
             Err(e) => (&Value::Null, Some(e.clone())),
         };
+        let span_ms = range.secs() * 1000;
         let to = series["to"].as_i64().unwrap_or(now);
-        let from = to - SPAN_S * 1000;
-        let x = |t: i64| ((t - from) as f64 / (SPAN_S * 1000) as f64).clamp(0.0, 1.0) as f32;
-        // The head the breach scan slides along: the samples the charts show, plus a window before
-        // them so the first step judges a full one.
-        let mut head = Head::new((SPAN_S + WINDOW_S) * 1000);
-        let listed: &[Value] = series["series"].as_array().map_or(&[], Vec::as_slice);
-        let mut charts = Vec::new();
-        for metric in chart_metrics(rules) {
-            let s = listed.iter().find(|s| s["metric"] == metric.as_str());
-            let pts: Vec<(i64, f64)> = s
-                .and_then(|s| s["points"].as_array())
+        let from = to - span_ms;
+        let x = |t: i64| ((t - from) as f64 / span_ms as f64).clamp(0.0, 1.0) as f32;
+        // The raw samples the breach scan slides along: the charts' own when they are raw, else
+        // the scan's answer; with a window before them so the first step judges a full one.
+        let scan = match &answers.scan {
+            None => Some(series),
+            Some(Ok(v)) => Some(v),
+            Some(Err(e)) => {
+                series_error.get_or_insert_with(|| format!("the raw last {} min, so no breaches are marked: {e}", SCAN_S / 60));
+                None
+            }
+        };
+        let mut head = Head::new((range.secs().min(SCAN_S) + WINDOW_S) * 1000);
+        let s_unit = |metric: &str| {
+            series["series"]
+                .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|p| Some((p["t"].as_i64()?, p["mean"].as_f64()?)))
-                .filter(|(_, v)| v.is_finite())
-                .collect();
-            for &(t, v) in &pts {
+                .find(|s| s["metric"] == metric)
+                .and_then(|s| s["unit"].as_str())
+                .map(str::to_owned)
+        };
+        let mut charts = Vec::new();
+        for metric in chart_metrics(rules) {
+            let pts = points(series, &metric);
+            for (t, v) in scan.map(|v| points(v, &metric)).unwrap_or_default() {
                 head.push(&metric, t, v);
             }
             let limits: Vec<(f64, Severity)> =
@@ -263,7 +446,7 @@ impl Snapshot {
             let hi = if max.is_finite() { (max * 1.1).max(lo + 1.0) } else { lo + 1.0 };
             let y = |v: f64| ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
             charts.push(Chart {
-                unit: s.and_then(|s| s["unit"].as_str()).map(str::to_owned),
+                unit: s_unit(&metric),
                 last: pts.last().map(|&(_, v)| v),
                 lo,
                 hi,
@@ -293,7 +476,9 @@ impl Snapshot {
                 c.records.push(Mark { x: x(t1), id: id.to_owned(), help: help.clone() });
             }
         }
-        Snapshot { device: device.to_owned(), budget, line, charts, series_error }
+        let mut markers: Vec<Marker> = series["records"].as_array().into_iter().flatten().filter_map(|r| marker(r, from, to)).collect();
+        markers.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.x1.total_cmp(&b.x1)));
+        Snapshot { device: device.to_owned(), budget, range, line, charts, markers, series_error }
     }
 }
 
@@ -306,6 +491,7 @@ pub struct Job {
     pub platform: Platform,
     pub form_factor: Option<FormFactor>,
     pub budget: Option<PathBuf>,
+    pub range: Range,
 }
 
 /// The API, as the pane calls it (a stand-in in tests).
@@ -344,12 +530,17 @@ pub fn run(call: Call, session: &mut Session, job: &Job, now: i64) -> Snapshot {
         p["form_factor"] = json!(f.as_str());
     }
     let check = call(session, "perf_check", &p);
-    let series = call(
-        session,
-        "perf_series",
-        &json!({"device": job.device, "metrics": chart_metrics(&rules), "last_s": SPAN_S + WINDOW_S, "step_s": 1}),
-    );
-    Snapshot::build(&job.device, name, &rules, job.platform, &check, &series, now)
+    let (metrics, range) = (chart_metrics(&rules), job.range);
+    let ask = |session: &mut Session, last_s: i64, step_s: i64| {
+        call(session, "perf_series", &json!({"device": job.device, "metrics": metrics, "last_s": last_s, "step_s": step_s}))
+    };
+    let answers = if range.raw() {
+        Answers::new(check, ask(session, range.secs() + WINDOW_S, 1))
+    } else {
+        let series = ask(session, range.secs(), range.step_s());
+        Answers { check, series, scan: Some(ask(session, SCAN_S + WINDOW_S, 1)) }
+    };
+    Snapshot::build(&job.device, name, &rules, job.platform, range, &answers, now)
 }
 
 fn now_ms() -> i64 {
@@ -420,6 +611,8 @@ pub struct Want<'a> {
 /// The pane's state: the last snapshot and its line to the API.
 pub struct Perf {
     pub snapshot: Option<Snapshot>,
+    /// What the charts span; the next check asks for it.
+    pub range: Range,
     /// Counts the snapshots that changed what the pane shows: the charts' memo version.
     pub generation: u64,
     /// The device the check out (or the last one) is for.
@@ -441,7 +634,17 @@ impl Default for Perf {
 
 impl Perf {
     pub fn with_call(call: Call) -> Perf {
-        Perf { snapshot: None, generation: 0, asked_for: None, pacer: Pacer::default(), call, waker: None, worker: None, sent: 0 }
+        Perf {
+            snapshot: None,
+            range: Range::DEFAULT,
+            generation: 0,
+            asked_for: None,
+            pacer: Pacer::default(),
+            call,
+            waker: None,
+            worker: None,
+            sent: 0,
+        }
     }
 
     /// Lets the pane reach the API; its thread starts at the first check, so a pane never shown
@@ -450,10 +653,23 @@ impl Perf {
         self.waker = Some(waker);
     }
 
-    /// Takes a snapshot in (on the UI thread): kept only if it is for the device the pane shows.
-    /// Returns whether what the pane shows changed.
+    /// Shows `range`: its charts start empty and are asked for at the next poll. Returns whether
+    /// it changed.
+    pub fn set_range(&mut self, range: Range) -> bool {
+        if self.range == range {
+            return false;
+        }
+        self.range = range;
+        self.snapshot = None;
+        self.generation += 1;
+        self.pacer = Pacer { in_flight: self.pacer.in_flight, asked: None };
+        true
+    }
+
+    /// Takes a snapshot in (on the UI thread): kept only if it is for the device and range the
+    /// pane shows. Returns whether what the pane shows changed.
     pub fn apply(&mut self, snap: Snapshot) -> bool {
-        if self.asked_for.as_deref() != Some(snap.device.as_str()) || self.snapshot.as_ref() == Some(&snap) {
+        if self.asked_for.as_deref() != Some(snap.device.as_str()) || snap.range != self.range || self.snapshot.as_ref() == Some(&snap) {
             return false;
         }
         self.snapshot = Some(snap);
@@ -484,6 +700,7 @@ impl Perf {
                 platform: want.platform,
                 form_factor: want.form_factor,
                 budget: want.budget.map(Path::to_path_buf),
+                range: self.range,
             };
             if self.send(job) {
                 self.pacer.ask(now);
@@ -570,9 +787,77 @@ fn with_unit(v: f64, unit: Option<&str>) -> String {
     }
 }
 
-/// One chart, `w` points wide: the breach bands under the line, the limits as thin lines, the
-/// series, and the records' ticks; each band named under it.
-fn chart(c: &Chart, w: f32, t: Theme) -> El {
+/// A record kind's marker color: captures, then problems, then checks.
+fn kind_color(kind: &str) -> Color {
+    match kind {
+        "budget_breach" => severity_color(Severity::Error),
+        "long_frames" | "hang" | "app_death" => severity_color(Severity::Warning),
+        "audit" => tok::accent(4, true),
+        _ => tok::accent(1, true),
+    }
+}
+
+/// The range chips in the pane's header, the shown one filled.
+fn range_chips(shown: Range, t: Theme) -> Vec<El> {
+    Range::ALL
+        .iter()
+        .map(|&r| {
+            let on = r == shown;
+            row()
+                .key(format!("perf-range:{}", r.id()))
+                .role("button")
+                .label(format!("Show {}", r.words()))
+                .help(if on { format!("The charts show {}", r.words()) } else { format!("Show {}", r.words()) })
+                .h(22.0)
+                .px(6.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if on { tok::accent(0, true) } else { t.control_off })
+                .hover(t.hover)
+                .on_press(move |s: &mut State| {
+                    s.perf.set_range(r);
+                })
+                .child(text(r.label().to_owned()).font(type_::LABEL).color(t.text))
+        })
+        .collect()
+}
+
+/// The records lane under the charts, `w` points wide on their time axis: a marker per record at
+/// its span, each opening its record.
+fn records_lane(markers: &[Marker], range: Range, w: f32, t: Theme) -> El {
+    let heading = match markers.len() {
+        0 => format!("No perf records in {}", range.words()),
+        1 => format!("1 perf record in {}", range.words()),
+        n => format!("{n} perf records in {}", range.words()),
+    };
+    let mut lane = el().key("perf-markers").role("group").label(heading.clone()).size(w, LANE_H).radius(radius::SM).fill(t.hover);
+    for m in markers {
+        let mw = ((m.x1 - m.x0) * w).max(MARK_W);
+        let left = (m.x0 * w).min(w - mw).max(0.0);
+        let id = m.id.clone();
+        lane = lane.child(
+            el().key(format!("perf-marker:{}", m.id))
+                .role("button")
+                .label(m.label.clone())
+                .help(m.help.clone())
+                .absolute(left, 2.0)
+                .size(mw, LANE_H - 4.0)
+                .radius(radius::SM)
+                .fill(kind_color(&m.kind))
+                .on_press(move |s: &mut State| crate::timeline::open_record(s, &id)),
+        );
+    }
+    col()
+        .key("perf-records")
+        .w_full()
+        .gap(4.0)
+        .child(text(heading).key("perf-records-heading").font(type_::LABEL).color(t.text_secondary))
+        .child(lane)
+}
+
+/// One chart over `range`, `w` points wide: the breach bands under the line, the limits as thin
+/// lines, the series, and the breach records' ticks; each band named under it.
+fn chart(c: &Chart, range: Range, w: f32, t: Theme) -> El {
     let h = CHART_H;
     let px = |[x, y]: [f32; 2]| [x * w, 1.0 + (h - 2.0) * (1.0 - y)];
     let mut shape = Shape::new().view_box(w, h);
@@ -597,9 +882,12 @@ fn chart(c: &Chart, w: f32, t: Theme) -> El {
     }
     let heading = match c.last {
         Some(v) => format!("{} · {}", c.metric, with_unit(v, c.unit.as_deref())),
-        None => format!("{} · no samples in the last {} min", c.metric, SPAN_S / 60),
+        None => format!("{} · no samples in {}", c.metric, range.words()),
     };
-    let mut help = format!("{}: {} to {} over the last {} min", c.metric, fmt_num(c.lo), fmt_num(c.hi), SPAN_S / 60);
+    let mut help = format!("{}: {} to {} over {}", c.metric, fmt_num(c.lo), fmt_num(c.hi), range.words());
+    if !range.raw() {
+        help.push_str(&format!("\n{} s points; breaches scanned over the last {} min", range.step_s(), SCAN_S / 60));
+    }
     for b in &c.bands {
         help.push_str(&format!("\nBreached {}: {}", b.when, b.rule));
     }
@@ -615,7 +903,7 @@ fn chart(c: &Chart, w: f32, t: Theme) -> El {
             canvas(shape)
                 .key(format!("perf-plot:{}", c.metric))
                 .role("img")
-                .label(format!("{} over the last {} minutes", c.metric, SPAN_S / 60))
+                .label(format!("{} over {}", c.metric, range.words()))
                 .help(help)
                 .size(w, h)
                 .radius(radius::SM)
@@ -642,7 +930,9 @@ pub fn body(s: &State, t: Theme) -> El {
     if let Some(why) = crate::sidebar::why_empty(s, PaneId::Performance) {
         return crate::sidebar::no_device(PaneId::Performance, &why, t);
     }
-    let mut c = col().key("panel-performance").w_full().gap(8.0).child(crate::sidebar::header(PaneId::Performance, Vec::new(), t));
+    let range = s.perf.range;
+    let mut c =
+        col().key("panel-performance").w_full().gap(8.0).child(crate::sidebar::header(PaneId::Performance, range_chips(range, t), t));
     let Some(snap) = s.perf.snapshot.as_ref() else {
         return c.child(
             text("Reading the device's recorded performance…".to_owned())
@@ -653,7 +943,7 @@ pub fn body(s: &State, t: Theme) -> El {
         );
     };
     c = c.child(verdict_line(&snap.line, t)).child(
-        text(format!("{} · the last {WINDOW_S} s judged, {} min shown", snap.budget, SPAN_S / 60))
+        text(format!("{} · the last {WINDOW_S} s judged, {} shown", snap.budget, range.words()))
             .key("perf-budget")
             .font(type_::LABEL)
             .color(t.text_secondary)
@@ -665,17 +955,19 @@ pub fn body(s: &State, t: Theme) -> El {
     let w = crate::sidebar::pane_width(s).floor().max(40.0);
     let (generation, dark) = (s.perf.generation, s.dark);
     for chart_data in &snap.charts {
-        c = c.child(memo(format!("perf-chart:{}", chart_data.metric), (generation, w.to_bits(), dark), || chart(chart_data, w, t)));
+        c = c.child(memo(format!("perf-chart:{}", chart_data.metric), (generation, w.to_bits(), dark), || {
+            chart(chart_data, snap.range, w, t)
+        }));
     }
-    c
+    c.child(memo("perf-records", (generation, w.to_bits(), dark), || records_lane(&snap.markers, snap.range, w, t)))
 }
 
 // ----- scenes -----------------------------------------------------------------------------------
 
-/// A fixture minute: frames at 60 fps, then a stretch of `slow` seconds at 40 fps ending
+/// A fixture span of the default range: frames at 60 fps, then a stretch of `slow` seconds at 40 fps ending
 /// `quiet` seconds before now, with long frames in it; CPU steady at 35%.
 fn fixture(now: i64, slow: i64, quiet: i64) -> Value {
-    let from = now - SPAN_S * 1000;
+    let from = now - Range::DEFAULT.secs() * 1000;
     let slow_to = now - quiet * 1000;
     let slow_from = slow_to - slow * 1000;
     let mut fps = Vec::new();
@@ -699,10 +991,14 @@ fn fixture(now: i64, slow: i64, quiet: i64) -> Value {
 }
 
 /// The scene's snapshot: the fixture held to the default budget by the same code the worker runs,
-/// with the check's answer as `perf_check` gives it for that window.
-fn scene_snapshot(device: &str, breach: bool) -> Snapshot {
+/// with the check's answer as `perf_check` gives it for that window, and with `records` a record
+/// of every kind.
+fn scene_snapshot(device: &str, breach: bool, records: bool) -> Snapshot {
     let now = 1_796_000_000_000;
-    let series = fixture(now, if breach { 120 } else { 0 }, 0);
+    let mut series = fixture(now, if breach { 120 } else { 0 }, 0);
+    if records {
+        series["records"] = records_fixture(now, Range::DEFAULT.secs());
+    }
     let rules = Document::parse(DEFAULT_BUDGET).and_then(|d| d.rules_for(None, None)).unwrap_or_default();
     let check = if breach {
         json!({"verdict": "pass", "results": [
@@ -717,24 +1013,54 @@ fn scene_snapshot(device: &str, breach: bool) -> Snapshot {
             {"rule": "cpu.pct mean <= 80 warning", "verdict": "pass", "value": 35.0, "limit": 80.0},
         ], "notes": []})
     };
-    Snapshot::build(device, budget_name(None), &rules, Platform::Ios, &Ok(check), &Ok(series), now)
+    Snapshot::build(device, budget_name(None), &rules, Platform::Ios, Range::DEFAULT, &Answers::new(Ok(check), Ok(series)), now)
+}
+
+/// When the records fixture's record of `kind` starts: the kinds spread along the last `span_s`
+/// seconds in `KINDS`' order.
+fn records_t0(now: i64, span_s: i64, kind: &str) -> i64 {
+    let kinds = sim_core::perf::record::KINDS;
+    let i = kinds.iter().position(|k| *k == kind).unwrap_or(0) as i64;
+    now - span_s * 1000 + (i * 2 + 1) * span_s * 1000 / (kinds.len() as i64 * 2 + 1)
+}
+
+/// A record of every kind the store keeps, as `perf_series` lists them, spread along the last
+/// `span_s` seconds; the captures and the breach last a while, the events are instants.
+fn records_fixture(now: i64, span_s: i64) -> Value {
+    let records: Vec<Value> = sim_core::perf::record::KINDS
+        .iter()
+        .map(|&kind| {
+            let t0 = records_t0(now, span_s, kind);
+            let t1 = if matches!(kind, "hang" | "app_death") { t0 } else { t0 + span_s * 1000 / 40 };
+            let mut r = json!({"id": format!("{kind}-{t0}-a1b2c3"), "kind": kind, "device": "fixture", "app": "com.example.shop",
+                "t0": t0, "t1": t1, "tool": "simee", "summary": {}});
+            if kind == "trace" {
+                r["open_with"] = json!("perfetto");
+            }
+            if kind == "budget_breach" {
+                r["summary"] = json!({"breached": ["frames.fps p50 >= 55 error"]});
+            }
+            r
+        })
+        .collect();
+    json!(records)
 }
 
 /// Puts a scene's snapshot in the pane, for the device the scene selects: the `pane-performance`
 /// scenes' demo (a breach).
 pub fn demo(s: &mut State) {
-    put(s, true);
+    put(s, true, false);
 }
 
-fn put(s: &mut State, breach: bool) {
+fn put(s: &mut State, breach: bool, records: bool) {
     let device = s.selected.clone().unwrap_or_default();
     s.perf.asked_for = Some(device.clone());
-    s.perf.apply(scene_snapshot(&device, breach));
+    s.perf.apply(scene_snapshot(&device, breach, records));
 }
 
 fn show(s: &mut State, breach: bool) {
     crate::sidebar::scene(s, PaneId::Performance, false, true);
-    put(s, breach);
+    put(s, breach, false);
 }
 
 /// `perf-breach`: the Performance pane failing its budget, the last two minutes at 40 fps marked on the
@@ -746,6 +1072,13 @@ pub fn breach_scene(s: &mut State) {
 /// `perf-pass`: the same device passing every rule, no markers.
 pub fn pass_scene(s: &mut State) {
     show(s, false);
+}
+
+/// `perf-records`: the breaching device with a record of every kind in the range, each a marker
+/// on the records lane under the charts.
+pub fn records_scene(s: &mut State) {
+    crate::sidebar::scene(s, PaneId::Performance, false, true);
+    put(s, true, true);
 }
 
 #[cfg(test)]

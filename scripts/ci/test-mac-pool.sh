@@ -352,6 +352,16 @@ action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"
 
+# --- jq 1.6 ---
+# jq 1.6 (Ubuntu 22.04's) rejects a variable named after one of its keywords (`$label`), so a
+# filter that binds one never compiles there, whatever jq runs this test.
+jq16_keywords='__loc__|and|as|catch|def|elif|else|end|foreach|if|import|include|label|module|or|reduce|then|try'
+keyword_vars=$(cd "$root" && grep -nE -- "--(arg|argjson|slurpfile|rawfile) +($jq16_keywords)\b|\bas +\\\$($jq16_keywords)\b" \
+  scripts/ci/*.sh | grep -v '^scripts/ci/test-mac-pool.sh:')
+# shellcheck disable=SC2016 # the jq variables are named literally
+[ -z "$keyword_vars" ] || printf 'jq 1.6 keyword as a variable name; rename it (for example --arg want "$label" and $want):\n%s\n' "$keyword_vars"
+check "jq filters name no variable after a jq 1.6 keyword" "$(is test -z "$keyword_vars")"
+
 if [ "$fails" -gt 0 ]; then
   echo "test-mac-pool: $fails failure(s)"
   exit 1

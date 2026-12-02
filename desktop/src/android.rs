@@ -111,6 +111,9 @@ impl Screen {
         std::thread::Builder::new()
             .name("simee-android-frames".into())
             .spawn(move || {
+                // Frames are drawn as fast as this thread reads them: not behind a compile's
+                // default-class threads (unverified on the desktop: not measured).
+                sim_android::display::prioritize_frame_thread();
                 // Only the newest announced frame (the window shows nothing older). Hidden, the
                 // thread keeps reading: emu sends nothing after `hello 0` but the frames already
                 // on its way (one sent before it read the line, one in flight), so it reads those

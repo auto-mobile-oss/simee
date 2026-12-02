@@ -1946,6 +1946,53 @@ mod events_hook {
         assert_eq!(rows[0]["args"]["x"], 2);
     }
 
+    #[cfg(unix)]
+    /// The owner goes away while another process dispatches calls on its device: the calls keep
+    /// returning, nothing panics, the lines sent before are in `events.jsonl` and those after are
+    /// counted as dropped.
+    #[test]
+    fn an_owner_that_goes_away_mid_run_loses_later_lines_as_counted_drops_and_never_stops_a_call() {
+        let a = Rig::new();
+        let b = a.other();
+        let id = id_of(&a.start(json!({})));
+        // Dispatches `tap` from b's registry as its dispatcher does; how long the hook held the call.
+        let tap = |x: u64| {
+            let began = Instant::now();
+            let started = b.begin_call("tap").expect("b sees a's recorder");
+            b.end_call(&mut devices, "tap", &json!({"device": "pixel", "x": x, "y": 1}), started, true);
+            began.elapsed()
+        };
+        for x in 0..3 {
+            tap(x);
+        }
+        wait_until("b's lines to reach a's events", || rows(&a, &id).len() == 3);
+        // a stops answering as a crashed owner would: its lock, `owner.json` and socket go, its take
+        // runs on. b still has a's address cached for a moment and keeps sending to it.
+        assert_eq!(b.feed("pixel", "events", sim_hostclock::mono_ns(), json!({"type": "probe"})), Fed::Queued);
+        wait_until("the probe to reach a's events", || rows(&a, &id).len() == 4);
+        // b's answers are remembered for a moment: asked now, they still name a when it goes.
+        assert!(b.any_recorder() && b.records("pixel"), "b sees a's recorder");
+        drop(a.rec.owned().remove("pixel").expect("a owned pixel"));
+        let feeder = b.feeders.lock().unwrap().get(&("pixel".to_owned(), "events".to_owned())).cloned().expect("b's events feeder");
+        let mark = feeder.mark();
+        for x in 10..13 {
+            assert!(tap(x) < ms(100), "the hook never waits for the owner");
+        }
+        assert_eq!(feeder.mark(), mark + 3, "b still routed the three lines to a");
+        let settled = Instant::now();
+        let lost = feeder.drain(mark + 3, settled + Duration::from_secs(10));
+        assert!(settled.elapsed() < Duration::from_secs(9), "every send ended: none waits on a gone owner");
+        assert_eq!(lost, 3, "the three lines sent after the owner left are counted as dropped");
+        // With no owner left, b's calls still return and feed nothing.
+        std::thread::sleep(OWNER_TTL + ms(50));
+        assert_eq!(b.begin_call("tap"), None, "nobody records the device any more");
+        assert_eq!(b.feed("pixel", "events", sim_hostclock::mono_ns(), json!({})), Fed::NoRecorder);
+        a.rec.stop_all();
+        let rows = rows(&a, &id);
+        let xs: Vec<u64> = rows.iter().filter(|r| r["type"] == "tap").map(|r| r["args"]["x"].as_u64().unwrap()).collect();
+        assert_eq!(xs, [0, 1, 2], "the lines before the owner left are in events.jsonl, and only those");
+    }
+
     #[test]
     fn typed_text_is_redacted_where_events_leave_and_a_direct_input_is_a_desktop_event() {
         let rig = Rig::new();

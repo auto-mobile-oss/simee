@@ -30,7 +30,7 @@ own=()
 case "$kind" in
   emu) (cd "$repo" && cargo build -q --release -p simee-emu) || exit 1
        [ "$(uname -s)" = Darwin ] && codesign -s - -f --entitlements "$repo/scripts/hypervisor.entitlements" "$repo/target/release/emu" 2>/dev/null
-       bin="$repo/target/release/emu"; own=(-verbose) ;;
+       bin="$repo/target/release/emu"; own=(-verbose -profile full) ;;
   stock) bin="$sdk/emulator/emulator" ;;
   *) echo "kind must be emu or stock" >&2; exit 2 ;;
 esac

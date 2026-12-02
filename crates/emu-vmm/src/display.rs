@@ -108,6 +108,36 @@ fn now_ms() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
+/// The whole-frame readers of one frame, as [`FrameStore::read_into`] counts them.
+#[derive(Default)]
+struct WholeReaders {
+    /// The frame and size the count is for.
+    frame: (u64, u32, u32),
+    /// Readers of that frame so far.
+    count: u32,
+    /// Whether a frame had two readers and the one before it was no lone reader's: a reader
+    /// fills the capture and the others copy from it.
+    shared: bool,
+}
+
+impl WholeReaders {
+    /// Counts one more reader of `frame`; whether reads of it now go through the capture.
+    fn arrive(&mut self, frame: (u64, u32, u32)) -> bool {
+        if self.frame != frame {
+            // A frame nobody else read ends sharing: a lone client reads straight into its buffer.
+            if self.count < 2 {
+                self.shared = false;
+            }
+            (self.frame, self.count) = (frame, 0);
+        }
+        self.count += 1;
+        if self.count >= 2 {
+            self.shared = true;
+        }
+        self.shared
+    }
+}
+
 /// Keeps the latest frame (for screenshots and the desktop app) and counts frames.
 pub struct FrameStore {
     inner: Mutex<FrameState>,
@@ -116,6 +146,9 @@ pub struct FrameStore {
     readback: OnceLock<Readback>,
     /// The last frame read back or converted, shared by every reader.
     capture: Mutex<Capture>,
+    /// Who asked [`FrameStore::read_into`] for the latest frame: decides whether a whole-frame
+    /// read goes straight into the caller's buffer or through the shared capture.
+    whole: Mutex<WholeReaders>,
     /// The buffer the next guest-composed frame is read into while the last one stays
     /// readable (double buffering for [`DisplaySink::present_with`]).
     spare: Mutex<Vec<u8>>,
@@ -209,6 +242,7 @@ impl FrameStore {
             posted: Condvar::new(),
             readback: OnceLock::new(),
             capture: Mutex::default(),
+            whole: Mutex::default(),
             spare: Mutex::default(),
             last_read: AtomicU64::new(0),
             idle_ms: idle.as_millis() as u64,
@@ -314,6 +348,13 @@ impl FrameStore {
             Some((_, _, vw, vh)) => (vw, vh, n),
             None => (w, h, n),
         }
+    }
+
+    /// The latest frame's whole size, ignoring any view: the most any view of it (a fold's
+    /// posture, a turned screen) can hold, so a ring made for it never needs resizing.
+    pub fn full_size(&self) -> (u32, u32) {
+        let (w, h, _) = self.full_geometry();
+        (w, h)
     }
 
     fn full_geometry(&self) -> (u32, u32, u64) {
@@ -485,13 +526,17 @@ impl FrameStore {
     /// `dst` (`width * height * 4` bytes), for a consumer that wants the whole frame and nothing
     /// else, like a full-size stream writing into shared memory: copied from the capture if it
     /// holds that frame, else read back from the renderer straight into `dst`, skipping the
-    /// capture (a later [`FrameStore::latest`] reads the frame back again). False when the frame
-    /// can't be read.
+    /// capture (a lone client pays one copy). When a second client asks for the same frame at
+    /// the same size, that read goes through the capture, and while two keep asking (a frame
+    /// each) the first of each frame fills it and the other copies: one readback a frame, not
+    /// one a client. A frame only one client read ends the sharing. False when the frame can't
+    /// be read.
     pub fn read_into(&self, width: u32, height: u32, frame: u64, dst: &mut [u8]) -> bool {
         if dst.len() != width as usize * height as usize * 4 || frame == 0 {
             return false;
         }
         self.mark_read();
+        let shared = lock(&self.whole).arrive((frame, width, height));
         {
             let cap = lock(&self.capture);
             if (cap.frame, cap.width, cap.height) == (frame, width, height) {
@@ -502,7 +547,7 @@ impl FrameStore {
         let (full_w, full_h, _, posted) = self.state();
         // A view is cut from the whole frame, which the capture reads.
         let viewed = clip_view(*lock(&self.view), full_w, full_h).is_some();
-        if posted && !viewed {
+        if posted && !viewed && !shared {
             return self.readback.get().is_some_and(|r| r(width, height, dst));
         }
         let copied = self.latest(|c| {
@@ -719,7 +764,14 @@ impl PostTicker {
         });
         let t = ticker.clone();
         let pace = Pace { interval, tail, probe };
-        let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || t.run(&*sink, width, height, &pace));
+        let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || {
+            // It decides when a post is noticed: its wakeups are the frame's first hop, and
+            // macOS's default timer leeway (a quarter of a wait, up to 5 ms) would push a sleep
+            // past the next frame's post (#1619). Class and tier before `run`, which sets neither:
+            // a tier set after the class would drop it (`set_frame_thread`).
+            emu_hvf::host::set_frame_thread();
+            t.run(&*sink, width, height, &pace)
+        });
         match spawned {
             Ok(h) => *ticker.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(h),
             Err(e) => eprintln!("emu: post-ticker: {e}; host frames won't update"),
@@ -772,9 +824,6 @@ impl PostTicker {
     }
 
     fn run(&self, sink: &dyn DisplaySink, width: u32, height: u32, pace: &Pace) {
-        // Its sleeps decide when a post is noticed: macOS's default timer leeway (a quarter of a
-        // wait, up to 5 ms) would push a sleep to the next frame past that frame's post (#1619).
-        emu_hvf::host::set_timer_latency_tier0();
         let mut pacer = Pacer::new(pace.interval, pace.tail, pace.probe.as_ref().map(|(_, poll)| *poll));
         loop {
             let (hold, last) = {
@@ -1974,6 +2023,74 @@ mod tests {
         assert_eq!(store.latest(|c| c.rgba[0]), Some(4), "the capture wasn't updated: read again");
         assert!(!store.read_into(2, 1, 3, &mut [0; 7]), "wrong size");
         assert!(!store.read_into(2, 1, 0, &mut dst), "no frame");
+    }
+
+    /// A store whose renderer fills `n` for the n-th readback, counting fills and the bytes it wrote.
+    fn counting_store() -> (FrameStore, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let store = FrameStore::default();
+        let (fills, bytes) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (f, b) = (fills.clone(), bytes.clone());
+        store.set_readback(Box::new(move |_, _, buf| {
+            let n = f.fetch_add(1, Ordering::Relaxed) as u8 + 1;
+            b.fetch_add(buf.len(), Ordering::Relaxed);
+            buf.fill(n);
+            true
+        }));
+        (store, fills, bytes)
+    }
+
+    #[test]
+    fn one_client_reads_straight_into_its_buffer_every_frame() {
+        let (store, fills, bytes) = counting_store();
+        let mut dst = [0u8; 8];
+        for n in 1..=5u64 {
+            store.posted(2, 1);
+            assert!(store.read_into(2, 1, n, &mut dst));
+            assert_eq!(dst, [n as u8; 8]);
+        }
+        // One readback a frame, each straight into dst: no capture was filled, nothing copied.
+        assert_eq!((fills.load(Ordering::Relaxed), bytes.load(Ordering::Relaxed)), (5, 5 * 8));
+        assert_eq!(store.buffered_bytes(), 0, "the capture never held a frame");
+    }
+
+    #[test]
+    fn two_clients_of_a_frame_share_one_readback() {
+        let (store, fills, bytes) = counting_store();
+        let (mut a, mut b) = ([0u8; 8], [0u8; 8]);
+        // The first frame both ask for is read twice: the second client is how the store learns
+        // there is one.
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 1, &mut a) && store.read_into(2, 1, 1, &mut b));
+        assert_eq!(fills.load(Ordering::Relaxed), 2);
+        // From then on a frame is read back once, into the capture, and copied to each.
+        for n in 2..=5u64 {
+            store.posted(2, 1);
+            assert!(store.read_into(2, 1, n, &mut a));
+            assert!(store.read_into(2, 1, n, &mut b));
+            assert_eq!((a, b), ([n as u8 + 1; 8], [n as u8 + 1; 8]), "same pixels: the second read was a copy");
+        }
+        assert_eq!(fills.load(Ordering::Relaxed), 2 + 4, "one readback a frame");
+        assert_eq!(bytes.load(Ordering::Relaxed), 6 * 8, "the renderer wrote each readback once");
+        // Others of the frame (a screenshot) take the capture too.
+        assert_eq!(store.latest(|c| c.rgba[0]), Some(6));
+        assert_eq!(fills.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn a_client_alone_again_goes_back_to_reading_straight_in() {
+        let (store, fills, _) = counting_store();
+        let (mut a, mut b) = ([0u8; 8], [0u8; 8]);
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 1, &mut a) && store.read_into(2, 1, 1, &mut b));
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 2, &mut a) && store.read_into(2, 1, 2, &mut b));
+        assert_eq!(fills.load(Ordering::Relaxed), 3, "shared");
+        // The other client stops: one frame through the capture, then straight in again.
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 3, &mut a));
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 4, &mut a));
+        assert_eq!(store.latest(|c| c.rgba[0]), Some(6), "frame 4 wasn't captured: read again");
     }
 
     #[test]

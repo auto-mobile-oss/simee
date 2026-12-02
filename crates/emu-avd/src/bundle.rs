@@ -310,6 +310,8 @@ impl Env {
                 .map(|l| match l.split_once('=').map(|(k, _)| k.trim()) {
                     Some("AvdId") => format!("AvdId={name}\n"),
                     Some("avd.ini.displayname") => format!("avd.ini.displayname={name}\n"),
+                    // Who made the template isn't who made this copy (#1495): the caller tags it.
+                    Some(sim_core::storage::CREATED_BY_KEY) => String::new(),
                     _ => format!("{l}\n"),
                 })
                 .collect();

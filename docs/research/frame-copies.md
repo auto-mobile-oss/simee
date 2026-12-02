@@ -7,7 +7,7 @@ compiles. Research lane, 2026-12-02, at `40f21876`. No product code changed; the
 `apps/emu/src/display_server/frame_bench.rs`.
 
 **Every number measured here is from a Linux VM, 4 vCPU (Xeon @ 2.2 GHz, 16.5 MiB L3), not this
-project's Mac.** Its memcpy runs at about 6 GB/s, so one full-frame copy takes 1.7 ms here. The
+project's Mac** (the benchmark now prints its own host, OS and CPU count, so a Mac run labels itself). Its memcpy runs at about 6 GB/s, so one full-frame copy takes 1.7 ms here. The
 Mac rows of `docs/research/metal-present.md` (M3 Max) put a full-frame pass at about 0.2 ms
 (the encoder's RGBA→BGRA copy: 0.201 ms), roughly 9× faster. Use this VM for counts, ratios and
 the shape of the tail, not for the Mac's budget. Nothing here goes into `docs/benchmarks.md`:
@@ -18,7 +18,7 @@ produced it (`scripts/bench/quiet.sh check` passed at load 1.1 of 2.0 before the
 
 1. **A full-size frame to the desktop is three CPU copies and one GPU copy**: GPU→renderer
    staging, staging→ring slot (one memcpy, straight into the slot), ring slot→the desktop's
-   `Vec` (`pread`), `Vec`→Rune's texture write (a copy that on Apple GPUs also retiles).
+   `Vec` (a seek and `read`), `Vec`→Rune's texture write (a copy that on Apple GPUs also retiles).
    Each is 10.47 MB read and 10.47 MB written. There is no row flip and no channel swizzle on
    this path (RGBA from the renderer to Rune's RGBA texture), and no scaling: the desktop asks
    for a factor of `max(1, min_side / 1520)`, which is 1 for every phone and tablet.
@@ -27,15 +27,20 @@ produced it (`scripts/bench/quiet.sh check` passed at load 1.1 of 2.0 before the
    (encoder `max_size`, MCP, screenshots); the flip is the GL post callback's, which Vulkan-only
    renderers never run; the second full pass (readback into the capture, then scale or turn) is
    any client that isn't full size and unturned.
-3. **At the Mac's speed the copies are small**: about 0.7–0.9 ms of CPU a frame, 4–5% of a core
-   at 60 fps (an estimate from `metal-present.md`'s 0.24 ms readback and one 0.2 ms pass for each
-   of the other two; not measured end to end). That agrees with
+3. **At the Mac's speed the copies are small**: about 0.64 ms of CPU a frame, 3.8% of a core at
+   60 fps (an estimate: `metal-present.md`'s 0.24 ms readback, plus 0.2 ms for each of the
+   client's slot read and Rune's upload, taken as one 0.2 ms full pass each: 0.24 + 0.2 + 0.2 =
+   0.64 ms, and 0.64 ms × 60 = 38 ms a second of a 1000 ms core; not measured end to end). That agrees with
    `docs/android.md`: janky frames there moved "in step with the load, not the arm".
-4. **Under load the tail is what moves, and the tail is scheduling.** With 4 spinning threads on
-   4 vCPUs the median full-frame memcpy stayed at 1.78 ms and its p99 went from 1.9 to 11.9 ms,
-   about one scheduler slice. A copy that is on the CPU for less time has less to lose, and a
-   frame that crosses fewer thread hops waits for fewer run slots. The hot path has four
-   wake-ups (see "Waits") and sets no QoS on three of the threads.
+4. **Under load the tail is what moves.** With 4 spinning threads on 4 vCPUs on the Linux VM the
+   median full-frame memcpy stayed at 1.78 ms and its p99 went from 1.9 to 11.9 ms, about one
+   scheduler slice. That is what a copy does on a busy Linux VM; it doesn't say which cause
+   applies on the Mac. Host scheduling is one candidate: a copy that is on the CPU for less time
+   has less to lose, and a frame that crosses fewer thread hops waits for fewer run slots. The
+   hot path has four wake-ups (see "Waits") and `post-ticker` and both display-server threads
+   set no QoS. Another is the guest: Mac measurements (#1619's thread) showed the guest itself
+   missing frames under host load (SurfaceFlinger `missedFrames` 13–20 per 14 s run at load, 8
+   with `UserInteractive` vCPUs), which no host-side copy change touches.
 5. **Ranked plan** (details below): (A) QoS on the frame path's threads, no copy removed, the
    likeliest jank fix; (B) hand the desktop the renderer's IOSurface (`-gpu metal`), which removes
    all three CPU copies; (C) let Rune upload from the ring slot; (D) keep rings out of the disk
@@ -65,9 +70,9 @@ pixel in the window. Sizes are for 1080×2424 (10.47 MB a frame).
 |---|---|---|---|---|---|
 | 0 | gfxstream | the guest's SurfaceFlinger frame is composed by the host into a color buffer (GPU) | — | renderer's | yes |
 | 1 | `crates/emu-vmm/src/machine.rs:272`, `crates/emu-vmm/src/display.rs` (`PostTicker`) | notice: a probe every 1 ms while fences come, a frame marked at most every 16 ms, 50 ms tail; `posted()` (`display.rs:622`) records the size only, **no copy** | 0 | ticker | yes: up to 1 ms to see a post |
-| 2 | `crates/emu-gfxstream/src/lib.rs:1268` `read_last_posted_to` → `VkRead::read` (`:1480`) | GPU copy of the posted image into the renderer's staging buffer, then one memcpy out to the caller's buffer. RGBA, top row first: no flip, no swizzle | 10.47 MB GPU + 10.47 MB CPU | the client's `display-client` | yes |
-| 3 | `apps/emu/src/display_server.rs:505` `shared_frame` → `display.rs:490` `read_into` | at full size and unturned the readback's destination is the ring slot itself (one memcpy, not two); `Ring::publish` (`:628`) adds a seqlock and a header | (counted in 2) | `display-client` | yes |
-| 4 | `crates/sim-android/src/display.rs:351` `Ring::read_into`, `:139` `read_exactly_into` | `pread` of the slot into the client's `Vec` (a kernel copy from the page cache); the `Vec` is the one `Pixels::replace` handed back, so no allocation | 10.47 MB | `simee-android-frames` (`desktop/src/android.rs:116`) | yes |
+| 2 | `crates/emu-gfxstream/src/lib.rs:1268` `read_last_posted_to` → `VkRead::read` (`:1480`) | GPU copy of the posted image into the renderer's staging buffer, then one memcpy out to the caller's buffer. RGBA, top row first: no flip, no swizzle | 10.47 MB GPU + 10.47 MB CPU | `display-frames` | yes |
+| 3 | `apps/emu/src/display_server.rs:505` `shared_frame` → `display.rs:490` `read_into` | at full size and unturned the readback's destination is the ring slot itself (one memcpy, not two); `Ring::publish` (`:628`) adds a seqlock and a header | (counted in 2) | `display-frames` | yes |
+| 4 | `crates/sim-android/src/display.rs:357` `Ring::read_into`, `:139` `read_exactly_into` | a seek to the slot, then `read` of it into the client's `Vec` (a kernel copy from the page cache); the `Vec` is the one `Pixels::replace` handed back, so no allocation | 10.47 MB | `simee-android-frames` (`desktop/src/android.rs:116`) | yes |
 | 5 | Rune `crates/rune/src/render/upload.rs:155`, `rune-staging/src/lib.rs:224` | rows copied into a staging chunk, or written straight into the texture (`DIRECT_TEXTURE`); Apple GPUs keep textures tiled, so the CPU copy also retiles (`docs/android.md`: `agxsTwiddleAddressCommon` was a fifth of a core on the GL path's upload) | 10.47 MB | Rune's render thread | yes |
 | 6 | Metal | sample the texture (GPU) | — | GPU | yes |
 
@@ -83,19 +88,21 @@ full pass), then VideoToolbox reads it.
 | Any reader that isn't full size and unturned: scaled `hello`, MCP/API screenshots, the socket fallback | readback into the capture (full pass), then the box filter or copy into the slot or socket buffer (a second, 1.6 ms at factor 2) | `display.rs:426` `latest`, `display_server.rs:485` `socket_frame`, `:536` |
 | A display the guest turned, for a client that doesn't turn frames | capture, then `rotate_rgba_into` into the upright buffer, then the slot | `display.rs:462` `latest_upright` |
 | A folded foldable's outer screen | capture, then `crop_in_place` | `display.rs:191` |
-| Two full-size ring clients (desktop and a recording or encoder) on one frame | **two readbacks**: `read_into` fills the capture only when it was already there, so each client reads the renderer again. Socket and capture clients share one (tested at `display_server.rs:947`) | `display.rs:490` |
+| Two full-size ring clients (desktop and a recording or encoder) on one frame | one readback a frame since plan item E (before it, two): the second client's read of a frame goes through the capture and the pair share it from then on; the first frame both ask for is read twice. Socket and capture clients share one (tested at `display_server.rs:947`) | `display.rs` `read_into` |
 | Guest-composed frames (virtio-gpu flush) | `present_with` into the spare buffer, then `to_rgba_into` when read (a swizzle for BGRA) | `display.rs:605`, `:524` |
 | GL post callback (renderer without direct readback) | `present_bottom_up`: rows reversed into the kept buffer (the flip), then the capture | `display.rs:588` |
 | `-gpu metal` (flag only, experimental) | a GPU kernel copies the posted buffer into a pooled BGRA IOSurface (the kernel swaps red and blue for free) and sends its Mach port; only the encoder asks for it today. **The desktop never sends `surfaces`**, so it reads pixels | `display_server.rs:449` `surface_frame`, `metal.rs:127`, `crates/sim-encode/src/android_frames.rs:161` |
 
 ### Waits (thread hops) on the latency path
 
-post → `PostTicker` thread (1 ms probe) → `FrameStore` condvar → `display-client` thread (readback,
+post → `PostTicker` thread (1 ms probe) → `FrameStore` condvar → `display-frames` thread (readback,
 then GCRA pacing that may sleep up to half a 16 ms interval for a frame that came early) → socket
 notice → `simee-android-frames` thread (blocked in `read`) → `Pixels::replace` wakes Rune →
 render thread → GPU. That is four wake-ups. `emu_hvf::host::set_qos` is called on the vCPU
-threads (`hv/hvf.rs:216`), `emu-vmm`'s main thread (`lib.rs:48`) and a few `Utility` helpers;
-not in `display_server.rs`, `PostTicker` or `desktop/src/android.rs`. `set_qos`'s own comment says
+threads (`hv/hvf.rs:216`), on the device worker threads through `device_thread()`
+(`crates/emu-vmm/src/lib.rs:47`) and a few `Utility` helpers; not in `display_server.rs` (neither
+`display-client`, which only reads input, nor `display-frames`, which builds and paces frames),
+`PostTicker`'s `post-ticker` thread or `desktop/src/android.rs`. `set_qos`'s own comment says
 QoS isn't inherited by `std::thread::spawn` threads; Apple's guidance is to set it per thread
 (`pthread_set_qos_class_self_np`, [Prioritize Work with QoS](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/PrioritizeWorkAtTheTaskLevel.html)).
 Whether those three threads run below the vCPUs' class on the Mac is **not verified here**.
@@ -169,7 +176,7 @@ What the rows say:
 A compile adds many runnable threads at normal priority. A thread that holds the frame for 1.8 ms
 of copying has about that fraction of a time slice to lose; a frame crossing four wake-ups waits
 for a run slot four times. Both fall as CPU per frame falls and as hops fall; neither falls by
-making a copy 20% faster. Which of the two the Mac's jank is cannot be told from here. The test
+making a copy 20% faster. Which of the two, or the guest's own missed frames (see Summary 4), the Mac's jank is cannot be told from here. The test
 that can: `scripts/android-jank.sh` with and without a `cargo build` running, with `sample <emu
 pid>` and the desktop's own pid showing which thread was off-CPU (plan item A first, since it
 moves no data).
@@ -181,11 +188,11 @@ and 0.24 ms readback of `metal-present.md`, and from these counts. None is measu
 
 | Rank | Change | Saves per frame | Risk | Files | Confirm on the Mac |
 |---|---|---|---|---|---|
-| A | Set QoS (`User-initiated`, as the vCPU threads) on `display-client`, the `PostTicker` thread and the desktop's `simee-android-frames` thread, and check Rune's render thread | no CPU; the p99 of the hand-off under a compile (the VM tail goes 6×) | low; a wrong class costs battery on a laptop, so ask only while a client is connected | `apps/emu/src/display_server.rs` (client thread), `crates/emu-vmm/src/display.rs` (ticker run loop), `desktop/src/android.rs:116` | `scripts/android-jank.sh` ×3, with and without `cargo build --release` of the workspace; janky frames % and p90 ms, before/after, interleaved; `taskinfo`/`sample` for each thread's QoS first, to see whether they start low |
-| B | The desktop asks for surfaces (`Input::Surfaces`, `Frames::newest_into`, `SurfaceInbox`, as `sim-encode` does), wraps each with `desktop/src/surface.rs`'s `wrap` and pushes it to a `NativeSurface` as the iOS view does; emu runs `-gpu metal` when the desktop starts a device | rows 2/3, 4 and 5: all three CPU copies, about 0.7–0.9 ms CPU and 63 MB of memory traffic, leaving the GPU's kernel copy (0.06 ms CPU, 0.26 ms wall at 1080×2400 per #356). Also the tail those copies add | medium. #356's open items: no ordering against the renderer's Vulkan queue (needs a `MTLSharedEvent` or a copy on its queue), the unretained heap handle (a buffer released mid-copy), aliasing outside Metal's guarantees, a VM's GPU refused. `MAX_LEASES` is 4; scaled, turned and folded views still read pixels. The path is experimental and gated per GPU | `apps/emu` default for desktop launches, `desktop/src/android.rs`, `view.rs:893`, `popout.rs:2698`, `split_view.rs:1716`, `layouts.rs:174` (each draws `sc.pixels` today), `crates/sim-android/src/display.rs` (exists) | emu CPU per frame and the desktop's, with and without a compile (`top -pid`, `sample`); pixel match against the readback (the path already self-checks); `scripts/android-jank.sh`; run a 10-minute stream for leaked leases (`vmmap`) |
-| C | Rune uploads from the ring slot (a borrowed, validated `&[u8]` source in `Pixels`, or a `ByteFrame` view; DIRECT_TEXTURE writes it) instead of `pread` into a `Vec` | row 4: about 0.2–0.3 ms CPU and 21 MB of traffic; also the `simee-android-frames` thread's copy | medium-high: needs a Rune change; the seqlock must be checked after the upload and a torn frame dropped (a slot is reused 3 frames later, which a stalled upload under load can exceed); the pixels path stays for sockets and hosts without a ring | Rune (`rune-image` `Pixels`), `desktop/src/android.rs`, `crates/sim-android/src/display.rs` | the same jank run; count torn frames (`Frames::torn`) under a compile |
+| A | Set QoS (`User-initiated`, as the vCPU threads) on `display-frames`, the `PostTicker` thread (`post-ticker`) and the desktop's `simee-android-frames` thread, and check Rune's render thread | no CPU; the p99 of the hand-off under a compile (the VM tail goes 6×) | low; a wrong class costs battery on a laptop, so ask only while a client is connected | `apps/emu/src/display_server.rs` (`display-frames`), `crates/emu-vmm/src/display.rs` (ticker run loop), `desktop/src/android.rs:116` | `scripts/android-jank.sh` ×3, with and without `cargo build --release` of the workspace; janky frames % and p90 ms, before/after, interleaved; `taskinfo`/`sample` for each thread's QoS first, to see whether they start low |
+| B | The desktop asks for surfaces (`Input::Surfaces`, `Frames::newest_into`, `SurfaceInbox`, as `sim-encode` does), wraps each with `desktop/src/surface.rs`'s `wrap` and pushes it to a `NativeSurface` as the iOS view does; emu runs `-gpu metal` when the desktop starts a device | rows 2/3, 4 and 5: all three CPU copies, about 0.64 ms CPU and 63 MB of memory traffic, leaving the GPU's kernel copy (0.06 ms CPU, 0.26 ms wall at 1080×2400 per #356). Also the tail those copies add | medium. #356's open items: no ordering against the renderer's Vulkan queue (needs a `MTLSharedEvent` or a copy on its queue), the unretained heap handle (a buffer released mid-copy), aliasing outside Metal's guarantees, a VM's GPU refused. `MAX_LEASES` is 4; scaled, turned and folded views still read pixels. The path is experimental and gated per GPU | `apps/emu` default for desktop launches, `desktop/src/android.rs`, `view.rs:893`, `popout.rs:2698`, `split_view.rs:1716`, `layouts.rs:174` (each draws `sc.pixels` today), `crates/sim-android/src/display.rs` (exists) | emu CPU per frame and the desktop's, with and without a compile (`top -pid`, `sample`); pixel match against the readback (the path already self-checks); `scripts/android-jank.sh`; run a 10-minute stream for leaked leases (`vmmap`) |
+| C | Rune uploads from the ring slot (a borrowed, validated `&[u8]` source in `Pixels`, or a `ByteFrame` view; DIRECT_TEXTURE writes it) instead of `pread` into a `Vec` | row 4: about 0.2 ms CPU and 21 MB of traffic; also the `simee-android-frames` thread's copy | medium-high: needs a Rune change, and a route to the slot that respects AGENTS.md: `desktop/` allows `unsafe` only in `desktop/src/surface.rs`, so mapping the ring there needs a safe wrapper (a read-only view over `emu-hvf`'s `SharedMap`, which keeps the `unsafe` in that crate) rather than a new mmap in the desktop; the seqlock must be checked after the upload and a torn frame dropped (a slot is reused 3 frames later, which a stalled upload under load can exceed); the pixels path stays for sockets and hosts without a ring | Rune (`rune-image` `Pixels`), `desktop/src/android.rs`, `crates/sim-android/src/display.rs` | the same jank run; count torn frames (`Frames::torn`) under a compile |
 | D | Keep rings out of the disk cache | unknown: 31 MB of ring rewritten at 60 fps is 630 MB/s of dirty pages the system writes back (`docs/android.md`: periodically); possible disk and pager contention under a compile. Linux shows nothing (tmpfs equals ext4 above, but this VM's disk isn't Apple's) | low-medium: `shm_open` names are short (`PSHMNAMLEN` 31 on macOS: `/simee-<pid>-<n>` fits), cleanup after a crash needs the pid scan `remove_stale_rings` already does, and the permission model differs from a 0600 file | `apps/emu/src/display_server.rs` (`Ring`), `crates/emu-hvf/src/shared.rs`, `crates/sim-android/src/display.rs` (`Ring::open`) | `fs_usage -f filesys` and `vm_stat 1` (pageouts) on emu during a stream, with and without a compile; if no write-back shows, close the item |
-| E | A second ring client reuses the first's readback (`read_into` copies from the capture when it holds the frame, but never fills it) | one full readback (0.24 ms CPU + a GPU copy) per extra full-size client, only while the desktop and a recording or stream run at once | low: fill the capture on a full-size read, at the price of a second pass for one client | `crates/emu-vmm/src/display.rs:490` | emu CPU with the desktop and a stream on at once, before/after |
+| E | **Done (#1639), effect not yet measured on the Mac.** A second ring client reuses the first's readback: `read_into` still reads a lone client straight into its slot, but a frame that two clients ask for (same size) is read into the capture and copied to each, from the next frame on; a frame only one client read ends the sharing | one full readback (0.24 ms CPU + a GPU copy) per extra full-size client, only while the desktop and a recording or stream run at once | low: no copy added for one client; the first frame two clients ask for is still read twice, and the client that stays once the other leaves pays one capture pass before sharing ends | `crates/emu-vmm/src/display.rs:490` | emu CPU with the desktop and a stream on at once, before/after |
 | F | The encoder reads BGRA (a GPU kernel does the swizzle, as `-gpu metal` does) or ends the RGBA→BGRA pass | 0.2 ms CPU, only while encoding | low if done through B's surface; high if a CPU path is rebuilt | `crates/sim-encode/src/source.rs:198` | `scripts/bench/encode.sh` before/after |
 | G | Pre-size the ring for the largest frame the device can send (rotation, a fold) | the 20–60 ms write-out a size change causes, once per change | low | `display_server.rs:581` | rotate and fold a device under a compile; hitch length |
 | H | Damage tracking: copy only changed rows | the whole copy on a nearly idle screen; **nothing during a swipe**, the case that janks | high: needs the composer's damage, or a compare pass that costs 1.2 ms on this VM to find it | renderer, `display.rs` | not worth measuring until A–C are done |
@@ -204,7 +211,7 @@ client, the wrap), C and D only on a Mac measurement that names them.
 - The GPU→staging copy, the renderer's and Rune's GPU work, and every wake-up on macOS.
 - Any Mac number: the plan's savings are estimates from the VM's counts and `metal-present.md`.
 - Per-thread QoS of the three threads on the Mac, and whether threads inherit it from their parent.
-- Disk write-back of the ring (item D): the VM's ext4 isn't APFS.
+- Disk write-back of the ring (item D, built in #1652 on shared memory) and the first frame after a rotation (item G, built in #1653): both owed a Mac measurement.
 - The 20 ms-spaced end-to-end isn't a steady 60 fps stream; `frame_path_latency`
   (`docs/android.md`) is the one that runs a stream.
 
