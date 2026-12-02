@@ -425,10 +425,10 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     let total = Instant::now();
     for planned in steps {
         match planned {
-            Planned::Skip { label, why } => println!("check: {label:<34}skipped: {why}"),
-            Planned::Note { label, text } => println!("check: {label:<34}note: {text}"),
+            Planned::Skip { label, why } => println!("check: {label:<40}skipped: {why}"),
+            Planned::Note { label, text } => println!("check: {label:<40}note: {text}"),
             Planned::Run(step) => {
-                print!("check: {:<34}", step.label);
+                print!("check: {:<40}", step.label);
                 let start = Instant::now();
                 let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
                 let mut command = Command::new(&step.program);
@@ -438,13 +438,13 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                     let status = command.status();
                     let secs = start.elapsed().as_secs();
                     match status {
-                        Ok(s) if s.success() => println!("check: {:<34}ok  ({secs}s)", step.label),
+                        Ok(s) if s.success() => println!("check: {:<40}ok  ({secs}s)", step.label),
                         Ok(_) => {
-                            println!("check: {:<34}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
+                            println!("check: {:<40}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
                             return Err(Failure::Check);
                         }
                         Err(e) => {
-                            println!("check: {:<34}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
+                            println!("check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
                             return Err(Failure::Check);
                         }
                     }

@@ -45,7 +45,7 @@ step() {
   shift
   local start
   start=$(date +%s)
-  printf 'check: %-34s' "$name"
+  printf 'check: %-40s' "$name"
   local out
   if out=$("$@" 2>&1); then
     printf 'ok  (%ss)\n' $(($(date +%s) - start))
@@ -74,7 +74,7 @@ for tool in shellcheck shfmt lychee typos actionlint yamllint; do
   if command -v "$bin" >/dev/null 2>&1; then
     step "$tool" scripts/lint.sh "$tool"
   else
-    printf 'check: %-34sskipped: %s not installed\n' "$tool" "$bin"
+    printf 'check: %-40sskipped: %s not installed\n' "$tool" "$bin"
     skipped+=("$bin")
   fi
 done
@@ -84,7 +84,7 @@ step "xcode-env test" bash scripts/test-xcode-env.sh
 if command -v jq >/dev/null 2>&1; then
   step "mac pool test" bash scripts/ci/test-mac-pool.sh
 else
-  printf 'check: %-34sskipped: %s not installed\n' "mac pool test" jq
+  printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
 fi
 # The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
 step "desktop-app test" bash scripts/test-desktop-app.sh
@@ -147,25 +147,25 @@ if [[ $mode != quick ]]; then
     # Neither cross target has a C toolchain for aws-lc (HTTPS inspection and MCP TLS, #714): Linux
     # from macOS has no cross compiler, and macOS from Linux has no Apple SDK (`cc` rejects
     # `-arch`). Both are checked without those default features; CI's Linux and macOS jobs lint them.
-    printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
+    printf 'check: %-40snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($other)"
     if [[ ${#no_sdk[@]} -gt 0 ]]; then
-      printf 'check: %-34snote: with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit\n' "clippy ($other)"
+      printf 'check: %-40snote: with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit\n' "clippy ($other)"
     fi
     # (`${a[@]+...}`: an empty array under `set -u` in macOS's bash 3.2.)
     step "clippy ($other)" cargo clippy --target "$other" --no-default-features ${no_sdk[@]+"${no_sdk[@]}"} --all-targets --quiet -- -D warnings
   elif [[ -n $other ]]; then
-    printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($other)" "$other"
+    printf 'check: %-40sskipped: rustup target add %s\n' "clippy ($other)" "$other"
   fi
   # The Windows target (CI's `windows` job): dead code behind `#[cfg(unix)]` tests only shows there (#770).
   if [[ $(uname -s) != MINGW* && $(uname -s) != MSYS* ]]; then
     win=x86_64-pc-windows-msvc
     if ! installed_target "$win"; then
-      printf 'check: %-34sskipped: rustup target add %s\n' "clippy ($win)" "$win"
+      printf 'check: %-40sskipped: rustup target add %s\n' "clippy ($win)" "$win"
     elif ! cargo xwin --version >/dev/null 2>&1; then
-      printf 'check: %-34sskipped: cargo install cargo-xwin\n' "clippy ($win)"
+      printf 'check: %-40sskipped: cargo install cargo-xwin\n' "clippy ($win)"
     else
       # No default features: aws-lc's C has no cross toolchain here (CI's `windows` job builds it, #714).
-      printf 'check: %-34snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($win)"
+      printf 'check: %-40snote: without simee'"'"'s default features (inspection, TLS): no cross C compiler for aws-lc\n' "clippy ($win)"
       step "clippy ($win)" cargo xwin clippy --workspace --no-default-features --all-targets --target "$win" --quiet -- -D warnings
     fi
   fi
@@ -189,9 +189,9 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
   if [[ $(uname -s) == Linux ]]; then
     mac=aarch64-apple-darwin
     if ! installed_target "$mac"; then
-      printf 'check: %-34sskipped: rustup target add %s\n' "desktop clippy ($mac)" "$mac"
+      printf 'check: %-40sskipped: rustup target add %s\n' "desktop clippy ($mac)" "$mac"
     elif ! command -v clang >/dev/null 2>&1; then
-      printf 'check: %-34sskipped: install clang (it assembles psm for the target)\n' "desktop clippy ($mac)"
+      printf 'check: %-40sskipped: install clang (it assembles psm for the target)\n' "desktop clippy ($mac)"
     else
       step "desktop clippy ($mac)" cargo clippy --manifest-path desktop/Cargo.toml --target "$mac" --config "$no_apple_sdk" \
         --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets --quiet -- -D warnings
@@ -200,7 +200,7 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
   step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
   if [[ $(uname -s) != Darwin ]]; then
-    printf 'check: %-34snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s emu-desktop runs them\n' "desktop tests"
+    printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s emu-desktop runs them\n' "desktop tests"
   fi
 fi
 echo "check: all passed in $(($(date +%s) - total))s"
