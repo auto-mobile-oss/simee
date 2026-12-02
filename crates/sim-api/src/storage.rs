@@ -273,6 +273,10 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
         Err(e) => notes.push(format!("links couldn't be read ({e}): every device is kept until they can")),
     }
     let links_unknown = notes.iter().any(|n| n.starts_with("links couldn't"));
+    match read_booted(s) {
+        Ok(b) => facts.booted = b,
+        Err(e) => notes.push(format!("simee's boot record couldn't be read ({e}): last use comes from the tools alone")),
+    }
     match read_marks(s) {
         Ok(m) => facts.marks = m,
         Err(e) => return Err(format!("{e}: fix or remove the file; nothing is reclaimed while what is kept is unknown")),
@@ -700,7 +704,8 @@ fn run(chosen: &[&Item], host: &mut dyn Host, mut plan: Value) -> Value {
     plan
 }
 
-fn marks_path(s: &crate::methods::Session) -> Result<PathBuf, String> {
+/// `<state dir>/storage/<name>`.
+fn storage_file(s: &crate::methods::Session, name: &str) -> Result<PathBuf, String> {
     #[cfg(test)]
     let state = s.fake_state_dir.clone();
     #[cfg(not(test))]
@@ -708,11 +713,16 @@ fn marks_path(s: &crate::methods::Session) -> Result<PathBuf, String> {
         let _ = s;
         crate::state_dir()
     };
-    state.map(|d| d.join("storage").join("marks.json")).ok_or_else(|| "no state directory: set SIMEE_STATE_DIR or HOME".into())
+    state.map(|d| d.join("storage").join(name)).ok_or_else(|| "no state directory: set SIMEE_STATE_DIR or HOME".into())
 }
 
-/// Holds `<marks>.lock` while a mark is read, changed and written, so two writers (two lanes'
-/// `create {created_by}` at once) can't lose each other's marks. Released on drop.
+fn marks_path(s: &crate::methods::Session) -> Result<PathBuf, String> {
+    storage_file(s, "marks.json")
+}
+
+/// Holds `<file>.lock` while a file of the state dir's `storage/` is read, changed and written,
+/// so two writers (two lanes' `create {created_by}` or boots at once) can't lose each other's
+/// changes. Released on drop.
 fn lock_marks(path: &Path) -> Result<std::fs::File, String> {
     let dir = path.parent().ok_or("the marks file has no directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -725,9 +735,42 @@ fn lock_marks(path: &Path) -> Result<std::fs::File, String> {
 
 /// Replaces the marks file in one rename: a reader sees the old marks or the new.
 fn write_marks(path: &Path, marks: &Marks) -> Result<(), String> {
+    write_whole(path, &marks.to_text())
+}
+
+/// Replaces `path` with `text` in one rename.
+fn write_whole(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, marks.to_text()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// When simee last booted each device: `<state dir>/storage/booted.json`. None recorded when
+/// there is no file or no state directory.
+fn read_booted(s: &crate::methods::Session) -> Result<BTreeMap<String, u64>, String> {
+    let Ok(path) = storage_file(s, "booted.json") else { return Ok(BTreeMap::new()) };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => model::parse_booted(&text).map_err(|e| format!("{e} ({})", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Records that simee booted `ids` (of `platform`) now, for `storage`'s last use (#1495). A record
+/// that can't be written loses only that: the boot happened, and the tool's own record and the
+/// directory's time still stand in. A record that doesn't parse is started again.
+pub(crate) fn note_booted(s: &crate::methods::Session, platform: Platform, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let Ok(path) = storage_file(s, "booted.json") else { return };
+    let Ok(_lock) = lock_marks(&path) else { return };
+    let mut booted = read_booted(s).unwrap_or_default();
+    let keys: Vec<String> = ids.iter().map(|id| model::booted_key(platform, id)).collect();
+    model::note_booted(&mut booted, &keys, now());
+    if let Ok(text) = serde_json::to_string(&booted) {
+        let _ = write_whole(&path, &text);
+    }
 }
 
 /// `create`'s `created_by`: a tag, checked before anything is made.

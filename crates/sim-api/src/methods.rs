@@ -135,8 +135,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "platform?(android|ios), kinds?, sizes?(true)",
         "What devices, Android system images, Apple simulator runtimes, goldens (`snapshot`), recordings and caches (renderer \
          revisions, `.downloads`) take on disk, changing nothing (#1495). Each item: platform, kind, its inventory `source`, id, name, \
-         path, allocated `bytes`, `last_used_unix` (simctl's lastBootedAt or the AVD's files, else the directory's mtime: \
-         `last_used_from`), `in_use`, what it depends on and whether that is installed, what uses it, its links, `kept`, \
+         path, allocated `bytes`, `last_used_unix` (simctl's lastBootedAt or the AVD's files, a later `boot` or `boot_many` simee \
+         recorded, else the directory's mtime: `last_used_from` `inventory`, `simee` or `mtime`), `in_use`, what it depends on and whether that is installed, what uses it, its links, `kept`, \
          `created_by` and, for a broken AVD stub (an .avd directory holding nothing but empty directories and empty lock files, a .ini \
          that leads nowhere the way the emulator resolves it), `broken`; \
          `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
@@ -2130,7 +2130,9 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     }
     let mode = admission_mode(method, p)?;
     if method == "boot_many" {
-        return boot_many_admitted(s, p, mode);
+        let result = boot_many_admitted(s, p, mode)?;
+        note_boot_many(s, p, &result);
+        return Ok(result);
     }
     // The device this `boot` starts (it isn't running), with its platform.
     let mut booting = None;
@@ -2195,10 +2197,14 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     if let Some(t) = ticket.as_mut() {
         let _ = t.booting();
     }
+    let booted = booting.clone();
     let result = match booting {
         Some((udid, platform)) if has_call_hooks() => boot_watched(s, p, udid, platform)?,
         _ => dispatch(s, method, p)?,
     };
+    if let Some((udid, platform)) = booted {
+        crate::storage::note_booted(s, platform, &[udid]);
+    }
     if matches!(method, "create" | "clone") && call_canceled() {
         return Err(undo_made(s, method, &result));
     }
@@ -2211,6 +2217,22 @@ fn admitted(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
     }
     Ok(with_admission(result, &a, pacing))
+}
+
+/// Records each device a `boot_many` booted (or found running) as used now, for `storage`'s last
+/// use (#1495). One call boots one platform's devices, so the first entry's says which.
+fn note_boot_many(s: &mut Session, p: &Value, result: &Value) {
+    let booted: Vec<String> = result["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d.get("error").is_none())
+        .filter_map(|d| d["device"].as_str().map(str::to_owned))
+        .collect();
+    let Some(first) = booted.first() else { return };
+    if let Ok((platform, _)) = resolve(s, &json!({"device": first, "platform": p.get("platform")})) {
+        crate::storage::note_booted(s, platform, &booted);
+    }
 }
 
 /// `create {companion, kind?}`: the device, created as `create` makes it, then linked to
@@ -4126,6 +4148,45 @@ pub(crate) mod tests {
         assert_eq!(d["serial"], json!(format!("emulator-{port}")));
         assert!(d["boot_s"].as_f64().is_some_and(|s| s < 20.0), "{d}");
         assert!(d.get("error").is_none());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #1495: a device `boot_many` booted is recorded as used now, in the session's state dir, and
+    /// `storage` takes that as its last use; with no state dir named, nothing is written.
+    #[test]
+    fn booted_devices_are_recorded_for_storage() {
+        use sim_android::testing::fake_emulator;
+        let (mut s, root) = short_android_session("bm-used");
+        fake_adb(&root);
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": mobile})).expect("pixel");
+        let _fake = fake_emulator(s.android.backend(), "pixel");
+        let boot = json!({"devices": ["pixel"], "timeout_s": 20});
+        call(&mut s, "boot_many", &boot).expect("boot_many without a state dir");
+        assert!(!root.join("state").exists(), "no state dir named: nothing recorded");
+
+        s.fake_state_dir = Some(root.join("state"));
+        s.fake_processes = Some(Some(Vec::new()));
+        let unix = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let start = unix();
+        call(&mut s, "boot_many", &boot).expect("boot_many");
+        let record = root.join("state/storage/booted.json");
+        let booted = sim_core::storage::parse_booted(&std::fs::read_to_string(&record).expect("the boot record")).expect("parses");
+        let at = booted.get("android:pixel").copied().expect("pixel recorded");
+        assert!((start..=unix()).contains(&at), "recorded at the boot: {at}");
+        // A boot later than the AVD's own files (which the fake emulator touched just now) is its
+        // last use; one in the same second leaves the tool's record.
+        let at = at + 3600;
+        std::fs::write(&record, json!({"android:pixel": at}).to_string()).expect("write");
+        let listed = call(&mut s, "storage", &json!({"platform": "android", "kinds": ["device"], "sizes": false})).expect("storage");
+        let pixel = listed["items"].as_array().expect("items").iter().find(|i| i["id"] == "pixel").expect("pixel listed").clone();
+        assert_eq!((pixel["last_used_unix"].as_u64(), pixel["last_used_from"].as_str()), (Some(at), Some("simee")), "{pixel:#}");
+
+        // A record that doesn't parse costs only the last use: storage answers, and says so.
+        std::fs::write(root.join("state/storage/booted.json"), "{broken").expect("write");
+        let listed = call(&mut s, "storage", &json!({"platform": "android", "kinds": ["device"], "sizes": false})).expect("storage");
+        let notes = listed["notes"].to_string();
+        assert!(notes.contains("boot record couldn't be read"), "{notes}");
         std::fs::remove_dir_all(root).ok();
     }
 

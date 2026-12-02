@@ -71,8 +71,9 @@ pub struct Item {
     pub bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_unix: Option<u64>,
-    /// `inventory` (the tool's own record: simctl's `lastBootedAt`, the AVD's files) or `mtime`
-    /// (the directory's modification time, when the tool has none).
+    /// `inventory` (the tool's own record: simctl's `lastBootedAt`, the AVD's files), `simee` (a
+    /// later boot simee recorded) or `mtime` (the directory's modification time, when neither has
+    /// one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_from: Option<String>,
     /// `None`: it can't be told (a stock emulator nothing accounts for, an unreadable process list).
@@ -119,7 +120,35 @@ pub struct Facts {
     pub created_by: BTreeMap<String, String>,
     /// Modification times by path, for items the inventory gives no last use.
     pub mtimes: BTreeMap<String, u64>,
+    /// When simee last booted each device ([`booted_key`]): a last use the tools' own records
+    /// often lack (simctl's `lastBootedAt` reads never for most devices).
+    pub booted: BTreeMap<String, u64>,
     pub marks: Marks,
+}
+
+/// A device's key in [`Facts::booted`] and `<state dir>/storage/booted.json`: its platform and
+/// id (`android:pixel_9`, `ios:<udid>`), so an AVD named like a UDID stays apart.
+pub fn booted_key(platform: Platform, id: &str) -> String {
+    format!("{}:{id}", platform.as_str())
+}
+
+/// The most devices `booted.json` remembers; the longest-unbooted go first.
+pub const BOOTED_MAX: usize = 2000;
+
+/// `booted.json`'s text read back: device key to unix seconds.
+pub fn parse_booted(text: &str) -> Result<BTreeMap<String, u64>, String> {
+    serde_json::from_str(text).map_err(|e| format!("the boot record doesn't parse: {e}"))
+}
+
+/// `booted` with `keys` booted at `now`, then cut to [`BOOTED_MAX`] by dropping the oldest.
+pub fn note_booted(booted: &mut BTreeMap<String, u64>, keys: &[String], now: u64) {
+    for k in keys {
+        booted.insert(k.clone(), now);
+    }
+    while booted.len() > BOOTED_MAX {
+        let Some(oldest) = booted.iter().min_by_key(|(k, t)| (**t, (*k).clone())).map(|(k, _)| k.clone()) else { break };
+        booted.remove(&oldest);
+    }
 }
 
 fn text(v: &Value, key: &str) -> Option<String> {
@@ -189,6 +218,12 @@ fn item_of(i: &Value, installed: &BTreeSet<String>, facts: &Facts) -> Option<Ite
         && let Some(t) = path.as_ref().and_then(|p| facts.mtimes.get(p))
     {
         (last_used_unix, last_used_from) = (Some(*t), Some("mtime".to_owned()));
+    }
+    // A boot simee saw later than the tool's record (or the directory's time) is the last use.
+    if let Some(&t) = facts.booted.get(&booted_key(platform, &id))
+        && last_used_unix.is_none_or(|l| t > l)
+    {
+        (last_used_unix, last_used_from) = (Some(t), Some("simee".to_owned()));
     }
     let broken = path.as_ref().and_then(|p| facts.broken.get(p)).cloned();
     Some(Item {
@@ -758,6 +793,40 @@ mod tests {
 
     fn items() -> Vec<Item> {
         from_inventory(&inventory(), &facts())
+    }
+
+    /// A boot simee recorded is the last use when it is later than the tool's record or the
+    /// directory's time, and only then; keys keep platforms apart.
+    #[test]
+    fn a_later_boot_simee_saw_is_the_last_use() {
+        let mut f = facts();
+        f.booted.insert(booted_key(Platform::Ios, "UDID-1"), NOW - DAY);
+        f.booted.insert(booted_key(Platform::Android, "pixel"), NOW - 400 * DAY);
+        f.booted.insert(booted_key(Platform::Ios, "pixel"), NOW);
+        let items = from_inventory(&inventory(), &f);
+        let by = |id: &str| items.iter().find(|i| i.id == id).expect(id).clone();
+        let udid = by("UDID-1");
+        assert_eq!((udid.last_used_unix, udid.last_used_from.as_deref()), (Some(NOW - DAY), Some("simee")), "later than its mtime");
+        let pixel = by("pixel");
+        assert_eq!(pixel.last_used_from.as_deref(), Some("inventory"), "an older boot doesn't replace the AVD's own record");
+        // Booted yesterday: `unused_days` no longer takes it.
+        let rule = Rule { unused_days: Some(14), kinds: vec![Kind::Device], ..Rule::default() };
+        assert!(!matches(&udid, &rule, NOW) && matches(&by("UDID-1"), &Rule { unused_days: Some(0), ..rule }, NOW));
+    }
+
+    #[test]
+    fn the_boot_record_keeps_the_newest_and_parses_back() {
+        let mut b = BTreeMap::new();
+        note_booted(&mut b, &["android:a".into(), "ios:U".into()], 100);
+        note_booted(&mut b, &["android:a".into()], 200);
+        assert_eq!(b, BTreeMap::from([("android:a".to_owned(), 200), ("ios:U".to_owned(), 100)]));
+        let text = serde_json::to_string(&b).expect("json");
+        assert_eq!(parse_booted(&text), Ok(b.clone()));
+        assert!(parse_booted("{broken").is_err());
+        let keys: Vec<String> = (0..BOOTED_MAX).map(|i| format!("android:d{i}")).collect();
+        note_booted(&mut b, &keys, 300);
+        assert_eq!(b.len(), BOOTED_MAX);
+        assert!(!b.contains_key("ios:U") && !b.contains_key("android:a"), "the longest-unbooted go first");
     }
 
     fn ids(items: &[Item], idx: &[usize]) -> Vec<String> {
