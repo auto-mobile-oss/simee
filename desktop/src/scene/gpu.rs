@@ -227,7 +227,11 @@ impl Job {
 
     /// A 3D pane's own job: its device's body under its own camera, meshed at `detail` (a
     /// pop-out's panes all draw this way, #1459).
-    fn for_scene(p: &crate::split_view::PaneScene, detail: sim_core::body::Detail, body: std::sync::Arc<sim_core::body::Body>) -> Option<Job> {
+    fn for_scene(
+        p: &crate::split_view::PaneScene,
+        detail: sim_core::body::Detail,
+        body: std::sync::Arc<sim_core::body::Body>,
+    ) -> Option<Job> {
         let raw = super::place(&p.body, p.size, p.turn)?;
         let mesh = sim_core::body::cached_mesh_at(&p.body, detail);
         let back = facing_back(&p.body, &raw);
