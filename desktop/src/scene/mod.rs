@@ -153,8 +153,12 @@ impl Asked {
 }
 
 /// The process's [`Asked`], read once. Kept out of [`State`] so a headless scene that sets its
-/// own [`Toggle`] still draws at what the process asked (#1551).
+/// own [`Toggle`] still draws at what the process asked (#1551). Unit tests ask nothing, whatever
+/// the developer's shell exports (#1587): a test that wants a choice passes its own [`Asked`].
 fn asked() -> Asked {
+    if cfg!(test) {
+        return Asked::default();
+    }
     static ASKED: LazyLock<Asked> = LazyLock::new(|| {
         let var = |k| std::env::var(k).ok();
         Asked::from_vars(var("SIMEE_SCENE_DETAIL").as_deref(), var("SIMEE_SCENE_QUALITY").as_deref())
@@ -1502,6 +1506,17 @@ mod tests {
         assert_eq!(detail_for(Some(Detail::High), true, &unit), Detail::High);
         let corner = |d| body::cached_mesh_at(&phone, d).positions.len();
         assert_eq!(corner(detail_for(None, true, &phone)), corner(Detail::High), "the phone's mesh is the GPU's");
+    }
+
+    /// What a unit test reads as the process's choices is fixed (#1587): `SIMEE_SCENE_DETAIL` or
+    /// `SIMEE_SCENE_QUALITY` exported in the shell that runs `cargo test` changes no test's result.
+    #[test]
+    fn tests_ask_nothing_whatever_the_shell_exports() {
+        assert_eq!(asked(), Asked::default());
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        let s = crate::init();
+        assert_eq!(detail_with(&s, asked(), false, &unit), Detail::High, "a GPU's choice, not the shell's");
+        assert_eq!(quality_with(&s, asked(), Detail::High, false, &unit), None);
     }
 
     /// A headless scene sets its own [`Toggle`], and still draws at the detail and quality the
