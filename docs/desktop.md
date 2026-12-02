@@ -17,7 +17,9 @@ SIMEE_VIEW=3d cargo run -- --snap shot.png --scene foldable-half   # a scene in 
 the Dock and Finder show the mark. It also builds the iOS camera shim (`shims/ios-camera/build.sh`,
 which needs Xcode's iOS simulator SDK) into `Contents/MacOS/ios-camera/`, beside the executable,
 where the Camera pane finds it as the CLI does (`SIMEE_CAMERA_SHIM` still overrides), and signs the
-bundle ad hoc with it inside; a shim that doesn't build fails the bundle. The mark in the window ([brand.md](design/brand.md)) is the
+bundle ad hoc with it inside; a shim that doesn't build fails the bundle. It builds in its own
+target directory (`desktop/target/app`, the bundle at `desktop/target/app/release/simee.app`), so
+a `--features tooling` build in `desktop/target/release` survives it. The mark in the window ([brand.md](design/brand.md)) is the
 activity indicator: it turns beside a running job and on the empty stage while a device boots, and
 each device in the list shows its state with it.
 

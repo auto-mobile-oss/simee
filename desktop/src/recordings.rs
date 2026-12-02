@@ -77,11 +77,19 @@ pub fn kind_ok(kind: &str) -> bool {
     !kind.is_empty() && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// Where an export is first tried: the file's name on the Desktop under `home`, else the temp
-/// directory. The API refuses a name that is taken (`replace: false`) and [`call`] tries the next.
-pub fn export_path(home: Option<std::path::PathBuf>, id: &str, format: ExportFormat) -> std::path::PathBuf {
-    let dir = home.map(|h| h.join("Desktop")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
-    dir.join(listing::export_file_name(id, format))
+/// Where exports go: the Desktop under `home`, else the temp directory.
+pub fn export_dir(home: Option<std::path::PathBuf>) -> std::path::PathBuf {
+    home.map(|h| h.join("Desktop")).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir)
+}
+
+/// Where an export is first tried: the file's name in `dir`, or its first `-2`…[`MAX_SUFFIX`]
+/// name that nothing is at yet, so the form shows the file an export will write. Only a guess
+/// until the write: the API still refuses a name taken since (`replace: false`) and [`call`]
+/// tries the next. All taken: the plain name, which the API then refuses with what to do.
+pub fn export_path(dir: &std::path::Path, id: &str, format: ExportFormat) -> String {
+    let first = dir.join(listing::export_file_name(id, format)).to_string_lossy().into_owned();
+    let free = |p: &String| std::path::Path::new(p).symlink_metadata().is_err();
+    std::iter::once(first.clone()).chain((2..=MAX_SUFFIX).map(|n| suffixed(&first, n))).find(free).unwrap_or(first)
 }
 
 /// What the status line calls an export.
@@ -145,6 +153,11 @@ pub struct Model {
     /// The attach form's path and kind.
     pub attach_path: TextEdit,
     pub attach_kind: TextEdit,
+    /// Where exports go; `None`: [`export_dir`] of `$HOME`.
+    pub export_dir: Option<std::path::PathBuf>,
+    /// The file the open export form writes ([`export_path`]): looked up when the form opens, its
+    /// format changes or the list is read again (an export is followed by a listing).
+    pub export_path: String,
     /// Unix milliseconds at the last listing: "3 min ago" counts from here.
     pub now_ms: u64,
     next_read: Option<f64>,
@@ -165,6 +178,15 @@ impl Model {
         }
         if self.form.as_ref().is_some_and(|(id, _)| !self.rows.iter().any(|r| &r.id == id)) {
             self.form = None;
+        }
+        self.find_export_path();
+    }
+
+    /// Looks up the open export form's file again: the name it shows is the one an export writes.
+    fn find_export_path(&mut self) {
+        if let Some((id, Form::Export { format, .. })) = &self.form {
+            let dir = self.export_dir.clone().unwrap_or_else(|| export_dir(home()));
+            self.export_path = export_path(&dir, id, *format);
         }
     }
 
@@ -198,6 +220,7 @@ impl Model {
         let first = self.row(id).and_then(|r| ExportFormat::ALL.into_iter().find(|f| f.offered_for(r)));
         if let Some(format) = first {
             self.form = Some((id.to_owned(), Form::Export { format, reveal: false }));
+            self.find_export_path();
             self.select(id);
         }
     }
@@ -225,6 +248,7 @@ impl Model {
         if let Some((_, Form::Export { format: f, .. })) = &mut self.form {
             *f = format;
         }
+        self.find_export_path();
     }
 
     /// Flips whether the export keeps secrets.
@@ -234,10 +258,10 @@ impl Model {
         }
     }
 
-    /// The export the open form asks for, written under `home`.
-    pub fn export_op(&self, home: Option<std::path::PathBuf>) -> Option<Op> {
+    /// The export the open form asks for, to the file it shows.
+    pub fn export_op(&self) -> Option<Op> {
         let (id, Form::Export { format, reveal }) = self.form.as_ref()? else { return None };
-        let path = export_path(home, id, *format).to_string_lossy().into_owned();
+        let path = self.export_path.clone();
         Some(Op::Export { id: id.clone(), format: *format, reveal: *reveal && format.has_secrets(), path })
     }
 
@@ -334,7 +358,7 @@ fn commit(s: &mut State) {
 }
 
 fn export(s: &mut State) {
-    let Some(op) = s.debug.recordings.export_op(home()) else { return };
+    let Some(op) = s.debug.recordings.export_op() else { return };
     let Op::Export { id, reveal: true, path, .. } = &op else {
         s.actions.push(Action::Debug(DebugAction::Recordings(op)));
         return;
@@ -564,8 +588,7 @@ fn form_el(r: &Row, form: Form, m: &Model, t: Theme) -> El {
             } else {
                 "The video is never redacted."
             };
-            let path = export_path(home(), &r.id, format);
-            c = c.child(note("recording-export-note", format!("{note_line} Saves to {}", path.display()), t)).child(icon_button(
+            c = c.child(note("recording-export-note", format!("{note_line} Saves to {}", m.export_path), t)).child(icon_button(
                 "recording-export-run",
                 &icons::EXPORT,
                 "Export",
@@ -737,6 +760,29 @@ mod tests {
         }
     }
 
+    /// [`fake`], but `recording_export` writes the file as the API does: one already at the path is
+    /// refused with sim-api's words (`replace: false`; its export tests pin `already exists`).
+    fn writing(session: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        if method != "recording_export" {
+            return fake(session, method, params);
+        }
+        CALLS.lock().expect("calls").push((method.to_owned(), params.clone()));
+        let path = std::path::Path::new(params["path"].as_str().unwrap_or_default());
+        if params["replace"] == json!(false) && path.symlink_metadata().is_ok() {
+            return Err(format!("{} already exists: pick another name, or pass `replace: true`", path.display()));
+        }
+        std::fs::write(path, "{}").map_err(|e| e.to_string())?;
+        Ok(json!({"id": params["id"], "format": params["format"], "path": path, "bytes": 2, "redacted": true}))
+    }
+
+    /// An empty directory of this test's own.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("simee-desktop-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
     fn scene(s: &mut State) {
         crate::sidebar::scene(s, PaneId::Recordings, false, true);
     }
@@ -757,6 +803,10 @@ mod tests {
 
     /// A window on the pane with the fake API behind the debug panel's worker.
     fn live(answer: Value) -> rune::Runtime<State> {
+        live_with(answer, fake)
+    }
+
+    fn live_with(answer: Value, call: crate::debug::Call) -> rune::Runtime<State> {
         *ANSWER.lock().expect("answer") = Some(answer);
         CALLS.lock().expect("calls").clear();
         let mut rt = window(|s| {
@@ -764,7 +814,7 @@ mod tests {
             s.debug.recordings = Model::default();
         });
         rt.poll = None;
-        rt.state.debug.start_with(Arc::new(|| {}), fake);
+        rt.state.debug.start_with(Arc::new(|| {}), call);
         rt
     }
 
@@ -1154,6 +1204,82 @@ mod tests {
         rt.poll = None;
         assert!(texts(&rt, "recordings-empty").contains("No recordings yet"));
         assert!(info(&rt, "recordings-search").is_some(), "the search stays");
+    }
+
+    /// Settles the window, its poll draining the worker, until `done` holds.
+    fn until(rt: &mut rune::Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+        let start = Instant::now();
+        while !(done(&rt.state) && rt.state.debug.busy == 0) {
+            let calls: Vec<String> = CALLS.lock().expect("calls").iter().map(|(m, _)| m.clone()).collect();
+            assert!(start.elapsed() < Duration::from_secs(10), "{what}: status {:?}, calls {calls:?}", rt.state.status);
+            settle(rt);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn exporting_twice_from_the_pane_writes_two_files_the_second_named_2() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch("export-twice");
+        let mut rt = live_with(fixture(), writing);
+        rt.poll = Some(crate::poll);
+        rt.update(|s, _| s.debug.recordings.export_dir = Some(dir.clone()));
+        rt.state.debug.load_host();
+        until(&mut rt, "listed", |s| s.debug.recordings.rows.len() == 6);
+        let first = dir.join("simee-recording-20261201-110000.har");
+        let second = dir.join("simee-recording-20261201-110000-2.har");
+        for (n, want) in [(1, &first), (2, &second)] {
+            press(&mut rt, "recording-20261201-110000-export");
+            press(&mut rt, "recording-export-har");
+            let note = texts(&rt, "recording-export-note");
+            assert!(note.ends_with(&format!("Saves to {}", want.display())), "export {n}: the form names the file it writes: {note}");
+            press(&mut rt, "recording-export-run");
+            let saved = format!("export recording: saved {}", want.display());
+            until(&mut rt, "exported", |s| s.status.as_deref() == Some(saved.as_str()));
+        }
+        let mut files: Vec<_> = std::fs::read_dir(&dir).expect("dir").map(|e| e.expect("entry").path()).collect();
+        files.sort();
+        assert_eq!(files, [second.clone(), first.clone()], "the first export is never overwritten");
+        let exports: Vec<Value> =
+            CALLS.lock().expect("calls").iter().filter(|(m, _)| m == "recording_export").map(|(_, p)| p["path"].clone()).collect();
+        assert_eq!(exports, [json!(first), json!(second)], "the second asks for the -2 name it showed, first try");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_taken_after_the_form_opened_still_gets_the_next_one() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = scratch("export-race");
+        let mut rt = live_with(fixture(), writing);
+        rt.poll = Some(crate::poll);
+        rt.update(|s, _| s.debug.recordings.export_dir = Some(dir.clone()));
+        rt.state.debug.load_host();
+        until(&mut rt, "listed", |s| s.debug.recordings.rows.len() == 6);
+        press(&mut rt, "recording-20261201-110000-export");
+        press(&mut rt, "recording-export-har");
+        // Another export takes the name the form shows before this one runs.
+        std::fs::write(dir.join("simee-recording-20261201-110000.har"), "theirs").expect("taken");
+        press(&mut rt, "recording-export-run");
+        let saved = format!("export recording: saved {}", dir.join("simee-recording-20261201-110000-2.har").display());
+        until(&mut rt, "exported", |s| s.status.as_deref() == Some(saved.as_str()));
+        assert_eq!(std::fs::read_to_string(dir.join("simee-recording-20261201-110000.har")).expect("theirs"), "theirs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_export_path_is_the_first_name_nothing_is_at() {
+        let dir = scratch("export-path");
+        let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        assert_eq!(export_path(&dir, "r1", ExportFormat::Har), at("simee-recording-r1.har"));
+        std::fs::write(dir.join("simee-recording-r1.har"), "").expect("taken");
+        std::fs::write(dir.join("simee-recording-r1-2.har"), "").expect("taken");
+        assert_eq!(export_path(&dir, "r1", ExportFormat::Har), at("simee-recording-r1-3.har"));
+        assert_eq!(export_path(&dir, "r1", ExportFormat::Perfetto), at("simee-recording-r1.pftrace"), "per format");
+        for n in 3..=MAX_SUFFIX {
+            std::fs::write(suffixed(&at("simee-recording-r1.har"), n), "").expect("taken");
+        }
+        assert_eq!(export_path(&dir, "r1", ExportFormat::Har), at("simee-recording-r1.har"), "all taken: the API says so");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A fake `recording_export` over a set of taken paths: refuses one as the API does.
