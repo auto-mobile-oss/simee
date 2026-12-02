@@ -115,6 +115,10 @@ pub struct Instance {
     pub fingerprint: std::sync::Arc<emu_vmm::pipe::fingerprint::Fingerprint>,
     pub gps: std::sync::Arc<emu_vmm::pipe::gps::Gps>,
     pub battery: std::sync::Arc<emu_vmm::devices::goldfish_battery::Battery>,
+    /// The guest's clock (#187): the console's `clock` changes it, the machine binds it at each
+    /// boot (a reboot starts it over at real time).
+    #[cfg_attr(not(hv), allow(dead_code))]
+    pub clock: std::sync::Arc<emu_vmm::clock::GuestClock>,
     pub telephony: std::sync::Arc<emu_vmm::telephony::Telephony>,
     /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
     /// `None`: the built-in controller.
@@ -372,6 +376,7 @@ impl Instance {
             fingerprint: Default::default(),
             gps: Default::default(),
             battery: Default::default(),
+            clock: Default::default(),
             telephony: Default::default(),
             bt_netsim,
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
@@ -460,6 +465,7 @@ impl Instance {
             fingerprint: self.fingerprint.clone(),
             gps: self.gps.clone(),
             battery: self.battery.clone(),
+            clock: self.clock.clone(),
             telephony: self.telephony.clone(),
             bt_netsim: self.bt_netsim.clone(),
             network: self.network.clone(),

@@ -154,7 +154,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   (Android XR commands and the `xr_service` messages), `vhal.rs` (the vehicle HAL's
   `EmulatorMessage` codec, property names and values), `network.rs` (the stock console's
   `network speed|delay` presets, parsing and `network status` report), `framebuffer.rs` (which
-  framebuffer port is an Apple device's main display), `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101), `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More), `hinge.rs` (a foldable's drawn hinge: motion
+  framebuffer port is an Apple device's main display), `ios_memory.rs` (an iOS device's memory with shared regions counted once across devices, per device and host; #1101), `device_groups.rs` (the desktop's tabs layout, #1352: every device in one tab, the user's groups then runtimes, the Booted filter, which tabs fit the strip and which go to More), `guest_time.rs` (the guest clock's model, #187: guest time as a function of host time under freeze, step and rate, the offset each transition programs, never backwards; step sub-steps over vtimer deadlines; rates, durations, the `clock` status line), `hinge.rs` (a foldable's drawn hinge: motion
   profiles, postures, the `fold` throttle and when to ask a device its angle; #154), BGRA→RGBA conversion,
   `Frame` and PNG encoding, `mark/` (the simee mark: the cut, its light, colors and motion
   states, a seam-free rasterizer and every file in `assets/brand/`; `docs/design/brand.md`),
@@ -247,7 +247,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   transport, queue, blk, rng, vsock, gpu with `legacy_asg.rs` (API 31–33's address-space graphics
   on the renderer's protocol), input incl. XR's dual-mode mouse, console, snd), `pipe/` (adb bridge, qemud
   services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`), `modem/`,
-  `disk.rs`, `boot.rs`, `display.rs` (`FrameStore`), `vhost_user.rs` (serves a device to QEMU
+  `disk.rs`, `boot.rs`, `display.rs` (`FrameStore`), `clock.rs` (the guest clock's runtime, #187: the `Gate` vCPUs pass before each entry, holds and offsets, a step's sub-steps, the rate driver, `ClockBackend` for each hypervisor; the PL031 reads its lead), `vhost_user.rs` (serves a device to QEMU
   over vhost-user, for software mode on Linux; `examples/vhost_user_vsock.rs`), `vfio_user.rs`
   (serves a PCI function over vfio-user: the goldfish address space, and the goldfish pipe's
   carrier), `acpi.rs` (the SSDT that describes the pipe to x86 guests), `soft.rs` (software mode:

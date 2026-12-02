@@ -124,6 +124,14 @@ impl Hypervisor {
         Ok(())
     }
 
+    /// Leaves `clock` unbound: KVM doesn't drive the guest clock yet, so `clock` commands say
+    /// nothing was applied. What it needs is in [`crate::clock::ClockBackend`]'s docs: the gate
+    /// before each `KVM_RUN` and `KVM_ARM_SET_COUNTER_OFFSET` with every vCPU held.
+    pub fn use_clock(&self, clock: &Arc<crate::clock::GuestClock>) -> anyhow::Result<()> {
+        let _ = clock;
+        Ok(())
+    }
+
     /// QueueNotify stores completed in the kernel so far (an eventfd counts several stores that
     /// arrive before the dispatcher reads it as one).
     pub fn kernel_notifies(&self) -> u64 {

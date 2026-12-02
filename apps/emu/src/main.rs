@@ -623,6 +623,7 @@ fn boot(
             guest_ram_bytes: inst.plan(opts).ram_bytes,
             software_mode: false,
             rotation_unknown: instance::rotation_unknown(&avd),
+            clock: inst.clock.clone(),
         },
     )?;
     let _advert_guard = AdvertGuard(&held);

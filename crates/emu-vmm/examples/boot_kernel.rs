@@ -40,6 +40,7 @@ fn main() -> std::process::ExitCode {
         fingerprint: Arc::default(),
         gps: Arc::default(),
         battery: Arc::default(),
+        clock: Arc::default(),
         telephony: Arc::default(),
         bt_netsim: None,
         network: Arc::default(),

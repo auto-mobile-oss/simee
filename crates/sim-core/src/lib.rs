@@ -47,6 +47,7 @@ pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
 pub mod grpc;
+pub mod guest_time;
 pub mod headnav;
 pub mod hid;
 pub mod hinge;

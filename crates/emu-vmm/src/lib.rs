@@ -11,6 +11,7 @@ pub mod board;
 pub mod boot;
 pub mod bt;
 pub mod bus;
+pub mod clock;
 pub mod devices;
 pub mod disk;
 pub mod display;
