@@ -637,30 +637,39 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 60)",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
         "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center",
     ),
     (
         "touch",
-        "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?, panel?",
+        "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
         "One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too)",
     ),
     (
         "button",
-        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?",
+        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?",
         "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80)",
     ),
     (
         "type",
-        "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?",
+        "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?",
         "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace)",
     ),
-    ("key", "device, usage; iOS: set?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
+    ("key", "device, usage; iOS: set?, repair?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
+    (
+        "repair_input",
+        "device, set?",
+        "Bring back the HID path simee's input uses after the device switched its input to dtuhidd (Xcode 27: Device Hub sets \
+         com.apple.coredevice.dtuhidd.active, and touches and keys are then dropped). iOS input but button refuses with an \
+         error naming dtuhidd while the flag is set; repair?: true on an input call repairs first. Clears and posts the flag, restarts \
+         backboardd (SpringBoard restarts with it, so the app in front goes to the background) and waits for SpringBoard, about \
+         10 s. Returns before and after ({dtuhidd_active, path: legacy|dtuhidd|unknown, note?}) and elapsed_ms",
+    ),
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
         "install",

@@ -77,6 +77,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ui_trace" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
         "restore_clipboard" | "clear" => Bool,
+        // iOS input (#1177): repair a dtuhidd input switch before sending.
+        "repair" => Bool,
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
         // camera_* and boot's camera links (#323)

@@ -155,6 +155,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "touch" | "button" | "type" | "key" | "open_url"
         | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr" | "touchpad"
         | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import" | "car_start" => Act,
+        // Restarts backboardd and SpringBoard (#1177): the app in front goes to the background, as with home.
+        "repair_input" => Act,
         // Runs programs, starts apps with an environment, replaces a network profile (inject "boot"
         // reboots the device), delivers a payload, writes a recording or a bundle to a path, drives
         // the console, signals a process. `notify` is here for Android, where it is an `am broadcast`
@@ -316,7 +318,7 @@ pub fn group(method: &str) -> Option<Group> {
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "screenshot" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs" | "ui_updates" => Observe,
         "tap" | "swipe" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus" | "rotary"
-        | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" => Input,
+        | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "repair_input" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "terminate" | "apps" | "privacy" | "push" => Apps,
         "appearance" | "location" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast" | "dynamic_island"
         | "backlight" | "keyboard_language" | "hardware_keyboard" | "memory_warning" | "notify" | "carplay" | "vehicle" | "car_start"

@@ -431,6 +431,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("button", "null"),
     ("type", "null"),
     ("key", "null"),
+    (
+        "repair_input",
+        r#"{before: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string},
+            after: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string}, elapsed_ms: number}"#,
+    ),
     ("open_url", "null"),
     ("install", "null"),
     ("uninstall", "null"),
@@ -522,7 +527,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "info",
         "{device: @device, data_path?: string, runtime_root?: string|null, avd_dir?: string|null, system_image?: string|null,
-            profile?: @profile|null, running?: object|null}",
+            profile?: @profile|null, running?: object|null, input?: object|null}",
     ),
     (
         "network_shape",

@@ -598,7 +598,7 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 60). Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -625,6 +625,10 @@
               "android"
             ],
             "type": "string"
+          },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",
@@ -666,7 +670,7 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center. Acts on the device each time it is called. Coordinates are upright device pixels, as `screenshot` and `screen` give them (not points).\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -706,6 +710,10 @@
               "android"
             ],
             "type": "string"
+          },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",
@@ -760,7 +768,7 @@
         "readOnlyHint": false,
         "title": "button"
       },
-      "description": "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?. Toolsets: core, input.",
+      "description": "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "button": {
@@ -800,6 +808,10 @@
             ],
             "type": "string"
           },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -831,7 +843,7 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?. Toolsets: core, input.",
+      "description": "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace). Acts on the device each time it is called. Can take a while (seconds to minutes): a client with the tasks extension gets a task to poll.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "clear": {
@@ -859,6 +871,10 @@
               "android"
             ],
             "type": "string"
+          },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "restore_clipboard": {
             "type": "boolean"
@@ -899,7 +915,7 @@
         "readOnlyHint": false,
         "title": "key"
       },
-      "description": "Press a key by HID usage (iOS: down and up 3 ms apart). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage; iOS: set?. Toolsets: core, input.",
+      "description": "Press a key by HID usage (iOS: down and up 3 ms apart). Acts on the device each time it is called.\n\nPlatforms: Android, iOS. Parameters: device, usage; iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -912,6 +928,10 @@
               "android"
             ],
             "type": "string"
+          },
+          "repair": {
+            "description": "iOS only",
+            "type": "boolean"
           },
           "set": {
             "description": "iOS only",
@@ -1585,6 +1605,12 @@
               "runner"
             ],
             "type": "object"
+          },
+          "input": {
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "profile": {
             "properties": {
