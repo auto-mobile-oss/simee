@@ -980,6 +980,24 @@ Its rows and columns follow AutoMobile's desktop network table:
   with the CLI keeps them; a rules file the proxy follows is named in the section, and saving replaces
   it with simee's own. A flow a rule decided shows "N mock" in its Status cell and "Mocked by"
   in its Overview. The scene `network-mocks` shows the form.
+- **Paused requests** (#709): while Inspect HTTPS is on, the pane reads `network_paused` every two
+  seconds, and what the device's breakpoints (set with `network_breakpoints` from the CLI, the API
+  or MCP) hold shows in a section above the table: each hold's id, whether it is a request or a
+  response, the request (and a response's status), the seconds left before it goes on by itself,
+  and Edit, Continue and Drop. Continue lets it go as it was (`network_release {id}`). Drop
+  answers in its place, since the proxy can't close a held connection: a held request gets a `502`
+  the server never hears of, and a held response is replaced by one. Edit opens a form: a held
+  request is sent to the server with the path and headers it says (`rewrite_request`), or
+  answered here with a status, headers and body (`respond`); a held response takes a status,
+  headers and body (`rewrite_response`). A request's body can't be edited, and the form says so; a
+  held response's body isn't listed while held, so Body starts empty and replaces the server's only
+  when something is typed. Headers are `Name: value` lines sent as the change from what was held
+  (`set_headers`, `remove_headers`), so an untouched `[redacted]` credential goes on as sent; the
+  framing headers the proxy sets (length, transfer encoding, Host, connection) aren't shown.
+  Releasing asks nothing first: the hold runs out while a question waits. A form whose hold ran
+  out, or was let go by another client, closes and says so; a refused release keeps the form as
+  typed with the reason. The scene `network-paused` shows a held request and a held response, the
+  form open on the response.
 - **Inspect HTTPS** (#182) is a chip at the top of the Network pane, beside the shaping presets (its help says
   whether it is on and how many hosts are pinned; while on, or when left over, a line under the
   presets says so). It calls `network_inspect`: the device
@@ -1011,6 +1029,7 @@ field simee can't fill: "—", with a tooltip saying why. What fills each row:
 | Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
 | Run (replay) | a decrypted or plain HTTP request, sent again from the host through the device's proxy (`network_replay`); dimmed for a tunnel or a socket | the same |
 | Mock rules | the editor over `network_mock` and `network_mocks`; Mock in a decrypted request's detail (live check on a device: follow-up) | the same |
+| Paused requests | what breakpoints hold (`network_paused`), with Continue, Drop and an editor over `network_release` (live check on a device: follow-up) | the same |
 
 A pinned host's tunnel shows its refusal in Error and "pinned" in the detail's Inspection line.
 Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied and
