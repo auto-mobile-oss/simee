@@ -36,6 +36,7 @@ mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod contrast;
+mod db;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
@@ -114,7 +115,7 @@ pub use ios::{shutdown_device, upright_turn};
 pub use params::{app_param, use_device_set};
 pub use park::sweep_parked;
 pub use perf::StoreSink;
-pub use record::{as_source, note_input, open_recording};
+pub use record::{LogFormat, LogSource, LogSources, as_source, note_input, open_recording, set_log_sources};
 pub use sim_camera::device::DeviceKind;
 
 /// A parameter any call may carry (`true`) to never unpark a device (#653): a read the host
@@ -190,12 +191,18 @@ impl Drop for PrivateStateDir {
 /// when the guard drops; one a process left behind (it ended without dropping it: an `_exit`, a
 /// crash, a static) goes when a later call finds its process gone.
 pub fn private_state_dir(tag: &str) -> std::io::Result<PrivateStateDir> {
-    use sim_core::hostfs::DirBuilderExt as _;
     let temp = std::env::temp_dir();
     reap_private_state_dirs(&temp, emu_avd::pid_alive);
     let dir = temp.join(format!("{PRIVATE_PREFIX}{tag}-{}-{}", std::process::id(), sim_core::entropy::hex(6)?));
     // `create`, not `create_all`: a folder already there (planted or not) is an error.
-    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    #[cfg(not(windows))]
+    {
+        use sim_core::hostfs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    }
+    // Windows: 0700 as an access list of its own, since the temp directory may be shared.
+    #[cfg(windows)]
+    sim_winpipe::create_dir_with_sddl(&dir, sim_core::hostfs::PRIVATE_DIR_SDDL)?;
     Ok(PrivateStateDir(dir))
 }
 
@@ -895,6 +902,14 @@ mod tests {
         {
             use sim_core::hostfs::PermissionsExt as _;
             assert_eq!(std::fs::metadata(a.path()).expect("stat").permissions().mode() & 0o777, 0o700);
+        }
+        // Windows: its own access list, not the temp directory's (`C:\Windows\Temp` for SYSTEM).
+        #[cfg(windows)]
+        {
+            let dacl = sim_winpipe::path_dacl(a.path()).expect("dacl");
+            assert!(dacl.protected, "{dacl:?}");
+            let sids: Vec<String> = dacl.entries.expect("a list").into_iter().map(|e| e.sid).collect();
+            assert_eq!(sids, ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"], "SYSTEM, Administrators, its owner");
         }
         let path = a.path().to_owned();
         std::fs::write(path.join("saved.json"), "{}").expect("a file in it");
