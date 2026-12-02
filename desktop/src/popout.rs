@@ -796,6 +796,7 @@ impl Window {
                 live.button(button, Direction::Up);
             }
             self.nav.forget();
+            self.inputs.retain(|i| !i.on_screen());
             return self.device.take();
         }
         let i = self.split.side.iter().position(|p| p.info.udid == udid)?;
@@ -826,8 +827,10 @@ impl Window {
 
     /// The focused device changed: the title, the fit, and the sidebar follow it.
     fn device_changed(&mut self) {
-        // What its head had waiting was for the device it showed before.
+        // What its head had waiting was for the device it showed before, and so were the pointer
+        // samples queued over that device's screen (a gaze's hover among them).
         self.nav.forget();
+        self.inputs.retain(|i| !i.on_screen());
         self.titled = false;
         self.sized_for = None;
         let Some(d) = &self.device else { return };
@@ -4946,6 +4949,17 @@ mod tests {
         both(&mut main, &mut win);
         assert_eq!(win.state.udid(), Some("G8"));
         assert_eq!(WIN_NAV.lock().expect("calls").len(), before, "nothing went, to either headset");
+        // A plain move over G8's pane queues its gaze; focus moving to G7 in the same frame drops
+        // it, so G7 never gazes at G8's point.
+        win.update(|w, _| {
+            assert!(crate::split_view::look_at(w, second, (0.25, 0.25), false), "a gaze, queued");
+            assert!(w.inputs.iter().any(|i| matches!(i, Input::Hover(..))));
+            w.focus_pane_now(first);
+            assert!(!w.inputs.iter().any(|i| matches!(i, Input::Hover(..))), "the hover over G8 is dropped");
+        });
+        both(&mut main, &mut win);
+        assert_eq!(win.state.udid(), Some("G7"));
+        assert_eq!(WIN_NAV.lock().expect("calls").len(), before, "G7 got no gaze meant for G8");
         assert!(main.state.nav.head.is_empty() && main.state.nav.gaze.is_none());
         assert!(MAIN_NAV.lock().expect("calls").iter().all(|c| c["device"] == "G8"));
     }

@@ -200,6 +200,14 @@ pub enum Input {
     Key(KeyAction),
 }
 
+impl Input {
+    /// A pointer sample on the screen (not a key): it was made over the device shown when it was
+    /// queued, so it is dropped when the window's device changes before it goes out (#1536).
+    pub fn on_screen(&self) -> bool {
+        !matches!(self, Input::Key(_))
+    }
+}
+
 pub struct State {
     pub devices: Vec<DeviceInfo>,
     pub selected: Option<String>,

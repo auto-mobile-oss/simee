@@ -374,11 +374,12 @@ pub fn look<S: Host>(s: &mut S, id: PaneId, p: &PointerEvent, tx: &mut Tx) {
     if p.pressing {
         return;
     }
-    let before = (s.sv().tree.focus, s.head_device().map(|d| d.udid.clone()));
+    // Only a ⌘ move over a pane that isn't the window's own takes focus ([`look_at`]).
+    let takes_focus = !shows_window_device(s, id);
     if !look_at(s, id, (p.x / p.w.max(1.0), p.y / p.h.max(1.0)), tx.mods().cmd) {
         return;
     }
-    if before != (s.sv().tree.focus, s.head_device().map(|d| d.udid.clone())) {
+    if takes_focus {
         tx.focus_when_shown(s.screen_key(id), false);
     }
     tx.request_poll();
@@ -514,9 +515,11 @@ pub fn before_select(s: &mut State, new: &str) {
     if old.as_deref() == Some(new) {
         return;
     }
-    // Head steps, a gaze point or a look drag still waiting were meant for the device being left:
-    // they never go to the next one, even when it is a headset too.
+    // Head steps, a gaze point or a look drag still waiting were meant for the device being left,
+    // and so were the pointer samples queued over its screen (a gaze's hover among them): they
+    // never go to the next one, even when it is a headset too.
     s.nav.forget();
+    s.inputs.retain(|i| !i.on_screen());
     if let Some(old) = old
         && !s.split.tree.panes_of(&old).is_empty()
         && !s.popouts.is_open(&old)
@@ -2104,7 +2107,11 @@ mod tests {
         assert!(crate::vision_nav::command_move(s, (136.6, 512.0), true));
         s.nav.gaze = Some((0.5, 0.5));
         assert!(!s.nav.head.is_empty());
+        // A gaze's hover and a key queued but not yet sent: the hover was over G7's screen.
+        s.inputs.push(crate::Input::Hover(10.0, 10.0));
+        s.inputs.push(crate::Input::Key(crate::keys::KeyAction::Home));
         before_select(s, "A1");
+        assert!(matches!(s.inputs.as_slice(), [crate::Input::Key(_)]), "only the key is left: {:?}", s.inputs);
         assert!(s.nav.head.is_empty() && s.nav.gaze.is_none() && s.nav.look_drag.is_none(), "nothing waits for the device left behind");
         assert!(!s.nav.mouse_look.active() && !s.nav.look_around);
     }
