@@ -1129,7 +1129,9 @@ mod real_encoder {
         wait_until("two seconds of frames", || display.frames_sent() - frames0 >= u64::from(FPS) * 2);
         let id = id_of(&started);
         let m: Manifest = serde_json::from_value(rec.call("record_stop", &json!({"id": id}), &mut find).unwrap()).unwrap();
-        assert_eq!(display.connections(), 1, "the display was read once for both consumers");
+        // The recorder's rotation watch (#1344) connects too, and reads no frames.
+        assert_eq!(display.rotating(), 1, "one rotation watch");
+        assert_eq!(display.connections() - display.rotating(), 1, "the display was read once for both consumers");
         check_files(&root.0.join("recordings/emulator-5554").join(&id), &m);
         assert!(sent.load(Ordering::SeqCst) > 0, "the stream got units too");
         streams.call("stream_stop", &json!({"stream_id": stream["stream_id"]}), &mut find).expect("stream_stop");
