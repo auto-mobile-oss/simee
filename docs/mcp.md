@@ -225,7 +225,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
 | `files` | `containers`, `ls`, `read`, `write`, `rm`, `du`, `clear_container`, `defaults_read` (deprecated, use `prefs_read`), `defaults_write` (deprecated, use `prefs_write`), `reset_keychain` |
 | `prefs` | `prefs_stores`, `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch`, `prefs_watch` |
-| `network` | `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`, `network_inspect`, `network_clear`, `network_env`, `cellular`, `certs`, `cert_install`, `cert_remove` |
+| `network` | `network_shape`, `network_state`, `network_flows`, `network_har`, `network_replay`, `network_mock`, `network_mocks`, `network_breakpoints`, `network_paused`, `network_release`, `network_inspect`, `network_clear`, `network_env`, `cellular`, `inspect_ca`, `certs`, `cert_install`, `cert_remove` |
 | `audio` | `audio_state`, `audio_volume`, `audio_route`, `audio_capture_start`, `audio_capture_stop`, `audio_mute` |
 | `stream` | `stream_start`, `stream_status`, `stream_stop`, `streams` |
 | `camera` | `camera_sources`, `camera_link`, `camera_unlink`, `camera_links` |
@@ -277,6 +277,7 @@ reverse):
 | `environment` | Android, iOS (the environment the desktop's 3D view lights the device with, saved per device in simee's state directory, which the desktop reads; it changes how the device is drawn and never its frames; see [desktop.md](desktop.md#environment-effects)) |
 | `device_finish` | Android, iOS (the case color the desktop's 3D view draws the device in, saved per device in simee's state directory, which the desktop reads; it changes how the device is drawn and never its frames; see [desktop.md](desktop.md#case-color-and-environment-picker-1471)) |
 | `camera_sources` | Android, iOS (the host's cameras and the synthetic sources; needs no device) |
+| `inspect_ca` | Android, iOS (the host's simee inspection CA and the devices given it, read from simee's state directory; needs no device) |
 | `camera_link`, `camera_unlink`, `camera_links` | Android, iOS (iOS: device-wide shim injection, needs `simee serve`; see [camera.md](camera.md)) |
 | `audio_state`, `audio_volume`, `audio_mute` | Android, iOS (Android: the guest's media stream, over adb; a mute before API 35 sets the volume to 0 and the unmute restores it; API 34's volume is set as root, so a Play Store API 34 image can't change it) |
 | `audio_capture_start`, `audio_capture_stop` | Android, iOS (Android: emu's playback tap writes the PCM the guest plays to a WAV, one capture per device, simee's emu only; its id names the AVD, so the stop needs no device; the stop adds `peak_hz`, the strongest tone, and `mute` is iOS's) |

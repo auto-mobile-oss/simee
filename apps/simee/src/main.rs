@@ -902,6 +902,13 @@ enum CertsCmd {
         #[arg(long)]
         json: bool,
     },
+    /// This host's simee inspection CA (never made here: `network_inspect` makes it) and each device
+    /// inspection gave a simee CA: platform, device, on or stale, its proxy's port, and whether it holds an
+    /// older CA. Names no device.
+    Ca {
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop trusting a CA added to the device, by its SHA-256 (as `list --json` prints it).
     Remove {
         device: String,
@@ -2023,6 +2030,42 @@ fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, 
                 writeln!(err, "simee: {note}")?;
             }
         }
+        CertsCmd::Ca { json } => {
+            let r = call("inspect_ca", json!({}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            let ca = &r["ca"];
+            if ca.is_object() {
+                let sha = text(&ca["sha256"]);
+                writeln!(
+                    out,
+                    "simee inspection CA: {}, expires {}, sha256 {}",
+                    text(&ca["label"]),
+                    text(&ca["expires"]),
+                    &sha[..sha.len().min(16)]
+                )?;
+                writeln!(out, "file: {}", text(&ca["certificate"]))?;
+            } else {
+                writeln!(out, "simee inspection CA: none")?;
+            }
+            let devices = items(&r["devices"]);
+            let width = devices.iter().map(|d| text(&d["device"]).len()).max().unwrap_or(0);
+            for d in devices {
+                let state = if d["inspecting"] == true { "on" } else { "stale" };
+                let mut line = format!("{:<7} {:<width$} {state:<5}", text(&d["platform"]), text(&d["device"]));
+                if let Some(port) = d["proxy_port"].as_u64() {
+                    line.push_str(&format!(" proxy 127.0.0.1:{port}"));
+                }
+                if d["current"] != true {
+                    line.push_str(" (an older CA)");
+                }
+                writeln!(out, "{}", line.trim_end())?;
+            }
+            if let Some(note) = r["note"].as_str() {
+                writeln!(err, "simee: {note}")?;
+            }
+        }
         CertsCmd::Remove { device, fingerprint, json } => {
             let r = call("cert_remove", json!({"device": device, "fingerprint": fingerprint}))?;
             if json {
@@ -2780,6 +2823,7 @@ mod tests {
             "certs",
             "cert_install",
             "cert_remove",
+            "inspect_ca",
             "link",
             "unlink",
             "links",
@@ -3485,6 +3529,43 @@ mod tests {
              system 2036-01-01 dddddddddddddddd dddddddddddddddddd\n\
              simee inspection CA: not trusted\n"
         );
+    }
+
+    /// `certs ca` calls `inspect_ca` with no device: the CA, then a line per device given one.
+    #[test]
+    fn certs_ca_prints_the_host_ca_and_its_devices() {
+        let report = json!({
+            "ca": {"label": "simee inspection CA 1a2b", "sha256": "f17c965e96132e569f89", "expires": "2027-12-31", "certificate": "/s/inspect/ca.pem"},
+            "devices": [
+                {"platform": "android", "device": "pixel", "inspecting": true, "proxy_port": 50123, "current": true},
+                {"platform": "ios", "device": "ABCD", "inspecting": false, "proxy_port": null, "current": false},
+            ],
+        });
+        let mut called = Vec::new();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        certs(
+            CertsCmd::Ca { json: false },
+            &mut |m, p| {
+                called.push((m.to_owned(), p));
+                Ok(report.clone())
+            },
+            &mut out,
+            &mut err,
+        )
+        .expect("ca");
+        assert_eq!(called, [("inspect_ca".to_owned(), json!({}))]);
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "simee inspection CA: simee inspection CA 1a2b, expires 2027-12-31, sha256 f17c965e96132e56\n\
+             file: /s/inspect/ca.pem\n\
+             android pixel on    proxy 127.0.0.1:50123\n\
+             ios     ABCD  stale (an older CA)\n"
+        );
+        let none = json!({"ca": null, "devices": [], "note": "no simee inspection CA on this host yet"});
+        let mut out = Vec::new();
+        certs(CertsCmd::Ca { json: false }, &mut |_, _| Ok(none.clone()), &mut out, &mut err).expect("none");
+        assert_eq!(String::from_utf8(out).expect("utf8"), "simee inspection CA: none\n");
+        assert_eq!(String::from_utf8(err).expect("utf8"), "simee: no simee inspection CA on this host yet\n");
     }
 
     /// `simee certs` installs a PEM file, lists it beside the image's CAs, and removes it.

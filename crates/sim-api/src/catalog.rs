@@ -56,6 +56,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // A device's trusted CAs (#685): installing one changes what the device trusts, as
         // `network_inspect` does; removing one takes trust away.
         "certs" => Read,
+        // The host's inspection CA and the devices given it (#1372): files read, nothing made.
+        "inspect_ca" => Read,
         "cert_install" => Danger,
         "cert_remove" => Destroy,
         // Read a corpse of the app: nothing on the device changes.
@@ -356,7 +358,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "network_clear"
         | "network_env"
         | "cellular" => Network,
-        "certs" | "cert_install" | "cert_remove" => Network,
+        "certs" | "cert_install" | "cert_remove" | "inspect_ca" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,

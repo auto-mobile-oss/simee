@@ -12,6 +12,23 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// A tooling policy kept in memory, answering as `tooling_policy` and `tooling_pin` do.
 static POLICY: Mutex<Option<Value>> = Mutex::new(None);
 
+/// What `inspect_ca` answers; `None` is [`ca_report`], a string a refusal.
+static CA: Mutex<Option<Value>> = Mutex::new(None);
+
+/// A host whose CA one live inspection and one leftover were given (the leftover an older CA).
+fn ca_report() -> Value {
+    json!({
+        "ca": {"label": "simee inspection CA 1a2b", "subject": "CN=simee inspection CA 1a2b, O=simee",
+            "sha256": "f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0",
+            "expires": "2027-12-31", "expired": false, "certificate": "/state/inspect/ca.pem"},
+        "directory": "/state/inspect",
+        "devices": [
+            {"platform": "android", "device": "pixel", "inspecting": true, "pid": 7, "proxy_port": 50123, "current": true},
+            {"platform": "ios", "device": "ABCD", "inspecting": false, "pid": 8, "proxy_port": 50200, "current": false},
+        ],
+    })
+}
+
 fn fresh_policy() -> Value {
     json!({
         "policy": {"download": "ask", "apply": "ask", "delete": "ask", "window": null},
@@ -26,6 +43,11 @@ fn fake(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> 
     let mut slot = POLICY.lock().expect("policy");
     let policy = slot.get_or_insert_with(fresh_policy);
     match method {
+        "inspect_ca" => match CA.lock().expect("ca").clone() {
+            Some(Value::String(why)) => Err(why),
+            Some(v) => Ok(v),
+            None => Ok(ca_report()),
+        },
         "tooling_policy" => {
             for class in ["download", "apply", "delete"] {
                 if let Some(mode) = params[class].as_str() {
@@ -59,6 +81,7 @@ fn fake(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> 
 fn demo_window() -> Runtime<State> {
     CALLS.lock().expect("calls").clear();
     *POLICY.lock().expect("policy") = None;
+    *CA.lock().expect("ca") = None;
     let mut rt = window(crate::demo);
     rt.update(|s, _| s.settings_ui.call = Some(fake));
     rt
@@ -353,6 +376,58 @@ fn the_tooling_policy_is_read_and_set_through_the_api() {
     assert_eq!(calls().last(), Some(&("tooling_policy".to_owned(), json!({"window": "none"}))));
 }
 
+fn shown(rt: &Runtime<State>, key: &str) -> String {
+    info(rt, key).and_then(|e| e.text).unwrap_or_else(|| panic!("{key} shows a line"))
+}
+
+/// The Network page is the host's half of HTTPS inspection (#1372): the CA every device is given and
+/// each device given it, read through `inspect_ca` with no device when the page opens and on Refresh.
+#[test]
+fn the_network_page_shows_the_hosts_inspection_ca_and_the_devices_given_it() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = demo_window();
+    cmd(&mut rt, ',');
+    assert!(calls().is_empty(), "nothing is read until the page opens");
+    press(&mut rt, "settings-tab-network");
+    assert_eq!(model(&rt).page, Page::Network);
+    assert_eq!(calls(), [("inspect_ca".to_owned(), json!({}))], "opening the page reads the CA, naming no device");
+    assert_eq!(shown(&rt, "settings-ca-name"), "simee inspection CA 1a2b");
+    assert_eq!(
+        shown(&rt, "settings-ca-sha256"),
+        "SHA-256 F1:7C:96:5E:96:13:2E:56:9F:89:73:DA:92:9C:0C:14 38:0C:63:75:3A:5C:57:9D:C1:F9:D0:B0:3C:61:4B:F0",
+        "in halves, so it wraps"
+    );
+    assert_eq!(shown(&rt, "settings-ca-expires"), "Expires 2027-12-31");
+    assert!(shown(&rt, "settings-ca-file").contains("/state/inspect/ca.pem"));
+    assert_eq!(shown(&rt, "settings-ca-device-android-pixel"), "pixel (Android)");
+    assert_eq!(shown(&rt, "settings-ca-device-android-pixel-state"), "Inspecting through its proxy on 127.0.0.1:50123");
+    let stale = shown(&rt, "settings-ca-device-ios-ABCD-state");
+    assert!(stale.contains("Left over") && stale.contains("Clean up") && stale.contains("an older CA"), "{stale}");
+    press_seen(&mut rt, "settings-ca-refresh");
+    assert_eq!(calls().len(), 2, "Refresh reads it again");
+    press(&mut rt, "settings-tab-general");
+    press(&mut rt, "settings-tab-network");
+    assert_eq!(calls().len(), 2, "coming back shows what was read");
+}
+
+/// Before any inspection there is no CA: the page says what makes one and that no device has it,
+/// and a refusal shows as the API said it.
+#[test]
+fn with_no_ca_yet_the_network_page_says_what_makes_one() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = demo_window();
+    *CA.lock().expect("ca") = Some(json!({"ca": null, "directory": "/state/inspect", "devices": [], "note": "none yet"}));
+    rt.update(|s, _| s.prefs.current.settings_page = "network".into());
+    cmd(&mut rt, ',');
+    assert_eq!(calls(), [("inspect_ca".to_owned(), json!({}))], "opening on the page reads it");
+    assert!(shown(&rt, "settings-ca-none").contains("Inspect HTTPS"), "{}", shown(&rt, "settings-ca-none"));
+    assert!(info(&rt, "settings-ca-sha256").is_none());
+    assert!(shown(&rt, "settings-ca-devices-none").contains("No device"));
+    *CA.lock().expect("ca") = Some(json!("no state directory for the simee CA: set HOME or SIMEE_STATE_DIR"));
+    press_seen(&mut rt, "settings-ca-refresh");
+    assert!(shown(&rt, "settings-ca-error").contains("no state directory"));
+}
+
 #[test]
 fn deleting_automatically_asks_first_and_the_other_classes_dont() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -576,4 +651,6 @@ fn every_settings_scene_draws_the_window_on_its_page() {
     assert!(info(&rt, "settings-emu-ports-error").is_some(), "the Android scene shows a refused range");
     let rt = window(tooling_scene);
     assert!(info(&rt, "settings-pin-platform-tools").is_some(), "the Tooling scene lists its pins");
+    let rt = window(network_scene);
+    assert!(info(&rt, "settings-ca-device-android-pixel_9-state").is_some(), "the Network scene lists the devices given the CA");
 }

@@ -18,6 +18,66 @@ use sim_core::cert::{Cert, Store};
 /// The methods.
 pub(crate) const METHODS: &[&str] = &["certs", "cert_install", "cert_remove"];
 
+/// The host's method: simee's inspection CA and the devices given it, with no device named (#1372).
+pub(crate) const HOST_METHOD: &str = "inspect_ca";
+
+/// `inspect_ca`: this host's simee CA as it is on disk, and the devices inspection's records say
+/// were given a simee CA. Reads only: the CA is made by `network_inspect`, never here.
+pub(crate) fn host_report() -> Result<Value, String> {
+    Ok(report_in(&crate::inspect::dir()?, now(), crate::inspect::record_alive))
+}
+
+/// The report over the inspect directory `dir`; `live` says whether a record's simee process is
+/// still the one inspecting.
+fn report_in(dir: &std::path::Path, now: i64, live: impl Fn(&crate::inspect::Record) -> bool) -> Value {
+    let file = dir.join("ca.pem");
+    let ca = std::fs::read(&file).ok().and_then(|pem| Cert::parse(&pem).ok());
+    // A record is `<key>.json`; staged certificates (`.pem`) and half-written records (`.tmp`) aren't.
+    let mut records: Vec<crate::inspect::Record> = std::fs::read_dir(dir.join("devices"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok())
+        .collect();
+    records.sort_by(|a, b| (&a.platform, &a.device).cmp(&(&b.platform, &b.device)));
+    let devices: Vec<Value> = records
+        .iter()
+        .map(|r| {
+            json!({
+                "platform": r.platform,
+                "device": r.device,
+                "inspecting": live(r),
+                "pid": r.pid,
+                "since_ms": r.since_ms,
+                "proxy_port": r.proxy_port,
+                "ca_sha256": r.ca_sha256,
+                "current": ca.as_ref().is_some_and(|c| r.ca_sha256.iter().any(|s| s.eq_ignore_ascii_case(&c.sha256))),
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "ca": ca.as_ref().map(|c| json!({
+            "label": c.label(),
+            "subject": c.subject,
+            "issuer": c.issuer,
+            "sha256": c.sha256,
+            "not_before": c.not_before,
+            "not_after": c.not_after,
+            "expires": c.expires(),
+            "expired": c.expired(now),
+            "certificate": file,
+        })),
+        "directory": dir,
+        "devices": devices,
+    });
+    if ca.is_none() {
+        out["note"] = "no simee inspection CA on this host yet: network_inspect {on: true} on a device makes one".into();
+    }
+    out
+}
+
 /// Why an Android app may ignore a CA in the user store.
 const USER_NOTE: &str = "apps targeting API 24 and later trust user CAs only when their network security config says \
                          <certificates src=\"user\"/>; use scope system for every app";
@@ -478,16 +538,97 @@ wpI3ow==
         assert!(super::given(&json!({})).is_err());
     }
 
+    /// A fresh directory for one `inspect_ca` test, standing in for the state directory's `inspect/`.
+    fn ca_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sa-inspect-ca-report-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("devices")).expect("devices dir");
+        dir
+    }
+
+    fn record(platform: &str, device: &str, pid: u32, shas: &[&str], port: Option<u16>) -> crate::inspect::Record {
+        crate::inspect::Record {
+            platform: platform.into(),
+            device: device.into(),
+            pid,
+            since_ms: 1_700_000_000_000,
+            ca_sha256: shas.iter().map(|s| (*s).to_owned()).collect(),
+            proxy_port: port,
+            ..Default::default()
+        }
+    }
+
+    /// Before any inspection the host has no CA and no device was given one: the report says
+    /// how one is made, and makes none.
+    #[test]
+    fn inspect_ca_before_any_inspection_makes_nothing() {
+        let dir = ca_dir("none");
+        let r = super::report_in(&dir, 0, |_| true);
+        assert_eq!(r["ca"], Value::Null, "{r}");
+        assert_eq!(r["devices"], json!([]));
+        assert!(r["note"].as_str().is_some_and(|n| n.contains("network_inspect")), "{r}");
+        assert!(!dir.join("ca.pem").exists(), "a report never makes the CA");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The CA on disk (never its key) and each device inspection's records name, in order: on
+    /// while the simee process that turned it on lives, stale after, and whether it was given
+    /// this CA or an older one. Staged certificates and half-written records aren't devices.
+    #[test]
+    fn inspect_ca_lists_the_ca_and_the_devices_given_it() {
+        let dir = ca_dir("some");
+        std::fs::write(dir.join("ca.pem"), ROOT).expect("ca.pem");
+        let devices = dir.join("devices");
+        let write = |name: &str, r: &crate::inspect::Record| {
+            std::fs::write(devices.join(name), serde_json::to_string(r).expect("json")).expect("record");
+        };
+        write("android_pixel.json", &record("android", "pixel", 7, &[ROOT_SHA], Some(50123)));
+        write("ABCD.json", &record("ios", "ABCD", 8, &["00".repeat(32).as_str()], None));
+        std::fs::write(devices.join("ABCD.8.pem"), ROOT).expect("staged pem");
+        std::fs::write(devices.join("android_x.json.9.tmp"), "{").expect("tmp");
+        std::fs::write(devices.join("broken.json"), "{").expect("broken");
+        let r = super::report_in(&dir, 0, |rec| rec.pid == 7);
+        let ca = &r["ca"];
+        assert_eq!(ca["sha256"], json!(ROOT_SHA), "{r}");
+        assert_eq!(ca["label"], json!("Example Root CA"));
+        assert_eq!(ca["expired"], json!(false));
+        assert_eq!(ca["certificate"], json!(dir.join("ca.pem")));
+        assert!(ca.get("key").is_none(), "never the key");
+        assert_eq!(r["note"], Value::Null);
+        let got: Vec<(Value, Value, Value, Value, Value)> = r["devices"]
+            .as_array()
+            .expect("devices")
+            .iter()
+            .map(|d| (d["platform"].clone(), d["device"].clone(), d["inspecting"].clone(), d["current"].clone(), d["proxy_port"].clone()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (json!("android"), json!("pixel"), json!(true), json!(true), json!(50123)),
+                (json!("ios"), json!("ABCD"), json!(false), json!(false), Value::Null),
+            ]
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// `inspect_ca` names no device: it answers with none booted, on any host.
+    #[test]
+    fn inspect_ca_needs_no_device() {
+        let r = call(&mut Session::default(), "inspect_ca", &json!({})).expect("inspect_ca");
+        assert!(r.get("ca").is_some() && r["devices"].is_array(), "{r}");
+    }
+
     /// Each method works on both platforms, and docs/api.md has its row as `help` writes it.
     #[test]
     fn the_methods_are_on_both_platforms_and_in_the_docs() {
         let api = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/api.md")).expect("docs/api.md");
-        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| super::METHODS.contains(m)) {
+        let ours = |m: &&str| super::METHODS.contains(m) || *m == super::HOST_METHOD;
+        for (method, params, doc) in crate::METHODS.iter().filter(|(m, ..)| ours(m)) {
             assert_eq!(crate::platforms(method), &sim_core::platform::Platform::ALL, "{method}");
             let platforms: Vec<&str> = crate::platforms(method).iter().map(|p| p.label()).collect();
             let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
             assert!(api.lines().any(|l| l == row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
         }
-        assert_eq!(crate::METHODS.iter().filter(|(m, ..)| super::METHODS.contains(m)).count(), 3);
+        assert_eq!(crate::METHODS.iter().filter(|(m, ..)| ours(m)).count(), 4);
     }
 }

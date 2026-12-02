@@ -172,12 +172,12 @@ Sources: `desktop/src/sidebar.rs` (`PANES`), `registry.rs` (`SECTIONS`), `tools.
 |---|---|---|---|
 | Tools | device | both | Sections below. |
 | Logs | device | both | Also a toolbar toggle. |
-| Network | device | both | Shaping presets and one row per request are the device's; Inspect HTTPS is per device (`network_inspect` names it). A host CA view would be a Settings section (#1370). |
+| Network | device | both | Shaping presets and one row per request are the device's; Inspect HTTPS is per device (`network_inspect` names it). The host's half, the CA and each device's proxy port, is the Settings window's Network page (#1372). |
 | Storage | device | both | App containers. |
 | Processes | device | both | |
 | Preferences | device | both | App prefs; Android is a placeholder (#179). |
 | Database | device | both | Placeholder on both (#185). |
-| Certificates | device | both | The device's trust store, and whether this device trusts simee's inspection CA. Managing the CA itself would be a Settings section (#1370). |
+| Certificates | device | both | The device's trust store, and whether this device trusts simee's inspection CA; **CA in Settings** opens the Network page, where the CA itself is (#1372). |
 | Memory | device | both | Android is a placeholder (#415). |
 | Camera | device | both | The device's links and a list of sources to link (#1372). The catalog with previews is the Camera sources page. |
 | **Camera sources** | **host** | **both** | The host camera permission and its fix, every source's live thumbnail, and which devices' cameras use each (`camera_links` with no device). Split out of Camera (#1372). |
@@ -300,8 +300,11 @@ camera permission, the catalog's previews and which devices use each source move
 sources page. The bottom group is now Resources, Tooling, Recordings, Camera sources and API: five
 entries, so nothing folds yet; a sixth folds the pages under one "Host pages" disclosure
 (`placement::folds`, `view::entries_for`). A host page loads its data whichever device is
-selected, or with none (`Debug::set_page`). Network and Certificates hold no host-wide controls
-today; a CA view would be a Settings section (#1370).
+selected, or with none (`Debug::set_page`). Network and Certificates keep the device's half;
+the host's half (simee's inspection CA and every device given it, with its proxy's port) is the
+Settings window's Network page, read through `inspect_ca` with no device, and the Certificates
+pane links to it. It is a Settings page, not a left-pane page, because it is looked at rarely and
+changes only when a device turns inspection on.
 
 | The Camera sources page beside the iPhone's Camera pane (`placed-camera-sources`) |
 |---|
@@ -320,4 +323,5 @@ sections it holds ("Tooling · Android SDK and Xcode", #1371). The scenes are da
   simulator runtimes" section over `tooling_inventory` and `tooling_cleanup` with `platform: ios`).
 - #1372: split the mixed panes and add host pages (done: Camera sources split from Camera;
   Recordings and Camera sources are pages in every layout with a left pane and load with or
-  without a device; the group folds past five entries).
+  without a device; the group folds past five entries; the inspection CA of Network and
+  Certificates is the Settings window's Network page).
