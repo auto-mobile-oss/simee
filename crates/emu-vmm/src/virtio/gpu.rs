@@ -176,6 +176,10 @@ fn unroute_fences(generation: u64) {
 /// Routes renderer fences to the active GPU worker. Pass to `Renderer::init`.
 pub fn fence_handler() -> Arc<dyn Fn(Fence) + Send + Sync> {
     Arc::new(|f| {
+        // Runs on a renderer thread (its sync worker), created without a QoS class: class it the
+        // first time it calls us, since a late fence is a late frame. The gpu worker's own class
+        // stands if the renderer signals on it.
+        emu_hvf::host::set_qos_once(emu_hvf::host::Qos::UserInteractive);
         if let Some((_, tx)) = fence_sink().as_ref() {
             let _ = tx.send(Event::Fence(f));
         }

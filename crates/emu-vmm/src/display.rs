@@ -764,7 +764,14 @@ impl PostTicker {
         });
         let t = ticker.clone();
         let pace = Pace { interval, tail, probe };
-        let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || t.run(&*sink, width, height, &pace));
+        let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || {
+            // It decides when a post is noticed: its wakeups are the frame's first hop, and
+            // macOS's default timer leeway (a quarter of a wait, up to 5 ms) would push a sleep
+            // past the next frame's post (#1619). Class and tier before `run`, which sets neither:
+            // a tier set after the class would drop it (`set_frame_thread`).
+            emu_hvf::host::set_frame_thread();
+            t.run(&*sink, width, height, &pace)
+        });
         match spawned {
             Ok(h) => *ticker.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(h),
             Err(e) => eprintln!("emu: post-ticker: {e}; host frames won't update"),
@@ -817,9 +824,6 @@ impl PostTicker {
     }
 
     fn run(&self, sink: &dyn DisplaySink, width: u32, height: u32, pace: &Pace) {
-        // Its sleeps decide when a post is noticed: macOS's default timer leeway (a quarter of a
-        // wait, up to 5 ms) would push a sleep to the next frame past that frame's post (#1619).
-        emu_hvf::host::set_timer_latency_tier0();
         let mut pacer = Pacer::new(pace.interval, pace.tail, pace.probe.as_ref().map(|(_, poll)| *poll));
         loop {
             let (hold, last) = {
