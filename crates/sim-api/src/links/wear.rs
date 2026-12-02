@@ -117,8 +117,51 @@ fn undo(host: &mut dyn RecordHost, phone: &Dev, watch: &Dev, port: u16, others: 
 
 /// `link` for a Wear OS watch and its phone: both must run. Nothing is saved before the images
 /// and Play services pass the preflight; a bridge this call made is taken down again when the
-/// handshake fails, so a failed call leaves what it found.
+/// handshake fails, so a failed call leaves what it found. A Play phone's setup reboots it, which
+/// takes the bridges of its other watches down with its adb forwards: once the link's locks are
+/// let go, those are rebuilt ([`rebuild_on`]) and the answer's `rebuilt` (or the error) says so.
 pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &Value) -> Result<Value, String> {
+    let mut rebooted = None;
+    let out = link_held(host, devs, roles, p, &mut rebooted);
+    let Some(phone) = rebooted else { return out };
+    let said = rebuild_on(host, &phone);
+    match out {
+        Ok(mut v) => {
+            if !said.is_empty() {
+                v["rebuilt"] = json!(said);
+            }
+            Ok(v)
+        }
+        Err(e) if said.is_empty() => Err(e),
+        Err(e) => Err(format!("{e}; after its reboot: {}", said.join("; "))),
+    }
+}
+
+/// Rebuilds every watch bridge on `phone` that is gone (`reconcile`, each under its members'
+/// locks): what it did or failed at, one line each.
+fn rebuild_on(host: &mut dyn RecordHost, phone: &Dev) -> Vec<String> {
+    let records = match records::every(host) {
+        Ok(r) => r,
+        Err(e) => return vec![format!("reading the links of {} failed: {e}", phone.name)],
+    };
+    let on_phone = |r: &&Record| {
+        r.kind == LinkKind::WatchPhone.as_str()
+            && r.member_with_role(Role::Phone)
+                .is_some_and(|m| Platform::parse(&m.platform) == Some(Platform::Android) && m.device.eq_ignore_ascii_case(&phone.id))
+    };
+    records
+        .iter()
+        .filter(on_phone)
+        .filter_map(|r| match reconcile(host, r) {
+            Ok(said) => said,
+            Err(e) => Some(format!("rebuilding link {}'s bridge failed: {e}", r.id)),
+        })
+        .collect()
+}
+
+/// [`link`] under the members' link locks; `rebooted` is set to the phone once its setup has
+/// rebooted it.
+fn link_held(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &Value, rebooted: &mut Option<Dev>) -> Result<Value, String> {
     // Wear OS has no "active watch": every linked watch is.
     let _ = p;
     let at = |role: Role| roles.iter().position(|r| *r == role).map(|i| &devs[i]).expect("plan gives a watch-phone link both roles");
@@ -196,6 +239,7 @@ pub(crate) fn link(host: &mut dyn RecordHost, devs: &[Dev], roles: &[Role], p: &
             .wear_play_prepare(phone)
             .map_err(|e| format!("making {} serve {} without a companion failed: {e}", phone.name, watch.name))?;
         if done.rebooted {
+            *rebooted = Some(phone.clone());
             note = Some(format!(
                 "{} was set up to serve watches without a companion: one debug boot (`emu -debug-boot`, adb root) and a normal \
                  boot; later boots are normal user-build boots",

@@ -386,7 +386,7 @@ the body's own (the default, so nothing changes until you choose) and a `#rrggbb
 is the API's `device_finish`, saved per device under `<state dir>/finish/` (private files), so the
 CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors), an agent and the
 panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
-frames. **Environment** picks off, daylight or direct sunlight and steps its time of day, sun angle
+frames. **Environment** picks off or one of the environments (a chip each) and steps its time of day, sun angle
 (`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
 device, so every window showing a device agrees; per-pane state with split view (#1457) comes with
 that work. Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and
@@ -408,6 +408,31 @@ tilt in the window isn't built; set it through the API. Scenes: `sunlight-noon` 
 `sunlight-golden` and `sunlight-overcast`. The effect is the same shader pass as the starter, with
 two more uniform values, so it adds no per-frame allocation, upload or recompile; a held pose also
 means nothing redraws while it is still.
+
+**Forest hike** (#1381) is the `forest` environment: a trail at 13:00 under a broadleaf canopy
+(`sim_core::environment::FOREST_CANOPY`), read while walking. The leaves hide 88% of the sky (a
+closed canopy's sky view, as hemispherical photographs measure it, is 5-20%), so the glass mirrors
+mostly them, lit green from above, with the trunks and understory at the horizon and a dim forest
+floor; the stage takes their green. The sun's full light reaches the device only through the gaps:
+each is a pinhole that throws an image of the sun's 0.53° disk, the gap's height / 108 across (Smith
+et al., 1989, *Ecology* 70: "Penumbral effects on sunlight penetration in plant communities"), so a
+canopy 12 m up throws sunflecks about 11 cm across, a phone's size. Where one lands the sun glints in
+the glass and lights the screen's surface, whose diffuse reflection, ρE/π with ρ = 1% for a phone's
+front stack, lifts the blacks as a bright patch: at the default brightness the HUD's third line and
+the API's `shade_contrast_ratio` and `sunfleck_contrast_ratio` read readable in the shade and washed
+out in a fleck (`Resolved::dapple_contrast`, the same face-on estimate as sunlight's). The flecks
+are an animated projected pattern, not geometry (the light-cookie technique): value noise over an
+integer hash, so every GPU draws the same pattern, thresholded at the canopy's open share and
+carried down the screen at the walk's 1.1 m/s with the wind drifting it. The device sways with a
+walking hand (`MotionKind::Walk`: a bob per step at 1.8 steps a second, a roll and turn per stride,
+over the hand's slow drift). Quality: `low` draws one layer of leaves with hard edges, `medium` adds
+a second, smaller layer that sways on its own and the penumbra at a gap's edge, `high` a third of
+fluttering single leaves. `cloud_cover`, `time_of_day`, `heading`, `brightness`, `coating` and
+`polarized` apply as elsewhere; the canopy itself isn't a parameter yet. Not built: a textured
+background (the stage is the forest's light as one color, the extreme of a camera's defocus) and the
+pattern's size on a screen other than a phone's (it assumes a 7 x 15 cm screen). Scenes: `forest`
+(a fleck across the screen's lower half, its top in shade), `forest-low`, `forest-overcast` and
+`forest-walking`.
 
 **The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
