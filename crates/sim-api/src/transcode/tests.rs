@@ -699,7 +699,7 @@ fn a_take_queued_while_the_worker_finishes_its_last_scan_is_drained() {
 }
 
 #[test]
-fn a_lock_just_released_is_retaken_once_a_forked_childs_copy_of_it_is_gone() {
+fn a_lock_just_released_is_retaken_once_a_forked_child_copy_of_it_is_gone() {
     // A child between `fork` and `exec` holds a copy of the lock's descriptor: the lock stays
     // taken after its owner closed it, until the child execs. Hold it here and let go shortly.
     let rig = Rig::new();
