@@ -79,7 +79,7 @@ pub struct Limits {
     /// Connections served at once. At the cap a new connection takes the place of the oldest one
     /// that has not authenticated yet and is older than `grace`; with none to evict it is closed
     /// as it is accepted. So a peer without the token can't hold every slot against a client that
-    /// has it, and can't evict a client that is still authenticating.
+    /// has it, and can't evict a client that authenticates within its grace.
     pub connections: usize,
     /// How long a connection is safe from eviction while it authenticates. A flood can't push
     /// out a client that is already connected and authenticates within this. It does not get a
@@ -208,8 +208,17 @@ impl Drop for Slot {
     }
 }
 
+/// What the server reads the time from for the eviction grace: `Instant::now` outside tests.
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// [`start`] with `limits`.
 pub fn start_with(port: Option<u16>, services: Services, limits: Limits) -> std::io::Result<Server> {
+    start_clocked(port, services, limits, Arc::new(Instant::now))
+}
+
+/// [`start_with`], reading the time a connection is accepted at, which its grace runs from, from
+/// `clock`. The handshake, I/O and idle deadlines are socket timeouts and stay on the host's clock.
+fn start_clocked(port: Option<u16>, services: Services, limits: Limits, clock: Clock) -> std::io::Result<Server> {
     let listener = match port {
         Some(p) => TcpListener::bind((Ipv4Addr::LOCALHOST, p))?,
         None => (FIRST_PORT..=LAST_PORT)
@@ -222,7 +231,7 @@ pub fn start_with(port: Option<u16>, services: Services, limits: Limits) -> std:
     let slots = Arc::new(Slots::default());
     std::thread::Builder::new().name("grpc".into()).spawn(move || {
         for conn in listener.incoming().flatten() {
-            let Some(slot) = slots.take(&conn, limits.connections, limits.grace, Instant::now()) else {
+            let Some(slot) = slots.take(&conn, limits.connections, limits.grace, clock()) else {
                 // Full of authenticated or newly accepted connections: closed at once, before it costs a thread.
                 drop(conn);
                 continue;
@@ -1184,9 +1193,32 @@ mod tests {
     }
 
     fn server_with(limits: Limits) -> (Server, Services) {
+        server_clocked(limits, Arc::new(Instant::now))
+    }
+
+    fn server_clocked(limits: Limits, clock: Clock) -> (Server, Services) {
         let services = Services { tap: Arc::new(Tap::default()), inject: Arc::new(Inject::default()) };
         services.tap.set_card(true);
-        (start_with(Some(0), services.clone(), limits).expect("start"), services)
+        (start_clocked(Some(0), services.clone(), limits, clock).expect("start"), services)
+    }
+
+    /// A clock that moves only when a test steps it, so a grace can't run out under a slow host.
+    #[derive(Clone)]
+    struct StepClock(Arc<(Instant, Mutex<Duration>)>);
+
+    impl StepClock {
+        fn new() -> StepClock {
+            StepClock(Arc::new((Instant::now(), Mutex::new(Duration::ZERO))))
+        }
+
+        fn reader(&self) -> Clock {
+            let me = self.clone();
+            Arc::new(move || me.0.0 + *me.0.1.lock().expect("clock"))
+        }
+
+        fn advance(&self, by: Duration) {
+            *self.0.1.lock().expect("clock") += by;
+        }
     }
 
     fn messages(data: &[u8]) -> Vec<Vec<u8>> {
@@ -1345,20 +1377,11 @@ mod tests {
     #[test]
     fn connections_must_authenticate_in_time() {
         let handshake = Duration::from_secs(2);
-        let (srv, _) = server_with(Limits { connections: 2, grace: Duration::ZERO, handshake, ..Limits::default() });
-        let connect = || {
-            let s = TcpStream::connect((Ipv4Addr::LOCALHOST, srv.port)).expect("connect");
-            s.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
-            Client { s, decoder: hpack::Decoder::default(), next: 1 }
-        };
+        let (srv, _) = server_with(Limits { connections: 2, handshake, ..Limits::default() });
         let t0 = std::time::Instant::now();
-        let (mut a, mut b) = (connect(), connect());
-        // A third takes the oldest's place as it is accepted, long before the handshake deadline.
-        let mut third = connect();
-        assert!(a.closed(), "evicted");
-        assert!(t0.elapsed() < handshake / 2, "{:?}", t0.elapsed());
+        let (mut a, mut b) = (Client::connect_raw(srv.port), Client::connect_raw(srv.port));
         // The two that never send a preface are closed at the deadline.
-        assert!(b.closed() && third.closed());
+        assert!(a.closed() && b.closed());
         let waited = t0.elapsed();
         assert!(waited >= handshake - Duration::from_millis(100) && waited < handshake * 2, "{waited:?}");
         // Their slots come back: a client that speaks gets the server's SETTINGS.
@@ -1376,6 +1399,24 @@ mod tests {
         }
         assert_eq!(pinger.goaway(), Some(h2::NO_ERROR));
         assert!(t1.elapsed() < handshake * 2, "{:?}", t1.elapsed());
+    }
+
+    #[test]
+    fn a_newcomer_takes_the_place_of_a_connection_past_its_grace() {
+        // A handshake no test outlasts: a connection that closes here was evicted.
+        let clock = StepClock::new();
+        let limits = Limits { connections: 2, handshake: Duration::from_secs(3600), ..Limits::default() };
+        let (srv, _) = server_clocked(limits, clock.reader());
+        let (mut first, _second) = (Client::connect_raw(srv.port), Client::connect_raw(srv.port));
+        // Every slot is unauthenticated and inside its grace: a newcomer is refused at accept...
+        let mut early = Client::connect_maybe_refused(srv.port);
+        assert!(early.closed(), "refused inside the grace");
+        // ...and once the oldest is past its grace, the next one takes its place and authenticates.
+        clock.advance(limits.grace);
+        let mut late = Client::connect(srv.port);
+        assert!(first.closed(), "the oldest unauthenticated connection made room");
+        let id = late.call("getScreenshot", &srv.token, true);
+        assert_eq!(late.read(id, |r| r.ended).status(), Some("12"));
     }
 
     #[test]
@@ -1408,9 +1449,9 @@ mod tests {
 
     #[test]
     fn a_flood_cannot_evict_a_client_that_is_authenticating() {
-        // A grace no test outlasts, and a short handshake so the flooders that hold a slot end soon.
-        let limits = Limits { connections: 3, grace: Duration::from_secs(3600), handshake: Duration::from_secs(1), ..Limits::default() };
-        let (srv, _) = server_with(limits);
+        // The clock never moves: however long the flood takes, the honest client is inside its grace.
+        let clock = StepClock::new();
+        let (srv, _) = server_clocked(Limits { connections: 3, ..Limits::default() }, clock.reader());
         // The honest client is accepted first and has not spoken yet.
         let mut honest = Client::connect(srv.port);
         // A flood of connections without the token: none may take its slot.
