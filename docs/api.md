@@ -1745,7 +1745,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   while the segments' own `tfdt` stay on the ring's clock: `video.tfdt_base_ns` is how far, and
   `recording_frame` and the other H.264 readers take it off (`video.offset_ns` is 0). It answers
   `{id, device, dir, origin, keep, span, segments, bytes, tfdt_base_ns, markers}` and queues the
-  transcode as a stopped take does. A save is refused over the quota or the transcode backlog, as
+  transcode as a stopped take does; its WebM starts at the saved clock's 0, as a take's does. A save is refused over the quota or the transcode backlog, as
   `record_start` is, and a device with no ring or an empty one says so. A device can have a ring
   and takes at once: takes are named by `id`, the ring by `device`, and `record_stop {device}` is
   an error that names the device's takes.

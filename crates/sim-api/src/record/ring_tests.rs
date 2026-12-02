@@ -389,3 +389,104 @@ fn a_save_of_a_ring_that_ran_ten_minutes_starts_at_zero_and_shows_each_frame_at_
     rig.call("recording_frame", json!({"id": id, "t_ns": 0, "path": path.to_str()})).unwrap();
     assert_eq!(u64::from(sim_core::frame::decode_png(&std::fs::read(&path).unwrap()).unwrap().rgba[0]), first % 256);
 }
+
+/// Real H.264 from the host's ffmpeg as access units: `seconds` of a 320x240 test pattern at 30
+/// fps, an IDR (with its SPS and PPS) every 30 frames. `None` when the ffmpeg can't make it.
+#[cfg(unix)]
+fn real_units(ffmpeg: &std::path::Path, dir: &Path, seconds: u32) -> Option<Vec<sim_encode::stream::AccessUnit>> {
+    let out = dir.join("units.h264");
+    let made = std::process::Command::new(ffmpeg)
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i"])
+        .arg(format!("testsrc=size=320x240:rate=30:duration={seconds}"))
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0", "-x264-params", "repeat-headers=1:aud=1", "-f", "h264"])
+        .arg(&out)
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let data = std::fs::read(&out).ok()?;
+    // NAL units by their start codes; an access unit delimiter (type 9) begins each unit.
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if data[i..i + 3] == [0, 0, 1] {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut units: Vec<Vec<&[u8]>> = Vec::new();
+    for (n, &s) in starts.iter().enumerate() {
+        let mut end = starts.get(n + 1).map_or(data.len(), |&next| next - 3);
+        // A four-byte start code leaves a zero on the previous NAL.
+        while end > s && data[end - 1] == 0 && starts.get(n + 1).is_some() {
+            end -= 1;
+        }
+        let nal = &data[s..end];
+        match nal.first().map(|b| b & 0x1f) {
+            Some(9) => units.push(Vec::new()),
+            Some(_) => units.last_mut()?.push(nal),
+            None => {}
+        }
+    }
+    Some(
+        units
+            .into_iter()
+            .map(|nals| sim_encode::stream::AccessUnit {
+                keyframe: nals.iter().any(|n| n[0] & 0x1f == 5),
+                data: nals.iter().flat_map(|nal| [&[0, 0, 0, 1][..], nal].concat()).collect(),
+                pts: Duration::ZERO,
+                heartbeat: false,
+                encode_time: Duration::ZERO,
+            })
+            .collect(),
+    )
+}
+
+/// A ring save's segments keep the ring's `tfdt` (ten minutes in here): its WebM still starts at
+/// 0 and lasts the saved span, as the transcode's check demands. Runs the host's ffmpeg.
+#[cfg(unix)]
+#[test]
+fn a_ring_saves_webm_starts_at_zero_and_has_the_saves_duration() {
+    let status = sim_core::ffmpeg::status();
+    let Ok(report) = status.require() else {
+        eprintln!("SKIP: no ffmpeg with libvpx-vp9 and Opus ({})", status.require().unwrap_err());
+        return;
+    };
+    let rig = Rig::new();
+    let Some(units) = real_units(&report.path, &rig.root, 8) else {
+        eprintln!("SKIP: this ffmpeg has no libx264 to make a source");
+        return;
+    };
+    assert_eq!(units.len(), 240, "eight seconds at 30 fps");
+    rig.rec.insert_idle_ring("pixel");
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 5})).unwrap();
+    const START: u64 = 600_000_000_000;
+    for (n, unit) in units.into_iter().enumerate() {
+        rig.rec.ring_unit("pixel", unit, START + n as u64 * 1_000_000_000 / 30).unwrap();
+    }
+    let saved = rig.call("record_save", json!({"device": "pixel"})).unwrap();
+    let (m, _) = check_saved(&rig, &saved);
+    let base = m.video.as_ref().unwrap().tfdt_base_ns;
+    assert!(base >= START, "the segments' tfdt is the ring's, ten minutes in: {base}");
+    let id = saved["id"].as_str().unwrap();
+    let env = crate::transcode::Env {
+        ffmpeg: report.clone(),
+        wrappers: Vec::new(),
+        busy: || false,
+        sync: crate::transcode::sync_path,
+        verify: crate::transcode::verify,
+        stop: || false,
+    };
+    let outcome = crate::transcode::run_job(&rig.rec.store, &env, "pixel", id).unwrap();
+    let m = rig.manifest(id);
+    assert_eq!(outcome, crate::transcode::Outcome::Committed, "{:?}", m.warnings);
+    assert_eq!(m.video.as_ref().unwrap().state, VideoState::Webm);
+    let dir = PathBuf::from(saved["dir"].as_str().unwrap());
+    let info = sim_core::webm::parse(std::io::BufReader::new(std::fs::File::open(dir.join("video.webm")).unwrap())).unwrap();
+    assert_eq!(info.first_pts_ns, Some(0), "the WebM starts at the save's 0, not the ring's ten minutes");
+    let last = info.last_pts_ns.unwrap();
+    let span = m.span.t1_ns;
+    assert!(last < span && last + 2 * 1_000_000_000 / 30 >= span, "the last frame ends the span: {last} of {span}");
+}
