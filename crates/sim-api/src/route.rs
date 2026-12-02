@@ -467,8 +467,6 @@ fn control(player: &Arc<Player>, action: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sim_android::Android;
-    use sim_android::testing::{FakeEmulator, fake_emulator};
     use sim_core::route::Point;
 
     fn line(n: usize, step_deg: f64) -> Vec<Point> {
@@ -658,70 +656,81 @@ mod tests {
         assert!(players().get(&key(Platform::Android, "route-cancel")).is_none());
     }
 
-    struct Fixture {
-        s: Session,
-        root: std::path::PathBuf,
-        emulator: FakeEmulator,
-    }
+    /// Against the fake emulator's console: a Unix socket and `/bin/sh`, so unix only.
+    #[cfg(unix)]
+    mod console {
+        use super::super::*;
+        use serde_json::json;
+        use sim_android::Android;
+        use sim_android::testing::{FakeEmulator, fake_emulator};
 
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
+        struct Fixture {
+            s: Session,
+            root: std::path::PathBuf,
+            emulator: FakeEmulator,
         }
-    }
 
-    fn fixture(tag: &str) -> Fixture {
-        let dir = std::path::PathBuf::from("/tmp").join(format!("sa-route-{tag}-{}", std::process::id()));
-        let image = dir.join("sdk/system-images/android-36/google_apis/arm64-v8a");
-        std::fs::create_dir_all(&image).expect("image dir");
-        std::fs::write(image.join("system.img"), b"s").expect("system.img");
-        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
-        let mut android = Android::new(emu_avd::Env { sdk_root: Some(dir.join("sdk")), avd_home: dir.join("avd") });
-        android.running_dir = Some(dir.join("running"));
-        android.create(tag, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
-        let emulator = fake_emulator(&android, tag);
-        Fixture { s: Session::with_android(android), root: dir, emulator }
-    }
-
-    #[test]
-    fn android_gets_geo_fixes_over_the_console() {
-        let mut f = fixture("routegeo");
-        let p = json!({"device": "routegeo", "platform": "android", "points": [[37.0, -122.0, 10], [37.001, -122.0, 20]],
-            "speed": 1000, "interval_ms": 100, "wait": true});
-        let out = crate::call_method(&mut f.s, "location_route", &p).expect("route");
-        assert_eq!(out["state"], "finished");
-        let lines = std::mem::take(&mut *f.emulator.console.lock().expect("console"));
-        let fixes: Vec<&String> = lines.iter().filter(|l| l.starts_with("geo fix")).collect();
-        assert_eq!(fixes.first().map(|s| s.as_str()), Some("geo fix -122 37 10 8 1943.84"), "{lines:?}");
-        assert_eq!(fixes.last().map(|s| s.as_str()), Some("geo fix -122 37.001 20 8 0"), "{lines:?}");
-        let status = crate::call_method(&mut f.s, "location_route", &json!({"device": "routegeo", "platform": "android"})).expect("status");
-        assert_eq!(status["state"], "finished");
-        let stopped =
-            crate::call_method(&mut f.s, "location_route", &json!({"device": "routegeo", "platform": "android", "action": "stop"}));
-        assert_eq!(stopped.expect("stop")["state"], "stopped");
-        let idle = crate::call_method(&mut f.s, "location_route", &json!({"device": "routegeo", "platform": "android"})).expect("idle");
-        assert_eq!(idle["state"], "idle");
-        let err = crate::call_method(&mut f.s, "location_route", &json!({"device": "routegeo", "platform": "android", "action": "pause"}));
-        assert!(err.expect_err("nothing to pause").contains("no route is playing"));
-        for (p, says) in [
-            (json!({"action": "rewind"}), "unknown action `rewind`"),
-            (json!({"action": "pause", "points": [[1, 2]]}), "`pause` takes no route"),
-            (json!({"points": [[1, 2]]}), "give `speed`"),
-        ] {
-            let mut p = p;
-            p["device"] = json!("routegeo");
-            p["platform"] = json!("android");
-            let err = crate::call_method(&mut f.s, "location_route", &p).expect_err(&p.to_string());
-            assert!(err.contains(says), "{p}: {err}");
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
         }
-    }
 
-    #[test]
-    fn a_device_that_isnt_running_refuses_the_route() {
-        let mut f = fixture("routeoff");
-        drop(std::fs::remove_dir_all(f.root.join("running")));
-        let p = json!({"device": "routeoff", "platform": "android", "points": [[1, 2], [1.001, 2]], "speed": 5});
-        let err = crate::call_method(&mut f.s, "location_route", &p).expect_err("off");
-        assert!(err.contains("isn't running") || err.contains("boot it first"), "{err}");
+        fn fixture(tag: &str) -> Fixture {
+            let dir = std::path::PathBuf::from("/tmp").join(format!("sa-route-{tag}-{}", std::process::id()));
+            let image = dir.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+            std::fs::create_dir_all(&image).expect("image dir");
+            std::fs::write(image.join("system.img"), b"s").expect("system.img");
+            std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+            let mut android = Android::new(emu_avd::Env { sdk_root: Some(dir.join("sdk")), avd_home: dir.join("avd") });
+            android.running_dir = Some(dir.join("running"));
+            android.create(tag, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+            let emulator = fake_emulator(&android, tag);
+            Fixture { s: Session::with_android(android), root: dir, emulator }
+        }
+
+        #[test]
+        fn android_gets_geo_fixes_over_the_console() {
+            let mut f = fixture("routegeo");
+            let p = json!({"device": "routegeo", "platform": "android", "points": [[37.0, -122.0, 10], [37.001, -122.0, 20]],
+                "speed": 1000, "interval_ms": 100, "wait": true});
+            let out = crate::call_method(&mut f.s, "location_route", &p).expect("route");
+            assert_eq!(out["state"], "finished");
+            let lines = std::mem::take(&mut *f.emulator.console.lock().expect("console"));
+            let fixes: Vec<&String> = lines.iter().filter(|l| l.starts_with("geo fix")).collect();
+            assert_eq!(fixes.first().map(|s| s.as_str()), Some("geo fix -122 37 10 8 1943.84"), "{lines:?}");
+            assert_eq!(fixes.last().map(|s| s.as_str()), Some("geo fix -122 37.001 20 8 0"), "{lines:?}");
+            let status =
+                crate::call_method(&mut f.s, "location_route", &json!({"device": "routegeo", "platform": "android"})).expect("status");
+            assert_eq!(status["state"], "finished");
+            let stopped =
+                crate::call_method(&mut f.s, "location_route", &json!({"device": "routegeo", "platform": "android", "action": "stop"}));
+            assert_eq!(stopped.expect("stop")["state"], "stopped");
+            let idle = crate::call_method(&mut f.s, "location_route", &json!({"device": "routegeo", "platform": "android"})).expect("idle");
+            assert_eq!(idle["state"], "idle");
+            let err =
+                crate::call_method(&mut f.s, "location_route", &json!({"device": "routegeo", "platform": "android", "action": "pause"}));
+            assert!(err.expect_err("nothing to pause").contains("no route is playing"));
+            for (p, says) in [
+                (json!({"action": "rewind"}), "unknown action `rewind`"),
+                (json!({"action": "pause", "points": [[1, 2]]}), "`pause` takes no route"),
+                (json!({"points": [[1, 2]]}), "give `speed`"),
+            ] {
+                let mut p = p;
+                p["device"] = json!("routegeo");
+                p["platform"] = json!("android");
+                let err = crate::call_method(&mut f.s, "location_route", &p).expect_err(&p.to_string());
+                assert!(err.contains(says), "{p}: {err}");
+            }
+        }
+
+        #[test]
+        fn a_device_that_isnt_running_refuses_the_route() {
+            let mut f = fixture("routeoff");
+            drop(std::fs::remove_dir_all(f.root.join("running")));
+            let p = json!({"device": "routeoff", "platform": "android", "points": [[1, 2], [1.001, 2]], "speed": 5});
+            let err = crate::call_method(&mut f.s, "location_route", &p).expect_err("off");
+            assert!(err.contains("isn't running") || err.contains("boot it first"), "{err}");
+        }
     }
 }
