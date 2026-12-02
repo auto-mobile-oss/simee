@@ -1326,8 +1326,9 @@ mod tests {
             ViewItem::ALL.map(ViewItem::id),
             ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate", "view-tabs-layout"]
         );
+        // The seven View items, and the app menu's Settings… (#1370).
         #[cfg(target_os = "macos")]
-        assert_eq!(menu(&rt.state).len(), 7);
+        assert_eq!(menu(&rt.state).len(), 8);
         // Tabs Layout switches the window to tabs and back to the rail, checked while on (#1352).
         rt.update(|s, tx| ViewItem::TabsLayout.pick(s, tx));
         settle(&mut rt);
