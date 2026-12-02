@@ -86,7 +86,8 @@ impl PortBackend for Writer {
 ///
 /// [`Spool::drain`] waits, up to a bound, for the writer to finish what's queued: a process that
 /// ends with `_exit` loses whatever is still in the queue. A spool made [`Spool::drained_inline`]
-/// doesn't wait on the writer thread getting a turn (#1592): the drain writes the queue itself.
+/// doesn't wait on the writer thread getting turns (#1592, #1674): the drain writes the queue
+/// itself, after at most the one chunk the writer thread is in.
 #[derive(Clone)]
 pub struct Spool {
     /// None with only a tap.
@@ -102,6 +103,8 @@ pub struct Spool {
 /// How far a [`Spool`]'s writer has got: chunks queued, and chunks written (and flushed).
 #[derive(Default)]
 struct Progress {
+    /// Changed only under [`SpoolQueue::chunks`]' lock, so a drain that reads it there counts
+    /// exactly the chunks queued.
     queued: std::sync::atomic::AtomicU64,
     written: std::sync::Mutex<u64>,
     wrote: std::sync::Condvar,
@@ -118,12 +121,38 @@ struct SpoolQueue {
     out: std::sync::Mutex<Box<dyn std::io::Write + Send>>,
     /// Dropped but not yet noted in the stream.
     unreported: std::sync::atomic::AtomicU64,
+    /// [`Hooks::drain_waits`].
+    drain_waits: Box<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Default)]
 struct Chunks {
     queued: VecDeque<Vec<u8>>,
     closed: bool,
+    /// Inline drains under way: the writer thread takes no new chunk while there are any, so it
+    /// can't take the output back between chunks ahead of a drain waiting for it (#1674).
+    draining: usize,
+}
+
+/// An inline drain's announcement ([`Chunks::draining`]), withdrawn when the drain ends, however
+/// it ends, so the writer thread goes on.
+struct Draining<'a>(&'a SpoolQueue);
+
+impl Drop for Draining<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.chunks).draining -= 1;
+        self.0.sent.notify_all();
+    }
+}
+
+/// Where a test holds a [`Spool`]'s threads, as a host too loaded to give them a turn would.
+#[derive(Default)]
+struct Hooks {
+    /// On the writer thread each time it has woken for a chunk, before it takes the output.
+    stall: Option<Box<dyn FnMut() + Send>>,
+    /// In an inline drain once the writer thread takes no new chunk, before the drain waits for
+    /// the output.
+    drain_waits: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// The senders' hold on a [`SpoolQueue`]: dropped with the last clone of the spool, which closes the
@@ -162,25 +191,21 @@ impl SpoolQueue {
 /// Reads a [`Spool`]'s chunks inline, as they're sent.
 pub type Tap = Box<dyn FnMut(&[u8]) + Send>;
 
-/// How long a drain waits on the writer at a time before it looks again for a chunk to write
-/// itself ([`Spool::drained_inline`]): a chunk counted by a sender on another thread that hadn't
-/// queued it yet, or the writer thread releasing the output.
-const DRAIN_LOOK: std::time::Duration = std::time::Duration::from_millis(5);
-
 impl Spool {
     pub fn new(name: &str, out: Box<dyn std::io::Write + Send>, depth: usize) -> std::io::Result<Spool> {
-        Spool::spawn(name, out, depth, Box::new(|| ()))
+        Spool::spawn(name, out, depth, Hooks::default())
     }
 
-    /// [`Spool::new`] with `stall` run on the writer thread each time it has woken for a chunk,
-    /// before it takes the output: a test holds it there as a host too loaded to give it a turn.
-    fn spawn(name: &str, out: Box<dyn std::io::Write + Send>, depth: usize, mut stall: Box<dyn FnMut() + Send>) -> std::io::Result<Spool> {
+    /// [`Spool::new`] with a test's [`Hooks`].
+    fn spawn(name: &str, out: Box<dyn std::io::Write + Send>, depth: usize, hooks: Hooks) -> std::io::Result<Spool> {
+        let mut stall = hooks.stall.unwrap_or_else(|| Box::new(|| ()));
         let queue = Arc::new(SpoolQueue {
             chunks: Default::default(),
             sent: Default::default(),
             depth,
             out: std::sync::Mutex::new(out),
             unreported: Default::default(),
+            drain_waits: hooks.drain_waits.unwrap_or_else(|| Box::new(|| ())),
         });
         let progress = Arc::new(Progress::default());
         let (writer, wrote) = (queue.clone(), progress.clone());
@@ -190,27 +215,28 @@ impl Spool {
             loop {
                 {
                     let mut chunks = lock(&writer.chunks);
-                    while chunks.queued.is_empty() {
-                        if chunks.closed {
+                    while chunks.queued.is_empty() || chunks.draining > 0 {
+                        if chunks.closed && chunks.queued.is_empty() {
                             return;
                         }
                         chunks = writer.sent.wait(chunks).unwrap_or_else(|e| e.into_inner());
                     }
                 }
                 stall();
-                // One chunk per hold, so a drain can take over between chunks. Empty when a drain
-                // took it first.
+                // One chunk per hold, so a drain that started since waits for this one chunk at
+                // most. Empty when a drain took it first.
                 writer.write_next(&mut **lock(&writer.out), &wrote);
             }
         })?;
         Ok(Spool { queue: Some(Arc::new(Open(queue))), dropped: Default::default(), tap: None, progress, inline: false })
     }
 
-    /// A [`Spool::drain`] that finds the writer thread behind, and not in a write, writes the
-    /// queued chunks itself, on the caller's thread: an exit's drain then never depends on a
-    /// utility-priority thread getting a turn on a loaded host (#1592). Only for an output whose
-    /// writes don't block for long (a regular file): to a pipe nobody reads, the draining thread
-    /// would be stuck in the write, past the drain's bound.
+    /// A [`Spool::drain`] writes the queued chunks itself, on the caller's thread: an exit's drain
+    /// then never depends on a utility-priority thread getting turns on a loaded host (#1592). It
+    /// stops the writer thread taking new chunks, waits for the one it may be writing (it holds
+    /// the output, preempted or not: #1674), then writes the rest, so it catches up whatever its
+    /// bound. Only for an output whose writes don't block for long (a regular file): to a pipe
+    /// nobody reads, the drain would be stuck in the write.
     pub fn drained_inline(mut self) -> Spool {
         self.inline = true;
         self
@@ -242,18 +268,18 @@ impl Spool {
             (lock(tap))(data);
         }
         let Some(Open(queue)) = self.queue.as_deref() else { return };
-        // Counted before the writer can take it, so the count is never behind the chunk the
-        // writer holds (a `drain` covers it); undone when the chunk isn't queued.
-        self.progress.queued.fetch_add(1, Relaxed);
         let chunk = data.to_vec();
         let mut chunks = lock(&queue.chunks);
         if chunks.queued.len() < queue.depth {
+            // Counted as it's queued, under the queue's lock: never behind the chunk the writer
+            // holds (a `drain` covers it), and never ahead of the queue (a drain finds every
+            // chunk it counted).
+            self.progress.queued.fetch_add(1, Relaxed);
             chunks.queued.push_back(chunk);
             drop(chunks);
             queue.sent.notify_one();
         } else {
             drop(chunks);
-            self.progress.queued.fetch_sub(1, Relaxed);
             self.dropped.fetch_add(data.len() as u64, Relaxed);
             queue.unreported.fetch_add(data.len() as u64, Relaxed);
         }
@@ -261,33 +287,32 @@ impl Spool {
 
     /// Waits until every chunk queued before the call is written, or `bound` has passed, so a
     /// stuck writer (a pipe nobody reads) can't hold up the caller. Whether it caught up; a spool
-    /// with only a tap always has. [`Spool::drained_inline`]: writes them itself whenever the
-    /// writer thread isn't in a write.
+    /// with only a tap always has. [`Spool::drained_inline`]: writes them itself, after at most
+    /// the chunk the writer thread is in, and always catches up; `bound` doesn't apply.
     pub fn drain(&self, bound: std::time::Duration) -> bool {
-        let target = self.progress.queued.load(std::sync::atomic::Ordering::Relaxed);
-        let caught_up = || *lock(&self.progress.written) >= target;
-        let start = std::time::Instant::now();
-        loop {
-            if self.inline
-                && let Some(Open(queue)) = self.queue.as_deref()
-            {
-                let out = match queue.out.try_lock() {
-                    Ok(out) => Some(out),
-                    Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
-                    Err(std::sync::TryLockError::WouldBlock) => None,
-                };
-                if let Some(mut out) = out {
-                    while !caught_up() && queue.write_next(&mut **out, &self.progress) {}
-                }
-            }
-            let left = bound.saturating_sub(start.elapsed());
-            let wait = if self.inline { left.min(DRAIN_LOOK) } else { left };
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some(Open(queue)) = self.queue.as_deref() else { return true };
+        let caught_up = |target| *lock(&self.progress.written) >= target;
+        if !self.inline {
+            let target = {
+                let _chunks = lock(&queue.chunks);
+                self.progress.queued.load(Relaxed)
+            };
             let written = lock(&self.progress.written);
-            let (written, _) = self.progress.wrote.wait_timeout_while(written, wait, |w| *w < target).unwrap_or_else(|e| e.into_inner());
-            if *written >= target || left.is_zero() {
-                return *written >= target;
-            }
+            let (written, _) = self.progress.wrote.wait_timeout_while(written, bound, |w| *w < target).unwrap_or_else(|e| e.into_inner());
+            return *written >= target;
         }
+        let (target, _draining) = {
+            let mut chunks = lock(&queue.chunks);
+            chunks.draining += 1;
+            (self.progress.queued.load(Relaxed), Draining(queue))
+        };
+        (queue.drain_waits)();
+        // Held by the writer thread for the one chunk it took before the drain began, if any;
+        // every other counted chunk is still queued, and the writer thread takes no more.
+        let mut out = lock(&queue.out);
+        while !caught_up(target) && queue.write_next(&mut **out, &self.progress) {}
+        caught_up(target)
     }
 
     /// Bytes dropped so far because the writer fell behind.
@@ -914,7 +939,9 @@ mod tests {
             let _ = held.lock().expect("held").recv();
         });
         let out = Shared::default();
-        let spool = Spool::spawn("test-starved", Box::new(out.clone()), 1024, stall).expect("spool").drained_inline();
+        let spool = Spool::spawn("test-starved", Box::new(out.clone()), 1024, Hooks { stall: Some(stall), ..Hooks::default() })
+            .expect("spool")
+            .drained_inline();
         let mut want = Vec::new();
         for i in 0..64 {
             let line = format!("line {i}\n");
@@ -930,8 +957,88 @@ mod tests {
         assert_eq!(*out.0.lock().expect("buf"), want, "the writer thread takes over again");
     }
 
-    /// A writer stuck in a write (a pipe nobody reads): `drain` gives up at its bound, one that
-    /// writes inline too (the writer thread holds the output), and nothing is written twice.
+    /// Holds a spool's writer thread inside its writes, holding the output, as a host too loaded
+    /// to give it a turn does: each write on that thread waits for a turn the test gives, or for
+    /// the gate to open. Writes on other threads (a drain's) pass at once.
+    #[derive(Clone)]
+    struct Preempt(Arc<(std::sync::Mutex<PreemptState>, std::sync::Condvar)>, &'static str, Shared);
+
+    #[derive(Default)]
+    struct PreemptState {
+        /// Writes the writer thread has started.
+        entered: usize,
+        turns: usize,
+        open: bool,
+    }
+
+    impl Preempt {
+        fn new(writer: &'static str) -> Preempt {
+            Preempt(Arc::default(), writer, Shared::default())
+        }
+        fn state(&self) -> std::sync::MutexGuard<'_, PreemptState> {
+            self.0.0.lock().expect("gate")
+        }
+        fn turn(&self) {
+            self.state().turns += 1;
+            self.0.1.notify_all();
+        }
+        fn open(&self) {
+            self.state().open = true;
+            self.0.1.notify_all();
+        }
+        /// Waits until the writer thread has started `n` writes.
+        fn entered(&self, n: usize) {
+            drop(self.0.1.wait_while(self.state(), |s| s.entered < n).expect("gate"));
+        }
+    }
+
+    impl std::io::Write for Preempt {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if std::thread::current().name() == Some(self.1) {
+                let mut s = self.state();
+                s.entered += 1;
+                self.0.1.notify_all();
+                let mut s = self.0.1.wait_while(s, |s| s.turns == 0 && !s.open).expect("gate");
+                s.turns = s.turns.saturating_sub(1);
+            }
+            self.2.write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The writer thread preempted mid-burst, while it holds the output (#1674): a drain gets the
+    /// output after that one chunk and writes the rest itself, so every chunk sent before it is
+    /// out when it returns. No wall-clock bound: a zero one, and the writer thread gets one turn,
+    /// once the drain has begun.
+    #[test]
+    fn a_drain_takes_over_from_a_writer_preempted_while_it_holds_the_output() {
+        let gate = Preempt::new("test-preempted");
+        let turn = gate.clone();
+        let hooks = Hooks { drain_waits: Some(Box::new(move || turn.turn())), ..Hooks::default() };
+        let spool = Spool::spawn("test-preempted", Box::new(gate.clone()), 1024, hooks).expect("spool").drained_inline();
+        let mut want = Vec::new();
+        for i in 0..512 {
+            let line = format!("line {i}\n");
+            spool.send(line.as_bytes());
+            want.extend_from_slice(line.as_bytes());
+        }
+        // The writer thread is in its first write, holding the output, when the drain starts.
+        gate.entered(1);
+        assert!(spool.drain(Duration::ZERO), "caught up past a writer preempted holding the output");
+        assert_eq!(*gate.2.0.lock().expect("buf"), want, "every chunk, in order, once");
+        assert_eq!(gate.state().entered, 1, "the writer thread wrote only the chunk it held");
+        gate.open();
+        spool.send(b"after\n");
+        want.extend_from_slice(b"after\n");
+        assert!(spool.drain(Duration::ZERO));
+        assert_eq!(*gate.2.0.lock().expect("buf"), want, "the writer thread takes over again");
+    }
+
+    /// A writer stuck in a write (a pipe nobody reads): `drain` gives up at its bound. An inline
+    /// one (a regular file's, whose writes end) waits out the chunk the writer thread is in
+    /// instead, whatever its bound, then writes the rest (#1674); nothing is written twice.
     #[test]
     fn a_drain_returns_at_its_bound_when_the_writer_is_stuck() {
         struct Stuck(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>, Shared);
@@ -946,28 +1053,49 @@ mod tests {
                 Ok(())
             }
         }
-        for inline in [false, true] {
+        let stuck = |hooks| {
             let (release, rx) = std::sync::mpsc::channel();
             let (entered_tx, entered) = std::sync::mpsc::channel();
             let out = Shared::default();
-            let spool = Spool::new("test-stuck", Box::new(Stuck(entered_tx, rx, out.clone())), 16).expect("spool");
-            let spool = if inline { spool.drained_inline() } else { spool };
+            let spool = Spool::spawn("test-stuck", Box::new(Stuck(entered_tx, rx, out.clone())), 16, hooks).expect("spool");
             for _ in 0..4 {
                 spool.send(b"held\n");
             }
             // The writer thread is in its write before the drain starts: the drain can't write
             // the stuck chunk's successors ahead of it.
             entered.recv_timeout(Duration::from_secs(10)).expect("the writer took a chunk");
-            let bound = Duration::from_millis(200);
-            let t = Instant::now();
-            assert!(!spool.drain(bound), "still behind (inline: {inline})");
-            let took = t.elapsed();
-            assert!(took >= bound, "waited its bound: {took:?}");
-            assert!(took < Duration::from_secs(3), "and no longer: {took:?}");
-            drop(release);
-            assert!(spool.drain(Duration::from_secs(10)), "caught up once unstuck");
-            assert_eq!(*out.0.lock().expect("buf"), b"held\n".repeat(4), "each chunk once (inline: {inline})");
-        }
+            (spool, release, out)
+        };
+
+        let (spool, release, out) = stuck(Hooks::default());
+        let bound = Duration::from_millis(200);
+        let t = Instant::now();
+        assert!(!spool.drain(bound), "still behind");
+        let took = t.elapsed();
+        assert!(took >= bound, "waited its bound: {took:?}");
+        assert!(took < Duration::from_secs(3), "and no longer: {took:?}");
+        drop(release);
+        assert!(spool.drain(Duration::from_secs(10)), "caught up once unstuck");
+        assert_eq!(*out.0.lock().expect("buf"), b"held\n".repeat(4), "each chunk once");
+
+        let (waits, waiting) = std::sync::mpsc::channel();
+        let hooks = Hooks {
+            drain_waits: Some(Box::new(move || {
+                let _ = waits.send(());
+            })),
+            ..Hooks::default()
+        };
+        let (spool, release, out) = stuck(hooks);
+        let spool = spool.drained_inline();
+        let (done, drained) = std::sync::mpsc::channel();
+        let drain = std::thread::spawn(move || done.send(spool.drain(Duration::ZERO)).expect("send"));
+        waiting.recv().expect("the drain began");
+        // The writer thread is still in its write, holding the output, until the test lets go.
+        assert!(drained.try_recv().is_err(), "an inline drain waits for the writer's chunk");
+        drop(release);
+        assert!(drained.recv().expect("drained"), "caught up once the writer's chunk is out");
+        drain.join().expect("drain");
+        assert_eq!(*out.0.lock().expect("buf"), b"held\n".repeat(4), "each chunk once, inline");
     }
 
     /// A chunk is counted before the writer can take it (#933), so the writer never holds one the

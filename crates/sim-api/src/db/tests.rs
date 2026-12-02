@@ -1,0 +1,608 @@
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use sim_core::platform::Platform;
+
+use super::*;
+use crate::prefs::plist::{Plist, encode};
+
+/// What `sqlite3 -json` (3.45) printed for two statements over a table with a text holding a
+/// newline and quotes, a duplicate column name and nulls; captured, not written by hand.
+const TWO_SETS: &str = "[{\"id\":2,\"name\":\"it's \\\"q\\\"\",\"name\":\"it's \\\"q\\\"\",\"b\":null,\"r\":2.0},\n\
+{\"id\":3,\"name\":\"z\",\"name\":\"z\",\"b\":null,\"r\":null}]\n[{\"one\":1}]\n";
+
+#[test]
+fn json_output_reads_as_ordered_sets() {
+    let sets = parse_sets(TWO_SETS).expect("sets");
+    assert_eq!(sets.len(), 2);
+    assert_eq!(sets[0].columns, ["id", "name", "name", "b", "r"]);
+    assert_eq!(
+        sets[0].rows,
+        vec![
+            vec![json!(2), json!("it's \"q\""), json!("it's \"q\""), Value::Null, json!(2.0)],
+            vec![json!(3), json!("z"), json!("z"), Value::Null, Value::Null],
+        ]
+    );
+    assert_eq!(sets[1], Set { columns: vec!["one".into()], rows: vec![vec![json!(1)]] });
+    // Cut by `head` mid-set: no closing `]`.
+    let cut = parse_sets("[{\"a\":1},\n{\"a\":2},\n").expect("cut");
+    assert_eq!(cut[0].rows.len(), 2);
+    // No rows: sqlite3 prints nothing at all.
+    assert_eq!(parse_sets(""), Ok(Vec::new()));
+    // An infinite real, as SQLite prints it, and the biggest integer.
+    let odd = parse_sets("[{\"inf\":9.0e+999,\"ninf\":-9.0e+999,\"big\":9223372036854775807}]\n").expect("odd");
+    assert_eq!(odd[0].rows[0], vec![json!("Infinity"), json!("-Infinity"), json!(i64::MAX)]);
+    assert!(parse_sets("Error: no such table\n").expect_err("an error").contains("not a JSON result"));
+    assert!(parse_sets("[{\"a\":1},\n{\"a\":nul").expect_err("an error").contains("can't read sqlite3's row"));
+}
+
+#[test]
+fn parameters_bind_as_literals_in_one_argument() {
+    assert_eq!(
+        bound(Some(&json!({"1": 5, "name": "it's", "@at": null, "$d": 1.5, ":b": true, "?2": {"base64": "AP9B"}}))),
+        Ok(vec![
+            ("$d".into(), "1.5".into()),
+            ("?1".into(), "5".into()),
+            (":b".into(), "1".into()),
+            ("?2".into(), "X'00FF41'".into()),
+            ("@at".into(), "NULL".into()),
+            (":name".into(), "'it''s'".into()),
+        ])
+    );
+    assert_eq!(bound(None), Ok(Vec::new()));
+    assert_eq!(literal(&json!(2.0)), Ok("2.0".into()));
+    assert_eq!(literal(&json!(1e300)), Ok("1e300".into()));
+    for bad in [json!({"a b": 1}), json!({"?x": 1}), json!({"?0": 1}), json!({"": 1}), json!({"n;x": 1})] {
+        assert!(bound(Some(&bad)).expect_err("an error").contains("isn't a parameter name"), "{bad}");
+    }
+    assert!(bound(Some(&json!([1, 2]))).expect_err("an error").contains("must be an object"));
+    assert!(literal(&json!([1])).is_err() && literal(&json!({"hex": "00"})).is_err());
+    assert!(literal(&json!("a\0b")).expect_err("an error").contains("base64"));
+    assert!(literal(&json!(u64::MAX)).expect_err("an error").contains("64-bit"));
+    // Backslashes, quotes and line breaks escaped for sqlite3's own argument reader.
+    assert_eq!(parameter_command(":t", "'a\"b\\c\nd\re\tf'"), ".parameter set :t \"'a\\\"b\\\\c\\nd\\re\\tf'\"");
+}
+
+fn read_plan() -> Plan {
+    Plan { sql: vec!["SELECT 1".into()], params: vec![(":n".into(), "5".into())], write: false, head: Some(11), snapshot: None }
+}
+
+#[test]
+fn reads_are_read_only_and_writes_are_not() {
+    let args = sqlite_args(&read_plan(), "./db");
+    assert_eq!(
+        args,
+        [
+            "-safe",
+            "-bail",
+            "-json",
+            "-readonly",
+            "-cmd",
+            ".timeout 5000",
+            "-cmd",
+            ".parameter set :n \"5\"",
+            "./db",
+            "PRAGMA query_only=1",
+            "SELECT 1"
+        ]
+    );
+    // From SQLite 3.54, `-bail` with an SQL `-cmd` skips every SQL argument (#1713): each `-cmd` is
+    // a dot-command.
+    for plan in [read_plan(), Plan { write: true, ..read_plan() }, Plan { snapshot: Some("t".into()), ..read_plan() }] {
+        let args = sqlite_args(&plan, "./db");
+        let cmds: Vec<&String> = args.windows(2).filter(|w| w[0] == "-cmd").map(|w| &w[1]).collect();
+        assert!(cmds.iter().all(|c| c.starts_with('.')), "{cmds:?}");
+    }
+    // A snapshot's copy is opened for writing so SQLite can rebuild its -shm, but still query-only.
+    let snap = sqlite_args(&Plan { snapshot: Some("t".into()), ..read_plan() }, "./db");
+    assert!(!snap.contains(&"-readonly".to_owned()) && snap.contains(&"PRAGMA query_only=1".to_owned()));
+    let write = sqlite_args(&Plan { write: true, head: None, ..read_plan() }, "./db");
+    assert!(!write.contains(&"-readonly".to_owned()) && !write.contains(&"PRAGMA query_only=1".to_owned()));
+    assert!(write.starts_with(&["-safe".into(), "-bail".into(), "-json".into()]));
+}
+
+/// The Android listing runs under toybox on the device and, in the tests, the host's `sh`: every
+/// size it reads takes `stat -c` (toybox, GNU) and else BSD's `stat -f` (macOS) (#1713).
+#[test]
+fn the_android_listing_reads_sizes_with_any_stat() {
+    assert!(ANDROID_LIST.contains(r#"sz() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }"#), "{ANDROID_LIST}");
+    let body = ANDROID_LIST.split_once('\n').map_or("", |(_, rest)| rest);
+    assert!(!body.contains("stat "), "every size goes through sz: {body}");
+}
+
+#[test]
+fn the_script_guards_the_path_and_keeps_the_exit_status() {
+    let s = script(&read_plan(), "databases/a b.db");
+    assert!(s.starts_with("f='./databases/a b.db'\n"), "{s}");
+    assert!(s.contains("realpath") && s.contains("command -v sqlite3"), "{s}");
+    assert!(s.contains("{ sqlite3 '-safe' '-bail' '-json' '-readonly'"), "{s}");
+    assert!(s.contains("\"$f\" 'PRAGMA query_only=1' 'SELECT 1'; echo \"simee-exit:$?\" >&2; } | head -n 11\n"), "{s}");
+    assert!(!s.contains("cp \"$f\""), "no snapshot unless asked");
+    let snap = script(&Plan { snapshot: Some("cache/.simee-db-x".into()), ..read_plan() }, "a.db");
+    assert!(snap.contains("t='cache/.simee-db-x'\n") && snap.contains("[ \"$i\" -ge 5 ]") && snap.contains("f=\"$t/db\""), "{snap}");
+    let write = script(&Plan { write: true, head: None, ..read_plan() }, "a.db");
+    assert!(!write.contains("| head"), "{write}");
+}
+
+fn ran(stdout: &str, stderr: &str, code: i32) -> Ran {
+    Ran { stdout: stdout.into(), stderr: stderr.into(), code: Some(code), truncated: false }
+}
+
+#[test]
+fn outcomes_name_what_went_wrong() {
+    assert_eq!(outcome(&ran("[{\"a\":1}]\n", "simee-exit:0\n", 0), Some(2)), Ok(()));
+    // `head` kept its lines and closed the pipe: sqlite3 died of SIGPIPE.
+    assert_eq!(outcome(&ran("[{\"a\":1},\n{\"a\":2},\n", "simee-exit:141\n", 0), Some(2)), Ok(()));
+    assert_eq!(outcome(&ran("", "simee-exit:141\n", 0), Some(2)), Err("sqlite3 exited with status 141".into()));
+    assert_eq!(
+        outcome(&ran("", "Error: in prepare, no such table: nope\nsimee-exit:1\n", 0), None),
+        Err("sqlite3: no such table: nope".into())
+    );
+    assert_eq!(
+        outcome(&ran("", "Error: stepping, attempt to write a readonly database (8)\nsimee-exit:8\n", 0), None),
+        Err("sqlite3: attempt to write a readonly database (8)".into())
+    );
+    assert_eq!(
+        outcome(&ran("", "line 0: cannot run ATTACH in safe mode\nsimee-exit:1\n", 0), None),
+        Err("sqlite3: line 0: cannot run ATTACH in safe mode".into())
+    );
+    assert!(
+        outcome(&ran("", "sqlite3: Error: unknown option: -json\nUse -help for a list of options.\nsimee-exit:1\n", 0), None)
+            .expect_err("an error")
+            .contains("too old")
+    );
+    assert_eq!(outcome(&ran("", "simee: no such database: a.db\n", 2), None), Err("no such database: a.db".into()));
+    assert_eq!(outcome(&ran("", "simee: path escapes the container\n", 3), None), Err("path escapes the container".into()));
+    assert!(outcome(&Ran { truncated: true, ..ran("", "simee-exit:0\n", 0) }, None).expect_err("an error").contains("16 MiB"));
+    assert_eq!(outcome(&ran("", "", 1), None), Err("the database script failed (status Some(1))".into()));
+}
+
+#[test]
+fn run_as_refusals_say_why() {
+    assert_eq!(run_as_refusal("a.b", "simee-exit:0\n"), Ok(()));
+    assert!(run_as_refusal("a.b", "run-as: package not debuggable: a.b\n").expect_err("an error").contains("isn't debuggable"));
+    assert!(run_as_refusal("a.b", "run-as: unknown package: a.b\n").expect_err("an error").contains("isn't installed"));
+}
+
+#[test]
+fn tables_group_columns_under_their_table() {
+    let set = Set {
+        columns: ["type", "name", "sql", "column_name", "column_type", "not_null", "default_value", "pk"].map(String::from).to_vec(),
+        rows: vec![
+            vec![
+                json!("table"),
+                json!("note"),
+                json!("CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '')"),
+                json!("id"),
+                json!("INTEGER"),
+                json!(0),
+                Value::Null,
+                json!(1),
+            ],
+            vec![
+                json!("table"),
+                json!("note"),
+                json!("CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '')"),
+                json!("body"),
+                json!("TEXT"),
+                json!(1),
+                json!("''"),
+                json!(0),
+            ],
+            vec![
+                json!("view"),
+                json!("v"),
+                json!("CREATE VIEW v AS SELECT 1"),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::Null,
+            ],
+        ],
+    };
+    assert_eq!(
+        tables(set),
+        vec![
+            json!({"name": "note", "type": "table", "sql": "CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '')",
+                "columns": [{"name": "id", "type": "INTEGER", "not_null": false, "default": null, "pk": 1},
+                    {"name": "body", "type": "TEXT", "not_null": true, "default": "''", "pk": 0}]}),
+            json!({"name": "v", "type": "view", "sql": "CREATE VIEW v AS SELECT 1", "columns": []}),
+        ]
+    );
+}
+
+#[test]
+fn results_keep_the_limit_and_say_what_was_done() {
+    let sets = parse_sets("[{\"a\":1},\n{\"a\":2},\n{\"a\":3},\n").expect("sets");
+    assert_eq!(query_result(sets, 2), json!({"columns": ["a"], "rows": [[1], [2]], "row_count": 2, "truncated": true}));
+    let two = query_result(parse_sets(TWO_SETS).expect("sets"), 10);
+    assert_eq!((two["row_count"].clone(), two["other_sets"].clone(), two["truncated"].clone()), (json!(2), json!(1), json!(false)));
+    assert_eq!(query_result(Vec::new(), 5), json!({"columns": [], "rows": [], "row_count": 0, "truncated": false}));
+
+    let sets = parse_sets("[{\"simee_before\":2}]\n[{\"id\":4}]\n[{\"simee_after\":3}]\n").expect("sets");
+    let out = exec_result(Platform::Android, sets, 10, AppState::Untouched { running: Some(true) });
+    assert_eq!(
+        (&out["changes"], &out["rows"], &out["app"], &out["running"], &out["through"]),
+        (&json!(1), &json!([[4]]), &json!("untouched"), &json!(true), &json!("sqlite_locking"))
+    );
+    assert!(out["note"].as_str().is_some_and(|n| n.contains("stop_app")));
+    let stopped =
+        exec_result(Platform::Android, parse_sets("[{\"simee_before\":0}]\n[{\"simee_after\":0}]\n").expect("s"), 10, AppState::Stopped);
+    assert_eq!((&stopped["app"], &stopped["rows"], &stopped["running"]), (&json!("stopped"), &json!([]), &Value::Null));
+    let ios = exec_result(Platform::Ios, Vec::new(), 10, AppState::Untouched { running: None });
+    assert!(ios["changes"].is_null() && ios["note"].as_str().is_some_and(|n| n.contains("Core Data")));
+}
+
+#[test]
+fn android_paths_stay_in_the_apps_data_directory() {
+    let at = Located { container: "data/user/0/com.a".into(), rel: "databases/n.db".into() };
+    assert_eq!(android_locate("com.a", "data/user/0/com.a/databases/n.db"), Ok(at.clone()));
+    assert_eq!(android_locate("com.a", "/data/data/com.a//databases/n.db"), Ok(at));
+    for bad in ["data/user/0/com.a/../com.b/x.db", "data/user/0/com.b/x.db", "data/user/0/com.a", "sdcard/x.db", "data/user/0/com.ab/x"] {
+        assert!(android_locate("com.a", bad).expect_err("an error").contains("isn't in com.a's data directory"), "{bad}");
+    }
+    assert!(android_locate("com.a", "data/user/10/com.a/x.db").expect_err("an error").contains("another user's"));
+    assert!(plain_rel("a/./b").is_err() && plain_rel("").is_err() && plain_rel("/").is_err());
+    assert_eq!(plain_rel("a//b/"), Ok("a/b".into()));
+}
+
+#[test]
+fn the_android_listing_reads_as_paths_the_file_methods_take() {
+    let out = "8192|32992|./databases/notes.db\n4096|-|./files/raw.sqlite\nnoise\n12|-|./a/../b\n";
+    assert_eq!(
+        parse_android_list(out, "data/user/0/com.a"),
+        vec![
+            DbFile { path: "data/user/0/com.a/databases/notes.db".into(), container: "data".into(), bytes: 8192, wal_bytes: Some(32992) },
+            DbFile { path: "data/user/0/com.a/files/raw.sqlite".into(), container: "data".into(), bytes: 4096, wal_bytes: None },
+        ]
+    );
+}
+
+/// A target whose `run` answers what it is given and records the scripts.
+struct Fake {
+    platform: Platform,
+    answers: Vec<Ran>,
+    scripts: Vec<String>,
+    writes: Vec<bool>,
+}
+
+impl Fake {
+    fn new(platform: Platform, answers: Vec<Ran>) -> Fake {
+        Fake { platform, answers, scripts: Vec::new(), writes: Vec::new() }
+    }
+}
+
+impl Target for Fake {
+    fn platform(&self) -> Platform {
+        self.platform
+    }
+    fn list(&mut self, _: &str) -> Result<Vec<DbFile>, String> {
+        Ok(vec![DbFile { path: "data/user/0/com.a/databases/n.db".into(), container: "data".into(), bytes: 1, wal_bytes: None }])
+    }
+    fn locate(&mut self, app: &str, path: &str) -> Result<Located, String> {
+        android_locate(app, path)
+    }
+    fn run(&mut self, _: &str, _: &Located, script: &str) -> Result<Ran, String> {
+        self.scripts.push(script.to_owned());
+        Ok(if self.answers.is_empty() { Ran::default() } else { self.answers.remove(0) })
+    }
+    fn snapshot_dir(&mut self) -> Result<String, String> {
+        Ok("cache/.simee-db-test".into())
+    }
+    fn before_write(&mut self, _: &str, stop: bool) -> Result<AppState, String> {
+        self.writes.push(stop);
+        Ok(if stop { AppState::Stopped } else { AppState::Untouched { running: Some(false) } })
+    }
+}
+
+#[test]
+fn every_parameter_is_checked_before_anything_runs() {
+    let mut f = Fake::new(Platform::Android, Vec::new());
+    let base = json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT 1"});
+    let with = |extra: Value| {
+        let mut p = base.clone();
+        for (k, v) in extra.as_object().expect("object") {
+            p[k] = v.clone();
+        }
+        p
+    };
+    for (method, p, want) in [
+        ("db_query", with(json!({"limit": 0})), "`limit` must be a whole number from 1 to 10000"),
+        ("db_query", with(json!({"limit": 10_001})), "`limit` must be a whole number from 1 to 10000"),
+        ("db_query", with(json!({"sql": " .shell ls"})), "dot-commands"),
+        ("db_query", with(json!({"sql": "  "})), "`sql` is empty"),
+        ("db_query", with(json!({"params": [1]})), "must be an object"),
+        ("db_exec", with(json!({"snapshot": true})), "`snapshot` is for reads"),
+        ("db_query", with(json!({"path": "data/user/0/com.b/x.db"})), "isn't in com.a's data directory"),
+        ("db_query", json!({"path": "x"}), "bundle_id"),
+    ] {
+        let err = answer(&mut f, method, &p).expect_err(method);
+        assert!(err.contains(want), "{method} {p}: {err}");
+    }
+    let mut ios = Fake::new(Platform::Ios, Vec::new());
+    assert!(answer(&mut ios, "db_exec", &with(json!({"stop_app": true}))).expect_err("an error").contains("`terminate` the app first"));
+    assert!(f.scripts.is_empty() && f.writes.is_empty() && ios.writes.is_empty(), "nothing ran");
+}
+
+#[test]
+fn the_methods_answer_through_a_target() {
+    let p =
+        json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT a FROM t", "limit": 1, "snapshot": true});
+    let mut f = Fake::new(Platform::Android, vec![ran("[{\"a\":1},\n{\"a\":2},\n", "simee-exit:141\n", 0)]);
+    assert_eq!(answer(&mut f, "db_query", &p), Ok(json!({"columns": ["a"], "rows": [[1]], "row_count": 1, "truncated": true})));
+    assert!(f.scripts[0].contains("| head -n 2\n") && f.scripts[0].contains("t='cache/.simee-db-test'"), "{}", f.scripts[0]);
+
+    assert_eq!(
+        answer(&mut f, "db_list", &json!({"bundle_id": "com.a"})),
+        Ok(json!([
+            {"path": "data/user/0/com.a/databases/n.db", "name": "n.db", "container": "data", "bytes": 1, "wal_bytes": null}
+        ]))
+    );
+
+    let mut f = Fake::new(Platform::Android, vec![ran("[{\"simee_before\":0}]\n[{\"simee_after\":2}]\n", "simee-exit:0\n", 0)]);
+    let out = answer(
+        &mut f,
+        "db_exec",
+        &json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "DELETE FROM t", "stop_app": true}),
+    )
+    .expect("exec");
+    assert_eq!((&out["changes"], &out["app"]), (&json!(2), &json!("stopped")));
+    assert_eq!(f.writes, [true]);
+    assert!(
+        f.scripts[0].contains("'SELECT total_changes() AS simee_before' 'DELETE FROM t' 'SELECT total_changes() AS simee_after'")
+            && !f.scripts[0].contains("-readonly"),
+        "{}",
+        f.scripts[0]
+    );
+
+    let mut f = Fake::new(Platform::Android, vec![ran("", "Error: in prepare, no such table: t\nsimee-exit:1\n", 0)]);
+    assert_eq!(answer(&mut f, "db_tables", &p), Err("sqlite3: no such table: t".into()));
+}
+
+/// A fresh directory under the system's temp dir, removed on drop.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("simee-db-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        Dir(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn metadata(dir: &Path, id: &str) {
+    std::fs::create_dir_all(dir).expect("container");
+    let plist = encode(&Plist::Dict(vec![("MCMMetadataIdentifier".into(), Plist::String(id.into()))])).expect("plist");
+    std::fs::write(dir.join(METADATA), plist).expect("metadata");
+}
+
+/// A device's data directory with `com.example.app`'s data container (a database in
+/// `Library/Application Support`, a WAL beside it, a text file and a symlink out), its bundle
+/// (entitled to `group.example`), that group's container (a database) and another app's.
+fn ios_tree(data: &Path) {
+    let app = data.join("Containers/Data/Application/AAAA");
+    metadata(&app, "com.example.app");
+    let support = app.join("Library/Application Support");
+    std::fs::create_dir_all(&support).expect("support");
+    let mut db = MAGIC.to_vec();
+    db.extend([0u8; 84]);
+    std::fs::write(support.join("Model.sqlite"), &db).expect("db");
+    std::fs::write(support.join("Model.sqlite-wal"), b"wal").expect("wal");
+    std::fs::write(support.join("Model.sqlite-shm"), b"shm").expect("shm");
+    std::fs::write(app.join("Library/notes.txt"), b"SQLite format 2 but not").expect("txt");
+    let group = data.join("Containers/Shared/AppGroup/GGGG");
+    metadata(&group, "group.example");
+    std::fs::write(group.join("shared.db"), &db).expect("group db");
+    let other = data.join("Containers/Shared/AppGroup/HHHH");
+    metadata(&other, "group.other");
+    std::fs::write(other.join("other.db"), &db).expect("other db");
+    let bundle = data.join("Containers/Bundle/Application/BBBB");
+    metadata(&bundle, "com.example.app");
+    let dot_app = bundle.join("Example.app");
+    std::fs::create_dir_all(&dot_app).expect("app");
+    let exe = b"\x00\x01<key>com.apple.security.application-groups</key>\n<array>\n<string>group.example</string>\n</array>";
+    std::fs::write(dot_app.join("Example"), exe).expect("exe");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(other.join("other.db"), app.join("Library/escape.db")).expect("symlink");
+}
+
+#[test]
+fn ios_lists_the_apps_and_its_groups_databases() {
+    let dir = Dir::new("ios-list");
+    ios_tree(&dir.0);
+    let mut host = IosHost::new(dir.0.clone());
+    assert_eq!(
+        host.list("com.example.app"),
+        Ok(vec![
+            DbFile {
+                path: "Containers/Data/Application/AAAA/Library/Application Support/Model.sqlite".into(),
+                container: "data".into(),
+                bytes: 100,
+                wal_bytes: Some(3),
+            },
+            DbFile {
+                path: "Containers/Shared/AppGroup/GGGG/shared.db".into(),
+                container: "group.example".into(),
+                bytes: 100,
+                wal_bytes: None
+            },
+        ])
+    );
+    assert!(host.list("com.example.gone").expect_err("an error").contains("has no data container"));
+
+    let at = host.locate("com.example.app", "/Containers/Shared/AppGroup/GGGG/shared.db").expect("group");
+    assert_eq!(at, Located { container: "Containers/Shared/AppGroup/GGGG".into(), rel: "shared.db".into() });
+    for (path, want) in [
+        ("Containers/Shared/AppGroup/HHHH/other.db", "isn't in one of com.example.app's containers"),
+        ("Containers/Data/Application/AAAA/../BBBB/x.db", "isn't a database path"),
+        ("Containers/Data/Application/AAAA/Library/none.db", "no such database"),
+    ] {
+        let err = host.locate("com.example.app", path).expect_err(path);
+        assert!(err.contains(want), "{path}: {err}");
+    }
+    #[cfg(unix)]
+    assert_eq!(
+        host.locate("com.example.app", "Containers/Data/Application/AAAA/Library/escape.db"),
+        Err("path escapes the container".into())
+    );
+}
+
+/// The host's `sqlite3`, when it has one new enough (`-json`, `-safe`).
+#[cfg(unix)]
+fn sqlite3() -> bool {
+    let ok = Command::new("sqlite3").args(["-safe", "-json", ":memory:", "SELECT 1 AS a"]).output().is_ok_and(|o| o.status.success());
+    if !ok {
+        eprintln!("SKIP: no sqlite3 with -json and -safe on this host");
+    }
+    ok
+}
+
+#[cfg(unix)]
+fn sql(db: &Path, sql: &str) {
+    let out = Command::new("sqlite3").arg(db).arg(sql).output().expect("sqlite3");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A connection held open in WAL mode with checkpoints off, so the rows it wrote are in the WAL.
+#[cfg(unix)]
+struct Writer(std::process::Child);
+
+#[cfg(unix)]
+impl Writer {
+    fn open(db: &Path, statements: &str) -> Writer {
+        use std::io::Write as _;
+        let mut child = Command::new("sqlite3").arg(db).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("writer");
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(stdin, "PRAGMA wal_autocheckpoint=0;\n{statements}\nSELECT 'ready';").expect("write");
+        stdin.flush().expect("flush");
+        // The pragmas print their values first.
+        let lines = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.as_mut().expect("stdout")));
+        assert!(lines.map_while(Result::ok).any(|l| l.trim() == "ready"), "the writer is ready");
+        Writer(child)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ios_reads_and_writes_a_live_wal_database_with_the_hosts_sqlite3() {
+    if !sqlite3() {
+        return;
+    }
+    let dir = Dir::new("ios-live");
+    ios_tree(&dir.0);
+    let support = dir.0.join("Containers/Data/Application/AAAA/Library/Application Support");
+    let db = support.join("Live.sqlite");
+    sql(
+        &db,
+        "PRAGMA journal_mode=WAL; CREATE TABLE note(id INTEGER PRIMARY KEY, body TEXT NOT NULL DEFAULT '', data BLOB); \
+              CREATE VIEW short AS SELECT id FROM note; INSERT INTO note(body) VALUES ('first');",
+    );
+    // The app's connection: its rows since are only in the WAL while it is open.
+    let _app = Writer::open(&db, "INSERT INTO note(body) VALUES ('it''s\nsecond'); INSERT INTO note(body) VALUES ('third');");
+    assert!(std::fs::metadata(PathBuf::from(format!("{}-wal", db.display()))).is_ok_and(|m| m.len() > 0), "rows in the WAL");
+
+    let mut host = IosHost::new(dir.0.clone());
+    let path = "Containers/Data/Application/AAAA/Library/Application Support/Live.sqlite";
+    let listed = host.list("com.example.app").expect("list");
+    assert!(listed.iter().any(|d| d.path == path && d.wal_bytes.is_some_and(|w| w > 0)), "{listed:?}");
+
+    let tables = answer(&mut host, "db_tables", &json!({"bundle_id": "com.example.app", "path": path})).expect("tables");
+    assert_eq!(tables[0]["name"], "note");
+    assert_eq!(tables[0]["columns"][1], json!({"name": "body", "type": "TEXT", "not_null": true, "default": "''", "pk": 0}));
+    assert_eq!((&tables[1]["name"], &tables[1]["type"]), (&json!("short"), &json!("view")));
+
+    for snapshot in [false, true] {
+        let q = json!({"bundle_id": "com.example.app", "path": path, "snapshot": snapshot,
+            "sql": "SELECT id, body FROM note WHERE id >= :from ORDER BY id", "params": {"from": 2}});
+        assert_eq!(
+            answer(&mut host, "db_query", &q),
+            Ok(json!({"columns": ["id", "body"], "rows": [[2, "it's\nsecond"], [3, "third"]], "row_count": 2, "truncated": false})),
+            "snapshot {snapshot}"
+        );
+    }
+    // The limit stops sqlite3 once it is passed.
+    let many = json!({"bundle_id": "com.example.app", "path": path, "limit": 2,
+        "sql": "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n"});
+    assert_eq!(answer(&mut host, "db_query", &many), Ok(json!({"columns": ["i"], "rows": [[1], [2]], "row_count": 2, "truncated": true})));
+    // Read-only, and nothing outside the database.
+    let write = json!({"bundle_id": "com.example.app", "path": path, "sql": "DELETE FROM note"});
+    assert!(answer(&mut host, "db_query", &write).expect_err("an error").contains("readonly"), "query is read-only");
+    let attach = json!({"bundle_id": "com.example.app", "path": path, "sql": "ATTACH '/tmp/x.db' AS x"});
+    assert!(answer(&mut host, "db_exec", &attach).expect_err("an error").contains("safe mode"));
+
+    let insert = json!({"bundle_id": "com.example.app", "path": path, "sql": "INSERT INTO note(body, data) VALUES (?1, ?2) RETURNING id",
+        "params": {"1": "fourth", "2": {"base64": "AP8="}}});
+    let out = answer(&mut host, "db_exec", &insert).expect("exec");
+    assert_eq!((&out["changes"], &out["rows"], &out["app"]), (&json!(1), &json!([[4]]), &json!("untouched")));
+    let check = json!({"bundle_id": "com.example.app", "path": path, "sql": "SELECT body, hex(data) FROM note WHERE id = 4"});
+    assert_eq!(answer(&mut host, "db_query", &check).expect("check")["rows"], json!([["fourth", "00FF"]]));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_android_scripts_run_under_a_posix_shell() {
+    if !sqlite3() {
+        return;
+    }
+    // The guest's data directory, as run-as starts in it.
+    let dir = Dir::new("android-sh");
+    let data = dir.0.join("data/user/0/com.a");
+    std::fs::create_dir_all(data.join("databases")).expect("databases");
+    std::fs::write(data.join("databases/fake.db"), b"not a database").expect("fake");
+    let db = data.join("databases/notes.db");
+    sql(&db, "PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES (1);");
+    let _app = Writer::open(&db, "INSERT INTO t VALUES (2);");
+
+    let listed = run_host(&data, ANDROID_LIST, std::time::Duration::from_secs(30), 1 << 20).expect("list");
+    let files = parse_android_list(&listed.stdout, "data/user/0/com.a");
+    assert_eq!(files.len(), 1, "{listed:?}");
+    assert_eq!(files[0].path, "data/user/0/com.a/databases/notes.db");
+    assert!(files[0].wal_bytes.is_some_and(|w| w > 0), "{files:?}");
+
+    let at = android_locate("com.a", &files[0].path).expect("locate");
+    for snapshot in [None, Some("cache/.simee-db-t".to_owned())] {
+        let plan = Plan {
+            sql: vec!["SELECT a FROM t ORDER BY a".into()],
+            params: Vec::new(),
+            write: false,
+            head: Some(11),
+            snapshot: snapshot.clone(),
+        };
+        let ran = run_host(&data, &script(&plan, &at.rel), std::time::Duration::from_secs(30), 1 << 20).expect("run");
+        assert_eq!(outcome(&ran, plan.head), Ok(()), "{ran:?}");
+        assert_eq!(parse_sets(&ran.stdout).expect("sets")[0].rows, vec![vec![json!(1)], vec![json!(2)]], "snapshot {snapshot:?}");
+    }
+    assert!(!data.join("cache/.simee-db-t").exists(), "the snapshot's copy is removed");
+    let missing = Plan { sql: vec!["SELECT 1".into()], params: Vec::new(), write: false, head: None, snapshot: None };
+    let ran = run_host(&data, &script(&missing, "databases/none.db"), std::time::Duration::from_secs(30), 1 << 20).expect("run");
+    assert_eq!(outcome(&ran, None), Err("no such database: databases/none.db".into()));
+    std::os::unix::fs::symlink(dir.0.join("outside.db"), data.join("databases/out.db")).expect("symlink");
+    sql(&dir.0.join("outside.db"), "CREATE TABLE x(a);");
+    let ran = run_host(&data, &script(&missing, "databases/out.db"), std::time::Duration::from_secs(30), 1 << 20).expect("run");
+    assert_eq!(outcome(&ran, None), Err("path escapes the container".into()));
+}
+
+#[test]
+fn help_lists_both_platforms_for_the_database_methods() {
+    let help = crate::methods::call(&mut crate::methods::Session::default(), "help", &Value::Null).expect("help");
+    for method in METHODS {
+        let row = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == *method)).expect(method);
+        assert_eq!(row["platforms"], json!(["android", "ios"]), "{method}");
+    }
+}

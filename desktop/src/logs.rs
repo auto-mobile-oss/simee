@@ -9,7 +9,7 @@
 //! compiled find and rules ([`Marks`]). The log itself, its 300-line ring and its refresh are
 //! [`crate::debug::Debug`]'s, unchanged.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -56,7 +56,9 @@ pub struct LogView {
     pub prefs: LogPrefs,
     /// The window's settings were read into `prefs` ([`sync_main`]).
     pub loaded: bool,
-    index: RefCell<Option<(u64, Rc<Index>)>>,
+    index: RefCell<Option<Cached>>,
+    /// Counts the logs the index was built for: the marks' key, so nothing hashes the lines.
+    generation: Cell<u64>,
     marks: RefCell<Option<(u64, Rc<Marks>)>>,
 }
 
@@ -68,6 +70,13 @@ pub struct Marks {
     pub matching: usize,
 }
 
+/// The lines an index was built from, its key and the index.
+struct Cached {
+    key: u64,
+    lines: Vec<String>,
+    index: Rc<Index>,
+}
+
 fn hash_of(f: impl FnOnce(&mut DefaultHasher)) -> u64 {
     let mut h = DefaultHasher::new();
     f(&mut h);
@@ -75,22 +84,21 @@ fn hash_of(f: impl FnOnce(&mut DefaultHasher)) -> u64 {
 }
 
 impl LogView {
-    /// `lines` read once: the same index until the log changes.
+    /// `lines` read once: the same index until the log changes. A window rebuilds its view every
+    /// device frame, so the check is a comparison against the lines the index was built from
+    /// (it stops at the first difference, and a log that didn't change costs a memcmp), not a hash
+    /// of every line.
     fn index(&self, lines: &[String]) -> (u64, Rc<Index>) {
-        let key = hash_of(|h| {
-            lines.len().hash(h);
-            for l in lines {
-                l.hash(h);
-            }
-        });
         let mut cache = self.index.borrow_mut();
-        if let Some((k, i)) = cache.as_ref()
-            && *k == key
+        if let Some(c) = cache.as_ref()
+            && c.lines == lines
         {
-            return (key, i.clone());
+            return (c.key, c.index.clone());
         }
+        let key = self.generation.get() + 1;
+        self.generation.set(key);
         let index = Rc::new(Index::build(lines));
-        *cache = Some((key, index.clone()));
+        *cache = Some(Cached { key, lines: lines.to_vec(), index: index.clone() });
         (key, index)
     }
 
@@ -564,6 +572,25 @@ mod tests {
 
     /// Wrap is off at first: every row is one line high and as wide as the widest line, so
     /// nothing is cut with an ellipsis; on, the rows are the pane's width and the long ones are taller.
+    /// #1618: a window rebuilds its view every device frame, so an unchanged log must cost no
+    /// rebuilt index (and a changed one must).
+    #[test]
+    fn the_index_is_built_once_while_the_log_holds_still() {
+        let v = LogView::default();
+        let mut lines = demo_logcat(200);
+        let (k, first) = v.index(&lines);
+        for _ in 0..600 {
+            let (k2, again) = v.index(&lines);
+            assert_eq!(k2, k);
+            assert!(Rc::ptr_eq(&first, &again), "an unchanged log was indexed again");
+        }
+        lines.push(lines[0].clone());
+        let (k3, next) = v.index(&lines);
+        assert_ne!(k3, k);
+        assert_eq!(next.lines.len(), 201);
+        assert_ne!(v.marks(&lines, k3).0, v.marks(&lines, k).0, "the marks follow the log");
+    }
+
     #[test]
     fn wrap_off_is_one_line_a_row_and_wrap_on_wraps() {
         let mut rt = window(|s| scene_with(s, true, true, false, "", false));
