@@ -110,6 +110,8 @@ step "qemu-build test" bash scripts/test-qemu-build.sh
 # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
 step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
 step "golden-cache test" bash scripts/ci/test-golden-complete.sh
+# CI's bounded apt installs (#1716), with a stub apt-get.
+step "apt-install test" bash scripts/ci/test-apt-install.sh
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0
   printf 'check: WARNING: %d linter(s) CI runs were skipped here: %s\n' "${#skipped[@]}" "${skipped[*]}" >&2
