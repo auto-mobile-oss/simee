@@ -537,10 +537,12 @@ mod tests {
         )
         .expect("spawn in a job");
         // The line comes only once the suspended child was resumed and started its own child.
+        // libtest prints `test tests::job_child ... ` before the test's own output on one line, so
+        // the PID follows the marker anywhere in a line, not only at its start.
         let grandchild = BufReader::new(child.stdout.take().expect("stdout"))
             .lines()
             .map(|line| line.expect("child output"))
-            .find_map(|line| line.strip_prefix("grandchild ").and_then(|pid| pid.trim().parse().ok()))
+            .find_map(|line| line.rsplit_once("grandchild ").and_then(|(_, pid)| pid.trim().parse().ok()))
             .expect("the child exited before naming its grandchild");
         (child, job, grandchild)
     }
