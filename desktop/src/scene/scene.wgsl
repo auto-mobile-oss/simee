@@ -26,7 +26,7 @@ struct Frame {
     // The body's footprint on the floor: center x, center z, half width, half depth (world, mm).
     foot: vec4f,
     // The environment (#1378), as environment.wgsl lays it out; env[0].x is 0 with none.
-    env: array<vec4f, 22>,
+    env: array<vec4f, 26>,
 }
 
 struct Draw {
@@ -516,7 +516,7 @@ fn film(x: vec3f) -> vec3f {
         }
         return vec4f(vec3f(1.0) - exp(-glow), 1.0);
     }
-    if (abs(dr.base.a - 6.0) < 0.5) { return vec4f(environment(v.uv), 1.0); }
+    if (abs(dr.base.a - 6.0) < 0.5) { return vec4f(windshield_view(v.uv), 1.0); }
 
     let quality = fr.flags.w;
     let cabin = fr.flags.z > 0.5;

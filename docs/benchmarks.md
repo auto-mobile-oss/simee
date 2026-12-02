@@ -1484,6 +1484,11 @@ Claims that would belong in the README once someone runs them:
   governor's steps, under the quiet-host protocol. Only a Linux lavapipe smoke run exists
   ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)), and lavapipe's frame CPU
   can't show a shader's or a pass's GPU cost.
+- The highway drive's cost per quality level (#1382): the `highway-day`, `highway-night` and
+  `highway-rain` scenes (a CarPlay head unit in its cabin, the road drawn in the windshield) and
+  `highway-mount` (a phone), each at low, medium and high (`render_quality`), GPU time from the HUD's `gpu`
+  figure and frame time p50 and p95 on an Apple M1 under the quiet-host protocol. The windshield's
+  road is the new per-pixel work; the glass adds the cabin mask. Not run on a Mac yet.
 
 - Linux with KVM on a GitHub-hosted runner (#453): boot, memory and idle CPU of emu, from
   `scripts/bench/linux-kvm.sh` in `.github/workflows/bench-linux.yml` (nightly, `ubuntu-latest`,

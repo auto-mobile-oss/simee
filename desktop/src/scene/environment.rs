@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rune::tok::{radius, type_};
 use rune::{Color, El, Tx, col, text};
 use sim_api::EnvironmentStore as Store;
-use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings};
+use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings, Weather};
 
 use crate::State;
 
@@ -28,10 +28,17 @@ pub mod city;
 /// The canopy overhead (#1381): one vec4 (environment.wgsl reads `fr.env[14]`). The night city
 /// follows it at [`city::BASE`].
 pub const FOREST_AT: usize = 14;
+/// Jogging (#1383) holds its two vec4s reserved after the night city's block until it lands.
+pub const JOGGING_AT: usize = city::BASE + city::VEC4;
+pub const JOGGING_VEC4: usize = 2;
+/// The highway drive (#1382): on, night, the windshield's rain and the road's curvature, then the
+/// car's heading, speed and distance (environment.wgsl reads `fr.env[24]` and `fr.env[25]`).
+pub const HIGHWAY_AT: usize = JOGGING_AT + JOGGING_VEC4;
+pub const HIGHWAY_VEC4: usize = 2;
 
 /// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, the
-/// forest's canopy, then the night city's block.
-pub const VEC4: usize = city::BASE + city::VEC4;
+/// forest's canopy, the night city's block, jogging's reserved pair, then the highway's.
+pub const VEC4: usize = HIGHWAY_AT + HIGHWAY_VEC4;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -65,6 +72,8 @@ pub struct Live {
     hud_at: f64,
     /// Seconds the pose motion has been running.
     pub started: Option<Instant>,
+    /// A headless scene's moment of the motion, drawn instead of the running clock's.
+    pinned_at: Option<f32>,
 }
 
 impl Live {
@@ -82,6 +91,7 @@ impl Live {
     pub fn fix(&mut self, settings: &Settings) {
         self.resolved = settings.resolve().ok().flatten();
         self.fixed = true;
+        self.pinned_at = None;
     }
 }
 
@@ -222,8 +232,9 @@ fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
     if r.canopy.is_some() {
         return forest_text(r, seconds);
     }
-    (r.name == "sunlight").then(|| {
-        let c = r.contrast_at(r.motion.pose(seconds));
+    // A drive's curves sweep the sun on and off the glass, so it reads out too (#1382).
+    (r.name == "sunlight" || r.drive.is_some()).then(|| {
+        let c = r.contrast_at_time(seconds);
         let verdict = if c >= 4.5 {
             "readable"
         } else if c >= 3.0 {
@@ -337,7 +348,7 @@ pub struct Draw {
 /// The environment the state draws now (`seconds` of pose motion into it).
 pub fn draw_of(s: &State) -> Option<Draw> {
     let r = s.envfx.resolved.as_ref()?;
-    let t = s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32());
+    let t = s.envfx.pinned_at.unwrap_or_else(|| s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32()));
     Some(pack(r, quality(r), t))
 }
 
@@ -347,7 +358,9 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     let mut put = |i: usize, v: [f32; 4]| u[i * 4..i * 4 + 4].copy_from_slice(&v);
     let rgb = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
     put(0, [1.0, 0.0, quality.code(), seconds]);
-    put(1, [r.sun_dir[0], r.sun_dir[1], r.sun_dir[2], r.sun_lux]);
+    // A car's turns carry the sun round the sky (#1382); elsewhere it stays put.
+    let sun = r.sun_dir_at(seconds);
+    put(1, [sun[0], sun[1], sun[2], r.sun_lux]);
     put(2, rgb(r.sun_color, r.rain));
     put(3, rgb(r.zenith, r.f0));
     put(4, rgb(r.horizon, r.roughness));
@@ -365,6 +378,10 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
     put(FOREST_AT, forest_canopy(r));
+    if let Some(d) = &r.drive {
+        put(HIGHWAY_AT, [1.0, r.night(), d.rain, d.curvature_at(seconds)]);
+        put(HIGHWAY_AT + 1, [d.heading_at(seconds).to_radians(), d.speed, d.speed * seconds, 0.0]);
+    }
     city::pack(r, &mut u);
     Draw { uniform: u, stage: stage(r) }
 }
@@ -581,6 +598,62 @@ fn forest(f: impl FnOnce(&mut Settings)) -> Settings {
     v
 }
 
+/// The highway (#1382) at `hours` under `weather`, from a CarPlay head unit in its cabin, straight
+/// on so the windshield is in view.
+fn highway(hours: f32, weather: Weather) -> Settings {
+    Settings {
+        name: "highway".into(),
+        time_of_day: Some(hours),
+        weather: Some(weather),
+        quality: Some(Quality::High),
+        ..Settings::default()
+    }
+}
+
+/// The seconds of motion a highway scene is pinned at: an oncoming car near, the wipers mid-sweep,
+/// the road starting a bend.
+const DRIVE_AT: f32 = 5.6;
+
+fn drive_scene(s: &mut State, settings: Settings) {
+    crate::carplay_scene(s);
+    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
+    s.view3d.view = super::View::new(super::Preset::Front);
+    pin_drive(s, &settings);
+}
+
+fn pin_drive(s: &mut State, settings: &Settings) {
+    s.envfx.fix(settings);
+    s.envfx.set_hud("still · snapshot");
+    s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, DRIVE_AT));
+    s.envfx.started = None;
+    s.envfx.pinned_at = Some(DRIVE_AT);
+}
+
+/// `--scene highway-day`: the afternoon sun over the driver's shoulder, the road curving.
+pub fn highway_day_scene(s: &mut State) {
+    drive_scene(s, highway(16.5, Weather::Clear));
+}
+
+/// `--scene highway-night`: the head unit at night brightness, the cabin's ambient light, oncoming
+/// headlights over the median.
+pub fn highway_night_scene(s: &mut State) {
+    drive_scene(s, highway(22.0, Weather::Clear));
+}
+
+/// `--scene highway-rain`: a gray afternoon, the wipers and the water between their passes.
+pub fn highway_rain_scene(s: &mut State) {
+    drive_scene(s, highway(16.5, Weather::Rain));
+}
+
+/// `--scene highway-mount`: a phone in a dash mount on the same drive, the glass mirroring the
+/// cabin and the sun through its windows.
+pub fn highway_mount_scene(s: &mut State) {
+    crate::demo(s);
+    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
+    s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
+    pin_drive(s, &highway(16.5, Weather::Clear));
+}
+
 fn scene_with(s: &mut State, settings: Settings) {
     crate::demo(s);
     s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
@@ -602,8 +675,13 @@ mod tests {
 
     /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
     /// [`FOREST_AT`]. A new environment that packs its own slots adds its row here.
-    const BLOCKS: &[(&str, std::ops::Range<usize>)] =
-        &[("forest", FOREST_AT..FOREST_AT + 1), ("night_city", city::BASE..city::BASE + city::VEC4)];
+    /// Jogging (#1383) holds its block reserved until it lands: no preset packs it.
+    const BLOCKS: &[(&str, std::ops::Range<usize>)] = &[
+        ("forest", FOREST_AT..FOREST_AT + 1),
+        ("night_city", city::BASE..city::BASE + city::VEC4),
+        ("jogging", JOGGING_AT..JOGGING_AT + JOGGING_VEC4),
+        ("highway", HIGHWAY_AT..HIGHWAY_AT + HIGHWAY_VEC4),
+    ];
 
     /// Two environments sharing a slot switch each other's effect on in the shader, and nothing
     /// else notices (#1380 and #1381 both took slot 14): the blocks are disjoint, follow each other
@@ -618,23 +696,28 @@ mod tests {
         }
         assert_eq!(end, VEC4, "the blocks fill the uniform");
         for p in sim_core::environment::PRESETS {
-            // At night, so the city's lights are on; the forest's canopy is there at any hour.
-            let r = resolved(Settings { name: p.name.into(), time_of_day: Some(22.0), ..Settings::default() });
-            let d = pack(&r, Quality::High, 0.0);
             let own = BLOCKS.iter().find(|(n, _)| *n == p.name).map(|(_, b)| b.clone());
-            if let Some(b) = &own {
-                assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
-            }
-            for slot in FOREST_AT..VEC4 {
-                let v = &d.uniform[slot * 4..slot * 4 + 4];
-                if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
-                    assert_eq!(v, [0.0; 4], "{} writes slot {slot}, which isn't its own", p.name);
+            // Before dawn, by day and at night: the city's lights are on only at night, the highway's
+            // block and the forest's canopy at any hour.
+            for hours in [3.0, 16.5, 22.0] {
+                let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
+                let d = pack(&r, Quality::High, 3.0);
+                if let (Some(b), 22.0) = (&own, hours) {
+                    assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
+                }
+                for slot in FOREST_AT..VEC4 {
+                    let v = &d.uniform[slot * 4..slot * 4 + 4];
+                    if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
+                        assert_eq!(v, [0.0; 4], "{} at {hours} writes slot {slot}, which isn't its own", p.name);
+                    }
                 }
             }
         }
         let wgsl = crate::scene::gpu::SCENE_WGSL;
         assert!(wgsl.contains(&format!("fr.env[{FOREST_AT}].x > 0.0")), "environment.wgsl reads the canopy at FOREST_AT");
         assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
+        assert!(wgsl.contains(&format!("fr.env[{HIGHWAY_AT}].x > 0.5")), "environment.wgsl reads the highway at HIGHWAY_AT");
+        assert!(wgsl.contains(&format!("env: array<vec4f, {VEC4}>,")), "scene.wgsl's env array is VEC4 long");
     }
 
     #[test]
@@ -981,5 +1064,51 @@ mod tests {
         assert!(s.envfx.readout.as_deref().is_some_and(|l| l.ends_with("no sun through the leaves")), "{:?}", s.envfx.readout);
         forest_walking_scene(&mut s);
         assert!(s.envfx.started.is_some() && s.envfx.resolved().is_some_and(|r| r.quality.is_none()));
+    }
+
+    /// #1382: the drive's slots carry the night, the windshield's rain, the curve and how far the car
+    /// has gone, and the sun turns with the road; every other environment leaves them zero.
+    #[test]
+    fn the_highway_reaches_the_uniform_and_turns_the_sun_with_the_road() {
+        let day = resolved(highway(16.5, Weather::Clear));
+        let d = pack(&day, Quality::High, 3.0);
+        assert_eq!((d.uniform[96], d.uniform[97], d.uniform[98]), (1.0, 0.0, 0.0), "on, day, a dry windshield");
+        let drive = day.drive.expect("drive");
+        assert_eq!(d.uniform[99], drive.curvature_at(3.0));
+        assert_eq!((d.uniform[101], d.uniform[102]), (30.0, 90.0), "30 m/s for 3 s");
+        assert_ne!(pack(&day, Quality::High, 9.0).uniform[4..7], d.uniform[4..7], "the sun moves as the road turns");
+        let wet_night = resolved(Settings { time_of_day: Some(22.0), weather: Some(Weather::Rain), ..highway(0.0, Weather::Clear) });
+        let n = pack(&wet_night, Quality::Low, 0.0);
+        assert_eq!((n.uniform[97], n.uniform[98]), (1.0, 1.0), "night, rain on the windshield");
+        assert_eq!(n.uniform[11], 0.0, "and none on the device's glass");
+        assert!(n.uniform[40] > 1.0 && n.uniform[43] == 1.0, "the cabin's ambient strip is on: {:?}", &n.uniform[36..44]);
+        assert_eq!(d.uniform[40], 0.0, "and out by day");
+        let elsewhere = pack(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), Quality::High, 3.0);
+        assert!(elsewhere.uniform[96..104].iter().all(|v| *v == 0.0));
+    }
+
+    /// The `--snap` scenes: a head unit by day, at night and in the rain, a phone in a mount, each
+    /// drawn at the pinned moment with the contrast line.
+    #[test]
+    fn the_highway_scenes_pin_a_moment_of_the_drive() {
+        for (scene, night, rain) in [
+            (highway_day_scene as fn(&mut State), false, false),
+            (highway_night_scene, true, false),
+            (highway_rain_scene, false, true),
+            (highway_mount_scene, false, false),
+        ] {
+            let mut s = crate::init();
+            scene(&mut s);
+            let r = s.envfx.resolved().expect("on").clone();
+            assert_eq!(r.name, "highway");
+            assert_eq!(r.night() > 0.5, night);
+            assert_eq!(r.drive.expect("drive").rain > 0.0, rain);
+            assert!(s.envfx.readout.is_some(), "the contrast line");
+            let a = draw_of(&s).expect("drawn");
+            std::thread::sleep(Duration::from_millis(5));
+            assert_eq!(draw_of(&s), Some(a.clone()), "a pinned moment, not the clock's");
+            assert_eq!(a.uniform[102], 30.0 * DRIVE_AT);
+        }
+        assert!(Live::default().pinned_at.is_none());
     }
 }
