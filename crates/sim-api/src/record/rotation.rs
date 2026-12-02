@@ -76,7 +76,7 @@ impl Recorders {
         self.rotations().remove(device)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn watches_rotations(&self, device: &str) -> bool {
         self.rotations().contains_key(device)
     }
