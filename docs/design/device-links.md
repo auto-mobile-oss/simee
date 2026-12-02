@@ -525,16 +525,17 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
   runs inside `link`, after the create: the new device's form factor is known only then (a
   `create` may leave it to the device type or system image). If `link` fails, the new device is
   deleted again, as a canceled `create` already is, and the error says so. The result is the
-  device with its `link`. Not yet: the new device and its companion are not admitted as one
-  group (below).
+  device with its `link`. `create` starts neither device, so its admission stays the new
+  device's own: there is no group to admit.
 - `boot {device, companions?: bool}` (built, #1190): `true` boots the device and every device it is
   linked to (kept links and iOS watch pairs), the phone first, then the device, then its watches and
   headsets, each through `boot` with the call's timeout and admission. A companion that fails is
   reported in `companions` (`booted`, `error`) and doesn't fail the boot; none boots after a device
   that failed. The default is `false` (open question 2): a boot never starts devices the caller
-  didn't name. Not yet: the group isn't admitted as one unit (each boot is judged alone).
+  didn't name. With `admission` refuse or wait the group is admitted as one unit first (built,
+  #427; below), and each member then boots without being judged again.
 - `boot_many` takes linked devices as they are listed; when a group's members are all in the list,
-  it orders and admits them as one unit (below).
+  it orders and admits them as one unit (built, #427; below).
 
 ### Boot order
 
@@ -583,14 +584,27 @@ phone's error as its reason.
 
 A linked group is one unit:
 
-- `boot` with `companions: true`, `create` with a companion, and `boot_many` over a whole group
-  pass every member that isn't running to `admitted` as one list of `Item`s, with the group's
-  size as its concurrency (`judge_now` already takes a list), so the cost judged is the group's
-  sum.
-- `admission: "refuse"` refuses the whole group or none of it. `admission: "wait"` waits until the
-  whole group is admitted, then starts it in boot order; it never starts the phone and leaves the
-  watch waiting on the host.
-- In `boot_many`, a group takes one pacing slot and its members' costs together.
+Built (#427):
+
+- `boot` with `companions: true` judges every member that isn't running (the phone, the device,
+  its watches and headsets) once, as one list of `Item`s with the group's size as its concurrency,
+  so the cost judged is the group's sum (`SetHost::admit`). `admission: "refuse"` refuses the
+  whole group or none of it. `admission: "wait"` waits until the whole group is admitted (an
+  admission short of all of it counts as none), holding one place in the farm's queue until every
+  member has booted, then starts it in boot order with no further judgment; it never starts the
+  phone and leaves the watch waiting on the host. A wait that times out or is canceled boots
+  nothing. The result's `admission` (and `pacing`) is the group's; its `companions` carry none.
+  `ignore` judges nothing up front, as before.
+- `boot_many`: the devices of one call that are linked to each other make one unit
+  (`link::boot_units`, from the same per-device links `devices` lists), kept side by side with
+  the phone first and standing where its first device was listed. `refuse` already judged the
+  whole list at once. `wait` paces units: the host's admissible count becomes the number of whole
+  units that fit in it (`link::whole_units`), so a group takes one pacing slot and its members'
+  costs together, and a unit that never fits is reported `not started` for each member ("the host
+  didn't admit it and the devices linked to it"). Within a started chunk the members boot through
+  the usual window: with `concurrency` above 1 the watch may start before its phone has finished
+  booting (the reconciler re-bridges afterwards); boot order inside a chunk is not enforced yet.
+- `create` with a companion boots nothing, so it has no group to admit.
 - `devices_usage` gives each row `links`, the ids of the links its device is in, so a farm can sum
   a group's cost (built, #427).
 
@@ -661,7 +675,8 @@ Device checks after merge, each with the result expected:
   Store phones"); a Data Layer round trip, as for the account-free check above, is still owed.
 - Network: two Android AVDs and one iPhone simulator in one `network` link with a listener on one
   AVD: the other AVD connects to 10.0.2.2:<port> and the iPhone to 127.0.0.1:<port>.
-- Farm: `boot_many` over two watch pairs with `admission: "wait"`: each group starts whole.
+- Farm: `boot_many` over two watch pairs with `admission: "wait"` on a host with room for two:
+  each group starts whole, one after the other.
 - Each run in the AutoMobile harness on every device type touched, as for any change.
 
 ## Open questions and owner decisions
