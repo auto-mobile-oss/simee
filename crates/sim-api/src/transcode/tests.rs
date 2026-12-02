@@ -69,6 +69,8 @@ impl Rig {
                 version: "7.1".into(),
                 video: true,
                 audio: Some("libopus"),
+                sync: Some("-fps_mode"),
+                unknown_options: Vec::new(),
             },
             wrappers: Vec::new(),
             busy: || false,
@@ -143,6 +145,7 @@ fn plan<'a>(preset: Preset, audio: Option<&'a [&'a str]>) -> Plan<'a> {
         out: Path::new("/r/video.webm.part"),
         pass_log: Path::new("/w/pass"),
         audio,
+        sync: "-fps_mode",
     }
 }
 
@@ -171,6 +174,16 @@ fn the_size_preset_is_two_passes_and_the_fast_preset_one() {
         )
     );
     assert!(!args(&p, 2).iter().any(|a| a == "-copyts"));
+}
+
+/// #1617: ffmpeg before 5.1 has no `-fps_mode` ("Option not found"); the plan names the option
+/// the probe found, and `-vsync vfr` is the same setting there.
+#[test]
+fn the_frame_time_option_is_the_one_the_probe_found() {
+    let mut p = plan(Preset::Fast, None);
+    p.sync = "-vsync";
+    let a = args(&p, 1).join(" ");
+    assert!(a.contains("-auto-alt-ref 0 -vsync vfr -an") && !a.contains("-fps_mode"), "{a}");
 }
 
 #[test]

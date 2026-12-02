@@ -400,6 +400,8 @@ mod tests {
             version: "fake".into(),
             video: true,
             audio: Some("libopus"),
+            sync: Some("-fps_mode"),
+            unknown_options: Vec::new(),
         };
         TEST_FFMPEG.with(|f| *f.borrow_mut() = Some(ffmpeg::Status::Found(report)));
     }
