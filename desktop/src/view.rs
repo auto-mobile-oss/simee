@@ -37,8 +37,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The record bar centers on the stage's width as the last layout gave it.
     let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
     let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
-    // A page of the left pane's bottom group takes the stage's place (#1348, `SIMEE_LAYOUT=placed`).
-    let stage = match s.layouts.page.filter(|_| s.layout == Layout::Placed) {
+    // A page of the left pane's bottom group takes the stage's place (#1348: `SIMEE_LAYOUT=placed`
+    // and the tabs layout).
+    let stage = match s.layouts.page.filter(|_| s.layout.places_host_panes()) {
         Some(pane) => crate::placement::page(s, pane, leading, t),
         None => stage,
     };
@@ -51,7 +52,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             if crate::panes::rail_shown(s) { root.child(crate::layouts::rail(s, t)) } else { root }
         }
         Layout::Grid => crate::layouts::grid(s, t, clock, leading, cx),
-        Layout::Tabs => crate::layouts::tabs(s, t, clock, leading, reduced, stage, panel),
+        Layout::Tabs => crate::tabs::window(s, t, clock, leading, reduced, stage, panel, cx),
     };
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
@@ -341,8 +342,9 @@ fn lead_width(s: &State) -> f32 {
 /// ([`sidebar_bottom`]). The list scrolls between the search field and the button, so the button
 /// and the toggles stay in sight however long it grows.
 fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
-    // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list.
-    let bar = crate::panes::sidebar_bar(leading).child(crate::debug::icon_button(
+    // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list. The
+    // layout's switch before it (#1352).
+    let bar = crate::panes::sidebar_bar(leading).child(crate::tabs::layout_switch(s, t)).child(crate::debug::icon_button(
         "refresh-button",
         &icons::REFRESH,
         "Refresh",
@@ -481,7 +483,7 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         .child(el().key("api-status-dot").size(7.0, 7.0).radius(3.5).fill(dot))
         .child(text(word).key("api-status-word").font(type_::MONO_CAPTION).color(t.text_secondary));
     // The pages of what isn't about one device either (#1348): Tooling, the host's SDKs.
-    let pages: Vec<El> = if s.layout == Layout::Placed {
+    let pages: Vec<El> = if s.layout.places_host_panes() {
         crate::placement::pages()
             .into_iter()
             .map(|pane| {
