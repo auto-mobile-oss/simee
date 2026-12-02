@@ -4,10 +4,10 @@
 //! stage is for the first: the selected device's panes. The others are not about that device, so
 //! they leave its tab bar for a place of their own: a page in the left pane's bottom group, next
 //! to Resources and API ([`crate::view::sidebar_bottom`]), shown in the stage's place ([`page`]).
-//! Tooling is such a page in every layout with a left pane (#1349); the `SIMEE_LAYOUT=placed`
-//! prototype also moves Recordings ([`pages_in`]). docs/design/desktop-layouts.md has the whole
-//! inventory and the reasoning; the headless `placed-*` scenes ([`SCENES`]) render it at 5, 30 and
-//! 100 devices.
+//! Tooling (#1349), Recordings and Camera sources (#1372) are such pages in every layout with a
+//! left pane ([`pages_in`]); past [`GROUP_MAX`] entries the group folds them into a disclosure
+//! ([`folds`]). docs/design/desktop-layouts.md has the whole inventory and the reasoning; the
+//! headless `placed-*` scenes ([`SCENES`]) render it at 5, 30 and 100 devices.
 
 use rune::tok::{Theme, type_};
 use rune::{El, col, row, text};
@@ -23,8 +23,8 @@ pub enum Scope {
     Device,
     /// The whole host, whatever platforms its devices are: SDKs, runtimes and the setup they need.
     /// Resources and API are entries of the left pane's bottom group, not `PaneId`s
-    /// ([`crate::view::sidebar_bottom`]); the Recordings and Camera source catalogs will be panes
-    /// of this scope (docs/design/desktop-layouts.md).
+    /// ([`crate::view::sidebar_bottom`]); Tooling, Recordings and Camera sources are panes of this
+    /// scope (docs/design/desktop-layouts.md).
     Host,
 }
 
@@ -48,7 +48,19 @@ pub fn scope(pane: PaneId) -> Scope {
         PaneId::Tooling => Scope::Host,
         // Every recording on the host, with no device named (#1065).
         PaneId::Recordings => Scope::Host,
+        // The camera sources the host has, its camera permission, and which devices use each
+        // (#1372). The device's own links stay in its Camera pane.
+        PaneId::CameraSources => Scope::Host,
     }
+}
+
+/// The most entries the left pane's bottom group shows unfolded: Resources, its pages and API.
+pub const GROUP_MAX: usize = 5;
+
+/// Whether the bottom group folds `pages` pages into a disclosure: past [`GROUP_MAX`] entries
+/// with Resources and API (docs/design/desktop-layouts.md, "Recommendation").
+pub fn folds(pages: usize) -> bool {
+    pages + 2 > GROUP_MAX
 }
 
 /// The panes that have a page in the left pane's bottom group.
@@ -56,15 +68,14 @@ pub fn pages() -> Vec<PaneId> {
     PaneId::ALL.into_iter().filter(|p| scope(*p) != Scope::Device).collect()
 }
 
-/// The panes that are pages of the left pane's bottom group in this window, not inspector tabs.
-/// Tooling is one in every layout with a left pane (#1349): it is about the host's SDKs, never
-/// the selected device. `placed` also moves Recordings; the others keep it a tab until it gets a
-/// host page of its own (#1372). The grid has no left pane, so its card keeps every pane.
+/// The panes that are pages of the left pane's bottom group in this window, not inspector tabs:
+/// every host pane in every layout with a left pane. Tooling (#1349) is about the host's SDKs,
+/// Recordings and Camera sources (#1372) about every device; none is about the selected one. The
+/// grid has no left pane, so its card keeps every pane.
 pub fn pages_in(s: &State) -> Vec<PaneId> {
     match s.layout {
-        Layout::Placed => pages(),
         Layout::Grid => Vec::new(),
-        Layout::Panes | Layout::Rail | Layout::Tabs => vec![PaneId::Tooling],
+        Layout::Placed | Layout::Panes | Layout::Rail | Layout::Tabs => pages(),
     }
 }
 
@@ -84,6 +95,11 @@ pub fn offered(s: &State) -> Vec<PaneId> {
 /// The page shown in the stage's place, if one is open and is a page in this layout.
 pub fn open_page(s: &State) -> Option<PaneId> {
     s.layouts.page.filter(|p| is_page(s, *p))
+}
+
+/// The page whose data loads now: the one in the stage's place, while the window shows.
+pub fn loading_page(s: &State) -> Option<PaneId> {
+    open_page(s).filter(|_| s.visible)
 }
 
 /// Opens or closes a pane's page in the stage's place.
@@ -116,6 +132,7 @@ pub fn page_help(pane: PaneId) -> &'static str {
     match pane {
         PaneId::Tooling => "The host's SDKs: Android images, emulator, updates and cleanup; Xcodes, simulator runtimes and their cleanup",
         PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
+        PaneId::CameraSources => "The host's cameras and patterns: previews, the camera permission, and which devices use each",
         _ => "",
     }
 }
@@ -176,14 +193,18 @@ mod tests {
         assert!(!panes.contains(&PaneId::Tooling));
         assert_eq!(panes.len() + pages().len(), PaneId::ALL.len());
         assert!(panes.iter().all(|p| scope(*p) == Scope::Device));
-        assert_eq!(pages().len(), 2);
-        assert!(pages().contains(&PaneId::Tooling) && pages().contains(&PaneId::Recordings));
+        assert_eq!(pages(), [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources]);
         assert_eq!(scope(PaneId::Tooling), Scope::Host);
         assert_eq!(scope(PaneId::Recordings), Scope::Host);
+        // #1372: the Camera pane splits: the device's links stay, the host's catalog is a page.
+        assert_eq!(scope(PaneId::Camera), Scope::Device);
+        assert_eq!(scope(PaneId::CameraSources), Scope::Host);
+        assert_eq!(page_title(PaneId::CameraSources), "Camera sources · this host");
+        assert!(page_help(PaneId::CameraSources).contains("permission"));
     }
 
-    /// #1349: Tooling is a page in every layout with a left pane, the default included; the grid
-    /// has none, so its card keeps it. Recordings stays a tab outside `placed` (#1372).
+    /// #1349, #1372: Tooling, Recordings and Camera sources are pages in every layout with a left
+    /// pane, the default included; the grid has none, so its card keeps them.
     #[test]
     fn tooling_is_a_page_in_every_layout_with_a_left_pane() {
         let mut s = crate::init();
@@ -194,8 +215,11 @@ mod tests {
             assert!(!offered(&s).contains(&PaneId::Tooling), "{layout:?}: no Tooling tab");
             assert_eq!(offered(&s).len() + pages_in(&s).len(), PaneId::ALL.len(), "{layout:?}");
         }
-        s.layout = Layout::Rail;
-        assert!(offered(&s).contains(&PaneId::Recordings));
+        for layout in [Layout::Rail, Layout::Panes, Layout::Tabs, Layout::Placed] {
+            s.layout = layout;
+            assert_eq!(pages_in(&s), [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources], "{layout:?}");
+            assert!(offered(&s).iter().all(|p| scope(*p) == Scope::Device), "{layout:?}: no host tab");
+        }
         s.layout = Layout::Grid;
         assert_eq!(offered(&s), PaneId::ALL.to_vec());
         s.layouts.page = Some(PaneId::Tooling);
@@ -326,6 +350,52 @@ mod tests {
         assert_eq!(page_title(PaneId::Tooling), "Tooling · Android SDK and Xcode");
         let help = page_help(PaneId::Tooling);
         assert!(help.contains("Android") && help.contains("simulator runtimes"), "{help}");
+    }
+
+    /// #1372: the bottom group (Resources, its pages, API) folds its pages into a disclosure past
+    /// five entries; today's three pages fit unfolded.
+    #[test]
+    fn the_group_folds_its_pages_past_five_entries() {
+        assert!(!folds(pages().len()), "Resources, Tooling, Recordings, Camera sources and API fit");
+        assert!(!folds(3) && folds(4));
+        fn four(s: &State, _: &mut rune::Cx<State>) -> El {
+            let pages = [PaneId::Tooling, PaneId::Recordings, PaneId::CameraSources, PaneId::Memory];
+            col().children(crate::view::entries_for(s, &pages, rune::tok::theme(true)))
+        }
+        let mut rt = Runtime::new(crate::init(), four, (300.0, 400.0), Env::new(true, 2.0));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("pages-disclosure").is_some() && rt.find("tooling-toggle").is_none(), "folded");
+        let (x, y) = rt.find("pages-disclosure").expect("the disclosure");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.layouts.pages_open);
+        for key in ["tooling-toggle", "recordings-toggle", "camera-sources-toggle", "memory-toggle"] {
+            assert!(rt.find(key).is_some(), "{key} unfolded");
+        }
+        let (x, y) = rt.find("camera-sources-toggle").expect("entry");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.layouts.page, Some(PaneId::CameraSources));
+        // Three pages: no disclosure.
+        let rt = window(SCENES[0]);
+        assert!(rt.find("pages-disclosure").is_none());
+        assert!(rt.find("recordings-toggle").is_some() && rt.find("camera-sources-toggle").is_some());
+    }
+
+    /// The open page loads in every layout with a left pane, while the window shows (#1372).
+    #[test]
+    fn the_open_page_loads_while_the_window_shows() {
+        let mut s = crate::init();
+        s.layouts.page = Some(PaneId::Recordings);
+        s.visible = true;
+        s.layout = Layout::Grid;
+        assert_eq!(loading_page(&s), None, "the grid has no page");
+        s.layout = Layout::default();
+        assert_eq!(loading_page(&s), Some(PaneId::Recordings), "the default layout");
+        s.visible = false;
+        assert_eq!(loading_page(&s), None);
     }
 
     #[test]

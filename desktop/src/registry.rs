@@ -96,6 +96,7 @@ pub fn about(pane: PaneId) -> &'static str {
         }
         PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
         PaneId::Performance => "The device's recorded frame rate, jank and CPU, with its budget's breaches marked and a pass/fail line",
+        PaneId::CameraSources => "The host's cameras and patterns with live previews, the camera permission, and which devices use each",
     }
 }
 

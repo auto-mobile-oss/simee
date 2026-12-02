@@ -10,6 +10,7 @@ use sim_core::form_factor::Shape;
 use sim_core::rotation::Rotation;
 
 use crate::layouts::Layout;
+use crate::sidebar::PaneId;
 use crate::{Action, Input, State, icons};
 
 /// Seconds the pointer rests on an element before its tooltip shows.
@@ -510,24 +511,54 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         .child(api)
 }
 
-/// The entries of the pages of what isn't about one device (#1348, #1349): Tooling, the host's
-/// SDKs, in every layout with a left pane ([`crate::placement::pages_in`]). A press opens or
-/// closes the page in the stage's place.
+/// The entries of the pages of what isn't about one device (#1348, #1349, #1372): Tooling (the
+/// host's SDKs), Recordings and Camera sources, in every layout with a left pane
+/// ([`crate::placement::pages_in`]). A press opens or closes the page in the stage's place.
 pub fn page_entries(s: &State, t: Theme) -> Vec<El> {
-    crate::placement::pages_in(s)
-        .into_iter()
-        .map(|pane| {
-            let open = s.layouts.page == Some(pane);
-            let key = format!("{}-toggle", pane.id());
-            nav_item(
-                NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint: None, help: crate::placement::page_help(pane) },
-                open,
-                s,
-                t,
-            )
-            .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
-        })
-        .collect()
+    entries_for(s, &crate::placement::pages_in(s), t)
+}
+
+/// The bottom group's entries for `pages`, each opening its page in the stage's place. Past
+/// [`crate::placement::GROUP_MAX`] entries in the group they fold under one "Host pages"
+/// disclosure (#1372), which is pressed while one of its pages is open.
+pub fn entries_for(s: &State, pages: &[PaneId], t: Theme) -> Vec<El> {
+    let entry = |pane: PaneId| {
+        let open = s.layouts.page == Some(pane);
+        let key = format!("{}-toggle", pane.id());
+        nav_item(
+            NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint: None, help: crate::placement::page_help(pane) },
+            open,
+            s,
+            t,
+        )
+        .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
+    };
+    if !crate::placement::folds(pages.len()) {
+        return pages.iter().map(|p| entry(*p)).collect();
+    }
+    let unfolded = s.layouts.pages_open;
+    let names = pages.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ");
+    let help = format!("{} the host's pages: {names}", if unfolded { "Hide" } else { "Show" });
+    let open_inside = s.layouts.page.is_some_and(|p| pages.contains(&p));
+    let disclosure = nav_item(
+        NavItem {
+            key: "pages-disclosure",
+            glyph: if unfolded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT },
+            label: "Host pages",
+            hint: None,
+            help: &help,
+        },
+        open_inside && !unfolded,
+        s,
+        t,
+    )
+    .expanded(unfolded)
+    .on_press(|s: &mut State| s.layouts.pages_open = !s.layouts.pages_open);
+    let mut out = vec![disclosure];
+    if unfolded {
+        out.extend(pages.iter().map(|p| entry(*p).pl(20.0)));
+    }
+    out
 }
 
 /// One device's row: its state mark (booting while a boot from here runs), name and platform. A

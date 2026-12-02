@@ -1,24 +1,32 @@
 //! The camera tool (#324): the sidebar's Camera pane (#662), the same on iOS and Android, where
-//! each device's back and front cameras are linked to a source with a live look at what they get.
+//! each device's back and front cameras are linked to a source with a live look at what they get;
+//! and the Camera sources page (#1372), the host's side: its camera permission, every source
+//! with a live thumbnail, and which devices' cameras use each.
 //!
 //! - **The pane:** one row in [`crate::sidebar::PANES`] and a [`crate::sidebar::PaneId`], with
 //!   [`popout_body`] for a pop-out's own sidebar. [`view`] is its body: the [`Model`] (on the
 //!   window's [`crate::debug::Debug`]), the device and the theme in, an element out. Its presses
 //!   queue [`DebugAction::Camera`] for the window's API worker, which names the device on every
-//!   call ([`crate::debug::Debug::camera_do`]).
-//! - **Capture runs only while the pane is visible:** [`Model::set_visible`] is the one thing
-//!   that starts and stops the previews' captures, and [`crate::debug::Debug::camera_tick`] calls
-//!   it on every poll with whether the pane is the one on screen in a visible window with a
-//!   device running. Another pane, a closed sidebar, a hidden
-//!   or minimized window or no device releases every camera.
+//!   call ([`crate::debug::Debug::camera_do`]). It lists the sources by name to link from; a
+//!   blocking permission is one line there that opens the page (a pop-out, with no page, keeps
+//!   the banner).
+//! - **The page:** [`sources_page`], `PaneId::CameraSources`, a host page of the left pane's
+//!   bottom group ([`crate::placement`]). It needs no device: its calls name none
+//!   ([`crate::debug::Debug::camera_host`]), and `camera_links` with no device lists every
+//!   device's links ([`Model::used_across`]).
+//! - **Capture runs only while something shows it:** [`Model::show`] is the one thing that starts
+//!   and stops the previews' captures, and [`crate::debug::Debug::camera_tick`] calls it on every
+//!   poll: the pane, while it is the one on screen in a visible window with a device running,
+//!   captures the device's linked sources; the page, while it is open in a visible window,
+//!   captures the catalog's thumbnails. Neither releases every camera.
 //! - The catalog is `camera_sources` (the host's cameras, virtual ones badged, and the synthetic
-//!   kinds that need no argument), shown as thumbnails. The links are `camera_links` for the
-//!   device on the stage. Linking and unlinking are `camera_link` and `camera_unlink`, each naming
-//!   the device; the answer carries the device's links, which replace what the pane shows.
-//! - A source is linked by pressing its caption (to the camera the "Link to" switch names), by
-//!   dragging its thumbnail onto the device (the selected target; the main window only), or, for a
-//!   file, by dropping an image or a movie on the device. Rune's drag-and-drop carries files
-//!   between apps and has no in-window payload, so the thumbnail drag is a pointer drag whose
+//!   kinds that need no argument). The links are `camera_links` for the device on the stage.
+//!   Linking and unlinking are `camera_link` and `camera_unlink`, each naming the device; the
+//!   answer carries the device's links, which replace what the pane shows.
+//! - A source is linked by pressing its name in the pane (to the camera the "Link to" switch
+//!   names), by dragging its handle onto the device (the selected target; the main window only),
+//!   or, for a file, by dropping an image or a movie on the device. Rune's drag-and-drop carries
+//!   files between apps and has no in-window payload, so the handle's drag is a pointer drag whose
 //!   release is tested against the device's rect ([`dropped_on`]), as the bezel's edge drag is.
 //! - The previews are the hub's own captures ([`sim_camera::Hub`]), in this process: one capture
 //!   per source, shared by its thumbnail and its link row. A thumbnail asks for [`IDLE_FPS`] frame
@@ -73,7 +81,8 @@ const RETRY: Duration = Duration::from_secs(5);
 /// A drag shorter than this is a press, never a drop (points).
 const DRAG_THRESHOLD: f32 = 6.0;
 
-/// The width of a catalog tile: two fit the panel's 316 points.
+/// The width of a tile on the Camera sources page: four fit its 720 points, two the inspector's
+/// 316 (the grid's card, which keeps it a tab).
 const TILE_W: f32 = 155.0;
 
 /// The height of a thumbnail: [`SIZE`]'s shape at [`TILE_W`].
@@ -262,20 +271,26 @@ fn friendly(prefix: &str) -> String {
 /// The links of `device` from `camera_links` (or a link call's `links`).
 pub fn parse_links(v: &Value, device: &str) -> Vec<Link> {
     let Some(rows) = v.as_array() else { return Vec::new() };
-    rows.iter()
-        .filter(|r| r["device"].as_str().is_none_or(|d| d == device))
-        .filter_map(|r| {
-            let text = |k: &str| r[k].as_str().map(str::to_owned);
-            Some(Link {
-                facing: text("facing")?,
-                source: text("source")?,
-                name: text("name"),
-                live: text("live"),
-                state: text("state").unwrap_or_default(),
-                fix: text("fix"),
-            })
-        })
-        .collect()
+    rows.iter().filter(|r| r["device"].as_str().is_none_or(|d| d == device)).filter_map(link_row_of).collect()
+}
+
+/// Every device's links from `camera_links` with no device, each with its device's id; a row
+/// that names no device is left out.
+pub fn parse_all_links(v: &Value) -> Vec<(String, Link)> {
+    let Some(rows) = v.as_array() else { return Vec::new() };
+    rows.iter().filter_map(|r| Some((r["device"].as_str()?.to_owned(), link_row_of(r)?))).collect()
+}
+
+fn link_row_of(r: &Value) -> Option<Link> {
+    let text = |k: &str| r[k].as_str().map(str::to_owned);
+    Some(Link {
+        facing: text("facing")?,
+        source: text("source")?,
+        name: text("name"),
+        live: text("live"),
+        state: text("state").unwrap_or_default(),
+        fix: text("fix"),
+    })
 }
 
 /// The id to preview for a link, or `None` when there is nothing to show: a camera that is off,
@@ -522,6 +537,17 @@ pub enum Op {
     Reset(String),
     /// Lists the cameras and the device's links again (after an error).
     Retry,
+    /// Lists the cameras and every device's links again: the Camera sources page's retry, which
+    /// needs no device.
+    Refresh,
+}
+
+impl Op {
+    /// Whether it is the host's, not a device's: the permission and the catalog (the Camera
+    /// sources page), done with or without a device on the stage.
+    pub fn host(&self) -> bool {
+        matches!(self, Op::Allow | Op::OpenSettings | Op::Reset(_) | Op::Refresh)
+    }
 }
 
 #[derive(Default)]
@@ -537,8 +563,15 @@ pub struct Model {
     pub links_error: Option<String>,
     /// The host says the pane is on screen: [`Model::set_visible`].
     host_visible: bool,
+    /// The host says the Camera sources page is on screen: [`Model::show`].
+    page_visible: bool,
     /// The selected device's links.
     pub links: Vec<Link>,
+    /// Every device's links, by device id (`camera_links` with no device): which devices use a
+    /// source, on the Camera sources page.
+    pub all_links: Vec<(String, Link)>,
+    /// When the page next lists again, in the window's clock; none while it isn't showing.
+    next_page_refresh: Option<f64>,
     /// The camera a pressed source links to.
     pub target: Facing,
     /// The last call's error, until the next call.
@@ -616,19 +649,51 @@ impl Model {
         self.answered.swap(false, Ordering::SeqCst)
     }
 
-    /// The window says whether the pane is on screen. This alone starts and stops the previews:
-    /// hidden, nothing is captured and every camera is released.
+    /// The window says whether the pane is on screen (the page stays as it was).
     pub fn set_visible(&mut self, visible: bool) {
-        self.host_visible = visible;
-        if !visible {
-            self.next_refresh = None;
-        }
-        self.previews.set(&self.wants(visible));
+        self.show(visible, self.page_visible);
     }
 
-    /// Whether the pane is on screen: what captures.
+    /// The window says whether the device's pane and the Camera sources page are on screen. This
+    /// alone starts and stops the previews: with neither, nothing is captured and every camera is
+    /// released.
+    pub fn show(&mut self, pane: bool, page: bool) {
+        self.host_visible = pane;
+        self.page_visible = page;
+        if !pane {
+            self.next_refresh = None;
+        }
+        if !page {
+            self.next_page_refresh = None;
+        }
+        self.previews.set(&self.wants(pane, page));
+    }
+
+    /// Whether the pane is on screen.
     pub fn showing(&self) -> bool {
         self.host_visible
+    }
+
+    /// Whether the Camera sources page is on screen.
+    pub fn page_showing(&self) -> bool {
+        self.page_visible
+    }
+
+    /// Whether the page lists the catalog and every device's links again at `now`: on opening,
+    /// then every [`REFRESH`].
+    pub fn page_refresh_due(&mut self, now: f64) -> bool {
+        match self.next_page_refresh {
+            Some(at) if now < at => false,
+            _ => {
+                self.next_page_refresh = Some(now + REFRESH);
+                true
+            }
+        }
+    }
+
+    /// Seconds until the page's next listing, for the window's wake.
+    pub fn next_page_refresh_in(&self, now: f64) -> f64 {
+        self.next_page_refresh.map_or(REFRESH, |at| (at - now).max(0.05))
     }
 
     /// Whether the pane lists again at `now` (and, if so, schedules the next). The first call
@@ -670,6 +735,21 @@ impl Model {
         self.links_error = None;
     }
 
+    /// Every device's links (`camera_links` with no device).
+    pub fn set_all_links(&mut self, v: &Value) {
+        self.all_links = parse_all_links(v);
+        self.links_error = None;
+    }
+
+    /// The device cameras a source is linked to, across the host: `(device id, facing label)`.
+    pub fn used_across(&self, id: &str) -> Vec<(&str, &'static str)> {
+        self.all_links
+            .iter()
+            .filter(|(_, l)| l.state != "off" && (l.source == id || l.effective() == id))
+            .map(|(d, l)| (d.as_str(), if l.facing == Facing::Front.id() { Facing::Front.label() } else { Facing::Back.label() }))
+            .collect()
+    }
+
     /// The link of `facing`, as the device has it.
     pub fn link(&self, facing: Facing) -> Option<&Link> {
         self.links.iter().find(|l| l.facing == facing.id())
@@ -684,20 +764,18 @@ impl Model {
             .collect()
     }
 
-    /// What to capture while the section shows: every source of the catalog a thumbnail is drawn
-    /// for (webcams only when the permission allows them), the ones a camera is linked to at
-    /// [`LINKED_FPS`] and the rest at [`IDLE_FPS`]; and the linked sources the catalog doesn't
-    /// list (a file, a QR code). `visible: false` wants nothing: the cameras are released.
-    pub fn wants(&self, visible: bool) -> Vec<Want> {
-        if !visible {
-            return Vec::new();
-        }
+    /// What to capture: with the device's pane on screen (`pane`), the sources its cameras are
+    /// linked to at [`LINKED_FPS`] (the catalog doesn't have to list them: a file, a QR code);
+    /// with the Camera sources page (`page`), every source of the catalog a thumbnail is drawn
+    /// for at [`IDLE_FPS`] (or faster when also linked). Webcams only when the permission allows
+    /// them. Neither wants nothing: the cameras are released.
+    pub fn wants(&self, pane: bool, page: bool) -> Vec<Want> {
         let mut out: Vec<Want> = Vec::new();
         let mut want = |id: String, fps: u32| match out.iter_mut().find(|w| w.id == id) {
             Some(w) => w.fps = w.fps.max(fps),
             None => out.push(Want { id, fps }),
         };
-        for l in &self.links {
+        for l in self.links.iter().filter(|_| pane) {
             if let Some(id) = preview_id(l.effective()) {
                 if id.starts_with("webcam:") && !self.permission.allows() {
                     continue;
@@ -705,7 +783,7 @@ impl Model {
                 want(id, LINKED_FPS);
             }
         }
-        for s in &self.sources {
+        for s in self.sources.iter().filter(|_| page) {
             if preview_id(&s.id).is_some() && (!s.is_webcam() || self.permission.allows()) {
                 want(s.id.clone(), IDLE_FPS);
             }
@@ -826,14 +904,22 @@ pub trait Host: crate::debug::Queue {
     /// tracks the screen's rect); a pop-out doesn't yet.
     const DRAG: bool;
 
+    /// Whether the window has the Camera sources page to send the catalog's questions to (the
+    /// permission, every source's preview): the main window does; a pop-out doesn't.
+    const PAGES: bool = false;
+
     fn camera(&mut self) -> &mut Model;
 
     /// The device screen's rect in window points (the thumbnail drag's target).
     fn screen(&self) -> [f32; 4];
+
+    /// Opens the Camera sources page ([`PaneId::CameraSources`]).
+    fn open_sources(&mut self) {}
 }
 
 impl Host for State {
     const DRAG: bool = true;
+    const PAGES: bool = true;
 
     fn camera(&mut self) -> &mut Model {
         &mut self.debug.camera
@@ -841,6 +927,10 @@ impl Host for State {
 
     fn screen(&self) -> [f32; 4] {
         self.bezel.screen
+    }
+
+    fn open_sources(&mut self) {
+        crate::sidebar::select(self, PaneId::CameraSources, crate::panes::Cause::Button);
     }
 }
 
@@ -1031,15 +1121,21 @@ fn target_switch<S: Host>(s: &Env, t: Theme) -> El {
     r
 }
 
-/// One source of the catalog: its thumbnail, which is also what is dragged onto the device, and
-/// its caption, which links it.
-fn tile<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
+/// One source in the device's pane: a handle dragged onto the device and its name, which links
+/// it. Its preview is on the Camera sources page, the host's catalog ([`sources_page`]).
+fn pick_row<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
     let m = s.m;
     let used = m.used_by(&src.id);
     let (id, name) = (src.id.clone(), src.name.clone());
     let (layout_id, drag_id, drag_name) = (id.clone(), id.clone(), name.clone());
-    let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t)
+    let handle = el()
         .key(thumb_key(&src.id))
+        .w(24.0)
+        .h(24.0)
+        .center()
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .child(icon(&icons::CAMERA, 13.0).color(t.text_secondary))
         .help(if S::DRAG { format!("{name}: drag onto the device to link {}", drop_target(m.target)) } else { name.clone() })
         .on_layout(move |s: &mut S, r: [f32; 4]| s.camera().laid_out(&layout_id, r))
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_thumb_drag(s, &drag_id, &drag_name, d, tx));
@@ -1052,9 +1148,10 @@ fn tile<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
         } else {
             format!("{}: {}", src.name, src.detail)
         })
-        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
         .h(24.0)
-        .px(2.0)
+        .px(4.0)
         .gap(4.0)
         .center_y()
         .radius(radius::SM)
@@ -1067,7 +1164,46 @@ fn tile<S: Host>(s: &Env, src: &Source, t: Theme) -> El {
     if !used.is_empty() {
         caption = caption.child(text(used.join(" + ")).font(type_::LABEL).color(tok::accent(0, s.dark)));
     }
-    col().key(tile_key(&src.id)).w(TILE_W).gap(3.0).child(thumb).child(caption)
+    row().key(tile_key(&src.id)).w_full().gap(6.0).center_y().child(handle).child(caption)
+}
+
+/// What the page says uses a source: `iPhone 16 Pro (Back), Pixel 9 (Front)`, by the devices'
+/// names (`name_of`), or that no device does.
+pub fn used_line(m: &Model, id: &str, name_of: impl Fn(&str) -> String) -> String {
+    let used = m.used_across(id);
+    if used.is_empty() {
+        return "No device uses it".to_owned();
+    }
+    used.iter().map(|(d, facing)| format!("{} ({facing})", name_of(d))).collect::<Vec<_>>().join(", ")
+}
+
+/// One source on the Camera sources page: its live thumbnail, its name, and which devices'
+/// cameras use it.
+fn page_tile(s: &Env, src: &Source, used: String, t: Theme) -> El {
+    let thumb = preview(s, Some(&src.id), TILE_W, TILE_H, t).key(thumb_key(&src.id)).help(if src.detail.is_empty() {
+        src.name.clone()
+    } else {
+        format!("{}: {}", src.name, src.detail)
+    });
+    let mut caption = row()
+        .w_full()
+        .h(20.0)
+        .px(2.0)
+        .gap(4.0)
+        .center_y()
+        .child(text(src.name.clone()).font(type_::LABEL).color(t.text).grow(1.0).min_w(0.0).truncate());
+    if src.is_virtual {
+        caption = caption.child(text("virtual").key(format!("camera-virtual:{}", src.id)).font(type_::LABEL).color(t.text_secondary));
+    }
+    let linked = used != "No device uses it";
+    let used = text(used.clone())
+        .key(format!("camera-used:{}", src.id))
+        .font(type_::LABEL)
+        .color(if linked { tok::accent(0, s.dark) } else { t.text_secondary })
+        .help(used)
+        .px(2.0)
+        .truncate();
+    col().key(tile_key(&src.id)).w(TILE_W).gap(2.0).child(thumb).child(caption).child(used)
 }
 
 /// The pane's body for `device`: the permission, its two cameras, and the catalog. Every press
@@ -1108,7 +1244,10 @@ pub fn popout_body(w: &Window, t: Theme) -> El {
 fn body<S: Host>(s: &Env, t: Theme) -> El {
     let m = s.m;
     let mut c = col().key("panel-camera").w_full().gap(8.0);
-    c = c.children(permission_banner::<S>(s, t));
+    // The permission is the host's: the page says what blocks it and fixes it; here one line.
+    if m.loaded && !m.permission.allows() {
+        c = c.child(permission_line::<S>(s, t));
+    }
     c = c.child(heading("THIS DEVICE", t));
     c = c.child(link_row::<S>(s, Facing::Back, t)).child(link_row::<S>(s, Facing::Front, t));
     // An iOS device's back and front cameras link independently, as an AVD's do (#691): only
@@ -1140,7 +1279,7 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
     if m.sources_error.is_some() || m.links_error.is_some() {
         c = c.child(icon_button("camera-retry", &icons::REFRESH, "Retry", true, t, queue::<S>(Op::Retry)).self_start());
     }
-    c = c.child(heading(&format!("SOURCES ({})", m.sources.len()), t)).child(target_switch::<S>(s, t));
+    c = c.child(heading(&format!("LINK A SOURCE ({})", m.sources.len()), t)).child(target_switch::<S>(s, t));
     c = c.child(
         text(if S::DRAG {
             drag_hint(m.target).to_owned()
@@ -1152,6 +1291,73 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
         .color(t.text_secondary)
         .wrap(),
     );
+    if !m.loaded && m.sources_error.is_some() {
+        return c;
+    }
+    if !m.loaded {
+        return c.child(text("Loading cameras…").key("camera-loading").font(type_::BODY).color(t.text_secondary));
+    }
+    let mut list = col().key("camera-sources").w_full().gap(2.0);
+    for src in &m.sources {
+        list = list.child(pick_row::<S>(s, src, t));
+    }
+    c = c.child(list);
+    if S::PAGES {
+        c = c.child(
+            icon_button("camera-open-sources", &icons::LAYERS, "All sources, with previews", true, t, |s: &mut S| s.open_sources())
+                .help("The Camera sources page: the host's cameras and patterns with live previews, the camera permission, and which devices use each")
+                .self_start(),
+        );
+    }
+    c
+}
+
+/// The device pane's one line about a permission that blocks webcams, with the way to the page
+/// that fixes it (a pop-out, with no page, shows the page's banner itself).
+fn permission_line<S: Host>(s: &Env, t: Theme) -> El {
+    if !S::PAGES {
+        return permission_banner::<S>(s, t).unwrap_or_else(el);
+    }
+    row()
+        .key("camera-permission-note")
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(icon(&icons::ALERT, 14.0).color(problem_color(s.dark)))
+        .child(
+            text(format!("{}: webcams can't be linked or previewed", s.m.permission.title()))
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+        .child(icon_button("camera-permission-fix-page", &icons::LAYERS, "Fix", true, t, |s: &mut S| s.open_sources()))
+}
+
+/// The Camera sources page (#1372): the host's side of the cameras, with no device needed. The
+/// camera permission and its fix, then every source with a live thumbnail and the devices whose
+/// cameras use it. Linking stays the device's: its Camera pane.
+pub fn sources_page(s: &State, t: Theme) -> El {
+    let m = &s.debug.camera;
+    let env = Env { m, android: false, dark: s.dark };
+    let mut c = col().key("panel-camera-sources").w_full().gap(8.0);
+    c = c.children(permission_banner::<State>(&env, t));
+    if let Some(e) = &m.error {
+        c = c.child(text(e.clone()).key("camera-error").font(type_::LABEL).color(problem_color(s.dark)).wrap());
+    }
+    let failed = [
+        ("camera-sources-failed", "The cameras couldn't be listed", &m.sources_error),
+        ("camera-links-failed", "The devices' links couldn't be read", &m.links_error),
+    ];
+    for (key, what, why) in failed {
+        if let Some(e) = why {
+            c = c.child(text(format!("{what}: {e}")).key(key).font(type_::LABEL).color(problem_color(s.dark)).wrap());
+        }
+    }
+    if m.sources_error.is_some() || m.links_error.is_some() {
+        c = c.child(icon_button("camera-retry", &icons::REFRESH, "Retry", true, t, queue::<State>(Op::Refresh)).self_start());
+    }
     if let Some(e) = &m.cameras_error {
         c = c.child(
             text(format!("The host's cameras couldn't be listed: {e}"))
@@ -1161,15 +1367,23 @@ fn body<S: Host>(s: &Env, t: Theme) -> El {
                 .wrap(),
         );
     }
-    if !m.loaded && m.sources_error.is_some() {
+    c = c.child(heading(&format!("SOURCES ({})", m.sources.len()), t)).child(
+        text("The host's cameras, virtual cameras and patterns any device can link. Link one from a device's Camera pane, or drop an image or a movie file on the device.")
+            .key("camera-sources-hint")
+            .font(type_::LABEL)
+            .color(t.text_secondary)
+            .wrap(),
+    );
+    if !m.loaded {
+        if m.sources_error.is_none() {
+            c = c.child(text("Loading cameras…").key("camera-loading").font(type_::BODY).color(t.text_secondary));
+        }
         return c;
     }
-    if !m.loaded {
-        return c.child(text("Loading cameras…").key("camera-loading").font(type_::BODY).color(t.text_secondary));
-    }
-    let mut grid = row().key("camera-sources").w_full().gap(6.0).flex_wrap();
+    let name_of = |udid: &str| s.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), crate::list::display_name);
+    let mut grid = row().key("camera-sources").w_full().gap(8.0).flex_wrap();
     for src in &m.sources {
-        grid = grid.child(tile::<S>(s, src, t));
+        grid = grid.child(page_tile(&env, src, used_line(m, &src.id, name_of), t));
     }
     c.child(grid)
 }
@@ -1221,17 +1435,48 @@ pub fn demo(m: &mut Model) {
         link("back", "webcam:obs-virtual-camera", "OBS Virtual Camera"),
         link("front", "webcam:0x1424000005ac8600", "FaceTime HD Camera"),
     ];
+    // Across the host: the iPhone's two, and the Pixel's back camera on the test card.
+    m.all_links = m.links.iter().map(|l| ("A1".to_owned(), l.clone())).collect();
+    m.all_links.push(("pixel_9".into(), Link { name: None, ..link("back", "pattern:testcard", "") }));
     for (i, s) in m.sources.iter().enumerate() {
         m.previews.paint(&s.id, SIZE, demo_frame(i as u32 + 1));
     }
 }
 
-/// `camera-blocked`: the iPhone's Camera pane while the host camera permission is denied: no
-/// webcam is previewed, the banner says how to fix it. (`pane-camera`, `-light`, `-android` and
-/// `-android-light` are the sidebar's.)
+/// `camera-blocked`: the iPhone's Camera pane while the host camera permission is denied: one
+/// line says so and opens the Camera sources page, which fixes it. (`pane-camera`, `-light`,
+/// `-android` and `-android-light` are the sidebar's.)
 pub fn blocked_scene(s: &mut State) {
     crate::sidebar::scene(s, PaneId::Camera, false, true);
-    let m = &mut s.debug.camera;
+    deny(&mut s.debug.camera);
+}
+
+/// `placed-camera-sources` (and `-light`): the Camera sources page in the stage's place beside
+/// the iPhone's Camera pane: the host's catalog on the left of the inspector, the device's links
+/// in it (#1372).
+pub fn page_scene(s: &mut State) {
+    page_scene_in(s, true);
+}
+
+pub fn page_light_scene(s: &mut State) {
+    page_scene_in(s, false);
+}
+
+fn page_scene_in(s: &mut State, dark: bool) {
+    crate::sidebar::scene(s, PaneId::Camera, false, dark);
+    s.layout = crate::layouts::Layout::Placed;
+    s.layouts.page = Some(PaneId::CameraSources);
+    s.status = None;
+}
+
+/// `camera-sources-blocked`: the page while the host camera permission is denied: the banner
+/// with its fix, and no webcam previewed.
+pub fn page_blocked_scene(s: &mut State) {
+    page_scene_in(s, true);
+    deny(&mut s.debug.camera);
+}
+
+fn deny(m: &mut Model) {
     m.permission = Permission {
         status: "denied".into(),
         fix: sim_camera::Authorization::Denied.fix().map(str::to_owned),
@@ -1341,12 +1586,19 @@ mod tests {
     }
 
     /// The previews cost: nothing hidden, a frame a second for a thumbnail, the linked sources
-    /// faster, no webcam without the permission.
+    /// faster, no webcam without the permission. The device's pane previews only its links; the
+    /// Camera sources page (#1372) the catalog.
     #[test]
     fn previews_capture_only_what_is_shown_and_allowed() {
         let m = model("authorized");
-        assert!(m.wants(false).is_empty(), "hidden: every camera released");
-        let wants = m.wants(true);
+        assert!(m.wants(false, false).is_empty(), "hidden: every camera released");
+        assert_eq!(m.wants(true, false), [want("webcam:obs", LINKED_FPS), want("webcam:cam0", LINKED_FPS)], "the pane: its links only");
+        assert_eq!(
+            m.wants(false, true),
+            [want("webcam:cam0", IDLE_FPS), want("webcam:obs", IDLE_FPS), want("pattern:testcard", IDLE_FPS), want("qr:hello", IDLE_FPS)],
+            "the page: every thumbnail, a frame a second"
+        );
+        let wants = m.wants(true, true);
         assert_eq!(
             wants,
             [
@@ -1359,7 +1611,7 @@ mod tests {
         assert_eq!(IDLE_FPS, 1, "one small frame per second per idle thumbnail (#324)");
         let denied = model("denied");
         assert_eq!(
-            denied.wants(true),
+            denied.wants(true, true),
             [want("pattern:testcard", IDLE_FPS), want("qr:hello", IDLE_FPS)],
             "synthetic previews need no permission; webcams do"
         );
@@ -1373,12 +1625,12 @@ mod tests {
             ]),
             "A1",
         );
-        assert_eq!(m.wants(true).first(), Some(&want("qr:Wi-Fi", LINKED_FPS)));
-        assert!(m.wants(true).iter().all(|w| !w.id.starts_with("device:")));
+        assert_eq!(m.wants(true, true).first(), Some(&want("qr:Wi-Fi", LINKED_FPS)));
+        assert!(m.wants(true, true).iter().all(|w| !w.id.starts_with("device:")));
         // The same source on both cameras and as a tile is one capture, at the fastest rate.
         let mut m = model("authorized");
         m.set_links(&json!([{"device": "A1", "facing": "back", "source": "qr:hello", "state": "linked"}]), "A1");
-        assert_eq!(m.wants(true).iter().filter(|w| w.id == "qr:hello").collect::<Vec<_>>(), [&want("qr:hello", LINKED_FPS)]);
+        assert_eq!(m.wants(true, true).iter().filter(|w| w.id == "qr:hello").collect::<Vec<_>>(), [&want("qr:hello", LINKED_FPS)]);
     }
 
     #[test]
@@ -1702,7 +1954,8 @@ mod tests {
             let (cx, cy) = (sx + sw / 2.0, sy + sh / 2.0);
             rt.pointer_down(tx, ty);
             rt.frame(1.0 / 60.0);
-            rt.pointer_move((tx + cx) / 2.0, (ty + cy) / 2.0);
+            // Its handle is in the inspector: a little way left, still off the device.
+            rt.pointer_move(tx - 20.0, ty);
             rt.frame(1.0 / 60.0);
             assert!(rt.state.debug.camera.dragging.is_some() && !rt.state.debug.camera.over_device, "on its way, not over the device yet");
             rt.pointer_move(cx, cy);
@@ -1754,21 +2007,30 @@ mod tests {
         assert_eq!(queued(&mut rt), [], "a text file isn't a camera source");
     }
 
+    /// The permission is the host's (#1372): the device's pane says it in one line whose button
+    /// opens the Camera sources page; the page has the banner, its fix and its one button.
     #[test]
-    fn a_blocked_permission_is_a_banner_with_its_fix_and_no_webcam_preview() {
+    fn a_blocked_permission_is_a_line_in_the_pane_and_a_banner_on_the_page() {
         let mut rt = runtime(blocked_scene);
-        assert!(rt.find("camera-permission").is_some() && rt.find("camera-permission-fix").is_some());
+        assert!(rt.find("camera-permission-note").is_some(), "one line in the pane");
+        assert!(rt.find("camera-permission").is_none(), "the banner is the page's");
         assert!(rt.find("camera-error").is_some(), "the failed call's error is under the cameras");
+        press(&mut rt, "camera-permission-fix-page");
+        assert_eq!(rt.state.layouts.page, Some(PaneId::CameraSources), "the page opens");
+        assert_eq!(rt.state.prefs.current.pane, Some(PaneId::Camera), "the inspector keeps the device's pane");
+
+        let mut rt = runtime(page_blocked_scene);
+        assert!(rt.find("camera-permission").is_some() && rt.find("camera-permission-fix").is_some());
         assert!(rt.find("camera-allow").is_none(), "denied can't be asked again from the app");
         let m = &rt.state.debug.camera;
         assert!(m.previews.has_frame(OBS), "the scene had drawn a frame");
         assert!(!shows_frame(m, OBS) && shows_frame(m, "pattern:testcard"), "no webcam frame while the permission blocks it");
         press(&mut rt, "camera-open-settings");
         assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::OpenSettings))]);
-        assert!(rt.state.debug.camera.wants(true).iter().all(|w| !w.id.starts_with("webcam:")));
+        assert!(rt.state.debug.camera.wants(true, true).iter().all(|w| !w.id.starts_with("webcam:")));
         // Not asked yet: the one explicit prompt.
         let mut rt = runtime(|s| {
-            scene(s);
+            page_scene(s);
             s.debug.camera.permission = Permission { status: "not-determined".into(), fix: Some("ask".into()), ..Permission::default() };
         });
         assert!(rt.find("camera-open-settings").is_none());
@@ -1776,7 +2038,7 @@ mod tests {
         assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::Allow))]);
         // A rebuilt simee.app: its stale grant is reset, then asked.
         let mut rt = runtime(|s| {
-            scene(s);
+            page_scene(s);
             s.debug.camera.set_sources(&json!({"permission": {"status": "denied", "fix": "this build", "action": "reset-and-ask",
                 "responsible": {"name": "simee", "bundle_id": "dev.simee.desktop", "path": "/x/simee.app", "is_self": true}}, "sources": []}));
         });
@@ -1786,7 +2048,7 @@ mod tests {
         assert_eq!(queued(&mut rt), [Action::Debug(DebugAction::Camera(Op::Reset("dev.simee.desktop".into())))]);
         // An agent's shell: macOS never asks it, so no button, only the fix.
         let rt = runtime(|s| {
-            scene(s);
+            page_scene(s);
             s.debug.camera.set_sources(&json!({"permission": {"status": "not-determined", "fix": "start simee elsewhere", "action": "none",
                 "responsible": {"name": "Claude Code", "bundle_id": "com.anthropic.claude-code", "path": "/x/claude.app", "is_self": false}},
                 "sources": []}));
@@ -1797,25 +2059,22 @@ mod tests {
         }
     }
 
-    /// The banner's title wraps inside the pane at its minimum width, so its status word is
-    /// never cut off (#1435).
+    /// The banner's title wraps inside the banner, so its status word is never cut off (#1435):
+    /// on the Camera sources page.
     #[test]
-    fn the_banner_title_fits_the_pane_at_its_minimum_width() {
-        let mut rt = runtime(|s| {
-            scene(s);
-            s.prefs.current.inspector.width = crate::panes::Side::Inspector.range().min;
+    fn the_banner_title_fits_inside_the_banner() {
+        let rt = runtime(|s| {
+            crate::sidebar::scene(s, PaneId::CameraSources, false, true);
             s.debug.camera.set_sources(&json!({"permission": {"status": "not-determined", "fix": "start simee elsewhere", "action": "none",
                 "responsible": {"name": "Claude Code", "bundle_id": "com.anthropic.claude-code", "path": "/x/claude.app", "is_self": false}},
                 "sources": []}));
         });
-        rt.frame(1.0 / 60.0);
         let all = rt.elements();
         let get = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is on screen")).clone();
         let (banner, title) = (get("camera-permission"), get("camera-permission-title"));
         assert!(title.text.as_deref().is_some_and(|t| t.ends_with("not determined")));
         let (b, t) = (banner.rect, title.rect);
         assert!(t[0] + t[2] <= b[0] + b[2] + 0.5, "the title ends inside the banner: {t:?} in {b:?}");
-        assert!(t[3] > type_::LABEL.size * 1.5, "the long title takes more than one line: {t:?}");
     }
 
     /// The drag hint, the thumbnail's tooltip and a drop all name the selected target (#1435).
@@ -1927,10 +2186,10 @@ mod tests {
                     && counts.dropped.load(Ordering::SeqCst) == counts.opened.load(Ordering::SeqCst)
             });
         };
-        // Back on screen: all four sources open again.
+        // Back on screen: both linked sources open again.
         let reopen = |d: &mut Debug, counts: &Counts, opened: usize| {
             d.camera_tick(Some("A1"), true);
-            wait_until("reopened", || counts.opened.load(Ordering::SeqCst) >= opened + 4);
+            wait_until("reopened", || counts.opened.load(Ordering::SeqCst) >= opened + 2);
             counts.opened.load(Ordering::SeqCst)
         };
         // Another pane on screen: nothing opens, whatever else is true.
@@ -1938,10 +2197,10 @@ mod tests {
         d.camera_tick(Some("A1"), true);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(counts.opened.load(Ordering::SeqCst), 0, "another pane captures nothing");
-        // The Camera pane on screen: every source is captured.
+        // The Camera pane on screen: the device's linked sources are captured.
         d.perform("A1", DebugAction::Showing(Some(PaneId::Camera)));
         d.camera_tick(Some("A1"), true);
-        wait_until("the previews", || counts.opened.load(Ordering::SeqCst) >= 4 && d.camera.previews.has_frame("pattern:testcard"));
+        wait_until("the previews", || counts.opened.load(Ordering::SeqCst) >= 2 && d.camera.previews.has_frame("webcam:obs"));
         let opened = counts.opened.load(Ordering::SeqCst);
         // No device on the stage (it stopped, or the selection moved to one that isn't running).
         d.camera_tick(None, true);
@@ -1982,6 +2241,86 @@ mod tests {
         d.camera_tick(Some("A1"), true);
         d.set_pane(Some(PaneId::Logs));
         assert!(!d.camera.showing(), "another pane chosen");
+        // The Camera sources page shows with or without a device, only in a visible window.
+        d.page = Some(PaneId::CameraSources);
+        d.camera_tick(None, true);
+        assert!(d.camera.page_showing() && !d.camera.showing(), "the page needs no device");
+        d.camera_tick(None, false);
+        assert!(!d.camera.page_showing(), "the window is hidden");
+        d.camera_tick(None, true);
+        d.set_page(None);
+        assert!(!d.camera.page_showing(), "the page closed");
+        // Its tab, where a layout has no page.
+        d.set_pane(Some(PaneId::CameraSources));
+        d.camera_tick(None, true);
+        assert!(d.camera.page_showing());
+        d.set_pane(Some(PaneId::Tools));
+        assert!(!d.camera.page_showing(), "another tab chosen");
+    }
+
+    /// `camera_links` with no device: every device's rows, each with its device; which cameras
+    /// use a source, in the page's words, by the devices' names.
+    #[test]
+    fn the_page_says_which_devices_use_each_source() {
+        let mut m = model("authorized");
+        m.set_all_links(&link_rows());
+        assert_eq!(m.all_links.len(), 3);
+        assert_eq!(m.used_across("webcam:obs"), [("A1", "Back")]);
+        assert_eq!(m.used_across("pattern:testcard"), [("B2", "Back")]);
+        let name = |d: &str| if d == "A1" { "iPhone 17".to_owned() } else { d.to_owned() };
+        assert_eq!(used_line(&m, "webcam:cam0", name), "iPhone 17 (Front)");
+        assert_eq!(used_line(&m, "qr:hello", name), "No device uses it");
+        // A camera that is off uses nothing; a row naming no device is left out.
+        m.set_all_links(&json!([
+            {"device": "A1", "facing": "back", "source": "qr:hello", "state": "off"},
+            {"facing": "front", "source": "qr:hello", "state": "linked"}
+        ]));
+        assert_eq!(m.all_links.len(), 1);
+        assert!(m.used_across("qr:hello").is_empty());
+    }
+
+    /// `placed-camera-sources`: the page in the stage's place holds the host's side (thumbnails,
+    /// which devices use each source); the inspector's Camera pane beside it holds the device's
+    /// (links and the list to link from, no thumbnails), on both platforms' devices.
+    #[test]
+    fn the_page_holds_the_catalog_and_the_pane_the_devices_links() {
+        let rt = runtime(page_scene);
+        assert!(rt.find("fleet-page-title").is_some() && rt.find("panel-camera-sources").is_some(), "the page");
+        assert!(rt.find("camera-sources-toggle").is_some(), "its entry in the left pane's bottom group");
+        assert!(rt.find("sidebar-tab-camera-sources").is_none(), "not an inspector tab under `placed`");
+        assert!(rt.find("panel-camera").is_some() && rt.find("camera-link-back").is_some(), "the device's pane beside it");
+        let all = rt.elements();
+        let text = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.text.clone());
+        let name = |udid: &str| rt.state.devices.iter().find(|d| d.udid == udid).map(crate::list::display_name).expect("a demo device");
+        assert_eq!(text("camera-used:pattern:testcard"), Some(format!("{} (Back)", name("pixel_9"))), "another device's camera, by name");
+        assert_eq!(text(&format!("camera-used:{OBS}")), Some(format!("{} (Back)", name("A1"))));
+        assert_eq!(text("camera-used:qr:hello").as_deref(), Some("No device uses it"));
+        let page = all.iter().find(|e| e.key.as_deref() == Some("panel-camera-sources")).expect("page").rect;
+        let pane = all.iter().find(|e| e.key.as_deref() == Some("panel-camera")).expect("pane").rect;
+        assert!(page[0] + page[2] <= pane[0] + 0.5, "the page is left of the inspector: {page:?} {pane:?}");
+        // The page's thumbnails are 155 points wide; the pane's handles are small.
+        let thumbs: Vec<_> = all.iter().filter(|e| e.key.as_deref() == Some(&thumb_key("pattern:testcard"))).map(|e| e.rect).collect();
+        assert_eq!(thumbs.len(), 2, "one on the page, one handle in the pane");
+        assert!(thumbs.iter().any(|r| r[2] > 100.0) && thumbs.iter().any(|r| r[2] < 30.0), "{thumbs:?}");
+        // The page asks for every thumbnail; the pane only for its links.
+        let m = &rt.state.debug.camera;
+        assert_eq!(m.wants(false, true).len(), m.sources.len());
+    }
+
+    /// The pane's "All sources" button opens the page, in the default layout and under `placed`;
+    /// the inspector keeps the device's Camera pane.
+    #[test]
+    fn the_pane_opens_the_page() {
+        for layout in [crate::layouts::Layout::default(), crate::layouts::Layout::Placed] {
+            let mut rt = runtime(scene);
+            rt.update(|s, _| s.layout = layout);
+            rt.frame(1.0 / 60.0);
+            press(&mut rt, "camera-open-sources");
+            assert_eq!(rt.state.layouts.page, Some(PaneId::CameraSources), "{layout:?}");
+            assert_eq!(rt.state.prefs.current.pane, Some(PaneId::Camera), "{layout:?}");
+            rt.frame(1.0 / 60.0);
+            assert!(rt.find("panel-camera-sources").is_some() && rt.find("panel-camera").is_some(), "{layout:?}: both, side by side");
+        }
     }
 
     #[test]
