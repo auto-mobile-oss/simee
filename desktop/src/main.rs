@@ -89,6 +89,7 @@ mod sidebar;
 mod signals;
 mod split;
 mod split_view;
+mod state_dir;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
@@ -5032,6 +5033,23 @@ mod tests {
         rt.state.offline_turn = Rotation::Deg270;
         assert!(rt.update_if(|s, tx| poll(s, 1.0, tx)), "the poll redraws");
         assert_eq!((rt.state.drawn_turn, rt.state.screen_size()), (Rotation::Deg270, size));
+    }
+
+    /// The poll reads the selected device's saved environment from the state directory the window
+    /// resolves (#1565): here a folder of the test's own holding a forest for `pixel_9`. Every other
+    /// test resolves none, so a developer's saved environments never reach them.
+    #[test]
+    fn a_saved_environment_is_read_from_the_state_dir_the_window_resolves() {
+        let dir = std::env::temp_dir().join(format!("simee-desktop-saved-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let forest = sim_core::environment::Settings { name: "forest".into(), ..Default::default() };
+        sim_api::EnvironmentStore::at(dir.join("environment")).write("pixel_9", &forest).expect("saved");
+        let state = state_dir::for_test(&dir);
+        let mut rt = polled_runtime(turned_scene);
+        assert!(rt.update_if(|s, tx| poll(s, 1.0, tx)), "the saved forest redraws");
+        assert_eq!(rt.state.envfx.resolved().map(|r| r.name), Some("forest"));
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A drag that starts just below an iPad's screen is a touch from its bottom edge, from the

@@ -159,11 +159,11 @@ fn chosen(s: &State) -> Choice {
 }
 
 fn finish_store() -> Option<FinishStore> {
-    sim_api::state_dir().map(|d| FinishStore::at(d.join("finish")))
+    crate::state_dir::get().map(|d| FinishStore::at(d.join("finish")))
 }
 
 fn env_store() -> Option<EnvironmentStore> {
-    sim_api::state_dir().map(|d| EnvironmentStore::at(d.join("environment")))
+    crate::state_dir::get().map(|d| EnvironmentStore::at(d.join("environment")))
 }
 
 /// The selected device's body in its chosen finish.

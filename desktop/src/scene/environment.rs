@@ -423,7 +423,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if !s.envfx.fixed && t - s.envfx.checked >= CHECK {
         s.envfx.checked = t;
         let device = s.selected.clone();
-        let store = sim_api::state_dir().map(|d| Store::at(d.join("environment")));
+        let store = crate::state_dir::get().map(|d| Store::at(d.join("environment")));
         let stamp = device.as_deref().zip(store.as_ref()).and_then(|(d, st)| st.modified(d));
         if device != s.envfx.device || stamp != s.envfx.stamp {
             let settings = device.as_deref().zip(store.as_ref()).and_then(|(d, st)| st.read(d).ok().flatten());
