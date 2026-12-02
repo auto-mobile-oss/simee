@@ -1388,6 +1388,100 @@ fn watch_ultra_scene(s: &mut State) {
     select_added(s, ultra, (422, 514), Shape::Rounded);
 }
 
+// #1470: each remaining body from behind, and the boxes and remotes beside the sets.
+
+/// [`watch_scene`]'s round Wear OS watch from behind: the sensor dome in its polished collar, the
+/// charging pins and the speaker slot.
+fn watch_back_scene(s: &mut State) {
+    watch_scene(s);
+    back_angle(s);
+}
+
+/// [`apple_watch_scene`]'s Series 10 from behind: the sensor crystal, the band-release buttons.
+fn apple_watch_back_scene(s: &mut State) {
+    apple_watch_scene(s);
+    back_angle(s);
+}
+
+/// [`watch_ultra_scene`] from behind: the Action button, the speaker slots and the titanium back.
+fn watch_ultra_back_scene(s: &mut State) {
+    watch_ultra_scene(s);
+    back_angle(s);
+}
+
+/// [`ipad_scene`]'s iPad Pro from behind: the camera island and the Smart Connector.
+fn ipad_back_scene(s: &mut State) {
+    ipad_scene(s);
+    back_angle(s);
+}
+
+/// [`tv_scene`]'s Android TV from behind: the set's back, the streamer and its remote.
+fn tv_back_scene(s: &mut State) {
+    tv_scene(s);
+    back_angle(s);
+}
+
+/// [`apple_tv_scene`] from behind: the set's back, the Apple TV box's ports and the Siri Remote.
+fn apple_tv_back_scene(s: &mut State) {
+    apple_tv_scene(s);
+    back_angle(s);
+}
+
+/// The 3D view close on the surface in front of a TV: the box and the remote beside its stand,
+/// from above and to the right.
+fn tv_accessories(s: &mut State) {
+    view_3d(s, scene::Preset::ThreeQuarter);
+    let camera =
+        scene::Camera { yaw: 20f32.to_radians(), pitch: 30f32.to_radians(), zoom: 0.9, pan: [0.0, -0.17], ..scene::Camera::default() };
+    s.view3d.view.camera = scene::Motion::still(camera);
+}
+
+/// [`apple_tv_scene`] close on the Apple TV 4K and the Siri Remote.
+fn apple_tv_remote_scene(s: &mut State) {
+    apple_tv_scene(s);
+    tv_accessories(s);
+}
+
+/// [`tv_scene`] close on the Google TV Streamer and its voice remote.
+fn tv_remote_scene(s: &mut State) {
+    tv_scene(s);
+    tv_accessories(s);
+}
+
+/// [`android_xr_scene`] from behind: the visor's front glass, its cameras and the head band.
+fn android_xr_back_scene(s: &mut State) {
+    android_xr_scene(s);
+    back_angle(s);
+}
+
+/// [`glasses_scene`] from behind (the outside): the rims, the hinges and the camera.
+fn glasses_back_scene(s: &mut State) {
+    glasses_scene(s);
+    back_angle(s);
+}
+
+/// [`duo_scene`]'s iPhone Duo unfolded, from behind: the cover screen and the camera plateau.
+fn duo_back_scene(s: &mut State) {
+    duo_scene(s);
+    back_angle(s);
+}
+
+/// A Surface Duo (an AVD made for the `surface_duo` hardware definition) unfolded, at half size
+/// of its 2784x1800 span.
+fn surface_duo_scene(s: &mut State) {
+    let duo = DeviceInfo {
+        device_type_id: "surface_duo".into(),
+        ..android_info("surface_duo", FormFactor::Foldable, "android-36;google_apis", DeviceState::Booted)
+    };
+    select_added(s, duo, (1392, 900), Shape::Rectangle);
+}
+
+/// [`surface_duo_scene`] from behind.
+fn surface_duo_back_scene(s: &mut State) {
+    surface_duo_scene(s);
+    back_angle(s);
+}
+
 fn empty(s: &mut State) {
     s.offline = true;
     s.actions.clear();
@@ -2584,6 +2678,20 @@ static SCENES: &[Scene] = &[
     ("pro-fold-back", pro_fold_back_scene),
     ("pro-fold-half", pro_fold_half_scene),
     ("watch-ultra", watch_ultra_scene),
+    // The other bodies from behind (#1470).
+    ("watch-back", watch_back_scene),
+    ("apple-watch-back", apple_watch_back_scene),
+    ("watch-ultra-back", watch_ultra_back_scene),
+    ("ipad-back", ipad_back_scene),
+    ("tv-back", tv_back_scene),
+    ("apple-tv-back", apple_tv_back_scene),
+    ("apple-tv-remote", apple_tv_remote_scene),
+    ("tv-remote", tv_remote_scene),
+    ("android-xr-back", android_xr_back_scene),
+    ("glasses-back", glasses_back_scene),
+    ("duo-back", duo_back_scene),
+    ("surface-duo", surface_duo_scene),
+    ("surface-duo-back", surface_duo_back_scene),
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
