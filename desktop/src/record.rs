@@ -498,13 +498,18 @@ pub fn bar_width(v: &View) -> f32 {
 /// bottom center (`room` is the stage's width as the last layout gave it). It is drawn the same
 /// on a light or a dark window: white on a dark translucent plate, over any screen.
 pub fn overlay<S: Queue>(v: &View, room: Option<f32>) -> El {
+    overlay_at::<S>(v, room, INSET)
+}
+
+/// [`overlay`] with its inset from the stage's bottom edge given.
+fn overlay_at<S: Queue>(v: &View, room: Option<f32>, bottom: f32) -> El {
     let white = Color::WHITE;
     let red = crate::hud::jank_color(Some(Jank::Bad));
     let width = bar_width(v);
     let left = room.map_or(0.0, |r| ((r - width) / 2.0).floor().max(0.0));
     let mut bar = row()
         .key(BAR_KEY)
-        .pin(Some(left), None, None, Some(INSET))
+        .pin(Some(left), None, None, Some(bottom))
         .w(width)
         .gap(GAP)
         .px(PAD)
@@ -635,7 +640,9 @@ pub fn apply_main(s: &mut State, op: Op) {
 /// The main window's overlay, over a screen it shows; `room` is the stage's width.
 pub fn main_overlay(s: &State, room: Option<f32>) -> Option<El> {
     let udid = stage_device(s)?;
-    shown(s).then(|| overlay::<State>(&View::of(&s.rec, keeping(s, &udid)), room))
+    // Clear of a foldable's hinge controls along the bottom (#1485), as the HUD is (#1466).
+    let bottom = if s.media { INSET } else { INSET.max(crate::scene::hud_bottom(s)) };
+    shown(s).then(|| overlay_at::<State>(&View::of(&s.rec, keeping(s, &udid)), room, bottom))
 }
 
 /// ⌘⇧R: the record button's press (⌘⌥R is View > Resources).
