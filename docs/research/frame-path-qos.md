@@ -16,8 +16,11 @@ Summary:
   doesn't inherit its creator's class. Default is priority 31, `USER_INITIATED` 37, `USER_INTERACTIVE`
   46. All of those are timeshare priorities that decay with CPU use, so against 15 busy compiler
   threads the difference is a few points and a different timer tier, not a guarantee.
-- `QoS` also picks the **timer latency tier**, and the source says a tier-0 *request* can't beat
-  the class (below). That bears on #1621, which sets tier 0 on threads that run at `USER_INITIATED`.
+- `QoS` also picks the **timer latency tier**. My reading of the source said a tier-0 *request*
+  can't beat the class (2.2); #1621's Mac measurement says it does on `USER_INITIATED` vCPUs, so the
+  reading is wrong or incomplete.
+- Measured on a Mac (section 6, noisy host): under load the guest itself misses frames, and
+  `USER_INTERACTIVE` vCPUs help but don't fix it.
 - Only `USER_INTERACTIVE` and a real-time policy get a different treatment under contention.
   Real-time is for the one thread that hands each frame to the client, not the vCPUs.
 - gfxstream's own threads can't be classed from outside through the QoS API. What can be done is
@@ -150,12 +153,12 @@ and tier 0 is the *smallest* number (`LATENCY_QOS_TIER_0 = (0xFF<<16)|1`, tier 1
 is the coarsest of the request, the task's and the class's. By this reading a tier-0 request on a
 thread whose class has tier 1 (`USER_INITIATED`, default) yields tier 1: **a request can only make
 timers coarser than the class, never finer**; tier 0 comes from `USER_INTERACTIVE`, or from a
-thread with no class (table entry 0). That sits badly with #1621's measurement of tier 0 on a
-default-class thread, unless the kernel reads a default-attribute pthread as unspecified, which I
-couldn't confirm. **Unverified, and cheap to settle**: the plan's step 0 times 16.7 ms sleeps for
-each class with and without the tier-0 request. If the request is a no-op on `USER_INITIATED`, the
-vCPU threads need `USER_INTERACTIVE` (or the real-time policy), not tier 0, for on-time guest
-timers.
+thread with no class (table entry 0). **This reading is contradicted by measurement**: #1619 (PR 1621) found
+latency tier 0 on the vCPU threads, which run at `USER_INITIATED`, makes the guest's vsync wakeups
+land within 1 ms (tier 1: 0 to 4.2 ms late). So a request does take effect on a `USER_INITIATED`
+thread; where my reading of `thread_policy.c:1801-1812` goes wrong (a different path for a request
+made with `thread_policy_set`, or the table applying elsewhere) I haven't found. Build on the
+measurement, not on this paragraph.
 
 Task-level tiers (`task_policy_set(TASK_BASE_LATENCY_QOS_POLICY)`, `task_policy.c:432`) feed the
 same `MAX`, so they can't make anything finer either. Not an option for gfxstream's threads.
@@ -362,6 +365,50 @@ class change. C is B plus real-time on `display-frames`. What decides:
 this note, labeled as a loaded host, with `--no-quiet-gate` where a bench script is used, and not in
 `docs/benchmarks.md` (`docs/research/bench-protocol.md`). The unloaded cells could pass the quiet gate
 and enter it if a row for this is wanted.
+
+## 6. Measurements (a Mac, 2026-12-02)
+
+Apple silicon Mac, 16 CPUs, **noisy host: other lanes put the load at 17 to 77, so these are not
+publishable** and not in `docs/benchmarks.md`. 16 busy loops at default QoS were added as load. An
+API 36 phone, 1080x2424; 3 app-drawer swipes per run, frames probed on `display.sock`, and the
+guest's `SurfaceFlinger --timestats`. Runs listed in order; one value per run.
+
+| Variant | SF missedFrames | appUnattributedJankyFrames | host frame gap, mean (ms) |
+|---|---|---|---|
+| Baseline: vCPUs `USER_INITIATED` | 20 / 13 / 13 / 16 | 35 / 16 / 23 / 23 | 23.2 / 24.0 / 22.7 / 27.4 |
+| vCPUs and emu workers `USER_INTERACTIVE` | 8 / 8 | 20 / 16 | 20.3 / 20.2 |
+| `USER_INTERACTIVE` plus `THREAD_PRECEDENCE_POLICY` importance 10 on every task thread, every 2 s | 7 / 16 | 9 / 25 | 21.4 / 21.6 |
+
+What they say:
+
+1. **The guest misses frames under load, not just the host path.** SurfaceFlinger's own missed
+   frames and the apps' unattributed jank are already high at baseline, so a faster path from the
+   post to the client can't recover them: the vCPUs (and what feeds them) are late. This moves the
+   weight of the proposal (section 3) to the vCPU and worker classes.
+2. **`USER_INTERACTIVE` vCPUs and workers help** (missed 20/13/13/16 to 8/8; mean gap about 23-27 ms
+   to 20 ms) **but don't fix it.** The vCPU row of section 3 should read `USER_INTERACTIVE`, with
+   latency tier 0 (#1621: guest vsync wakeups within 1 ms of the deadline, against 0 to 4.2 ms at
+   tier 1). Two runs per variant is not the plan's three rounds; the spread (7/16 below) is as
+   large as the difference between variants.
+3. **Precedence on every task thread gave no clear gain over 2** on this host (missed 7/16, app jank
+   9/25, gap 21.4/21.6 ms). It is how to reach gfxstream's threads at all:
+   `pthread_set_qos_class_np` on another thread returns `EPERM` and
+   `thread_policy_set(THREAD_QOS_POLICY)` returns `KERN_INVALID_ARGUMENT` (as 2.1 says from the
+   source), but `task_threads` plus `thread_policy_set(THREAD_PRECEDENCE_POLICY)` works on other
+   threads. (An alternative to 2.4's by-port real-time, and one that reaches the unnamed Post
+   Worker without picking it out.)
+4. **Bound precedence.** A default-QoS thread given importance 31 from another thread showed
+   priority 57 in `ps -M`, against 47 for a `USER_INTERACTIVE` thread (`ps -M` shows 47 where
+   section 2.1's source table says 46): importance adds to the class's base, so a large value puts a
+   thread above `USER_INTERACTIVE`. Any use caps the importance well below that and applies it to
+   named or measured threads, not all of them.
+5. The experiment code (`emu_hvf::host::raise_all_threads`, an `EMU_EXP_PREC` loop in
+   `machine::run`) is on a local branch only and not in this PR.
+
+Not settled: the second and third variants have two runs each on a host whose load swung from 17 to
+77, so "no clear gain" in 3 is an absence of evidence. The plan in section 5 (quiet-as-possible
+host, A/B/C interleaved, three rounds, `frame_gaps` for the probe) is still how to decide; add the
+guest's `SurfaceFlinger --timestats` and the vCPU class as a fourth variable to it.
 
 ## Sources
 
