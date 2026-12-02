@@ -399,6 +399,29 @@ fn ios_tree(data: &Path) {
     std::os::unix::fs::symlink(other.join("other.db"), app.join("Library/escape.db")).expect("symlink");
 }
 
+/// Every path `db_list` reports is `/`-separated on every host, and `locate` takes it back to the
+/// container and file it names: what `db_tables`, `db_query` and `db_exec` are given (#1711).
+#[test]
+fn a_listed_path_locates_back_to_its_container_on_every_host() {
+    let dir = Dir::new("ios-roundtrip");
+    ios_tree(&dir.0);
+    let mut host = IosHost::new(dir.0.clone());
+    let listed = host.list("com.example.app").expect("list");
+    assert_eq!(listed.len(), 2);
+    for db in listed {
+        assert!(!db.path.contains('\\'), "{}", db.path);
+        let at = host.locate("com.example.app", &db.path).unwrap_or_else(|e| panic!("{}: {e}", db.path));
+        assert!(!at.container.contains('\\') && !at.rel.contains('\\'), "{at:?}");
+        assert_eq!(format!("{}/{}", at.container, at.rel), db.path);
+    }
+    // Windows also takes the host's own separator, and names the database with `/`.
+    #[cfg(windows)]
+    assert_eq!(
+        host.locate("com.example.app", "Containers\\Shared\\AppGroup\\GGGG\\shared.db"),
+        Ok(Located { container: "Containers/Shared/AppGroup/GGGG".into(), rel: "shared.db".into() })
+    );
+}
+
 #[test]
 fn ios_lists_the_apps_and_its_groups_databases() {
     let dir = Dir::new("ios-list");

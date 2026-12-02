@@ -786,7 +786,7 @@ impl IosHost {
     /// `app`'s containers: its data container (`data`) and each group's it is entitled to, as
     /// (name, path relative to the data directory).
     fn containers(&self, app: &str) -> Result<Vec<(String, String)>, String> {
-        let rel = |p: &Path| p.strip_prefix(&self.data).ok().map(|r| r.to_string_lossy().into_owned());
+        let rel = |p: &Path| slash_rel(p, &self.data);
         let dir = find_container(&self.data.join("Containers/Data/Application"), app)
             .ok_or_else(|| format!("`{app}` has no data container on this device: is it installed?"))?;
         let mut out = vec![("data".to_owned(), rel(&dir).ok_or("container outside the data directory")?)];
@@ -799,6 +799,13 @@ impl IosHost {
         }
         Ok(out)
     }
+}
+
+/// `path` relative to `data`, named as the API names every path it reports and takes: `/` between
+/// its parts on every host (Windows' own separator is `\`). `None` outside `data`.
+pub fn slash_rel(path: &Path, data: &Path) -> Option<String> {
+    let rel = path.strip_prefix(data).ok()?;
+    Some(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
 }
 
 /// The databases under `root` (relative to `data`), `container` naming it, symlinks not followed,
@@ -829,12 +836,10 @@ pub fn scan(data: &Path, root: &str, container: &str, depth: usize) -> Vec<DbFil
             if !is_db {
                 continue;
             }
-            let Ok(rel) = path.strip_prefix(data) else { continue };
+            let Some(rel) = slash_rel(&path, data) else { continue };
             let wal = PathBuf::from(format!("{}-wal", path.display()));
-            // Named as the file methods name paths, `/` between parts on every host.
-            let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
             found.push(DbFile {
-                path: rel.join("/"),
+                path: rel,
                 container: container.to_owned(),
                 bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
                 wal_bytes: std::fs::symlink_metadata(&wal).ok().filter(|m| m.is_file()).map(|m| m.len()),
@@ -859,6 +864,8 @@ impl Target for IosHost {
     }
 
     fn locate(&mut self, app: &str, path: &str) -> Result<Located, String> {
+        // The API's paths are `/`-separated; Windows takes its own `\` too.
+        let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_owned() };
         let given = plain_rel(path.trim_start_matches('/'))?;
         let containers = self.containers(app)?;
         let (container, rest) = containers
