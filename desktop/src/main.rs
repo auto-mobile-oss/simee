@@ -2593,6 +2593,11 @@ static SCENES: &[Scene] = &[
     ("forest-low", scene::environment::forest_low_scene),
     ("forest-overcast", scene::environment::forest_overcast_scene),
     ("forest-walking", scene::environment::forest_walking_scene),
+    // Highway drive (#1382): a CarPlay head unit by day, at night and in the rain, and a phone in a mount.
+    ("highway-day", scene::environment::highway_day_scene),
+    ("highway-night", scene::environment::highway_night_scene),
+    ("highway-rain", scene::environment::highway_rain_scene),
+    ("highway-mount", scene::environment::highway_mount_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),

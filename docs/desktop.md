@@ -521,6 +521,38 @@ pattern's size on a screen other than a phone's (it assumes a 7 x 15 cm screen).
 (a fleck across the screen's lower half, its top in shade), `forest-low`, `forest-overcast` and
 `forest-walking`.
 
+**Highway drive** (#1382) is the `highway` environment: inside a car, for a CarPlay or Android Auto
+head unit in its dash or a phone in a mount (scenes `highway-day`, `highway-night`, `highway-rain`
+and `highway-mount`). The device is mounted leaning back 12° and jitters by a fraction of a degree at
+the two peaks measured in cars, the body's bounce near 1.2 Hz and the wheels' hop near 12 Hz. Like a
+hand's sway, the jitter moves the light over the glass, never the drawn body, so taps and overlays
+stay exact. The road (`Drive`: 30 m/s along curves of a few hundred meters' radius at the tightest)
+turns the car, and that turn carries the sun round the sky: with the default heading the afternoon
+sun is over the driver's shoulder, and the curves sweep its glint on and off the glass. The HUD's
+contrast line follows it. Inside the cabin the glass mirrors the world only through the windows (the
+band between the belt line and the roof, `cabin_open`), through tinted glass that passes about half the light (a windshield passes 70-80%, rear privacy glass 20-35%). Elsewhere it mirrors the dark cabin at a
+twentieth of the sky's light, so a noon sun over the roof casts no glint. After dusk
+(`Resolved::night`, from the sun's elevation through civil twilight) the screen drops to a head
+unit's night brightness (0.12 of the slider, about 24 nits) unless `brightness` is set, and the
+cabin's ambient strip comes on. `weather: rain` darkens and cools the light as it does elsewhere,
+but the rain falls on the windshield: the device's glass stays dry.
+
+The windshield shows the road as a pseudo-3D background, not a 3D world: each row below the
+horizon is a distance (z = eye height × focal length / rows below the horizon, the classic
+racing-game road), so 12 ft lanes with 10 ft dashes in a 40 ft cycle (MUTCD 3A) stream past. The
+curve is a lateral offset growing with z², and the tree line and the median's light poles are tested
+per pixel on a line at a fixed lateral distance. At night, oncoming headlights grow and flare over
+the median, taillights glow ahead, the poles' lamps light, and passing headlights sweep light
+through the cabin. In the rain, wipers sweep about 43 times a minute and water builds up as drops
+between their passes; each drop shows the lights spread wide. By day the windshield reflects the
+dash, and at night the head unit's glow. Low draws the sky, hills, road, one oncoming car, the
+wipers and the rain's haze. Medium adds the tree line, the poles, the car ahead, a second oncoming
+car, drops and the light flickering through the side windows. High adds a second octave of hills,
+a third car, headlight flares and drops blown up the glass. The windshield is the cabin's own pane
+(`windshield_view` in `environment.wgsl`; with any other environment it shows the cabin's soft sky as
+before). A phone in a mount gets the drive on its glass but no road behind it: the stage stays a
+color, as with every environment.
+
 **The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
 the sky and ground in cd/m², the screen's own light in cd/m² too (2 to 1000 nits by brightness), so

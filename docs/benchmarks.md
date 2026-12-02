@@ -1473,6 +1473,11 @@ Claims that would belong in the README once someone runs them:
 - Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
   scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
   a Mac yet.
+- The highway drive's cost per quality level (#1382): the `highway-day`, `highway-night` and
+  `highway-rain` scenes (a CarPlay head unit in its cabin, the road drawn in the windshield) and
+  `highway-mount` (a phone), each at low, medium and high (`render_quality`), GPU time from the HUD's `gpu`
+  figure and frame time p50 and p95 on an Apple M1 under the quiet-host protocol. The windshield's
+  road is the new per-pixel work; the glass adds the cabin mask. Not run on a Mac yet.
 
 - Linux with KVM on a GitHub-hosted runner (#453): boot, memory and idle CPU of emu, from
   `scripts/bench/linux-kvm.sh` in `.github/workflows/bench-linux.yml` (nightly, `ubuntu-latest`,
