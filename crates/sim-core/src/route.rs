@@ -546,8 +546,8 @@ mod tests {
         let pts = parse_gpx(GPX).expect("gpx");
         assert_eq!(pts.len(), 3);
         assert_eq!((pts[0].latitude, pts[0].longitude, pts[0].altitude), (37.0, -122.0, Some(10.0)));
-        assert_eq!(pts[1].time_s.unwrap() - pts[0].time_s.unwrap(), 10.0);
-        assert_eq!(pts[2].time_s.unwrap() - pts[0].time_s.unwrap(), 30.5);
+        assert_eq!(pts[1].time_s.expect("time") - pts[0].time_s.expect("time"), 10.0);
+        assert_eq!(pts[2].time_s.expect("time") - pts[0].time_s.expect("time"), 30.5);
         assert_eq!(pts[2].altitude, None);
     }
 
@@ -590,7 +590,7 @@ mod tests {
             <Placemark><Point><coordinates>0,0</coordinates></Point></Placemark></kml>"#;
         let pts = parse_kml(track).expect("track");
         assert_eq!(pts.len(), 2, "a track wins over loose coordinates");
-        assert_eq!(pts[1].time_s.unwrap() - pts[0].time_s.unwrap(), 4.0);
+        assert_eq!(pts[1].time_s.expect("time") - pts[0].time_s.expect("time"), 4.0);
         assert_eq!(pts[1].altitude, Some(2.0));
         for (doc, says) in [
             ("<gpx/>", "not <kml>"),
