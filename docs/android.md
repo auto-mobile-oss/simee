@@ -1517,9 +1517,11 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
   `-logcat TAGS` or `-logcat-output FILE` is given (through a bounded queue that drops rather
   than stall the console worker; FILE rolls over at 4 MiB). Before an exit, emu waits up to
-  500 ms for that queue's writer thread; for a regular FILE the exit writes the queue itself
-  whenever the writer thread isn't mid-write, so a utility-priority thread that gets no turn on a
-  loaded host doesn't lose the last lines (#1592). It never does that for stdout or a FIFO,
+  500 ms for that queue's writer thread; for a regular FILE the exit writes the queue itself: it
+  stops the writer thread taking new chunks, waits for the one chunk it may be in (even one
+  preempted mid-write), then writes the rest, so a utility-priority thread that gets no turn on a
+  loaded host doesn't lose the last lines (#1592, #1674). That drain has no time bound: a FILE on
+  a filesystem that stops answering holds the exit up. It never does that for stdout or a FIFO,
   where a reader that stopped would leave the exit stuck. sim-android starts emu with
   `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which `logs` answers from when adb can't
   read the device.
