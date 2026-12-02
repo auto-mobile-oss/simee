@@ -77,6 +77,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "recording_export",
     // A replay waits up to its timeout_s (30 s by default) for the server's answer.
     "network_replay",
+    // A recording or replay of the motion sensors runs up to 60 s (#191).
+    "motion_trace",
+    // With `wait: true` the call lasts the whole route (#191).
+    "location_route",
 ];
 
 /// The environment variable that picks the toolsets: names separated by commas (`core,debug`), or

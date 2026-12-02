@@ -103,6 +103,8 @@ struct Player {
     interval: Duration,
     inner: Mutex<Inner>,
     wake: Condvar,
+    /// The player thread, joined when a new route replaces this one.
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 struct Inner {
@@ -178,23 +180,28 @@ impl Player {
         g.updates = 1;
         let mut next = now_s() + self.interval.as_secs_f64();
         let (mut stood, mut failures) = (false, 0u32);
+        // When a failed update may be sent again.
+        let mut retry_at: Option<f64> = None;
         loop {
             if g.stopped {
                 break;
             }
             let now = now_s();
             let pos = g.playback.position(now);
-            let due = match pos.state {
-                State::Paused => !stood,
-                State::Finished => true,
-                // Just resumed, or the interval is up.
-                State::Playing => stood || now >= next,
-            };
+            let retry = retry_at.filter(|at| now < *at);
+            let due = retry.is_none()
+                && match pos.state {
+                    State::Paused => !stood,
+                    State::Finished => true,
+                    // Just resumed, or the interval is up.
+                    State::Playing => stood || now >= next,
+                };
             if !due {
-                let wait = match (pos.state, g.playback.ends_at()) {
-                    (State::Paused, _) => 1.0,
-                    (_, Some(end)) => (next.min(end) - now).max(0.0),
-                    (_, None) => next - now,
+                let wait = match (retry, pos.state, g.playback.ends_at()) {
+                    (Some(at), ..) => at - now,
+                    (None, State::Paused, _) => 1.0,
+                    (None, _, Some(end)) => (next.min(end) - now).max(0.0),
+                    (None, _, None) => next - now,
                 };
                 g = self.wake.wait_timeout(g, Duration::from_secs_f64(wait.max(0.001))).unwrap_or_else(|e| e.into_inner()).0;
                 continue;
@@ -206,6 +213,7 @@ impl Player {
             drop(g);
             let sent = sink.send(&fix);
             g = self.lock();
+            retry_at = None;
             match sent {
                 Ok(()) => {
                     g.updates += 1;
@@ -213,6 +221,9 @@ impl Player {
                     if pos.state == State::Finished {
                         break;
                     }
+                    // Standing only once the standing update reached the device: a failed one is
+                    // sent again, so the device never keeps the moving speed while paused.
+                    stood = pos.state == State::Paused;
                 }
                 Err(e) => {
                     failures += 1;
@@ -220,9 +231,10 @@ impl Player {
                         g.error = Some(format!("{MAX_FAILURES} updates in a row failed, the last with: {e}"));
                         break;
                     }
+                    // A retry waits one interval, at the route's end and on a pause too.
+                    retry_at = Some(now_s() + self.interval.as_secs_f64());
                 }
             }
-            stood = pos.state == State::Paused;
             next = now_s() + self.interval.as_secs_f64();
         }
         g.done = true;
@@ -244,12 +256,23 @@ fn key(platform: Platform, device: &str) -> String {
     format!("{}:{device}", platform.as_str())
 }
 
+/// The UDID of the simulator `query` (a UDID, a name or `booted`) names among `infos`.
+fn route_device(infos: &[sim_core::device::DeviceInfo], query: &str) -> Result<String, String> {
+    crate::methods::pick_simulator(infos, query)
+}
+
 /// Answers `location_route`.
 pub(crate) fn call(s: &mut Session, _method: &str, p: &Value) -> Result<Value, String> {
     // The device first, on the call's device set (#409): every action names one, and only it
     // (the host's device list) is read before the parameters; nothing reaches the device yet.
     let (platform, device) = crate::methods::resolve(s, p)?;
-    crate::methods::ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+    let device = match platform {
+        // `resolve` hands an iOS query back as written (`booted`, a name): a route is keyed and
+        // sent by the simulator's UDID, so `stop` by UDID finds a route started by name, and a
+        // second booted simulator can't make its updates ambiguous.
+        Platform::Ios => route_device(&crate::ios::selection_infos(&mut s.ios)?, str_param(p, "device").unwrap_or("booted"))?,
+        Platform::Android => device,
+    };
     let given = ["gpx", "kml", "points"].into_iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()));
     let action = str_param(p, "action").unwrap_or(if given { "start" } else { "status" });
     if given && action != "start" {
@@ -371,8 +394,14 @@ pub(crate) fn read_file(path: &str, key: &str) -> Result<String, String> {
 /// first update reaches the device before this returns (or its error is the call's).
 pub(crate) fn start_with(platform: Platform, device: &str, o: Start, make: MakeSink) -> Result<Value, String> {
     let k = key(platform, device);
-    if let Some(old) = players().remove(&k) {
+    let old = players().remove(&k);
+    if let Some(old) = old {
+        // Joined, so an update the old route has in flight lands before the new route's first.
         old.stop();
+        let thread = old.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(t) = thread {
+            drop(t.join());
+        }
     }
     let started = now_s();
     let playback = Playback::start(o.plan, o.looped, started)?;
@@ -384,13 +413,15 @@ pub(crate) fn start_with(platform: Platform, device: &str, o: Start, make: MakeS
         interval: o.interval,
         inner: Mutex::new(Inner { playback, stopped: false, error: None, updates: 0, done: false }),
         wake: Condvar::new(),
+        thread: Mutex::new(None),
     });
     let (tx, rx) = sync_channel(1);
     let worker = player.clone();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("simee-route".into())
         .spawn(move || worker.run(make, first, tx))
         .map_err(|e| format!("couldn't start the route's thread: {e}"))?;
+    *player.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(thread);
     match rx.recv_timeout(FIRST_UPDATE) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => return Err(format!("the route's first location didn't reach {device}: {e}")),
@@ -480,12 +511,21 @@ mod tests {
     struct Recorder {
         sent: Arc<Mutex<Vec<Fix>>>,
         fail: Arc<std::sync::atomic::AtomicBool>,
+        /// The next standing (speed 0) updates to fail.
+        fail_standing: Arc<std::sync::atomic::AtomicU32>,
+        /// When each update was tried, sent or not.
+        tried: Arc<Mutex<Vec<Instant>>>,
     }
 
     impl Sink for Recorder {
         fn send(&mut self, fix: &Fix) -> Result<(), String> {
-            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.tried.lock().expect("tried").push(Instant::now());
+            if self.fail.load(SeqCst) {
                 return Err("device gone".into());
+            }
+            if fix.speed_mps == 0.0 && self.fail_standing.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return Err("dropped".into());
             }
             self.sent.lock().expect("sent").push(*fix);
             Ok(())
@@ -645,6 +685,113 @@ mod tests {
         assert_eq!(b.sent().len(), 1);
         let second = players()[&key(Platform::Android, "route-replace")].clone();
         control(&second, "stop").expect("stop");
+    }
+
+    fn simulator(udid: &str, name: &str, state: sim_core::device::DeviceState) -> sim_core::device::DeviceInfo {
+        sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: name.into(),
+            state,
+            runtime_id: "com.apple.CoreSimulator.SimRuntime.iOS-18-0".into(),
+            device_type_id: "com.apple.CoreSimulator.SimDeviceType.iPhone-16".into(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+        }
+    }
+
+    #[test]
+    fn an_ios_route_is_keyed_by_udid_so_start_by_name_and_stop_by_udid_meet() {
+        use sim_core::device::DeviceState::{Booted, Shutdown};
+        let (a, b) = ("11111111-2222-3333-4444-555555555555", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE");
+        let infos = vec![simulator(a, "Route Phone", Booted), simulator(b, "Other Phone", Shutdown)];
+        let by_name = route_device(&infos, "Route Phone").expect("by name");
+        assert_eq!(by_name, a);
+        assert_eq!(route_device(&infos, "booted").expect("booted"), a);
+        assert_eq!(route_device(&infos, &a.to_lowercase()).expect("by udid"), a);
+        assert!(route_device(&infos, "Nope").expect_err("unknown").contains("no device matches"));
+        // Two booted simulators: `booted` is ambiguous, each UDID its own route.
+        let both = vec![simulator(a, "Route Phone", Booted), simulator(b, "Other Phone", Booted)];
+        assert!(route_device(&both, "booted").is_err());
+        assert_eq!(route_device(&both, b).expect("b"), b);
+
+        let r = Recorder::default();
+        let o = start(line(2, 0.1), json!({"speed": 10, "interval_ms": 60000}));
+        start_with(Platform::Ios, &by_name, o, r.make()).expect("start by name");
+        let by_udid = route_device(&infos, a).expect("by udid");
+        let player = players().get(&key(Platform::Ios, &by_udid)).cloned().expect("the route started by name");
+        assert_eq!(control(&player, "stop").expect("stop by udid")["state"], "stopped");
+        assert!(players().get(&key(Platform::Ios, a)).is_none());
+        until("the thread to end", || player.lock().done);
+    }
+
+    #[test]
+    fn a_failed_standing_update_is_sent_again() {
+        let r = Recorder::default();
+        r.fail_standing.store(1, std::sync::atomic::Ordering::SeqCst);
+        let o = start(line(2, 0.1), json!({"speed": 10, "interval_ms": 100}));
+        start_with(Platform::Android, "route-stand-retry", o, r.make()).expect("start");
+        let player = players()[&key(Platform::Android, "route-stand-retry")].clone();
+        control(&player, "pause").expect("pause");
+        until("the standing update, sent again", || r.sent().last().is_some_and(|f| f.speed_mps == 0.0));
+        assert_eq!(r.fail_standing.load(std::sync::atomic::Ordering::SeqCst), 0, "the first standing update failed");
+        control(&player, "stop").expect("stop");
+        until("the thread to end", || player.lock().done);
+    }
+
+    #[test]
+    fn a_failed_final_update_waits_an_interval_before_each_retry() {
+        let r = Recorder::default();
+        // The end's update (speed 0) fails twice, then reaches the device.
+        r.fail_standing.store(2, std::sync::atomic::Ordering::SeqCst);
+        let o = start(line(2, 0.001), json!({"speed": 1000, "interval_ms": 100}));
+        start_with(Platform::Android, "route-end-retry", o, r.make()).expect("start");
+        let player = players()[&key(Platform::Android, "route-end-retry")].clone();
+        until("the end", || player.lock().done);
+        assert!(player.lock().error.is_none(), "{}", player.status());
+        let tried = r.tried.lock().expect("tried").clone();
+        let last = &tried[tried.len() - 3..];
+        for w in last.windows(2) {
+            assert!(w[1] - w[0] >= Duration::from_millis(90), "retried without waiting: {:?}", w[1] - w[0]);
+        }
+        assert_eq!(r.sent().last().map(|f| f.speed_mps), Some(0.0));
+    }
+
+    /// A sink that logs its sends under a name, each taking `delay`.
+    struct Slow {
+        name: &'static str,
+        delay: Duration,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Sink for Slow {
+        fn send(&mut self, _: &Fix) -> Result<(), String> {
+            std::thread::sleep(self.delay);
+            self.log.lock().expect("log").push(self.name);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_replaced_route_lands_its_last_update_before_the_new_routes_first() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let make = |name, delay| -> MakeSink {
+            let log = log.clone();
+            Box::new(move || Box::new(Slow { name, delay, log }))
+        };
+        // The old route spends most of its time in a send.
+        let o = start(line(2, 0.1), json!({"speed": 10, "interval_ms": 100, "loop": true}));
+        start_with(Platform::Android, "route-join", o, make("old", Duration::from_millis(150))).expect("old");
+        until("the old route mid-send", || log.lock().expect("log").len() >= 2);
+        let o = start(line(2, 0.1), json!({"speed": 10, "interval_ms": 60000}));
+        start_with(Platform::Android, "route-join", o, make("new", Duration::ZERO)).expect("new");
+        let seen = log.lock().expect("log").clone();
+        let first_new = seen.iter().position(|n| *n == "new").expect("the new route's first");
+        assert!(seen[first_new..].iter().all(|n| *n == "new"), "an old update after the new route's first: {seen:?}");
+        let player = players()[&key(Platform::Android, "route-join")].clone();
+        control(&player, "stop").expect("stop");
     }
 
     #[test]

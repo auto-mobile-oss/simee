@@ -1855,7 +1855,7 @@ fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>, String> {
 }
 
 /// The UDID of the simulator `query` (a UDID, a name or `booted`) selects among `infos`.
-fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
+pub(crate) fn pick_simulator(infos: &[DeviceInfo], query: &str) -> Result<String, String> {
     match select(infos, query) {
         Selection::One(i) => Ok(infos[i].udid.clone()),
         Selection::None => Err(format!("no device matches `{query}`")),

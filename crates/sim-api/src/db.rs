@@ -794,7 +794,9 @@ impl IosHost {
     fn containers(&self, app: &str) -> Result<Vec<(String, String)>, String> {
         // Named as the file methods name paths, `/` between parts on every host.
         let rel = |p: &Path| {
-            p.strip_prefix(&self.data).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+            p.strip_prefix(&self.data)
+                .ok()
+                .map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
         };
         let dir = find_container(&self.data.join("Containers/Data/Application"), app)
             .ok_or_else(|| format!("`{app}` has no data container on this device: is it installed?"))?;
