@@ -283,6 +283,36 @@ pub fn resolve_serial(running: &[(String, String)], query: &str) -> Option<Resul
     Some(Err(format!("no running emulator has the adb serial `{query}`; {list}")))
 }
 
+/// Resolves `query` against devices by every identifier a device has, for a front end that names
+/// one device (the desktop's `SIMEE_DEVICE`): its UDID (an Android device's is its AVD name), then
+/// `booted` (the first booted device, since one is shown), then its display name, then the adb
+/// serial of a running emulator in `running` (AVD name, serial). A name wins over a serial, as in
+/// [`select`]: an AVD named `emulator-5554` is that AVD. `Err` says why nothing was picked: no
+/// match (naming what was tried), several devices with that name, or a serial no emulator has.
+pub fn select_any(devices: &[DeviceInfo], running: &[(String, String)], query: &str) -> Result<usize, String> {
+    if query.eq_ignore_ascii_case("booted") {
+        return devices.iter().position(|d| d.state == DeviceState::Booted).ok_or_else(|| "no device is booted".to_owned());
+    }
+    match select(devices, query) {
+        Selection::One(i) => return Ok(i),
+        Selection::Ambiguous => {
+            let udids: Vec<&str> = devices.iter().filter(|d| d.name == query).map(|d| d.udid.as_str()).collect();
+            return Err(format!("{} devices are named `{query}`; name one by its UDID: {}", udids.len(), udids.join(", ")));
+        }
+        Selection::None => {}
+    }
+    match resolve_serial(running, query) {
+        Some(Ok(avd)) => devices
+            .iter()
+            .position(|d| d.platform == Platform::Android && d.udid == avd)
+            .ok_or_else(|| format!("`{query}` is the emulator running the AVD `{avd}`, which isn't listed")),
+        Some(Err(e)) => Err(e),
+        None => Err(format!(
+            "nothing listed has the UDID, AVD name or name `{query}` (of adb serials only a running emulator's `emulator-<port>` is matched)"
+        )),
+    }
+}
+
 /// Whether `query` has a simulator UDID's shape (8-4-4-4-12 hex digits): it selects that device
 /// before any name (see [`select`]), so callers can key per-device state by it without a lookup.
 pub fn is_udid(query: &str) -> bool {
@@ -713,5 +743,42 @@ mod tests {
         assert_eq!(select(&ds, "booted"), Selection::None);
         let both = [dev("A", "x", DeviceState::Booted), dev("B", "y", DeviceState::Booted)];
         assert_eq!(select(&both, "booted"), Selection::Ambiguous);
+    }
+
+    /// #1465: a device is found by any identifier it has: UDID, AVD name, display name, or the adb
+    /// serial of the emulator running it.
+    #[test]
+    fn select_any_finds_a_device_by_every_identifier() {
+        let avd = |name: &str, state| DeviceInfo { platform: Platform::Android, ..dev(name, name, state) };
+        let ds = [
+            dev("8A1F0C2D-0000-4A1B-8C3D-5E6F7A8B9C0D", "iPhone 17", DeviceState::Shutdown),
+            avd("Pixel_9", DeviceState::Booted),
+            avd("lane", DeviceState::Booted),
+        ];
+        let run = [("Pixel_9".to_owned(), "emulator-5554".to_owned()), ("lane".to_owned(), "emulator-5780".to_owned())];
+        assert_eq!(select_any(&ds, &run, "8a1f0c2d-0000-4a1b-8c3d-5e6f7a8b9c0d"), Ok(0), "a UDID, any case");
+        assert_eq!(select_any(&ds, &run, "iPhone 17"), Ok(0), "a display name");
+        assert_eq!(select_any(&ds, &run, "Pixel_9"), Ok(1), "an AVD name");
+        assert_eq!(select_any(&ds, &run, "emulator-5780"), Ok(2), "a running emulator's serial");
+        assert_eq!(select_any(&ds, &run, "EMULATOR-5554"), Ok(1));
+        assert_eq!(select_any(&ds, &run, "booted"), Ok(1), "the first booted device");
+    }
+
+    #[test]
+    fn select_any_says_why_nothing_was_picked() {
+        let avd = |name: &str| DeviceInfo { platform: Platform::Android, ..dev(name, name, DeviceState::Shutdown) };
+        let run = [("gone".to_owned(), "emulator-5600".to_owned())];
+        let ds = [dev("A", "x", DeviceState::Shutdown), dev("B", "x", DeviceState::Shutdown), avd("emulator-5554")];
+        let e = select_any(&ds, &run, "nope").expect_err("no match");
+        assert!(e.contains("`nope`") && e.contains("AVD name") && e.contains("emulator-<port>"), "{e}");
+        let e = select_any(&ds, &run, "x").expect_err("a shared name");
+        assert!(e.contains("2 devices are named `x`") && e.contains("A, B"), "{e}");
+        let e = select_any(&ds, &run, "emulator-5780").expect_err("no such serial");
+        assert!(e.contains("no running emulator has the adb serial `emulator-5780`; running: emulator-5600 (gone)"), "{e}");
+        let e = select_any(&ds, &run, "emulator-5600").expect_err("an unlisted AVD");
+        assert!(e.contains("the AVD `gone`, which isn't listed"), "{e}");
+        assert_eq!(select_any(&ds, &run, "emulator-5554"), Ok(2), "an AVD named like a serial is that AVD");
+        assert_eq!(select_any(&ds, &run, "booted"), Err("no device is booted".to_owned()));
+        assert_eq!(select_any(&[], &[], "booted"), Err("no device is booted".to_owned()));
     }
 }
