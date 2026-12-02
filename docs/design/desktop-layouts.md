@@ -146,7 +146,7 @@ Sources: `desktop/src/sidebar.rs` (`PANES`), `registry.rs` (`SECTIONS`), `tools.
 | Certificates | device | both | The device's trust store; simee's inspection CA is host-wide (mixed). |
 | Memory | device | both | Android is a placeholder (#415). |
 | Camera | device | both | The device's links. The source catalog (host webcams, patterns, files) is host-wide (mixed). |
-| **Tooling** | **host** | **Android now, Xcode runtimes and Apple setup later (#864, #1357)** | SDK images, emulator, platform-tools, updates, cleanup. The one pane that is not about the selected device; host-wide, not one platform's. |
+| **Tooling** | **host** | **Android and iOS: one section each (#1371); Apple setup later (#1357)** | Android: SDK images, emulator, platform-tools, updates, cleanup. Apple: Xcodes, simulator runtimes, SDK mismatches, simulator cleanup. The one pane that is not about the selected device; host-wide, not one platform's. |
 
 ### Tools pane sections (`registry::SECTIONS`)
 
@@ -254,14 +254,15 @@ Take option 2 for Tooling now, #1349, and keep the rest of the design as a direc
 
 Prototype gaps: the palette still lists Tooling and `⌘⌥` still numbers it, but under `placed` both
 open its page (#1412), as does a saved Tooling pane; the page replaces the stage instead of sharing
-it; its title says "this host" (Tooling is host-wide, `Scope::Host`) and it will need platform
-sections once Xcode runtimes arrive. The scenes are dark only.
+it; its title names the platform sections it holds ("Tooling · Android SDK and Xcode", #1371).
+The scenes are dark only.
 
 ## Implementation issues
 
 - #1349: move Tooling to the left pane's bottom group (this design's option 2).
 - #1350: filter the inspector, the Tools sections and the toolbar by platform and form factor.
 - #1370: a Settings window for host- and fleet-wide configuration.
-- #1371: an Xcode runtimes section on the Tooling page, after #864.
+- #1371: an Xcode runtimes section on the Tooling page, after #864 (done: the pane's "Xcode and
+  simulator runtimes" section over `tooling_inventory` and `tooling_cleanup` with `platform: ios`).
 - #1372: split the mixed panes (Camera catalog, inspection CA) and add host pages for them and for
   Recordings across devices.

@@ -132,9 +132,14 @@ pub struct Settings {
     /// The Tools pane's organization, the same on iOS and Android (#279): the order of its
     /// sections, which are collapsed or hidden, and the pinned tools ([`crate::registry::Prefs`]).
     pub tool_layout: crate::registry::Prefs,
-    /// Each window's stage split into panes (#1457, [`crate::split_view`]), by window (`main`; a
-    /// pop-out's will be by its device, #1459). Absent: one pane, the stage as it always was.
+    /// Each window's stage split into panes (#1457, [`crate::split_view`]), by window ([`crate::windows`]:
+    /// `main`, and each pop-out's `popout-1`, `popout-2`, … #1459). Absent for the main window: one
+    /// pane, the stage as it always was.
     pub stage_splits: BTreeMap<String, crate::split::Tree>,
+    /// The pop-out windows open when the app last quit (#1459), by window key, with where each was:
+    /// they reopen at launch with their trees from [`Settings::stage_splits`]. A pop-out its user
+    /// closes leaves this and its tree.
+    pub popout_windows: BTreeMap<String, Option<WindowFrame>>,
 }
 
 impl Default for Settings {
@@ -170,6 +175,7 @@ impl Default for Settings {
             popout_logs: BTreeMap::new(),
             tool_layout: crate::registry::Prefs::default(),
             stage_splits: BTreeMap::new(),
+            popout_windows: BTreeMap::new(),
         }
     }
 }

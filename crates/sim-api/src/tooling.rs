@@ -680,15 +680,43 @@ fn avd_row(
     let sysdir = match env.load_in(name, dir.to_path_buf()) {
         Ok(avd) => {
             item.extra.insert("image".into(), json!(image_id(env.sdk_root.as_deref(), &avd.sysdir)));
+            // Resolved the way it boots, so an image outside the scanned SDK counts.
+            item.extra.insert("image_installed".into(), json!(true));
             Some(avd.sysdir)
         }
         Err(e) => {
             item.extra.insert("image".into(), Value::Null);
+            item.extra.insert("image_installed".into(), json!(image_missing(env.sdk_root.as_deref(), dir, &e).then_some(false)));
             item.note = Some(format!("its system image isn't installed: {e}"));
             None
         }
     };
     AvdRow { item, sysdir }
+}
+
+/// Whether an AVD whose load failed with `e` certainly has no system image: its config names
+/// `image.sysdir.N` paths that are all resolvable and absent. A config that can't be read, names
+/// none, needs an SDK root that wasn't found, or puts one on a volume that isn't there (an
+/// unmounted disk) can't say: `storage` then never calls the AVD orphaned.
+fn image_missing(sdk: Option<&Path>, dir: &Path, e: &emu_avd::Error) -> bool {
+    if !matches!(e, emu_avd::Error::Config(_)) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join("config.ini")) else { return false };
+    let config = emu_avd::parse_ini(&text);
+    let sysdirs: Vec<&String> = (1..=3).filter_map(|i| config.get(&format!("image.sysdir.{i}"))).collect();
+    let sdk = sdk.filter(|r| r.is_dir());
+    // Absent for certain: a path in an SDK that is there, or one whose parent directory is.
+    let certain = |rel: &String| {
+        let p = Path::new(rel.as_str());
+        match sdk {
+            Some(_) if p.is_relative() => true,
+            Some(root) if p.starts_with(root) => true,
+            _ if p.is_relative() => false,
+            _ => p.parent().is_some_and(Path::is_dir),
+        }
+    };
+    !sysdirs.is_empty() && sysdirs.into_iter().all(certain)
 }
 
 /// `.avd` directories in `home` that no AVD's pointer resolves to (`dirs`, canonical): left

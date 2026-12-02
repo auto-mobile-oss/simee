@@ -131,6 +131,43 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `platform: ios` cleans simulator disk instead, with the same two steps, token and policy: `sim_cache` (one per device that isn't running: `Library/Caches` and `tmp` in each of its app, plugin and app-group containers are emptied and kept, status `cleared`; documents and preferences stay) and `sim_runtime` (a runtime disk image no device uses and no installed Xcode's SDK is paired with, removed with `simctl runtime delete`; kept when the inventory can't settle it); `older_than_days` limits both by last use; `compact`, `include_devices`, `devices` and `all_devices` are Android's and refused; macOS only",
     ),
     (
+        "storage",
+        "platform?(android|ios), kinds?",
+        "What devices, Android system images, Apple simulator runtimes, goldens (`snapshot`), recordings and caches (renderer \
+         revisions, `.downloads`) take on disk, changing nothing (#1495). Each item: platform, kind, its inventory `source`, id, name, \
+         path, allocated `bytes`, `last_used_unix` (simctl's lastBootedAt or the AVD's files, else the directory's mtime: \
+         `last_used_from`), `in_use`, what it depends on and whether that is installed, what uses it, its links, `kept`, \
+         `created_by` and, for a broken AVD stub (an .avd directory holding nothing but empty directories and empty lock files, a .ini \
+         that leads nowhere the way the emulator resolves it), `broken`; \
+         `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
+         one-click `suggestions` (a `reclaim` rule each, with what it selects and frees). Sizes are per item: APFS clones share \
+         blocks, so totals are an upper bound of what deleting frees. `kinds` filters: device, image, runtime, snapshot, \
+         recording, cache",
+    ),
+    (
+        "reclaim",
+        "items?, unused_days?, orphaned?, broken?, created_by?, kinds?, platform?(android|ios), dry_run?(true), plan_token?, confirm?",
+        "Free disk by a rule or a list (#1495), in two steps. The default is a dry run: the plan (`selected` with each item's \
+         `action`, `kept` with why, `reclaimable_bytes`, a `plan_token`). Rules, all that are given must hold: `unused_days` (last \
+         used that long ago; an item with no last use never matches), `orphaned` (an image or runtime no device uses, or a device \
+         or golden whose image or runtime is known to be gone; unknown is never orphaned), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
+         `storage_mark` tag); `kinds` and `platform` narrow; `items` names ids or paths. Never selected: a running device or one \
+         whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. Running it \
+         takes `dry_run: false`, `confirm: true` (a person's yes: the CLI asks, the MCP server confirms) and, for a rule, the \
+         plan's `plan_token` (a selection that changed since runs nothing: `status: replanned`). Devices go through `delete`, \
+         stubs are removed after a fresh check, recordings through `recording_delete`, images, runtimes, goldens and caches \
+         through `tooling_cleanup` limited to them (its pins, lock file, Xcode pairings and policy still apply). Per item \
+         `status`: `deleted`, `failed`, `kept`, `skipped`, or a `tooling_cleanup` status",
+    ),
+    (
+        "storage_mark",
+        "items, keep?, created_by?, platform?(android|ios)",
+        "Mark items `storage` lists (#1495): `keep: true` keeps them out of every `reclaim` (any kind: devices, images, \
+         recordings, stubs), `created_by` tags who made them (`test`, `lane`: what `reclaim {created_by}` selects; empty clears \
+         it). An id `storage` doesn't list (among `platform`'s items when given) is refused and nothing is marked; a mark already \
+         there can still be cleared. Kept in `<state dir>/storage/marks.json`",
+    ),
+    (
         "tooling_setup_plan",
         "platform?(ios), xcode?, runtimes?, select?",
         "Plan a guided Apple setup (#1357; macOS only): reads what the host has (Homebrew, `xcodes` and `aria2c` with their versions and \
@@ -1392,6 +1429,10 @@ const ALL_PLATFORMS: &[&str] = &[
     "tooling_check",
     // The plan, then the plan's token: cleanup of what the SDK and the simulators hold (#864).
     "tooling_cleanup",
+    // Disk use and its cleanup, across both platforms (#1495).
+    "storage",
+    "reclaim",
+    "storage_mark",
     "help",
     "identity",
     "host",
@@ -2784,6 +2825,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
+        m if crate::storage::is_method(m) => crate::storage::call(s, m, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::scene::is_method(m) => {
             let device = scene_device(s, p)?;
@@ -5095,7 +5137,9 @@ pub(crate) mod tests {
             "settle" => vec![("window_s", json!(0)), ("cpu_pct", json!(1000)), ("timeout_s", json!(30))],
             "shake" => vec![("duration_ms", json!(0))],
             // Without a platform these also ask the Apple tooling, which runs `xcodes` over the network.
-            "tooling_inventory" | "tooling_check" => vec![("platform", json!("android"))],
+            "tooling_inventory" | "tooling_check" | "storage" => vec![("platform", json!("android"))],
+            // A plan (the default dry run) over Android's stubs: it deletes nothing.
+            "reclaim" => vec![("platform", json!("android")), ("broken", json!(true))],
             _ => Vec::new(),
         }
     }

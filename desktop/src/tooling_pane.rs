@@ -1,12 +1,19 @@
-//! The Tooling pane (#868, part of #834): what the Android SDK takes on this host, which installed
-//! packages have an update, staging and applying them with progress, and the cleanup plan with a
-//! check box for each candidate. The same `tooling_*` methods the CLI and MCP use, on a worker
-//! thread of its own (the data is the host's, not one device's, so the pane doesn't need a device
-//! on the stage).
+//! The Tooling pane (#868, part of #834): the host's tooling in one section a platform.
 //!
-//! - **Reading:** opening the pane lists `tooling_inventory` and reads `tooling_check` from the
-//!   cached manifests (`offline`, no network); Check now fetches them. Nothing else runs on its
-//!   own.
+//! - **Android SDK:** what the SDK takes on this host, which installed packages have an update,
+//!   staging and applying them with progress, and the cleanup plan with a check box for each
+//!   candidate.
+//! - **Xcode and simulator runtimes** (#1371): the Xcodes, the simulator runtimes with the devices
+//!   on each, the SDKs paired with a runtime build that isn't installed (`mismatches`), and the
+//!   simulator cleanup plan (device caches, runtimes nothing uses). Off macOS the inventory answers
+//!   that Apple's tools need macOS, and the section says so.
+//!
+//! The same `tooling_*` methods the CLI and MCP use, on a worker thread of its own (the data is the
+//! host's, not one device's, so the pane doesn't need a device on the stage).
+//!
+//! - **Reading:** opening the pane lists `tooling_inventory` for each platform and reads
+//!   `tooling_check` from the cached manifests (`offline`, no network); Check now fetches them.
+//!   Nothing else runs on its own.
 //! - **Changing goes through the confirmation sheet** ([`crate::palette::confirm`]): Stage updates,
 //!   Apply staged, and Clean up each build a [`Tool`] whose [`Op`] runs only after a yes, with
 //!   `confirm: true`, as the MCP confirmation does. A plan (`tooling_cleanup`'s default dry run)
@@ -47,6 +54,12 @@ pub enum Kind {
     Stage,
     Apply,
     Cleanup,
+    /// `tooling_inventory {platform: ios}`.
+    AppleInventory,
+    /// `tooling_cleanup {platform: ios}`'s dry run.
+    ApplePlan,
+    /// The simulator cleanup plan, run.
+    AppleCleanup,
 }
 
 impl Kind {
@@ -59,12 +72,32 @@ impl Kind {
             Kind::Stage => "Staging updates",
             Kind::Apply => "Applying updates",
             Kind::Cleanup => "Cleaning up",
+            Kind::AppleInventory => "Reading Xcode and the simulator runtimes",
+            Kind::ApplePlan => "Planning simulator cleanup",
+            Kind::AppleCleanup => "Cleaning up simulators",
         }
     }
 
-    /// A call that changes the SDK (the others read).
+    /// A call that changes the host (the others read).
     fn changes(self) -> bool {
-        matches!(self, Kind::Stage | Kind::Apply | Kind::Cleanup)
+        matches!(self, Kind::Stage | Kind::Apply | Kind::Cleanup | Kind::AppleCleanup)
+    }
+}
+
+/// Which platform's tooling a plan or press is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Android,
+    Apple,
+}
+
+impl Side {
+    /// The prefix of its plan's element keys: `tooling-cand-0`, `tooling-apple-cand-0`.
+    fn key(self) -> &'static str {
+        match self {
+            Side::Android => "tooling",
+            Side::Apple => "tooling-apple",
+        }
     }
 }
 
@@ -77,6 +110,8 @@ pub enum Op {
     Apply,
     /// `tooling_cleanup` with the plan on screen: the token and the checked candidates.
     Clean,
+    /// `tooling_cleanup {platform: ios}` with the simulator plan on screen, the same way.
+    CleanApple,
 }
 
 struct Job {
@@ -143,14 +178,97 @@ pub struct Tick {
     pub wake: Option<f64>,
 }
 
+/// A cleanup plan on screen (`tooling_cleanup`'s dry run, or a re-plan) and what is checked in it.
+#[derive(Default)]
+pub struct Plan {
+    pub value: Option<Value>,
+    /// Candidates (by path) unchecked in the plan; devices are the other way round.
+    unchecked: BTreeSet<String>,
+    checked_devices: BTreeSet<String>,
+}
+
+impl Plan {
+    /// A new plan (or none): every plain candidate checked, every device unchecked.
+    fn set(&mut self, v: Option<Value>) {
+        self.unchecked.clear();
+        self.checked_devices.clear();
+        self.value = v;
+    }
+
+    /// The plan's candidates.
+    pub fn candidates(&self) -> Vec<Candidate> {
+        self.value.as_ref().and_then(|p| p["candidates"].as_array()).map(|a| a.iter().map(Candidate::of).collect()).unwrap_or_default()
+    }
+
+    /// Checks or unchecks a candidate, by path.
+    pub fn toggle(&mut self, path: &str) {
+        let device = self.candidates().iter().any(|c| c.path == path && c.device);
+        let set = if device { &mut self.checked_devices } else { &mut self.unchecked };
+        if !set.remove(path) {
+            set.insert(path.to_owned());
+        }
+    }
+
+    /// Whether the candidate at `path` is checked.
+    pub fn is_checked(&self, path: &str) -> bool {
+        if self.candidates().iter().any(|c| c.path == path && c.device) {
+            self.checked_devices.contains(path)
+        } else {
+            !self.unchecked.contains(path)
+        }
+    }
+
+    /// The checked candidates, as paths: those that aren't devices and those that are.
+    pub fn picked(&self) -> (Vec<String>, Vec<String>) {
+        let all = self.candidates();
+        let items = all.iter().filter(|c| !c.device && self.is_checked(&c.path)).map(|c| c.path.clone()).collect();
+        // By path: the API deletes every candidate a name matches, and AVD homes can share names.
+        let devices = all.iter().filter(|c| c.device && self.is_checked(&c.path)).map(|c| c.path.clone()).collect();
+        (items, devices)
+    }
+
+    /// Bytes the checked candidates free (compactions estimated).
+    pub fn picked_bytes(&self) -> u64 {
+        self.candidates().iter().filter(|c| self.is_checked(&c.path)).filter_map(|c| c.bytes).sum()
+    }
+
+    fn token(&self) -> Option<String> {
+        self.value.as_ref().and_then(|p| p["plan_token"].as_str()).map(str::to_owned)
+    }
+}
+
+/// The Apple half (#1371): Xcodes, simulator runtimes and SDK mismatches, and the simulator
+/// cleanup plan.
+#[derive(Default)]
+pub struct Apple {
+    /// `tooling_inventory {platform: ios}`'s last answer, or why there is none (off macOS: Apple's
+    /// tools need macOS). Said in the section, not as the pane's error.
+    pub inventory: Option<Result<Value, String>>,
+    pub plan: Plan,
+}
+
+impl Apple {
+    /// The inventory, when it was read.
+    pub fn listed(&self) -> Option<&Value> {
+        self.inventory.as_ref().and_then(|r| r.as_ref().ok())
+    }
+
+    /// The inventory's items of one kind.
+    fn items(&self, kind: &str) -> Vec<&Value> {
+        let items = self.listed().and_then(|i| i["items"].as_array());
+        items.into_iter().flatten().filter(|i| i["kind"] == kind).collect()
+    }
+}
+
 /// The pane's state.
 pub struct Tooling {
-    /// `tooling_inventory`'s last answer.
+    /// `tooling_inventory`'s last answer (Android's).
     pub inventory: Option<Value>,
     /// `tooling_check`'s.
     pub check: Option<Value>,
-    /// The cleanup plan on screen (`tooling_cleanup`'s dry run, or a re-plan).
-    pub plan: Option<Value>,
+    /// The Android cleanup plan on screen.
+    pub plan: Plan,
+    pub apple: Apple,
     /// What the last stage, apply or cleanup said, one line a package or candidate.
     pub last: Vec<String>,
     pub error: Option<String>,
@@ -158,9 +276,6 @@ pub struct Tooling {
     pub compact: bool,
     /// Plan with the user's AVDs listed (unchecked: a device goes only when checked).
     pub include_devices: bool,
-    /// Candidates (by path) unchecked in the plan; devices are the other way round.
-    unchecked: BTreeSet<String>,
-    checked_devices: BTreeSet<String>,
     /// The call in flight: what it is, and its last step.
     pub running: Option<Kind>,
     pub step: Option<String>,
@@ -184,13 +299,12 @@ impl Tooling {
         Tooling {
             inventory: None,
             check: None,
-            plan: None,
+            plan: Plan::default(),
+            apple: Apple::default(),
             last: Vec::new(),
             error: None,
             compact: false,
             include_devices: false,
-            unchecked: BTreeSet::new(),
-            checked_devices: BTreeSet::new(),
             running: None,
             step: None,
             queued: Vec::new(),
@@ -220,16 +334,43 @@ impl Tooling {
         self.queued.push(Job { kind, method, params });
     }
 
+    /// The Android reads: the SDK's inventory and the cached update check. Each platform is asked
+    /// by name, so the Android call doesn't also walk Apple's tools.
+    fn read_android(&mut self) {
+        self.queue(Kind::Inventory, "tooling_inventory", json!({"platform": "android"}));
+        self.queue(Kind::Check, "tooling_check", json!({"platform": "android", "offline": true}));
+    }
+
+    /// The Apple read, after Android's: it sizes every Xcode, which takes longer.
+    fn read_apple(&mut self) {
+        self.queue(Kind::AppleInventory, "tooling_inventory", json!({"platform": "ios"}));
+    }
+
+    /// A platform's cleanup plan.
+    pub fn plan_of(&self, side: Side) -> &Plan {
+        match side {
+            Side::Android => &self.plan,
+            Side::Apple => &self.apple.plan,
+        }
+    }
+
+    fn plan_mut(&mut self, side: Side) -> &mut Plan {
+        match side {
+            Side::Android => &mut self.plan,
+            Side::Apple => &mut self.apple.plan,
+        }
+    }
+
     // ----- presses ------------------------------------------------------------------------
 
-    /// Reads the inventory and the cached update check again.
+    /// Reads both platforms' inventories and the cached update check again.
     pub fn refresh(&mut self) {
         if self.busy() {
             return;
         }
         self.error = None;
-        self.queue(Kind::Inventory, "tooling_inventory", json!({}));
-        self.queue(Kind::Check, "tooling_check", json!({"offline": true}));
+        self.read_android();
+        self.read_apple();
     }
 
     /// Fetches the SDK manifests older than a day, then compares.
@@ -238,7 +379,7 @@ impl Tooling {
             return;
         }
         self.error = None;
-        self.queue(Kind::Check, "tooling_check", json!({}));
+        self.queue(Kind::Check, "tooling_check", json!({"platform": "android"}));
     }
 
     /// The cleanup's plan with the options on screen: deletes nothing.
@@ -250,56 +391,52 @@ impl Tooling {
         self.queue(Kind::Plan, "tooling_cleanup", json!({"compact": self.compact, "include_devices": self.include_devices}));
     }
 
+    /// The simulator cleanup's plan: deletes nothing.
+    pub fn plan_apple_cleanup(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.error = None;
+        self.queue(Kind::ApplePlan, "tooling_cleanup", json!({"platform": "ios"}));
+    }
+
     pub fn cancel(&self) {
         self.shared.cancel.store(true, Ordering::SeqCst);
     }
 
     pub fn set_compact(&mut self, on: bool) {
         self.compact = on;
-        self.plan = None;
+        self.plan.set(None);
     }
 
     pub fn set_include_devices(&mut self, on: bool) {
         self.include_devices = on;
-        self.plan = None;
-        self.checked_devices.clear();
+        self.plan.set(None);
     }
 
-    /// Checks or unchecks a candidate of the plan, by path.
+    /// Checks or unchecks a candidate of the Android plan, by path.
     pub fn toggle(&mut self, path: &str) {
-        let device = self.candidates().iter().any(|c| c.path == path && c.device);
-        let set = if device { &mut self.checked_devices } else { &mut self.unchecked };
-        if !set.remove(path) {
-            set.insert(path.to_owned());
-        }
+        self.plan.toggle(path);
     }
 
-    /// Whether the candidate at `path` is checked.
+    /// Whether the Android plan's candidate at `path` is checked.
     pub fn is_checked(&self, path: &str) -> bool {
-        if self.candidates().iter().any(|c| c.path == path && c.device) {
-            self.checked_devices.contains(path)
-        } else {
-            !self.unchecked.contains(path)
-        }
+        self.plan.is_checked(path)
     }
 
-    /// The plan's candidates.
+    /// The Android plan's candidates.
     pub fn candidates(&self) -> Vec<Candidate> {
-        self.plan.as_ref().and_then(|p| p["candidates"].as_array()).map(|a| a.iter().map(Candidate::of).collect()).unwrap_or_default()
+        self.plan.candidates()
     }
 
-    /// The checked candidates, as paths: those that aren't devices and those that are.
+    /// The Android plan's checked candidates: those that aren't devices and those that are.
     pub fn picked(&self) -> (Vec<String>, Vec<String>) {
-        let all = self.candidates();
-        let items = all.iter().filter(|c| !c.device && self.is_checked(&c.path)).map(|c| c.path.clone()).collect();
-        // By path: the API deletes every candidate a name matches, and AVD homes can share names.
-        let devices = all.iter().filter(|c| c.device && self.is_checked(&c.path)).map(|c| c.path.clone()).collect();
-        (items, devices)
+        self.plan.picked()
     }
 
-    /// Bytes the checked candidates free (compactions estimated).
+    /// Bytes the Android plan's checked candidates free.
     pub fn picked_bytes(&self) -> u64 {
-        self.candidates().iter().filter(|c| self.is_checked(&c.path)).filter_map(|c| c.bytes).sum()
+        self.plan.picked_bytes()
     }
 
     /// How many packages have an update, per the last check.
@@ -326,7 +463,7 @@ impl Tooling {
             Op::Stage => self.queue(Kind::Stage, "tooling_stage", json!({"confirm": true})),
             Op::Apply => self.queue(Kind::Apply, "tooling_apply", json!({"confirm": true})),
             Op::Clean => {
-                let Some(token) = self.plan.as_ref().and_then(|p| p["plan_token"].as_str()).map(str::to_owned) else {
+                let Some(token) = self.plan.token() else {
                     self.error = Some("Plan the cleanup first".into());
                     return;
                 };
@@ -336,6 +473,20 @@ impl Tooling {
                     "tooling_cleanup",
                     json!({"dry_run": false, "plan_token": token, "compact": self.compact, "include_devices": self.include_devices,
                            "only": only, "devices": devices, "confirm": true}),
+                );
+            }
+            Op::CleanApple => {
+                let Some(token) = self.apple.plan.token() else {
+                    self.error = Some("Plan the simulator cleanup first".into());
+                    return;
+                };
+                // A runtime's path is its disk image's id, a device's caches its directory:
+                // both are what `only` matches.
+                let (only, _) = self.apple.plan.picked();
+                self.queue(
+                    Kind::AppleCleanup,
+                    "tooling_cleanup",
+                    json!({"platform": "ios", "dry_run": false, "plan_token": token, "only": only, "confirm": true}),
                 );
             }
         }
@@ -361,6 +512,8 @@ impl Tooling {
             tick.changed = true;
             match result {
                 Ok(v) => tick.status = self.apply(kind, v).or(tick.status.take()),
+                // Why there is no Apple inventory is the section's to say (off macOS, always).
+                Err(e) if kind == Kind::AppleInventory => self.apple.inventory = Some(Err(e)),
                 Err(e) => {
                     self.error = Some(format!("{}: {e}", kind.working()));
                     tick.status = Some(format!("tooling: {e}"));
@@ -394,34 +547,43 @@ impl Tooling {
         match kind {
             Kind::Inventory => self.inventory = Some(v),
             Kind::Check => self.check = Some(v),
-            Kind::Plan => {
-                self.unchecked.clear();
-                self.checked_devices.clear();
-                self.plan = Some(v);
-            }
+            Kind::AppleInventory => self.apple.inventory = Some(Ok(v)),
+            Kind::Plan => self.plan.set(Some(v)),
+            Kind::ApplePlan => self.apple.plan.set(Some(v)),
             Kind::Stage | Kind::Apply => {
                 self.last = result_lines(&v);
                 let line = format!("{}: {} done", if kind == Kind::Stage { "stage" } else { "apply" }, v["done"].as_u64().unwrap_or(0));
                 // What changed: read it again, behind the call.
-                self.refresh();
-                return Some(line);
-            }
-            Kind::Cleanup => {
-                if v["status"] == "replanned" {
-                    self.unchecked.clear();
-                    self.checked_devices.clear();
-                    self.last = vec![v["note"].as_str().unwrap_or("the plan changed: review it again").to_owned()];
-                    self.plan = Some(v);
-                    return Some("cleanup: the plan changed, nothing ran".into());
+                if self.queued.is_empty() {
+                    self.read_android();
                 }
-                self.last = result_lines(&v);
-                let line = format!("cleanup: freed {}", bytes(v["freed_bytes"].as_u64().unwrap_or(0)));
-                self.plan = None;
-                self.refresh();
                 return Some(line);
             }
+            Kind::Cleanup => return Some(self.cleaned(Side::Android, v)),
+            Kind::AppleCleanup => return Some(self.cleaned(Side::Apple, v)),
         }
         None
+    }
+
+    /// A cleanup's answer: a plan that changed replaces the one on screen and nothing ran;
+    /// otherwise the results, and that platform read again.
+    fn cleaned(&mut self, side: Side, v: Value) -> String {
+        let what = if side == Side::Apple { "simulator cleanup" } else { "cleanup" };
+        if v["status"] == "replanned" {
+            self.last = vec![v["note"].as_str().unwrap_or("the plan changed: review it again").to_owned()];
+            self.plan_mut(side).set(Some(v));
+            return format!("{what}: the plan changed, nothing ran");
+        }
+        self.last = result_lines(&v);
+        let line = format!("{what}: freed {}", bytes(v["freed_bytes"].as_u64().unwrap_or(0)));
+        self.plan_mut(side).set(None);
+        if self.queued.is_empty() {
+            match side {
+                Side::Android => self.read_android(),
+                Side::Apple => self.read_apple(),
+            }
+        }
+        line
     }
 }
 
@@ -562,7 +724,70 @@ pub fn ask_clean(s: &mut State) {
     crate::palette::confirm(s, &tool);
 }
 
+/// Asks before running the simulator plan on screen: how many devices' caches are emptied and
+/// which runtimes are deleted.
+pub fn ask_clean_apple(s: &mut State) {
+    let plan = &s.tooling.apple.plan;
+    let picked: Vec<Candidate> = plan.candidates().into_iter().filter(|c| plan.is_checked(&c.path)).collect();
+    if picked.is_empty() {
+        s.status = Some("Nothing is checked in the simulator plan".into());
+        return;
+    }
+    let caches = picked.iter().filter(|c| c.kind == "sim_cache").count();
+    let runtimes: Vec<String> = picked.iter().filter(|c| c.kind == "sim_runtime").map(|c| apple_label(&s.tooling.apple, c)).collect();
+    let mut parts = Vec::new();
+    if caches > 0 {
+        parts.push(format!("empty the caches and tmp of {caches} device{}", if caches == 1 { "" } else { "s" }));
+    }
+    if !runtimes.is_empty() {
+        parts.push(format!("delete the runtime{} {}", if runtimes.len() == 1 { "" } else { "s" }, runtimes.join(", ")));
+    }
+    let about = format!("Run the simulator cleanup plan: {} ({})", parts.join(", and "), bytes(plan.picked_bytes()));
+    let tool = confirm_tool("clean-up-simulators", "Clean up simulators", about, crate::tools::UNDONE, Op::CleanApple);
+    crate::palette::confirm(s, &tool);
+}
+
+/// What a simulator candidate is called: a runtime by its OS and version (`iOS 18.2 (22C150)`),
+/// a device's caches by the device's name, from the inventory; its id when the inventory doesn't
+/// list it.
+fn apple_label(apple: &Apple, c: &Candidate) -> String {
+    let (kind, key) = if c.kind == "sim_runtime" { ("sim_runtime", "image_id") } else { ("sim_device", "path") };
+    let Some(item) = apple.items(kind).into_iter().find(|i| i[key].as_str() == Some(c.path.as_str())) else {
+        return c.id.clone();
+    };
+    if kind == "sim_runtime" { runtime_name(item) } else { item["name"].as_str().map_or_else(|| c.id.clone(), str::to_owned) }
+}
+
+/// What a runtime is to the host: booted devices use it, devices sit on it, only an installed
+/// Xcode's SDK is paired with it, or nothing (what the simulator cleanup offers).
+fn runtime_state(r: &Value) -> &'static str {
+    let devices = r["devices"].as_u64().unwrap_or(0);
+    let paired = r["referenced_by"].as_array().is_some_and(|refs| refs.iter().any(|x| x["kind"] == "sdk"));
+    match (r["in_use"].as_bool(), devices, paired) {
+        (Some(true), _, _) => "in use",
+        (None, _, _) => "use unknown",
+        (Some(false), 1.., _) => "idle",
+        (Some(false), 0, true) => "paired with an SDK",
+        (Some(false), 0, false) => "unused",
+    }
+}
+
+/// `iOS 18.2 (22C150)`.
+fn runtime_name(r: &Value) -> String {
+    let os = serde_json::from_value::<sim_core::platform::AppleOs>(r["platform"].clone()).map_or("runtime", |os| os.label());
+    match (r["version"].as_str(), r["revision"].as_str()) {
+        (Some(v), Some(b)) => format!("{os} {v} ({b})"),
+        (Some(v), None) => format!("{os} {v}"),
+        _ => r["id"].as_str().unwrap_or(os).to_owned(),
+    }
+}
+
 // ----- view ------------------------------------------------------------------------------------
+
+/// A platform's part of the page: the title its sections sit under.
+fn platform_heading(key: &str, title: &str, t: Theme) -> El {
+    text(title.to_owned()).key(key.to_owned()).font(type_::BODY).color(t.text).pt(8.0)
+}
 
 fn section(title: &str, t: Theme) -> El {
     text(title.to_owned()).font(type_::SECTION).color(t.text_secondary).padding(2.0)
@@ -621,7 +846,13 @@ pub fn body(s: &State, t: Theme) -> El {
         }
         c = c.child(r);
     }
-    c = c.child(inventory(m, t)).child(updates(m, t)).child(cleanup(m, t));
+    c = c
+        .child(platform_heading("tooling-platform-android", "Android SDK", t))
+        .child(inventory(m, t))
+        .child(updates(m, t))
+        .child(cleanup(m, t))
+        .child(platform_heading("tooling-platform-apple", "Xcode and simulator runtimes", t))
+        .child(apple(m, s.dark, t));
     if !m.last.is_empty() {
         let mut r = col().key("tooling-last").w_full().gap(2.0).child(section("Last run", t));
         for (i, l) in m.last.iter().enumerate() {
@@ -699,7 +930,7 @@ fn updates(m: &Tooling, t: Theme) -> El {
 
 fn cleanup(m: &Tooling, t: Theme) -> El {
     let idle = !m.busy();
-    let mut c = col()
+    let c = col()
         .key("tooling-cleanup")
         .w_full()
         .gap(4.0)
@@ -727,43 +958,154 @@ fn cleanup(m: &Tooling, t: Theme) -> El {
             },
         ))
         .child(button("tooling-plan", &icons::SEARCH, "Plan cleanup", idle, t, |s: &mut State| s.tooling.plan_cleanup()));
-    let Some(plan) = &m.plan else { return c };
-    let cands = m.candidates();
+    plan_rows(m, Side::Android, c, t)
+}
+
+/// A plan's candidates with their check boxes, what it keeps, the checked total and the button
+/// that asks before running it; nothing before a plan was made.
+fn plan_rows(m: &Tooling, side: Side, mut c: El, t: Theme) -> El {
+    let plan = m.plan_of(side);
+    let Some(value) = &plan.value else { return c };
+    let p = side.key();
+    let cands = plan.candidates();
     if cands.is_empty() {
-        c = c.child(note("tooling-plan-empty", "Nothing to clean up".to_owned(), t));
+        c = c.child(note(&format!("{p}-plan-empty"), "Nothing to clean up".to_owned(), t));
     }
     for (i, cand) in cands.iter().enumerate() {
         let path = cand.path.clone();
-        let detail = [cand.bytes.map(bytes), Some(if cand.step == "compact" { "compact".to_owned() } else { cand.kind.replace('_', " ") })]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("  ");
-        let label = if cand.device { format!("{} (device)", cand.id) } else { cand.id.clone() };
+        let what = match (side, cand.step.as_str(), cand.kind.as_str()) {
+            (_, "compact", _) => "compact".to_owned(),
+            (Side::Apple, _, "sim_cache") => "caches and tmp".to_owned(),
+            (Side::Apple, _, "sim_runtime") => "runtime".to_owned(),
+            (_, _, kind) => kind.replace('_', " "),
+        };
+        let detail = [cand.bytes.map(bytes), Some(what)].into_iter().flatten().collect::<Vec<_>>().join("  ");
+        let label = match side {
+            Side::Apple => apple_label(&m.apple, cand),
+            Side::Android if cand.device => format!("{} (device)", cand.id),
+            Side::Android => cand.id.clone(),
+        };
+        let toggle = move |s: &mut State| s.tooling.plan_mut(side).toggle(&path);
         c = c.child(
             col()
-                .key(format!("tooling-cand-{i}"))
+                .key(format!("{p}-cand-{i}"))
                 .w_full()
-                .child(check_row(format!("tooling-check-{i}"), m.is_checked(&cand.path), label, detail, t, move |s: &mut State| {
-                    s.tooling.toggle(&path)
-                }))
+                .child(check_row(format!("{p}-check-{i}"), plan.is_checked(&cand.path), label, detail, t, toggle))
                 .child(text(cand.reason.clone()).font(type_::LABEL).color(t.text_secondary).wrap().padding(0.0)),
         );
     }
-    let kept = plan["kept"].as_array().map_or(0, Vec::len);
+    let kept = value["kept"].as_array().map_or(0, Vec::len);
     if kept > 0 {
-        c = c.child(note("tooling-kept", format!("{kept} kept: in use, referenced, pinned or current"), t));
+        let why = match side {
+            Side::Android => "in use, referenced, pinned or current",
+            Side::Apple => "running, used by a device, paired with an SDK, pinned or unsettled",
+        };
+        c = c.child(note(&format!("{p}-kept"), format!("{kept} kept: {why}"), t));
     }
-    let (items, devices) = m.picked();
+    let (items, devices) = plan.picked();
     let n = items.len() + devices.len();
-    c.child(note("tooling-plan-total", format!("{n} checked, {}", bytes(m.picked_bytes())), t)).child(button(
-        "tooling-run",
+    let ask: fn(&mut State) = match side {
+        Side::Android => ask_clean,
+        Side::Apple => ask_clean_apple,
+    };
+    c.child(note(&format!("{p}-plan-total"), format!("{n} checked, {}", bytes(plan.picked_bytes())), t)).child(button(
+        &format!("{p}-run"),
         &icons::TRASH,
         "Clean up…",
-        idle && n > 0,
+        !m.busy() && n > 0,
         t,
-        |s: &mut State| ask_clean(s),
+        ask,
     ))
+}
+
+/// The Apple half (#1371): Xcodes, runtimes, SDK mismatches and the simulator cleanup plan.
+fn apple(m: &Tooling, dark: bool, t: Theme) -> El {
+    let mut c = col().key("tooling-apple").w_full().gap(4.0);
+    let inv = match &m.apple.inventory {
+        None => return c.child(note("tooling-apple-empty", "Reading Xcode and the simulator runtimes…".to_owned(), t)),
+        Some(Err(e)) => return c.child(note("tooling-apple-unavailable", e.clone(), t)),
+        Some(Ok(inv)) => inv,
+    };
+    for (i, e) in inv["errors"].as_array().into_iter().flatten().filter_map(Value::as_str).enumerate() {
+        c = c.child(text(e.to_owned()).key(format!("tooling-apple-error-{i}")).font(type_::LABEL).color(tok::accent(2, dark)).wrap());
+    }
+    let item_row = |key: String, label: String, detail: Vec<String>| {
+        row()
+            .key(key)
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(text(label).font(type_::MONO_CAPTION).color(t.text).wrap().grow(1.0).min_w(0.0))
+            .child(
+                text(detail.into_iter().filter(|d| !d.is_empty()).collect::<Vec<_>>().join("  "))
+                    .font(type_::LABEL)
+                    .color(t.text_secondary),
+            )
+    };
+
+    c = c.child(section("Xcode", t));
+    let xcodes = m.apple.items("xcode");
+    if xcodes.is_empty() {
+        c = c.child(note("tooling-xcode-none", "No Xcode is installed".to_owned(), t));
+    }
+    for (i, x) in xcodes.iter().enumerate() {
+        let mut detail = vec![x["bytes"].as_u64().map_or(String::new(), bytes)];
+        if x["simee"] == true {
+            detail.push("simee uses it".into());
+        }
+        if x["selected"] == true {
+            detail.push("xcode-select".into());
+        }
+        c = c.child(item_row(format!("tooling-xcode-{i}"), x["id"].as_str().unwrap_or("Xcode").to_owned(), detail));
+    }
+
+    c = c.child(section("Runtimes", t));
+    let runtimes = m.apple.items("sim_runtime");
+    if runtimes.is_empty() {
+        c = c.child(note("tooling-runtime-none", "No simulator runtime disk images".to_owned(), t));
+    }
+    for (i, r) in runtimes.iter().enumerate() {
+        let devices = r["devices"].as_u64().unwrap_or(0);
+        let detail = vec![
+            r["bytes"].as_u64().map_or(String::new(), bytes),
+            format!("{devices} device{}", if devices == 1 { "" } else { "s" }),
+            runtime_state(r).to_owned(),
+        ];
+        let mut cell =
+            col().key(format!("tooling-runtime-{i}")).w_full().child(item_row(format!("tooling-runtime-row-{i}"), runtime_name(r), detail));
+        if let Some(n) = r["note"].as_str() {
+            cell = cell.child(text(n.to_owned()).font(type_::LABEL).color(t.text_secondary).wrap());
+        }
+        c = c.child(cell);
+    }
+
+    let mismatches = inv["mismatches"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !mismatches.is_empty() {
+        c = c.child(section("SDK mismatches", t));
+        for (i, mm) in mismatches.iter().enumerate() {
+            let s = |k: &str| mm[k].as_str().unwrap_or("?");
+            let line = format!("{} {}: runtime {} {}", s("xcode"), s("sdk"), s("runtime"), s("status"));
+            let mut cell =
+                col().key(format!("tooling-mismatch-{i}")).w_full().child(text(line).font(type_::MONO_CAPTION).color(t.text).wrap());
+            for k in ["reason", "fix"] {
+                if let Some(v) = mm[k].as_str() {
+                    cell = cell.child(text(v.to_owned()).font(type_::LABEL).color(t.text_secondary).wrap());
+                }
+            }
+            c = c.child(cell);
+        }
+    }
+    if let Some(total) = inv["bytes"].as_u64() {
+        c = c.child(note("tooling-apple-total", format!("{} on disk: Xcodes, runtimes and devices", bytes(total)), t));
+    }
+
+    c = c.child(section("Simulator cleanup", t)).child(note(
+        "tooling-apple-cleanup-about",
+        "Empties the caches of devices that aren't running and deletes runtimes no device or SDK uses. Devices stay.".to_owned(),
+        t,
+    ));
+    c = c.child(button("tooling-apple-plan", &icons::SEARCH, "Plan cleanup", !m.busy(), t, |s: &mut State| s.tooling.plan_apple_cleanup()));
+    plan_rows(m, Side::Apple, c, t)
 }
 
 // ----- scenes ----------------------------------------------------------------------------------
@@ -783,7 +1125,7 @@ pub fn demo(m: &mut Tooling) {
          "staged": ["platform-tools@37.0.3"]}]}));
     m.check = Some(json!({"updates": 1, "stale": false, "items": [
         {"id": "platform-tools", "installed": "37.0.1", "status": "update", "newest": {"revision": "37.0.3"}}]}));
-    m.plan = Some(json!({"plan_token": "0123456789abcdef", "kept": [{"id": "x", "why": "in use"}], "candidates": [
+    m.plan.value = Some(json!({"plan_token": "0123456789abcdef", "kept": [{"id": "x", "why": "in use"}], "candidates": [
         {"step": "delete", "kind": "system_image", "id": "system-images;android-35;default;arm64-v8a", "path": "/sdk/system-images/android-35",
          "bytes": 2_800_000_000u64, "reason": "no AVD or golden in the 2 scanned homes uses it", "device": false},
         {"step": "delete", "kind": "system_image", "id": "system-images;android-36;google-tv;arm64-v8a", "path": "/sdk/system-images/android-36/google-tv",
@@ -794,8 +1136,38 @@ pub fn demo(m: &mut Tooling) {
          "reason": "a device, deleted only by name", "device": true}]}));
     m.include_devices = true;
     m.compact = true;
-    m.unchecked.insert("/sdk/system-images/android-36/google-tv".into());
+    m.plan.unchecked.insert("/sdk/system-images/android-36/google-tv".into());
+    apple_demo(&mut m.apple);
     m.loaded = true;
+}
+
+/// The demo's Apple half: an Xcode, three runtimes (one in use, one only an SDK points at, one
+/// nothing uses), a tvOS SDK whose runtime isn't installed, and a simulator plan.
+fn apple_demo(a: &mut Apple) {
+    a.inventory = Some(Ok(json!({"platform": "ios", "bytes": 61_300_000_000u64, "items": [
+        {"kind": "xcode", "id": "Xcode 27.2.0 (27C82)", "path": "/Applications/Xcode-27.2.0.app", "bytes": 12_600_000_000u64,
+         "simee": true, "selected": true, "in_use": true, "referenced_by": []},
+        {"kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.iOS-27-2", "platform": "ios", "version": "27.2",
+         "revision": "24C101", "image_id": "6E1D4C7A-1111-4E0C-9A57-0F3C7B9E2A01", "bytes": 9_800_000_000u64, "devices": 14,
+         "in_use": true, "in_use_by": ["A1"], "referenced_by": [{"kind": "sdk", "id": "iphoneos27.2"}]},
+        {"kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.watchOS-27-2", "platform": "watchos", "version": "27.2",
+         "revision": "24S95", "image_id": "6E1D4C7A-2222-4E0C-9A57-0F3C7B9E2A02", "bytes": 4_100_000_000u64, "devices": 0,
+         "in_use": false, "in_use_by": [], "referenced_by": [{"kind": "sdk", "id": "watchos27.2"}]},
+        {"kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.iOS-18-2", "platform": "ios", "version": "18.2",
+         "revision": "22C150", "image_id": "6E1D4C7A-3333-4E0C-9A57-0F3C7B9E2A03", "bytes": 7_900_000_000u64, "devices": 0,
+         "in_use": false, "in_use_by": [], "referenced_by": []},
+        {"kind": "sim_device", "id": "B7F0C2D4-0000-4A1B-8C3D-5E6F7A8B9C0D", "name": "iPhone 17 Pro", "set": "/devices",
+         "path": "/devices/B7F0C2D4-0000-4A1B-8C3D-5E6F7A8B9C0D", "in_use": false, "referenced_by": []}],
+        "mismatches": [{"xcode": "Xcode 27.2.0 (27C82)", "sdk": "appletvos27.2", "platform": "tvos", "runtime": "24K122",
+         "status": "missing", "reason": "no tvOS runtime is installed", "fix": "xcodebuild -downloadPlatform tvOS"}]})));
+    a.plan.value = Some(json!({"platform": "ios", "plan_token": "fedcba9876543210", "kept": [
+        {"kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.iOS-27-2", "why": "14 devices use it"}], "candidates": [
+        {"step": "clear", "kind": "sim_cache", "id": "B7F0C2D4-0000-4A1B-8C3D-5E6F7A8B9C0D",
+         "path": "/devices/B7F0C2D4-0000-4A1B-8C3D-5E6F7A8B9C0D", "bytes": 640_000_000u64,
+         "reason": "Library/Caches and tmp in 23 containers of iPhone 17 Pro: apps rebuild them", "device": false},
+        {"step": "delete", "kind": "sim_runtime", "id": "com.apple.CoreSimulator.SimRuntime.iOS-18-2",
+         "path": "6E1D4C7A-3333-4E0C-9A57-0F3C7B9E2A03", "bytes": 7_900_000_000u64,
+         "reason": "no device uses it and no installed Xcode's SDK is paired with it", "device": false}]}));
 }
 
 /// `tooling-running`: a stage in flight, with its step.
@@ -812,6 +1184,21 @@ pub fn confirm_scene(s: &mut State) {
     ask_clean(s);
 }
 
+/// `tooling-apple`: a Mac with no Android SDK, so the Xcode section is the page: its Xcode,
+/// runtimes, the SDK mismatch and the simulator plan, all on screen.
+pub fn apple_scene(s: &mut State) {
+    crate::sidebar::scene(s, PaneId::Tooling, false, true);
+    s.tooling.inventory = Some(json!({"platform": "android", "items": []}));
+    s.tooling.check = None;
+    s.tooling.plan.set(None);
+}
+
+/// `tooling-apple-confirm`: the confirmation sheet before running the simulator plan.
+pub fn apple_confirm_scene(s: &mut State) {
+    crate::sidebar::scene(s, PaneId::Tooling, false, true);
+    ask_clean_apple(s);
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -822,10 +1209,13 @@ mod tests {
     /// The calls the fake API got, in order; tests that read it take [`SERIAL`] first.
     static CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
     static SERIAL: Mutex<()> = Mutex::new(());
+    /// What the API answers for Apple's half off macOS.
+    const APPLE_NOT_HERE: &str = "Apple's tools (Xcode, simulator runtimes, device sets) are only on macOS";
 
     fn fake(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
         CALLS.lock().expect("calls").push((method.to_owned(), params.clone()));
         match method {
+            "tooling_inventory" if params["platform"] == "ios" => Err(APPLE_NOT_HERE.into()),
             "tooling_inventory" => {
                 Ok(json!({"items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": false, "referenced_by": []}]}))
             }
@@ -838,6 +1228,10 @@ mod tests {
                 }
                 Ok(json!({"done": 0, "results": [{"id": "platform-tools", "status": "canceled", "reason": "canceled while staging"}]}))
             }
+            "tooling_cleanup" if params["platform"] == "ios" && params["dry_run"] == false => Ok(json!({"freed_bytes": 7_900_000_000u64,
+                "results": [{"id": "com.apple.CoreSimulator.SimRuntime.iOS-18-2", "kind": "sim_runtime", "status": "deleted",
+                             "freed_bytes": 7_900_000_000u64}]})),
+            "tooling_cleanup" if params["platform"] == "ios" => Ok(json!({"plan_token": "abab", "candidates": [], "kept": []})),
             "tooling_cleanup" if params["dry_run"] == false => {
                 Ok(json!({"status": "replanned", "note": "the plan changed", "plan_token": "ffff", "candidates": []}))
             }
@@ -864,6 +1258,15 @@ mod tests {
 
     fn scene(s: &mut State) {
         crate::sidebar::scene(s, PaneId::Tooling, false, true);
+    }
+
+    /// Scrolls the pane until the Apple section's heading is at its top: it sits below the
+    /// Android SDK's sections, past the window's height.
+    fn show_apple(rt: &mut rune::Runtime<State>) {
+        let top = |rt: &rune::Runtime<State>, key: &str| info(rt, key).map_or(0.0, |e| e.rect[1]);
+        let y = top(rt, "tooling-platform-apple") - top(rt, "sidebar-body");
+        rt.update(move |_, tx| tx.scroll_to_instant("sidebar-body", 0.0, y));
+        crate::registry::testing::settle(rt);
     }
 
     fn texts(rt: &rune::Runtime<State>, key: &str) -> String {
@@ -939,9 +1342,9 @@ mod tests {
     fn changing_the_options_drops_the_plan_it_was_made_with() {
         let mut m = Tooling::with_call(fake);
         demo(&mut m);
-        assert!(m.plan.is_some());
+        assert!(m.plan.value.is_some());
         m.set_compact(false);
-        assert!(m.plan.is_none() && m.candidates().is_empty(), "a plan is for its options");
+        assert!(m.plan.value.is_none() && m.candidates().is_empty(), "a plan is for its options");
         m.perform(Op::Clean);
         assert!(m.error.is_some() && m.queued.is_empty(), "no plan, no run");
     }
@@ -958,7 +1361,8 @@ mod tests {
         until(&mut m, true, |m| m.inventory.is_some() && m.check.is_some());
         let calls = CALLS.lock().expect("calls").clone();
         assert_eq!(calls[0].0, "tooling_inventory");
-        assert_eq!(calls[1], ("tooling_check".to_owned(), json!({"offline": true})), "no network on opening");
+        assert_eq!(calls[0].1, json!({"platform": "android"}), "the Android call walks no Apple tools");
+        assert_eq!(calls[1], ("tooling_check".to_owned(), json!({"platform": "android", "offline": true})), "no network on opening");
         assert_eq!(m.updates(), 1);
     }
 
@@ -1009,8 +1413,10 @@ mod tests {
         m.loaded = true;
         demo(&mut m);
         m.perform(Op::Clean);
-        until(&mut m, false, |m| m.running.is_none() && m.queued.is_empty() && m.plan.as_ref().is_some_and(|p| p["status"] == "replanned"));
-        assert_eq!(m.plan.as_ref().expect("plan")["plan_token"], "ffff", "the new plan is the one to review");
+        until(&mut m, false, |m| {
+            m.running.is_none() && m.queued.is_empty() && m.plan.value.as_ref().is_some_and(|p| p["status"] == "replanned")
+        });
+        assert_eq!(m.plan.value.as_ref().expect("plan")["plan_token"], "ffff", "the new plan is the one to review");
         assert_eq!(m.last, ["the plan changed"]);
     }
 
@@ -1050,7 +1456,7 @@ mod tests {
     #[test]
     fn two_devices_sharing_a_name_are_told_apart_by_their_paths() {
         let mut m = Tooling::with_call(fake);
-        m.plan = Some(json!({"plan_token": "0123456789abcdef", "candidates": [
+        m.plan.value = Some(json!({"plan_token": "0123456789abcdef", "candidates": [
             {"step": "delete", "kind": "avd", "id": "Pixel_8", "path": "/home-a/Pixel_8.avd", "device": true, "reason": "a device"},
             {"step": "delete", "kind": "avd", "id": "Pixel_8", "path": "/home-b/Pixel_8.avd", "device": true, "reason": "a device"}]}));
         m.toggle("/home-b/Pixel_8.avd");
@@ -1082,6 +1488,144 @@ mod tests {
         m.check_now();
         m.plan_cleanup();
         assert!(m.queued.is_empty(), "a running job isn't joined by reads");
+    }
+
+    /// #1371: Apple's half under its own heading: the Xcode, each runtime by OS and version with
+    /// its devices and state, the SDK whose runtime isn't installed, and the simulator plan.
+    #[test]
+    fn the_apple_section_lists_xcodes_runtimes_mismatches_and_the_simulator_plan() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        for key in [
+            "tooling-platform-android",
+            "tooling-platform-apple",
+            "tooling-xcode-0",
+            "tooling-runtime-0",
+            "tooling-runtime-2",
+            "tooling-mismatch-0",
+            "tooling-apple-cand-0",
+            "tooling-apple-cand-1",
+            "tooling-apple-kept",
+        ] {
+            assert!(info(&rt, key).is_some(), "{key}");
+        }
+        assert!(info(&rt, "tooling-apple-unavailable").is_none());
+        let a = &rt.state.tooling.apple;
+        let runtimes = a.items("sim_runtime");
+        let named: Vec<(String, &str)> = runtimes.iter().map(|r| (runtime_name(r), runtime_state(r))).collect();
+        assert_eq!(
+            named,
+            [
+                ("iOS 27.2 (24C101)".to_owned(), "in use"),
+                ("watchOS 27.2 (24S95)".to_owned(), "paired with an SDK"),
+                ("iOS 18.2 (22C150)".to_owned(), "unused")
+            ]
+        );
+        let cands = a.plan.candidates();
+        assert_eq!(apple_label(a, &cands[0]), "iPhone 17 Pro", "a device's caches go by the device's name");
+        assert_eq!(apple_label(a, &cands[1]), "iOS 18.2 (22C150)", "a runtime by its OS and version");
+        assert!(texts(&rt, "tooling-apple-plan-total").starts_with("2 checked"), "{}", texts(&rt, "tooling-apple-plan-total"));
+        assert!(texts(&rt, "tooling-plan-total").starts_with("2 checked"), "the Android plan is its own");
+    }
+
+    #[test]
+    fn a_runtime_is_in_use_idle_paired_or_unused_and_unknown_when_a_set_was_unlisted() {
+        let r = |in_use: Value, devices: u64, sdk: bool| {
+            let refs = if sdk { json!([{"kind": "sdk", "id": "iphoneos27.2"}]) } else { json!([]) };
+            runtime_state(&json!({"in_use": in_use, "devices": devices, "referenced_by": refs}))
+        };
+        assert_eq!(r(json!(true), 3, true), "in use");
+        assert_eq!(r(json!(false), 3, false), "idle");
+        assert_eq!(r(json!(false), 0, true), "paired with an SDK");
+        assert_eq!(r(json!(false), 0, false), "unused");
+        assert_eq!(r(Value::Null, 0, false), "use unknown");
+        assert_eq!(runtime_name(&json!({"platform": "visionos", "version": "27.2"})), "visionOS 27.2");
+        assert_eq!(runtime_name(&json!({"id": "com.apple.CoreSimulator.SimRuntime.x"})), "com.apple.CoreSimulator.SimRuntime.x");
+    }
+
+    #[test]
+    fn simulator_cleanup_asks_first_and_runs_the_reviewed_token_with_the_checked_paths() {
+        let mut rt = window(scene);
+        rt.poll = None;
+        show_apple(&mut rt);
+        press(&mut rt, "tooling-apple-check-0");
+        assert!(!rt.state.tooling.apple.plan.is_checked("/devices/B7F0C2D4-0000-4A1B-8C3D-5E6F7A8B9C0D"), "a press unchecks it");
+        assert!(rt.state.tooling.is_checked("/sdk/system-images/android-35"), "the Android plan isn't touched");
+        press(&mut rt, "tooling-apple-run");
+        assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
+        let body = texts(&rt, "tool-confirm-body");
+        assert!(body.contains("delete the runtime iOS 18.2 (22C150)") && !body.contains("caches"), "{body}");
+        press(&mut rt, "tool-confirm-yes");
+        assert_eq!(rt.state.actions, [Action::Tooling(Op::CleanApple)]);
+        rt.state.tooling.perform(Op::CleanApple);
+        let job = rt.state.tooling.queued.last().expect("queued");
+        assert_eq!((job.kind, job.method), (Kind::AppleCleanup, "tooling_cleanup"));
+        assert_eq!(
+            job.params,
+            json!({"platform": "ios", "dry_run": false, "plan_token": "fedcba9876543210",
+                   "only": ["6E1D4C7A-3333-4E0C-9A57-0F3C7B9E2A03"], "confirm": true}),
+            "the runtime by its disk image's id, as the plan named it"
+        );
+    }
+
+    #[test]
+    fn the_simulator_plan_is_asked_by_platform_and_nothing_checked_asks_nothing() {
+        let mut m = Tooling::with_call(fake);
+        m.plan_apple_cleanup();
+        let job = m.queued.last().expect("queued");
+        assert_eq!((job.kind, job.params.clone()), (Kind::ApplePlan, json!({"platform": "ios"})), "a dry run: no dry_run, no token");
+        let mut m = Tooling::with_call(fake);
+        m.perform(Op::CleanApple);
+        assert!(m.error.is_some() && m.queued.is_empty(), "no plan, no run");
+        let mut rt = window(scene);
+        rt.poll = None;
+        show_apple(&mut rt);
+        for i in [0, 1] {
+            press(&mut rt, &format!("tooling-apple-check-{i}"));
+        }
+        press(&mut rt, "tooling-apple-run");
+        assert!(info(&rt, "tool-confirm-sheet").is_none(), "nothing checked: nothing to run");
+        ask_clean_apple(&mut rt.state);
+        assert!(rt.state.status.as_deref() == Some("Nothing is checked in the simulator plan"));
+    }
+
+    /// Off macOS the API answers that Apple's tools need macOS: the section says it, the pane shows
+    /// no error, the Android half reads as before, and Apple's call comes after Android's.
+    #[test]
+    fn off_macos_the_apple_section_says_why_and_the_pane_has_no_error() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        CALLS.lock().expect("calls").clear();
+        let mut m = live();
+        until(&mut m, true, |m| m.apple.inventory.is_some() && !m.busy());
+        assert_eq!(m.apple.inventory, Some(Err(APPLE_NOT_HERE.to_owned())));
+        assert!(m.error.is_none() && m.inventory.is_some() && m.check.is_some());
+        let calls: Vec<(String, Value)> = CALLS.lock().expect("calls").clone();
+        assert_eq!(calls.last(), Some(&("tooling_inventory".to_owned(), json!({"platform": "ios"}))));
+        let mut rt = window(scene);
+        rt.poll = None;
+        rt.update(|s, _| s.tooling.apple.inventory = Some(Err(APPLE_NOT_HERE.into())));
+        show_apple(&mut rt);
+        assert_eq!(texts(&rt, "tooling-apple-unavailable"), APPLE_NOT_HERE);
+        assert!(info(&rt, "tooling-apple-plan").is_none(), "no plan to make without Apple's tools");
+        assert!(info(&rt, "tooling-error").is_none());
+    }
+
+    #[test]
+    fn a_simulator_cleanup_reports_what_it_freed_and_reads_only_the_apple_half_again() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        CALLS.lock().expect("calls").clear();
+        let mut m = live();
+        m.loaded = true;
+        apple_demo(&mut m.apple);
+        m.perform(Op::CleanApple);
+        until(&mut m, false, |m| m.apple.plan.value.is_none() && !m.busy() && CALLS.lock().expect("calls").len() == 2);
+        assert_eq!(m.last, ["deleted sim_runtime com.apple.CoreSimulator.SimRuntime.iOS-18-2 (freed 7.4 GB)"]);
+        let methods: Vec<(String, Value)> = CALLS.lock().expect("calls").iter().map(|(m, p)| (m.clone(), p["platform"].clone())).collect();
+        assert_eq!(
+            methods,
+            [("tooling_cleanup".to_owned(), json!("ios")), ("tooling_inventory".to_owned(), json!("ios"))],
+            "the Android SDK isn't walked again"
+        );
     }
 
     #[test]

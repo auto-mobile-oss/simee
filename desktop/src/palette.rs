@@ -99,7 +99,10 @@ pub fn candidates(s: &State) -> Vec<Item> {
                 target: Pick::Pane(pane),
                 key: format!("palette-pane:{}", pane.id()),
                 label: pane.name().to_owned(),
-                detail: pane_detail(pane, ctx.platform),
+                detail: match ctx.pane_not_for(pane) {
+                    Some(why) => format!("Not for this device: {why}"),
+                    None => pane_detail(pane, ctx.platform),
+                },
                 hint: format!("Pane · {}", pane.shortcuts()),
                 icon: pane.icon(),
                 pinned: false,
@@ -506,6 +509,8 @@ mod tests {
     use crate::debug::api;
     use crate::registry::Prefs;
     use crate::registry::testing::{chord, info, key, press, settle, typed, window};
+    use sim_core::device::DeviceState;
+    use sim_core::form_factor::FormFactor;
 
     fn open_with(rt: &mut rune::Runtime<State>) {
         chord(rt, Key::Command('p'), true, false);
@@ -711,17 +716,31 @@ mod tests {
         assert!(rt.state.prefs.current.tool_layout.favorites.is_empty(), "again unpins");
     }
 
+    /// The Pixel on an API 34 image: muting needs API 35, so its tool is dimmed.
+    fn android_34_scene(s: &mut State) {
+        crate::android_scene(s);
+        let old = crate::android_info("pixel_9", FormFactor::Phone, "android-34;google_apis", DeviceState::Booted);
+        if let Some(d) = s.devices.iter_mut().find(|d| d.udid == "pixel_9") {
+            *d = old;
+        }
+    }
+
     /// A tool the device can't use says why; one that needs a target says how to reach it.
     #[test]
     fn a_tool_that_cant_run_says_so() {
-        let mut rt = window(crate::android_scene);
+        let mut rt = window(android_34_scene);
         open_with(&mut rt);
-        typed(&mut rt, "fold");
-        assert_eq!(first(&rt), "palette-tool:fold");
+        typed(&mut rt, "audio_mute");
+        assert_eq!(first(&rt), "palette-tool:audio_mute");
         rt.poll = None;
         key(&mut rt, Key::Enter);
         assert!(rt.state.actions.is_empty());
-        assert!(rt.state.status.as_deref().is_some_and(|s| s.contains("foldables")), "{:?}", rt.state.status);
+        assert!(rt.state.status.as_deref().is_some_and(|s| s.contains("API 35")), "{:?}", rt.state.status);
+        // A phone has no hinge (#1350): the palette doesn't offer fold at all.
+        open_with(&mut rt);
+        typed(&mut rt, "fold");
+        assert_ne!(first(&rt), "palette-tool:fold");
+        key(&mut rt, Key::Escape);
         open_with(&mut rt);
         typed(&mut rt, "tap");
         key(&mut rt, Key::Enter);

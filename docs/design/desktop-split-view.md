@@ -42,17 +42,47 @@ another pane. It serializes as it is; `Tree::repair` makes a hand-edited file dr
 
 ## Pop-outs (#1459)
 
-A pop-out window gets a `Tree` of its own, saved under its device's key in `stage_splits`, and a
-`SplitView` of its own in `popout::Window`; the code in `split_view.rs` that takes `&mut State`
-moves behind a small trait both window states implement (selection, connection slots, status,
-actions), as `debug::Queue` and `requests::Streams` already do for the sidebar.
+Every window holds a tree. `split_view::Host` is what a window with a tree does for its panes
+(names, splitting, closing, focus, 2D/3D, drops, Move to, cameras, keys); the main window's
+`State` and a pop-out's `popout::Window` implement it, so the panes, titles, dividers, pane menu,
+drop highlight, 3D slots and ⌘D / ⌘⇧D / ⌘⌥W / ⌘⌥ arrow keys are the same code in both. A pop-out
+with one flat pane looks as it always did (fitted to its device's shape); with several panes, or
+one in 3D, it draws its tree and drops the shape lock. Its focused pane's device is the window's
+own connection (toolbar, keys, sidebar); the others are side connections, and focusing a pane swaps
+them, so nothing reconnects. Every 3D pane draws at once through the pop-out's own compositor
+(`scene::Scene` implements `Compositor` for `popout::Window` too; a pop-out has no window scene, so
+each pane's job is its own, and its camera turns but its screen isn't touched in 3D yet).
 
-Moving a pane between windows is `Tree::take` in one window's tree and `Tree::drop_pane` in the
-other's (both tested here). The device's connection travels with it through the `popout::Hub`
-the windows share, as a popped-out device's does today: the source window hands its `Popped`
-(side or focused) to the hub, and the target window takes it on its next poll, so a pane moves
-without reconnecting. A drag that leaves one window and enters another needs the pointer in
-desktop coordinates (`Drag::screen`) and each window's pane rectangles in the hub.
+`desktop/src/windows.rs` is the pure part, tested on its own: window keys (`main`, `popout-1`, …,
+the smallest free number), a desktop point mapped into a window, where a drag that left its window
+lands (`drop_at`: another window's pane and zone, another window's blank part, outside every window,
+or back over its own), and which saved pop-outs reopen with which devices (`restore_plan`).
+`split.rs` adds `Tree::lift` (the last pane leaves an empty one), `remove_device` and `receive`
+(a pane from another window: the drag's target, or the focused pane when empty, else beside it).
+
+A device is in one window at a time, so it streams once however many windows are open. The
+`popout::Hub` lists each pop-out's devices, its panes' rectangles and place, and carries the traffic:
+a moving pane's `Transfer` (with its device's `Popped` when the window it left had one; every pane
+of that window showing the device goes with it), connections a pop-out asks the main window to make
+(the main window has the simulator service and the Android backend; an Android display is made on
+its thread and delivered when ready), connections let go (the main window keeps an Android screen
+paused), new windows a pop-out asks for, recalls (a device wanted out of a pop-out: Pop Back In on
+one device of a split, a list row dropped elsewhere), Boot from a pop-out's pane, and each pop-out's
+tree for the settings. A pop-out whose last pane leaves closes; closing one with several panes asks
+nothing, gives its focused device back to the main window and lets the others' connections go,
+their devices still running.
+
+Drags: a pane title (or a device row of the main window's list) let go outside its window takes
+`Drag::screen_point` to `windows::drop_at` over the hub's windows; outside every window it opens a
+new pop-out under the pointer. The target window doesn't light its zone during the drag (it gets no
+pointer events). Menu equivalents: the pane menu's Move to Main Window / Move to Window N · name /
+Move to New Window, and Pop Back In (one pane of a split goes back alone).
+
+Persistence: each pop-out's tree is saved under its key in `stage_splits` as it changes, and
+`popout_windows` lists the pop-outs open (with their frames, noted at quit). At launch, once the
+devices are listed, they reopen; a device the main window shows stays there, and each window asks
+for its devices' connections. A pop-out its user closes is forgotten. Headless scenes of a pop-out
+on its own: `--scene popout-split`, `popout-split-3` (a 3D pane), `popout-split-drop`.
 
 ## Cameras (#1460)
 
