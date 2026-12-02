@@ -465,6 +465,10 @@ impl Backend for Plan7 {
     }
 }
 
+fn stale_token() -> Value {
+    json!({"unused_days": 14, "dry_run": false, "plan_token": "ffffffffffffffff"})
+}
+
 #[test]
 fn a_reclaim_confirmation_names_what_goes() {
     let open = Safety::default();
@@ -476,8 +480,12 @@ fn a_reclaim_confirmation_names_what_goes() {
     assert!(!c.message.contains("lane-6"), "{}", c.message);
     // Named items run without a token: the sentence says so, never "token `?`".
     let named = json!({"items": ["lane-1"], "dry_run": false});
-    let Verdict::Confirm(c, _) = open.check(&Plan7, "agent", "reclaim", &named) else { panic!("a run must be confirmed") };
+    let Verdict::Confirm(c, prepared) = open.check(&Plan7, "agent", "reclaim", &named) else { panic!("a run must be confirmed") };
     assert!(!c.message.contains('?') && c.message.contains("no reviewed plan token"), "{}", c.message);
+    // It runs pinned to the plan the person was shown: a selection that changed since replans.
+    assert_eq!(prepared.args(&named)["plan_token"], json!("0123456789abcdef"), "the run is pinned to the confirmed plan");
+    let Verdict::Confirm(_, prepared) = open.check(&Plan7, "agent", "reclaim", &stale_token()) else { panic!("a run must be confirmed") };
+    assert_eq!(prepared.args(&stale_token())["plan_token"], json!("ffffffffffffffff"), "a token the client sent is never replaced");
     // A token the selection no longer hashes to: the person is told the run deletes nothing.
     let stale = json!({"unused_days": 14, "dry_run": false, "plan_token": "ffffffffffffffff"});
     let Verdict::Confirm(c, _) = open.check(&Plan7, "agent", "reclaim", &stale) else { panic!("a run must be confirmed") };

@@ -322,7 +322,7 @@ impl Safety {
             }
         }
         let known: Vec<Resolved> = resolved.iter().filter_map(|(_, r)| r.as_ref().ok().cloned()).collect();
-        let prepared = Prepared { args: changed, resolved: known };
+        let mut prepared = Prepared { args: changed, resolved: known };
         if !asks {
             return Verdict::Go(prepared);
         }
@@ -342,7 +342,20 @@ impl Safety {
         let what = if tool == "reclaim" {
             // What the run deletes, read now as the plan it must hash to: a person says yes to
             // named items and a size, not to a token.
-            reclaim_what(args, Some(reclaim_preview(backend, args)))
+            let preview = reclaim_preview(backend, args);
+            // A run that named items and sent no token is pinned to this plan's: if the selection
+            // changes after the person answers, it replans and deletes nothing, as a rule's run does.
+            if args.get("plan_token").and_then(Value::as_str).is_none()
+                && let Ok(token) = preview.as_ref().map(|p| p["plan_token"].as_str().map(str::to_owned))
+                && let Some(token) = token
+            {
+                let mut pinned = prepared.args.clone().unwrap_or_else(|| args.clone());
+                if let Some(fields) = pinned.as_object_mut() {
+                    fields.insert("plan_token".into(), Value::String(token));
+                }
+                prepared.args = Some(pinned);
+            }
+            reclaim_what(args, Some(preview))
         } else {
             what_it_does(tool, args, &resolved, sometimes, &pair)
         };
