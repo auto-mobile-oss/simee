@@ -215,6 +215,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "charging" | "ac" | "present" => Bool,
         "status" | "health" | "voice" | "data" | "number" => Str,
         "rssi" => Int,
+        // port_reverse (#168): TCP ports.
+        "device_port" | "host_port" => Int,
         // emu's memory report (#776): the balloon's target.
         "target_mib" => Int,
         "intensity" => Num,

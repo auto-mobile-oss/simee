@@ -19,6 +19,11 @@
 //!   simee CA in its system, APEX and user stores (`sim_android::inspect`, #873). `network_flows` lists that proxy's
 //!   log, so it needs inspection on: the NAT keeps only its live flows.
 //!
+//! - `port_reverse` (#168): `adb reverse` mappings, a device port reaching a host port, kept in the
+//!   AVD's `simee/port_reverse.json` so a boot through simee puts them back (adbd forgets them
+//!   when the device stops, [`restore_reverses`]) and deleting the AVD clears them with its
+//!   directory. iOS has none: a simulator shares the Mac's network (the method's help says so).
+//!
 //! `network_env` stays iOS's, and says why in its help: an Android app starts from an intent with
 //! zygote's environment while the NAT shapes the whole device, so no environment shapes one app's
 //! launch.
@@ -120,6 +125,7 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             }
             Ok(sockets.iter().map(connection).collect())
         }
+        "port_reverse" => port_reverse(android, d, p),
         "traffic" => Ok(d
             .adb(android)?
             .traffic()?
@@ -165,6 +171,175 @@ fn shape(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
         commands.extend(d.adb(android)?.set_airplane_mode(want.offline)?);
     }
     Ok(json!({"profile": want, "proxy_port": null, "injected": false, "inject_mode": "none", "commands": commands}))
+}
+
+/// One `port_reverse` mapping: the device's `device_port` reaches the host's `host_port`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Reverse {
+    pub device_port: u16,
+    pub host_port: u16,
+}
+
+/// The mappings simee keeps for an AVD, in its state directory (`<avd>/simee/`).
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ReverseRecord {
+    reverses: Vec<Reverse>,
+}
+
+const REVERSE_FILE: &str = "port_reverse.json";
+
+fn reverse_path(d: &Device) -> Result<std::path::PathBuf, String> {
+    d.state_dir()
+        .map(|dir| dir.join(REVERSE_FILE))
+        .ok_or_else(|| format!("{} has no AVD directory to keep its port reverses in", d.info.name))
+}
+
+/// The recorded mappings, sorted by device port; none when nothing was recorded. A record that
+/// can't be read is an error, never taken for an empty one (an `add` would overwrite it).
+fn read_reverses(d: &Device) -> Result<Vec<Reverse>, String> {
+    let path = reverse_path(d)?;
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let mut rec: ReverseRecord =
+                serde_json::from_slice(&bytes).map_err(|e| format!("{} can't be read: {e}; remove it to start over", path.display()))?;
+            rec.reverses.sort();
+            Ok(rec.reverses)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Writes the record whole (a temporary file renamed over it); with no mappings left the file goes.
+fn write_reverses(d: &Device, reverses: &[Reverse]) -> Result<(), String> {
+    let path = reverse_path(d)?;
+    if reverses.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+            _ => Ok(()),
+        };
+    }
+    let dir = path.parent().ok_or("a port reverse record needs a directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = dir.join(format!("{REVERSE_FILE}.{}", std::process::id()));
+    let text = serde_json::to_vec_pretty(&ReverseRecord { reverses: reverses.to_vec() }).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// A TCP port parameter: a whole number from 1 to 65535.
+fn port_param(p: &Value, key: &str) -> Result<Option<u16>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` must be a TCP port from 1 to 65535, not {v}")),
+    }
+}
+
+/// `port_reverse {action: add|list|remove}`: `adb reverse tcp:<device_port> tcp:<host_port>` on
+/// a running device, recorded per AVD so [`restore_reverses`] puts it back after a boot. `add`
+/// on a stopped device records the mapping for its next boot; `host_port` defaults to
+/// `device_port`. Every action answers the mappings as `list` does.
+fn port_reverse(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
+    let action = crate::params::str_param(p, "action").unwrap_or("list");
+    let (device_port, host_port) = (port_param(p, "device_port")?, port_param(p, "host_port")?);
+    let adb = || d.adb(android);
+    let mut recorded = read_reverses(d)?;
+    match action {
+        "list" => {
+            if device_port.is_some() || host_port.is_some() {
+                return Err("`port_reverse` list takes no ports; remove takes `device_port`, add both".into());
+            }
+        }
+        "add" => {
+            let device_port = device_port.ok_or("`port_reverse` add needs `device_port` (and `host_port`, which defaults to it)")?;
+            let want = Reverse { device_port, host_port: host_port.unwrap_or(device_port) };
+            // adb before the record: a refusal (its port taken, adbd closed) leaves the record as it was.
+            if d.running.is_some() {
+                adb()?.reverse(want.device_port, want.host_port)?;
+            }
+            recorded.retain(|r| r.device_port != want.device_port);
+            recorded.push(want);
+            recorded.sort();
+            write_reverses(d, &recorded)?;
+        }
+        "remove" => {
+            let device_port = device_port.ok_or("`port_reverse` remove needs `device_port`")?;
+            if host_port.is_some() {
+                return Err("`port_reverse` remove takes `device_port` only: a device port has one mapping".into());
+            }
+            let was_recorded = recorded.iter().any(|r| r.device_port == device_port);
+            if d.running.is_some() {
+                let adb = adb()?;
+                let live = adb.reverse_tunnels()?.iter().any(|t| t.listen == device_port);
+                if live {
+                    adb.remove_reverse(device_port)?;
+                } else if !was_recorded {
+                    return Err(format!("no port reverse on device port {device_port}"));
+                }
+            } else if !was_recorded {
+                return Err(format!("no port reverse on device port {device_port}"));
+            }
+            recorded.retain(|r| r.device_port != device_port);
+            write_reverses(d, &recorded)?;
+        }
+        other => return Err(format!("`action` takes add, list or remove, not `{other}`")),
+    }
+    reverses_json(android, d, &recorded)
+}
+
+/// The mappings: each recorded one with whether the device holds it now (`active`, null while it
+/// is stopped), then any the device holds that simee didn't record (another tool's `adb reverse`)
+/// with `recorded: false`.
+fn reverses_json(android: &Android, d: &Device, recorded: &[Reverse]) -> Result<Value, String> {
+    let live: Option<Vec<Reverse>> = match &d.running {
+        None => None,
+        Some(_) => {
+            Some(d.adb(android)?.reverse_tunnels()?.into_iter().map(|t| Reverse { device_port: t.listen, host_port: t.target }).collect())
+        }
+    };
+    let mut rows: Vec<Value> = recorded
+        .iter()
+        .map(|r| {
+            let active = live.as_ref().map(|l| l.contains(r));
+            json!({"device_port": r.device_port, "host_port": r.host_port, "recorded": true, "active": active})
+        })
+        .collect();
+    for r in live.iter().flatten().filter(|l| !recorded.iter().any(|r| r.device_port == l.device_port)) {
+        rows.push(json!({"device_port": r.device_port, "host_port": r.host_port, "recorded": false, "active": true}));
+    }
+    let mut out = json!({"running": d.running.is_some(), "reverses": rows});
+    if d.running.is_none() && !recorded.is_empty() {
+        out["note"] = json!("the device is stopped: its recorded reverses are made when simee boots it");
+    }
+    Ok(out)
+}
+
+/// Puts back the reverses recorded for the AVD `udid` once it has booted (adbd forgot them when it
+/// stopped): each one that fails says why, and the rest still go. Nothing recorded is nothing to do.
+/// The boot arms of `android.rs` call it once they route `port_reverse` here (#168's follow-up).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn restore_reverses(android: &Android, udid: &str) -> Vec<String> {
+    let d = match android.device(udid) {
+        Ok(d) => d,
+        Err(e) => return vec![e],
+    };
+    let recorded = match read_reverses(&d) {
+        Ok(r) if r.is_empty() => return Vec::new(),
+        Ok(r) => r,
+        Err(e) => return vec![e],
+    };
+    let adb = match d.adb(android) {
+        Ok(adb) => adb,
+        Err(e) => return vec![e],
+    };
+    recorded.iter().filter_map(|r| adb.reverse(r.device_port, r.host_port).err().map(|e| format!("tcp:{}: {e}", r.device_port))).collect()
 }
 
 /// The key of an AVD's inspection proxy among the shaping proxies.
@@ -1031,5 +1206,169 @@ mod tests {
             let row = format!("| `{method}` | {} | {} | {} |", platforms.join(", "), params.replace('|', "\\|"), doc.replace('|', "\\|"));
             assert!(api.lines().any(|l| l == row), "docs/api.md's row for `{method}` differs from METHODS; it should be\n{row}");
         }
+    }
+
+    /// `port_reverse` straight through this module (as `android.rs` dispatches it), on `name`.
+    fn reverse_call(s: &mut Session, name: &str, p: Value) -> Result<Value, String> {
+        let android = s.android.backend().clone();
+        let d = android.device(name)?;
+        super::call(&android, &d, "port_reverse", &p)
+    }
+
+    fn record_of(s: &mut Session, name: &str) -> Option<Value> {
+        let d = s.android.backend().device(name).expect("device");
+        let text = std::fs::read_to_string(d.state_dir().expect("state dir").join("port_reverse.json")).ok()?;
+        Some(serde_json::from_str(&text).expect("record json"))
+    }
+
+    fn serial_of(s: &mut Session, name: &str) -> String {
+        s.android.backend().device(name).expect("device").running.expect("running").serial()
+    }
+
+    fn row(device_port: u16, host_port: u16, recorded: bool, active: Value) -> Value {
+        json!({"device_port": device_port, "host_port": host_port, "recorded": recorded, "active": active})
+    }
+
+    /// #168: add makes `adb reverse tcp:<device> tcp:<host>` and records it, list reads the device's
+    /// reverses against the record, remove takes both down; the ports reach adb as `tcp:` numbers.
+    #[test]
+    fn port_reverse_adds_lists_and_removes_through_adb_and_the_record() {
+        let (mut s, root, adb, _emulator) = session_named("reverse", Emu::Simee, "rev");
+        let empty = reverse_call(&mut s, "rev", json!({})).expect("list");
+        assert_eq!(empty, json!({"running": true, "reverses": []}));
+        let added = reverse_call(&mut s, "rev", json!({"action": "add", "device_port": 8081, "host_port": 9091})).expect("add");
+        assert_eq!(added["reverses"], json!([row(8081, 9091, true, json!(true))]));
+        // host_port defaults to device_port.
+        reverse_call(&mut s, "rev", json!({"action": "add", "device_port": 3000})).expect("add, same port");
+        let serial = serial_of(&mut s, "rev");
+        assert_eq!(adb.reverses(), [format!("{serial} tcp:8081 tcp:9091"), format!("{serial} tcp:3000 tcp:3000")]);
+        assert_eq!(
+            record_of(&mut s, "rev"),
+            Some(json!({"reverses": [{"device_port": 3000, "host_port": 3000}, {"device_port": 8081, "host_port": 9091}]}))
+        );
+        // A device port has one mapping: adding it again replaces it.
+        reverse_call(&mut s, "rev", json!({"action": "add", "device_port": 8081, "host_port": 9092})).expect("replace");
+        let list = reverse_call(&mut s, "rev", json!({"action": "list"})).expect("list");
+        assert_eq!(list["reverses"], json!([row(3000, 3000, true, json!(true)), row(8081, 9092, true, json!(true))]));
+        let removed = reverse_call(&mut s, "rev", json!({"action": "remove", "device_port": 8081})).expect("remove");
+        assert_eq!(removed["reverses"], json!([row(3000, 3000, true, json!(true))]));
+        assert_eq!(adb.reverses(), [format!("{serial} tcp:3000 tcp:3000")]);
+        let err = reverse_call(&mut s, "rev", json!({"action": "remove", "device_port": 8081})).expect_err("gone");
+        assert_eq!(err, "no port reverse on device port 8081");
+        reverse_call(&mut s, "rev", json!({"action": "remove", "device_port": 3000})).expect("last");
+        assert_eq!(record_of(&mut s, "rev"), None, "no mappings, no record");
+        let reverse_calls: Vec<String> = adb.calls().into_iter().filter(|c| c.starts_with("reverse")).collect();
+        assert_eq!(
+            reverse_calls.iter().filter(|c| !c.ends_with("--list")).collect::<Vec<_>>(),
+            [
+                "reverse tcp:8081 tcp:9091",
+                "reverse tcp:3000 tcp:3000",
+                "reverse tcp:8081 tcp:9092",
+                "reverse --remove tcp:8081",
+                "reverse --remove tcp:3000",
+            ]
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A reverse another tool made is listed as not recorded, and remove takes it down; a recorded
+    /// one the device lost (a reboot outside simee) lists as inactive and still removes.
+    #[test]
+    fn port_reverse_lists_what_it_did_not_record_and_what_the_device_lost() {
+        let (mut s, root, adb, _emulator) = session_named("reverse-other", Emu::Simee, "revo");
+        let android = s.android.backend().clone();
+        android.device("revo").and_then(|d| d.adb(&android)).expect("adb").reverse(5037, 5038).expect("another tool's");
+        reverse_call(&mut s, "revo", json!({"action": "add", "device_port": 8081})).expect("add");
+        let list = reverse_call(&mut s, "revo", json!({})).expect("list");
+        assert_eq!(list["reverses"], json!([row(8081, 8081, true, json!(true)), row(5037, 5038, false, json!(true))]));
+        // adbd forgets every reverse when the device stops.
+        std::fs::remove_file(root.join("sdk/platform-tools/reverses")).expect("reboot");
+        let list = reverse_call(&mut s, "revo", json!({})).expect("list");
+        assert_eq!(list["reverses"], json!([row(8081, 8081, true, json!(false))]));
+        reverse_call(&mut s, "revo", json!({"action": "remove", "device_port": 8081})).expect("remove the record");
+        assert_eq!(record_of(&mut s, "revo"), None);
+        assert!(!adb.calls().iter().any(|c| c.starts_with("reverse --remove")), "nothing on the device to remove");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// After a boot the recorded reverses are made again; one that fails says why.
+    #[test]
+    fn port_reverse_restores_the_record_after_a_reboot() {
+        let (mut s, root, adb, _emulator) = session_named("reverse-boot", Emu::Simee, "revb");
+        reverse_call(&mut s, "revb", json!({"action": "add", "device_port": 8081})).expect("add");
+        reverse_call(&mut s, "revb", json!({"action": "add", "device_port": 4000, "host_port": 4001})).expect("add");
+        std::fs::remove_file(root.join("sdk/platform-tools/reverses")).expect("reboot");
+        let android = s.android.backend().clone();
+        assert_eq!(super::restore_reverses(&android, "revb"), Vec::<String>::new());
+        let serial = serial_of(&mut s, "revb");
+        assert_eq!(adb.reverses(), [format!("{serial} tcp:4000 tcp:4001"), format!("{serial} tcp:8081 tcp:8081")]);
+        adb.reverse_fails();
+        let failed = super::restore_reverses(&android, "revb");
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(failed[0].starts_with("tcp:4000: adb reverse failed:") && failed[0].contains("closed"), "{failed:?}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// An adb refusal leaves the record as it was; ports and actions are checked before adb runs.
+    #[test]
+    fn port_reverse_refuses_bad_ports_and_actions_and_keeps_the_record_on_an_adb_failure() {
+        let (mut s, root, adb, _emulator) = session_named("reverse-bad", Emu::Simee, "revx");
+        for (p, want) in [
+            (json!({"action": "add"}), "`port_reverse` add needs `device_port` (and `host_port`, which defaults to it)"),
+            (json!({"action": "add", "device_port": 0}), "`device_port` must be a TCP port from 1 to 65535, not 0"),
+            (json!({"action": "add", "device_port": 70000}), "`device_port` must be a TCP port from 1 to 65535, not 70000"),
+            (json!({"action": "add", "device_port": 80, "host_port": "80"}), "`host_port` must be a TCP port from 1 to 65535, not \"80\""),
+            (json!({"action": "remove"}), "`port_reverse` remove needs `device_port`"),
+            (
+                json!({"action": "remove", "device_port": 80, "host_port": 80}),
+                "`port_reverse` remove takes `device_port` only: a device port has one mapping",
+            ),
+            (json!({"device_port": 80}), "`port_reverse` list takes no ports; remove takes `device_port`, add both"),
+            (json!({"action": "clear"}), "`action` takes add, list or remove, not `clear`"),
+        ] {
+            assert_eq!(reverse_call(&mut s, "revx", p.clone()), Err(want.to_owned()), "{p}");
+        }
+        assert!(!adb.calls().iter().any(|c| c.starts_with("reverse tcp:")), "nothing reached adb");
+        adb.reverse_fails();
+        let err = reverse_call(&mut s, "revx", json!({"action": "add", "device_port": 8081})).expect_err("closed");
+        assert!(err.starts_with("adb reverse failed:"), "{err}");
+        assert_eq!(record_of(&mut s, "revx"), None);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// On a stopped device add only records (made at the next boot), list says so with `active`
+    /// null, and deleting the AVD clears the record with its directory.
+    #[test]
+    fn port_reverse_on_a_stopped_device_records_for_the_next_boot_and_delete_clears_it() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-net-reverse-stopped-{}", std::process::id()));
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        let id = "system-images;android-36;google_apis;x86_64";
+        android.create("stopped", id, None).expect("create");
+        let adb = fake_adb(&android);
+        let mut s = Session::with_android(android.clone());
+        let added = reverse_call(&mut s, "stopped", json!({"action": "add", "device_port": 8081})).expect("add");
+        assert_eq!(added["running"], json!(false));
+        assert_eq!(added["reverses"], json!([row(8081, 8081, true, Value::Null)]));
+        assert!(added["note"].as_str().is_some_and(|n| n.contains("next boot") || n.contains("boots it")), "{added}");
+        assert!(adb.calls().is_empty(), "no adb for a stopped device");
+        assert_eq!(super::restore_reverses(&android, "stopped").len(), 1, "a stopped device has no adb to restore through");
+        android.delete(&android.device("stopped").expect("device")).expect("delete");
+        android.create("stopped", id, None).expect("create again");
+        let list = reverse_call(&mut s, "stopped", json!({})).expect("list");
+        assert_eq!(list, json!({"running": false, "reverses": []}), "the record went with the AVD");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn port_reverse_is_android_only_and_its_help_says_why_not_ios() {
+        let help = call(&mut Session::default(), "help", &Value::Null).expect("help");
+        let r = help.as_array().and_then(|a| a.iter().find(|x| x["method"] == "port_reverse")).cloned().expect("row");
+        assert_eq!(r["platforms"], json!(["android"]));
+        assert!(r.to_string().contains("shares the Mac's network"), "{r}");
     }
 }
