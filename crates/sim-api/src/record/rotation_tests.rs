@@ -33,12 +33,15 @@ mod on_a_display {
     use crate::stream::Target;
 
     /// A fake emulator's display socket: it sends where the guest is, then each turn it is told
-    /// to, ahead of a frame, as emu does to a client that sent `rotates`. Joining it says the
-    /// lines it got and whether the client closed the connection.
+    /// to (`Some`), ahead of a frame, as emu does to a client that sent `rotates`; told `None`, it
+    /// quits with the connection open. Joining it says the lines it got and whether the client
+    /// closed the connection.
     struct Emulator {
         avd: PathBuf,
-        turns: std::sync::mpsc::Sender<Rotation>,
+        turns: std::sync::mpsc::Sender<Option<Rotation>>,
         server: Option<JoinHandle<(Vec<String>, bool)>>,
+        /// The first emulator on an AVD removes its directory; a restarted one leaves it.
+        owns_dir: bool,
     }
 
     impl Emulator {
@@ -47,8 +50,18 @@ mod on_a_display {
             // Under /tmp: a socket path must fit a unix socket address (104 bytes on macOS).
             let avd = PathBuf::from("/tmp").join(format!("sr-rot-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
             std::fs::create_dir_all(avd.join("simee")).unwrap();
+            Emulator::serve(avd, at, true)
+        }
+
+        /// The emulator on the same AVD after a restart, its guest at `at`: a new display socket.
+        fn restarted(&self, at: Rotation) -> Emulator {
+            let _ = std::fs::remove_file(sim_android::display::socket(&self.avd));
+            Emulator::serve(self.avd.clone(), at, false)
+        }
+
+        fn serve(avd: PathBuf, at: Rotation, owns_dir: bool) -> Emulator {
             let listener = UnixListener::bind(sim_android::display::socket(&avd)).unwrap();
-            let (turns, told): (_, Receiver<Rotation>) = channel();
+            let (turns, told): (_, Receiver<Option<Rotation>>) = channel();
             let server = std::thread::spawn(move || {
                 let (mut conn, _) = listener.accept().unwrap();
                 let mut lines = BufReader::new(conn.try_clone().unwrap()).lines();
@@ -60,12 +73,13 @@ mod on_a_display {
                 };
                 send(&mut conn, at, 1);
                 for (n, r) in told.iter().enumerate() {
+                    let Some(r) = r else { return (got, false) };
                     send(&mut conn, r, n as u64 + 2);
                 }
                 // The watch closes the connection when the device isn't recorded any more.
                 (got, lines.next().is_none())
             });
-            Emulator { avd, turns, server: Some(server) }
+            Emulator { avd, turns, server: Some(server), owns_dir }
         }
 
         fn devices(&self) -> impl FnMut(&Value, bool) -> Result<Target, String> + use<> {
@@ -89,11 +103,18 @@ mod on_a_display {
             drop(std::mem::replace(&mut self.turns, tx));
             self.server.take().unwrap().join().unwrap()
         }
+
+        /// Waits for a server told `None` to quit, keeping the AVD.
+        fn join_quit(&mut self) -> (Vec<String>, bool) {
+            self.server.take().unwrap().join().unwrap()
+        }
     }
 
     impl Drop for Emulator {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.avd);
+            if self.owns_dir {
+                let _ = std::fs::remove_dir_all(&self.avd);
+            }
         }
     }
 
@@ -130,8 +151,8 @@ mod on_a_display {
         let mut devices = emu.devices();
         let id = rec.call("record_start", &json!({"device": "pixel"}), &mut devices).unwrap()["id"].as_str().unwrap().to_owned();
         assert!(rec.watches_rotations("pixel"));
-        emu.turns.send(Rotation::Deg180).unwrap();
-        emu.turns.send(Rotation::Deg0).unwrap();
+        emu.turns.send(Some(Rotation::Deg180)).unwrap();
+        emu.turns.send(Some(Rotation::Deg0)).unwrap();
         wait_until("two turns", || events(&rec, &id).len() >= 2);
         rec.call("record_stop", &json!({"id": id}), &mut devices).unwrap();
         assert!(!rec.watches_rotations("pixel"), "nothing records it: the watch went");
@@ -146,6 +167,36 @@ mod on_a_display {
         let (a, b) = (json!({"rotation": 180, "from": 90}), json!({"rotation": 0, "from": 180}));
         assert_eq!(seen, [("device", "rotate", "guest", &a), ("device", "rotate", "guest", &b)], "the baseline isn't an event");
         assert!(rows.iter().all(|r| r.get("d").is_none() && r.get("ok").is_none()), "{rows:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #1524: an emulator that restarts mid-recording ends the watch; the next take on the device
+    /// watches the restarted emulator instead of keeping the dead watch.
+    #[test]
+    fn a_take_after_the_emulator_restarts_watches_the_new_display() {
+        let root = std::env::temp_dir().join(format!("simee-record-rot-restart-{}", std::process::id()));
+        let rec = recorders(&root);
+        let mut emu = Emulator::new(Rotation::Deg0);
+        let mut devices = emu.devices();
+        let first = rec.call("record_start", &json!({"device": "pixel"}), &mut devices).unwrap()["id"].as_str().unwrap().to_owned();
+        assert_eq!(rec.rotation_watch_running("pixel"), Some(true));
+        emu.turns.send(None).unwrap();
+        let (lines, closed) = emu.join_quit();
+        assert_eq!((lines.len(), closed), (3, false), "the emulator quit, the watch didn't close it");
+        wait_until("the watch to see the emulator go", || rec.rotation_watch_running("pixel") == Some(false));
+        let back = emu.restarted(Rotation::Deg90);
+        let second = rec.call("record_start", &json!({"device": "pixel"}), &mut devices).unwrap()["id"].as_str().unwrap().to_owned();
+        assert_eq!(rec.rotation_watch_running("pixel"), Some(true), "re-armed on the restarted emulator");
+        back.turns.send(Some(Rotation::Deg180)).unwrap();
+        wait_until("the turn on the restarted emulator", || !events(&rec, &second).is_empty());
+        let turn = &events(&rec, &second)[0];
+        assert_eq!((&turn["src"], &turn["args"]), (&json!("guest"), &json!({"rotation": 180, "from": 90})), "from its own baseline");
+        rec.call("record_stop", &json!({"id": first}), &mut devices).unwrap();
+        assert!(rec.watches_rotations("pixel"), "a take still records it");
+        rec.call("record_stop", &json!({"id": second}), &mut devices).unwrap();
+        assert!(!rec.watches_rotations("pixel"));
+        assert!(back.join().1, "the new watch closed its connection");
+        drop(emu);
         let _ = std::fs::remove_dir_all(root);
     }
 
