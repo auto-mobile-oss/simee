@@ -1237,6 +1237,15 @@ impl Device {
         Ok(self.avd()?.profile())
     }
 
+    /// What its AVD tells its 3D body: its profile and its own hinge (an unlisted foldable folds
+    /// the way `hw.sensor.hinge.*` says). Read through [`sim_core::body::for_listed`], by the
+    /// desktop's 3D view and `device_finish` alike (#1515).
+    pub fn body_live(&self) -> Result<sim_core::body::Live, String> {
+        let avd = self.avd()?;
+        let hinge = sim_core::fold::Hinge::from_config(|k| avd.get(k).map(str::to_owned));
+        Ok(sim_core::body::Live { profile: avd.profile(), hinge })
+    }
+
     /// Sends console commands in one session; returns the reply lines.
     pub fn console(&self, commands: &[String]) -> Result<Vec<String>, String> {
         console::send(self.running()?.console_port, commands)
@@ -1507,8 +1516,8 @@ impl Device {
         let mut tail = None;
         if self.running.is_none() {
             launching()?;
-            std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
-            let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
+            emu_avd::private::private_dir(&log_dir).map_err(|e| format!("{}: {e}", log_dir.display()))?;
+            let log = emu_avd::private::private_file(&log_path).map_err(|e| format!("{}: {e}", log_path.display()))?;
             // Truncated just now: this launch's output starts at offset 0.
             tail = Some(LogTail::new(&log_path));
             let err = log.try_clone().map_err(|e| e.to_string())?;
@@ -3267,6 +3276,21 @@ mod tests {
         d.type_text(&f.android, "ok", false, Duration::ZERO).expect("ASCII needs no clipboard");
     }
 
+    /// #1515: what a 3D body is drawn from is the AVD's, and an AVD that can't be read says so.
+    #[test]
+    fn body_live_reads_the_avd_and_says_when_it_cannot() {
+        let f = fixture("body-live");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let d = f.android.device("fold").expect("listed");
+        let live = d.body_live().expect("read");
+        assert_eq!(live.profile.kind.form_factor, FormFactor::Foldable);
+        let own = d.profile().expect("profile");
+        assert_eq!((live.profile.width, live.profile.height), (own.width, own.height));
+        let unread = Device { avd: None, ..d };
+        let Err(e) = unread.body_live() else { panic!("no config, no body") };
+        assert!(e.contains("can't be read"), "{e}");
+    }
+
     #[test]
     fn running_devices_are_driven_over_console_and_display() {
         let f = fixture("running");
@@ -4143,6 +4167,26 @@ esac
             sleep(Duration::from_millis(25));
         };
         assert!(gone, "pid {pid} exited but was never reaped");
+    }
+
+    /// #1553: the launcher makes `<avd>/simee` before emu does (for `emu.log`): the user's alone,
+    /// a 0755 one left from before tightened, and the log 0600 even over an old 0644 one.
+    #[test]
+    fn a_launch_keeps_the_state_dir_and_its_log_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = fixture("private");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        fake_adb(&f);
+        let d = f.android.device("phone").expect("stopped");
+        let dir = emu_avd::state_dir(&d.avd().expect("avd").dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("widen");
+        std::fs::write(dir.join("emu.log"), "old").expect("old log");
+        std::fs::set_permissions(dir.join("emu.log"), std::fs::Permissions::from_mode(0o644)).expect("widen log");
+        let _fake = fake_emulator(&f.android, "phone");
+        d.boot_with(&f.android, Duration::from_secs(30), sh("echo 'emu: boot completed in 0.1s'; sleep 0.3")).expect("boots");
+        let mode = |p: &Path| std::fs::metadata(p).expect("stat").permissions().mode() & 0o777;
+        assert_eq!((mode(&dir), mode(&dir.join("emu.log"))), (0o700, 0o600));
     }
 
     #[test]

@@ -59,13 +59,78 @@ impl Entry {
     }
 }
 
+/// Each device's saved finish as a window last read it: the main window's devices on show, or a
+/// pop-out's 3D panes' (#1515), each window keeping its own.
+#[derive(Debug, Default)]
+pub struct Finishes {
+    entries: HashMap<String, Entry>,
+    /// When a pop-out last looked at the files ([`poll_finishes`]).
+    checked: f64,
+}
+
+impl Finishes {
+    fn choice(&self, device: &str) -> Option<&Choice> {
+        self.entries.get(device).and_then(|e| e.choice.as_ref())
+    }
+
+    /// Sets `device`'s choice as read now (the next poll reads its file again).
+    pub fn set(&mut self, device: String, choice: Choice) {
+        self.entries.insert(device, Entry::new(choice, None));
+    }
+
+    /// `device`'s body in its chosen finish: the body itself with none chosen, when the body isn't
+    /// offered the choice (a saved name that belongs to another device type) or for a car head
+    /// unit, whose colors are the car's. Built once per body and choice, then a lookup.
+    pub fn styled(&self, device: &str, body: Arc<Body>) -> Arc<Body> {
+        let Some(entry) = self.entries.get(device) else { return body };
+        let Some(choice) = &entry.choice else { return body };
+        let mut slot = entry.dressed.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, dressed)) = slot.as_ref().filter(|(id, _)| *id == body.id) {
+            return dressed.clone().unwrap_or(body);
+        }
+        let dressed = dress(&body, choice);
+        *slot = Some((body.id.clone(), dressed.clone()));
+        dressed.unwrap_or(body)
+    }
+
+    /// Reads the saved choices of `devices` whose files changed since last read, and forgets every
+    /// other device's. Returns whether a choice changed.
+    fn refresh(&mut self, devices: &[String], store: Option<&FinishStore>) -> bool {
+        let mut changed = false;
+        for d in devices {
+            let stamp = store.and_then(|st| st.modified(d));
+            if self.entries.get(d).is_some_and(|e| e.stamp == stamp) {
+                continue;
+            }
+            let choice = store.and_then(|st| st.read(d).ok()).unwrap_or(Choice::Default);
+            let was = self.entries.get(d).and_then(|e| e.choice.clone());
+            let entry = Entry::new(choice, stamp);
+            changed |= entry.choice != was;
+            self.entries.insert(d.clone(), entry);
+        }
+        // A device that left the window keeps nothing.
+        self.entries.retain(|d, _| devices.contains(d));
+        changed
+    }
+}
+
+/// A pop-out's finishes (#1515): those of `devices`, its 3D panes' devices, read when their files
+/// change, at most every [`CHECK`]. Returns whether the window needs a redraw.
+pub fn poll_finishes(f: &mut Finishes, devices: &[String], t: f64) -> bool {
+    if (devices.is_empty() && f.entries.is_empty()) || t - f.checked < CHECK {
+        return false;
+    }
+    f.checked = t;
+    f.refresh(devices, finish_store().as_ref())
+}
+
 /// The window's look state.
 #[derive(Debug, Default)]
 pub struct Look {
     open: bool,
     /// Each device on show: its saved finish. Read by [`poll`], looked up by [`styled_for`] (a
     /// split view's panes each draw their own device's).
-    finishes: HashMap<String, Entry>,
+    finishes: Finishes,
     /// The saved environment of the selected device (none: off), the device it was read for and
     /// when its file last changed.
     env: Option<Settings>,
@@ -82,7 +147,7 @@ impl Look {
     /// Pins `device`'s finish and the environment for a headless scene.
     pub fn fix(&mut self, device: &str, finish: Choice, env: Option<Settings>, open: bool) {
         self.fixed = true;
-        self.finishes.insert(device.to_owned(), Entry::new(finish, None));
+        self.finishes.set(device.to_owned(), finish);
         self.env = env;
         self.open = open;
     }
@@ -90,7 +155,7 @@ impl Look {
 
 /// The selected device's finish choice.
 fn chosen(s: &State) -> Choice {
-    s.selected.as_deref().and_then(|d| s.look.finishes.get(d)).and_then(|e| e.choice.clone()).unwrap_or(Choice::Default)
+    s.selected.as_deref().and_then(|d| s.look.finishes.choice(d)).cloned().unwrap_or(Choice::Default)
 }
 
 fn finish_store() -> Option<FinishStore> {
@@ -109,19 +174,9 @@ pub fn styled(s: &State, body: Arc<Body>) -> Arc<Body> {
     }
 }
 
-/// `device`'s body in its chosen finish: the body itself with none chosen, when the body isn't
-/// offered the choice (a saved name that belongs to another device type) or for a car head unit,
-/// whose colors are the car's. Built once per body and choice, then a lookup.
+/// `device`'s body in its chosen finish ([`Finishes::styled`]).
 pub fn styled_for(s: &State, device: &str, body: Arc<Body>) -> Arc<Body> {
-    let Some(entry) = s.look.finishes.get(device) else { return body };
-    let Some(choice) = &entry.choice else { return body };
-    let mut slot = entry.dressed.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, dressed)) = slot.as_ref().filter(|(id, _)| *id == body.id) {
-        return dressed.clone().unwrap_or(body);
-    }
-    let dressed = dress(&body, choice);
-    *slot = Some((body.id.clone(), dressed.clone()));
-    dressed.unwrap_or(body)
+    s.look.finishes.styled(device, body)
 }
 
 fn dress(body: &Arc<Body>, choice: &Choice) -> Option<Arc<Body>> {
@@ -152,19 +207,7 @@ pub fn poll(s: &mut State, t: f64) -> bool {
             devices.push(d.clone());
         }
     }
-    for d in &devices {
-        let stamp = fs.as_ref().and_then(|st| st.modified(d));
-        if s.look.finishes.get(d).is_some_and(|e| e.stamp == stamp) {
-            continue;
-        }
-        let choice = fs.as_ref().and_then(|st| st.read(d).ok()).unwrap_or(Choice::Default);
-        let was = s.look.finishes.get(d).and_then(|e| e.choice.clone());
-        let entry = Entry::new(choice, stamp);
-        changed |= entry.choice != was;
-        s.look.finishes.insert(d.clone(), entry);
-    }
-    // A device that left the windows keeps nothing.
-    s.look.finishes.retain(|d, _| devices.contains(d));
+    changed |= s.look.finishes.refresh(&devices, fs.as_ref());
     let device = s.selected.clone();
     let estamp = device.as_deref().zip(es.as_ref()).and_then(|(d, st)| st.modified(d));
     if device != s.look.env_device || estamp != s.look.env_stamp {
@@ -189,7 +232,7 @@ fn set_finish(s: &mut State, choice: Choice) {
             None => return s.look.error = Some("no state directory: set HOME or SIMEE_STATE_DIR".into()),
         }
     }
-    s.look.finishes.insert(device, Entry::new(choice, None));
+    s.look.finishes.set(device, choice);
 }
 
 /// Sets the selected device's environment (none: off).
@@ -752,7 +795,7 @@ mod tests {
         let pane = panes.iter().find(|p| !p.focused).expect("the Pixel's own scene");
         assert_ne!(s.selected.as_deref(), Some(pane.device.as_str()), "another device than the selected one");
         s.look.fixed = true;
-        s.look.finishes.insert(pane.device.clone(), Entry::new(Choice::Named("peony".into()), None));
+        s.look.finishes.set(pane.device.clone(), Choice::Named("peony".into()));
         let drawn = styled_for(&s, &pane.device, pane.body.clone());
         let peony = finish::resolve(&pane.body, &Choice::Named("peony".into())).expect("peony");
         assert_eq!(drawn.finish, peony);
@@ -768,7 +811,7 @@ mod tests {
     fn a_head_unit_keeps_the_cars_colors() {
         let mut s = crate::init();
         s.look.fixed = true;
-        s.look.finishes.insert("A1".into(), Entry::new(Choice::Custom([200, 10, 10]), None));
+        s.look.finishes.set("A1".into(), Choice::Custom([200, 10, 10]));
         let unit = sim_core::body::get(crate::scene::CARPLAY_BODY).expect("head unit");
         assert!(Arc::ptr_eq(&styled_for(&s, "A1", Arc::clone(&unit)), &unit));
         let phone = sim_core::body::get("iPhone-17").expect("phone");
@@ -779,10 +822,29 @@ mod tests {
     #[test]
     fn a_color_the_body_is_not_sold_in_draws_the_default() {
         let mut s = crate::init();
-        s.look.finishes.insert("A1".into(), Entry::new(Choice::Named("peony".into()), None));
+        s.look.finishes.set("A1".into(), Choice::Named("peony".into()));
         let phone = sim_core::body::get("iPhone-17").expect("phone");
         assert!(Arc::ptr_eq(&styled_for(&s, "A1", Arc::clone(&phone)), &phone));
         assert!(Arc::ptr_eq(&styled_for(&s, "A1", Arc::clone(&phone)), &phone));
+    }
+
+    /// #1515: a window's finishes (a pop-out's own) are read from each shown device's file and
+    /// forgotten for a device no longer shown.
+    #[test]
+    fn finishes_read_each_shown_devices_file_and_forget_the_rest() {
+        let dir = std::env::temp_dir().join(format!("simee-desktop-finishes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = FinishStore::at(&dir);
+        store.write("pixel_9", &Choice::Named("peony".into())).expect("write");
+        let mut f = Finishes::default();
+        let shown = ["pixel_9".to_owned(), "A1".to_owned()];
+        assert!(f.refresh(&shown, Some(&store)), "a color was read");
+        assert_eq!(f.choice("pixel_9"), Some(&Choice::Named("peony".into())));
+        assert_eq!(f.choice("A1"), None, "none saved: the body's own");
+        assert!(!f.refresh(&shown, Some(&store)), "nothing changed");
+        f.refresh(&shown[1..], Some(&store));
+        assert!(!f.entries.contains_key("pixel_9"), "no longer shown: forgotten");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// With no 3D view showing, the poll reads nothing.
@@ -792,6 +854,6 @@ mod tests {
         crate::demo(&mut s);
         assert!(!s.view3d.on);
         assert!(!poll(&mut s, 10.0));
-        assert!(s.look.finishes.is_empty() && s.look.checked == 0.0, "nothing was looked at");
+        assert!(s.look.finishes.entries.is_empty() && s.look.checked == 0.0, "nothing was looked at");
     }
 }

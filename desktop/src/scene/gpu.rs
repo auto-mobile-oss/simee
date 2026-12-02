@@ -571,10 +571,11 @@ impl Compositor<crate::popout::Window> for Scene {
         let w = &f.rt.state;
         let panes: Vec<Lit> = crate::popout::scenes(w)
             .iter()
+            // Each pane's own device's case color (#1515).
             .filter_map(|p| {
+                let body = crate::popout::drawn(w, p);
                 let detail = super::default_detail(&p.body);
-                Job::for_scene(p, detail, super::default_quality(&p.body, detail), p.body.clone())
-                    .map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
+                Job::for_scene(p, detail, super::default_quality(&p.body, detail), body).map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
             })
             .collect();
         let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));

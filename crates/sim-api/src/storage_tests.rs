@@ -398,3 +398,125 @@ fn marks_validate_and_persist() {
     assert!(e.contains("nothing is reclaimed"), "{e}");
     fs::remove_dir_all(root).ok();
 }
+
+/// A fake host with `avds` AVDs holding a few files each, the SDK's `platform-tools` and
+/// `emulator` packages (which `storage` never lists), and an orphan `.avd` directory.
+fn sized_session(tag: &str, avds: usize) -> (crate::methods::Session, PathBuf) {
+    let (s, root) = session(tag);
+    let home = root.join("avd");
+    for i in 0..avds {
+        let dir = home.join(format!("dev{i}.avd"));
+        write(&dir.join("config.ini"), "image.sysdir.1=system-images/android-36/google_apis/arm64-v8a/\n");
+        write(&dir.join("userdata-qemu.img"), &"u".repeat(5_000 + i * 3_001));
+        write(&dir.join("snapshots/default_boot/ram.bin"), &"r".repeat(70_000 + i * 17));
+        write(&home.join(format!("dev{i}.ini")), &format!("path={}\n", dir.display()));
+    }
+    write(&home.join("left.avd/data/big.img"), &"o".repeat(123_456));
+    let sdk = root.join("sdk");
+    write(&sdk.join("platform-tools/source.properties"), "Pkg.Revision=35.0.2\n");
+    write(&sdk.join("platform-tools/adb"), &"a".repeat(40_000));
+    write(&sdk.join("emulator/package.xml"), "<x/>");
+    (s, root)
+}
+
+fn under(root: &Path, items: &Value) -> Vec<Value> {
+    let root = root.display().to_string();
+    items.as_array().expect("items").iter().filter(|i| i["path"].as_str().is_some_and(|p| p.starts_with(&root))).cloned().collect()
+}
+
+#[test]
+fn storage_sizes_are_each_paths_allocated_bytes_measured_in_parallel() {
+    let (mut s, root) = sized_session("sized", 12);
+    let listed = crate::methods::call(&mut s, "storage", &json!({"platform": "android"})).expect("storage");
+    let items = under(&root, &listed["items"]);
+    assert_eq!(items.len(), 12 + 1 + 1, "12 AVDs, the orphan and the image: {items:#?}");
+    for i in &items {
+        let path = Path::new(i["path"].as_str().expect("path"));
+        assert_eq!(i["bytes"].as_u64(), Some(crate::tooling::allocated(path)), "{i:#}");
+    }
+    assert!(listed["bytes"].as_u64() > Some(12 * 70_000));
+    // Largest first, as before.
+    let bytes: Vec<u64> = listed["items"].as_array().expect("items").iter().map(|i| i["bytes"].as_u64().unwrap_or(0)).collect();
+    assert!(bytes.windows(2).all(|w| w[0] >= w[1]), "{bytes:?}");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn storage_without_sizes_walks_nothing_and_says_so() {
+    let (mut s, root) = sized_session("unsized", 3);
+    let listed = crate::methods::call(&mut s, "storage", &json!({"platform": "android", "sizes": false})).expect("storage");
+    let items = under(&root, &listed["items"]);
+    assert_eq!(items.len(), 5, "{items:#?}");
+    assert!(items.iter().all(|i| i.get("bytes").is_none()), "{items:#?}");
+    assert_eq!(listed["sizes"], false);
+    assert!(listed.get("bytes").is_none() && listed.get("reclaimable_bytes").is_none(), "{listed:#}");
+    assert!(listed["totals"]["device"].get("bytes").is_none() && listed["totals"]["device"]["count"].as_u64() >= Some(4));
+    assert_eq!(listed["note"], UNSIZED_NOTE);
+    // The same items, in the same kinds, as a sized listing.
+    let sized = crate::methods::call(&mut s, "storage", &json!({"platform": "android"})).expect("storage");
+    let ids = |v: &[Value]| {
+        let mut ids: Vec<String> = v.iter().map(|i| format!("{}:{}", i["kind"], i["id"])).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(&items), ids(&under(&root, &sized["items"])));
+    assert!(crate::methods::call(&mut s, "storage", &json!({"sizes": "no"})).is_err(), "sizes is a boolean");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn storage_measures_only_what_it_lists() {
+    let (mut s, root) = sized_session("kinds", 2);
+    let inv = crate::tooling::host_inventory(&mut s, None, crate::tooling::Sizes::Kinds(SIZED_KINDS), Some("android")).expect("inventory");
+    let item = |kind: &str| inv["items"].as_array().expect("items").iter().find(|i| i["kind"] == kind).cloned().expect(kind);
+    assert!(item("platform_tools").get("bytes").is_none(), "storage doesn't list platform-tools, so it isn't walked");
+    assert!(item("sdk_emulator").get("bytes").is_none());
+    assert!(item("orphan_avd_dir")["bytes"].as_u64() > Some(123_456));
+    assert!(inv["totals"]["platform_tools"].get("bytes").is_none() && inv["totals"]["avd"]["bytes"].as_u64() > Some(0));
+    // `tooling_inventory` itself still measures everything by default.
+    let all = crate::tooling::call(&mut s, "tooling_inventory", &json!({"platform": "android"})).expect("inventory");
+    let pt = all["items"].as_array().expect("items").iter().find(|i| i["kind"] == "platform_tools").expect("platform-tools");
+    assert!(pt["bytes"].as_u64() > Some(40_000), "{pt:#}");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn sized_kinds_are_the_kinds_storage_lists() {
+    let kinds = crate::tooling::KINDS.iter().chain(sim_core::apple_tooling::KINDS);
+    let inv = json!({"items": kinds.map(|k| json!({"kind": k, "id": format!("x-{k}"), "path": "/nowhere"})).collect::<Vec<_>>()});
+    let mut listed: Vec<String> = model::from_inventory(&inv, &Facts::default()).into_iter().map(|i| i.source).collect();
+    listed.sort();
+    let mut sized: Vec<&str> = SIZED_KINDS.to_vec();
+    sized.sort_unstable();
+    assert_eq!(listed, sized);
+}
+
+#[test]
+fn storage_tells_its_caller_each_item_it_measured() {
+    use std::sync::{Arc, Mutex};
+    let (mut s, root) = sized_session("progress", 6);
+    let seen: Arc<Mutex<Vec<crate::progress::Progress>>> = Arc::default();
+    let theirs = seen.clone();
+    let hooks = crate::progress::CallHooks {
+        canceled: Box::new(|| false),
+        progress: Box::new(move |p| theirs.lock().expect("lock").push(p.clone())),
+    };
+    crate::progress::with_call_hooks(hooks, || crate::methods::call(&mut s, "storage", &json!({"platform": "android"}))).expect("storage");
+    let seen = seen.lock().expect("lock").clone();
+    assert_eq!(seen.first().map(|p| p.message.as_str()), Some("listing devices, images, runtimes and caches"), "{seen:#?}");
+    let steps: Vec<&crate::progress::Progress> = seen.iter().filter(|p| p.phase == "sizing").collect();
+    let total = steps.first().and_then(|p| p.total).expect("sizing steps");
+    assert!(total >= 8, "6 AVDs, the orphan and the image at least: {total}");
+    assert_eq!(steps.iter().map(|p| p.done).collect::<Vec<_>>(), (1..=total).collect::<Vec<_>>());
+    assert!(seen.iter().any(|p| p.message == "reading device links and marks"));
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_canceled_storage_call_stops_measuring() {
+    let (mut s, root) = sized_session("cancel", 2);
+    let hooks = crate::progress::CallHooks { canceled: Box::new(|| true), progress: Box::new(|_| {}) };
+    let r = crate::progress::with_call_hooks(hooks, || crate::methods::call(&mut s, "storage", &json!({"platform": "android"})));
+    assert!(r.expect_err("canceled").contains("canceled"));
+    fs::remove_dir_all(root).ok();
+}

@@ -16,7 +16,7 @@ const NOT_HERE: &str = "Apple's tools (Xcode, simulator runtimes, device sets) a
 /// The Apple inventory: `sim_core::apple_tooling::inventory`, plus `developer_dir` (the Xcode
 /// simee uses and why) and `xcode_select`.
 #[cfg(not(target_os = "macos"))]
-pub fn inventory(_kind: Option<&str>, _sizes: bool) -> Result<Value, String> {
+pub fn inventory(_kind: Option<&str>, _sizes: super::Sizes) -> Result<Value, String> {
     Err(NOT_HERE.to_owned())
 }
 
@@ -67,14 +67,14 @@ mod mac {
     /// `brew --version` and the like answer at once.
     const VERSION: Duration = Duration::from_secs(15);
 
-    pub fn inventory(kind: Option<&str>, sizes: bool) -> Result<Value, String> {
+    pub fn inventory(kind: Option<&str>, sizes: super::super::Sizes) -> Result<Value, String> {
         let resolution = xcode_host::resolve();
         let simee_dir = resolution.chosen.as_ref().ok().map(|c| c.dir.clone());
         let wants = |k: &str| kind.is_none_or(|w| w == k);
-        let xcodes = xcodes(simee_dir.as_deref(), sizes && wants("xcode"));
+        let xcodes = xcodes(simee_dir.as_deref(), sizes.of("xcode") && wants("xcode"));
         let runtimes = simctl(&[], &["runtime", "list", "-j"]).and_then(|o| at::parse_runtimes(&o));
         let sets = if wants("sim_runtime") || wants("sim_device") { device_sets() } else { Vec::new() };
-        let mut out = at::inventory(&Inventory { xcodes, runtimes, sets, sizes }, kind);
+        let mut out = at::inventory(&Inventory { xcodes, runtimes, sets, sizes: sizes.any() }, kind);
         out["developer_dir"] = match &resolution.chosen {
             Ok(c) => json!({"dir": c.dir, "source": c.source.label(), "reason": c.reason}),
             Err(e) => json!({"error": e}),
@@ -133,33 +133,57 @@ mod mac {
         cmd
     }
 
-    /// Every installed Xcode app, and simee's developer directory when it is an app elsewhere.
+    /// Every installed Xcode app, and simee's developer directory when it is an app elsewhere. Each
+    /// Xcode's `simctl runtime match list` runs on a thread of its own, and their sizes are walked
+    /// together (`measure`): a few Xcodes are a few hundred thousand files.
     fn xcodes(simee_dir: Option<&str>, sizes: bool) -> Vec<Xcode> {
         let selected = select_link();
         let mut dirs = xcode_host::installed_dirs();
         if let Some(d) = simee_dir.filter(|d| xcode_app(d).is_some() && !dirs.iter().any(|x| x == d)) {
             dirs.push(d.to_owned());
         }
-        dirs.iter()
-            .filter_map(|dir| {
-                let app = xcode_app(dir)?;
-                let (version, build) = std::fs::read_to_string(Path::new(app).join("Contents/version.plist"))
-                    .ok()
-                    .and_then(|p| xcode_version(&p))
-                    .map_or((None, None), |(v, b)| (Some(v), b));
-                let mut cmd = Command::new("/usr/bin/xcrun");
-                cmd.env("DEVELOPER_DIR", dir).args(["simctl", "runtime", "match", "list", "-j"]);
-                Some(Xcode {
-                    app: app.to_owned(),
-                    version,
-                    build,
-                    bytes: sizes.then(|| super::super::allocated(Path::new(app))),
-                    selected: selected.as_deref().is_some_and(|s| s.trim_end_matches('/') == dir),
-                    simee: simee_dir == Some(dir.as_str()),
-                    matches: run(cmd, SIMCTL, "simctl runtime match list -j").and_then(|o| at::parse_matches(&o)),
+        let mut found: Vec<Xcode> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = dirs
+                .iter()
+                .filter_map(|dir| {
+                    let app = xcode_app(dir)?;
+                    let mut cmd = Command::new("/usr/bin/xcrun");
+                    cmd.env("DEVELOPER_DIR", dir).args(["simctl", "runtime", "match", "list", "-j"]);
+                    Some((
+                        dir,
+                        app,
+                        scope.spawn(move || run(cmd, SIMCTL, "simctl runtime match list -j").and_then(|o| at::parse_matches(&o))),
+                    ))
                 })
-            })
-            .collect()
+                .collect();
+            jobs.into_iter()
+                .map(|(dir, app, matches)| {
+                    let (version, build) = std::fs::read_to_string(Path::new(app).join("Contents/version.plist"))
+                        .ok()
+                        .and_then(|p| xcode_version(&p))
+                        .map_or((None, None), |(v, b)| (Some(v), b));
+                    Xcode {
+                        app: app.to_owned(),
+                        version,
+                        build,
+                        bytes: None,
+                        selected: selected.as_deref().is_some_and(|s| s.trim_end_matches('/') == dir),
+                        simee: simee_dir == Some(dir.as_str()),
+                        matches: matches.join().unwrap_or_else(|_| Err("simctl runtime match list -j: its thread panicked".to_owned())),
+                    }
+                })
+                .collect()
+        });
+        if sizes {
+            let apps: Vec<std::path::PathBuf> = found.iter().map(|x| std::path::PathBuf::from(&x.app)).collect();
+            // Canceled: the Xcodes are listed without sizes.
+            if let Ok(bytes) = super::super::measure(&apps) {
+                for (x, b) in found.iter_mut().zip(bytes) {
+                    x.bytes = Some(b);
+                }
+            }
+        }
+        found
     }
 
     /// What `xcode-select -s` chose: the `/var/db/xcode_select_link` target.

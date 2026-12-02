@@ -49,8 +49,8 @@ use std::sync::{Arc, Mutex};
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{
-    Align, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerEvent, Side, SurfaceFit, Tx, col, el, row,
-    text,
+    Align, Chord, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerEvent, Side, SurfaceFit, Tx, col, el,
+    row, text,
 };
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
@@ -979,13 +979,13 @@ pub fn keep_cameras(sv: &mut SplitView, window: Option<&crate::scene::View>) {
 
 // ----- keys ---------------------------------------------------------------------------------------
 
-/// The arrow key's edge.
-fn arrow(k: &Key) -> Option<Edge> {
+/// The arrow key's edge, and its name in a chord.
+fn arrow(k: &Key) -> Option<(Edge, &'static str)> {
     match k {
-        Key::Left => Some(Edge::Left),
-        Key::Right => Some(Edge::Right),
-        Key::Up => Some(Edge::Top),
-        Key::Down => Some(Edge::Bottom),
+        Key::Left => Some((Edge::Left, "left")),
+        Key::Right => Some((Edge::Right, "right")),
+        Key::Up => Some((Edge::Top, "up")),
+        Key::Down => Some((Edge::Bottom, "down")),
         _ => None,
     }
 }
@@ -996,32 +996,34 @@ fn room(sv: &SplitView) -> [f32; 4] {
 }
 
 /// ⌘D splits right, ⌘⇧D below; ⌘⌥W closes the focused pane; ⌘⌥ and an arrow focuses the pane that
-/// way, with ⇧ swaps with it. The same in every window.
+/// way, with ⇧ swaps with it. The same in every window. Matched as chords, where ⌘ is the platform's
+/// primary key: off macOS that is Ctrl, and a key event reports `ctrl` with `cmd`, so comparing the
+/// flags (`cmd && !ctrl`) never matched there, from a keyboard or a script (#1547).
 pub fn on_key<S: Host>(s: &mut S, k: &KeyEvent, tx: &mut Tx) -> bool {
-    let m = k.mods;
+    let is = |spec: &str| Chord::parse(spec).expect("a valid chord").matches_tx(k, tx);
     let focus = s.sv().tree.focus;
     let split = s.sv().tree.is_split();
-    let done = match &k.key {
-        Key::Command('d') if !m.alt && !m.ctrl => {
-            s.split_pane(focus, if m.shift { Edge::Bottom } else { Edge::Right });
-            true
+    let done = if is("mod+d") || is("mod+shift+d") {
+        s.split_pane(focus, if k.mods.shift { Edge::Bottom } else { Edge::Right });
+        true
+    } else if split && is("mod+alt+w") {
+        s.close_pane(focus);
+        true
+    } else if let Some((edge, name)) = arrow(&k.key).filter(|_| split) {
+        let swap = is(&format!("mod+alt+shift+{name}"));
+        if !swap && !is(&format!("mod+alt+{name}")) {
+            return false;
         }
-        Key::Command('w') if m.alt && !m.shift && split => {
-            s.close_pane(focus);
-            true
-        }
-        key if m.cmd && m.alt && !m.ctrl && split => {
-            let Some(edge) = arrow(key) else { return false };
-            if let Some(to) = s.sv().tree.neighbor(focus, edge, room(s.sv())) {
-                if m.shift {
-                    s.move_pane(focus, to, Zone::Center);
-                } else {
-                    s.focus_pane(to);
-                }
+        if let Some(to) = s.sv().tree.neighbor(focus, edge, room(s.sv())) {
+            if swap {
+                s.move_pane(focus, to, Zone::Center);
+            } else {
+                s.focus_pane(to);
             }
-            true
         }
-        _ => false,
+        true
+    } else {
+        false
     };
     if done {
         tx.request_poll();
@@ -2125,6 +2127,44 @@ mod tests {
         key(&mut rt, Key::Command('w'), false, true);
         assert_eq!(rt.state.split.tree.len(), 1);
         assert!(!rt.state.prefs.current.stage_splits.contains_key(MAIN), "one pane is the default, not saved");
+    }
+
+    /// ⌘ as this platform's keyboard (and a `--script`'s `"cmd": true`) reports it: with `logo` on
+    /// macOS, with `ctrl` elsewhere (#1547).
+    fn native(shift: bool, alt: bool) -> Mods {
+        let mac = cfg!(target_os = "macos");
+        Mods { cmd: true, ctrl: !mac, logo: mac, shift, alt }
+    }
+
+    /// #1547: the split shortcuts as a real key event carries them, Ctrl included off macOS: ⌘D
+    /// splits, ⌘⌥← and ⌘⌥→ move focus, ⌘⇧D splits below. The same keys with the other control
+    /// key held (⌃⌘D on a Mac, Super+Ctrl+D elsewhere) are another chord and do nothing.
+    #[test]
+    fn the_split_shortcuts_match_as_the_platform_reports_command() {
+        let mut rt = runtime(|s| {
+            running(s);
+            s.split.tree = Tree::new(Some("A1".into()));
+        });
+        let press = |rt: &mut Runtime<State>, key: Key, mods: Mods| {
+            rt.key(KeyEvent { key, mods });
+            settle(rt);
+        };
+        press(&mut rt, Key::Command('d'), native(false, false));
+        assert_eq!(rt.state.split.tree.len(), 2, "⌘D splits");
+        let right = rt.state.split.tree.focus;
+        assert_ne!(right, 1, "the new pane on the right is focused");
+        press(&mut rt, Key::Left, native(false, true));
+        assert_eq!(rt.state.split.tree.focus, 1, "⌘⌥← focuses the pane on the left");
+        press(&mut rt, Key::Right, native(false, true));
+        assert_eq!(rt.state.split.tree.focus, right, "⌘⌥→ focuses the pane on the right");
+        press(&mut rt, Key::Right, native(false, true));
+        assert_eq!(rt.state.split.tree.focus, right, "nothing further right keeps the focus");
+        press(&mut rt, Key::Command('d'), native(true, false));
+        assert_eq!(rt.state.split.tree.len(), 3, "⌘⇧D splits below");
+        let mac = cfg!(target_os = "macos");
+        let other = Mods { ctrl: mac, logo: !mac, ..native(false, false) };
+        press(&mut rt, Key::Command('d'), other);
+        assert_eq!(rt.state.split.tree.len(), 3, "another chord splits nothing");
     }
 
     /// A ⌘ move over a headset's pane that isn't focused focuses it, as a touch's press does, and

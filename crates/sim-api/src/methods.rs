@@ -132,7 +132,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "storage",
-        "platform?(android|ios), kinds?",
+        "platform?(android|ios), kinds?, sizes?(true)",
         "What devices, Android system images, Apple simulator runtimes, goldens (`snapshot`), recordings and caches (renderer \
          revisions, `.downloads`) take on disk, changing nothing (#1495). Each item: platform, kind, its inventory `source`, id, name, \
          path, allocated `bytes`, `last_used_unix` (simctl's lastBootedAt or the AVD's files, else the directory's mtime: \
@@ -142,7 +142,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
          one-click `suggestions` (a `reclaim` rule each, with what it selects and frees). Sizes are per item: APFS clones share \
          blocks, so totals are an upper bound of what deleting frees. `kinds` filters: device, image, runtime, snapshot, \
-         recording, cache",
+         recording, cache. Sizes are walked in parallel, each directory once, only for what is listed (#1546), and the call \
+         reports each item measured as it goes; `sizes: false` lists without measuring (no `bytes`, totals count items only, \
+         `sizes: false` in the reply)",
     ),
     (
         "reclaim",
@@ -1239,7 +1241,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device?, finish?, body?; iOS: set?",
         "The case color the desktop's 3D view draws the device in, saved per device (#1471). With no parameters, reads it: `finish` is \
          `default` (the body's own), a color's name from the body's list (`deep-blue`, `peony`: an iPhone's, a Pixel's, a watch case's \
-         or an iPad's real colors) or a custom `#rrggbb`. `finish` sets it (`default` clears it). The device's own 3D body decides which colors it may be set to (a color it isn't sold in is refused, listing the ones it is) and its `swatches` (id, label, frame and back colors) come back; `body` (a device type such as `iPhone-17-Pro` or `pixel_9`) names another body instead. A deleted device's saved look (finish and environment) is removed with it. It changes how the device is drawn, never its frames: `screenshot`, streams and recordings stay the \
+         or an iPad's real colors) or a custom `#rrggbb`. `finish` sets it (`default` clears it). The device's own 3D body decides which colors it may be set to (a color it isn't sold in is refused, listing the ones it is) and its `swatches` (id, label, frame and back colors) come back. That body is the one the desktop draws (#1515): an Android device's hardware row unless it runs, then the body \
+         its AVD's own screen and hinge make. A color is refused, and nothing saved, when it can't be checked: the device (a running \
+         AVD's config) can't be read or has no 3D body; `default` always clears. `body` (a device type such as `iPhone-17-Pro` or \
+         `pixel_9`) lists that body's swatches instead; a finish set with it is still checked against the device's own body, and \
+         refused when `body` names another. A deleted device's saved look (finish and environment) is removed with it. It changes how the device is drawn, never its frames: `screenshot`, streams and recordings stay the \
          device's own",
     ),
     (

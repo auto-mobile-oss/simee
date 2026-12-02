@@ -57,7 +57,6 @@ use rune::{
 use sim_core::body::{self, Body, Detail, Display};
 use sim_core::environment::Quality;
 use sim_core::form_factor::FormFactor;
-use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
 
 pub use camera::{Camera, Preset, Turn};
@@ -492,14 +491,16 @@ pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>>
     body_with(d, s.android.as_ref())
 }
 
-/// Device `d`'s body, with the running Android device the window has (its profile and hinge), if
-/// it has one: a pop-out's 3D panes find theirs with none (#1459).
+/// Device `d`'s body by the rule `device_finish` checks colors by ([`body::for_listed`], #1515):
+/// whether its own screen decides is the listed device's (`d`: an Android device that runs), never
+/// which AVD the window holds. Then `android`, the window's read of that AVD, gives its profile
+/// and hinge (an unlisted foldable folds the way its AVD says). Without that read (not made yet, a
+/// headless scene's device, an AVD that can't be read) it draws the body the device has when not
+/// running: the API refuses every color for an AVD it can't read, so the two can't disagree on one.
 pub fn body_with(d: &sim_core::device::DeviceInfo, android: Option<&sim_android::Device>) -> Option<Arc<Body>> {
-    let device = (d.platform == Platform::Android).then(|| android.filter(|a| a.info.udid == d.udid)).flatten();
-    // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
-    let hinge = device.and_then(|a| a.avd.as_ref()).and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
-    let live = device.map(|a| body::Live { profile: a.profile().ok(), hinge });
-    body::for_device(d, live.as_ref())
+    let device = android.filter(|a| a.info.udid == d.udid);
+    body::for_listed(d, || device.ok_or_else(|| format!("{}: its AVD isn't read", d.name))?.body_live())
+        .unwrap_or_else(|_| body::for_device(d, None))
 }
 
 /// The body to draw when the 3D view is on and the screen is showing.
@@ -1412,6 +1413,39 @@ pub fn hinge_controls(s: &State) -> Option<El> {
 mod tests {
     use super::*;
     use sim_core::body::Face;
+
+    /// #1515: the window draws a device's body by the rule `device_finish` checks its colors by.
+    /// A `pixel_9` AVD at a custom resolution that the window holds (it is selected) but that
+    /// doesn't run is its hardware row, which offers peony, as the API says; running, the body its
+    /// own screen makes; running with its AVD not read or unreadable, the body it has when not running.
+    #[test]
+    fn a_held_avd_decides_the_body_only_while_it_runs() {
+        use sim_core::device::DeviceState;
+        let config: std::collections::BTreeMap<String, String> = [
+            ("hw.device.name", "pixel_9"),
+            ("hw.lcd.width", "777"),
+            ("hw.lcd.height", "1500"),
+            ("hw.lcd.density", "420"),
+            ("image.sysdir.1", "system-images/android-36/google_apis/arm64-v8a/"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let dir = std::env::temp_dir();
+        let avd = sim_android::Avd { name: "pixel_9".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
+        let off = crate::android_info("pixel_9", FormFactor::Phone, "android-36;google_apis", DeviceState::Shutdown);
+        let on = sim_core::device::DeviceInfo { state: DeviceState::Booted, ..off.clone() };
+        let held = sim_android::Device { info: off.clone(), avd: Some(avd), running: None };
+
+        let row = body_with(&off, Some(&held)).expect("a body");
+        assert_eq!(row.id, "pixel_9", "not running: the row, though the window holds its AVD");
+        assert!(sim_core::finish::resolve(&row, &sim_core::finish::Choice::Named("peony".into())).is_ok());
+        let own = body_with(&on, Some(&held)).expect("a body");
+        assert_ne!(own.id, "pixel_9", "running: its own 777x1500 screen");
+        assert_eq!(body_with(&on, None).expect("a body").id, "pixel_9", "running, its AVD not read");
+        let unreadable = sim_android::Device { avd: None, ..held };
+        assert_eq!(body_with(&on, Some(&unreadable)).expect("a body").id, "pixel_9", "running, its AVD unreadable");
+    }
 
     /// Software rendering drops only a body with small parts to low detail (#1441): a phone keeps
     /// its 16 points per corner, a head unit's cabin goes low, and what was asked for wins.

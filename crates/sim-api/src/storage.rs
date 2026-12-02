@@ -106,14 +106,42 @@ pub(crate) fn reclaim_options(p: &Value) -> Result<Options, String> {
     })
 }
 
-/// `storage`: every item, totals by kind, and one-click suggestions.
+/// `storage`: every item, totals by kind, and one-click suggestions; `sizes: false` lists them
+/// without measuring any (a quick look: no directory is walked).
 fn storage(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
-    let platform = opt_platform(p)?;
-    let kinds = kinds(p)?;
-    let (mut items, notes) = gather(s, platform)?;
+    let (platform, kinds, sized) = storage_options(p)?;
+    let (mut items, notes) = gather_sized(s, platform, sized)?;
     items.retain(|i| kinds.is_empty() || i.kind.is_some_and(|k| kinds.contains(&k)));
-    Ok(listing(&items, &notes, now()))
+    let mut out = listing(&items, &notes, now());
+    if !sized {
+        without_sizes(&mut out);
+    }
+    Ok(out)
 }
+
+/// `storage`'s `platform`, `kinds` and `sizes` (default true).
+pub(crate) fn storage_options(p: &Value) -> Result<(Option<Platform>, Vec<Kind>, bool), String> {
+    Ok((opt_platform(p)?, kinds(p)?, opt_bool(p, "sizes")?.unwrap_or(true)))
+}
+
+/// A listing without sizes says so, rather than totals of zero bytes.
+fn without_sizes(out: &mut Value) {
+    for t in out["totals"].as_object_mut().into_iter().flat_map(|t| t.values_mut()) {
+        if let Some(t) = t.as_object_mut() {
+            t.remove("bytes");
+            t.remove("reclaimable_bytes");
+        }
+    }
+    if let Some(o) = out.as_object_mut() {
+        o.remove("bytes");
+        o.remove("reclaimable_bytes");
+    }
+    out["sizes"] = json!(false);
+    out["note"] = json!(UNSIZED_NOTE);
+}
+
+/// The note of a listing asked for with `sizes: false`.
+pub(crate) const UNSIZED_NOTE: &str = "sizes weren't measured (sizes: false): ask without it for bytes, totals and what a reclaim frees";
 
 pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value {
     let totals = model::totals(items);
@@ -141,15 +169,23 @@ pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value 
     })
 }
 
+/// The inventory kinds `storage` lists ([`model::from_inventory`]), the only ones it measures: an
+/// Xcode, the SDK's `emulator` and `platform-tools` are never walked for it (#1546).
+const SIZED_KINDS: &[&str] = &["avd", "orphan_avd_dir", "golden", "system_image", "renderer", "downloads", "sim_runtime", "sim_device"];
+
 /// The items on this host, with what was read beside the inventory, and notes on what couldn't be.
 fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result<(Vec<Item>, Vec<String>), String> {
     gather_sized(s, platform, true)
 }
 
-/// [`gather`], without sizes when `sizes` is false (what `storage_mark` needs: which ids exist).
+/// [`gather`], without sizes when `sizes` is false (what `storage_mark` needs: which ids exist, and
+/// `storage {sizes: false}`). Sizes are measured in parallel, each directory once (`crate::sizer`),
+/// and the caller hears each step (`crate::progress`).
 fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, sizes: bool) -> Result<(Vec<Item>, Vec<String>), String> {
     let mut notes = Vec::new();
-    let inv = crate::tooling::call(s, "tooling_inventory", &json!({"platform": platform.map(Platform::as_str), "sizes": sizes}))?;
+    crate::progress::call_progress("listing devices, images, runtimes and caches");
+    let measured = if sizes { crate::tooling::Sizes::Kinds(SIZED_KINDS) } else { crate::tooling::Sizes::None };
+    let inv = crate::tooling::host_inventory(s, None, measured, platform.map(Platform::as_str))?;
     for half in [Some(&inv), inv.get("apple")].into_iter().flatten() {
         if let Some(e) = half.get("error").and_then(Value::as_str) {
             notes.push(format!("the Apple inventory: {e}"));
@@ -196,6 +232,7 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
+    crate::progress::call_progress("reading device links and marks");
     match links(s, &sets) {
         Ok(l) => facts.links = l,
         Err(e) => notes.push(format!("links couldn't be read ({e}): every device is kept until they can")),
@@ -230,7 +267,8 @@ fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, siz
         });
         items.extend(dangling);
         if platform.is_none() {
-            match recordings() {
+            crate::progress::call_progress("reading recordings");
+            match recordings(sizes) {
                 Ok(r) => items.extend(r),
                 Err(e) => notes.push(format!("recordings couldn't be read: {e}")),
             }
@@ -263,8 +301,9 @@ fn links(s: &mut crate::methods::Session, sets: &[String]) -> Result<BTreeMap<St
     Ok(out)
 }
 
-/// The recordings on this host, one item each: in use while a process writes it, kept as its manifest says.
-fn recordings() -> Result<Vec<Item>, String> {
+/// The recordings on this host, one item each: in use while a process writes it, kept as its
+/// manifest says; `bytes` only when `sizes`.
+fn recordings(sizes: bool) -> Result<Vec<Item>, String> {
     let root = crate::perf::host_store()?.root().join("recordings");
     if !root.is_dir() {
         return Ok(Vec::new());
@@ -284,7 +323,7 @@ fn recordings() -> Result<Vec<Item>, String> {
                 last_used_unix: dir.as_deref().and_then(mtime),
                 last_used_from: dir.as_ref().map(|_| "mtime".into()),
                 path: dir.map(|d| d.display().to_string()),
-                bytes: Some(u.bytes),
+                bytes: sizes.then_some(u.bytes),
                 kept: u.keep,
                 id: u.id,
                 ..Item::default()

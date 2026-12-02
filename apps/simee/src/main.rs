@@ -1909,7 +1909,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
-        Cmd::Storage(a) => storage_cli::storage(a, &mut call, out)?,
+        Cmd::Storage(a) => {
+            use std::io::IsTerminal;
+            // Progress only for a person watching: never with --json, never into a pipe or file.
+            let watched = !a.json && std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+            let status = watched.then(|| std::rc::Rc::new(std::cell::RefCell::new(std::io::stderr())) as storage_cli::Status);
+            storage_cli::storage(a, &mut call, out, status)?
+        }
         Cmd::Reclaim(a) => storage_cli::reclaim(a, &mut call, out, &mut std::io::stderr(), &mut ask_a_person)?,
         Cmd::StorageMark(a) => storage_cli::mark(a, &mut call, out)?,
         Cmd::Stream { command } => {

@@ -88,7 +88,7 @@ impl Fixture {
                 Home { path: self.lane.clone(), sources: vec!["registry"] },
             ],
             running_dir: Some(self.running.clone()),
-            sizes,
+            sizes: sizes.into(),
             processes: Some(vec![(1, "launchd".into())]),
             args: |_| None,
             exe: |_| None,
@@ -614,7 +614,7 @@ mod check_tests {
                 sdk_root: Some(self.sdk.clone()),
                 homes: vec![],
                 running_dir: None,
-                sizes: false,
+                sizes: Sizes::None,
                 processes: None,
                 args: emu_avd::process_args,
                 exe: |_| None,
@@ -716,7 +716,7 @@ mod check_tests {
         assert!(options(&json!({"platform": "ios", "kind": "avd"})).expect_err("android kind").contains("Android's"));
         // ffmpeg is the host's, for iOS recordings too.
         assert_eq!(options(&json!({"platform": "ios", "kind": "ffmpeg"})).expect("ffmpeg"), (Some("ffmpeg"), true, Some("ios")));
-        let v = ios_inventory(Some("ffmpeg"), false).expect("ffmpeg alone answers on any host");
+        let v = ios_inventory(Some("ffmpeg"), Sizes::None).expect("ffmpeg alone answers on any host");
         assert_eq!((v["platform"].as_str(), v["items"].as_array().map(Vec::len)), (Some("ios"), Some(1)));
         assert_eq!(v["items"][0]["kind"], "ffmpeg");
         assert!(options(&json!({"platform": "android", "kind": "sim_device"})).expect_err("apple kind").contains("Apple's"));
@@ -726,7 +726,7 @@ mod check_tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn apples_half_says_it_needs_macos_elsewhere() {
-        assert!(super::apple::inventory(None, false).expect_err("not macOS").contains("macOS"));
+        assert!(super::apple::inventory(None, Sizes::None).expect_err("not macOS").contains("macOS"));
         assert!(super::apple::check(true).expect_err("not macOS").contains("macOS"));
     }
 
