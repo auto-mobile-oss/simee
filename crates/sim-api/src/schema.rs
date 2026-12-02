@@ -783,10 +783,14 @@ mod tests {
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
             (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
             (_, "storage") => text(crate::storage::storage_options(p)),
-            // It needs a rule to read the rest.
+            // It needs a rule to read the rest, and refuses the base's `device` and `settle`, which it doesn't take.
             (_, "reclaim") => text(crate::storage::reclaim_options(&{
                 let mut p = p.clone();
                 p["broken"] = json!(true);
+                if let Some(o) = p.as_object_mut() {
+                    o.remove("device");
+                    o.remove("settle");
+                }
                 p
             })),
             (_, "tooling_setup_plan") => text(crate::tooling::setup::options(p)),
