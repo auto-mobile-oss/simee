@@ -121,6 +121,7 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
     write_script(&bin.join("realpath"), FAKE_REALPATH);
     write_script(&bin.join("mkdir"), FAKE_MKDIR);
     write_script(&bin.join("id"), FAKE_ID);
+    write_script(&bin.join("pidof"), FAKE_PIDOF);
     write_script(&tools.join("adb"), FAKE_ADB);
     FakeFiles { tools, device, outside }
 }
@@ -274,6 +275,10 @@ PATH=${PATH#*fakebin:} exec id "$@"
 "#;
 
 /// The host's `cat`, failing to write in what `exec-in` runs after [`FakeFiles::fail_upload`].
+/// toybox's `pidof`: no app has a process here, so it exits 1 as toybox's does (macOS has no
+/// `pidof` at all, which reads as an error, not as "not running").
+const FAKE_PIDOF: &str = "exit 1\n";
+
 const FAKE_CAT: &str = r#"here=$(cd "$(dirname "$0")/.." && pwd)
 if [ "$SIMEE_FAKE_VERB" = exec-in ] && [ -e "$here/upload-fails" ]; then
   echo "cat: xwrite: No space left on device" >&2; exit 1
