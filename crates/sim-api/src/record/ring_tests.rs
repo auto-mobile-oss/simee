@@ -489,6 +489,7 @@ fn a_ring_saves_webm_starts_at_zero_and_has_the_saves_duration() {
     let last = info.last_pts_ns.unwrap();
     let span = m.span.t1_ns;
     assert!(last < span && last + 2 * 1_000_000_000 / 30 >= span, "the last frame ends the span: {last} of {span}");
+}
 
 impl Rig {
     fn with_limits(limits: sim_core::recording::queue::Limits) -> Rig {
