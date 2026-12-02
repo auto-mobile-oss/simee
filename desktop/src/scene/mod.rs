@@ -268,6 +268,11 @@ impl View {
         View { camera: Motion::still(Camera::preset(preset)), ..View::default() }
     }
 
+    /// A view from `camera`, still: a headless scene's own angle.
+    pub fn from(camera: Camera) -> View {
+        View { camera: Motion::still(camera), ..View::default() }
+    }
+
     /// The camera and the turn as of the last step.
     pub fn camera_now(&self) -> Camera {
         self.camera.at(self.clock)

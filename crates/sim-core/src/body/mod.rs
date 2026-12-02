@@ -35,6 +35,7 @@ mod car;
 mod headset;
 mod interior;
 mod mesh;
+mod sculpt;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,7 @@ pub use arrange::{Bounds, GAP as PAIR_GAP, beside, union};
 pub use car::PAIR_UNIT;
 pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
+pub use sculpt::{Form, Knurl, Sculpt};
 
 use crate::device::DeviceTypeInfo;
 use crate::fold::Hinge;
@@ -471,6 +473,8 @@ pub struct Body {
     pub extras: Vec<Block>,
     /// Tori: a car interior's wheel and rings.
     pub rings: Vec<Ring>,
+    /// Sculpted parts ([`Sculpt`]): a car interior's dash, wheel, vents and seams.
+    pub sculpts: Vec<Sculpt>,
     /// What it is made of.
     pub finish: Finish,
 }
@@ -485,11 +489,19 @@ impl Body {
         Some([car::BEZEL / w, car::BEZEL / h])
     }
 
+    /// A car cabin's pad, where it overhangs the fascia: its underside's height and its nose's
+    /// reach (body y and z, mm), and its floor's height, for the scene's shadow under the pad and
+    /// in the footwell. `None` for any other body.
+    pub fn cabin_overhang(&self) -> Option<[f32; 3]> {
+        let [w, h, t] = self.size;
+        (self.form_factor == FormFactor::Auto && !self.sculpts.is_empty()).then(|| interior::overhang(w, h, t))
+    }
+
     /// Whether [`Detail::Low`] leaves anything out of this body: it has tori or [`Role::Detail`]
-    /// blocks (a car interior). A phone's Low differs only in corner points, which a software
+    /// blocks or sculpts (a car interior). A phone's Low differs only in corner points, which a software
     /// renderer doesn't need dropped.
     pub fn has_small_parts(&self) -> bool {
-        !self.rings.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail)
+        !self.rings.is_empty() || !self.sculpts.is_empty() || self.extras.iter().any(|b| b.role == Role::Detail)
     }
 
     /// The rigid parts: a foldable's two panels, else the whole body.

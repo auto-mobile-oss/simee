@@ -140,6 +140,7 @@ pub(super) fn rows() -> Vec<Body> {
         name: "CarPlay (800x480), unit alone".into(),
         extras: Vec::new(),
         rings: Vec::new(),
+        sculpts: Vec::new(),
         ..carplay
     });
     rows
@@ -199,6 +200,7 @@ fn head_unit(
         fold: None,
         extras: cabin.blocks,
         rings: cabin.rings,
+        sculpts: cabin.sculpts,
         // Gloss black glass over the display and a dark molded back.
         finish: Finish::new(Surface::Plastic, [0.016, 0.016, 0.018], Surface::Plastic, [0.02, 0.02, 0.022]),
     }
@@ -312,9 +314,13 @@ mod tests {
     /// The cabin: every layer a dash has, behind the unit's front, within a reach that keeps the
     /// screen big in the 3D view's stage.
     #[test]
-    fn the_cabin_has_a_dash_cluster_wheel_console_vents_trim_light_and_a_windshield() {
+    fn the_cabin_has_a_dash_cluster_yoke_console_vents_trim_light_and_a_windshield() {
         for b in cabins().into_iter().chain(generic_units()) {
-            let has = |role| b.extras.iter().any(|x| x.role == role) || b.rings.iter().any(|r| r.role == role);
+            let has = |role| {
+                b.extras.iter().any(|x| x.role == role)
+                    || b.rings.iter().any(|r| r.role == role)
+                    || b.sculpts.iter().any(|s| s.role == role)
+            };
             for (role, what) in [
                 (Role::Trim, "the dash"),
                 (Role::Leather, "leather"),
@@ -326,23 +332,56 @@ mod tests {
                 (Role::Window, "the windshield"),
                 (Role::Detail, "vent slats"),
                 (Role::Knob, "the knob"),
+                (Role::Carbon, "carbon fiber"),
+                (Role::Suede, "suede"),
+                (Role::Perforated, "a perforated grip"),
+                (Role::Stitch, "contrast stitching"),
+                (Role::Accent, "a red warning lamp"),
+                (Role::Grille, "speaker grilles"),
+                (Role::Neon, "the accent line"),
+                (Role::Ribbed, "ribbed padding"),
+                (Role::Paint, "the painted floor"),
             ] {
                 assert!(has(role), "{}: no {what}", b.id);
             }
-            assert!(b.rings.iter().any(|r| r.role == Role::Leather && r.radius > 30.0), "{}: a steering wheel", b.id);
-            let wheel = b.rings.iter().find(|r| r.role == Role::Leather).expect("wheel");
-            assert!(wheel.flat > 0.5 && wheel.flat < 1.0, "{}: a flat-bottomed wheel", b.id);
-            // The titanium line sweeps down the passenger's side: an open arc.
-            assert!(b.rings.iter().any(|r| r.role == Role::Titanium && r.arc[1] - r.arc[0] < 1.0), "{}: the sweep", b.id);
+            // A loft's bounds, and its first, middle and last sections' tops.
+            let lofts = |role| {
+                b.sculpts.iter().filter(move |s| s.role == role).filter_map(|s| match &s.form {
+                    Form::Loft { sections, .. } => {
+                        let all = sections.iter().flatten();
+                        let lo: [f32; 3] = std::array::from_fn(|k| all.clone().map(|p| p[k]).fold(f32::MAX, f32::min));
+                        let hi: [f32; 3] = std::array::from_fn(|k| all.clone().map(|p| p[k]).fold(f32::MIN, f32::max));
+                        let top = |i: usize| sections[i].iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+                        Some((lo, hi, [top(0), top(sections.len() / 2), top(sections.len() - 1)]))
+                    }
+                    _ => None,
+                })
+            };
+            let u = interior::unit(b.size[0], b.size[1]);
+            // The yoke: the widest perforated loft, open at its top (its ends, the horns, stand
+            // higher than its middle, the bottom bar).
+            let (lo, hi, tops) = lofts(Role::Perforated).max_by(|a, c| (a.1[1] - a.0[1]).total_cmp(&(c.1[1] - c.0[1]))).expect("a yoke");
+            assert!(hi[0] - lo[0] > 0.5 * u && hi[1] - lo[1] > 0.4 * u, "{}: a yoke {lo:?}..{hi:?}", b.id);
+            assert!(tops[0] > tops[1] && tops[2] > tops[1], "{}: open at its top {tops:?}", b.id);
+            // One accent line, along the pad's edge across the whole dash.
+            let lines: Vec<_> = lofts(Role::Neon).collect();
+            assert_eq!(lines.len(), 1, "{}: one accent line", b.id);
+            assert!(lines[0].1[0] - lines[0].0[0] > b.size[0] + 1.4 * u && lines[0].0[1] > b.size[1] / 2.0, "{}: along the pad", b.id);
+            // The cockpit has depth: the door cards and the console run back to the seats, the
+            // floor's paint under them all.
+            let deepest = |role| lofts(role).map(|(_, hi, _)| hi[2]).fold(f32::MIN, f32::max);
+            let front = b.size[2] / 2.0 + interior::FRONT_REACH * u;
+            for (role, what) in [(Role::Leather, "door cards"), (Role::Paint, "the floor and sills"), (Role::Ribbed, "the seats")] {
+                assert!(deepest(role) > front - 0.05 * u, "{}: {what} reach back toward the driver", b.id);
+            }
             let cluster = b.extras.iter().find(|x| x.role == Role::Gauge).expect("cluster");
             assert!(cluster.center[0] < -b.size[0] / 2.0, "{}: the cluster is on the driver's side of the unit", b.id);
-            assert!(close(wheel.center[0], cluster.center[0], 0.01), "{}: the wheel is in front of the cluster", b.id);
-            assert!(wheel.center[2] > b.size[2] / 2.0, "{}: the wheel stands in front of the dash", b.id);
+            assert!(close((lo[0] + hi[0]) / 2.0, cluster.center[0], 0.5), "{}: the yoke is in front of the cluster", b.id);
+            assert!(lo[2] > b.size[2] / 2.0, "{}: the yoke stands in front of the dash", b.id);
             // The windshield is behind the unit and above the crown.
             let glass = b.extras.iter().find(|x| x.role == Role::Window).expect("windshield");
             assert!(glass.center[2] + glass.size[2] / 2.0 < 0.0 && glass.center[1] > b.size[1] / 2.0, "{}", b.id);
             // The whole body stays within the reach the stage budgets for it.
-            let u = interior::unit(b.size[0], b.size[1]);
             let reach = b.extras.iter().map(|x| x.center[0].abs() + x.size[0] / 2.0).fold(0.0, f32::max);
             assert!(reach < b.size[0] / 2.0 + (interior::SIDE_REACH + 0.1) * u, "{}: {reach} mm to the side", b.id);
             let (up, down) = b.extras.iter().fold((0.0f32, 0.0f32), |(up, down), x| {
@@ -436,16 +475,17 @@ mod tests {
         for b in &cabins() {
             let (high, low) = (mesh_at(b, Detail::High), mesh_at(b, Detail::Low));
             assert!(
-                high.indices.len() > 100_000 && high.indices.len() < 600_000,
+                high.indices.len() > 300_000 && high.indices.len() < 1_500_000,
                 "{}: {} indices at high detail",
                 b.id,
                 high.indices.len()
             );
             assert!(low.indices.len() * 4 < high.indices.len(), "{}: {} vs {}", b.id, low.indices.len(), high.indices.len());
             assert!(low.parts.iter().all(|p| p.role != Role::Detail), "{}: no small parts at low detail", b.id);
-            // Each part is a draw: the sports cabin (#1450) draws no more than the cabin before it
-            // (67 parts at high detail and 52 at low, the unit's own included).
-            assert!(high.parts.len() <= 67 && low.parts.len() <= 52, "{}: {} and {} parts", b.id, high.parts.len(), low.parts.len());
+            // Each part is a draw: the cockpit (#1450) is about 30 parts at high detail and 28 at
+            // low, the unit's own included, every sculpt of a role being one part (the first
+            // pass's cabin drew 67 and 52).
+            assert!(high.parts.len() <= 40 && low.parts.len() <= 36, "{}: {} and {} parts", b.id, high.parts.len(), low.parts.len());
             for role in [
                 Role::Screen(Display::Main),
                 Role::Glass,
@@ -480,6 +520,45 @@ mod tests {
             let [w, h] = b.screens[0].size();
             assert!(close(across * w, BEZEL, 1e-3) && close(down * h, BEZEL, 1e-3), "{}", b.id);
         }
+    }
+
+    /// The sports cabin (#1450) is built of sculpted parts: hundreds of them (stitches, vanes,
+    /// switches, knurled rings), drawn as one part per role so the draws stay few, every one
+    /// inside the reach the stage budgets for the body (the door cards, the windshield's frame and
+    /// the seats a little past the dash).
+    #[test]
+    fn the_sports_cabin_is_hundreds_of_sculpts_in_a_few_draws() {
+        for b in cabins().into_iter().chain(generic_units()) {
+            let count = |role| b.sculpts.iter().filter(|s| s.role == role).count();
+            assert!(b.sculpts.len() > 500, "{}: {} sculpts", b.id, b.sculpts.len());
+            assert!(count(Role::Stitch) > 300, "{}: {} stitches", b.id, count(Role::Stitch));
+            assert!(
+                b.sculpts.iter().filter(|s| matches!(s.form, Form::Lathe { knurl: Some(_), .. })).count() >= 10,
+                "{}: knurled rings",
+                b.id
+            );
+            assert!(b.sculpts.iter().any(|s| matches!(s.form, Form::Loft { .. })), "{}: lofts", b.id);
+            // Small parts are minor: Low detail leaves every stitch out.
+            assert!(b.sculpts.iter().filter(|s| s.role == Role::Stitch).all(|s| s.minor), "{}", b.id);
+            let m = mesh(&b);
+            // Every sculpt's role is drawn, one part each.
+            for role in b.sculpts.iter().map(|s| s.role) {
+                assert!(m.parts.iter().any(|p| p.role == role), "{}: {role:?} is drawn", b.id);
+            }
+            let u = interior::unit(b.size[0], b.size[1]);
+            let (lo, hi) = m.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+                (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
+            });
+            assert!(hi[0].max(-lo[0]) < b.size[0] / 2.0 + (interior::SIDE_REACH + 0.1) * u, "{}: {hi:?} {lo:?}", b.id);
+            assert!(hi[1] < b.size[1] / 2.0 + (interior::UP_REACH + 0.6) * u, "{}: {} up", b.id, hi[1]);
+            assert!(lo[1] > -b.size[1] / 2.0 - (interior::DOWN_REACH + 0.1) * u, "{}: {} down", b.id, lo[1]);
+            assert!(hi[2] < b.size[2] / 2.0 + (interior::FRONT_REACH + 0.05) * u, "{}: {} toward the driver", b.id, hi[2]);
+            // The pad's overhang the scene shades under is where the pad is.
+            let [under, nose, floor] = b.cabin_overhang().expect("a cabin");
+            assert!(under > b.size[1] / 2.0 && nose > b.size[2] / 2.0 && floor < -b.size[1] / 2.0, "{}", b.id);
+        }
+        assert_eq!(unit(PAIR_UNIT).cabin_overhang(), None);
+        assert_eq!(get("pixel_9").expect("row").cabin_overhang(), None);
     }
 
     #[test]
