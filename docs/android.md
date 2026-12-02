@@ -743,8 +743,12 @@ doesn't use it.
   cache ("Assertion failed: !rcEnc->hasYUVCache()"), and emu's renderer didn't offer it. Stock
   37.2.13 turns gfxstream's `YuvCache` on for images that list `YUVCache` (its `-verbose`:
   "gfxstreamFeature:YuvCache = 1" on `ai-glasses` 36), and emu now does the same
-  (`emu_gfxstream::features::FROM_IMAGE`); `EMU_RENDERER_FEATURES=YuvCache:disabled` brings the
-  abort back. With the decoder alive, the glasses' projection client still drew nothing on ANGLE
+  (`sim_core::image_features::FROM_IMAGE`); `EMU_RENDERER_FEATURES=YuvCache:disabled` brings the
+  abort back. Every system image installed here (API 29 to 37, canary, TV, Wear, Automotive, XR,
+  glasses) lists `YUVCache = on`, so this turns the YUV cache on for all of them except google-xr (below), on the GLES pipe
+  (API 29-30), legacy ASG (31-33) and virtio-gpu alike, matching stock; the boot smoke below
+  covers it. google-xr images (tag `google-xr`) keep the cache off, the one departure from stock
+  here: see the table's last row (`EMU_RENDERER_FEATURES=YuvCache:enabled` forces it on). With the decoder alive, the glasses' projection client still drew nothing on ANGLE
   (`bindTextureImage: clearing GL error: 0x506`, then `EGL_BAD_SURFACE` on every swap), so the
   glasses now default to the GLES encoder, as stock runs them. 2026-12-01, the canary phone
   (`android-canary-20261104` `google_apis_ps16k`) and `ai-glasses` 36 on one link: the glasses
@@ -753,6 +757,31 @@ doesn't use it.
 - Pairing notes: the phone's Location must be on; the glasses stop advertising 5 minutes after
   boot (reboot them to pair again); `adb shell input keyevent 266` wakes them, and they sleep
   again about 15 s later.
+
+Boot smoke with the YUV cache on (#1519), 2026-12-01, release emu, one fresh AVD per image
+(`-no-golden`), each checked for `sys.boot_completed`, a non-blank launcher screenshot through
+`simee screenshot`, `adb logcat -d -b all` aborts and tombstones after opening the camera intent
+(no image exposes a camera to emu: `com.android.camera2` throws on an empty camera list, the same
+with the cache off), a 4 s `screenrecord` (the software AVC encoder; the file decodes on the host)
+and playing that file back through the image's own player:
+
+| Image | Boots | Launcher drew | Aborts with the cache on |
+|---|---|---|---|
+| android-30 google_apis (GLES pipe) | yes | yes | none; with `YuvCache:disabled` `media.swcodec` SIGSEGVs on playback (2 tombstones). Played frames show solid green (0,136,0) |
+| android-33 google_apis (legacy ASG) | yes | yes | none (Photos didn't start decoding) |
+| android-35 google_apis | yes | yes | none (Photos didn't start decoding) |
+| android-36 google_apis | yes | yes | none (Photos didn't start decoding) |
+| android-36 google-tv | yes | yes | none |
+| android-37.0 android-wear-signed | yes | yes (watch face) | none |
+| android-35-ext15 automotive-playstore | yes | yes | none |
+| android-34 google-xr | yes | yes | with the cache on, playback: SurfaceFlinger's RenderEngine aborts ("Failed to create a valid texture ... format:842094169", YV12) and SystemUI restarts; with it off the decoder SIGSEGVs instead (`media.swcodec`), less disruptive. Stock 37.2.13 on the same image (`YuvCache = 1`) shows neither. emu keeps the cache off here |
+
+The cache is on for every image but google-xr, as on stock: without it the software decoder
+crashes on each image whose playback was exercised. google-xr images keep it off (the one
+departure from stock here), because with it on the abort above takes SystemUI down, which is
+worse than the decoder crash it avoids. The abort is RenderEngine on Vulkan failing to import
+the decoder's YV12 buffers, the same family as the glasses' BGRA abort above; the cache goes on
+for google-xr (`sim_core::image_features::NO_YUV_CACHE_TAG`) once emu's RenderEngine imports YV12.
 
 ## Automotive
 

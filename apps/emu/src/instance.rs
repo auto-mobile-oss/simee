@@ -1490,11 +1490,12 @@ fn virtual_queue(egl: &str, image: AngleImage) -> bool {
 }
 
 /// The renderer features `avd`'s image asks for in its `advancedFeatures.ini`, turned on as
-/// stock turns them on (`emu_gfxstream::features::FROM_IMAGE`): the YUV cache for images that
-/// list `YUVCache`, whose mapper aborts reading YUV buffers back without it (#1519).
+/// stock turns them on (`sim_core::image_features::FROM_IMAGE`): the YUV cache for images that
+/// list `YUVCache`, whose mapper aborts reading YUV buffers back without it (#1519), except
+/// google-xr images (`sim_core::image_features::NO_YUV_CACHE_TAG`).
 #[cfg_attr(not(hv), allow(dead_code))]
 fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
-    emu_gfxstream::features::from_image(|name| avd.image_feature(name) == Some(true))
+    sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
 }
 
 /// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
@@ -1542,8 +1543,8 @@ mod tests {
             ("android-36/android-wear-signed/arm64-v8a", "", "VirtioSndCard = on\n"),
             ("android-34/android-tv/arm64-v8a", "", "VirtioSndCard = on\n"),
             ("android-34-ext9/android-automotive/arm64-v8a", "ro.product.name=sdk_car_arm64\n", "VirtioSndCard = on\n"),
-            ("android-34/google-xr/arm64-v8a", "", "GuestAngle = on\nVirtioDualModeMouse = on\n"),
-            ("android-36/ai-glasses/arm64-v8a", "", "VirtioSndCard = on\nXrStatusLed = on\nVulkanVirtualQueue = on\n"),
+            ("android-34/google-xr/arm64-v8a", "", "GuestAngle = on\nVirtioDualModeMouse = on\nYUVCache = on\n"),
+            ("android-36/ai-glasses/arm64-v8a", "", "VirtioSndCard = on\nXrStatusLed = on\nVulkanVirtualQueue = on\nYUVCache = on\n"),
             ("android-36/default/x86_64", "ro.product.name=sdk_phone64_x86_64\n", "VirtioSndCard = on\nVulkanVirtualQueue = on\n"),
         ];
         for (dir, build_prop, features) in images {
@@ -1598,6 +1599,14 @@ mod tests {
         assert_eq!(of("yuv-cache"), ["YuvCache"]);
         assert_eq!(of("both"), ["YuvCache", "Yuv420888ToNv21"]);
         assert!(of("neither").is_empty());
+    }
+
+    #[test]
+    fn google_xr_images_keep_the_yuv_cache_off() {
+        let s = sdk("yuvxr");
+        let of = |name: &str| image_renderer_features(&s.env.load(name).expect("load"));
+        assert_eq!(of("glasses"), ["YuvCache"]);
+        assert!(of("headset").is_empty(), "google-xr lists YUVCache but stays off");
     }
 
     #[test]

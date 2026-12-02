@@ -43,7 +43,7 @@ pub struct GpuSpec {
     /// virtio-gpu-only extensions.
     pub pipe_gles: bool,
     /// Renderer features the image's own feature list asks for, by gfxstream name (`YuvCache`;
-    /// `emu_gfxstream::features::from_image`), each turned on as stock does.
+    /// `sim_core::image_features::renderer_features`), each turned on as stock does.
     pub image_features: Vec<&'static str>,
     /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients
     /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back.
