@@ -60,7 +60,7 @@ impl World {
                 Home { path: self.lane.clone(), sources: vec!["registry"] },
             ],
             running_dir: Some(self.root.join("running")),
-            sizes,
+            sizes: sizes.into(),
             processes: Some(vec![(1, "launchd".into())]),
             args: |_| None,
             exe: |_| None,

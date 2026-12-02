@@ -72,6 +72,7 @@ mod schema;
 pub mod settle;
 mod shrink;
 pub mod shutdown;
+mod sizer;
 mod storage;
 mod stream;
 mod thumbnail;

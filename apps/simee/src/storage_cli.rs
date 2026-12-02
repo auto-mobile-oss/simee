@@ -3,7 +3,9 @@
 //! totals by kind and suggestions; `reclaim` plans by default, and with `--run` (or a plan's
 //! `--plan-token`) asks once and deletes what the plan selected.
 
+use std::cell::RefCell;
 use std::io::Write;
+use std::rc::Rc;
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -23,6 +25,9 @@ pub struct StorageArgs {
     /// Show at most this many rows (the totals still count everything).
     #[arg(long)]
     pub limit: Option<usize>,
+    /// List without measuring sizes: no directory is walked, so it answers at once.
+    #[arg(long)]
+    pub no_sizes: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -87,8 +92,49 @@ pub struct MarkArgs {
 
 type Call<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value>;
 
-pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
-    let r = call("storage", json!({"platform": a.platform, "kinds": (!a.kinds.is_empty()).then_some(&a.kinds)}))?;
+/// Where `simee storage` says what it is doing while it measures (#1546): one line, rewritten in
+/// place, on a terminal's stderr. `main` passes one only when stdout and stderr are terminals and
+/// the output isn't `--json`, so a script or `simee mcp` never sees it.
+pub type Status = Rc<RefCell<dyn Write>>;
+
+/// The line [`Status`] shows for a step of the call: what it does now, and how many of the items
+/// it measures are done.
+pub fn status_line(p: &sim_api::Progress) -> String {
+    let line = match p.total {
+        Some(total) => format!("simee storage: {} of {total} measured, {}", p.done, p.message),
+        None => format!("simee storage: {}...", p.message),
+    };
+    clip(&line, 100)
+}
+
+/// Rewrites the status line: back to the line's start, cleared, then `line` (empty clears it).
+fn show(status: &Status, line: &str) {
+    let mut w = status.borrow_mut();
+    let _ = write!(w, "\r\x1b[2K{line}");
+    let _ = w.flush();
+}
+
+pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write, status: Option<Status>) -> Result<()> {
+    let mut params = json!({"platform": a.platform, "kinds": (!a.kinds.is_empty()).then_some(&a.kinds)});
+    if a.no_sizes {
+        params["sizes"] = json!(false);
+    }
+    let r = match status {
+        // A call that runs in this process tells each step through the hooks; one a server runs
+        // shows the first line until it answers.
+        Some(status) => {
+            show(&status, &status_line(&sim_api::Progress { phase: "waiting".into(), done: 0, total: None, message: "reading".into() }));
+            let theirs = status.clone();
+            let hooks = sim_api::CallHooks {
+                canceled: Box::new(|| false),
+                progress: Box::new(move |p: &sim_api::Progress| show(&theirs, &status_line(p))),
+            };
+            let r = sim_api::with_call_hooks(hooks, || call("storage", params));
+            show(&status, "");
+            r?
+        }
+        None => call("storage", params)?,
+    };
     if a.json {
         writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
         return Ok(());
@@ -113,22 +159,18 @@ pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
         writeln!(out, "... {} more (--limit {limit})", items.len() - limit)?;
     }
     writeln!(out)?;
+    // Without sizes (`--no-sizes`) the totals count items only.
+    let bytes = |v: &Value| v.as_u64().map_or_else(|| "-".to_owned(), human_bytes);
     for (kind, t) in r["totals"].as_object().into_iter().flatten() {
         writeln!(
             out,
             "{kind:<9} {:>4}  {:>9}  reclaimable {}",
             t["count"].as_u64().unwrap_or(0),
-            human_bytes(t["bytes"].as_u64().unwrap_or(0)),
-            human_bytes(t["reclaimable_bytes"].as_u64().unwrap_or(0))
+            bytes(&t["bytes"]),
+            bytes(&t["reclaimable_bytes"])
         )?;
     }
-    writeln!(
-        out,
-        "total     {:>4}  {:>9}  reclaimable {}",
-        items.len(),
-        human_bytes(r["bytes"].as_u64().unwrap_or(0)),
-        human_bytes(r["reclaimable_bytes"].as_u64().unwrap_or(0))
-    )?;
+    writeln!(out, "total     {:>4}  {:>9}  reclaimable {}", items.len(), bytes(&r["bytes"]), bytes(&r["reclaimable_bytes"]))?;
     let suggestions = r["suggestions"].as_array().map(Vec::as_slice).unwrap_or_default();
     if !suggestions.is_empty() {
         writeln!(out, "\nsuggestions (each a dry run first):")?;
@@ -502,14 +544,84 @@ mod tests {
                 "runtime": {"count": 1, "bytes": 8_000_000_000u64, "reclaimable_bytes": 8_000_000_000u64}},
             "suggestions": [{"title": "Remove 1 broken AVD stubs (4.1 kB)", "rule": {"broken": true}, "count": 1, "bytes": 4096}]});
         let mut out = Vec::new();
-        storage(StorageArgs { platform: None, kinds: vec![], limit: None, json: false }, &mut |_, _| Ok(reply.clone()), &mut out)
-            .expect("storage");
+        storage(storage_args(), &mut |_, _| Ok(reply.clone()), &mut out, None).expect("storage");
         let out = String::from_utf8(out).expect("utf8");
         let runtime = out.lines().find(|l| l.contains("iOS-26")).expect("runtime row");
         assert!(runtime.contains("8.0 GB") && runtime.contains("100d ago"), "{runtime}");
         assert!(out.contains("broken: no config") && out.contains("never"), "{out}");
         assert!(out.contains("total        2    12.0 GB  reclaimable 8.0 GB"), "{out}");
         assert!(out.contains("Remove 1 broken AVD stubs (4.1 kB): simee reclaim --broken"), "{out}");
+    }
+
+    fn storage_args() -> StorageArgs {
+        StorageArgs { platform: None, kinds: vec![], limit: None, no_sizes: false, json: false }
+    }
+
+    #[test]
+    fn storage_shows_each_step_on_the_status_line_and_clears_it() {
+        let status: Rc<RefCell<Vec<u8>>> = Rc::default();
+        let mut out = Vec::new();
+        let reply = json!({"now_unix": 0, "items": [], "totals": {}, "bytes": 0, "reclaimable_bytes": 0, "note": "n", "notes": []});
+        storage(
+            storage_args(),
+            &mut |_, _| {
+                // What the method says while it runs in this process.
+                sim_api::call_progress("listing devices, images, runtimes and caches");
+                sim_api::call_step("sizing", 1, 2, "measured /a");
+                sim_api::call_step("sizing", 2, 2, "measured /b");
+                Ok(reply.clone())
+            },
+            &mut out,
+            Some(status.clone() as Status),
+        )
+        .expect("storage");
+        let shown = String::from_utf8(status.borrow().clone()).expect("utf8");
+        let lines: Vec<&str> = shown.split("\r\x1b[2K").filter(|l| !l.is_empty()).collect();
+        assert_eq!(
+            lines,
+            [
+                "simee storage: reading...",
+                "simee storage: listing devices, images, runtimes and caches...",
+                "simee storage: 1 of 2 measured, measured /a",
+                "simee storage: 2 of 2 measured, measured /b"
+            ]
+        );
+        assert!(shown.ends_with("\r\x1b[2K"), "the line is cleared before the table: {shown:?}");
+        let out = String::from_utf8(out).expect("utf8");
+        assert!(out.starts_with("KIND") && !out.contains('\r'), "the table alone on stdout: {out:?}");
+    }
+
+    #[test]
+    fn storage_without_a_status_line_prints_nothing_but_the_table() {
+        let mut out = Vec::new();
+        let mut sent = Value::Null;
+        storage(
+            StorageArgs { no_sizes: true, json: true, ..storage_args() },
+            &mut |_, p| {
+                sim_api::call_step("sizing", 1, 1, "measured /a");
+                sent = p;
+                Ok(json!({"items": [], "sizes": false}))
+            },
+            &mut out,
+            None,
+        )
+        .expect("storage");
+        assert_eq!(sent["sizes"], false, "--no-sizes asks for no sizes");
+        let doc: Value = serde_json::from_slice(&out).expect("one JSON document");
+        assert_eq!(doc["sizes"], false);
+    }
+
+    #[test]
+    fn a_listing_without_sizes_shows_dashes_not_zero_bytes() {
+        let reply = json!({"now_unix": 0, "sizes": false, "note": "sizes weren't measured", "notes": [],
+            "items": [{"kind": "device", "platform": "android", "source": "avd", "id": "pixel", "name": "pixel", "reclaimable": true}],
+            "totals": {"device": {"count": 1}}, "suggestions": []});
+        let mut out = Vec::new();
+        storage(StorageArgs { no_sizes: true, ..storage_args() }, &mut |_, _| Ok(reply.clone()), &mut out, None).expect("storage");
+        let out = String::from_utf8(out).expect("utf8");
+        assert!(out.contains("device       1          -  reclaimable -"), "{out}");
+        assert!(out.contains("total        1          -  reclaimable -"), "{out}");
+        assert!(!out.contains("0 B"), "{out}");
     }
 
     #[test]

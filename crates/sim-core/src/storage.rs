@@ -464,8 +464,14 @@ pub fn suggestions(items: &[Item], now_unix: u64) -> Vec<Suggestion> {
         .filter_map(|(what, json, rule)| {
             let s = select(items, &rule, now_unix);
             let bytes: u64 = s.selected.iter().map(|&i| items[i].bytes.unwrap_or(0)).sum();
+            // A listing without sizes (`storage {sizes: false}`) doesn't claim it frees nothing.
+            let sized = s.selected.iter().any(|&i| items[i].bytes.is_some());
             (!s.selected.is_empty()).then(|| Suggestion {
-                title: format!("Remove {} {what} ({})", s.selected.len(), human_bytes(bytes)),
+                title: if sized {
+                    format!("Remove {} {what} ({})", s.selected.len(), human_bytes(bytes))
+                } else {
+                    format!("Remove {} {what}", s.selected.len())
+                },
                 rule: json,
                 count: s.selected.len(),
                 bytes,
@@ -878,6 +884,12 @@ mod tests {
         assert_eq!(titles[0], "Remove 1 broken AVD stubs (4.1 kB)");
         assert!(titles.contains(&"Remove 3 devices not used in 2 weeks (5.8 GB)"), "{titles:?}");
         assert!(titles.contains(&"Remove 2 images and runtimes no device uses (9.5 GB)"), "{titles:?}");
+        // Unmeasured (`storage {sizes: false}`): the same suggestions, no size claimed.
+        let unmeasured: Vec<Item> = items.iter().cloned().map(|i| Item { bytes: None, ..i }).collect();
+        let s = suggestions(&unmeasured, NOW);
+        let titles: Vec<&str> = s.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles[0], "Remove 1 broken AVD stubs");
+        assert!(titles.contains(&"Remove 3 devices not used in 2 weeks"), "{titles:?}");
     }
 
     #[test]

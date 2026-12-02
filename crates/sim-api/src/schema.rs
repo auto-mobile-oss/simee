@@ -778,6 +778,7 @@ mod tests {
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
             (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
+            (_, "storage") => text(crate::storage::storage_options(p)),
             // It needs a rule to read the rest.
             (_, "reclaim") => text(crate::storage::reclaim_options(&{
                 let mut p = p.clone();

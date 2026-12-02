@@ -70,27 +70,14 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
     match method {
         "tooling_inventory" => {
             let (kind, sizes, platform) = options(p)?;
-            let apple_kind = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
-            if platform == Some("ios") {
-                return ios_inventory(kind, sizes);
-            }
-            let (scan, reg_note) = scan_now(s, sizes);
-            let mut out = inventory(&scan, kind)?;
-            if let Some(n) = reg_note {
-                out["registry_note"] = json!(n);
-            }
-            // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
-            if platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos")) {
-                out["apple"] = apple::inventory(kind, sizes).unwrap_or_else(|e| json!({"error": e}));
-            }
-            Ok(out)
+            host_inventory(s, kind, sizes.into(), platform)
         }
         "tooling_check" => {
             let opts = check::options(p)?;
             if opts.platform == Some("ios") {
                 return apple::check(opts.offline);
             }
-            let (scan, _) = scan_now(s, false);
+            let (scan, _) = scan_now(s, Sizes::None);
             let items = inventory(&scan, None)?;
             let mut out = check::run(scan.sdk_root.as_deref(), &items, &opts, crate::state_dir().as_deref())?;
             if opts.platform.is_none() && cfg!(target_os = "macos") {
@@ -139,7 +126,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
                 return cleanup_ios::cleanup(
                     &cleanup_ios::AppleView {
                         state: &state_dir()?,
-                        inventory: Box::new(|sizes| apple::inventory(None, sizes)),
+                        inventory: Box::new(|sizes| apple::inventory(None, sizes.into())),
                         delete_runtime: &apple::delete_runtime,
                         minute: change::local_minute(),
                         now: std::time::SystemTime::now(),
@@ -153,7 +140,7 @@ pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<
             cleanup::cleanup(
                 &cleanup::CleanView {
                     host: view.with(&sdk),
-                    sized: Box::new(move || inventory(&scan_for(&env, true).0, None).unwrap_or_else(|_| json!({"items": []}))),
+                    sized: Box::new(move || inventory(&scan_for(&env, Sizes::All).0, None).unwrap_or_else(|_| json!({"items": []}))),
                     running_dir: emu_avd::running_dir(),
                     args: &emu_avd::process_args,
                     now: std::time::SystemTime::now(),
@@ -184,7 +171,7 @@ impl Changing {
             state: &self.state,
             // Fresh each time: the processes are listed again, so a device that started or stopped
             // since the last look is seen.
-            inventory: Box::new(|| inventory(&scan_for(&self.env, false).0, None).unwrap_or_else(|_| json!({"items": []}))),
+            inventory: Box::new(|| inventory(&scan_for(&self.env, Sizes::None).0, None).unwrap_or_else(|_| json!({"items": []}))),
             free: &change::free_bytes,
             minute: change::local_minute(),
             poll: std::time::Duration::from_secs(2),
@@ -192,10 +179,43 @@ impl Changing {
     }
 }
 
+/// `tooling_inventory`'s answer, measuring what `sizes` says: also what `storage` reads (#1546).
+/// The Apple half (simctl calls, Xcode walks) runs on a thread of its own beside the Android scan.
+pub(crate) fn host_inventory(
+    s: &mut crate::methods::Session,
+    kind: Option<&str>,
+    sizes: Sizes,
+    platform: Option<&str>,
+) -> Result<Value, String> {
+    let apple_kind = kind.is_some_and(|k| sim_core::apple_tooling::KINDS.contains(&k));
+    if platform == Some("ios") {
+        return ios_inventory(kind, sizes);
+    }
+    // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
+    let with_apple = platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos"));
+    let env = s.android.backend().env.clone();
+    let (android, apple) = std::thread::scope(|scope| {
+        let apple = with_apple.then(|| scope.spawn(|| apple::inventory(kind, sizes)));
+        let (scan, reg_note) = scan_for(&env, sizes);
+        let android = inventory(&scan, kind).map(|mut out| {
+            if let Some(n) = reg_note {
+                out["registry_note"] = json!(n);
+            }
+            out
+        });
+        (android, apple.map(|h| h.join().unwrap_or_else(|_| Err("the Apple inventory failed (a panic)".to_owned()))))
+    });
+    let mut out = android?;
+    if let Some(a) = apple {
+        out["apple"] = a.unwrap_or_else(|e| json!({"error": e}));
+    }
+    Ok(out)
+}
+
 /// The host's view, the SDK handle (`None` when there is no SDK) and the inventory now.
 fn changing(s: &mut crate::methods::Session) -> Result<(Changing, Option<emu_sdk::Sdk>, Value), String> {
     let view = Changing { env: s.android.backend().env.clone(), state: state_dir()? };
-    let scan = scan_for(&view.env, false).0;
+    let scan = scan_for(&view.env, Sizes::None).0;
     let inv = inventory(&scan, None)?;
     let sdk = match scan.sdk_root.filter(|r| r.is_dir()) {
         Some(root) => {
@@ -229,14 +249,14 @@ fn state_dir() -> Result<PathBuf, String> {
 }
 
 /// What `tooling_inventory` scans on this host now, and what to say about the registry.
-fn scan_now(s: &mut crate::methods::Session, sizes: bool) -> (Scan, Option<String>) {
+fn scan_now(s: &mut crate::methods::Session, sizes: Sizes) -> (Scan, Option<String>) {
     let env = s.android.backend().env.clone();
     scan_for(&env, sizes)
 }
 
 /// [`scan_now`] for an environment already read from the session: the processes are listed again
 /// on every call.
-fn scan_for(env: &Env, sizes: bool) -> (Scan, Option<String>) {
+fn scan_for(env: &Env, sizes: Sizes) -> (Scan, Option<String>) {
     let state = crate::state_dir();
     let (reg, reg_err) = match &state {
         Some(dir) => match registry::read(dir) {
@@ -261,7 +281,7 @@ fn scan_for(env: &Env, sizes: bool) -> (Scan, Option<String>) {
 
 /// The packages simee manages that are installed, as `(id, revision)` (no size walk).
 fn installed_now(s: &mut crate::methods::Session) -> policy::Installed {
-    let (scan, _) = scan_now(s, false);
+    let (scan, _) = scan_now(s, Sizes::None);
     inventory(&scan, None).map(|v| policy::installed_from(&v)).unwrap_or_default()
 }
 
@@ -332,7 +352,7 @@ pub(crate) fn options(p: &Value) -> Result<(Option<&str>, bool, Option<&'static 
 
 /// The iOS inventory: Apple's, plus the host's ffmpeg (which transcodes iOS recordings too).
 /// `kind: ffmpeg` is that item alone, so it answers off macOS as well.
-fn ios_inventory(kind: Option<&str>, sizes: bool) -> Result<Value, String> {
+fn ios_inventory(kind: Option<&str>, sizes: Sizes) -> Result<Value, String> {
     let ffmpeg = ffmpeg(&sim_core::ffmpeg::status());
     let mut out = if kind == Some("ffmpeg") { json!({"platform": "ios", "items": []}) } else { apple::inventory(kind, sizes)? };
     if let (Some(item), Some(items)) = (ffmpeg, out["items"].as_array_mut()) {
@@ -390,8 +410,8 @@ pub struct Scan {
     pub homes: Vec<Home>,
     /// Where running emulators advertise themselves (`emu_avd::running_dir`).
     pub running_dir: Option<PathBuf>,
-    /// Whether to total each item's allocated bytes (a walk of every file).
-    pub sizes: bool,
+    /// Which items to total the allocated bytes of (a walk of every file under them).
+    pub sizes: Sizes,
     /// The host's processes (see [`host_processes`]), `None` when they can't be listed. A stock
     /// emulator among them, or not knowing, makes an image nothing else claims read `in_use: null`,
     /// not `false`.
@@ -559,7 +579,6 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         .into_iter()
         .filter(|r| emu_avd::advertised_live(r, &scan.args))
         .collect();
-    let size = |p: &Path| scan.sizes.then(|| allocated(p));
     let stock_emulators = stock_emulator_among(scan.processes.as_deref(), &running);
     let mut avds: Vec<AvdRow> = Vec::new();
     // Every AVD directory any known home's pointer resolves to, so a `.avd` that another home's
@@ -573,14 +592,13 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         for name in env.list_avds() {
             let Ok(dir) = env.content_dir(&name) else { continue };
             all_dirs.push(canonical(&dir));
-            avds.push(avd_row(&env, &name, &dir, scan.running_dir.as_deref(), &scan.args, size(&dir)));
+            avds.push(avd_row(&env, &name, &dir, scan.running_dir.as_deref(), &scan.args));
         }
         for g in env.goldens() {
             let mut item = Item {
                 kind: "golden",
                 id: g.key.name.clone(),
                 path: g.dir.clone(),
-                bytes: size(&g.dir),
                 last_used_unix: Some(g.built_unix),
                 managed: true,
                 in_use: Some(false),
@@ -600,23 +618,30 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     }
 
     let busy_check = |name: &str, dir: &Path| emu_avd::running_blocker_with(name, dir, scan.running_dir.as_deref(), &scan.args);
-    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &size, &busy_check, stock_emulators)).collect();
+    let orphans: Vec<Item> = scan.homes.iter().flat_map(|h| orphan_dirs(&h.path, &all_dirs, &busy_check, stock_emulators)).collect();
     let running_avds = running_only_images(scan.sdk_root.as_deref(), &running, &all_dirs);
 
     let mut items: Vec<Item> = Vec::new();
     let renderer_lib64 = scan.sdk_root.as_deref().and_then(emu_sdk::renderer::find_lib64);
     if let Some(sdk) = scan.sdk_root.as_deref() {
-        items.extend(system_images(sdk, &avds, &running_avds, &goldens, stock_emulators, &size));
-        items.extend(renderers(sdk, renderer_lib64.as_deref(), &running, &size));
-        items.extend(sdk_emulator(sdk, &running, &size));
-        items.extend(platform_tools(sdk, scan, &size));
-        items.extend(downloads(sdk, &size));
+        items.extend(system_images(sdk, &avds, &running_avds, &goldens, stock_emulators));
+        items.extend(renderers(sdk, renderer_lib64.as_deref(), &running));
+        items.extend(sdk_emulator(sdk, &running));
+        items.extend(platform_tools(sdk, scan));
+        items.extend(downloads(sdk));
     }
     items.extend(ffmpeg(&scan.ffmpeg));
     items.extend(avds.into_iter().map(|a| a.item));
     items.extend(orphans);
     items.extend(goldens.into_iter().map(|(g, _)| g));
     items.retain(|i| kind.is_none_or(|k| i.kind == k));
+    // Every item but ffmpeg (a program, not a directory) is its path's allocated bytes, measured
+    // all at once by the sizer once the list is known.
+    let sized: Vec<usize> = (0..items.len()).filter(|&i| items[i].kind != "ffmpeg" && scan.sizes.of(items[i].kind)).collect();
+    let paths: Vec<PathBuf> = sized.iter().map(|&i| items[i].path.clone()).collect();
+    for (i, bytes) in sized.into_iter().zip(measure(&paths)?) {
+        items[i].bytes = Some(bytes);
+    }
 
     let mut totals: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
     for i in &items {
@@ -627,7 +652,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     let by_kind: serde_json::Map<String, Value> = totals
         .iter()
         .map(|(k, (count, bytes))| {
-            (k.to_string(), if scan.sizes { json!({"count": count, "bytes": bytes}) } else { json!({"count": count}) })
+            (k.to_string(), if scan.sizes.of(k) { json!({"count": count, "bytes": bytes}) } else { json!({"count": count}) })
         })
         .collect();
     let running_out: Vec<Value> =
@@ -642,7 +667,7 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "totals": by_kind,
         "stock_emulators_running": stock_emulators,
     });
-    if scan.sizes {
+    if scan.sizes.any() {
         out["bytes"] = json!(items.iter().filter_map(|i| i.bytes).sum::<u64>());
     }
     if scan.sdk_root.is_none() {
@@ -651,19 +676,11 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
     Ok(out)
 }
 
-fn avd_row(
-    env: &Env,
-    name: &str,
-    dir: &Path,
-    running_dir: Option<&Path>,
-    args: &dyn Fn(i32) -> Option<String>,
-    bytes: Option<u64>,
-) -> AvdRow {
+fn avd_row(env: &Env, name: &str, dir: &Path, running_dir: Option<&Path>, args: &dyn Fn(i32) -> Option<String>) -> AvdRow {
     let mut item = Item {
         kind: "avd",
         id: name.to_owned(),
         path: dir.to_path_buf(),
-        bytes,
         last_used_unix: last_used(dir),
         managed: false,
         ..Item::default()
@@ -724,7 +741,6 @@ fn image_missing(sdk: Option<&Path>, dir: &Path, e: &emu_avd::Error) -> bool {
 fn orphan_dirs(
     home: &Path,
     dirs: &[PathBuf],
-    size: &dyn Fn(&Path) -> Option<u64>,
     busy: &dyn Fn(&str, &Path) -> Option<emu_avd::Busy>,
     stock_emulators: Option<bool>,
 ) -> Vec<Item> {
@@ -740,7 +756,6 @@ fn orphan_dirs(
             let mut item = Item {
                 kind: "orphan_avd_dir",
                 id: e.file_name().to_string_lossy().into_owned(),
-                bytes: size(&path),
                 last_used_unix: mtime(&path),
                 in_use: Some(false),
                 managed: true,
@@ -788,7 +803,6 @@ fn system_images(
     running_avds: &[RunningAvd],
     goldens: &[(Item, PathBuf)],
     stock_emulators: Option<bool>,
-    size: &dyn Fn(&Path) -> Option<u64>,
 ) -> Vec<Item> {
     let mut dirs = Vec::new();
     for api in subdirs(&sdk.join("system-images")) {
@@ -807,7 +821,6 @@ fn system_images(
                 revision: local.as_ref().and_then(|l| l.revision).map(|r| r.to_string()),
                 installed_by: local.as_ref().map(|l| l.installed_by.as_str()),
                 channel: local.and_then(|l| l.channel),
-                bytes: size(&dir),
                 in_use: Some(false),
                 managed: true,
                 path: dir,
@@ -849,7 +862,7 @@ fn system_images(
 
 /// Every complete renderer under `<sdk>/simee/renderer/`. A running emu may have any of them
 /// mapped (it doesn't yet record which `lib64` it loaded), so all count as in use while one runs.
-fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running], size: &dyn Fn(&Path) -> Option<u64>) -> Vec<Item> {
+fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item> {
     let simee: Vec<String> = running.iter().filter(|r| r.simee).map(Running::serial).collect();
     emu_sdk::renderer::installed(sdk)
         .into_iter()
@@ -859,7 +872,6 @@ fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running], size: &dyn 
                 kind: "renderer",
                 id: format!("{};{}", emu_sdk::renderer::PACKAGE, r.marker.revision),
                 revision: Some(r.marker.revision.to_string()),
-                bytes: size(&r.dir),
                 installed_by: Some("simee"),
                 in_use: Some(!simee.is_empty()),
                 in_use_by: simee.clone(),
@@ -916,7 +928,7 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
 
 /// The SDK's own `emulator` package: listed, never managed (sdkmanager owns it). In use while a
 /// stock emulator runs (it runs from there), or a simee emu does and it's the `lib64` emu loads.
-fn sdk_emulator(sdk: &Path, running: &[Running], size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
+fn sdk_emulator(sdk: &Path, running: &[Running]) -> Option<Item> {
     let dir = sdk.join("emulator");
     let local = emu_sdk::local::package(&dir)?;
     let loaded = emu_sdk::renderer::sdk_emulator_lib64(sdk).is_some();
@@ -926,7 +938,6 @@ fn sdk_emulator(sdk: &Path, running: &[Running], size: &dyn Fn(&Path) -> Option<
         id: emu_sdk::renderer::PACKAGE.into(),
         revision: local.revision.map(|r| r.to_string()),
         installed_by: Some(local.installed_by.as_str()),
-        bytes: size(&dir),
         in_use: Some(!users.is_empty()),
         in_use_by: users,
         managed: false,
@@ -941,7 +952,7 @@ fn sdk_emulator(sdk: &Path, running: &[Running], size: &dyn Fn(&Path) -> Option<
 /// `<sdk>/platform-tools` (adb). In use while an adb runs from it (a server or a client, found by
 /// the process table: [`sim_core::adb_server`]); `null` with a note when the host's processes can't
 /// be listed or an adb among them has no path to compare.
-fn platform_tools(sdk: &Path, scan: &Scan, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
+fn platform_tools(sdk: &Path, scan: &Scan) -> Option<Item> {
     let dir = sdk.join("platform-tools");
     let local = emu_sdk::local::package(&dir)?;
     let dir_text = dir.to_string_lossy();
@@ -965,7 +976,6 @@ fn platform_tools(sdk: &Path, scan: &Scan, size: &dyn Fn(&Path) -> Option<u64>) 
         revision: local.revision.map(|r| r.to_string()),
         installed_by: Some(local.installed_by.as_str()),
         channel: local.channel,
-        bytes: size(&dir),
         in_use,
         in_use_by: pids,
         managed: true,
@@ -978,7 +988,7 @@ fn platform_tools(sdk: &Path, scan: &Scan, size: &dyn Fn(&Path) -> Option<u64>) 
 }
 
 /// `<sdk>/.downloads`: cached manifests and partial archives (`*.part`).
-fn downloads(sdk: &Path, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
+fn downloads(sdk: &Path) -> Option<Item> {
     let dir = sdk.join(".downloads");
     let names: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     let mut partial: Vec<&String> = names.iter().filter(|n| n.ends_with(".part")).collect();
@@ -986,7 +996,6 @@ fn downloads(sdk: &Path, size: &dyn Fn(&Path) -> Option<u64>) -> Option<Item> {
     let mut item = Item {
         kind: "downloads",
         id: ".downloads".into(),
-        bytes: size(&dir),
         last_used_unix: mtime(&dir),
         in_use: Some(false),
         managed: true,
@@ -1068,8 +1077,55 @@ fn lock_held(path: &Path) -> bool {
     }
 }
 
+/// Which items an inventory measures: none (`sizes: false`), all (the default), or only some kinds
+/// (`storage` lists devices, images, goldens and caches, never an Xcode or the SDK's own packages).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sizes {
+    None,
+    All,
+    Kinds(&'static [&'static str]),
+}
+
+impl Sizes {
+    /// Whether items of `kind` get `bytes`.
+    pub fn of(self, kind: &str) -> bool {
+        match self {
+            Sizes::None => false,
+            Sizes::All => true,
+            Sizes::Kinds(k) => k.contains(&kind),
+        }
+    }
+
+    /// Whether anything is measured (the reply then carries `bytes`).
+    pub fn any(self) -> bool {
+        self != Sizes::None
+    }
+}
+
+impl From<bool> for Sizes {
+    fn from(sizes: bool) -> Sizes {
+        if sizes { Sizes::All } else { Sizes::None }
+    }
+}
+
+/// The allocated bytes under each of `paths` ([`allocated`]'s count), walked in parallel by
+/// [`crate::sizer`]; the caller of the call on this thread hears each one finish (`sizing`, done of
+/// total) and may cancel it, which is an error.
+pub(crate) fn measure(paths: &[PathBuf]) -> Result<Vec<u64>, String> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::progress::call_progress(&format!("measuring the disk use of {} items", paths.len()));
+    let mut told = |done: usize, total: usize, path: &Path| {
+        crate::progress::call_step("sizing", done as u64, total as u64, format!("measured {}", path.display()));
+    };
+    crate::sizer::sizes(paths, crate::sizer::workers(), &mut told, &crate::progress::call_canceled)
+        .ok_or_else(|| "canceled while measuring disk use".to_owned())
+}
+
 /// Allocated bytes under `path` (blocks, so a sparse file counts what it takes), symlinks counted
-/// as themselves and never followed. Hard links count once per name.
+/// as themselves and never followed. Hard links count once per name. One path, walked on this
+/// thread; [`measure`] walks many at once.
 pub(crate) fn allocated(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
     let own = sim_core::hostfs::allocated_bytes(&meta);
