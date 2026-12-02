@@ -493,6 +493,9 @@ impl State {
         // A paused device that stopped (here or elsewhere) has nothing to come back to.
         let devices = &self.devices;
         self.paused.retain(|p| p.screen.alive() && devices.iter().any(|d| d.udid == p.screen.udid && d.state == DeviceState::Booted));
+        // A stop that never reported back (its job couldn't be sent) leaves nothing to restore to.
+        let stopping = &self.stopping;
+        self.stopped_paused.retain(|p| stopping.contains(&p.screen.udid));
         if changed || self.connect_pending {
             self.connect();
         }
