@@ -831,8 +831,10 @@ pub fn scan(data: &Path, root: &str, container: &str, depth: usize) -> Vec<DbFil
             }
             let Ok(rel) = path.strip_prefix(data) else { continue };
             let wal = PathBuf::from(format!("{}-wal", path.display()));
+            // Named as the file methods name paths, `/` between parts on every host.
+            let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
             found.push(DbFile {
-                path: rel.to_string_lossy().into_owned(),
+                path: rel.join("/"),
                 container: container.to_owned(),
                 bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
                 wal_bytes: std::fs::symlink_metadata(&wal).ok().filter(|m| m.is_file()).map(|m| m.len()),

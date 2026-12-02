@@ -46,6 +46,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "import",
     "mem_leaks",
     "mem_heap",
+    // One `sqlite3` run may take up to 60 s, after a 5 s wait on the app's lock (and a snapshot's copies).
+    "db_tables",
+    "db_query",
+    "db_exec",
     // A window of up to 300 s (120 s for Android's trace), plus attaching, capturing or saving.
     "ui_updates",
     "stream_start",
