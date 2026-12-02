@@ -3386,6 +3386,28 @@ mod tests {
         assert!(win.find("tool-confirm-sheet").is_none() && win.state.actions.len() == 1, "{:?}", win.state.actions);
     }
 
+    /// #1541: a pop-out's confirmation covers the window, its sidebar included: drawn after the
+    /// sidebar, over a scrim that dims it.
+    #[test]
+    fn a_pop_outs_sheet_covers_and_dims_its_sidebar() {
+        let cmd_alt = |c| KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, alt: true, ..Mods::default() } };
+        let mut main = main_window(two_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        win.poll = None;
+        win.key(cmd_alt('n'));
+        win.frame(1.0 / 60.0);
+        let (x, y) = win.find("net-boot").expect("the Network pane's rebooting preset");
+        win.pointer_down(x, y);
+        win.pointer_up(x, y);
+        for _ in 0..30 {
+            win.frame(1.0 / 60.0);
+        }
+        let size = fit(win.state.device.as_ref().unwrap().screen_size());
+        let over = crate::view::sheet_pixels::check(&win, "pop-out", "tool-confirm-sheet", &["popout-sidebar"], size, 2.0);
+        assert!(over[0] > 0, "the sheet reaches over the sidebar, which it is drawn over");
+    }
+
     /// #662: a pop-out has a sidebar of its own, closed until its user opens it. Its keys, toggle
     /// and tabs pick its own device's panes there and leave the main window's pane alone (and the
     /// other way round); the device list and Resources stay the main window's. Its sidebar is
