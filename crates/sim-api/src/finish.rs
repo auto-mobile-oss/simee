@@ -350,6 +350,7 @@ mod tests {
     /// as the desktop does: a shut-down `pixel_9` AVD at a custom resolution is its row (peony),
     /// the same AVD running is the generic body its screen makes (no peony), and a running AVD
     /// whose config can't be read refuses.
+    #[cfg(unix)]
     #[test]
     fn the_session_picks_the_body_by_whether_the_device_runs() {
         let root = std::path::PathBuf::from("/tmp").join(format!("sa-finish-{}", std::process::id()));
