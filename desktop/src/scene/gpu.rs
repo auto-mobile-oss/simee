@@ -222,8 +222,18 @@ impl Job {
         }
         // Its own device's case color, not the focused device's.
         let body = crate::look::styled_for(s, &p.device, p.body.clone());
+        Job::for_scene(p, super::detail(s, &p.body), body)
+    }
+
+    /// A 3D pane's own job: its device's body under its own camera, meshed at `detail` (a
+    /// pop-out's panes all draw this way, #1459).
+    fn for_scene(
+        p: &crate::split_view::PaneScene,
+        detail: sim_core::body::Detail,
+        body: std::sync::Arc<sim_core::body::Body>,
+    ) -> Option<Job> {
         let raw = super::place(&p.body, p.size, p.turn)?;
-        let mesh = sim_core::body::cached_mesh_at(&p.body, super::detail(s, &p.body));
+        let mesh = sim_core::body::cached_mesh_at(&p.body, detail);
         let back = facing_back(&p.body, &raw);
         Some(Job {
             body,
@@ -528,6 +538,53 @@ impl Compositor<State> for Scene {
         let job = Job::from_state(&f.rt.state);
         let panes: Vec<(u32, Job)> =
             crate::split_view::scenes(&f.rt.state).iter().filter_map(|p| Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j))).collect();
+        // An environment lights the glass (#1378).
+        let env = super::environment::draw_of(&f.rt.state);
+        self.render_jobs(f, job, panes, env);
+    }
+
+    fn draws_own(&self) -> bool {
+        self.drew
+    }
+
+    fn release_gpu(&mut self) {
+        self.gpu = None;
+        self.panes.clear();
+        self.drew = false;
+    }
+}
+
+/// A pop-out's compositor (#1459): every 3D pane is a scene of its own; there is no window scene.
+impl Compositor<crate::popout::Window> for Scene {
+    fn render(&mut self, f: &mut Frame<'_, crate::popout::Window>) {
+        let panes: Vec<(u32, Job)> = crate::popout::scenes(&f.rt.state)
+            .iter()
+            .filter_map(|p| Job::for_scene(p, super::default_detail(&p.body), p.body.clone()).map(|j| (p.mark, j)))
+            .collect();
+        self.render_jobs(f, None, panes, None);
+    }
+
+    fn draws_own(&self) -> bool {
+        self.drew
+    }
+
+    fn release_gpu(&mut self) {
+        self.gpu = None;
+        self.panes.clear();
+        self.drew = false;
+    }
+}
+
+impl Scene {
+    /// Draws the window's scene (`job`, the stage's own 3D view) and each pane's (`panes`, by effect
+    /// mark) behind the UI, lit by `env` when an environment is on.
+    fn render_jobs<S: 'static>(
+        &mut self,
+        f: &mut Frame<'_, S>,
+        job: Option<Job>,
+        panes: Vec<(u32, Job)>,
+        env: Option<super::environment::Draw>,
+    ) {
         // A pane that left 3D lets go of its targets.
         self.panes.retain(|(mark, _)| panes.iter().any(|(m, _)| m == mark));
         if job.is_none() {
@@ -561,8 +618,7 @@ impl Compositor<State> for Scene {
         gpu.ready = false;
         let side = &mut self.panes;
         side.iter_mut().for_each(|(_, g)| g.ready = false);
-        // An environment lights the glass (#1378); its frame time is measured while it does.
-        let env = super::environment::draw_of(&f.rt.state);
+        // Its frame time is measured while an environment lights the glass.
         let began = env.is_some().then(super::environment::frame_begin);
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
             let (gpu, job) = match (site.mark == MARK, &job) {
@@ -583,16 +639,6 @@ impl Compositor<State> for Scene {
         if let Some(began) = began {
             super::environment::frame_end(began);
         }
-    }
-
-    fn draws_own(&self) -> bool {
-        self.drew
-    }
-
-    fn release_gpu(&mut self) {
-        self.gpu = None;
-        self.panes.clear();
-        self.drew = false;
     }
 }
 
