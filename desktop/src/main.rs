@@ -54,6 +54,7 @@ mod data;
 mod debug;
 mod device;
 mod device_menu;
+mod disk_use;
 mod hud;
 mod icons;
 #[cfg(target_os = "macos")]
@@ -2829,6 +2830,8 @@ static SCENES: &[Scene] = &[
     ("camera-sources-blocked", camera_tool::page_blocked_scene),
     ("tooling-running", tooling_pane::running_scene),
     ("tooling-confirm", tooling_pane::confirm_scene),
+    ("tooling-disk-items", disk_use::items_scene),
+    ("tooling-disk-confirm", disk_use::confirm_scene),
     ("recordings-delete", recordings::delete_scene),
     ("recordings-rename", recordings::rename_scene),
     ("pane-recordings-empty", recordings::empty_scene),
