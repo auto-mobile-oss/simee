@@ -1355,7 +1355,8 @@ open tab's devices, in the list's sort.
   fit, the tabs before it make room. A pick in More opens that tab in the strip.
 - **The host's panes** follow #1348's placement: Tooling is a page from the list's bottom group
   (beside Resources and API), shown in the stage's place, and the inspector holds the device's
-  panes only.
+  panes only. The Tooling page opens with Disk use: what devices, images and
+  runtimes take and the one-click cleanups, each previewed and confirmed ([storage.md](storage.md)).
 
 The grouping, order, filter and overflow are `sim_core::device_groups` with unit tests; the
 headless scenes `tabs-5`, `tabs-30`, `tabs-100`, `tabs-overflow`, `tabs-more`, `tabs-booted`,

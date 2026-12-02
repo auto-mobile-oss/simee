@@ -88,6 +88,23 @@ already removes it: devices through `delete`, stubs after a fresh check that the
 recordings through `recording_delete`, and images, runtimes, goldens and caches through
 `tooling_cleanup`, so its pins, lock file, Xcode pairings and tooling policy still apply.
 
+## On the desktop
+
+The Tooling page (the left pane's bottom group) opens with **Disk use**: the total and what of it
+is reclaimable, a bar of where the space goes by kind, and `storage`'s suggestions as buttons
+(`Remove 3 devices not used in 2 weeks (18.4 GB)…`). Below them, Show the items lists every item
+grouped by kind, sorted by size or by last use, each with its size, how long ago it was used or why
+it stays (running, kept, linked, used by a device), a check box when a reclaim may take it, and a
+Keep toggle (`storage_mark`).
+
+Nothing is removed from a press: a suggestion or Remove selected first runs `reclaim`'s dry run,
+and the confirmation sheet asks with its plan, naming what goes, what it frees and what is kept.
+Only its yes runs that plan, with its `plan_token` and `confirm: true`; if the selection changed in
+between, nothing runs and the new plan is asked about instead. The page reads `storage` after the
+SDK's and Xcode's reads, the slowest last, with its progress on the page's line and a Cancel. The
+grouping, sorting and wording are `sim_core::storage_page`; the headless scenes `pane-tooling`,
+`tooling-disk-items` and `tooling-disk-confirm` render it.
+
 ## Keep and tag
 
 ```bash
@@ -116,8 +133,6 @@ until it is fixed, rather than forgetting what was kept.
 
 ## Not yet
 
-- The desktop's Storage page (a bar of where the space goes, sortable groups, the suggestions as
-  buttons) isn't built; the desktop lists the methods as tools.
 - `clone` and `import` don't take `created_by` yet; tag their devices with `storage-mark`.
 - Sizes don't subtract blocks APFS clones share.
 - Emulator snapshots inside an AVD count as part of that device; they aren't listed apart.
