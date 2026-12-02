@@ -304,7 +304,7 @@ impl<R: Read> Frames<R> {
                     let path = read_exactly(&mut self.reader, path_len as usize)?;
                     // A ring that can't be opened leaves none: its frames are skipped, and the
                     // server is asked to send frames on the socket if there's a way to ask.
-                    self.ring = String::from_utf8(path).ok().and_then(|p| Ring::open(Path::new(&p)).ok());
+                    self.ring = String::from_utf8(path).ok().and_then(|p| Ring::open(&p).ok());
                     if self.ring.is_none()
                         && let Some(w) = self.fallback.as_mut()
                     {
@@ -337,19 +337,47 @@ impl<R: Read> Frames<R> {
     }
 }
 
-/// A shared frame ring, open for reading.
+/// A shared frame ring, open for reading: a file read with `pread`, or a POSIX shared memory
+/// object (announced as `/simee-<pid>-<n>`) mapped read-only, which macOS can't `pread`.
 struct Ring {
-    file: File,
+    source: Source,
     layout: ring::Layout,
 }
 
+enum Source {
+    File(File),
+    #[cfg(unix)]
+    Shm(emu_hvf::SharedView),
+}
+
 impl Ring {
-    fn open(path: &Path) -> std::io::Result<Ring> {
-        let file = File::open(path)?;
+    fn open(name: &str) -> std::io::Result<Ring> {
         let mut head = [0u8; ring::FILE_HEADER_LEN];
-        file.read_exact_at(&mut head, 0)?;
+        let source = if ring::parse_shm_name(name).is_some() {
+            #[cfg(unix)]
+            {
+                let view = emu_hvf::SharedView::new(&emu_hvf::shm::open_read(name)?)?;
+                if view.len() < ring::FILE_HEADER_LEN {
+                    return Err(std::io::Error::other("short ring header"));
+                }
+                view.read_at(0, &mut head);
+                Source::Shm(view)
+            }
+            #[cfg(not(unix))]
+            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "shared memory rings need a unix host"));
+        } else {
+            let file = File::open(name)?;
+            file.read_exact_at(&mut head, 0)?;
+            Source::File(file)
+        };
         let layout = ring::Layout::decode(&head).map_err(std::io::Error::other)?;
-        Ok(Ring { file, layout })
+        #[cfg(unix)]
+        if let Source::Shm(view) = &source
+            && (view.len() as u64) < layout.file_len()
+        {
+            return Err(std::io::Error::other("frame ring shorter than its layout"));
+        }
+        Ok(Ring { source, layout })
     }
 
     /// Reads slot `slot`'s pixels into `buf`: `true` if it still held the frame `header`
@@ -360,7 +388,7 @@ impl Ring {
         }
         let at = self.layout.slot_header_offset(slot);
         let mut raw = [0u8; ring::SLOT_HEADER_LEN];
-        self.file.read_exact_at(&mut raw, at)?;
+        self.read_at(&mut raw, at)?;
         let before = ring::Slot::decode(&raw).unwrap_or_default();
         if before.len != header.len || !before.read_is_whole(before.seq, header.frame) {
             return Ok(false);
@@ -368,13 +396,35 @@ impl Ring {
         // The seqlock reader's barriers: the pixels are read after the header, and the second
         // read of the sequence number after the pixels (the syscalls order them in practice).
         std::sync::atomic::fence(Ordering::Acquire);
-        let mut f = &self.file;
-        f.seek(SeekFrom::Start(self.layout.slot_data_offset(slot)))?;
-        read_exactly_into(&mut f, header.len as usize, buf)?;
+        let data = self.layout.slot_data_offset(slot);
+        match &self.source {
+            Source::File(file) => {
+                let mut f = file;
+                f.seek(SeekFrom::Start(data))?;
+                read_exactly_into(&mut f, header.len as usize, buf)?;
+            }
+            #[cfg(unix)]
+            Source::Shm(view) => {
+                // Zeroed only when the size changes: a steady stream overwrites in place.
+                buf.resize(header.len as usize, 0);
+                view.read_at(data as usize, buf);
+            }
+        }
         std::sync::atomic::fence(Ordering::Acquire);
         let mut seq = [0u8; 8];
-        self.file.read_exact_at(&mut seq, at)?;
+        self.read_at(&mut seq, at)?;
         Ok(before.read_is_whole(u64::from_le_bytes(seq), header.frame))
+    }
+
+    fn read_at(&self, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+        match &self.source {
+            Source::File(file) => file.read_exact_at(buf, at),
+            #[cfg(unix)]
+            Source::Shm(view) => {
+                view.read_at(at as usize, buf);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -473,6 +523,38 @@ mod tests {
         let mut frames = Frames::new(std::io::Cursor::new(input)).on_rotation(move |r| s.lock().expect("lock").push(r));
         let (h, _) = frames.next_frame().expect("frame");
         assert_eq!((h.frame, frames.rotation, seen.lock().expect("lock").clone()), (7, Rotation::Deg180, vec![Rotation::Deg180]));
+    }
+
+    /// #1652: a ring announced as `/simee-<pid>-<n>` is shared memory, mapped read-only (macOS
+    /// can't `pread` it); a torn or rewritten slot is still caught by its sequence number.
+    #[cfg(unix)]
+    #[test]
+    fn reads_a_shared_memory_ring() {
+        let name = ring::shm_name(2_147_483_000, std::process::id().into()).expect("name");
+        let file = emu_hvf::shm::create(&name).expect("object");
+        let layout = ring::Layout::new(3, 8);
+        let mut map = emu_hvf::SharedMap::new(&file, layout.file_len() as usize).expect("map");
+        map.as_mut_slice()[..ring::FILE_HEADER_LEN].copy_from_slice(&layout.encode());
+        let slot = ring::Slot { seq: 2, frame: 9, width: 2, height: 1, device_width: 4, device_height: 2, len: 8 };
+        let at = layout.slot_header_offset(1) as usize;
+        map.as_mut_slice()[at..at + ring::SLOT_HEADER_LEN].copy_from_slice(&slot.encode());
+        let data = layout.slot_data_offset(1) as usize;
+        map.as_mut_slice()[data..data + 8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+
+        let opened = Ring::open(&name);
+        emu_hvf::shm::unlink(&name).expect("unlink");
+        let reader = opened.expect("open");
+        let header = FrameHeader::new(2, 1, 4, 2, 9).expect("size");
+        let mut buf = Vec::new();
+        assert!(reader.read_into(1, &header, &mut buf).expect("read"));
+        assert_eq!(buf, [1, 2, 3, 4, 5, 6, 7, 8]);
+        // The slot is being rewritten: not whole.
+        map.store_u64(at, 3);
+        assert!(!reader.read_into(1, &header, &mut buf).expect("read"));
+        assert!(reader.read_into(3, &header, &mut buf).is_err(), "slot out of range");
+        // A name that isn't there, or a file path that isn't, can't be opened.
+        assert!(Ring::open(&name).is_err());
+        assert!(Ring::open("/nonexistent/frames.ring").is_err());
     }
 
     /// Writes a ring file the way the server does, with plain file writes.

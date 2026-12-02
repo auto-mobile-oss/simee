@@ -34,7 +34,7 @@ for both is to match the stock tools exactly and then exceed them.
 - Android: measure before optimizing. `emu -verbose` prints per-vCPU exit counts; `sample <pid> 5`
   shows host time per thread. Record results that change a design decision in docs/android.md.
 - Android: never modify the stock emulator's files in an AVD directory; simee state lives in
-  `<avd>/simee/` (console.log, emu.log, display.sock, `frames-<pid>-<n>.ring` frame rings).
+  `<avd>/simee/` (console.log, emu.log, display.sock, `frames-<pid>-<n>.shm` marks of the `/simee-<pid>-<n>` shared memory frame rings, or `frames-<pid>-<n>.ring` frame ring files where there is no shared memory).
 - Android: one emulator process per device (Hypervisor.framework allows one VM per process). Start
   guests with a recorded PID and stop them with `kill -INT <pid>`, `adb -s emulator-<port> emu kill`
   or `simee shutdown <avd>`; don't kill by name (other emulators may be running).
@@ -233,7 +233,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   `compose_trace.rs` (a window of a running Compose app's trace sections: the app's tracers
   started and stopped by broadcast, `perfetto` over `adb exec-out`), `clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
 - `crates/emu-hvf` — `Vm` (GIC, RAM mapping, SPIs), `Vcpu` (run/regs/vtimer), `GuestRam`,
-  `SharedMap` (a file mapped shared: the display server's frame ring). `GuestRam`, `SharedMap` and
+  `SharedMap` (a file or shared memory object mapped shared: the display server's frame ring), `SharedView` (a client's read-only mapping of one) and `shm` (`shm_open` through rustix). `GuestRam`, `SharedMap` and
   `host` (thread QoS, process liveness) build on any unix host; the hypervisor (`hv.rs`) is Apple silicon only.
 - `crates/emu-kvm` — Linux KVM on `kvm-ioctls`: `open` (checks `/dev/kvm` and says how to get
   access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its

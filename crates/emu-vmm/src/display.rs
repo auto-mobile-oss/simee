@@ -316,6 +316,13 @@ impl FrameStore {
         }
     }
 
+    /// The latest frame's whole size, ignoring any view: the most any view of it (a fold's
+    /// posture, a turned screen) can hold, so a ring made for it never needs resizing.
+    pub fn full_size(&self) -> (u32, u32) {
+        let (w, h, _) = self.full_geometry();
+        (w, h)
+    }
+
     fn full_geometry(&self) -> (u32, u32, u64) {
         let s = lock(&self.inner);
         (s.width, s.height, s.frames)

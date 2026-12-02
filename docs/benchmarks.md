@@ -1501,6 +1501,12 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- The frame ring in shared memory (#1652) and sized once for the screen (#1653), on a Mac: disk
+  writes while swiping (`fs_usage -f filesys` or `iostat` on emu, file ring against `/simee-*`),
+  frame-interval p99 while swiping, and the time to the first frame after a rotation, median of 5,
+  before and after. Linux tests cover naming, cleanup, fallback and that a turn makes no new ring;
+  no timing was taken.
+
 - `simee storage` on a Mac with dozens of simulators and AVDs and a few runtimes and Xcodes (#1546):
   wall time before and after the parallel size walk, cold and warm, under the quiet-host protocol.
   The issue's report was 18.1 s for about 84 items on a loaded host (load about 5), not a gated run.

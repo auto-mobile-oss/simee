@@ -135,9 +135,9 @@ numbers against stock on the same host ([benchmarks](benchmarks.md#not-yet-measu
 | `scripts/` | Cargo runner that signs with the hypervisor entitlement, SDK overlay (`make shim`), AutoMobile harness (`make harness-android DEVICE=emulator-5554`) |
 
 simee's state for an AVD lives in `<avd>/simee/` (disks, `console.log`, `emu.log`,
-`display.sock`, `frames-<pid>-<n>.ring`, `thumbnail.png`); the stock emulator's files beside it
+`display.sock`, `thumbnail.png`; a frame ring is POSIX shared memory `/simee-<pid>-<n>` with an empty `frames-<pid>-<n>.shm` beside it to find it by after a crash, or a `frames-<pid>-<n>.ring` file where the host has no shared memory); the stock emulator's files beside it
 are never touched. Logs and frames can show what is on the device's screen, so the directory is
-the user's alone (0700) and the logs, rings and thumbnail are 0600 (#1553). Whatever makes the
+the user's alone (0700) and the logs, ring files, marks and thumbnail are 0600 (#1553). Whatever makes the
 directory first (emu, its launcher, a clone, the `thumbnail` method) goes through
 `emu_avd::private`, which also tightens a wider directory left from before when it is the
 user's own (another user's, or a link, is left as it is). Windows has no modes: there the
@@ -1251,8 +1251,12 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   memory. A new ring is written out in full when it's made (so a full disk is an error rather than a
   `SIGBUS`), which costs its first frames 20–60 ms here, once per ring. Frames scale on one thread below 16 MiB of input and in up to 4
   bands above: two threads were slower than one on this VM (likely SMT siblings), four faster.
-  Rings live in `<avd>/simee/`, a disk-backed file on macOS whose dirty pages the system writes
-  back periodically (benchmark rigs on Linux use `/dev/shm`). With a GL backend the direct Vulkan
+  A ring is POSIX shared memory (`/simee-<pid>-<n>`, #1652), so its dirty pages have no file to
+  be written back to; where `shm_open` fails it is a file in `<avd>/simee/` as before. It is made
+  once for the screen's whole size (width × height, which every turn and every fold posture of
+  it fits within), so a rotation or fold reuses it instead of paying the write-out (#1653); only a
+  screen that grows past it gets a new ring. The macOS disk-write and first-frame-after-rotation
+  measurements are still owed (`docs/benchmarks.md`, "Not yet measured"). With a GL backend the direct Vulkan
   readback is checked against the GL one on its first 3 frames and turned off if they differ
   (`EMU_READBACK=gl` turns it off outright); a Vulkan-only renderer has only the direct one.
 - **Vulkan-only renderer.** With a GL backend, gfxstream gives every color buffer a GL texture
@@ -1647,7 +1651,7 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
     nothing, so neither works for a device someone has to see. Not yet measured: what fills the
     140 MB of Metal memory emu has beyond stock (color buffers, the display server's readback,
     MoltenVK's heaps).
-  - Not in the process: the frame ring (`<avd>/simee/frames-*.ring`) is mapped only while a
+  - Not in the process: the frame ring (shared memory `/simee-<pid>-<n>`, or `<avd>/simee/frames-*.ring`) is mapped only while a
     client asks for it (none did in these runs). Disks are read and written with `preadv` and
     `pwritev`, so their cache is the host's file cache, not emu's footprint.
   - `-balloon` at idle: 2183 MB in total before the driver loaded (guest RAM 1875 MB, on a

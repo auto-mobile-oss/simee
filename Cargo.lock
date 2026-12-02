@@ -2295,6 +2295,7 @@ dependencies = [
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
+ "simee-emu-hvf",
  "simee-host",
  "simee-winpipe",
 ]
