@@ -1539,6 +1539,8 @@ canvas that a hover or a cursor move doesn't rebuild. The recording's cursor liv
 recording (`timeline::Open`) until the player (#1054) holds it in its session. Scenes: `timeline`,
 `timeline-light`.
 
+![The timeline scene](design/timeline/timeline.png)
+
 Not yet: filmstrip thumbnails (the player supplies them), and the Logs, Network and Events panes
 following the cursor (#1056).
 
