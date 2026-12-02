@@ -1401,4 +1401,66 @@ mod tests {
             let _ = open(&b, "fuzz");
         }
     }
+
+    #[test]
+    fn mutated_files_never_panic() {
+        // Whole files, fragmented or not, with edit lists and B-frame offsets, and every
+        // checked-in clip: bytes flipped, 32-bit fields and 64-bit fields set to extremes
+        // (box sizes, counts, offsets, times) and the file cut short. Each opens or fails; what opens reads every frame.
+        let mut x = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut seeds = Vec::new();
+        for f in [Fragments::new(0, 2), Fragments::new(2, 3), Fragments { tfdt: false, defaults: true, ..Fragments::new(1, 2) }] {
+            let mut b = Build::new(b"raw ", 64, 48, frames(7));
+            b.sync = Some(vec![1, 4]);
+            b.composition = Some(vec![100, 300, 0, 100, 0, 200, 0]);
+            b.edits = Some(vec![Edit::new(500, 100)]);
+            b.fragments = Some(f);
+            seeds.push(b.bytes());
+        }
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        for entry in std::fs::read_dir(&fixtures).unwrap_or_else(|e| panic!("{e}")) {
+            let path = entry.unwrap_or_else(|e| panic!("{e}")).path();
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("mp4" | "mov")) {
+                seeds.push(std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+            }
+        }
+        let clip = super::build::Clip(std::env::temp_dir().join(format!("simee-mutated-{}.mp4", std::process::id())));
+        for seed in &seeds {
+            for _ in 0..500 {
+                let mut bytes = seed.clone();
+                for _ in 0..=next() % 4 {
+                    let at = (next() % bytes.len() as u64) as usize;
+                    match next() % 5 {
+                        0 => bytes[at] ^= 1 << (next() % 8),
+                        4 => {
+                            let value = [u64::MAX, i64::MAX as u64, 1 << 63, 1 << 32][(next() % 4) as usize];
+                            let end = (at + 8).min(bytes.len());
+                            bytes[at..end].copy_from_slice(&value.to_be_bytes()[..end - at]);
+                        }
+                        1 => {
+                            let value = [0u32, 1, 0x7FFF_FFFF, 0x8000_0000, u32::MAX, next() as u32][(next() % 6) as usize];
+                            let end = (at + 4).min(bytes.len());
+                            bytes[at..end].copy_from_slice(&value.to_be_bytes()[..end - at]);
+                        }
+                        2 => bytes.truncate(at.max(1)),
+                        _ => bytes[at] = next() as u8,
+                    }
+                }
+                std::fs::write(&clip.0, &bytes).unwrap_or_else(|e| panic!("{e}"));
+                if let Ok(m) = Movie::open(&clip.0) {
+                    for (i, f) in m.track.frames.iter().enumerate() {
+                        let _ = m.read(i);
+                        let _ = m.track.time(f.pts);
+                    }
+                    let _ = m.track.units(Duration::from_secs(u64::MAX));
+                }
+            }
+        }
+    }
 }

@@ -295,7 +295,10 @@ file, its movie fragments; `src/movie.rs` decodes the frames:
   whose boxes don't parse is skipped for the next video track; a time table longer than the
   frame table is cut to it. A file is refused if a frame lies past its end (a truncated
   download), has more than 2 million frames, or a `moov` over 256 MiB. Every table count is
-  checked against its box before anything is allocated.
+  checked against its box before anything is allocated, and times, offsets and edit lists use
+  checked arithmetic: a value that would overflow refuses the file. Tests open mutated files
+  (flipped bytes, 32- and 64-bit fields set to extremes, cut short), fragmented or not, and
+  every test clip, and read what opens, without a panic.
 - Test clips (`crates/sim-camera/fixtures/`, their generation commands in its README):
   `clip-64x48.mp4` is OpenH264's own encoding of eight frames (`cargo test -p simee-camera
   --features openh264 write_the_h264_fixture -- --ignored` writes it again), and
