@@ -1451,8 +1451,8 @@ fn title_fit<S: Host>(s: &S, p: &Pane) -> split::TitleFit {
 
 /// A pane's title: its device's name (a press focuses it, a drag moves it), its platform, its 2D/3D
 /// toggle, the split buttons, its menu and Close. A narrow pane's name truncates and the items
-/// between it and the menu go into the menu ([`split::title_fit`]); Close stays down to
-/// [`split::TITLE_CLOSE_MIN`].
+/// between it and the menu go into the menu ([`split::title_fit`]), then Close (the menu has it);
+/// the menu's button stays down to [`split::TITLE_BUTTON_MIN`].
 fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
     let id = p.id;
     let sv = s.sv();
@@ -1556,6 +1556,11 @@ pub fn pane_frame<S: Host>(s: &S, p: &Pane, content: El, t: Theme) -> El {
             let rects = &mut s.sv_mut().rects;
             rects.retain(|(p, _)| *p != id);
             rects.push((id, r));
+            // A pane narrowed past its menu's button (#1545) closes the menu it anchored.
+            let sv = s.sv();
+            if sv.menu == Some(id) && sv.tree.pane(id).cloned().is_some_and(|p| !title_fit(s, &p).menu) {
+                s.sv_mut().menu = None;
+            }
         })
         .child(title(s, p, t))
         .child(col().w_full().grow(1.0).min_h(0.0).px(8.0).pb(8.0).child(content))
@@ -2199,11 +2204,11 @@ mod tests {
             .into_iter()
             .filter_map(|k| element(rt, &format!("pane-{k}-{id}")).map(|e| (k, e.rect)))
             .collect();
-            if bar[2] >= split::TITLE_CLOSE_MIN + 1.0 {
-                assert!(items.iter().any(|(i, _)| i == "close"), "{at}: pane {id} keeps Close: {items:?}");
+            if bar[2] >= split::TITLE_BUTTON_MIN + 1.0 {
+                assert!(items.iter().any(|(i, _)| i == "more"), "{at}: pane {id} keeps its menu: {items:?}");
             }
             if bar[2] >= 56.0 {
-                assert!(items.iter().any(|(i, _)| i == "more"), "{at}: pane {id} keeps its menu: {items:?}");
+                assert!(items.iter().any(|(i, _)| i == "close"), "{at}: pane {id} keeps Close: {items:?}");
             }
             for (k, r) in &items {
                 assert!(
@@ -2248,23 +2253,56 @@ mod tests {
             titles_fit(&rt, &format!("pane 3 at {ratio} of its split"));
             rt
         };
-        // Too narrow for its menu's button: Close stays, and closes it.
+        // Too narrow for its menu's button and Close: the menu stays, with Move to Pane and
+        // Window, the 3D toggle and Close in it.
         let mut rt = squeezed(0.25);
         let w = element(&rt, "pane-title-3").unwrap().rect[2];
-        assert!((split::TITLE_CLOSE_MIN..56.0).contains(&w), "pane 3 is squeezed: {w}");
-        assert!(element(&rt, "pane-more-3").is_none());
-        press(&mut rt, "pane-close-3");
+        assert!((split::TITLE_BUTTON_MIN..56.0).contains(&w), "pane 3 is squeezed: {w}");
+        assert!(element(&rt, "pane-close-3").is_none());
+        press(&mut rt, "pane-more-3");
+        for k in ["pane-menu-3d", "pane-menu-close"] {
+            assert!(element(&rt, k).is_some(), "the squeezed pane's menu has {k}");
+        }
+        press(&mut rt, "pane-menu-close");
         assert_eq!(rt.state.split.tree.len(), 3, "a squeezed pane closes");
-        // The smallest share a split gives (a hand-edited file): narrower than Close, its title
+        // The smallest share a split gives (a hand-edited file): narrower than a button, its title
         // still focuses it and ⌘⌥W closes it.
         let mut rt = squeezed(split::MIN_RATIO);
         let w = element(&rt, "pane-title-3").unwrap().rect[2];
-        assert!(w < split::TITLE_CLOSE_MIN, "pane 3 is narrower than Close: {w}");
-        assert!(element(&rt, "pane-close-3").is_none(), "nothing runs out of it");
+        assert!(w < split::TITLE_BUTTON_MIN, "pane 3 is narrower than a button: {w}");
+        assert!(element(&rt, "pane-more-3").is_none(), "nothing runs out of it");
         press(&mut rt, "pane-title-3");
         assert_eq!(rt.state.split.tree.focus, 3, "a press on its title focuses it");
         key(&mut rt, Key::Command('w'), false, true);
         assert_eq!(rt.state.split.tree.len(), 3, "⌘⌥W closes it");
+    }
+
+    /// A pane narrowed past its menu's button while the menu is open: the menu closes rather than
+    /// float with no anchor, while a menu whose pane keeps its button stays open.
+    #[test]
+    fn a_menu_closes_when_its_pane_narrows_past_the_button() {
+        // Pane 3 at the smallest share its split gives: wide enough for its button in a wide
+        // window, narrower than it at 1000 pt.
+        fn squeezed(s: &mut State) {
+            split_narrow_scene(s);
+            s.split.tree.split_at("11").unwrap().ratio = split::MIN_RATIO;
+        }
+        let narrow = |rt: &mut Runtime<State>| {
+            rt.set_viewport((1000.0, 900.0), 2.0);
+            settle(rt);
+        };
+        let mut rt = runtime_at(squeezed, (3000.0, 900.0));
+        press(&mut rt, "pane-more-3");
+        assert_eq!(rt.state.split.menu, Some(3));
+        narrow(&mut rt);
+        assert!(element(&rt, "pane-more-3").is_none(), "pane 3 is narrower than its menu's button");
+        assert_eq!(rt.state.split.menu, None, "its menu closed");
+        assert!(element(&rt, "pane-menu").is_none());
+        let mut rt = runtime_at(squeezed, (3000.0, 900.0));
+        press(&mut rt, "pane-more-2");
+        narrow(&mut rt);
+        assert_eq!(rt.state.split.menu, Some(2), "pane 2 keeps its button, so its menu stays");
+        assert!(element(&rt, "pane-menu").is_some());
     }
 
     #[test]

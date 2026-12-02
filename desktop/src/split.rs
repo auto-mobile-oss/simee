@@ -254,9 +254,9 @@ pub fn zone_rect([x, y, w, h]: [f32; 4], zone: Zone) -> [f32; 4] {
 
 /// What a pane's title bar has room for (#1545). The name always truncates; the rest goes into the
 /// pane menu (which has every one of them) as the pane narrows, in [`TitleFit::DROP`]'s order, so
-/// nothing runs past the pane's edge or over the name. Only a pane too narrow for the menu's button
-/// and Close side by side gives up the menu's button, and only one narrower than Close
-/// ([`TITLE_CLOSE_MIN`]) gives up Close: its title still focuses it, and ⌘⌥W closes it.
+/// nothing runs past the pane's edge or over the name. Close goes last but one, since the menu has
+/// it too, and the menu's button last of all: only a title narrower than that button
+/// ([`TITLE_BUTTON_MIN`]) has no button, and its title still focuses it and ⌘⌥W closes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TitleFit {
     /// The device's platform (`iPadOS`).
@@ -281,8 +281,8 @@ pub const TITLE_PAD_TIGHT: (f32, f32) = (6.0, 2.0);
 pub const TITLE_GAP_TIGHT: f32 = 0.0;
 /// A title button: a 13 pt icon in 5 pt of padding each side.
 pub const TITLE_BUTTON_W: f32 = 23.0;
-/// The narrowest title Close is drawn in: the button in tight padding.
-pub const TITLE_CLOSE_MIN: f32 = TITLE_PAD_TIGHT.0 + TITLE_BUTTON_W + TITLE_PAD_TIGHT.1;
+/// The narrowest title a button is drawn in (the menu's, the last to go): one in tight padding.
+pub const TITLE_BUTTON_MIN: f32 = TITLE_PAD_TIGHT.0 + TITLE_BUTTON_W + TITLE_PAD_TIGHT.1;
 /// The name's share of a narrow title: below this the buttons go first, then the name truncates.
 pub const TITLE_NAME_MIN: f32 = 48.0;
 /// Points per character of the platform badge (12 pt mono) and of the environment's label (12 pt
@@ -303,7 +303,7 @@ impl TitleFit {
 
     /// The order a narrowing title gives items up in: the longest and least needed first; the
     /// actions before the platform, which says what the truncated name may not; then the room
-    /// around the name, the menu's button, and last Close.
+    /// around the name, Close (the menu has it), and last the menu's button, the way to everything.
     pub const DROP: [fn(&mut TitleFit); 8] = [
         |f| f.env = false,
         |f| f.split_down = false,
@@ -311,8 +311,8 @@ impl TitleFit {
         |f| f.view3d = false,
         |f| f.badge = false,
         |f| f.tight = true,
-        |f| f.menu = false,
         |f| f.close = false,
+        |f| f.menu = false,
     ];
 
     /// Whether anything went into the pane menu.
@@ -344,7 +344,7 @@ impl TitleFit {
 pub fn title_fit(width: Option<f32>, badge: Option<usize>, env: Option<usize>) -> TitleFit {
     let mut fit = TitleFit::ALL;
     let Some(width) = width else { return fit };
-    if width < TITLE_CLOSE_MIN {
+    if width < TITLE_BUTTON_MIN {
         return TitleFit::BARE;
     }
     for drop in TitleFit::DROP {
@@ -1164,11 +1164,11 @@ mod tests {
         assert_eq!(tiny, TitleFit { menu: true, close: true, tight: false, ..TitleFit::BARE });
         // Narrower than the menu's button and Close with room for a name: tight padding...
         assert_eq!(at(60.0), TitleFit { menu: true, close: true, ..TitleFit::BARE });
-        // ...narrower than both buttons, Close alone...
-        assert_eq!(at(40.0), TitleFit { close: true, ..TitleFit::BARE });
-        assert_eq!(at(TITLE_CLOSE_MIN), TitleFit { close: true, ..TitleFit::BARE });
-        // ...and narrower than Close, the name alone.
-        assert_eq!(at(TITLE_CLOSE_MIN - 1.0), TitleFit::BARE);
+        // ...narrower than both buttons, the menu's alone (it has Close)...
+        assert_eq!(at(40.0), TitleFit { menu: true, ..TitleFit::BARE });
+        assert_eq!(at(TITLE_BUTTON_MIN), TitleFit { menu: true, ..TitleFit::BARE });
+        // ...and narrower than that, the name alone.
+        assert_eq!(at(TITLE_BUTTON_MIN - 1.0), TitleFit::BARE);
     }
 
     #[test]
@@ -1178,7 +1178,8 @@ mod tests {
             for (badge, env) in [(Some(6), Some(9)), (Some(12), None), (None, None), (Some(4), Some(30))] {
                 let fit = title_fit(Some(w), badge, env);
                 assert!(fit.width(badge, env) <= w.max(TitleFit::BARE.width(badge, env)), "{w} pt: {fit:?}");
-                assert_eq!(fit.close, w >= TITLE_CLOSE_MIN, "{w} pt: Close from {TITLE_CLOSE_MIN} pt");
+                assert_eq!(fit.menu, w >= TITLE_BUTTON_MIN, "{w} pt: the menu's button from {TITLE_BUTTON_MIN} pt");
+                assert!(!fit.close || fit.menu, "{w} pt: Close only beside the menu's button");
             }
             // Narrower never shows more.
             let fit = title_fit(Some(w), Some(6), Some(9));

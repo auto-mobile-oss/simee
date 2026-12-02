@@ -4572,6 +4572,55 @@ mod tests {
         }
     }
 
+    /// A pop-out's narrow panes collapse their titles as the main window's do (#1545): every item
+    /// stays inside its title, what doesn't fit goes into the pane menu, and that menu says the
+    /// pane's name in full.
+    #[test]
+    fn a_pop_outs_narrow_pane_collapses_its_title_into_the_menu() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        // Each ⌘D halves the focused pane: 1100 pt becomes a half, a quarter and two eighths.
+        for _ in 0..3 {
+            win.key(KeyEvent { key: Key::Command('d'), mods: Mods { cmd: true, ..Mods::default() } });
+            both(&mut main, &mut win);
+        }
+        assert_eq!(win.state.split.tree.len(), 4);
+        // Long enough for the buttons a title gave up to finish leaving.
+        for _ in 0..30 {
+            win.frame(1.0 / 60.0);
+        }
+        let rect = |win: &Runtime<Window>, key: &str| {
+            win.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).map(|e| e.rect)
+        };
+        let items = ["name", "badge", "env", "3d", "split-right", "split-down", "more", "close"];
+        for p in win.state.split.tree.panes() {
+            let id = p.id;
+            let bar = rect(&win, &format!("pane-title-{id}")).unwrap_or_else(|| panic!("pane {id}'s title"));
+            let shown: Vec<(&str, [f32; 4])> =
+                items.iter().filter_map(|k| rect(&win, &format!("pane-{k}-{id}")).map(|r| (*k, r))).collect();
+            assert!(shown.iter().any(|(k, _)| *k == "more"), "pane {id} keeps its menu: {shown:?}");
+            for (k, r) in &shown {
+                assert!(r[0] >= bar[0] - 0.5 && r[0] + r[2] <= bar[0] + bar[2] + 0.5, "pane {id}'s {k} {r:?} is inside {bar:?}");
+            }
+            for (i, (a, ra)) in shown.iter().enumerate() {
+                for (b, rb) in &shown[i + 1..] {
+                    assert!(ra[0] + ra[2] <= rb[0] + 0.5, "pane {id}'s {a} {ra:?} runs into its {b} {rb:?}");
+                }
+            }
+        }
+        let widths: Vec<(u32, f32)> =
+            win.state.split.tree.panes().iter().map(|p| (p.id, rect(&win, &format!("pane-title-{}", p.id)).unwrap()[2])).collect();
+        let &(wide, _) = widths.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        let &(narrow, w) = widths.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        assert!(rect(&win, &format!("pane-split-down-{wide}")).is_some(), "the wide pane keeps everything: {widths:?}");
+        assert!(rect(&win, &format!("pane-split-down-{narrow}")).is_none(), "the {w} pt pane collapses: {widths:?}");
+        press_in(&mut win, &format!("pane-more-{narrow}"));
+        for k in ["pane-menu-about", "pane-menu-split-down", "pane-menu-close"] {
+            assert!(win.find(k).is_some(), "the narrow pane's menu has {k}");
+        }
+    }
+
     /// A drag let go outside its window lands by desktop point: on another window's pane (at its
     /// zone), or outside every window, which opens a new one; a device row dragged from the main
     /// window's list moves the device whole.

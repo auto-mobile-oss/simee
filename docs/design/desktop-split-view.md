@@ -44,9 +44,13 @@ another pane. It serializes as it is; `Tree::repair` makes a hand-edited file dr
   an ellipsis, and what doesn't fit goes into the pane menu, which has all of it: first the
   environment label, then Split Below, Split Right, the 2D/3D toggle and the platform badge
   (`split::title_fit`, from the pane's width as last laid out and the labels' lengths). The menu
-  then opens with the pane's full name, platform and environment. Close stays down to 31 pt
-  (`split::TITLE_CLOSE_MIN`); the menu's button goes just before it. A pane narrower than that
-  still focuses on a press of its title, and ⌘⌥W closes it. It collapses as the window's toolbar
+  then opens with the pane's full name, platform and environment. Below about 54 pt Close goes
+  too (the menu has it), and the menu's button stays down to 31 pt (`split::TITLE_BUTTON_MIN`), so
+  Move to Pane, Move to Window and the 2D/3D toggle keep a path while any button fits. A pane
+  narrower than that (only a hand-edited split at `MIN_RATIO` in a small window gets there) has no
+  menu: its title still focuses it and takes a drag (to move it to another pane or window), ⌘⌥W
+  closes it, and ⌘⌥⇧ plus an arrow swaps it; the 2D/3D toggle waits until it is wider. An open
+  menu whose pane narrows past the button closes. It collapses as the window's toolbar
   does (`Toolbar::of`), and pop-outs' panes share it through `split_view::Host`.
 
 ## Pop-outs (#1459)
