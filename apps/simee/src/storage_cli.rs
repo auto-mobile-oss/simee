@@ -1,0 +1,482 @@
+//! `simee storage`, `simee reclaim` and `simee storage-mark` (#1495): the `storage`, `reclaim` and
+//! `storage_mark` methods (docs/api.md, docs/storage.md). `storage` is a table, largest first, with
+//! totals by kind and suggestions; `reclaim` plans by default, and with `--run` (or a plan's
+//! `--plan-token`) asks once and deletes what the plan selected.
+
+use std::io::Write;
+
+use anyhow::Result;
+use serde_json::{Value, json};
+use sim_core::storage::{human_bytes, parse_days};
+
+use crate::tooling_cli::Ask;
+
+/// `simee storage`'s arguments.
+#[derive(clap::Args)]
+pub struct StorageArgs {
+    /// Only this platform's items: android or ios.
+    #[arg(long)]
+    pub platform: Option<String>,
+    /// Only these kinds (repeat): device, image, runtime, snapshot, recording, cache.
+    #[arg(long = "kind")]
+    pub kinds: Vec<String>,
+    /// Show at most this many rows (the totals still count everything).
+    #[arg(long)]
+    pub limit: Option<usize>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee reclaim`'s arguments.
+#[derive(clap::Args)]
+pub struct ReclaimArgs {
+    /// Ids or paths of items `simee storage` lists; with no rule, exactly these.
+    pub items: Vec<String>,
+    /// Last used at least this long ago: `14d`, `2w` or `14` (days).
+    #[arg(long)]
+    pub unused: Option<String>,
+    /// Images and runtimes no device uses, and devices or goldens whose image or runtime is gone.
+    #[arg(long)]
+    pub orphaned: bool,
+    /// Broken AVD stubs: .avd directories with no config or disk, .ini files pointing at nothing.
+    #[arg(long)]
+    pub broken: bool,
+    /// Created by this tag (`test`, `lane`): an AVD's `simee.created_by` or a `storage-mark` tag.
+    #[arg(long)]
+    pub created_by: Option<String>,
+    /// Only these kinds (repeat): device, image, runtime, snapshot, recording, cache.
+    #[arg(long = "kind")]
+    pub kinds: Vec<String>,
+    /// Only this platform's items: android or ios.
+    #[arg(long)]
+    pub platform: Option<String>,
+    /// Plan only (the default; says so explicitly in scripts).
+    #[arg(long, conflicts_with_all = ["run", "plan_token"])]
+    pub dry_run: bool,
+    /// Plan, show the plan, ask once, then delete what it selected.
+    #[arg(long)]
+    pub run: bool,
+    /// Run the plan this token came from (the same rule as the plan); asks first.
+    #[arg(long)]
+    pub plan_token: Option<String>,
+    /// Answer the prompt: a person already agreed.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `simee storage-mark`'s arguments.
+#[derive(clap::Args)]
+pub struct MarkArgs {
+    /// Ids `simee storage` lists.
+    #[arg(required = true)]
+    pub items: Vec<String>,
+    /// Keep them out of every reclaim.
+    #[arg(long, conflicts_with = "unkeep")]
+    pub keep: bool,
+    /// Let reclaim select them again.
+    #[arg(long)]
+    pub unkeep: bool,
+    /// Tag who created them (`test`, `lane`); an empty value clears the tag.
+    #[arg(long)]
+    pub created_by: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+type Call<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value>;
+
+pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let r = call("storage", json!({"platform": a.platform, "kinds": (!a.kinds.is_empty()).then_some(&a.kinds)}))?;
+    if a.json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        return Ok(());
+    }
+    let now = r["now_unix"].as_u64().unwrap_or(0);
+    let items = r["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+    writeln!(out, "{:<9} {:<8} {:<9} {:>9}  {:<10} {:<44} NOTE", "KIND", "PLATFORM", "SOURCE", "SIZE", "LAST USED", "NAME")?;
+    for i in items.iter().take(a.limit.unwrap_or(usize::MAX)) {
+        writeln!(
+            out,
+            "{:<9} {:<8} {:<9} {:>9}  {:<10} {:<44} {}",
+            text(&i["kind"]),
+            i["platform"].as_str().unwrap_or("-"),
+            short_source(i["source"].as_str().unwrap_or("")),
+            i["bytes"].as_u64().map_or_else(|| "-".to_owned(), human_bytes),
+            ago(now, i["last_used_unix"].as_u64()),
+            clip(&name(i), 44),
+            clip(&note(i), 72),
+        )?;
+    }
+    if let Some(limit) = a.limit.filter(|l| *l < items.len()) {
+        writeln!(out, "... {} more (--limit {limit})", items.len() - limit)?;
+    }
+    writeln!(out)?;
+    for (kind, t) in r["totals"].as_object().into_iter().flatten() {
+        writeln!(
+            out,
+            "{kind:<9} {:>4}  {:>9}  reclaimable {}",
+            t["count"].as_u64().unwrap_or(0),
+            human_bytes(t["bytes"].as_u64().unwrap_or(0)),
+            human_bytes(t["reclaimable_bytes"].as_u64().unwrap_or(0))
+        )?;
+    }
+    writeln!(
+        out,
+        "total     {:>4}  {:>9}  reclaimable {}",
+        items.len(),
+        human_bytes(r["bytes"].as_u64().unwrap_or(0)),
+        human_bytes(r["reclaimable_bytes"].as_u64().unwrap_or(0))
+    )?;
+    let suggestions = r["suggestions"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !suggestions.is_empty() {
+        writeln!(out, "\nsuggestions (each a dry run first):")?;
+        for s in suggestions {
+            writeln!(out, "  {}: simee reclaim {}", text(&s["title"]), flags(&s["rule"]))?;
+        }
+    }
+    writeln!(out, "\nnote: {}", text(&r["note"]))?;
+    for n in r["notes"].as_array().into_iter().flatten() {
+        writeln!(out, "note: {}", text(n))?;
+    }
+    Ok(())
+}
+
+pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, ask: Ask<'_>) -> Result<()> {
+    let unused_days = a.unused.as_deref().map(parse_days).transpose().map_err(anyhow::Error::msg)?;
+    let mut params = json!({
+        "items": (!a.items.is_empty()).then_some(&a.items),
+        "unused_days": unused_days,
+        "orphaned": a.orphaned.then_some(true),
+        "broken": a.broken.then_some(true),
+        "created_by": a.created_by,
+        "kinds": (!a.kinds.is_empty()).then_some(&a.kinds),
+        "platform": a.platform,
+    });
+    let token = match a.plan_token {
+        Some(t) => t,
+        None => {
+            let plan = call("reclaim", params.clone())?;
+            if !a.run {
+                if a.json {
+                    writeln!(out, "{}", serde_json::to_string_pretty(&plan)?)?;
+                } else {
+                    print_plan(&plan, out)?;
+                    if plan["count"].as_u64().unwrap_or(0) > 0 {
+                        writeln!(out, "run it: simee reclaim {} --plan-token {}", flags(&plan["rule"]), text(&plan["plan_token"]))?;
+                    }
+                }
+                return Ok(());
+            }
+            if plan["count"].as_u64().unwrap_or(0) == 0 {
+                if a.json {
+                    writeln!(out, "{}", serde_json::to_string_pretty(&plan)?)?;
+                } else {
+                    print_plan(&plan, out)?;
+                }
+                return Ok(());
+            }
+            if !a.json {
+                print_plan(&plan, out)?;
+            }
+            text(&plan["plan_token"])
+        }
+    };
+    if !a.yes {
+        let question = "Delete everything selected above? Devices go with everything on them.";
+        match ask(question)? {
+            Some(true) => {}
+            Some(false) => anyhow::bail!("nothing deleted"),
+            None => anyhow::bail!("deleting needs a person's yes: run it in a terminal, or pass --yes"),
+        }
+    }
+    params["dry_run"] = json!(false);
+    params["plan_token"] = json!(token);
+    params["confirm"] = json!(true);
+    let r = call("reclaim", params)?;
+    if a.json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else if r["executed"] != true {
+        writeln!(out, "{}", text(&r["note"]))?;
+        print_plan(&r, out)?;
+    } else {
+        for i in r["results"].as_array().into_iter().flatten() {
+            let freed = i["freed_bytes"].as_u64().map_or(String::new(), |b| format!("  freed {}", human_bytes(b)));
+            let why = i["reason"].as_str().map_or(String::new(), |w| format!("  {w}"));
+            writeln!(out, "{:<9} {:<9} {}{freed}{why}", text(&i["status"]), text(&i["kind"]), text(&i["id"]))?;
+        }
+        writeln!(out, "freed {} ({} deleted)", human_bytes(r["freed_bytes"].as_u64().unwrap_or(0)), r["done"].as_u64().unwrap_or(0))?;
+    }
+    Ok(())
+}
+
+pub fn mark(a: MarkArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let keep = if a.keep {
+        Some(true)
+    } else if a.unkeep {
+        Some(false)
+    } else {
+        None
+    };
+    let r = call("storage_mark", json!({"items": a.items, "keep": keep, "created_by": a.created_by}))?;
+    if a.json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+        return Ok(());
+    }
+    for (id, m) in r["marks"].as_object().into_iter().flatten() {
+        let kept = if m["kept"] == true { "kept" } else { "not kept" };
+        let by = m["created_by"].as_str().map_or(String::new(), |c| format!(", created by {c}"));
+        writeln!(out, "{id}: {kept}{by}")?;
+    }
+    if r["changed"] != true {
+        writeln!(out, "(nothing changed)")?;
+    }
+    Ok(())
+}
+
+fn print_plan(r: &Value, out: &mut dyn Write) -> Result<()> {
+    let selected = r["selected"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if selected.is_empty() {
+        writeln!(out, "nothing to reclaim")?;
+    }
+    for i in selected {
+        writeln!(
+            out,
+            "{:<14} {:<9} {:>9}  {}",
+            text(&i["action"]),
+            text(&i["kind"]),
+            i["bytes"].as_u64().map_or_else(|| "-".to_owned(), human_bytes),
+            name(i)
+        )?;
+    }
+    for k in r["kept"].as_array().into_iter().flatten() {
+        writeln!(out, "{:<14} {:<9} {:>9}  {}: {}", "kept", text(&k["kind"]), "", text(&k["name"]), text(&k["why"]))?;
+    }
+    for u in r["unknown"].as_array().into_iter().flatten() {
+        writeln!(out, "unknown: {}", text(u))?;
+    }
+    writeln!(out, "would free {} ({} items; {})", human_bytes(r["reclaimable_bytes"].as_u64().unwrap_or(0)), r["count"], text(&r["note"]))?;
+    if r["count"].as_u64().unwrap_or(0) > 0 {
+        writeln!(out, "plan token: {}", text(&r["plan_token"]))?;
+    }
+    Ok(())
+}
+
+/// A rule as `simee reclaim`'s flags.
+fn flags(rule: &Value) -> String {
+    let mut f: Vec<String> = Vec::new();
+    for item in rule["items"].as_array().into_iter().flatten() {
+        f.push(text(item));
+    }
+    if let Some(d) = rule["unused_days"].as_u64() {
+        f.push(format!("--unused {d}d"));
+    }
+    for (key, flag) in [("orphaned", "--orphaned"), ("broken", "--broken")] {
+        if rule[key] == true {
+            f.push(flag.into());
+        }
+    }
+    if let Some(c) = rule["created_by"].as_str() {
+        f.push(format!("--created-by {c}"));
+    }
+    for k in rule["kinds"].as_array().into_iter().flatten() {
+        f.push(format!("--kind {}", text(k)));
+    }
+    if let Some(p) = rule["platform"].as_str() {
+        f.push(format!("--platform {p}"));
+    }
+    f.join(" ")
+}
+
+fn name(i: &Value) -> String {
+    // A simulator's name is a person's, its id a UDID: both. Elsewhere the name says it.
+    let (n, id) = (text(&i["name"]), text(&i["id"]));
+    if n.is_empty() {
+        id
+    } else if i["source"] == "sim_device" && n != id {
+        format!("{n} ({id})")
+    } else {
+        n
+    }
+}
+
+fn note(i: &Value) -> String {
+    if let Some(b) = i["broken"].as_str() {
+        return format!("broken: {b}");
+    }
+    i["protected"].as_str().map(str::to_owned).unwrap_or_default()
+}
+
+fn short_source(s: &str) -> &str {
+    match s {
+        "orphan_avd_dir" => "orphan",
+        "dangling_ini" => "ini",
+        "system_image" => "image",
+        "sim_device" => "simulator",
+        "sim_runtime" => "runtime",
+        other => other,
+    }
+}
+
+fn ago(now: u64, t: Option<u64>) -> String {
+    match t {
+        None => "never".into(),
+        Some(t) if now <= t => "now".into(),
+        Some(t) => match now - t {
+            s if s < 3600 => format!("{}m ago", s / 60),
+            s if s < 86_400 => format!("{}h ago", s / 3600),
+            s => format!("{}d ago", s / 86_400),
+        },
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_owned() } else { s.chars().take(n - 1).collect::<String>() + "…" }
+}
+
+fn text(v: &Value) -> String {
+    v.as_str().map_or_else(|| if v.is_null() { String::new() } else { v.to_string() }, str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reclaim_args() -> ReclaimArgs {
+        ReclaimArgs {
+            items: vec![],
+            unused: Some("2w".into()),
+            orphaned: false,
+            broken: false,
+            created_by: None,
+            kinds: vec!["device".into()],
+            platform: None,
+            dry_run: false,
+            run: false,
+            plan_token: None,
+            yes: false,
+            json: false,
+        }
+    }
+
+    fn plan() -> Value {
+        json!({"dry_run": true, "rule": {"unused_days": 14, "kinds": ["device"]}, "plan_token": "0123456789abcdef", "count": 1,
+            "reclaimable_bytes": 3_000_000_000u64, "note": "upper bound",
+            "selected": [{"action": "delete", "kind": "device", "bytes": 3_000_000_000u64, "id": "lane-1", "name": "lane-1"}],
+            "kept": [{"kind": "device", "name": "pixel", "why": "kept: marked"}]})
+    }
+
+    #[test]
+    fn a_plan_prints_what_goes_what_stays_and_how_to_run_it() {
+        let mut calls = Vec::new();
+        let mut out = Vec::new();
+        reclaim(
+            reclaim_args(),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p));
+                Ok(plan())
+            },
+            &mut out,
+            &mut |_| panic!("a plan asks nothing"),
+        )
+        .expect("plan");
+        let out = String::from_utf8(out).expect("utf8");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1["unused_days"], 14);
+        assert!(calls[0].1.get("dry_run").is_none(), "a plan is the method's default");
+        assert!(out.contains("delete") && out.contains("lane-1") && out.contains("3.0 GB"), "{out}");
+        assert!(out.contains("kept") && out.contains("pixel: kept: marked"), "{out}");
+        assert!(out.contains("simee reclaim --unused 14d --kind device --plan-token 0123456789abcdef"), "{out}");
+    }
+
+    #[test]
+    fn run_asks_once_then_sends_the_plans_token_with_confirm() {
+        let mut calls: Vec<Value> = Vec::new();
+        let mut out = Vec::new();
+        let mut asked = 0;
+        reclaim(
+            ReclaimArgs { run: true, ..reclaim_args() },
+            &mut |_, p| {
+                calls.push(p.clone());
+                Ok(if p["dry_run"] == false {
+                    json!({"executed": true, "done": 1, "freed_bytes": 3_000_000_000u64,
+                        "results": [{"status": "deleted", "kind": "device", "id": "lane-1", "freed_bytes": 3_000_000_000u64}]})
+                } else {
+                    plan()
+                })
+            },
+            &mut out,
+            &mut |_| {
+                asked += 1;
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert_eq!(asked, 1);
+        assert_eq!(calls[1]["plan_token"], "0123456789abcdef");
+        assert_eq!((calls[1]["dry_run"].as_bool(), calls[1]["confirm"].as_bool()), (Some(false), Some(true)));
+        assert!(String::from_utf8(out).expect("utf8").contains("freed 3.0 GB (1 deleted)"));
+    }
+
+    #[test]
+    fn no_yes_deletes_nothing() {
+        let mut calls = 0;
+        let r = reclaim(
+            ReclaimArgs { plan_token: Some("t".into()), ..reclaim_args() },
+            &mut |_, _| {
+                calls += 1;
+                Ok(json!({}))
+            },
+            &mut Vec::new(),
+            &mut |_| Ok(None),
+        );
+        assert!(r.expect_err("no yes").to_string().contains("--yes"));
+        assert_eq!(calls, 0);
+        assert!(
+            reclaim(ReclaimArgs { unused: Some("soon".into()), ..reclaim_args() }, &mut |_, _| Ok(json!({})), &mut Vec::new(), &mut |_| {
+                Ok(None)
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn storage_prints_a_sorted_table_totals_and_suggestions() {
+        let reply = json!({"now_unix": 1_800_000_000u64, "bytes": 12_000_000_000u64, "reclaimable_bytes": 8_000_000_000u64, "note": "upper bound",
+            "notes": [], "items": [
+                {"kind": "runtime", "platform": "ios", "source": "sim_runtime", "id": "iOS-26", "name": "iOS-26", "bytes": 8_000_000_000u64,
+                    "last_used_unix": 1_800_000_000u64 - 100 * 86_400, "reclaimable": true},
+                {"kind": "device", "platform": "android", "source": "orphan_avd_dir", "id": "stub.avd", "name": "stub.avd", "bytes": 4096,
+                    "broken": "no config", "reclaimable": true}],
+            "totals": {"device": {"count": 1, "bytes": 4096, "reclaimable_bytes": 4096},
+                "runtime": {"count": 1, "bytes": 8_000_000_000u64, "reclaimable_bytes": 8_000_000_000u64}},
+            "suggestions": [{"title": "Remove 1 broken AVD stubs (4.1 kB)", "rule": {"broken": true}, "count": 1, "bytes": 4096}]});
+        let mut out = Vec::new();
+        storage(StorageArgs { platform: None, kinds: vec![], limit: None, json: false }, &mut |_, _| Ok(reply.clone()), &mut out)
+            .expect("storage");
+        let out = String::from_utf8(out).expect("utf8");
+        let runtime = out.lines().find(|l| l.contains("iOS-26")).expect("runtime row");
+        assert!(runtime.contains("8.0 GB") && runtime.contains("100d ago"), "{runtime}");
+        assert!(out.contains("broken: no config") && out.contains("never"), "{out}");
+        assert!(out.contains("total        2    12.0 GB  reclaimable 8.0 GB"), "{out}");
+        assert!(out.contains("Remove 1 broken AVD stubs (4.1 kB): simee reclaim --broken"), "{out}");
+    }
+
+    #[test]
+    fn mark_sends_keep_and_tags() {
+        let mut sent = Value::Null;
+        let mut out = Vec::new();
+        mark(
+            MarkArgs { items: vec!["pixel".into()], keep: true, unkeep: false, created_by: Some("lane".into()), json: false },
+            &mut |_, p| {
+                sent = p;
+                Ok(json!({"changed": true, "marks": {"pixel": {"kept": true, "created_by": "lane"}}}))
+            },
+            &mut out,
+        )
+        .expect("mark");
+        assert_eq!(sent, json!({"items": ["pixel"], "keep": true, "created_by": "lane"}));
+        assert_eq!(String::from_utf8(out).expect("utf8"), "pixel: kept, created by lane\n");
+    }
+}

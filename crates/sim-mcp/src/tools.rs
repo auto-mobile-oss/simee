@@ -63,6 +63,10 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_cleanup",
     // Guided Apple setup (#1357): an Xcode is gigabytes, then its runtimes.
     "tooling_setup",
+    // Disk use (#1495): the listing walks every device, image and runtime for sizes (seconds per
+    // hundred gigabytes); a reclaim deletes gigabytes.
+    "storage",
+    "reclaim",
     // A recording's export may transcode or copy a long recording (design: record-playback.md, section 6).
     "recording_export",
     // A replay waits up to its timeout_s (30 s by default) for the server's answer.

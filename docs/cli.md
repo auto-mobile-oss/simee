@@ -136,6 +136,10 @@ simee type <device> 'Hello, World!'          # hardware keyboard, US layout, on 
 simee key <device> 40                        # HID usage (40 = Return)
 simee location <device> 37.33 -122.03
 simee shutdown|delete <device>
+simee storage [--platform ios] [--kind device]  # disk used by devices, images, runtimes, goldens, recordings
+simee reclaim --unused 14d [--kind device]   # a plan: what it would delete and free; deletes nothing
+simee reclaim --broken --run                 # plan, ask once, delete (docs/storage.md)
+simee storage-mark <id> --keep               # never reclaimed
 ```
 
 `<device>` is a UDID (an Android device's is its AVD name), an exact name, an Android adb serial (`emulator-5554`, the running AVD on that console port) or `booted`.

@@ -236,6 +236,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "older_than_days" => Int,
         "plan_token" => Str,
         "only" => Strings,
+        // storage, reclaim and storage_mark (#1495)
+        "kinds" => Strings,
+        "unused_days" => Int,
+        "orphaned" | "broken" => Bool,
+        "created_by" => Str,
         // tooling_setup_plan and tooling_setup (#1357)
         "xcode" => Str,
         "runtimes" => Strings,
@@ -764,6 +769,12 @@ mod tests {
             (_, "tooling_stage") => text(crate::tooling::change::stage_options(p)),
             (_, "tooling_apply") => text(crate::tooling::change::apply_options(p)),
             (_, "tooling_cleanup") => text(crate::tooling::cleanup::options(p)),
+            // It needs a rule to read the rest.
+            (_, "reclaim") => text(crate::storage::reclaim_options(&{
+                let mut p = p.clone();
+                p["broken"] = json!(true);
+                p
+            })),
             (_, "tooling_setup_plan") => text(crate::tooling::setup::options(p)),
             (_, "tooling_setup") => text(crate::tooling::setup::options(p)),
             // It needs the package to read the rest.

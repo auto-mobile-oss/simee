@@ -68,7 +68,7 @@ pub const CONFIRM: &[&str] = &[
 /// The tools whose method asks for `confirm: true` itself (the socket API's way to say a person
 /// agreed, after the policy's `ask`): once this server's confirmation was given the call runs
 /// with it set, and the client's own `confirm` never reaches the method.
-const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup"];
+const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "tooling_rollback", "tooling_cleanup", "reclaim"];
 
 /// The tools that confirm only for some arguments: `prefs_batch` when an op deletes a key,
 /// `console` for a command that stops the emulator or deletes a snapshot, `network_flows`
@@ -78,7 +78,7 @@ const CONFIRMED_BY_SERVER: &[&str] = &["tooling_stage", "tooling_apply", "toolin
 /// `bodies: true` or `reveal: true` (the same, written to a file), and `farm_ceiling` setting the
 /// host's ceiling for a client limited to some devices (it limits every device), and
 /// `tooling_policy` setting a class to `auto` (updates and cleanup then run unasked), and
-/// `tooling_cleanup` with `dry_run: false` (the plan itself only reads).
+/// `tooling_cleanup` and `reclaim` with `dry_run: false` (the plan itself only reads).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "prefs_batch",
     "console",
@@ -90,6 +90,7 @@ pub const CONFIRM_SOMETIMES: &[&str] = &[
     "tooling_policy",
     "tooling_pin",
     "tooling_cleanup",
+    "reclaim",
 ];
 
 /// Whether `tool` ever asks for a confirmation of its own accord (so its input has `confirm`).
@@ -122,6 +123,9 @@ pub fn confirm_sentence(tool: &str) -> String {
         }
         "tooling_pin" => "when it unpins (updates and cleanup can then reach the package)",
         "tooling_cleanup" => "when it isn't a dry run (`dry_run: false` deletes what the reviewed plan names; the default plan only reads)",
+        "reclaim" => {
+            "when it isn't a dry run (`dry_run: false` deletes the devices, images, runtimes and stubs the reviewed plan selected; the default plan only reads)"
+        }
         "farm_ceiling" => "when a client limited to some devices sets the ceiling (it limits every device of this user on the host)",
         _ => "every time",
     };
@@ -264,6 +268,13 @@ impl Safety {
         {
             return Verdict::Refuse(format!(
                 "{REFUSED}`tooling_cleanup` with `platform: ios` clears the caches of every simulator that isn't running and deletes runtimes every device shares, which this client's device policy doesn't allow (docs/mcp-safety.md)"
+            ));
+        }
+        // A reclaim selects by rules over every device on the host (and runtimes they share): it
+        // names no device a limit could be checked against.
+        if tool == "reclaim" && policy.devices.is_some() && sim_api::reclaim_executes(args) {
+            return Verdict::Refuse(format!(
+                "{REFUSED}`reclaim` with `dry_run: false` deletes devices, images and runtimes chosen by rule across the host, which this client's device policy doesn't allow (docs/mcp-safety.md)"
             ));
         }
         let mut changed: Option<Value> = None;
@@ -740,6 +751,20 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
+        "reclaim" => {
+            let rule: Vec<String> = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform"]
+                .into_iter()
+                .filter(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+                .map(|k| format!("{k}: {}", text(k)))
+                .collect();
+            format!(
+                "run the reclaim plan with token `{}` ({}): delete everything it selected (devices with everything on them, \
+                 system images, simulator runtimes, goldens, recordings, broken AVD stubs). Running, kept and linked devices and \
+                 anything in use are never selected; nothing runs if the selection changed since the plan was reviewed",
+                text("plan_token"),
+                rule.join(", ")
+            )
+        }
         "tooling_cleanup" if args.get("platform").and_then(Value::as_str) == Some("ios") => {
             let only = match args.get("only").and_then(Value::as_array) {
                 Some(o) if !o.is_empty() => format!("the planned items {}", text("only")),
@@ -955,7 +980,10 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
         }
         "tooling_policy" => sim_api::policy_loosens(args).then_some(Destructive::Loosens),
         "tooling_pin" => sim_api::pin_loosens(args).then_some(Destructive::Loosens),
-        "tooling_cleanup" => sim_api::cleanup_executes(args).then_some(Destructive::Cleans),
+        "tooling_cleanup" | "reclaim" => {
+            (if tool == "reclaim" { sim_api::reclaim_executes(args) } else { sim_api::cleanup_executes(args) })
+                .then_some(Destructive::Cleans)
+        }
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
         // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)
