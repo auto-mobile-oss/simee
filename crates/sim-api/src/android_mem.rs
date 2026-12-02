@@ -4,7 +4,7 @@
 //! - `mem_vmmap`: `/proc/<pid>/smaps` grouped by kind of mapping (needs root: `su 0` on a
 //!   google_apis image), `mem_leaks`: libmemunreachable's scan (`dumpsys meminfo --unreachable`:
 //!   debuggable or shell-profileable apps, at most 100 leaks), `mem_heap`: the class histogram of
-//!   an `am dumpheap` hprof, with `retained` its retained sizes and dominators (#700).
+//!   an `am dumpheap` hprof, with `retained` its retained sizes, dominators and leaks (#700).
 //! - `mem_meminfo`: `dumpsys meminfo`'s categories and object counts, which iOS has no row for
 //!   (any app, no root).
 //! - A heap dump is a point-in-time capture the app pays for (it is frozen while ART writes it), so
@@ -64,7 +64,7 @@ pub(crate) struct Options {
     pub details: bool,
     /// The most classes `mem_heap` lists.
     pub limit: usize,
-    /// `mem_heap`: also the retained sizes and dominators (#700).
+    /// `mem_heap`: also the retained sizes, dominators and leaks (#700).
     pub retained: bool,
     /// The dominators `mem_heap {retained}` lists.
     pub top: usize,
@@ -475,7 +475,7 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
     Ok(finish(m, opts.raw.then_some(raw)))
 }
 
-/// `mem_heap`'s `retained`: the graph's totals, `limit` classes and the biggest dominators.
+/// `mem_heap`'s `retained`: the graph's totals, `limit` classes, the biggest dominators and the leaks.
 fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
     let percent = |bytes: u64| (bytes as f64 / r.reachable_bytes.max(1) as f64 * 1000.0).round() / 10.0;
     let mut v = json!({
@@ -492,11 +492,25 @@ fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
             "percent": percent(d.retained_bytes)})).collect::<Vec<_>>(),
     });
     if let Some(p) = &r.path {
-        v["path"] = json!({"target": format!("0x{:x}", p.target), "found": p.found, "reachable": p.reachable,
-            "hops": p.hops, "elided": p.elided, "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
-                "shallow_bytes": s.shallow_bytes})).collect::<Vec<_>>()});
+        v["path"] = path_json(p);
     }
+    v["leak_count"] = r.leak_count.into();
+    v["leaks"] = r
+        .leaks
+        .iter()
+        .map(|l| {
+            json!({"kind": l.kind.name(), "id": format!("0x{:x}", l.id), "class": l.class, "reason": l.reason,
+                "retained_bytes": l.retained_bytes, "percent": percent(l.retained_bytes), "holds": l.holds, "path": path_json(&l.path)})
+        })
+        .collect();
     v
+}
+
+/// A path from a GC root as `retained.path` and each of `retained.leaks` answer it.
+fn path_json(p: &sim_core::hprof::LeakPath) -> Value {
+    json!({"target": format!("0x{:x}", p.target), "found": p.found, "reachable": p.reachable, "root": p.root,
+        "hops": p.hops, "elided": p.elided, "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
+            "shallow_bytes": s.shallow_bytes, "reference": s.reference})).collect::<Vec<_>>()})
 }
 
 #[cfg(all(test, unix))]

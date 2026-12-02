@@ -105,6 +105,42 @@ fn graph_hprof() -> Vec<u8> {
     out
 }
 
+/// A dump with a leak: `android.app.Activity` (one field, `mDestroyed`) at 0x100 destroyed, held by
+/// `com.example.Holder.sActivity`, a sticky class.
+fn leak_hprof() -> Vec<u8> {
+    let mut out = b"JAVA PROFILE 1.0.3\0".to_vec();
+    out.extend(4u32.to_be_bytes());
+    out.extend(1_700_000_000_000u64.to_be_bytes());
+    let mut record = |tag: u8, body: &[u8]| {
+        out.push(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+    };
+    let id = |v: u32| v.to_be_bytes().to_vec();
+    for (n, s) in [(1u32, "android.app.Activity"), (2, "mDestroyed"), (3, "com.example.Holder"), (4, "sActivity")] {
+        record(0x01, &[&id(n)[..], s.as_bytes()].concat());
+    }
+    for (class, name) in [(8u32, 1u32), (9, 3)] {
+        record(0x02, &[id(1), id(class), id(0), id(name)].concat());
+    }
+    let mut heap = vec![0x20];
+    // Activity: size 16, no statics, one boolean field.
+    heap.extend([id(8), id(0), id(0), id(0), id(0), id(0), id(0), id(0), id(16), vec![0, 0, 0, 0, 0, 1], id(2), vec![4]].concat());
+    // Holder: size 8, one object static, no fields.
+    heap.push(0x20);
+    heap.extend(
+        [id(9), id(0), id(0), id(0), id(0), id(0), id(0), id(0), id(8), vec![0, 0, 0, 1], id(4), vec![2], id(0x100), vec![0, 0]].concat(),
+    );
+    heap.push(0x21);
+    heap.extend([id(0x100), id(0), id(8), 1u32.to_be_bytes().to_vec(), vec![1]].concat());
+    heap.push(0x05);
+    heap.extend(id(9));
+    record(0x1C, &heap);
+    record(0x2C, &[]);
+    out
+}
+
 fn records_of(name: &str) -> PathBuf {
     super::store().expect("store").root().join("records").join(name)
 }
@@ -417,6 +453,8 @@ fn the_path_from_a_gc_root_to_an_object_comes_with_retained() {
     let ids: Vec<&str> = p["steps"].as_array().expect("steps").iter().map(|s| s["id"].as_str().expect("id")).collect();
     assert_eq!(ids, ["0x100", "0x108", "0x110"]);
     assert_eq!(p["steps"][0]["class"], "com.example.Leaky");
+    assert_eq!((p["root"].as_str(), p["steps"][0]["reference"].clone()), (Some("sticky class"), Value::Null));
+    assert_eq!((p["steps"][1]["reference"].as_str(), p["steps"][2]["reference"].as_str()), (Some("next"), Some("next")));
     // The unreachable one and an id the dump lacks.
     let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "288"})).expect("decimal");
     assert_eq!(r["retained"]["path"]["reachable"], false);
@@ -425,6 +463,35 @@ fn the_path_from_a_gc_root_to_an_object_comes_with_retained() {
     assert!(run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "zz"})).is_err());
     let e = run(&mut s, "mem_heap", json!({"record": id, "path_to": "0x110"})).expect_err("without retained");
     assert!(e.contains("needs `retained: true`"), "{e}");
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_destroyed_activity_is_listed_as_a_leak_with_its_path() {
+    let (mut s, root, adb, _emulator) = session("retained-leak");
+    adb.put("hprof.sample", &leak_hprof());
+    let r = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app", "retained": true})).expect("heap");
+    let g = &r["retained"];
+    assert_eq!(g["leak_count"], 1);
+    let leak = &g["leaks"][0];
+    assert_eq!(
+        (leak["kind"].as_str(), leak["id"].as_str(), leak["class"].as_str(), leak["reason"].as_str()),
+        (Some("activity"), Some("0x100"), Some("android.app.Activity"), Some("mDestroyed is true"))
+    );
+    assert_eq!((leak["retained_bytes"].as_u64(), leak["holds"].as_u64()), (Some(16), Some(0)));
+    assert_eq!((leak["path"]["root"].as_str(), leak["path"]["hops"].as_u64()), (Some("sticky class"), Some(2)));
+    let steps: Vec<(&str, Value)> = leak["path"]["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .map(|s| (s["class"].as_str().expect("class"), s["reference"].clone()))
+        .collect();
+    assert_eq!(steps, [("class com.example.Holder", Value::Null), ("android.app.Activity", json!("static sActivity"))]);
+    // A heap with no platform objects says so with an empty list.
+    adb.put("hprof.sample", &graph_hprof());
+    let r = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app", "retained": true})).expect("heap");
+    assert_eq!((r["retained"]["leak_count"].clone(), r["retained"]["leaks"].clone()), (json!(0), json!([])));
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }

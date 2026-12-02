@@ -23,9 +23,10 @@ a record in the perf store's layout, listed and deleted by #664's `perf_records`
 with its issue: `launch`'s `malloc_stack_logging` and `mem_leaks` stacks
 [#697](https://github.com/kaeawc/simee/issues/697), device fixtures and measurements
 [#698](https://github.com/kaeawc/simee/issues/698), `mem_history`
-[#699](https://github.com/kaeawc/simee/issues/699), leak paths (the shortest path from a GC root)
-[#700](https://github.com/kaeawc/simee/issues/700). Retained sizes and dominators are built
-(`mem_heap {retained: true}`, `sim_core::hprof::analyze`). Perfetto and heapprofd stay with #167.
+[#699](https://github.com/kaeawc/simee/issues/699). Retained sizes, dominators, shortest paths from
+GC roots and leaked Activities, Fragments, Views and ViewModels are built
+([#700](https://github.com/kaeawc/simee/issues/700): `mem_heap {retained: true}`,
+`sim_core::hprof::analyze`). Perfetto and heapprofd stay with #167.
 
 ## Summary
 
@@ -246,7 +247,8 @@ as a task, moving the analysis to the dev machine. **[sourced]**
 ([memory profiler](https://developer.android.com/studio/profile/memory-profiler), "LeakCanary in
 Android Studio Profiler".) simee has no graph library and the work (dominators, GC-root paths,
 the platform's leak-pattern knowledge) is far past "small PR". Recommendation: out of scope for
-`mem_*`. A cheap proxy is in `dumpsys meminfo`: the `Activities`, `AppContexts`, `ViewRootImpl` and
+`mem_*`'s first version. (Since built under #700, in `sim_core::hprof`'s graph reader: see docs/api.md
+"Android memory tools".) A cheap proxy is in `dumpsys meminfo`: the `Activities`, `AppContexts`, `ViewRootImpl` and
 `Views` counts, which Android's docs call a way to "quickly identify leaked `Activity` objects".
 **[sourced]** (dumpsys page)
 

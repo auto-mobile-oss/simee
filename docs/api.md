@@ -301,7 +301,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `connections` | Android, iOS | device, bytes?; iOS: set? | Open sockets of device processes (Android: the guest kernel's /proc/net/tcp, tcp6, udp and udp6, matched to processes by the socket inodes in /proc/<pid>/fd, as root where the image has su; each row has the socket's uid, and pid is null for one no process could be matched to, as another user's is without root). bytes: TCP rows get bytes_in and bytes_out, the counts for that socket (iOS: nettop's flow, one host spawn; Android: ss's tcp_info in the same adb call, as root only: without su there are none); UDP rows and sockets the platform doesn't list have none. With bytes, iOS TCP rows also get opened (unix ms): when the kernel created the flow, from the network statistics nettop reads (NetworkStatistics' startAbsoluteTime, in this process, no spawn). Android TCP rows get opened under simee's emu when the connection crossed its NAT: when its SYN reached the NAT, on the host's clock (the console's network flows, one console command); the guest kernel records no open time (ss's tcp_info, /proc/net/tcp and the socket inode's times, which sockfs leaves 0, have none), so loopback and adb sockets, listeners, UDP and the stock emulator's rows have none |
 | `traffic` | Android, iOS | device; iOS: set? | Bytes in/out per device process (Android: per app uid since boot, from the kernel's eBPF mAppUidStatsMap as dumpsys prints it, or /proc/net/xt_qtaguid/stats on Android 9 and older; each row has the uid, and pid is the app's own process, null when it isn't running or the uid is shared) |
 | `mem_leaks` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120), save?; iOS: set? | Leaked memory of a running app (iOS: the host's `leaks`; Android: libmemunreachable's scan, debuggable or shell-profileable apps, at most the 100 largest leaks, timeout_s ignored): totals, and the leaks grouped by type and allocation stack, most bytes first, each with its instances and stack (innermost frame first; launch with malloc_stack_logging for stacks). raw adds the report as printed; save keeps the report as a memory artifact (mem_artifacts), on iOS with the leaks' .memgraph for Xcode |
-| `mem_heap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120), save?; iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20), path_to? | A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators), and with path_to (an object id as 0x…) the shortest path from a GC root to it; raw adds what `am dumpheap` printed. Either way the hprof (always kept) or, on iOS with save, the report is listed by mem_artifacts |
+| `mem_heap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120), save?; iOS: set?; Android: gc_first?(true), record?, limit?(500), retained?(false), top?(20), path_to? | A running app's heap by class: zones, node and byte totals, and every class with its count, bytes and average size, most instances first. iOS: the host's `heap`; raw adds the report as printed. Android: an `am dumpheap` hprof (freezes the app while written; a debuggable app, or any app on a userdebug image), kept as a record (answered as `record`, with its id and path); record reads a kept one; retained adds what each class and the `top` biggest objects keep alive (retained sizes and dominators) and the leaked Activities, Fragments, Views and ViewModels (`top` of them, each with its shortest path from a GC root and the field holding each step), and with path_to (an object id as 0x…) the shortest path from a GC root to it; raw adds what `am dumpheap` printed. Either way the hprof (always kept) or, on iOS with save, the report is listed by mem_artifacts |
 | `mem_vmmap` | Android, iOS | device, bundle_id \| pid, raw?, timeout_s?(120), save?; iOS: set? | A running app's memory regions (iOS: the host's `vmmap --summary`; Android: /proc/<pid>/smaps by kind of mapping, needs root: a google_apis image): each region type's virtual, resident, dirty, swapped and (iOS) volatile and empty bytes and count, the iOS malloc zones, and the totals. raw adds the report as printed; save keeps it as a memory artifact |
 | `mem_history` | iOS | device, bundle_id \| pid, address, raw?, timeout_s?(120), set? | The allocation stack of an address in a running app (the host's `malloc_history`), as events with their stacks; needs the app launched with malloc_stack_logging (MallocStackLogging=1 logs live allocations only). raw adds the report as printed |
 | `mem_meminfo` | Android | device, bundle_id \| pid, raw?, details?(true), timeout_s?(120), save? | A running app's memory by category (`dumpsys meminfo`, any app, no root): each category's PSS, private dirty and clean, swapped and heap bytes, the total, with details the Dalvik rows, and the Views, Activities and other object counts. raw adds the report as printed; save keeps it as a memory artifact |
@@ -1152,8 +1152,8 @@ alone.
   holds still and it ends with the `HEAP DUMP END` record (tag 0x2C), and a file without it is
   refused, as is one that is truncated when pulled. The activity manager refuses an app that isn't
   debuggable on a user build (a profileable one too) with `Process not debuggable`, which the
-  error turns into what to do; a userdebug image dumps any app. `retained` below has the dominators
-  and, for one object, its leak path.
+  error turns into what to do; a userdebug image dumps any app. `retained` below has the dominators,
+  the leaked Activities, Fragments, Views and ViewModels, and the path that keeps each alive.
 - **`mem_heap {retained: true}`** adds `retained` (#700): what each class and each big object keeps
   alive, from the object graph of the same hprof, read in a second pass of the file. `classes`
   (`class`, `count`, `shallow_bytes`, `retained_bytes`; most retained first, `limit` of them) counts an
@@ -1163,18 +1163,31 @@ alone.
   object as `class <name>`. An object's retained size is its own bytes plus everything only it keeps
   reachable from the GC roots (`reachable`, `reachable_bytes`; the rest is `unreachable`, which a GC
   would free and which keeps nothing). A `WeakReference`'s referent is not followed, and an instance
-  doesn't reference its class. The graph is built in memory: about 80 bytes per object and 12 per
-  reference (`peak_bytes` is the estimate), and a dump needing more than 2 GiB isn't analyzed:
+  doesn't reference its class. The graph is built in memory: about 88 bytes per object (each
+  object's place in the file included) and 12 per reference (`peak_bytes` is the estimate), and a dump needing more than 2 GiB isn't analyzed:
   the histogram is answered with `retained_error` saying so. The time grows a little faster than the
   object count (docs/benchmarks.md "Not yet measured").
   `path_to` (an object id as `dominators` prints it, `0x…` or decimal) adds `retained.path`: `target`,
   `found` (the dump has the object), `reachable` (a GC root reaches it through strong references) and
-  `steps`, the fewest-references path from a GC root to it (`id`, `class`, `heap`, `shallow_bytes`; the
-  root first, the object last, empty unless reachable; `hops` counts the whole path). A path over 200
-  objects lists its first 100 and last 100 and `elided` counts the middle. It is a breadth-first search
-  with a parent and a queue slot per object (8 bytes each, inside the estimate, freed before the
-  dominators' arrays). Field names on the edges and leak-pattern knowledge (is it an
-  Activity that should be gone) are not built.
+  `root`, the kind of GC root it starts at (`sticky class`, `thread object`, `JNI global`, `Java frame`,
+  ...), and `steps`, the fewest-references path from a GC root to it (`id`, `class`, `heap`,
+  `shallow_bytes`, and `reference`: the field of the step before that holds it, `static <name>` for a
+  class's static, `[i]` for an array slot or `superclass`, `null` on the root; the root first, the
+  object last, empty unless reachable; `hops` counts the whole path). A path over 200 objects lists
+  its first 100 and last 100 and `elided` counts the middle. It is a breadth-first search with a
+  parent and a queue slot per object (8 bytes each, inside the estimate, freed before the
+  dominators' arrays); the field names are read back from the file for the steps listed.
+  `leaks` lists objects the platform is done with that a GC root still holds strongly, by their own
+  fields: an `android.app.Activity` with `mDestroyed` true, an AndroidX (or platform, or support
+  library) `Fragment` whose `mFragmentManager` is null, an `androidx.lifecycle.ViewModel` whose
+  `impl.isCleared` (lifecycle 2.8 and later) or `mCleared` is true, and an `android.view.View` whose
+  `mContext`, through `ContextWrapper.mBase`, is a destroyed Activity. Each has `kind` (`activity`,
+  `fragment`, `view`, `view_model`), `id`, `class`, `reason` (the field that says so), `retained_bytes`,
+  `percent`, `holds` and `path` (as above). A leak whose path runs through another leak (a leaked
+  Activity's Views) isn't listed: the leak nearest the root counts it in `holds`. The biggest `top`
+  are listed, and `leak_count` counts every leaked object, held ones included. A Fragment created but
+  never added also has a null `mFragmentManager`, so it is listed while something holds it; a
+  detached View whose Activity is alive, a destroyed Service and a cleared `Lifecycle` aren't checked.
 - **Memory artifacts (#686).** What the memory tools keep, on both platforms, is one list:
   `mem_artifacts {device?, bundle_id?, kind?}` answers, newest first, each artifact's `device`,
   `app`, `kind` (`hprof`, `memgraph` or `mem_report`), `tool`, `time` (Unix ms), `bytes` and host
