@@ -44,6 +44,8 @@ struct Shared {
     stopped: Mutex<bool>,
     frames: AtomicU64,
     connections: AtomicUsize,
+    /// Clients that asked for frames as the panel lies (`rotates`): a recorder's rotation watch.
+    rotating: Arc<AtomicUsize>,
 }
 
 impl Shared {
@@ -75,6 +77,7 @@ impl FakeDisplay {
             stopped: Mutex::new(false),
             frames: AtomicU64::new(0),
             connections: AtomicUsize::new(0),
+            rotating: Arc::default(),
         });
         let accepting = shared.clone();
         thread::spawn(move || {
@@ -116,7 +119,7 @@ impl FakeDisplay {
         self.shared.changed.notify_all();
     }
 
-    /// Frames written to clients so far.
+    /// Frames written to clients so far, but for those sent to a rotation watch (`rotates`).
     pub fn frames_sent(&self) -> u64 {
         self.shared.frames.load(Ordering::SeqCst)
     }
@@ -124,6 +127,12 @@ impl FakeDisplay {
     /// Clients that have connected so far.
     pub fn connections(&self) -> usize {
         self.shared.connections.load(Ordering::SeqCst)
+    }
+
+    /// Clients that have sent `rotates` so far (a recorder's rotation watch, which reads no
+    /// frames).
+    pub fn rotating(&self) -> usize {
+        self.shared.rotating.load(Ordering::SeqCst)
     }
 }
 
@@ -138,16 +147,22 @@ impl Drop for FakeDisplay {
 }
 
 /// One client: frames go out once its `hello` is in, then on every change and, while animating,
-/// at `fps`. Other request lines (`shm`, input) are read and ignored: an emulator that doesn't
+/// at `fps`. Other request lines (`shm`, input; `rotates` is only counted) are read and ignored: an emulator that doesn't
 /// know `shm` sends plain frames, which the reader accepts.
 fn serve(mut conn: UnixStream, shared: &Shared, (width, height): (u32, u32), fps: u32) {
     let Ok(requests) = conn.try_clone() else { return };
     let hello = Arc::new(Mutex::new(false));
     let seen = hello.clone();
+    let rotating = shared.rotating.clone();
+    let rotates = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watch = rotates.clone();
     thread::spawn(move || {
         for line in BufReader::new(requests).lines().map_while(Result::ok) {
             if line.starts_with("hello ") {
                 *seen.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            } else if line == "rotates" {
+                watch.store(true, Ordering::SeqCst);
+                rotating.fetch_add(1, Ordering::SeqCst);
             }
         }
     });
@@ -177,7 +192,10 @@ fn serve(mut conn: UnixStream, shared: &Shared, (width, height): (u32, u32), fps
             if conn.write_all(&header.encode()).and_then(|()| conn.write_all(&pixels)).is_err() {
                 return;
             }
-            shared.frames.fetch_add(1, Ordering::SeqCst);
+            // A rotation watch's frames are drained unread: they don't count as the device's.
+            if !rotates.load(Ordering::SeqCst) {
+                shared.frames.fetch_add(1, Ordering::SeqCst);
+            }
             scene = shared.scene();
             continue;
         }

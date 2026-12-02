@@ -39,6 +39,9 @@ mod read_tests;
 mod ring;
 #[cfg(test)]
 mod ring_tests;
+mod rotation;
+#[cfg(test)]
+mod rotation_tests;
 mod segments;
 pub(crate) mod status;
 mod take;
@@ -314,6 +317,8 @@ pub(crate) struct Recorders {
     feeders: Mutex<HashMap<(String, String), Arc<feed::Feeder>>>,
     /// The always-on rings, by device (#1049).
     rings: Mutex<HashMap<String, Arc<ring::DeviceRing>>>,
+    /// The Android devices recorded here whose guest rotations become events (#1344).
+    rotations: Mutex<HashMap<String, sim_android::display::RotationWatch>>,
     /// Whether this process outlives the call (a server, the desktop, `simee mcp`): only such a
     /// process arms a ring.
     long_lived: fn() -> bool,
@@ -398,6 +403,7 @@ impl Recorders {
             owners: OwnerCache::new(OWNER_TTL),
             feeders: Mutex::default(),
             rings: Mutex::default(),
+            rotations: Mutex::default(),
             long_lived: if cfg!(test) { || true } else { crate::holds_across_calls },
             #[cfg(test)]
             short_lived: std::sync::atomic::AtomicBool::new(false),
@@ -529,6 +535,10 @@ impl Recorders {
         if !recording && owned.get(device).is_some_and(|o| o.busy == 0) {
             owned.remove(device);
         }
+        // Dropped after the registry's lock: the watch's thread may be feeding a line.
+        let unwatched = (!recording).then(|| self.unwatch_rotations(device));
+        drop(owned);
+        drop(unwatched);
     }
 
     /// Runs `method` on this process's own recordings.
@@ -674,6 +684,7 @@ impl Recorders {
             return Err(discard(e));
         }
         take.set_lease_until(options.lease.map(|l| self.clock.now() + l));
+        self.watch_rotations(&target);
         let mut started = json!({
             "id": id,
             "lease_token": take.lease_token(),

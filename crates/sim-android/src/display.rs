@@ -51,9 +51,56 @@ impl Display {
         self.send(&Input::Rotates)
     }
 
+    /// Caps the frame rate at `fps` (`fps <n>`, 1 to 240). Send it before `hello`; an emulator
+    /// that predates it ignores the line, and so does `sim_core::stream`'s parser.
+    pub fn cap_fps(&mut self, fps: u32) -> Result<(), String> {
+        self.stream.write_all(format!("fps {fps}\n").as_bytes()).map_err(|e| e.to_string())
+    }
+
     /// A second handle on the same connection (for a reader thread).
     pub fn try_clone(&self) -> Result<UnixStream, String> {
         self.stream.try_clone().map_err(|e| e.to_string())
+    }
+}
+
+/// What a running emulator's guest turned its display to, as the turns happen: a display
+/// connection of its own that asks for frames as the panel lies (`rotates`), so the emulator
+/// sends an `EMUO` record ([`Record::Rotation`]) ahead of the first frame after each turn. Its
+/// frames are the smallest the emulator makes, at a few a second, and are never read. Dropping
+/// it closes the connection, and its thread ends.
+pub struct RotationWatch {
+    stream: UnixStream,
+}
+
+/// Frames a [`RotationWatch`] asks for per second: a turn is seen within this many of one.
+const WATCH_FPS: u32 = 10;
+/// The `hello` width a [`RotationWatch`] asks for: frames this narrow cost the emulator a few
+/// bytes each.
+const WATCH_WIDTH: u32 = 16;
+
+impl RotationWatch {
+    /// Watches the AVD in `avd_dir`: `on_turn` gets the guest's rotation from the emulator's first
+    /// record (where it is when the watch starts), then each turn, on the watch's own thread.
+    pub fn start(avd_dir: &Path, on_turn: impl FnMut(Rotation) + Send + 'static) -> Result<RotationWatch, String> {
+        let mut display = Display::connect(avd_dir)?;
+        display.request_rotation()?;
+        display.cap_fps(WATCH_FPS)?;
+        display.send(&Input::Hello { max_width: WATCH_WIDTH })?;
+        let mut frames = Frames::new(display.try_clone()?).on_rotation(on_turn);
+        std::thread::Builder::new()
+            .name("simee-rotation".into())
+            .spawn(move || {
+                // Returns only when the connection ends: every frame is passed over unread.
+                let _ = frames.next_frame_when(|| false);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(RotationWatch { stream: display.stream })
+    }
+}
+
+impl Drop for RotationWatch {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -118,6 +165,8 @@ pub struct Frames<R> {
     /// How far to turn the frame just read, clockwise, to show it upright (after
     /// [`Display::request_rotation`]; always upright without it).
     pub rotation: Rotation,
+    /// Told each rotation record ([`Frames::on_rotation`]).
+    on_rotation: Option<Box<dyn FnMut(Rotation) + Send>>,
 }
 
 impl<R: Read> Frames<R> {
@@ -130,7 +179,16 @@ impl<R: Read> Frames<R> {
             superseded: 0,
             skipped: 0,
             rotation: Rotation::Deg0,
+            on_rotation: None,
         }
+    }
+
+    /// Calls `f` with each rotation record as it is read, before the frames it applies to: the
+    /// emulator sends one ahead of the first frame (where the guest's display is) and one after
+    /// each turn, to a client that asked ([`Display::request_rotation`]).
+    pub fn on_rotation(mut self, f: impl FnMut(Rotation) + Send + 'static) -> Frames<R> {
+        self.on_rotation = Some(Box::new(f));
+        self
     }
 
     /// The ring notice already read ahead behind the current record, if the next record is one.
@@ -241,7 +299,12 @@ impl<R: Read> Frames<R> {
                     }
                 }
                 // Before the frames it applies to; a frame ahead of it keeps the turn it had.
-                Record::Rotation(r) => self.rotation = r,
+                Record::Rotation(r) => {
+                    self.rotation = r;
+                    if let Some(f) = self.on_rotation.as_mut() {
+                        f(r);
+                    }
+                }
                 Record::Shared { .. } if !wanted() => self.skipped += 1,
                 Record::Shared { mut header, mut slot } => {
                     // A client that fell behind reads only the newest of the frames announced
@@ -346,6 +409,56 @@ mod tests {
     fn a_missing_socket_says_so() {
         let err = Display::connect(Path::new("/nonexistent-avd")).err().expect("no socket");
         assert!(err.contains("display.sock") && err.contains("is the device running"), "{err}");
+    }
+
+    // Sockets under /tmp: Windows has no Unix sockets here yet.
+    #[cfg(unix)]
+    #[test]
+    fn a_rotation_watch_reports_each_record_and_closes_on_drop() {
+        let dir = PathBuf::from("/tmp").join(format!("sa-rotwatch-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("simee")).expect("dir");
+        let listener = UnixListener::bind(socket(&dir)).expect("bind");
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().expect("accept");
+            let mut lines = BufReader::new(conn.try_clone().expect("clone")).lines();
+            let got: Vec<String> = (0..3).map(|_| lines.next().expect("line").expect("utf8")).collect();
+            let frame = |n: u64| {
+                let h = FrameHeader { width: 1, height: 2, device_width: 16, device_height: 32, frame: n, len: 8 };
+                [h.encode().to_vec(), vec![9; 8]].concat()
+            };
+            let mut out = Vec::new();
+            out.extend(Record::Rotation(Rotation::Deg0).encode());
+            out.extend(frame(1));
+            out.extend(frame(2));
+            out.extend(Record::Rotation(Rotation::Deg90).encode());
+            out.extend(frame(3));
+            out.extend(Record::Rotation(Rotation::Deg270).encode());
+            out.extend(frame(4));
+            conn.write_all(&out).expect("records");
+            // The watch's drop closes the connection: no more lines, then the end.
+            let rest = lines.next();
+            (got, rest.is_none())
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let watch = RotationWatch::start(&dir, move |r| tx.send(r).expect("send")).expect("watch");
+        let wait = || rx.recv_timeout(std::time::Duration::from_secs(5)).expect("rotation");
+        assert_eq!([wait(), wait(), wait()], [Rotation::Deg0, Rotation::Deg90, Rotation::Deg270]);
+        drop(watch);
+        let (lines, closed) = server.join().expect("server");
+        assert_eq!(lines, vec!["rotates".to_owned(), "fps 10".to_owned(), "hello 16".to_owned()]);
+        assert!(closed, "the connection ends with the watch");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn frames_tell_their_rotation_observer_before_the_frame() {
+        let header = FrameHeader::new(1, 1, 1, 1, 7).expect("size");
+        let input = [Record::Rotation(Rotation::Deg180).encode().to_vec(), header.encode().to_vec(), vec![1, 2, 3, 4]].concat();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let mut frames = Frames::new(std::io::Cursor::new(input)).on_rotation(move |r| s.lock().expect("lock").push(r));
+        let (h, _) = frames.next_frame().expect("frame");
+        assert_eq!((h.frame, frames.rotation, seen.lock().expect("lock").clone()), (7, Rotation::Deg180, vec![Rotation::Deg180]));
     }
 
     /// Writes a ring file the way the server does, with plain file writes.
