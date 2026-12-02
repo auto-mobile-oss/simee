@@ -43,9 +43,13 @@ too (what a failed create or delete leaves):
   unmounted disk) can't be told, so it isn't listed as a stub. Whether one is in use comes from the
   same running check as its AVD's.
 
-Last use comes from the tools' own records (simctl's `lastBootedAt`, the AVD's files); where there
-is none, the item's directory modification time stands in, and the JSON says which
-(`last_used_from`). Sizes are allocated bytes per item. APFS clones (an AVD cloned from a golden, a
+Last use comes from the tools' own records (simctl's `lastBootedAt`, the AVD's files), or from
+simee's own when it is later: every device `boot` boots and every one `boot_many` boots or finds
+running is recorded in `<state dir>/storage/booted.json` (the newest 2000), because simctl reports
+`lastBootedAt` as never for most devices. Where there is neither, the item's directory
+modification time stands in. The JSON says which (`last_used_from`: `inventory`, `simee` or
+`mtime`). A boot record that can't be read is a note, and last use comes from the tools alone.
+Sizes are allocated bytes per item. APFS clones (an AVD cloned from a golden, a
 simulator cloned from another) share blocks, so totals are an upper bound of what deleting frees.
 
 ## Free it
