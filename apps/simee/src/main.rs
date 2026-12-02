@@ -486,6 +486,10 @@ enum Cmd {
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
+    /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
+    /// (Xcode 27's Device Hub does; touches and keys are dropped until then). Restarts backboardd
+    /// and SpringBoard, about 10 s.
+    RepairInput { device: String },
     /// Rotate a device 90° clockwise, or (iOS) to an orientation. Without one, iOS turns one step from
     /// the orientation the device reports now, so a turn made elsewhere counts.
     Rotate {
@@ -1695,6 +1699,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
+        Cmd::RepairInput { device } => {
+            let r = call("repair_input", json!({"device": device}))?;
+            let path = |v: &Value| v["path"].as_str().unwrap_or("unknown").to_owned();
+            let ms = r["elapsed_ms"].as_u64().unwrap_or(0);
+            writeln!(out, "input path: {} before, {} after ({ms} ms)", path(&r["before"]), path(&r["after"]))?;
+            if let Some(note) = r["after"]["note"].as_str() {
+                writeln!(out, "{note}")?;
+            }
+        }
         Cmd::Rotate { device, orientation } => {
             let r = call("rotate", json!({"device": device, "orientation": orientation}))?;
             if let Some(o) = r["orientation"].as_str() {
@@ -2602,6 +2615,7 @@ mod tests {
             "location",
             "privacy",
             "memory_warning",
+            "repair_input",
             "exec",
             "rotate",
             "fold",

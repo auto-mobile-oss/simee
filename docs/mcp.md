@@ -10,7 +10,7 @@ look at their screens, read their logs, and watch them change.
 | Resources | Devices, runtimes, form factors, camera sources, each device's info, screen, screenshot, apps, logs and processes, and an app's preferences by template |
 | Subscriptions | Change notifications for those resources and for the resource list, throttled by kind, by re-reading them only while subscribed |
 | Prompts | Common workflows (boot and install, reproduce a bug, audit contrast, find slowness, test across form factors) that name the tools to call and their toolsets |
-| Tasks | `boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `mem_leaks`, `mem_heap`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup` as pollable, cancellable tasks |
+| Tasks | `boot`, `boot_many`, `park`, `unpark`, `repair_input`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `carplay`, `export`, `import`, `mem_leaks`, `mem_heap`, `ui_updates`, `rotate`, `tooling_check`, `tooling_stage`, `tooling_apply`, `tooling_rollback`, `tooling_cleanup`, `tooling_setup` as pollable, cancellable tasks |
 | App | `device_view`: a device's screen with tap, swipe, type and button controls, in the conversation |
 | Safety | Confirmations for destructive tools, a per-client device and toolset policy, a read-only mode, host admission for boots and an audit log ([mcp-safety.md](mcp-safety.md)) |
 
@@ -219,7 +219,7 @@ in `SIMEE_MCP_TOOLSETS` (commas between names; `all` for every tool). Unset, it 
 | `core` (the default) | `devices`, `boot`, `shutdown`, `info`, `screen`, `screenshot`, `tap`, `swipe`, `type`, `key`, `button`, `rotate`, `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `logs`, `appearance`, `location`, `device_view` |
 | `lifecycle` | Devices: `form_factors`, `devices`, `runtimes`, `device_types`, `create`, `delete`, `boot`, `boot_many`, `admission_check`, `settle`, `profile`, `clone`, `rename`, `export`, `import`, `shutdown`, `erase`, `info`, `link`, `unlink`, `links`, `link_status`, `park`, `unpark` |
 | `apps` | `open_url`, `install`, `uninstall`, `launch`, `terminate`, `apps`, `privacy`, `push` |
-| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake` |
+| `input` | `tap`, `swipe`, `touch`, `button`, `type`, `key`, `rotate`, `fold`, `xr`, `touchpad`, `select`, `stylus`, `rotary`, `watch_gesture`, `remote_swipe`, `pointer`, `vision`, `biometric`, `sensor`, `shake`, `repair_input` |
 | `observe` | `screen`, `screenshot`, `wait_idle`, `frames`, `frame_stats`, `contrast_check`, `logs`, `ui_updates`, `device_view` |
 | `settings` | `appearance`, `location`, `status_bar`, `clear_status_bar`, `content_size`, `increase_contrast`, `dynamic_island`, `backlight`, `keyboard_language`, `hardware_keyboard`, `memory_warning`, `notify`, `carplay`, `vehicle`, `car_start`, `car_stop`, `battery`, `phone_call`, `sms`, `environment`, `device_finish` |
 | `debug` | `ca_debug`, `ca_debug_state`, `exec`, `processes`, `kill`, `connections`, `traffic`, `mem_leaks`, `mem_heap`, `mem_vmmap`, `mem_history`, `mem_meminfo`, `memory`, `crash_reports`, `console` |
@@ -300,6 +300,7 @@ reverse):
 | `tooling_cleanup` | Android, iOS (a dry-run-first cleanup of the SDK, or with `platform: ios` of simulator disk: caches of devices that aren't running and runtimes no device or Xcode needs: the plan with a `plan_token` reads and changes nothing; `dry_run: false` with that token deletes only what the reviewed plan named, after a fresh plan agrees, each item checked again right before it is touched. Unused system images, old renderer revisions, rollback copies past 7 days, partial downloads, goldens of a missing image; `compact` punches holes in idle images and loses nothing. AVDs only by name in `devices`, or `all_devices` with `confirm_all_devices`; a task; [#864](https://github.com/kaeawc/simee/issues/864), design in [#834](https://github.com/kaeawc/simee/issues/834)) |
 | `tooling_setup_plan`, `tooling_setup` | iOS (guided Apple setup on macOS with the user's own tools, nothing bundled: the plan reads what is there (Homebrew, xcodes, aria2, each Xcode's license and first-launch state, paired runtimes, `xcode-select`) and lists the exact commands and every license they accept; `tooling_setup` runs that plan only with its `plan_token`, the one consent for all of it, and always asks the user first. A sudo password or an Apple ID sign-in stops the run and names the command for the user's terminal; a task; [#1357](https://github.com/kaeawc/simee/issues/1357)) |
 | `mem_history` | iOS (Android records allocation stacks or addresses, never both: see [research/android-memory-tools.md](research/android-memory-tools.md)) |
+| `repair_input` | iOS (brings back the HID path simee's input uses after Xcode 27 switched the device's input to `dtuhidd`: clears and posts `com.apple.coredevice.dtuhidd.active`, restarts `backboardd` and waits for SpringBoard, about 10 s, as a task; while the flag is set iOS input tools but `button` fail with an error naming `dtuhidd`, and `repair: true` on one repairs first (that call then takes 10 to 45 s inline: only `type` runs as a task), refusing anyway if the flag is set again at once; see [ios-versions.md](ios-versions.md#dtuhidd-input-switch-xcode-27)) |
 | `park`, `unpark` | iOS (a settled spare's processes stopped with SIGSTOP, never its `launchd_sim`, and continued; a device tool that needs the device running unparks it first and says `unparked: true`, `info`, `screen` and `screenshot` answer with `parked: true` (`processes` answers as usual), and resources, subscriptions and the server's own lookups never unpark; see docs/api.md "Parking") |
 
 A test keeps this page honest: it fails if a tool isn't named here.
@@ -452,7 +453,7 @@ context.
 ## Tasks
 
 A client that declares `io.modelcontextprotocol/tasks` gets a task, instead of a blocked call, for
-`boot`, `boot_many`, `park`, `unpark`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `export`, `import`,
+`boot`, `boot_many`, `park`, `unpark`, `repair_input`, `create`, `clone`, `install`, `settle`, `wait_idle`, `erase`, `type`, `shutdown`, `export`, `import`,
 `mem_leaks`, `mem_heap` and `ui_updates` (seconds each; see their notes in docs/api.md): the result
 has `resultType: "task"`, a `taskId`, `pollIntervalMs` (1 s) and `ttlMs` (an hour). The methods are
 a list in `crates/sim-mcp/src/tools.rs`; every other tool answers inline.

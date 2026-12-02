@@ -963,8 +963,21 @@ fn button_hold(button: Button, form_factor: Option<FormFactor>) -> Duration {
 pub const KEY_GAP: Duration = Duration::from_millis(3);
 
 /// The methods that send input, each run on its device's input worker.
-const INPUT_METHODS: &[&str] =
-    &["tap", "swipe", "touch", "rotary", "watch_gesture", "remote_swipe", "button", "type", "key", "pointer", "stylus", "vision"];
+const INPUT_METHODS: &[&str] = &[
+    "tap",
+    "swipe",
+    "touch",
+    "rotary",
+    "watch_gesture",
+    "remote_swipe",
+    "button",
+    "type",
+    "key",
+    "pointer",
+    "stylus",
+    "vision",
+    "repair_input",
+];
 
 /// One input worker per device (by UDID), shared by every API connection. A worker keeps its
 /// device's HID client and display between calls (the service's objects stay on the thread that
@@ -993,6 +1006,12 @@ struct Input {
     /// boot, and ended (its program with it) on `shutdown`, `erase` or `delete`, on a failure, or
     /// when the idle worker lets go.
     hinge: Reuse<BootKey, sim_coresim::HingeRelay>,
+    /// The last read of the device's `dtuhidd` flag (#1177), reused for a couple of seconds.
+    dtuhidd: sim_core::dtuhidd::Probe,
+    /// Whether the call in hand asked to repair a `dtuhidd` switch before its input (`repair`).
+    repair: bool,
+    /// Whether the switch drops the call in hand's input ([`sim_core::dtuhidd::affects`]).
+    affected: bool,
 }
 
 /// A device's built-in displays, kept by its input worker: the main one and an iPhone Duo's inner
@@ -1144,12 +1163,72 @@ impl Input {
         screen: Option<duo::Display>,
         send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>,
     ) -> Result<R, String> {
-        let result = self.try_run(udid, screen, send);
+        let result = self.guard(udid).and_then(|()| self.try_run(udid, screen, send));
         if result.is_err() {
             self.device = None;
             self.watch = None;
         }
         result
+    }
+
+    /// Reads the device's `dtuhidd` flag (at most once per [`sim_core::dtuhidd::CHECK_INTERVAL`])
+    /// and refuses the input while it is set, or repairs first when the call asked (#1177): with
+    /// the flag set, the legacy HID services simee's input goes through are disconnected and
+    /// touches and keys vanish while every call reports success.
+    fn guard(&mut self, udid: &str) -> Result<(), String> {
+        use sim_core::dtuhidd::{self, Decision};
+        let now = Instant::now();
+        let active = match self.dtuhidd.cached(now) {
+            Some(active) => Some(active),
+            None => {
+                let Self { set, open, ctx, device, changes, watch, dtuhidd: probe, .. } = self;
+                let (device, _) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
+                // An older CoreSimulator has no such state to read: nothing switches its input.
+                let read = device.notification_state(dtuhidd::ACTIVE).ok().map(dtuhidd::is_active);
+                if let Some(active) = read {
+                    probe.record(now, active);
+                }
+                read
+            }
+        };
+        match dtuhidd::decide(udid, active, self.affected, self.repair) {
+            Decision::Send => Ok(()),
+            Decision::Refuse(why) => Err(why),
+            // Repaired, but switched again at once (Device Hub may re-post it): refuse rather than
+            // send into the path that drops input.
+            Decision::Repair => match self.repair(udid)? {
+                (_, Some(true), _) => Err(dtuhidd::blocked(udid)),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// Brings the legacy HID path back ([`repair_input`]) and reports the flag before and after.
+    /// The HID client is made again on the next input: the one kept was `backboardd`'s old one.
+    fn repair_input(&mut self, udid: &str) -> Result<Value, String> {
+        use sim_core::dtuhidd;
+        let (before, after, elapsed) = self.repair(udid)?;
+        Ok(json!({
+            "before": dtuhidd::status(udid, before),
+            "after": dtuhidd::status(udid, after),
+            "elapsed_ms": elapsed.as_millis() as u64,
+        }))
+    }
+
+    /// [`repair_input`]'s work: the flag before and after, and how long it took.
+    fn repair(&mut self, udid: &str) -> Result<(Option<bool>, Option<bool>, Duration), String> {
+        use sim_core::dtuhidd;
+        let started = Instant::now();
+        let Self { set, open, ctx, device, changes, watch, .. } = self;
+        let (device, _) = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)?;
+        let read = |d: &Device| d.notification_state(dtuhidd::ACTIVE).ok().map(dtuhidd::is_active);
+        let before = read(device);
+        let result = repair_input(device);
+        let after = read(device);
+        self.hid.clear();
+        self.dtuhidd.forget();
+        result?;
+        Ok((before, after, started.elapsed()))
     }
 
     /// Moves an iPhone Duo's hinge to `angle` through its relay ([`crate::duo::relay`]), started
@@ -1247,6 +1326,55 @@ impl Input {
         };
         hid.with(key, || device.hid().map_err(err), |hid| send(hid, at))
     }
+}
+
+/// Repairs a device whose input switched to `dtuhidd` ([`sim_core::dtuhidd::REPAIR`]): clears and
+/// posts the flag, restarts `backboardd` (SpringBoard restarts with it) and waits for SpringBoard
+/// to say it has started, so the next touch isn't lost.
+fn repair_input(device: &Device) -> Result<(), String> {
+    use sim_core::dtuhidd::{self, Step};
+    /// The in-device `notifyutil` watching for SpringBoard: killed if the repair stops early.
+    struct Watcher(Option<(i32, std::sync::mpsc::Receiver<()>)>);
+    impl Drop for Watcher {
+        fn drop(&mut self) {
+            if let Some((pid, _)) = self.0.take() {
+                sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
+            }
+        }
+    }
+    let mut started = Watcher(None);
+    for step in dtuhidd::REPAIR {
+        match step {
+            Step::Clear => device.set_notification_state(dtuhidd::ACTIVE, 0).map_err(err)?,
+            Step::Post => device.post_notification(dtuhidd::ACTIVE).map_err(err)?,
+            Step::Watch => {
+                let args = ["-1".to_owned(), dtuhidd::SPRINGBOARD_STARTED.to_owned()];
+                let (pid, mut reader) = device.exec_stream("notifyutil", &args, &[]).map_err(err)?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+                    let _ = tx.send(());
+                });
+                started.0 = Some((pid, rx));
+                // notifyutil registers for the notification as it starts; give it that moment.
+                sleep(Duration::from_millis(300));
+            }
+            Step::Restart => {
+                device.exec_within("launchctl", &dtuhidd::restart_args(), &[], Duration::from_secs(10)).map_err(err)?;
+            }
+            Step::Settle => {
+                if let Some((pid, rx)) = started.0.take()
+                    && rx.recv_timeout(dtuhidd::REPAIR_TIMEOUT).is_err()
+                {
+                    sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
+                    let secs = dtuhidd::REPAIR_TIMEOUT.as_secs();
+                    return Err(format!("backboardd was restarted, but SpringBoard didn't say it had started within {secs} s"));
+                }
+                sleep(dtuhidd::REPAIR_SETTLE);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A worker's connection: through its session's `open` on `set`, else to the service.
@@ -1743,10 +1871,13 @@ pub(crate) fn link_unpair(s: &mut Session, id: &str) -> Result<(), String> {
 fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let (set, open) = (s.set()?, s.opener());
     let udid = s.udid(p)?;
+    let extra = input_allowance(method, p);
     let (method, params) = (method.to_owned(), p.clone());
-    let extra = input_allowance(p);
+    let repair = opt_bool(p, "repair")?.unwrap_or(false);
     let result = INPUT.run_within(&udid.clone(), extra, move |input| {
         input.on_set(set, open);
+        input.repair = repair;
+        input.affected = sim_core::dtuhidd::affects(&method);
         sim_coresim::autoreleasepool(|| input_method(input, &udid, &method, &params))
     })?;
     result.map_err(|e| as_typed(e, p))
@@ -1756,7 +1887,7 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// parameter (`hold_ms`, `duration_ms`, ...) it names, and a pause per character of `text`.
 /// `hold_ms` and `duration_ms` have no upper bound, so the wait follows them. `type` waits
 /// `clipboard_settle_ms` after every paste run, not once, so that one is counted per run.
-fn input_allowance(p: &Value) -> Duration {
+fn input_allowance(method: &str, p: &Value) -> Duration {
     let ms: u64 = p.as_object().map_or(0, |o| {
         o.iter()
             .filter(|(k, _)| k.ends_with("_ms") && k.as_str() != "clipboard_settle_ms")
@@ -1767,7 +1898,11 @@ fn input_allowance(p: &Value) -> Duration {
     let typed = text.map_or(0, |t| t.chars().count() as u64 * 50);
     let settle = opt_u64(p, "clipboard_settle_ms").unwrap_or(paste::PASTE_SETTLE.as_millis() as u64);
     let settled = text.map_or(0, |t| sim_core::paste::pasted_runs(t) as u64).saturating_mul(settle);
-    Duration::from_millis(ms.saturating_add(typed).saturating_add(settled))
+    // A repair (`repair_input`, or `repair: true` on an input call) restarts backboardd and waits
+    // for SpringBoard (#1177).
+    let repairs = p.get("repair").and_then(Value::as_bool).unwrap_or(false) || method == "repair_input";
+    let repair = if repairs { (sim_core::dtuhidd::REPAIR_TIMEOUT + Duration::from_secs(15)).as_millis() as u64 } else { 0 };
+    Duration::from_millis(ms.saturating_add(typed).saturating_add(settled).saturating_add(repair))
 }
 
 fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
@@ -1837,6 +1972,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             let keys = [KeyEvent { usage, direction: Direction::Down }, KeyEvent { usage, direction: Direction::Up }];
             null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))
         }
+        "repair_input" => input.repair_input(udid),
         other => Err(format!("`{other}` isn't an input method")),
     }
 }
@@ -3588,7 +3724,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "info" => {
             let d = s.device(p)?;
             let info = d.info();
-            Ok(json!({"device": info, "data_path": d.data_path(), "runtime_root": d.runtime_root().ok()}))
+            // Whether simee's input arrives, or is dropped since the device switched to dtuhidd (#1177).
+            let input = (info.state == DeviceState::Booted).then(|| {
+                let active = d.notification_state(sim_core::dtuhidd::ACTIVE).ok().map(sim_core::dtuhidd::is_active);
+                sim_core::dtuhidd::status(&info.udid, active)
+            });
+            Ok(json!({"device": info, "data_path": d.data_path(), "runtime_root": d.runtime_root().ok(), "input": input}))
         }
         "network_shape" => {
             let d = s.device(p)?;
@@ -5583,7 +5724,7 @@ mod tests {
 
     #[test]
     fn a_long_input_gets_a_wait_that_follows_its_own_duration() {
-        let allow = |v: serde_json::Value| super::input_allowance(&v);
+        let allow = |v: serde_json::Value| super::input_allowance("tap", &v);
         assert_eq!(allow(serde_json::json!({"x": 1})), Duration::ZERO);
         assert_eq!(allow(serde_json::json!({"hold_ms": 600_000})), Duration::from_secs(600));
         // `clipboard_settle_ms` is waited after every paste run of `text`, not once (default 500).
@@ -5593,6 +5734,9 @@ mod tests {
         assert_eq!(allow(serde_json::json!({"text": "é"})), Duration::from_millis(50 + 500));
         assert_eq!(allow(serde_json::json!({"text": "abcd"})), Duration::from_millis(200));
         assert_eq!(allow(serde_json::json!({"hold_ms": u64::MAX, "duration_ms": 5})), Duration::from_millis(u64::MAX));
+        // A dtuhidd repair restarts backboardd and waits up to 30 s for SpringBoard (#1177).
+        assert_eq!(allow(serde_json::json!({"repair": true})), Duration::from_secs(45));
+        assert_eq!(super::input_allowance("repair_input", &serde_json::json!({})), Duration::from_secs(45));
     }
 
     #[test]
