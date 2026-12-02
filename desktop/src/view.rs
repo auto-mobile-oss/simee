@@ -239,7 +239,12 @@ impl Toolbar {
                 why: None,
             });
         }
-        let view3d = device.is_some();
+        // A recording on the stage (#1054): the live device's controls stay where they were,
+        // dimmed with the reason, and the 3D view waits for the live screen.
+        if s.player.showing() {
+            tools.iter_mut().for_each(|t| t.why = Some(crate::player::LIVE_OFF.into()));
+        }
+        let view3d = device.is_some() && !s.player.showing();
         // What's left of the toolbar's row for buttons: the title's minimum, the Boot button or the
         // job, and the 3D toggle first.
         let room = room.map(|w| w - TITLE_MIN - lead_width(s) - if view3d { TOOL_W } else { 0.0 });
@@ -693,11 +698,15 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
         controls = controls.child(button("boot-button", &icons::PLAY, "Boot", Action::Boot(udid.clone()), true, t));
     }
     controls = controls.children(tools.buttons(s, t));
-    let body = match popped {
-        Some(udid) => crate::popout::placeholder(udid, t),
-        None if s.showing_screen() => screen(s),
-        None => placeholder(s, t, clock),
+    // An opened recording plays where the device's screen was (#1054).
+    let playback = s.player.shown();
+    let body = match (popped, playback) {
+        (Some(udid), _) => crate::popout::placeholder(udid, t),
+        (None, Some(p)) => crate::player::canvas(p, t),
+        (None, None) if s.showing_screen() => screen(s),
+        (None, None) => placeholder(s, t, clock),
     };
+    let live = playback.is_none();
     // Split into panes (#1457), the stage as it was is the focused pane's.
     let body = crate::split_view::stage_body(s, body, t);
     // The canvas is the device's alone (#662): no data view ever shares it. `stage-area` is the
@@ -713,11 +722,11 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             .child(body)
             .children(crate::split_view::stage_highlight(s, t))
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
-            .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
+            .children((!s.media && live).then(|| crate::hud::main_overlay(s)).flatten())
             // The record button and the ring dot (#1053), over the bottom center.
-            .children(crate::record::main_overlay(s, stage_w))
+            .children(live.then(|| crate::record::main_overlay(s, stage_w)).flatten())
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
-            .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
+            .children((!s.media && live).then(|| crate::scene::hinge_controls(s)).flatten())
             // The environment's frame-time HUD (#1378), over the bottom-left corner.
             .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s, stage_w)).flatten())
             // The 3D view's case color and environment pickers (#1471), over the bottom-right corner.
