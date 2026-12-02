@@ -65,6 +65,9 @@ pub enum PaneId {
     /// The device's recorded metrics, its budget's breaches marked on them and a pass/fail line
     /// (#670, [`crate::perf_pane`]).
     Performance,
+    /// The host's camera sources: the permission, every source's preview and which devices use
+    /// it (#1372, [`crate::camera_tool::sources_page`]). The Camera pane links the device's.
+    CameraSources,
 }
 
 impl PaneId {
@@ -74,7 +77,7 @@ impl PaneId {
     }
 
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 13] = [
+    pub const ALL: [PaneId; 14] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -88,6 +91,7 @@ impl PaneId {
         PaneId::Tooling,
         PaneId::Recordings,
         PaneId::Performance,
+        PaneId::CameraSources,
     ];
 
     /// Its registration in [`PANES`].
@@ -172,7 +176,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 13] = [
+pub static PANES: [Pane; 14] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -228,6 +232,14 @@ pub static PANES: [Pane; 13] = [
     Pane { pane: PaneId::Tooling, id: "tooling", name: "Tooling", icon: &icons::SLIDERS, body: tooling_body, popout: None },
     Pane { pane: PaneId::Recordings, id: "recordings", name: "Recordings", icon: &icons::RECORDINGS, body: recordings_body, popout: None },
     Pane { pane: PaneId::Performance, id: "performance", name: "Performance", icon: &icons::GAUGE, body: performance_body, popout: None },
+    Pane {
+        pane: PaneId::CameraSources,
+        id: "camera-sources",
+        name: "Camera sources",
+        icon: &icons::LAYERS,
+        body: camera_sources_body,
+        popout: None,
+    },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -815,6 +827,10 @@ fn performance_body(s: &State, t: Theme) -> El {
     crate::perf_pane::body(s, t)
 }
 
+fn camera_sources_body(s: &State, t: Theme) -> El {
+    crate::camera_tool::sources_page(s, t)
+}
+
 fn camera_body(s: &State, t: Theme) -> El {
     crate::camera_tool::main_body(s, why_empty(s, PaneId::Camera), t)
 }
@@ -864,7 +880,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 52] = pane_scenes![
+pub static SCENES: [crate::Scene; 56] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -878,6 +894,7 @@ pub static SCENES: [crate::Scene; 52] = pane_scenes![
     Tooling "tooling",
     Recordings "recordings",
     Performance "performance",
+    CameraSources "camera-sources",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.
