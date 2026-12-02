@@ -1,6 +1,6 @@
 //! Movies for tests, written box by box: any codec's sample entry, the sample table the test
 //! asks for (durations, composition offsets, keyframes, chunking, 32- or 64-bit offsets), the
-//! track's matrix, and the `moov` before or after the media data.
+//! track's matrix, the `moov` before or after the media data, and movie fragments.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,6 +19,9 @@ fn atom(kind: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
 fn be32(v: u32) -> [u8; 4] {
     v.to_be_bytes()
 }
+
+/// A sample flags word's `sample_is_non_sync_sample` bit.
+const NON_SYNC: u32 = 0x0001_0000;
 
 fn be16(v: u16) -> [u8; 2] {
     v.to_be_bytes()
@@ -62,6 +65,26 @@ impl Edit {
     }
 }
 
+/// How a fragmented movie is laid out.
+#[derive(Clone, Copy)]
+pub(crate) struct Fragments {
+    /// Samples in `moov`'s sample table; the rest are in fragments.
+    pub in_moov: usize,
+    /// Samples in each fragment (`moof` and its `mdat`).
+    pub per: usize,
+    /// Each fragment says its decoding time (`tfdt`); without it the times run on.
+    pub tfdt: bool,
+    /// Durations and sizes come from `trex` and `tfhd` defaults (all frames alike) rather than
+    /// from each run's entries.
+    pub defaults: bool,
+}
+
+impl Fragments {
+    pub(crate) fn new(in_moov: usize, per: usize) -> Fragments {
+        Fragments { in_moov, per, tfdt: true, defaults: false }
+    }
+}
+
 /// A movie to write.
 pub(crate) struct Build {
     /// The sample entry's type: `raw `, `jpeg`, `avc1`, `hvc1`, ...
@@ -80,8 +103,10 @@ pub(crate) struct Build {
     /// The keyframes, 1-based; `None` leaves out `stss` (every frame is one).
     pub sync: Option<Vec<u32>>,
     pub matrix: [i32; 9],
-    /// The `avcC` box's body for an H.264 entry.
+    /// The codec configuration box's body (`avcC` for an H.264 entry; see `config_box`).
     pub avcc: Option<Vec<u8>>,
+    /// The configuration box's type: `avcC`, `hvcC`, `av1C`.
+    pub config_box: [u8; 4],
     /// Samples in a chunk.
     pub per_chunk: usize,
     /// `co64` instead of `stco`.
@@ -89,8 +114,9 @@ pub(crate) struct Build {
     pub moov_first: bool,
     /// The handler: `vide`, or another to make a track that isn't video.
     pub handler: [u8; 4],
-    /// A `mvex` box in `moov`, as a fragmented file has.
-    pub fragmented: bool,
+    /// A fragmented movie: `mvex` in `moov`, and the samples past the first `in_moov` in movie
+    /// fragments.
+    pub fragments: Option<Fragments>,
     /// The track's edit list, if any, and whether it is a version 1 (64-bit) one.
     pub edits: Option<Vec<Edit>>,
     pub edits_v1: bool,
@@ -112,11 +138,12 @@ impl Build {
             sync: None,
             matrix: matrix(0, false),
             avcc: None,
+            config_box: *b"avcC",
             per_chunk: usize::MAX,
             co64: false,
             moov_first: false,
             handler: *b"vide",
-            fragmented: false,
+            fragments: None,
             edits: None,
             edits_v1: false,
             movie_timescale: None,
@@ -127,8 +154,13 @@ impl Build {
         self.durations.get(i).or(self.durations.last()).copied().unwrap_or(0)
     }
 
+    /// The samples in `moov`'s sample table.
+    fn in_moov(&self) -> &[Vec<u8>] {
+        &self.samples[..self.fragments.map_or(self.samples.len(), |f| f.in_moov.min(self.samples.len()))]
+    }
+
     fn moov(&self, data_start: u64) -> Vec<u8> {
-        let n = self.samples.len();
+        let n = self.in_moov().len();
         let per = self.per_chunk.min(n.max(1));
         let total: u32 = (0..n).map(|i| self.duration(i)).sum();
         let zero4 = be32(0);
@@ -175,7 +207,7 @@ impl Build {
         let mut compressor = [0u8; 32];
         compressor[0] = 4;
         compressor[1..5].copy_from_slice(b"none");
-        let avcc = self.avcc.as_ref().map(|body| atom(b"avcC", &[body])).unwrap_or_default();
+        let avcc = self.avcc.as_ref().map(|body| atom(&self.config_box, &[body])).unwrap_or_default();
         let entry = atom(
             &self.codec,
             &[
@@ -223,11 +255,11 @@ impl Build {
             }
             atom(b"ctts", &[&[version, 0, 0, 0], &be32(runs), &body])
         });
-        let sizes: Vec<u8> = self.samples.iter().flat_map(|s| be32(s.len() as u32)).collect();
+        let sizes: Vec<u8> = self.in_moov().iter().flat_map(|s| be32(s.len() as u32)).collect();
         // Chunks: `per` samples each, laid out one after another from `data_start`.
         let mut offsets = Vec::new();
         let mut at = data_start;
-        for chunk in self.samples.chunks(per) {
+        for chunk in self.in_moov().chunks(per) {
             offsets.push(at);
             at += chunk.iter().map(|s| s.len() as u64).sum::<u64>();
         }
@@ -239,9 +271,8 @@ impl Build {
             atom(b"stco", &[&zero4, &be32(offsets.len() as u32), &body])
         };
         // One run for the full chunks and, when there is a short one, a second.
-        let mut stsc = [be32(1), be32(per as u32), be32(1)].concat();
-        let mut stsc_runs = 1u32;
-        if !n.is_multiple_of(per) {
+        let (mut stsc, mut stsc_runs) = if n == 0 { (Vec::new(), 0) } else { ([be32(1), be32(per as u32), be32(1)].concat(), 1u32) };
+        if n > 0 && !n.is_multiple_of(per) {
             stsc.extend_from_slice(&[be32(n.div_ceil(per) as u32), be32((n % per) as u32), be32(1)].concat());
             stsc_runs += 1;
         }
@@ -263,7 +294,15 @@ impl Build {
         );
         let minf = atom(b"minf", &[&vmhd, &hdlr(b"dhlr", ALIAS), &dinf, &stbl]);
         let mdia = atom(b"mdia", &[&mdhd, &hdlr(b"mhlr", &self.handler), &minf]);
-        let mvex = if self.fragmented { atom(b"mvex", &[&atom(b"trex", &[&[0; 24]])]) } else { Vec::new() };
+        let mvex = match self.fragments {
+            Some(f) => {
+                // trex: track 1, sample description 1, then the default duration, size and flags.
+                let (duration, size) =
+                    if f.defaults { (self.duration(0), self.samples.last().map_or(0, |s| s.len() as u32)) } else { (0, 0) };
+                atom(b"mvex", &[&atom(b"trex", &[&zero4, &be32(1), &be32(1), &be32(duration), &be32(size), &be32(NON_SYNC)])])
+            }
+            None => Vec::new(),
+        };
         let edts = self
             .edits
             .as_ref()
@@ -290,9 +329,64 @@ impl Build {
         atom(b"moov", &[&mvhd, &atom(TRACK, &[&tkhd, &edts, &mdia]), &mvex])
     }
 
+    /// Whether sample `i` (0-based) is a keyframe.
+    fn sync(&self, i: usize) -> bool {
+        self.sync.as_ref().is_none_or(|s| s.contains(&(i as u32 + 1)))
+    }
+
+    /// The movie fragments after `moov`: one `moof` and `mdat` for each `per` samples past those
+    /// in `moov`, each run's data offset counted from its `moof`.
+    fn fragments(&self) -> Vec<u8> {
+        let Some(f) = self.fragments else { return Vec::new() };
+        let mut out = Vec::new();
+        let first = self.in_moov().len();
+        let mut dts: u64 = (0..first).map(|i| u64::from(self.duration(i))).sum();
+        for (n, chunk) in self.samples[first..].chunks(f.per.max(1)).enumerate() {
+            let start = first + n * f.per.max(1);
+            let entries: Vec<u8> = (start..start + chunk.len())
+                .flat_map(|i| {
+                    let flags = if self.sync(i) { 0 } else { NON_SYNC };
+                    let offset = self.composition.as_ref().map_or(0, |c| c[i]);
+                    let mut v = Vec::new();
+                    if !f.defaults {
+                        v.extend_from_slice(&be32(self.duration(i)));
+                        v.extend_from_slice(&be32(self.samples[i].len() as u32));
+                    }
+                    v.extend_from_slice(&be32(flags));
+                    v.extend_from_slice(&offset.to_be_bytes());
+                    v
+                })
+                .collect();
+            // trun: version 1 (signed offsets), data offset, then each sample's flags and
+            // composition offset, and its duration and size unless the defaults give them.
+            let run_flags: u32 = 0x01 | 0x400 | 0x800 | if f.defaults { 0 } else { 0x100 | 0x200 };
+            let trun = |data_offset: u32| {
+                atom(b"trun", &[&(0x0100_0000 | run_flags).to_be_bytes(), &be32(chunk.len() as u32), &be32(data_offset), &entries])
+            };
+            // tfhd: track 1, offsets from the fragment's start (default-base-is-moof).
+            let tfhd = atom(b"tfhd", &[&be32(0x02_0000), &be32(1)]);
+            let tfdt = if f.tfdt { atom(b"tfdt", &[&be32(0x0100_0000), &dts.to_be_bytes()]) } else { Vec::new() };
+            let mfhd = atom(b"mfhd", &[&be32(0), &be32(n as u32 + 1)]);
+            let moof_len = atom(b"moof", &[&mfhd, &atom(b"traf", &[&tfhd, &tfdt, &trun(0)])]).len() as u32;
+            let moof = atom(b"moof", &[&mfhd, &atom(b"traf", &[&tfhd, &tfdt, &trun(moof_len + 8)])]);
+            let mdat = atom(b"mdat", &[&chunk.concat()]);
+            out.extend_from_slice(&moof);
+            out.extend_from_slice(&mdat);
+            dts += (start..start + chunk.len()).map(|i| u64::from(self.duration(i))).sum::<u64>();
+        }
+        out
+    }
+
     /// The file's bytes.
     pub(crate) fn bytes(&self) -> Vec<u8> {
         let ftyp = atom(b"ftyp", &[b"isom", &be32(0), b"isom"]);
+        if self.fragments.is_some() {
+            // `moov` first, as a fragmented file has it, its samples in an `mdat` after it, then
+            // the fragments.
+            let start = ftyp.len() as u64 + self.moov(0).len() as u64 + 8;
+            let mdat = atom(b"mdat", &[&self.in_moov().concat()]);
+            return [ftyp, self.moov(start), mdat, self.fragments()].concat();
+        }
         let media: Vec<u8> = self.samples.concat();
         let mdat = atom(b"mdat", &[&media]);
         // The size of `moov` doesn't depend on the offsets in it.

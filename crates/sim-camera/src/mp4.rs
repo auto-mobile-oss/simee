@@ -1,18 +1,20 @@
 //! A demuxer for the first video track of an ISO base media file (MP4, M4V) or a QuickTime movie
-//! (MOV): the sample table (`stbl`) read into one entry per frame (where it is in the file, when
-//! it shows, whether it is a keyframe), the codec's configuration, the size, and the rotation the
-//! track's matrix asks for. The frames' bytes stay in the file and are read one at a time
+//! (MOV): the sample table (`stbl`) and, in a fragmented file, each movie fragment's track runs
+//! (`moof`, `traf`, `trun`) read into one entry per frame (where it is in the file, when it shows,
+//! whether it is a keyframe), the codec's configuration, the size, and the rotation the track's
+//! matrix asks for. The frames' bytes stay in the file and are read one at a time
 //! ([`Movie::read`]).
 //!
 //! The file is untrusted: every count is checked against the box it sits in before anything is
 //! allocated, every sample must lie inside the file, and the number of frames is capped. An edit
 //! list (`elst`) of one segment, or of segments that follow on from each other, picks the part of
 //! the media that plays (a trimmed clip's, an encoder's B-frame delay); empty edits before it are
-//! dropped. Refused by name: fragmented files (`mvex`, `moof`: a live recording's, a stream's), an
-//! edit list that splices, holds a frame or changes the rate, and WebM, Matroska and AVI files.
-//! Not read: more than one video track (the first plays).
-//! Specs: ISO/IEC 14496-12 (the box structure and sample tables), ISO/IEC 14496-15 (`avcC`) and
-//! Apple's QuickTime File Format Specification (`raw ` and `jpeg` sample descriptions).
+//! dropped. Refused by name: an edit list that splices, holds a frame or changes the rate, and
+//! WebM, Matroska and AVI files. Not read: more than one video track (the first plays).
+//! Specs: ISO/IEC 14496-12 (the box structure, sample tables and movie fragments), ISO/IEC
+//! 14496-15 (`avcC`, `hvcC`), the AV1 Codec ISO Media File Format Binding (`av1C`), VP Codec ISO
+//! Media File Format Binding (`vp09`) and Apple's QuickTime File Format Specification (`raw ` and
+//! `jpeg` sample descriptions).
 
 use std::fs::File;
 use std::path::Path;
@@ -28,6 +30,9 @@ const MAX_SAMPLES: usize = 2_000_000;
 const MAX_MOOV: u64 = 256 << 20;
 /// The largest single frame read.
 const MAX_SAMPLE_BYTES: u32 = 256 << 20;
+/// The most bytes of movie fragment headers (`moof`) read, all fragments together: their track
+/// runs are 4 to 16 bytes a frame, like a sample table.
+const MAX_MOOF: u64 = 256 << 20;
 /// The box that holds a track, spelled with an escape since the spell checker reads it as a typo.
 const TRACK: &[u8; 4] = b"\x74rak";
 
@@ -36,6 +41,14 @@ const TRACK: &[u8; 4] = b"\x74rak";
 pub(crate) enum Codec {
     /// H.264 (`avc1`, `avc3`): length-prefixed NAL units, with the parameter sets from `avcC`.
     Avc(AvcConfig),
+    /// HEVC (`hvc1`, `hev1`): length-prefixed NAL units, with the parameter sets from `hvcC` (in
+    /// an `hev1` track they may also be in the samples).
+    Hevc(AvcConfig),
+    /// VP9 (`vp09`): each sample one frame or a superframe, as the decoder takes it.
+    Vp9,
+    /// AV1 (`av01`): each sample a temporal unit of OBUs; `av1C`'s configuration OBUs (the
+    /// sequence header, usually also in every keyframe) go before the first.
+    Av1(Vec<u8>),
     /// Motion JPEG (`jpeg`): every frame a JPEG.
     Jpeg,
     /// Uncompressed 24-bit RGB (`raw `): `width * height * 3` bytes a frame, rows packed.
@@ -44,13 +57,14 @@ pub(crate) enum Codec {
     Other(String),
 }
 
-/// `avcC`: how to read H.264 samples and the parameter sets they may leave out.
+/// `avcC` or `hvcC`: how to read H.264 or HEVC samples and the parameter sets they may leave out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AvcConfig {
     /// Bytes of each NAL unit's length prefix (1 to 4).
     pub length_size: usize,
-    pub sps: Vec<Vec<u8>>,
-    pub pps: Vec<Vec<u8>>,
+    /// The parameter sets, in the order they are fed: H.264's sequence and picture sets, HEVC's
+    /// video, sequence and picture sets.
+    pub sets: Vec<Vec<u8>>,
 }
 
 /// One frame of the track, in decoding order.
@@ -119,8 +133,8 @@ impl Movie {
         if let Some(why) = other_container(&magic) {
             return Err(Error::Unsupported(format!("{name}: {why}")));
         }
-        let moov = find_moov(&file, len, &name.to_string())?;
-        let track = parse_moov(&moov, len).map_err(|e| match e {
+        let (moov, fragments) = headers(&file, len, &name.to_string())?;
+        let track = parse_moov(&moov, &fragments, len).map_err(|e| match e {
             Error::Invalid(m) => Error::Invalid(format!("{name}: {m}")),
             Error::Unsupported(m) => Error::Unsupported(format!("{name}: {m}")),
             other => other,
@@ -162,10 +176,20 @@ fn text(code: &[u8]) -> String {
     code.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '?' }).collect()
 }
 
-/// The top-level boxes, by header, until `moov`; its body.
-fn find_moov(file: &File, len: u64, name: &str) -> Result<Vec<u8>> {
+/// A top-level box of the file, by its header: its kind, where it starts, and its header's and its
+/// own size.
+struct TopBox {
+    kind: [u8; 4],
+    at: u64,
+    header: u64,
+    size: u64,
+}
+
+/// The top-level boxes, by their headers, up to the end of the file or the first that doesn't
+/// parse.
+fn top_level(file: &File, len: u64, name: &str) -> Result<Vec<TopBox>> {
+    let mut out = Vec::new();
     let mut at = 0u64;
-    let mut kinds = Vec::new();
     while at + 8 <= len {
         let mut head = [0u8; 16];
         let take = usize::try_from(len - at).unwrap_or(16).min(16);
@@ -181,26 +205,56 @@ fn find_moov(file: &File, len: u64, name: &str) -> Result<Vec<u8>> {
         if size < header {
             break;
         }
-        if &kind == b"moov" {
-            let body = size - header;
-            if body > MAX_MOOV || at + size > len {
-                return Err(invalid(format!(
-                    "{name}: the movie header is {} bytes, past the end of the file or the {} MiB limit",
-                    body,
-                    MAX_MOOV >> 20
-                )));
-            }
-            let mut moov = vec![0; body as usize];
-            file.read_exact_at(&mut moov, at + header).map_err(|e| Error::Io(format!("{name}: {e}")))?;
-            return Ok(moov);
-        }
-        kinds.push(text(&kind));
+        out.push(TopBox { kind, at, header, size });
         at = at.saturating_add(size);
     }
-    Err(invalid(format!(
-        "{name} has no movie header (moov); is it a movie file? (it holds: {})",
-        if kinds.is_empty() { "nothing recognizable".to_string() } else { kinds.join(", ") }
-    )))
+    Ok(out)
+}
+
+/// A movie fragment: where its `moof` starts in the file, and the box's body.
+type Fragment = (u64, Vec<u8>);
+
+/// The body of `moov` and, when it says the movie is fragmented (`mvex`), the body of each movie
+/// fragment (`moof`) with where the fragment starts in the file. A fragment cut short by the end
+/// of the file is left out with the ones after it: the frames before it still play.
+fn headers(file: &File, len: u64, name: &str) -> Result<(Vec<u8>, Vec<Fragment>)> {
+    let top = top_level(file, len, name)?;
+    let read = |b: &TopBox| -> Result<Vec<u8>> {
+        let mut body = vec![0; usize::try_from(b.size - b.header).unwrap_or(0)];
+        file.read_exact_at(&mut body, b.at + b.header).map_err(|e| Error::Io(format!("{name}: {e}")))?;
+        Ok(body)
+    };
+    let Some(moov) = top.iter().find(|b| &b.kind == b"moov") else {
+        let kinds: Vec<String> = top.iter().map(|b| text(&b.kind)).collect();
+        return Err(invalid(format!(
+            "{name} has no movie header (moov); is it a movie file? (it holds: {})",
+            if kinds.is_empty() { "nothing recognizable".to_string() } else { kinds.join(", ") }
+        )));
+    };
+    let body = moov.size - moov.header;
+    if body > MAX_MOOV || moov.at + moov.size > len {
+        return Err(invalid(format!(
+            "{name}: the movie header is {} bytes, past the end of the file or the {} MiB limit",
+            body,
+            MAX_MOOV >> 20
+        )));
+    }
+    let moov = read(moov)?;
+    let mut fragments = Vec::new();
+    if child(&moov, b"mvex").ok().flatten().is_some() {
+        let mut total = 0u64;
+        for b in top.iter().filter(|b| &b.kind == b"moof") {
+            if b.at + b.size > len {
+                break;
+            }
+            total += b.size - b.header;
+            if total > MAX_MOOF {
+                return Err(invalid(format!("{name}: its movie fragment headers are over the {} MiB limit", MAX_MOOF >> 20)));
+            }
+            fragments.push((b.at, read(b)?));
+        }
+    }
+    Ok((moov, fragments))
 }
 
 /// The boxes in `data`: each one's kind and body. A box that overruns `data` ends the list with
@@ -279,7 +333,7 @@ impl Be<'_> {
     }
 }
 
-fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track> {
+fn parse_moov(moov: &[u8], fragments: &[Fragment], file_len: u64) -> Result<Track> {
     let mut video = None;
     for (kind, track_box) in boxes(moov)? {
         if &kind != TRACK {
@@ -300,12 +354,8 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track> {
     let Some((track_box, mdia)) = video else {
         return Err(invalid("it has no video track"));
     };
-    if child(moov, b"mvex")?.is_some() {
-        return Err(invalid(
-            "it is a fragmented movie (moof boxes: a live recording's or a stream's), which isn't read; remux it as a plain MP4 (ffmpeg -i in.mp4 -c copy out.mp4)",
-        ));
-    }
-    let (quarter_turns, mirror) = orientation(need(track_box, b"tkhd", "the video track")?)?;
+    let tkhd = need(track_box, b"tkhd", "the video track")?;
+    let (quarter_turns, mirror) = orientation(tkhd)?;
     let timescale = time_scale(need(mdia, b"mdhd", "the video track's media")?, "mdhd")?;
     let edit = match child(track_box, b"edts")?.map(|edts| child(edts, b"elst")).transpose()?.flatten() {
         Some(elst) => edit(elst, time_scale(need(moov, b"mvhd", "the movie")?, "mvhd")?, timescale)?,
@@ -314,39 +364,33 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track> {
     let stbl = need(need(mdia, b"minf", "the video track's media")?, b"stbl", "the video track")?;
     let (codec, width, height) = sample_description(need(stbl, b"stsd", "the sample table")?)?;
 
-    let sizes = sample_sizes(need(stbl, b"stsz", "the sample table")?)?;
-    if sizes.is_empty() {
+    let mut samples = sample_table(stbl)?;
+    if let Some(mvex) = child(moov, b"mvex")? {
+        let id = track_id(tkhd)?;
+        let defaults = trex(mvex, id)?;
+        for (at, moof) in fragments {
+            fragment(moof, *at, id, defaults, &mut samples)?;
+        }
+    }
+    if samples.is_empty() {
         return Err(invalid("its video track has no frames"));
     }
-    let offsets = chunk_offsets(stbl, &sizes)?;
-    let durations = durations(need(stbl, b"stts", "the sample table")?, sizes.len())?;
-    let composition = match child(stbl, b"ctts")? {
-        Some(ctts) => Some(composition_offsets(ctts, sizes.len())?),
-        None => None,
-    };
-    let syncs = match child(stbl, b"stss")? {
-        Some(stss) => Some(sync_samples(stss, sizes.len())?),
-        None => None,
-    };
 
-    let mut frames = Vec::with_capacity(sizes.len());
-    let mut dts = 0i64;
+    let mut frames = Vec::with_capacity(samples.len());
     let (mut earliest, mut latest) = (i64::MAX, i64::MIN);
-    for (i, (&size, &offset)) in sizes.iter().zip(&offsets).enumerate() {
-        if offset.checked_add(u64::from(size)).is_none_or(|end| end > file_len) {
+    for (i, s) in samples.iter().enumerate() {
+        if s.offset.checked_add(u64::from(s.size)).is_none_or(|end| end > file_len) {
             return Err(invalid(format!("frame {i} lies past the end of the file: it is truncated")));
         }
-        if size > MAX_SAMPLE_BYTES {
-            return Err(invalid(format!("frame {i} is {size} bytes")));
+        if s.size > MAX_SAMPLE_BYTES {
+            return Err(invalid(format!("frame {i} is {} bytes", s.size)));
         }
         let too_long = || invalid(format!("frame {i}'s time overflows"));
-        let pts = dts.checked_add(composition.as_ref().map_or(0, |c| i64::from(c[i]))).ok_or_else(too_long)?;
-        let frame_end = pts.checked_add(i64::from(durations[i])).ok_or_else(too_long)?;
+        let pts = s.dts.checked_add(s.offset_to_show).ok_or_else(too_long)?;
+        let frame_end = pts.checked_add(i64::from(s.duration)).ok_or_else(too_long)?;
         earliest = earliest.min(pts);
         latest = latest.max(frame_end);
-        let sync = syncs.as_ref().is_none_or(|s| s.binary_search(&(i as u32)).is_ok());
-        frames.push(Entry { offset, size, pts, sync });
-        dts = dts.checked_add(i64::from(durations[i])).ok_or_else(too_long)?;
+        frames.push(Entry { offset: s.offset, size: s.size, pts, sync: s.sync });
     }
     // The edit's start is time 0, or with no edit list the earliest frame.
     let (start, length) = edit.unwrap_or((earliest, None));
@@ -372,6 +416,184 @@ fn parse_moov(moov: &[u8], file_len: u64) -> Result<Track> {
     }
     let reorders = frames.windows(2).any(|w| w[1].pts < w[0].pts);
     Ok(Track { timescale, width, height, codec, quarter_turns, mirror, frames, end, shown_from, reorders })
+}
+
+/// One frame as a sample table or a track run lists it, before the edit list moves it.
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    offset: u64,
+    size: u32,
+    /// Decoding time, in the track's time scale.
+    dts: i64,
+    duration: u32,
+    /// Presentation time minus decoding time (`ctts`, a run's composition offset).
+    offset_to_show: i64,
+    sync: bool,
+}
+
+/// The frames the sample table (`stbl`) lists, decoding times running from 0. A fragmented
+/// movie's table may list none.
+fn sample_table(stbl: &[u8]) -> Result<Vec<Sample>> {
+    let sizes = sample_sizes(need(stbl, b"stsz", "the sample table")?)?;
+    let offsets = chunk_offsets(stbl, &sizes)?;
+    let durations = durations(need(stbl, b"stts", "the sample table")?, sizes.len())?;
+    let composition = match child(stbl, b"ctts")? {
+        Some(ctts) => Some(composition_offsets(ctts, sizes.len())?),
+        None => None,
+    };
+    let syncs = match child(stbl, b"stss")? {
+        Some(stss) => Some(sync_samples(stss, sizes.len())?),
+        None => None,
+    };
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut dts = 0i64;
+    for (i, (&size, &offset)) in sizes.iter().zip(&offsets).enumerate() {
+        let sync = syncs.as_ref().is_none_or(|s| s.binary_search(&(i as u32)).is_ok());
+        let offset_to_show = composition.as_ref().map_or(0, |c| i64::from(c[i]));
+        out.push(Sample { offset, size, dts, duration: durations[i], offset_to_show, sync });
+        dts = dts.checked_add(i64::from(durations[i])).ok_or_else(|| invalid(format!("frame {i}'s time overflows")))?;
+    }
+    Ok(out)
+}
+
+/// `tkhd`'s track ID: what a movie fragment's track fragments (`tfhd`) name.
+fn track_id(tkhd: &[u8]) -> Result<u32> {
+    let b = Be(tkhd, "tkhd");
+    b.u32(if b.bytes::<1>(0)?[0] == 1 { 20 } else { 12 })
+}
+
+/// A sample flags word's `sample_is_non_sync_sample` bit (ISO/IEC 14496-12 8.8.3.1).
+const NON_SYNC: u32 = 0x0001_0000;
+
+/// What a track's fragments leave out of a frame: its duration, size and flags.
+#[derive(Clone, Copy, Debug, Default)]
+struct Defaults {
+    duration: u32,
+    size: u32,
+    flags: u32,
+}
+
+/// The track's defaults for its fragments (`trex` in `mvex`): none when it has no entry.
+fn trex(mvex: &[u8], id: u32) -> Result<Defaults> {
+    for (kind, body) in boxes(mvex)? {
+        let b = Be(body, "trex");
+        if &kind == b"trex" && b.u32(4)? == id {
+            return Ok(Defaults { duration: b.u32(12)?, size: b.u32(16)?, flags: b.u32(20)? });
+        }
+    }
+    Ok(Defaults::default())
+}
+
+/// Appends the frames movie fragment `moof` (starting at `moof_at` in the file) holds of track
+/// `id`: each track fragment's (`traf`) runs (`trun`), with the fragment header's (`tfhd`) and
+/// the movie's (`trex`) defaults for what a run leaves out. A fragment's decoding time is its
+/// `tfdt`, or without one the end of the frames before it.
+fn fragment(moof: &[u8], moof_at: u64, id: u32, trex: Defaults, samples: &mut Vec<Sample>) -> Result<()> {
+    // A track fragment with no base of its own starts where the one before it in this fragment
+    // ended, the first at the fragment's start.
+    let mut data_end = moof_at;
+    for (kind, traf) in boxes(moof)? {
+        if &kind != b"traf" {
+            continue;
+        }
+        let tfhd = Be(need(traf, b"tfhd", "a track fragment")?, "tfhd");
+        let flags = tfhd.u32(0)? & 0x00ff_ffff;
+        if tfhd.u32(4)? != id {
+            continue;
+        }
+        let mut at = 8;
+        let mut field = |present: bool, wide: bool| -> Result<Option<u64>> {
+            if !present {
+                return Ok(None);
+            }
+            let v = if wide { tfhd.u64(at)? } else { u64::from(tfhd.u32(at)?) };
+            at += if wide { 8 } else { 4 };
+            Ok(Some(v))
+        };
+        let base_offset = field(flags & 0x01 != 0, true)?;
+        field(flags & 0x02 != 0, false)?; // the sample description: the track's first is read
+        let narrow = |v: Option<u64>, default: u32| v.map_or(default, |v| v as u32);
+        let defaults = Defaults {
+            duration: narrow(field(flags & 0x08 != 0, false)?, trex.duration),
+            size: narrow(field(flags & 0x10 != 0, false)?, trex.size),
+            flags: narrow(field(flags & 0x20 != 0, false)?, trex.flags),
+        };
+        let base = match base_offset {
+            Some(offset) => offset,
+            None if flags & 0x02_0000 != 0 => moof_at,
+            None => data_end,
+        };
+        let mut dts = match child(traf, b"tfdt")? {
+            Some(tfdt) => {
+                let b = Be(tfdt, "tfdt");
+                let time = if b.bytes::<1>(0)?[0] == 1 { b.u64(4)? } else { u64::from(b.u32(4)?) };
+                i64::try_from(time).map_err(|_| invalid("a movie fragment's decoding time overflows"))?
+            }
+            None => samples
+                .last()
+                .map_or(Some(0), |s| s.dts.checked_add(i64::from(s.duration)))
+                .ok_or_else(|| invalid("a movie fragment's decoding time overflows"))?,
+        };
+        let mut cursor = base;
+        for (kind, trun) in boxes(traf)? {
+            if &kind != b"trun" {
+                continue;
+            }
+            cursor = track_run(trun, base, cursor, defaults, &mut dts, samples)?;
+        }
+        data_end = cursor;
+    }
+    Ok(())
+}
+
+/// Appends a track run's (`trun`) frames, the first at its data offset from `base` or else at
+/// `cursor`, decoding times from `dts` on; where its data ends.
+fn track_run(trun: &[u8], base: u64, cursor: u64, defaults: Defaults, dts: &mut i64, samples: &mut Vec<Sample>) -> Result<u64> {
+    let b = Be(trun, "trun");
+    let flags = b.u32(0)? & 0x00ff_ffff;
+    let mut at = 8;
+    let mut offset = cursor;
+    if flags & 0x01 != 0 {
+        offset = base.checked_add_signed(i64::from(b.i32(at)?)).ok_or_else(|| invalid("a track run's data offset is before the file"))?;
+        at += 4;
+    }
+    let first_flags = if flags & 0x04 != 0 {
+        at += 4;
+        Some(b.u32(at - 4)?)
+    } else {
+        None
+    };
+    let each = [0x100, 0x200, 0x400, 0x800].iter().filter(|&&f| flags & f != 0).count() * 4;
+    let n = b.u32(4)? as usize;
+    if n > MAX_SAMPLES.saturating_sub(samples.len()) {
+        return Err(invalid(format!("its fragments hold more than {MAX_SAMPLES} frames")));
+    }
+    if n.checked_mul(each).and_then(|bytes| bytes.checked_add(at)).is_none_or(|end| end > trun.len()) {
+        return Err(invalid(format!("the trun box lists {n} entries but is only {} bytes", trun.len())));
+    }
+    samples.reserve(n);
+    for i in 0..n {
+        let mut next = |present: bool| -> Result<Option<u32>> {
+            if !present {
+                return Ok(None);
+            }
+            at += 4;
+            b.u32(at - 4).map(Some)
+        };
+        let duration = next(flags & 0x100 != 0)?.unwrap_or(defaults.duration);
+        let size = next(flags & 0x200 != 0)?.unwrap_or(defaults.size);
+        let sample_flags = next(flags & 0x400 != 0)?.or(first_flags.filter(|_| i == 0)).unwrap_or(defaults.flags);
+        // Version 0's offsets are unsigned, but writers put negative ones in them too: read as
+        // `ctts` is.
+        let offset_to_show = next(flags & 0x800 != 0)?.map_or(0, |o| i64::from(o as i32));
+        if size == 0 {
+            return Err(invalid(format!("frame {} of a movie fragment has no size", samples.len())));
+        }
+        samples.push(Sample { offset, size, dts: *dts, duration, offset_to_show, sync: sample_flags & NON_SYNC == 0 });
+        offset = offset.saturating_add(u64::from(size));
+        *dts = dts.checked_add(i64::from(duration)).ok_or_else(|| invalid("a movie fragment's decoding time overflows"))?;
+    }
+    Ok(offset)
 }
 
 /// `mvhd`'s or `mdhd`'s time scale: units a second, never 0.
@@ -475,6 +697,19 @@ fn sample_description(stsd: &[u8]) -> Result<(Codec, u32, u32)> {
                 child(entry.get(78..).unwrap_or_default(), b"avcC")?.ok_or_else(|| invalid("an H.264 track without its avcC box"))?;
             Codec::Avc(avc_config(config)?)
         }
+        b"hvc1" | b"hev1" => {
+            let config =
+                child(entry.get(78..).unwrap_or_default(), b"hvcC")?.ok_or_else(|| invalid("an HEVC track without its hvcC box"))?;
+            Codec::Hevc(hevc_config(config)?)
+        }
+        b"vp09" => Codec::Vp9,
+        // `av1C`: a marker and version byte, three bytes of profile and layout, then the
+        // configuration OBUs. A track without it has them in its samples.
+        b"av01" => match child(entry.get(78..).unwrap_or_default(), b"av1C")? {
+            Some(av1c) if av1c.len() >= 4 && av1c[0] == 0x81 => Codec::Av1(av1c[4..].to_vec()),
+            Some(_) => return Err(invalid("an AV1 track's av1C box isn't version 1")),
+            None => Codec::Av1(Vec::new()),
+        },
         b"jpeg" => Codec::Jpeg,
         b"raw " if depth == 24 => Codec::Raw24,
         b"raw " => Codec::Other(format!("raw {depth}-bit")),
@@ -499,9 +734,34 @@ fn avc_config(avcc: &[u8]) -> Result<AvcConfig> {
             })
             .collect()
     };
-    let sps = sets(0x1f)?;
-    let pps = sets(0xff)?;
-    Ok(AvcConfig { length_size, sps, pps })
+    let mut sets_out = sets(0x1f)?;
+    sets_out.extend(sets(0xff)?);
+    Ok(AvcConfig { length_size, sets: sets_out })
+}
+
+/// `hvcC`: 22 bytes of profile, level and layout (the length size in the last), then arrays of
+/// NAL units by type. The video, sequence and picture parameter sets (types 32, 33 and 34) are
+/// kept, in that order; SEI and anything else is left out.
+fn hevc_config(hvcc: &[u8]) -> Result<AvcConfig> {
+    let b = Be(hvcc, "hvcC");
+    let length_size = usize::from(b.bytes::<1>(21)?[0] & 3) + 1;
+    let arrays = b.bytes::<1>(22)?[0];
+    let mut at = 23;
+    let mut by_type: [Vec<Vec<u8>>; 3] = Default::default();
+    for _ in 0..arrays {
+        let kind = b.bytes::<1>(at)?[0] & 0x3f;
+        let n = b.u16(at + 1)?;
+        at += 3;
+        for _ in 0..n {
+            let len = usize::from(b.u16(at)?);
+            let unit = hvcc.get(at + 2..at + 2 + len).ok_or_else(|| invalid("the hvcC box is cut short"))?;
+            if let Some(list) = kind.checked_sub(32).and_then(|i| by_type.get_mut(usize::from(i))) {
+                list.push(unit.to_vec());
+            }
+            at += 2 + len;
+        }
+    }
+    Ok(AvcConfig { length_size, sets: by_type.into_iter().flatten().collect() })
 }
 
 fn sample_sizes(stsz: &[u8]) -> Result<Vec<u32>> {
@@ -597,7 +857,7 @@ pub(crate) mod build;
 
 #[cfg(test)]
 mod tests {
-    use super::build::{Build, Edit, matrix};
+    use super::build::{Build, Edit, Fragments, matrix};
     use super::*;
 
     fn frames(n: u8) -> Vec<Vec<u8>> {
@@ -742,10 +1002,10 @@ mod tests {
 
     #[test]
     fn a_short_entry_for_a_codec_that_isnt_read_still_names_it() {
-        let bytes = Build::new(b"hvc1", 64, 48, frames(2)).bytes();
+        let bytes = Build::new(b"ap4h", 64, 48, frames(2)).bytes();
         // Cut the entry's body to 20 bytes: `stsd`, `stbl`, `minf`, `mdia`, the track box and `moov` sizes
         // shrink with it, which is all the demuxer reads of them.
-        let at = bytes.windows(4).position(|w| w == b"hvc1").expect("hvc1") - 4;
+        let at = bytes.windows(4).position(|w| w == b"ap4h").expect("ap4h") - 4;
         let old = u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize;
         let cut = old - 28;
         let mut short = [&bytes[..at + 8 + 20], &bytes[at + old..]].concat();
@@ -758,7 +1018,7 @@ mod tests {
         let clip = Build::new(b"raw ", 64, 48, frames(1)).write("short-entry");
         std::fs::write(&clip.0, &short).unwrap_or_default();
         let m = ok(Movie::open(&clip.0));
-        assert_eq!((m.track.codec.clone(), m.track.width, m.track.height), (Codec::Other("hvc1".into()), 0, 0));
+        assert_eq!((m.track.codec.clone(), m.track.width, m.track.height), (Codec::Other("ap4h".into()), 0, 0));
     }
 
     #[test]
@@ -775,7 +1035,7 @@ mod tests {
         let mut b = Build::new(b"avc1", 64, 48, frames(2));
         b.avcc = Some(avcc(&[0x67, 1, 2, 3], &[0x68, 4]));
         let m = ok(open(&b, "avc"));
-        assert_eq!(m.track.codec, Codec::Avc(AvcConfig { length_size: 4, sps: vec![vec![0x67, 1, 2, 3]], pps: vec![vec![0x68, 4]] }));
+        assert_eq!(m.track.codec, Codec::Avc(AvcConfig { length_size: 4, sets: vec![vec![0x67, 1, 2, 3], vec![0x68, 4]] }));
         let mut b = Build::new(b"avc1", 64, 48, frames(2));
         b.avcc = Some(avcc(&[0x67, 1, 2, 3], &[0x68, 4])[..9].to_vec());
         assert!(matches!(open(&b, "avc-cut").err(), Some(Error::Invalid(m)) if m.contains("avcC")), "a cut avcC box");
@@ -786,7 +1046,49 @@ mod tests {
         let mut b = Build::new(b"raw ", 64, 48, frames(2));
         b.depth = 16;
         assert_eq!(ok(open(&b, "raw16")).track.codec, Codec::Other("raw 16-bit".into()));
-        assert_eq!(ok(open(&Build::new(b"hvc1", 64, 48, frames(2)), "hevc")).track.codec, Codec::Other("hvc1".into()));
+        assert_eq!(ok(open(&Build::new(b"ap4h", 64, 48, frames(2)), "prores")).track.codec, Codec::Other("ap4h".into()));
+
+        // HEVC: the video, sequence and picture parameter sets in that order whatever order the
+        // arrays come in, SEI left out, the length size from the 22nd byte.
+        let array = |kind: u8, units: &[&[u8]]| {
+            let mut v = vec![0x80 | kind];
+            v.extend_from_slice(&(units.len() as u16).to_be_bytes());
+            for u in units {
+                v.extend_from_slice(&(u.len() as u16).to_be_bytes());
+                v.extend_from_slice(u);
+            }
+            v
+        };
+        let mut hvcc = vec![1; 21];
+        hvcc.push(0xfc | 1);
+        hvcc.push(4);
+        for a in [array(34, &[&[0x44, 1]]), array(39, &[&[0x4e, 9]]), array(32, &[&[0x40, 1]]), array(33, &[&[0x42, 1], &[0x42, 2]])] {
+            hvcc.extend_from_slice(&a);
+        }
+        for code in [b"hvc1", b"hev1"] {
+            let mut b = Build::new(code, 64, 48, frames(2));
+            b.avcc = Some(hvcc.clone());
+            b.config_box = *b"hvcC";
+            let want = Codec::Hevc(AvcConfig { length_size: 2, sets: vec![vec![0x40, 1], vec![0x42, 1], vec![0x42, 2], vec![0x44, 1]] });
+            assert_eq!(ok(open(&b, "hevc")).track.codec, want);
+            let mut b = Build::new(code, 64, 48, frames(2));
+            b.avcc = Some(hvcc[..30].to_vec());
+            b.config_box = *b"hvcC";
+            assert!(matches!(open(&b, "hevc-cut").err(), Some(Error::Invalid(m)) if m.contains("hvcC")), "a cut hvcC box");
+            assert!(
+                matches!(open(&Build::new(code, 64, 48, frames(2)), "hevc-none").err(), Some(Error::Invalid(m)) if m.contains("hvcC")),
+                "no hvcC box"
+            );
+        }
+        // VP9 needs nothing from its entry; AV1 keeps av1C's configuration OBUs, or none without it.
+        assert_eq!(ok(open(&Build::new(b"vp09", 64, 48, frames(2)), "vp9")).track.codec, Codec::Vp9);
+        assert_eq!(ok(open(&Build::new(b"av01", 64, 48, frames(2)), "av1-bare")).track.codec, Codec::Av1(Vec::new()));
+        let mut b = Build::new(b"av01", 64, 48, frames(2));
+        b.avcc = Some(vec![0x81, 0, 0x0c, 0, 0x0a, 0x0b, 0, 0, 0]);
+        b.config_box = *b"av1C";
+        assert_eq!(ok(open(&b, "av1")).track.codec, Codec::Av1(vec![0x0a, 0x0b, 0, 0, 0]));
+        b.avcc = Some(vec![0x01, 0, 0, 0]);
+        assert!(matches!(open(&b, "av1-v0").err(), Some(Error::Invalid(m)) if m.contains("av1C")));
     }
 
     #[test]
@@ -811,13 +1113,10 @@ mod tests {
         let mut b = Build::new(b"raw ", 64, 48, frames(2));
         b.handler = *b"soun";
         assert!(invalid(&b, "audio").contains("no video track"));
-        for n in [0, 2] {
-            // With no frames in the movie header or some: the fragments hold the rest.
-            let mut b = Build::new(b"raw ", 64, 48, frames(n));
-            b.fragmented = true;
-            let m = invalid(&b, "fragmented");
-            assert!(m.contains("fragmented") && m.contains("remux"), "{m}");
-        }
+        // A fragmented movie whose header and fragments hold no frames.
+        let mut b = Build::new(b"raw ", 64, 48, frames(0));
+        b.fragments = Some(Fragments::new(0, 2));
+        assert!(invalid(&b, "fragmented-empty").contains("no frames"));
         assert!(invalid(&Build::new(b"raw ", 64, 48, frames(0)), "empty").contains("no frames"));
 
         // The media data cut short: the last frame lies past the end.
@@ -909,6 +1208,99 @@ mod tests {
         // An edit after the last frame leaves nothing to show.
         let err = open(&edited(vec![Edit::new(100, 900)]), "edit-past").err();
         assert!(matches!(&err, Some(Error::Invalid(m)) if m.contains("after the last frame")), "{err:?}");
+    }
+
+    /// The frames of a movie read back, in decoding order.
+    fn contents(m: &Movie) -> Vec<Vec<u8>> {
+        (0..m.track.frames.len()).map(|i| m.read(i).unwrap_or_else(|e| panic!("frame {i}: {e}"))).collect()
+    }
+
+    #[test]
+    fn a_fragmented_movie_reads_its_frames_from_every_fragment() {
+        // Seven frames, keyframes 1 and 4 (1-based): none in the header or three, two or three a
+        // fragment, with and without decoding times, sizes and durations from the defaults.
+        for f in [
+            Fragments::new(0, 2),
+            Fragments::new(3, 2),
+            Fragments::new(1, 3),
+            Fragments { tfdt: false, ..Fragments::new(2, 2) },
+            Fragments { defaults: true, ..Fragments::new(0, 3) },
+        ] {
+            let all: Vec<Vec<u8>> = if f.defaults { vec![vec![7; 12]; 7] } else { frames(7) };
+            let mut b = Build::new(b"raw ", 64, 48, all.clone());
+            b.sync = Some(vec![1, 4]);
+            b.fragments = Some(f);
+            let m = ok(open(&b, "fragmented"));
+            let what = format!("{} in the header, {} a fragment, tfdt {}, defaults {}", f.in_moov, f.per, f.tfdt, f.defaults);
+            assert_eq!(pts(&m), [0, 100, 200, 300, 400, 500, 600], "{what}");
+            assert_eq!(m.track.end, 700, "{what}");
+            assert_eq!(
+                m.track.frames.iter().map(|f| f.sync).collect::<Vec<_>>(),
+                [true, false, false, true, false, false, false],
+                "{what}"
+            );
+            assert_eq!(contents(&m), all, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_fragmented_movie_reorders_and_takes_its_edit_list() {
+        // I P B B in two fragments: shown as I B B P, the first picture at one frame's offset,
+        // which the edit list (a B-frame delay of 100) takes out.
+        let mut b = Build::new(b"raw ", 64, 48, frames(4));
+        b.composition = Some(vec![100, 300, 0, 0]);
+        b.fragments = Some(Fragments::new(0, 2));
+        b.edits = Some(vec![Edit::new(0, 100)]);
+        let m = ok(open(&b, "fragmented-bframes"));
+        assert_eq!((pts(&m), m.track.end, m.track.reorders), (vec![0, 300, 100, 200], 400, true));
+    }
+
+    #[test]
+    fn fragments_that_lie_fail_and_a_cut_last_fragment_leaves_the_frames_before_it() {
+        let mut b = Build::new(b"raw ", 64, 48, frames(6));
+        b.fragments = Some(Fragments::new(0, 2));
+        let bytes = b.bytes();
+        let clip = b.write("fragment-lies");
+        let runs: Vec<usize> = bytes.windows(4).enumerate().filter(|(_, w)| w == b"trun").map(|(i, _)| i).collect();
+        // The first run's sample count (after its version and flags) says four billion.
+        let mut lying = bytes.clone();
+        lying[runs[0] + 8..runs[0] + 12].copy_from_slice(&u32::MAX.to_be_bytes());
+        std::fs::write(&clip.0, &lying).unwrap_or_default();
+        let err = Movie::open(&clip.0).err();
+        assert!(matches!(&err, Some(Error::Invalid(m)) if m.contains("frames") || m.contains("trun")), "{err:?}");
+        // The first run's data offset points past the end of the file.
+        let mut past = bytes.clone();
+        past[runs[0] + 12..runs[0] + 16].copy_from_slice(&0x7fff_0000u32.to_be_bytes());
+        std::fs::write(&clip.0, &past).unwrap_or_default();
+        let err = Movie::open(&clip.0).err();
+        assert!(matches!(&err, Some(Error::Invalid(m)) if m.contains("truncated")), "{err:?}");
+        // The file cut inside its last fragment: the two before it play.
+        let last_moof = bytes.windows(4).rposition(|w| w == b"moof").expect("moof") - 4;
+        std::fs::write(&clip.0, &bytes[..last_moof + 20]).unwrap_or_default();
+        let m = ok(Movie::open(&clip.0));
+        assert_eq!((pts(&m), contents(&m)), (vec![0, 100, 200, 300], frames(4)));
+    }
+
+    #[test]
+    fn a_fragmented_file_another_muxer_wrote_reads_whole() {
+        // fixtures/README.md: ffmpeg's MOV muxer, Motion JPEG, an empty header and three fragments.
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/clip-mjpeg-frag-64x48.mov");
+        let m = ok(Movie::open(&path));
+        assert_eq!((m.track.codec.clone(), m.track.width, m.track.height), (Codec::Jpeg, 64, 48));
+        assert_eq!(
+            m.track.frames.iter().map(|f| m.track.time(f.pts).as_millis()).collect::<Vec<_>>(),
+            [0, 100, 200, 300, 400, 500, 600, 700]
+        );
+        assert!(contents(&m).iter().all(|jpeg| jpeg.starts_with(&[0xff, 0xd8])), "every frame is a JPEG");
+        // ffmpeg's MP4 muxer, H.264 with B-frames, a fragment for each keyframe.
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/clip-x264-frag-64x48.mp4");
+        let m = ok(Movie::open(&path));
+        let t = &m.track;
+        assert!(matches!(t.codec, Codec::Avc(_)) && t.reorders);
+        assert_eq!((0..8).filter(|&i| t.frames[i].sync).collect::<Vec<_>>(), [0, 4]);
+        let mut times: Vec<u128> = t.frames.iter().map(|f| t.time(f.pts).as_millis()).collect();
+        times.sort_unstable();
+        assert_eq!(times, [0, 100, 200, 300, 400, 500, 600, 700]);
     }
 
     /// The size of the `moov` box at the end of a file `Build` wrote.
@@ -1007,6 +1399,68 @@ mod tests {
             let mut b = wide(edits, Some(composition));
             b.edits_v1 = next() % 4 != 0;
             let _ = open(&b, "fuzz");
+        }
+    }
+
+    #[test]
+    fn mutated_files_never_panic() {
+        // Whole files, fragmented or not, with edit lists and B-frame offsets, and every
+        // checked-in clip: bytes flipped, 32-bit fields and 64-bit fields set to extremes
+        // (box sizes, counts, offsets, times) and the file cut short. Each opens or fails; what opens reads every frame.
+        let mut x = 0xD1B5_4A32_D192_ED03u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let mut seeds = Vec::new();
+        for f in [Fragments::new(0, 2), Fragments::new(2, 3), Fragments { tfdt: false, defaults: true, ..Fragments::new(1, 2) }] {
+            let mut b = Build::new(b"raw ", 64, 48, frames(7));
+            b.sync = Some(vec![1, 4]);
+            b.composition = Some(vec![100, 300, 0, 100, 0, 200, 0]);
+            b.edits = Some(vec![Edit::new(500, 100)]);
+            b.fragments = Some(f);
+            seeds.push(b.bytes());
+        }
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        for entry in std::fs::read_dir(&fixtures).unwrap_or_else(|e| panic!("{e}")) {
+            let path = entry.unwrap_or_else(|e| panic!("{e}")).path();
+            if matches!(path.extension().and_then(|e| e.to_str()), Some("mp4" | "mov")) {
+                seeds.push(std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+            }
+        }
+        let clip = super::build::Clip(std::env::temp_dir().join(format!("simee-mutated-{}.mp4", std::process::id())));
+        for seed in &seeds {
+            for _ in 0..500 {
+                let mut bytes = seed.clone();
+                for _ in 0..=next() % 4 {
+                    let at = (next() % bytes.len() as u64) as usize;
+                    match next() % 5 {
+                        0 => bytes[at] ^= 1 << (next() % 8),
+                        4 => {
+                            let value = [u64::MAX, i64::MAX as u64, 1 << 63, 1 << 32][(next() % 4) as usize];
+                            let end = (at + 8).min(bytes.len());
+                            bytes[at..end].copy_from_slice(&value.to_be_bytes()[..end - at]);
+                        }
+                        1 => {
+                            let value = [0u32, 1, 0x7FFF_FFFF, 0x8000_0000, u32::MAX, next() as u32][(next() % 6) as usize];
+                            let end = (at + 4).min(bytes.len());
+                            bytes[at..end].copy_from_slice(&value.to_be_bytes()[..end - at]);
+                        }
+                        2 => bytes.truncate(at.max(1)),
+                        _ => bytes[at] = next() as u8,
+                    }
+                }
+                std::fs::write(&clip.0, &bytes).unwrap_or_else(|e| panic!("{e}"));
+                if let Ok(m) = Movie::open(&clip.0) {
+                    for (i, f) in m.track.frames.iter().enumerate() {
+                        let _ = m.read(i);
+                        let _ = m.track.time(f.pts);
+                    }
+                    let _ = m.track.units(Duration::from_secs(u64::MAX));
+                }
+            }
         }
     }
 }

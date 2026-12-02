@@ -53,6 +53,8 @@ struct Cli {
 enum SceneAction {
     Describe,
     Render,
+    Locate,
+    Tap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -227,6 +229,10 @@ enum Cmd {
         /// The link's kind with --companion (watch-phone, headset-phone, ...), inferred when left out.
         #[arg(long, requires = "companion")]
         kind: Option<String>,
+        /// Tag the device as made by this (`test`, `lane`), so `simee reclaim --created-by` can tell
+        /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
+        #[arg(long, env = "SIMEE_CREATED_BY")]
+        created_by: Option<String>,
     },
     /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
@@ -503,7 +509,9 @@ enum Cmd {
     },
     /// A device's 3D scene as the desktop's 3D view frames it, from the scene `scene_set` keeps:
     /// `describe` prints the body, finish, camera and projection as JSON; `render <path>` writes a
-    /// software render of it as PNG (the device's screen on it while it runs).
+    /// software render of it as PNG (the device's screen on it while it runs); `locate --x X --y Y`
+    /// prints the device pixel a point of that picture lands on, and `tap --x X --y Y` taps there.
+    #[command(allow_negative_numbers = true)]
     Scene {
         action: SceneAction,
         device: String,
@@ -524,6 +532,12 @@ enum Cmd {
         /// `render`: draw the screen as dark glass, without the device's screenshot.
         #[arg(long)]
         no_frame: bool,
+        /// `locate`, `tap`: the point of the picture, pixels from its left.
+        #[arg(long)]
+        x: Option<f64>,
+        /// `locate`, `tap`: the point of the picture, pixels from its top.
+        #[arg(long)]
+        y: Option<f64>,
     },
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
@@ -1418,7 +1432,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind } => {
+        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind, created_by } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
@@ -1430,6 +1444,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(companion) = companion {
                 params["companion"] = json!(companion);
                 params["kind"] = json!(kind);
+            }
+            if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
+                params["created_by"] = json!(tag);
             }
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
@@ -1762,7 +1779,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
             }
         }
-        Cmd::Scene { action, device, path, width, height, hinge, transparent, no_frame } => {
+        Cmd::Scene { action, device, path, width, height, hinge, transparent, no_frame, x, y } => {
             let mut params = json!({"device": device});
             for (key, value) in [("width", json!(width)), ("height", json!(height)), ("hinge", json!(hinge))] {
                 if !value.is_null() {
@@ -1781,6 +1798,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                         writeln!(err, "simee: drew the screen as dark glass: {why}")?;
                     }
                     writeln!(out, "{}", text(&r["path"]))?;
+                }
+                SceneAction::Locate | SceneAction::Tap => {
+                    let (Some(x), Some(y)) = (x, y) else { anyhow::bail!("`simee scene locate` and `tap` need --x and --y") };
+                    (params["x"], params["y"]) = (json!(x), json!(y));
+                    let method = if action == SceneAction::Tap { "scene_tap" } else { "scene_locate" };
+                    let r = call(method, params)?;
+                    match r["on_screen"].as_bool() {
+                        Some(true) => writeln!(out, "{} {}", r["x"], r["y"])?,
+                        _ => writeln!(out, "not on the screen")?,
+                    }
                 }
             }
         }
@@ -2671,6 +2698,17 @@ mod tests {
     }
 
     #[test]
+    fn scene_points_parse() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let tap = parse(&["scene", "tap", "Pixel", "--x", "612.5", "--y", "-3", "--width", "640"]);
+        assert!(
+            matches!(tap, Ok(Cmd::Scene { action: SceneAction::Tap, x: Some(612.5), y: Some(-3.0), width: Some(640), .. })),
+            "a point of the picture, a negative one too (the API says it is outside)"
+        );
+        assert!(matches!(parse(&["scene", "locate", "Pixel"]), Ok(Cmd::Scene { action: SceneAction::Locate, x: None, .. })));
+    }
+
+    #[test]
     fn the_other_link_commands_parse() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         assert!(matches!(parse(&["unlink", "--device", "Wear"]), Ok(Cmd::Unlink(ref a)) if a.device.is_some()));
@@ -2880,6 +2918,23 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let result = run(cli.command, transport, &mut out, &mut err);
         (String::from_utf8(out).expect("utf-8"), String::from_utf8(err).expect("utf-8"), result.err().map(|e| e.to_string()))
+    }
+
+    /// `create --created-by` tags the device for `reclaim --created-by` (#1495); a bad tag
+    /// creates nothing.
+    #[test]
+    fn create_tags_the_device_it_makes() {
+        let root = android_root("created-by");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        let made = outputs(&mut local, &["create", "scratch", "--platform", "android", "--system-image", image, "--created-by", "lane"]);
+        assert_eq!((made.0.as_str(), made.2), ("scratch\n", None));
+        let config = std::fs::read_to_string(root.join("avd/scratch.avd/config.ini")).expect("config");
+        assert!(config.lines().any(|l| l == "simee.created_by=lane"), "{config}");
+        let bad = outputs(&mut local, &["create", "bad", "--platform", "android", "--system-image", image, "--created-by", "Lane"]);
+        assert!(bad.2.as_deref().is_some_and(|e| e.contains("isn't a tag")), "{bad:?}");
+        assert!(!root.join("avd/bad.avd").exists());
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[cfg(unix)]

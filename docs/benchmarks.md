@@ -1001,6 +1001,14 @@ changed. The listing's floor with exact validation is 5 system calls per AVD (po
 config, image, lock). The remembered listing of the home is not used when a pointer is a link or
 any read failed. `devices` with `booted` is 0.63 / 0.74 ms (none / 2 running) and `info` of
 `booted` 0.44 / 0.35 ms, also within noise of the build before.
+
+Each device's `links` in `devices` (#427) cost 0.16 ms of server work with these 44 AVDs, none in a
+link: `devices` p50 0.678 → 0.837 ms in the server process (medians of 5 rounds of 1000 calls, the
+build before and after alternating; same VM, 2026-12-02, 1-minute load 2.0). `devices` reads each
+AVD's `simee/links.json` (absent: one failed open each) from the listing it made already. Without
+that reuse, linking the records to their members took a second listing and was 2.9 ms. Reproduce:
+the home above, then `SIMEE_BENCH_SDK=DIR/sdk SIMEE_BENCH_AVD_HOME=DIR/avd cargo test --release
+-p simee-api devices_links_cost -- --ignored --nocapture`.
 A cold one-shot `list` or fuzzy name
 reads every AVD's two files (about 700 system calls for 44 AVDs, ~5 ms over the floor); an on-disk
 cache would still `stat` each file, and wasn't built. With nothing running, the one-shot exact-name
@@ -1569,8 +1577,8 @@ Claims that would belong in the README once someone runs them:
   host, one run, `OBJECTS=<n> cargo test -p simee-core --release --lib hprof::graph::tests::scale -- --ignored --nocapture`:
   2 million objects (50 MB dump) in 1.9 s, 8 million (200 MB) in 11 s, which is about 1.4 µs per
   object and slightly super-linear, as resolving each reference is a binary search over the sorted
-  ids. The graph's memory is estimated at 80 bytes per object and 12 per reference (750 MB for the
-  8 million) and the analysis refuses a dump needing over 2 GiB.
+  ids. The graph's memory was estimated then at 80 bytes per object and 12 per reference (750 MB for
+  the 8 million; 88 per object since leak paths record each object's place in the file) and the analysis refuses a dump needing over 2 GiB.
 
 - The iOS camera feed's protocol 2 (#679): per-frame CPU and latency of surfaces against socket
   bytes at 720p and 1080p, 30 fps, `docs/research/camera-feed-v2/run.sh <udid>` under the

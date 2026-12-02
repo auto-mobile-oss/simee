@@ -49,7 +49,9 @@ camera and each device's turn, and the window follows them. The camera, the body
 the stage layout are `sim_core::scene` (`camera`, `frame`), so `scene_describe` reports the same
 projection with no window open, and `scene_render` (`simee scene render <device> out.png`) draws a
 software preview of the scene with no window and no GPU. That preview has no environment effects
-and is not the window's GPU pixels. See [api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render).
+and is not the window's GPU pixels. A press on the drawn screen is cast through
+`sim_core::scene::pick`, as `scene_locate` and `scene_tap` cast a point of the render. See
+[api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render-scene_tap).
 
 ### What a body looks like
 
@@ -252,7 +254,12 @@ the screen 12° up; the app's own presets are unchanged.
   (`carplay-3d-low`). Whether the adapter is a CPU is read before the first frame builds its mesh,
   so that frame is meshed and shaded like every later one (#1551). Every sculpt of a role is one
   part, so the cabin is 30 draws at High (28 at Low), fewer than the first pass's 67. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
-  build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
+  build does not pass over the High mesh again. The stage's margin (`gpu::bleed`) is measured on the
+  mesh at the detail the body is drawn at, so a head unit drawn Low on a CPU adapter doesn't build
+  its High mesh just to be measured (#1441). One case still does: a process that starts in 3D
+  (`SIMEE_VIEW=3d`, the `carplay-3d` scenes) lays out its first frame before the compositor's first
+  render notes the adapter, and Rune exposes no adapter before that, so that one view build measures
+  the High mesh (#1587). Frame times on an M1 are not measured yet;
   `docs/benchmarks.md` lists them under "Not yet measured".
 - **The flat view has the bezel too** (#1441): a head unit's 2D screen is set in the same even
   glass border (`Body::head_unit_bezel`, a share of the display), scenes `auto` and `carplay`.
@@ -331,7 +338,9 @@ selected goes to the device it was meant for. The device's own fold changes swee
 hinge from where it is: an Android foldable's angle is asked for once a second while the 3D view
 shows it in the focused window, and every half second after an angle went out until two answers
 agree, never otherwise (the asks don't hold back typing); an iPhone Duo's screen in use says
-which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, color
+which side of its swap boundary (about 85°) the hinge rests on. An API client's `scene_set
+{device, hinge}` folds the device the same way, so the window follows it as it follows a drag
+(#156). The magnifier, ruler, color
 pick and pop-out read the Duo's inner screen upright too. Scenes `duo`, `duo-half`, `duo-17` and
 `foldable-half` show it headless. The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
 keeps the keyboard on the device. Turning the 3D view off frees its render targets and the
@@ -1302,6 +1311,14 @@ change, the stage follows the curve of the pane that was asked for; a toggle pre
 mid-slide turns the pane back from where it is. Under Reduce Motion a pane lands at once, with no
 slide and no fade; dragging a pane's edge follows the pointer.
 
+A sheet (New device, a tool's or a device action's confirmation, the palette, the admission
+sheet, the Settings window's drawn pages, a pop-out's confirmation) covers the whole window, the
+inspector included, and its scrim dims everything beneath it by the scrim's alpha (0.45; 0.35 for
+the palette). In a dark snapshot the dimmed panes' white text still reads as light grey, so judge
+a sheet against the `demo` scene's pixels, not by eye (#1541). `view::sheet_pixels` checks every
+sheet on Rune's CPU painter. `tests/sheet_snaps.rs` checks the `new-device`, `tool-confirm`,
+`palette` and `confirm-delete` scenes through `--snap` on the GPU.
+
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as
 they are; with no device on screen the panel stays and says so. A pop-out window has no panes of
@@ -1353,7 +1370,8 @@ open tab's devices, in the list's sort.
   fit, the tabs before it make room. A pick in More opens that tab in the strip.
 - **The host's panes** follow #1348's placement: Tooling is a page from the list's bottom group
   (beside Resources and API), shown in the stage's place, and the inspector holds the device's
-  panes only.
+  panes only. The Tooling page opens with Disk use: what devices, images and
+  runtimes take and the one-click cleanups, each previewed and confirmed ([storage.md](storage.md)).
 
 The grouping, order, filter and overflow are `sim_core::device_groups` with unit tests; the
 headless scenes `tabs-5`, `tabs-30`, `tabs-100`, `tabs-overflow`, `tabs-more`, `tabs-booted`,

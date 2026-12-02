@@ -132,18 +132,18 @@ pub enum Sent {
     WaitingForKeyframe,
 }
 
-/// Whether this build has a DTLS backend: Apple targets always, Linux with the `rust-crypto`
-/// feature.
+/// Whether this build has a DTLS backend: Apple targets always (but in the macOS cross-lint from a
+/// host with no Apple SDK, `simee_no_apple_sdk`), Linux with the `rust-crypto` feature.
 pub fn crypto_available() -> bool {
     crypto_provider().is_some()
 }
 
-#[cfg(any(target_vendor = "apple", feature = "rust-crypto"))]
+#[cfg(any(all(target_vendor = "apple", not(simee_no_apple_sdk)), feature = "rust-crypto"))]
 fn crypto_provider() -> Option<Arc<str0m::config::CryptoProvider>> {
     Some(Arc::new(str0m::crypto::from_feature_flags()))
 }
 
-#[cfg(not(any(target_vendor = "apple", feature = "rust-crypto")))]
+#[cfg(not(any(all(target_vendor = "apple", not(simee_no_apple_sdk)), feature = "rust-crypto")))]
 fn crypto_provider() -> Option<Arc<str0m::config::CryptoProvider>> {
     None
 }

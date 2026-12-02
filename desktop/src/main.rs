@@ -30,7 +30,8 @@
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
-//! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light); a release
+//! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
+//! playback, playback-foldable, playback-watch and their -light); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -54,6 +55,7 @@ mod data;
 mod debug;
 mod device;
 mod device_menu;
+mod disk_use;
 mod hud;
 mod icons;
 #[cfg(target_os = "macos")]
@@ -73,6 +75,7 @@ mod palette;
 mod panes;
 mod perf_pane;
 mod placement;
+mod player;
 mod popout;
 mod record;
 mod recordings;
@@ -178,9 +181,11 @@ pub enum Action {
     Overlay(overlays::Command),
     /// A Tooling pane change the confirmation sheet said yes to ([`tooling_pane`], #868).
     Tooling(tooling_pane::Op),
-    /// A recording opened in the Recordings pane (a double-click or Open, [`recordings`], #1065).
-    /// The player (#1031) handles it; until then opening only selects the row.
+    /// A recording opened in the Recordings pane (a double-click or Open, [`recordings`], #1065)
+    /// or the palette: its row is selected and it plays on the stage ([`player`], #1054).
     OpenRecording(String),
+    /// The player's transport, and leaving playback ([`player::Op`]).
+    Playback(player::Op),
 }
 
 /// Device input, in device pixels.
@@ -276,6 +281,8 @@ pub struct State {
     pub hud: hud::Hud,
     /// The record button and the ring indicator ([`record`], #1053).
     pub rec: record::Rec,
+    /// The open recordings, and the one playing on the stage ([`player`], #1054).
+    pub player: player::Player,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -835,6 +842,7 @@ fn init() -> State {
         android_backend: None,
         hud: hud::Hud::default(),
         rec: record::Rec::default(),
+        player: player::Player::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scanner: None,
@@ -1691,6 +1699,7 @@ fn setup(s: &mut State, waker: Waker) {
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
         s.rec.start(w.clone());
+        s.player.connect(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.perf.connect(w.clone());
@@ -1879,6 +1888,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             record::apply_main(s, op);
             continue;
         }
+        if let Action::Playback(op) = action {
+            player::apply(s, op);
+            continue;
+        }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Showing(pane)) = action
@@ -1899,6 +1912,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             // (a scene has none, so nothing is called).
             match action {
                 Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
+                // Plays only where a test gave the player a source (a scene has none).
+                Action::OpenRecording(id) if s.player.can_open() => player::open(s, &id),
                 Action::Select(udid) => {
                     split_view::before_select(s, &udid);
                     s.selected = Some(udid);
@@ -2024,7 +2039,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::Recenter => vision_nav::recenter(s),
             Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
-            Action::OpenRecording(id) => s.debug.recordings.select(&id),
+            Action::OpenRecording(id) => player::open(s, &id),
             // The recordings are the host's: no device is needed to change them.
             Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
             // The camera permission and the catalog are the host's too (the Camera sources page).
@@ -2049,7 +2064,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) | Action::Playback(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
@@ -2247,6 +2262,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= perf_pane::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
+    changed |= player::poll(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed |= split_view::poll(s, t, tx);
@@ -2365,6 +2381,8 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
         || panes::on_key(s, k, tx)
         || sidebar::on_key(s, k, tx)
         || popout::on_key(s, k, tx)
+        // The transport's keys while a recording plays (#1054), before the list's type-to-find.
+        || player::on_key(s, k, tx)
         || list::on_key(s, k, tx)
         || palette::on_key(s, k, tx)
     {
@@ -2829,6 +2847,8 @@ static SCENES: &[Scene] = &[
     ("camera-sources-blocked", camera_tool::page_blocked_scene),
     ("tooling-running", tooling_pane::running_scene),
     ("tooling-confirm", tooling_pane::confirm_scene),
+    ("tooling-disk-items", disk_use::items_scene),
+    ("tooling-disk-confirm", disk_use::confirm_scene),
     ("recordings-delete", recordings::delete_scene),
     ("recordings-rename", recordings::rename_scene),
     ("pane-recordings-empty", recordings::empty_scene),
@@ -2883,6 +2903,7 @@ fn main() {
             [
                 SCENES,
                 record::SCENES,
+                player::SCENES,
                 &sidebar::SCENES[..],
                 &layouts::SCENES[..],
                 &tabs::SCENES[..],

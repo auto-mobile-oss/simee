@@ -1,5 +1,5 @@
 //! The 3D device view's scene state (#156), as the API holds it: the camera's pose and each
-//! device's turn. Pure data and arithmetic, no I/O and no renderer: `sim-api` keeps one [`Scene`]
+//! device's turn and drawn hinge. Pure data and arithmetic, no I/O and no renderer: `sim-api` keeps one [`Scene`]
 //! per process and edits it with [`Scene::apply`], and the desktop draws whatever it says.
 //!
 //! Angles in the pose are degrees and spins are whole quarter turns, so a client never meets
@@ -7,12 +7,14 @@
 //!
 //! What a renderer does with the state is here too, so the API and the desktop solve one camera:
 //! [`camera`] (the pose as matrices for a slot), [`frame`] (a device's body placed and framed,
-//! where its screen lands), [`raster`] (a software render of it) and [`describe`] (what
-//! `scene_describe` answers and `scene_render` draws for one device).
+//! where its screen lands), [`pick`] (the screen pixel a point of the slot lands on), [`raster`]
+//! (a software render of it) and [`describe`] (what `scene_describe` answers, `scene_render` draws
+//! and `scene_locate` finds for one device).
 
 pub mod camera;
 pub mod describe;
 pub mod frame;
+pub mod pick;
 pub mod raster;
 
 use std::collections::BTreeMap;
@@ -37,10 +39,12 @@ pub const PAN_LIMIT: [f32; 2] = [PAN_X_MAX, PAN_LIMIT_Y];
 pub fn pan_x_limit(aspect: f32) -> f32 {
     (PAN_LIMIT_Y * aspect.max(1.0)).min(PAN_X_MAX)
 }
+/// The widest any hinge opens, degrees (a dual-screen device folds all the way back).
+pub const HINGE_LIMIT_DEG: f32 = 360.0;
 /// The longest a change may take, milliseconds.
 pub const MAX_DURATION_MS: u32 = 10_000;
-/// Devices the scene remembers a turn for: a turned device is kept, an upright one is not. A
-/// full table drops the one set longest ago, so a real device always fits.
+/// Devices the scene remembers a turn or a hinge for: a turned device is kept, an upright one with
+/// no hinge set is not. A full table drops the one set longest ago, so a real device always fits.
 pub const MAX_TURNS: usize = 256;
 /// The longest device id a turn is kept for.
 pub const MAX_ID_LEN: usize = 128;
@@ -184,6 +188,9 @@ pub struct Edit {
     pub flip: Option<bool>,
     /// Absolute quarter turns clockwise (any whole number: 5 is 1).
     pub spin: Option<i64>,
+    /// The angle a foldable's hinge is drawn at, degrees ([`HINGE_LIMIT_DEG`]; the API checks the
+    /// device's own range).
+    pub hinge: Option<f32>,
     /// How long followers take to get there; none for their own default.
     pub duration_ms: Option<u32>,
 }
@@ -192,16 +199,24 @@ impl Edit {
     fn camera_parts(&self) -> [Option<f32>; 6] {
         [self.yaw, self.pitch, self.zoom, self.pan_x, self.pan_y, self.one_to_one]
     }
+
+    /// Whether it changes a device of its own: a turn or a hinge.
+    fn for_device(&self) -> bool {
+        self.flip.is_some() || self.spin.is_some() || self.hinge.is_some()
+    }
 }
 
-/// The scene: the camera, the devices' turns and a revision that rises with every change, so a
+/// The scene: the camera, the devices' turns and hinges, and a revision that rises with every change, so a
 /// follower knows when to look again.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
     pub camera: CameraPose,
     /// By device id; a device not here is upright.
     pub turns: BTreeMap<String, Turn>,
-    /// The revision each turn was last set at: what a full table drops by.
+    /// The angle each foldable's hinge is drawn at, degrees, by device id; a device not here is
+    /// drawn where its placement rests.
+    pub hinges: BTreeMap<String, f32>,
+    /// The revision each device's turn or hinge was last set at: what a full table drops by.
     set_at: BTreeMap<String, u64>,
     /// How long the last change should take to show, milliseconds.
     pub duration_ms: Option<u32>,
@@ -213,16 +228,33 @@ impl Scene {
         self.turns.get(device).copied().unwrap_or_default()
     }
 
+    /// The angle `device`'s hinge is drawn at, when one was set.
+    pub fn hinge(&self, device: &str) -> Option<f32> {
+        self.hinges.get(device).copied()
+    }
+
+    /// Forgets everything kept for `device`.
+    fn forget(&mut self, device: &str) {
+        self.turns.remove(device);
+        self.hinges.remove(device);
+        self.set_at.remove(device);
+    }
+
     /// Applies `e`. Nothing changes when it is refused. The revision rises once if anything
     /// moved.
     pub fn apply(&mut self, e: &Edit) -> Result<(), String> {
         if e.camera_parts().iter().flatten().any(|v| !v.is_finite()) {
             return Err("camera values must be finite numbers".into());
         }
-        if (e.flip.is_some() || e.spin.is_some()) && e.device.as_deref().is_none_or(|d| d.trim().is_empty()) {
-            return Err("`flip` and `spin` are for one device: say which one".into());
+        if e.for_device() && e.device.as_deref().is_none_or(|d| d.trim().is_empty()) {
+            return Err("`flip`, `spin` and `hinge` are for one device: say which one".into());
         }
-        if let Some(d) = e.device.as_deref().filter(|_| e.flip.is_some() || e.spin.is_some())
+        if let Some(h) = e.hinge
+            && !(h.is_finite() && (0.0..=HINGE_LIMIT_DEG).contains(&h))
+        {
+            return Err(format!("`hinge` is a finite angle, 0 to {HINGE_LIMIT_DEG} degrees, not {h}"));
+        }
+        if let Some(d) = e.device.as_deref().filter(|_| e.for_device())
             && (d.len() > MAX_ID_LEN || d.chars().any(char::is_control))
         {
             return Err(format!("a device id is at most {MAX_ID_LEN} characters, with no control characters"));
@@ -238,26 +270,32 @@ impl Scene {
         pose.pan = [e.pan_x.unwrap_or(pose.pan[0]), e.pan_y.unwrap_or(pose.pan[1])];
         pose.one_to_one = e.one_to_one.unwrap_or(pose.one_to_one);
         next.camera = pose.clamped();
-        if let Some(device) = e.device.as_deref().filter(|_| e.flip.is_some() || e.spin.is_some()) {
+        if let Some(device) = e.device.as_deref().filter(|_| e.for_device()) {
             let mut turn = next.turn(device);
             turn.flipped = e.flip.unwrap_or(turn.flipped);
             turn.spin = e.spin.map_or(turn.spin, |q| q.rem_euclid(4) as u8);
-            if turn.is_upright() {
-                next.turns.remove(device);
-                next.set_at.remove(device);
+            let hinge = e.hinge.or(next.hinge(device));
+            if turn.is_upright() && hinge.is_none() {
+                next.forget(device);
             } else {
-                if !next.turns.contains_key(device)
-                    && next.turns.len() >= MAX_TURNS
+                if !next.set_at.contains_key(device)
+                    && next.set_at.len() >= MAX_TURNS
                     && let Some(oldest) = next.set_at.iter().min_by_key(|(_, at)| **at).map(|(d, _)| d.clone())
                 {
-                    next.turns.remove(&oldest);
-                    next.set_at.remove(&oldest);
+                    next.forget(&oldest);
                 }
-                next.turns.insert(device.to_owned(), turn);
+                if turn.is_upright() {
+                    next.turns.remove(device);
+                } else {
+                    next.turns.insert(device.to_owned(), turn);
+                }
+                if let Some(h) = hinge {
+                    next.hinges.insert(device.to_owned(), h);
+                }
                 next.set_at.insert(device.to_owned(), self.revision + 1);
             }
         }
-        if next.camera != self.camera || next.turns != self.turns {
+        if next.camera != self.camera || next.turns != self.turns || next.hinges != self.hinges {
             next.duration_ms = e.duration_ms;
             next.revision = self.revision + 1;
             *self = next;
@@ -266,8 +304,18 @@ impl Scene {
     }
 
     pub fn to_json(&self) -> Value {
-        let turns: serde_json::Map<String, Value> =
-            self.turns.iter().map(|(d, t)| (d.clone(), json!({"flip": t.flipped, "spin": t.spin}))).collect();
+        let turns: serde_json::Map<String, Value> = self
+            .set_at
+            .keys()
+            .map(|d| {
+                let t = self.turn(d);
+                let mut v = json!({"flip": t.flipped, "spin": t.spin});
+                if let Some(h) = self.hinge(d) {
+                    v["hinge"] = json!(h);
+                }
+                (d.clone(), v)
+            })
+            .collect();
         json!({"revision": self.revision, "camera": self.camera.to_json(), "devices": turns, "duration_ms": self.duration_ms,
                "views": View::ALL.map(View::name)})
     }
@@ -426,5 +474,47 @@ mod tests {
         assert_eq!(j["devices"]["A"], json!({"flip": false, "spin": 1}));
         assert_eq!(j["camera"]["yaw"], 28.0);
         assert_eq!(j["views"][0], "three_quarter");
+    }
+
+    #[test]
+    fn a_device_keeps_its_drawn_hinge() {
+        let mut s = Scene::default();
+        s.apply(&Edit { device: Some("F".into()), hinge: Some(120.0), ..edit() }).expect("apply");
+        assert_eq!((s.hinge("F"), s.hinge("G"), s.revision), (Some(120.0), None, 1));
+        assert!(s.turn("F").is_upright(), "a hinge turns nothing");
+        s.apply(&Edit { device: Some("F".into()), spin: Some(1), ..edit() }).expect("apply");
+        assert_eq!(s.hinge("F"), Some(120.0), "a turn keeps the hinge");
+        assert_eq!(s.to_json()["devices"]["F"], json!({"flip": false, "spin": 1, "hinge": 120.0}));
+        s.apply(&Edit { device: Some("F".into()), spin: Some(0), ..edit() }).expect("apply");
+        assert_eq!(s.to_json()["devices"]["F"], json!({"flip": false, "spin": 0, "hinge": 120.0}), "upright, it stays for its hinge");
+        s.apply(&Edit { device: Some("F".into()), hinge: Some(120.0), ..edit() }).expect("the same again");
+        assert_eq!(s.revision, 3, "nothing moved");
+        s.apply(&Edit { reset: true, ..edit() }).expect("reset");
+        assert_eq!((s.hinge("F"), s.to_json()["devices"].as_object().map(|m| m.len())), (None, Some(0)));
+    }
+
+    #[test]
+    fn a_hinge_is_checked_and_for_one_device() {
+        let mut s = Scene::default();
+        for (e, want) in [
+            (Edit { hinge: Some(90.0), ..edit() }, "say which one"),
+            (Edit { device: Some("F".into()), hinge: Some(f32::NAN), ..edit() }, "finite"),
+            (Edit { device: Some("F".into()), hinge: Some(-1.0), ..edit() }, "0 to 360"),
+            (Edit { device: Some("F".into()), hinge: Some(361.0), ..edit() }, "0 to 360"),
+        ] {
+            let err = s.apply(&e).expect_err("refused");
+            assert!(err.contains(want), "{e:?}: {err}");
+        }
+        assert_eq!(s, Scene::default());
+    }
+
+    #[test]
+    fn hinges_share_the_turns_bound() {
+        let mut s = Scene::default();
+        for i in 0..MAX_TURNS + 10 {
+            s.apply(&Edit { device: Some(format!("d{i}")), hinge: Some(90.0), ..edit() }).expect("apply");
+        }
+        assert_eq!(s.hinges.len(), MAX_TURNS);
+        assert_eq!((s.hinge("d0"), s.hinge(&format!("d{}", MAX_TURNS + 9))), (None, Some(90.0)), "the longest-set went");
     }
 }

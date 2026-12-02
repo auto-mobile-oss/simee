@@ -490,6 +490,56 @@ fn marks_validate_and_persist() {
     fs::remove_dir_all(root).ok();
 }
 
+/// `create {created_by}` tags what it makes (#1495): a tag that isn't one creates nothing, an
+/// AVD carries it in its config, `storage` reports it and `reclaim {created_by}` selects only it.
+#[test]
+fn create_tags_what_it_makes_and_reclaim_selects_only_that() {
+    let (mut s, root) = session("create-tag");
+    let home = root.join("avd");
+    let image = "system-images;android-36;google_apis;arm64-v8a";
+    let create = |s: &mut crate::methods::Session, name: &str, tag: Value| {
+        crate::methods::call(s, "create", &json!({"platform": "android", "name": name, "system_image": image, "created_by": tag}))
+    };
+    for bad in [json!("Lane"), json!(""), json!(7), json!("a".repeat(33))] {
+        let e = create(&mut s, "bad", bad.clone()).expect_err("not a tag");
+        assert!(e.contains("isn't a tag"), "{bad}: {e}");
+    }
+    assert!(!home.join("bad.avd").exists() && !home.join("bad.ini").exists(), "a refused tag creates nothing");
+    let made = create(&mut s, "scratch", json!("lane")).expect("tagged");
+    assert_eq!(made["created_by"], "lane");
+    let config = fs::read_to_string(home.join("scratch.avd/config.ini")).expect("config");
+    assert!(config.lines().any(|l| l == "simee.created_by=lane"), "{config}");
+    let mine = create(&mut s, "mine", Value::Null).expect("untagged");
+    assert!(mine.get("created_by").is_none(), "{mine:#}");
+
+    let listed = crate::methods::call(&mut s, "storage", &json!({"platform": "android", "sizes": false})).expect("storage");
+    let by = |id: &str| listed["items"].as_array().expect("items").iter().find(|i| i["id"] == id).cloned().expect(id);
+    assert_eq!((by("scratch")["created_by"].clone(), by("mine")["created_by"].clone()), (json!("lane"), Value::Null));
+    // Only the temp tree's paths: the test's inventory also reads the user's registered homes.
+    let paths = [home.join("scratch.avd"), home.join("mine.avd")];
+    let plan =
+        crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "created_by": "lane", "items": paths})).expect("plan");
+    let picked: Vec<&str> = plan["selected"].as_array().expect("selected").iter().filter_map(|i| i["id"].as_str()).collect();
+    assert_eq!(picked, vec!["scratch"], "{plan:#}");
+    fs::remove_dir_all(root).ok();
+}
+
+/// An iOS `create {created_by}` writes a `storage_mark` tag; marks written one after another, as
+/// lanes creating devices at once do, keep each other's.
+#[test]
+fn a_created_tag_is_a_mark_that_keeps_the_others() {
+    let (s, root) = session("tag-mark");
+    crate::storage::tag_created(&s, "0F0F0F0F-0000-4000-8000-000000001495", "test").expect("tag");
+    crate::storage::tag_created(&s, "0F0F0F0F-0000-4000-8000-000000001496", "lane").expect("tag");
+    let marks = Marks::parse(&fs::read_to_string(root.join("state/storage/marks.json")).expect("marks")).expect("parse");
+    let tags: Vec<(&str, Option<&str>)> = marks.items.iter().map(|(id, m)| (id.as_str(), m.created_by.as_deref())).collect();
+    assert_eq!(tags, vec![("0F0F0F0F-0000-4000-8000-000000001495", Some("test")), ("0F0F0F0F-0000-4000-8000-000000001496", Some("lane"))]);
+    assert_eq!(crate::storage::created_by_param(&json!({"created_by": "lane"})), Ok(Some("lane")));
+    assert_eq!(crate::storage::created_by_param(&json!({})), Ok(None));
+    assert!(crate::storage::created_by_param(&json!({"created_by": "LANE"})).is_err());
+    fs::remove_dir_all(root).ok();
+}
+
 /// A fake host with `avds` AVDs holding a few files each, the SDK's `platform-tools` and
 /// `emulator` packages (which `storage` never lists), and an orphan `.avd` directory.
 fn sized_session(tag: &str, avds: usize) -> (crate::methods::Session, PathBuf) {

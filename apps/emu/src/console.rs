@@ -5,10 +5,11 @@
 //! It builds everywhere so its commands are tested on any host; only Apple silicon serves it.
 #![cfg_attr(not(hv), allow(dead_code))]
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use emu_vmm::Inputs;
@@ -794,31 +795,129 @@ fn serve_with(port: u16, info: ConsoleInfo, token_file: Option<PathBuf>) -> Resu
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| format!("binding console port {port}"))?;
     let bound = listener.local_addr()?.port();
-    serve_on(listener, info, token_file)?;
+    serve_on(listener, info, token_file, Limits::default())?;
     Ok(bound)
 }
 
+/// How many sessions the console serves at once, each one a thread (#1586). Stock serves every
+/// client from one event loop with no limit; here a session is a thread, so the count is bounded.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    /// Sessions not yet authenticated. Each reads at most [`PRE_AUTH_MAX_LINE`] bytes of a line,
+    /// so a client without the token makes emu hold at most this many threads and 4 KiB lines.
+    unauthed: usize,
+    /// Sessions in all, authenticated or not: what bounds threads when authentication is off.
+    sessions: usize,
+    /// How long a new session is safe from eviction while it authenticates (`adb emu` and simee
+    /// send `auth` with their first line, within milliseconds).
+    grace: Duration,
+}
+
+impl Default for Limits {
+    /// 16 clients waiting to authenticate is far more than anything that holds the token opens
+    /// at once (`adb emu` and simee open one session per command); 64 in all leaves room for
+    /// parallel automation over one device.
+    fn default() -> Self {
+        Limits { unauthed: 16, sessions: 64, grace: Duration::from_millis(500) }
+    }
+}
+
+/// One session the console holds a slot for.
+struct Held {
+    id: u64,
+    /// When it was accepted.
+    since: Instant,
+    /// To shut the session down when a newer one takes its slot.
+    sock: TcpStream,
+    /// Set once it authenticates.
+    authed: Arc<AtomicBool>,
+}
+
+/// The sessions being served, oldest first.
+#[derive(Default)]
+struct Slots {
+    held: Mutex<Vec<Held>>,
+    next: AtomicU64,
+}
+
+impl Slots {
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<Held>> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A slot for `sock` accepted at `now`. With `limits.sessions` held, or `limits.unauthed` of
+    /// them unauthenticated, the oldest unauthenticated session older than `limits.grace` is shut
+    /// down to make room; None when there is none. So a client without the token can't hold
+    /// every slot against one that has it, nor evict one that is still authenticating. (`now` is
+    /// a parameter so the policy is tested without waiting.)
+    fn take(self: &Arc<Self>, sock: &TcpStream, limits: Limits, now: Instant) -> Option<Slot> {
+        let mut held = self.held();
+        let unauthed = held.iter().filter(|h| !h.authed.load(Ordering::Acquire)).count();
+        if held.len() >= limits.sessions || unauthed >= limits.unauthed {
+            let at =
+                held.iter().position(|h| !h.authed.load(Ordering::Acquire) && now.saturating_duration_since(h.since) >= limits.grace)?;
+            // Its thread ends on the closed socket; its own release then finds nothing to remove.
+            let _ = held.remove(at).sock.shutdown(Shutdown::Both);
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let authed = Arc::new(AtomicBool::new(false));
+        held.push(Held { id, since: now, sock: sock.try_clone().ok()?, authed: authed.clone() });
+        Some(Slot { slots: self.clone(), id, authed })
+    }
+}
+
+/// A session's slot: given back when the session's thread ends (or never starts).
+struct Slot {
+    slots: Arc<Slots>,
+    id: u64,
+    authed: Arc<AtomicBool>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.slots.held().retain(|h| h.id != self.id);
+    }
+}
+
+/// What a client over [`Limits`] reads before the console closes its connection.
+const TOO_MANY: &str = "KO: too many console connections\r\n";
+
 /// Serves on a listener already bound, authenticating with the token file at `token_file`, which
 /// the caller has created before binding (see [`serve_with`]).
-fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf>) -> Result<()> {
+fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf>, limits: Limits) -> Result<()> {
     let info = Arc::new(info);
+    let slots = Arc::new(Slots::default());
     std::thread::Builder::new().name("console".into()).spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for mut stream in listener.incoming().flatten() {
+            let Some(slot) = slots.take(&stream, limits, Instant::now()) else {
+                // Told why, then closed before it costs a thread. A fresh socket's send buffer
+                // takes the line; the timeout only guards the accept loop.
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
+                let _ = stream.write_all(TOO_MANY.as_bytes());
+                continue;
+            };
             let info = info.clone();
             let token_file = token_file.clone();
             let _ = std::thread::Builder::new().name("console-session".into()).spawn(move || {
-                let _ = session(stream, &info, token_file.as_deref());
+                let _ = session(stream, &info, token_file.as_deref(), &slot);
             });
         }
     })?;
     Ok(())
 }
 
-/// The longest command line a session reads, terminator excluded: a `clipboard set-hex` of the
-/// largest clipboard the guest can hold, so simee can always put a saved clipboard back (and the
-/// largest `type` paste fits well within it). A longer line is refused and ends the session
-/// instead of growing a buffer for as long as a client keeps sending, authenticated or not (#1420).
+/// The longest command line a session reads once authenticated, terminator excluded: a
+/// `clipboard set-hex` of the largest clipboard the guest can hold, so simee can always put a
+/// saved clipboard back (and the largest `type` paste fits well within it). A longer line is
+/// refused and ends the session instead of growing a buffer for as long as a client keeps
+/// sending (#1420).
 const MAX_LINE: usize = "clipboard set-hex ".len() + 2 * emu_vmm::pipe::clipboard::MAX;
+
+/// The longest line a session reads before it authenticates (#1586): stock's console line buffer
+/// (`char buff[4096]` in android-emu's `console.cpp`), ample for `auth <16 hex digits>`. A longer
+/// one is refused with `KO: line over 4096 bytes` and ends the session, as [`MAX_LINE`] does
+/// after authentication (stock instead wraps its buffer and runs the line's tail).
+const PRE_AUTH_MAX_LINE: usize = 4096;
 
 /// A line longer than the cap [`read_line`] was given.
 #[derive(Debug, PartialEq, Eq)]
@@ -844,12 +943,13 @@ fn read_line(reader: &mut impl BufRead, cap: usize) -> std::io::Result<Option<Re
     String::from_utf8(buf).map(|s| Some(Ok(s))).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>) -> std::io::Result<()> {
+fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>, slot: &Slot) -> std::io::Result<()> {
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
     let mut out = stream.try_clone()?;
     let token = token_file.and_then(token_at);
     let mut authed = token.is_none();
+    slot.authed.store(authed, Ordering::Release);
     if authed {
         out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n")?;
     } else {
@@ -863,9 +963,11 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
         )?;
     }
     let mut reader = BufReader::new(stream);
-    while let Some(line) = read_line(&mut reader, MAX_LINE)? {
+    loop {
+        let cap = if authed { MAX_LINE } else { PRE_AUTH_MAX_LINE };
+        let Some(line) = read_line(&mut reader, cap)? else { break };
         let Ok(line) = line else {
-            out.write_all(format!("KO: line over {MAX_LINE} bytes\r\n").as_bytes())?;
+            out.write_all(format!("KO: line over {cap} bytes\r\n").as_bytes())?;
             return Ok(());
         };
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -874,6 +976,7 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
             ("auth", _) => {
                 if words.get(1).copied() == token.as_deref() || token.is_none() {
                     authed = true;
+                    slot.authed.store(true, Ordering::Release);
                     "Android Console: type 'help' for a list of commands\r\nOK".to_string()
                 } else {
                     "KO: authentication token does not match ~/.emulator_console_auth_token".to_string()
@@ -1284,7 +1387,7 @@ mod tests {
         let token_file = dir.join(".emulator_console_auth_token");
         let info = console(FormFactor::Phone);
         let stop = info.stop.clone();
-        serve_on(listener, info, Some(token_file.clone())).expect("serve");
+        serve_on(listener, info, Some(token_file.clone()), Limits::default()).expect("serve");
         let token = token_at(&token_file).expect("token");
         assert!(crate::golden::console_kill_with(port, Some("wrong")).is_err(), "a wrong token is refused");
         assert!(!stop.load(Ordering::SeqCst));
@@ -1318,33 +1421,186 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A line longer than [`MAX_LINE`] is refused and the session ends, before authentication
-    /// too, instead of emu buffering whatever a client sends (#1420).
-    #[test]
-    fn a_line_over_the_cap_is_refused_and_ends_the_session() {
-        use std::io::Read;
-        let dir = std::env::temp_dir().join(format!("emu-console-long-line-{}", std::process::id()));
+    /// A console with a token, served with `limits`: its port, token and directory (removed by
+    /// the caller).
+    fn served(name: &str, limits: Limits) -> (u16, String, PathBuf) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let dir = std::env::temp_dir().join(format!("emu-console-{name}-{}-{port}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
-        let port = serve_with(0, console(FormFactor::Phone), Some(dir.join(".emulator_console_auth_token"))).expect("serve");
+        let token_file = dir.join(".emulator_console_auth_token");
+        let token = token_at(&token_file).expect("token");
+        serve_on(listener, console(FormFactor::Phone), Some(token_file), limits).expect("serve");
+        (port, token, dir)
+    }
+
+    /// A connection to `port` whose greeting (up to its first `OK`) has been read: the server
+    /// holds a slot for it.
+    fn greeted(port: u16) -> (TcpStream, String) {
         let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
-        s.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        s.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        let out = read_until(&mut s, &["OK\r\n", TOO_MANY]);
+        (s, out)
+    }
+
+    /// What `s` sends up to and including the first of `ends`, or to its end.
+    fn read_until(s: &mut TcpStream, ends: &[&str]) -> String {
+        use std::io::Read;
+        let mut out = Vec::new();
+        let mut byte = [0u8; 1];
+        while !ends.iter().any(|e| out.ends_with(e.as_bytes())) && matches!(s.read(&mut byte), Ok(1)) {
+            out.push(byte[0]);
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Sends `bytes` of `a` (no newline) in 64 KiB chunks until done or the server closes,
+    /// on its own thread: the server may close mid-write, and that write's error is the point.
+    fn flood(s: &TcpStream, bytes: usize) -> std::thread::JoinHandle<usize> {
         let mut w = s.try_clone().expect("clone");
-        // The server may close mid-write: that write's error is the point, not a failure.
-        let writer = std::thread::spawn(move || {
-            let chunk = vec![b'a'; 1 << 20];
+        std::thread::spawn(move || {
+            let chunk = vec![b'a'; 64 << 10];
             let mut sent = 0;
-            while sent <= MAX_LINE && w.write_all(&chunk).is_ok() {
+            while sent < bytes && w.write_all(&chunk).is_ok() {
                 sent += chunk.len();
             }
-        });
+            sent
+        })
+    }
+
+    /// Before authentication a line over [`PRE_AUTH_MAX_LINE`] is refused and the session ends
+    /// (#1586): a client without the token gets 4 KiB of line, not [`MAX_LINE`]'s 33 MB.
+    #[test]
+    fn a_line_over_the_pre_auth_cap_is_refused_and_ends_the_session() {
+        use std::io::Read;
+        let (port, _, dir) = served("pre-auth-line", Limits::default());
+        let (mut s, greeting) = greeted(port);
+        assert!(greeting.starts_with("Android Console: Authentication required\r\n"), "{greeting}");
+        let writer = flood(&s, 64 << 20);
         let mut out = Vec::new();
         let read = s.read_to_end(&mut out);
         let out = String::from_utf8_lossy(&out);
         assert!(read.is_ok() || out.contains("KO:"), "the session neither answered nor closed: {read:?}");
-        assert!(out.ends_with(&format!("KO: line over {MAX_LINE} bytes\r\n")), "{out}");
+        assert_eq!(out, format!("KO: line over {PRE_AUTH_MAX_LINE} bytes\r\n"));
+        // The server stopped reading at the cap: the flood met a closed socket well before 64 MiB.
+        assert!(writer.join().expect("writer") < 64 << 20, "the server kept reading");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Once authenticated a session takes lines past the pre-auth cap, up to [`MAX_LINE`]; a
+    /// longer one is refused and ends the session (#1420).
+    #[test]
+    fn an_authenticated_session_takes_long_lines_up_to_the_cap() {
+        use std::io::Read;
+        let (port, token, dir) = served("authed-line", Limits::default());
+        let (mut s, _) = greeted(port);
+        s.write_all(format!("auth {token}\r\n").as_bytes()).expect("auth");
+        assert!(read_until(&mut s, &["OK\r\n", "KO"]).ends_with("commands\r\nOK\r\n"));
+        let text = "x".repeat(PRE_AUTH_MAX_LINE);
+        let line = format!("clipboard set-hex {}\r\n", sim_core::paste::hex_encode(text.as_bytes()));
+        assert!(line.len() > 2 * PRE_AUTH_MAX_LINE);
+        s.write_all(line.as_bytes()).expect("long line");
+        assert_eq!(read_until(&mut s, &["OK\r\n", "\r\n"]), "OK\r\n");
+        s.write_all(b"avd name\r\n").expect("command");
+        assert_eq!(read_until(&mut s, &["OK\r\n", "KO"]), "Test_AVD\r\nOK\r\n");
+        let writer = flood(&s, MAX_LINE + (1 << 20));
+        let mut out = Vec::new();
+        let read = s.read_to_end(&mut out);
+        let out = String::from_utf8_lossy(&out);
+        assert!(read.is_ok() || out.contains("KO:"), "the session neither answered nor closed: {read:?}");
+        assert_eq!(out, format!("KO: line over {MAX_LINE} bytes\r\n"));
         writer.join().expect("writer");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Reading a line never takes more than the cap (plus `\r\n` and the reader's buffer) from an
+    /// endless stream: an over-long line is refused without being buffered whole.
+    #[test]
+    fn read_line_stops_reading_an_endless_line_at_the_cap() {
+        struct Counted(u64);
+        impl std::io::Read for Counted {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(b'a');
+                self.0 += buf.len() as u64;
+                Ok(buf.len())
+            }
+        }
+        let mut reader = BufReader::with_capacity(512, Counted(0));
+        assert_eq!(read_line(&mut reader, PRE_AUTH_MAX_LINE).expect("read").expect("line"), Err(TooLong));
+        let consumed = reader.get_ref().0 as usize;
+        assert!(consumed <= PRE_AUTH_MAX_LINE + 2 + 512, "read {consumed} bytes");
+    }
+
+    /// At most `unauthed` sessions wait to authenticate: the next connection is told
+    /// [`TOO_MANY`] and closed, an authenticated session no longer counts, and a client leaving
+    /// frees its slot (#1586).
+    #[test]
+    fn unauthenticated_sessions_are_bounded_and_free_their_slots() {
+        // A grace no test outlasts: nothing is evicted here.
+        let limits = Limits { unauthed: 2, sessions: 3, grace: Duration::from_secs(3600) };
+        let (port, token, dir) = served("bound", limits);
+        let (mut a, greeting) = greeted(port);
+        assert!(greeting.starts_with("Android Console: Authentication required"), "{greeting}");
+        let (b, _) = greeted(port);
+        let (mut refused, out) = greeted(port);
+        assert_eq!(out, TOO_MANY);
+        assert_eq!(read_until(&mut refused, &[]), "", "closed after the message");
+        // `a` authenticates: its slot no longer counts against `unauthed`, and it still works.
+        a.write_all(format!("auth {token}\r\nping\r\n").as_bytes()).expect("auth");
+        assert!(read_until(&mut a, &["alive!\r\nOK\r\n", "KO"]).ends_with("I am alive!\r\nOK\r\n"));
+        let (c, out) = greeted(port);
+        assert!(out.starts_with("Android Console: Authentication required"), "{out}");
+        // Three sessions in all: the fourth is refused though only two are unauthenticated.
+        assert_eq!(greeted(port).1, TOO_MANY);
+        drop(b);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (_d, out) = greeted(port);
+            if out.starts_with("Android Console") {
+                break;
+            }
+            assert_eq!(out, TOO_MANY);
+            assert!(Instant::now() < deadline, "the slot never freed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// At the bound a newcomer takes the place of the oldest unauthenticated session past its
+    /// grace; never an authenticated one or one still within its grace.
+    #[test]
+    fn a_newcomer_evicts_only_an_unauthenticated_session_past_its_grace() {
+        use std::io::Read;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let pair = || {
+            let c = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+            let (s, _) = listener.accept().expect("accept");
+            (c, s)
+        };
+        let (mut c1, s1) = pair();
+        let (_c2, s2) = pair();
+        let (_c3, s3) = pair();
+        let (_c4, s4) = pair();
+        let limits = Limits { unauthed: 2, sessions: 64, grace: Duration::from_millis(500) };
+        let slots = Arc::new(Slots::default());
+        let t0 = Instant::now();
+        let a = slots.take(&s1, limits, t0).expect("free");
+        let b = slots.take(&s2, limits, t0 + Duration::from_millis(100)).expect("free");
+        assert!(slots.take(&s3, limits, t0 + Duration::from_millis(499)).is_none(), "both within their grace");
+        let c = slots.take(&s3, limits, t0 + Duration::from_millis(500)).expect("evicts the oldest");
+        assert!(slots.held().iter().all(|h| h.id != a.id), "the oldest went");
+        let mut buf = [0u8; 1];
+        assert_eq!(c1.read(&mut buf).expect("read"), 0, "the evicted session's socket is shut down");
+        b.authed.store(true, Ordering::Release);
+        c.authed.store(true, Ordering::Release);
+        let d = slots.take(&s4, limits, t0 + Duration::from_secs(3600)).expect("authenticated sessions don't count");
+        drop((a, b, c));
+        assert_eq!(slots.held().len(), 1, "dropped slots are given back");
+        drop(d);
+        assert!(slots.held().is_empty());
     }
 
     /// The cap fits the longest lines simee sends: the largest `type` paste, and a restore of the

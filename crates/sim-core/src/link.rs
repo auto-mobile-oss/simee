@@ -543,6 +543,111 @@ pub fn pair_state(connected: bool, watch: Member<'_>, phone: Member<'_>) -> (Lin
     if connected { (LinkState::Active, "connected".into()) } else { (LinkState::Pending, "both run; the pair isn't connected yet".into()) }
 }
 
+/// A link as `devices`, `info` and `devices_usage` see it: its id, kind, state and members.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkView {
+    pub id: String,
+    pub kind: String,
+    pub state: LinkState,
+    pub members: Vec<RecordMember>,
+}
+
+/// One link as a device in it sees it: an entry of its `links` in `devices` and `info` (#427).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeviceLink {
+    pub id: String,
+    pub kind: String,
+    /// This device's role in it.
+    pub role: String,
+    pub state: &'static str,
+    /// The other members, in the link's order.
+    pub peers: Vec<RecordMember>,
+}
+
+/// Each device's links, keyed by its platform and its id in lower case (ids compare in any case).
+pub type DeviceLinks = std::collections::BTreeMap<(Platform, String), Vec<DeviceLink>>;
+
+/// The key of `(platform, id)` in [`DeviceLinks`].
+pub fn device_key(platform: Platform, id: &str) -> (Platform, String) {
+    (platform, id.to_ascii_lowercase())
+}
+
+/// `views` per device: each member of each link gets an entry naming its role and its peers, in
+/// the order the links come. A member of an unknown platform is skipped.
+pub fn by_device(views: &[LinkView]) -> DeviceLinks {
+    let mut out = DeviceLinks::new();
+    for v in views {
+        for (i, m) in v.members.iter().enumerate() {
+            let Some(platform) = Platform::parse(&m.platform) else { continue };
+            let peers = v.members.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| p.clone()).collect();
+            out.entry(device_key(platform, &m.device)).or_default().push(DeviceLink {
+                id: v.id.clone(),
+                kind: v.kind.clone(),
+                role: m.role.clone(),
+                state: v.state.as_str(),
+                peers,
+            });
+        }
+    }
+    out
+}
+
+/// The devices of one call (`ids`, in the caller's order) as boot units (docs/design/device-links.md,
+/// "Farm admission"): devices linked to each other among them make one unit, admitted and paced
+/// together, its phones first; each unit stands where its first device was listed. Indices into
+/// `ids`; a device linked to none listed is a unit of its own.
+pub fn boot_units(ids: &[(Platform, String)], links: &DeviceLinks) -> Vec<Vec<usize>> {
+    let keys: Vec<(Platform, String)> = ids.iter().map(|(p, id)| device_key(*p, id)).collect();
+    // Each device's unit, as the lowest index in it (merging keeps the lowest).
+    let mut unit: Vec<usize> = (0..ids.len()).collect();
+    fn root(unit: &[usize], mut i: usize) -> usize {
+        while unit[i] != i {
+            i = unit[i];
+        }
+        i
+    }
+    for (i, key) in keys.iter().enumerate() {
+        for peer in links.get(key).into_iter().flatten().flat_map(|l| &l.peers) {
+            let Some(platform) = Platform::parse(&peer.platform) else { continue };
+            let peer = device_key(platform, &peer.device);
+            for j in keys.iter().enumerate().filter(|(_, k)| **k == peer).map(|(j, _)| j) {
+                let (a, b) = (root(&unit, i), root(&unit, j));
+                unit[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let is_phone = |i: usize| links.get(&keys[i]).is_some_and(|ls| ls.iter().any(|l| l.role == Role::Phone.as_str()));
+    let mut out: Vec<(usize, Vec<usize>)> = Vec::new();
+    for i in 0..ids.len() {
+        let r = root(&unit, i);
+        match out.iter_mut().find(|(head, _)| *head == r) {
+            Some((_, members)) => members.push(i),
+            None => out.push((r, vec![i])),
+        }
+    }
+    out.into_iter()
+        .map(|(_, mut members)| {
+            members.sort_by_key(|i| !is_phone(*i));
+            members
+        })
+        .collect()
+}
+
+/// How many of `units` (each its count of devices that would start; 0 for one whose devices all
+/// run) start whole within `admissible` devices, from the first: a unit that doesn't fit stops the
+/// count, and one that starts nothing counts as none (it isn't paced).
+pub fn whole_units(units: &[usize], admissible: usize) -> usize {
+    let (mut left, mut whole) = (admissible, 0);
+    for &n in units.iter().filter(|n| **n > 0) {
+        if n > left {
+            break;
+        }
+        left -= n;
+        whole += 1;
+    }
+    whole
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,5 +904,94 @@ mod tests {
         assert!(b.member_with_role(Role::Car).is_none());
         let tomb = b.tombstone();
         assert_eq!(bridge_ports(&[tomb], ""), [49153], "a tombstone keeps its port until it is applied");
+    }
+
+    fn rm(platform: &str, device: &str, role: &str) -> RecordMember {
+        RecordMember { platform: platform.into(), device: device.into(), role: role.into() }
+    }
+
+    fn ids(list: &[(Platform, &str)]) -> Vec<(Platform, String)> {
+        list.iter().map(|(p, id)| (*p, (*id).to_owned())).collect()
+    }
+
+    #[test]
+    fn boot_units_keep_linked_devices_together_phone_first() {
+        let view = |id: &str, kind: &str, members: Vec<RecordMember>| LinkView {
+            id: id.into(),
+            kind: kind.into(),
+            state: LinkState::Pending,
+            members,
+        };
+        let links = by_device(&[
+            view("lnk-00000001", "watch-phone", vec![rm("android", "pixel", "phone"), rm("android", "wear", "watch")]),
+            view("lnk-00000002", "headset-phone", vec![rm("android", "Pixel", "phone"), rm("android", "xr", "headset")]),
+            view("lnk-00000003", "watch-phone", vec![rm("ios", "P", "phone"), rm("ios", "W", "watch")]),
+        ]);
+        let a = Platform::Android;
+        let list = ids(&[(a, "wear"), (a, "tablet"), (a, "PIXEL"), (Platform::Ios, "W"), (a, "xr")]);
+        assert_eq!(
+            boot_units(&list, &links),
+            [vec![2, 0, 4], vec![1], vec![3]],
+            "the watch's unit stands first, its phone at its head and the headset linked through the phone in it; \
+             a watch whose phone isn't listed is alone"
+        );
+        assert_eq!(boot_units(&ids(&[(a, "tablet")]), &links), [vec![0]]);
+        assert!(boot_units(&[], &links).is_empty());
+        // The platform is part of a device's identity: an iOS `pixel` is no peer of the AVD's.
+        assert_eq!(boot_units(&ids(&[(a, "wear"), (Platform::Ios, "pixel")]), &links), [vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn whole_units_start_only_units_that_fit() {
+        assert_eq!(whole_units(&[2, 1], 3), 2);
+        assert_eq!(whole_units(&[2, 1], 2), 1, "the second waits");
+        assert_eq!(whole_units(&[2, 1], 1), 0, "a pair is never split: nothing starts");
+        assert_eq!(whole_units(&[0, 2], 1), 0, "a unit already running doesn't count, and the pair still doesn't fit");
+        assert_eq!(whole_units(&[0, 1], 1), 1);
+        assert_eq!(whole_units(&[], 4), 0);
+    }
+
+    #[test]
+    fn by_device_gives_each_member_its_role_and_peers() {
+        let views = [
+            LinkView {
+                id: "lnk-00000001".into(),
+                kind: "headset-phone".into(),
+                state: LinkState::Active,
+                members: vec![rm("android", "Pixel", "phone"), rm("android", "xr", "headset")],
+            },
+            LinkView {
+                id: "lnk-00000002".into(),
+                kind: "watch-phone".into(),
+                state: LinkState::Pending,
+                members: vec![rm("android", "pixel", "phone"), rm("android", "wear", "watch")],
+            },
+            LinkView {
+                id: "lnk-00000003".into(),
+                kind: "network".into(),
+                state: LinkState::Broken,
+                members: vec![rm("ios", "UDID-1", "peer"), rm("android", "xr", "peer"), rm("tvos", "x", "peer")],
+            },
+        ];
+        let by = by_device(&views);
+        let pixel = &by[&device_key(Platform::Android, "PIXEL")];
+        assert_eq!(pixel.len(), 2, "one entry per link, ids compared in any case");
+        assert_eq!(
+            pixel[0],
+            DeviceLink {
+                id: "lnk-00000001".into(),
+                kind: "headset-phone".into(),
+                role: "phone".into(),
+                state: "active",
+                peers: vec![rm("android", "xr", "headset")],
+            }
+        );
+        assert_eq!((pixel[1].state, pixel[1].peers[0].device.as_str()), ("pending", "wear"));
+        let xr = &by[&device_key(Platform::Android, "xr")];
+        assert_eq!(xr.iter().map(|l| l.role.as_str()).collect::<Vec<_>>(), ["headset", "peer"]);
+        assert_eq!(xr[1].peers, [rm("ios", "UDID-1", "peer"), rm("tvos", "x", "peer")], "peers keep every other member");
+        assert_eq!(by[&device_key(Platform::Ios, "udid-1")][0].state, "broken");
+        assert_eq!(by.len(), 4, "a member of an unknown platform gets no entry: {by:?}");
+        assert!(!by.contains_key(&device_key(Platform::Ios, "pixel")), "the platform is part of the key");
     }
 }

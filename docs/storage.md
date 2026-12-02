@@ -43,9 +43,13 @@ too (what a failed create or delete leaves):
   unmounted disk) can't be told, so it isn't listed as a stub. Whether one is in use comes from the
   same running check as its AVD's.
 
-Last use comes from the tools' own records (simctl's `lastBootedAt`, the AVD's files); where there
-is none, the item's directory modification time stands in, and the JSON says which
-(`last_used_from`). Sizes are allocated bytes per item. APFS clones (an AVD cloned from a golden, a
+Last use comes from the tools' own records (simctl's `lastBootedAt`, the AVD's files), or from
+simee's own when it is later: every device `boot` boots and every one `boot_many` boots or finds
+running is recorded in `<state dir>/storage/booted.json` (the newest 2000), because simctl reports
+`lastBootedAt` as never for most devices. Where there is neither, the item's directory
+modification time stands in. The JSON says which (`last_used_from`: `inventory`, `simee` or
+`mtime`). A boot record that can't be read is a note, and last use comes from the tools alone.
+Sizes are allocated bytes per item. APFS clones (an AVD cloned from a golden, a
 simulator cloned from another) share blocks, so totals are an upper bound of what deleting frees.
 
 ## Free it
@@ -88,12 +92,42 @@ already removes it: devices through `delete`, stubs after a fresh check that the
 recordings through `recording_delete`, and images, runtimes, goldens and caches through
 `tooling_cleanup`, so its pins, lock file, Xcode pairings and tooling policy still apply.
 
+## On the desktop
+
+The Tooling page (the left pane's bottom group) opens with **Disk use**: the total and what of it
+is reclaimable, a bar of where the space goes by kind, and `storage`'s suggestions as buttons
+(`Remove 3 devices not used in 2 weeks (18.4 GB)…`). Below them, Show the items lists every item
+grouped by kind, sorted by size or by last use, each with its size, how long ago it was used or why
+it stays (running, kept, linked, used by a device), a check box when a reclaim may take it, and a
+Keep toggle (`storage_mark`).
+
+Nothing is removed from a press: a suggestion or Remove selected first runs `reclaim`'s dry run,
+and the confirmation sheet asks with its plan, naming what goes, what it frees and what is kept.
+Only its yes runs that plan, with its `plan_token` and `confirm: true`; if the selection changed in
+between, nothing runs and the new plan is asked about instead. The page reads `storage` after the
+SDK's and Xcode's reads, the slowest last, with its progress on the page's line and a Cancel. The
+grouping, sorting and wording are `sim_core::storage_page`; the headless scenes `pane-tooling`,
+`tooling-disk-items` and `tooling-disk-confirm` render it.
+
 ## Keep and tag
 
 ```bash
 simee storage-mark pixel_9 --keep          # never reclaimed (--unkeep undoes it)
 simee storage-mark lane-1 --created-by lane
 ```
+
+Devices made for tests and lanes can be tagged as they are made, so a cleanup never has to guess
+from their names:
+
+```bash
+simee create lane-1 --platform android --system-image <image> --created-by lane
+SIMEE_CREATED_BY=test scripts/my-e2e.sh   # every `simee create` the script runs is tagged `test`
+```
+
+`create {created_by}` writes the AVD's `config.ini` key (below) on Android and a `storage_mark` tag
+on iOS, checks the tag before anything is made, and deletes the new device again if the tag can't
+be written, so a device a lane made is never left untagged. `simee reclaim --created-by lane` then
+selects those and nothing else.
 
 A kept mark keeps any item `storage` lists: devices, images, runtimes, recordings and stubs. Marking
 an id `storage` doesn't list is refused and marks nothing (clearing a mark on something already
@@ -103,9 +137,6 @@ until it is fixed, rather than forgetting what was kept.
 
 ## Not yet
 
-- The desktop's Storage page (a bar of where the space goes, sortable groups, the suggestions as
-  buttons) isn't built; the desktop lists the methods as tools.
-- `create` doesn't tag the devices lanes and tests make; tag them with `storage-mark` or the AVD
-  config key.
+- `clone` and `import` don't take `created_by` yet; tag their devices with `storage-mark`.
 - Sizes don't subtract blocks APFS clones share.
 - Emulator snapshots inside an AVD count as part of that device; they aren't listed apart.

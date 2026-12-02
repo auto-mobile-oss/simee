@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::camera::{self, Camera, FOVY};
 use super::frame::{self, Placement, Shot, Subject};
+use super::pick::{Pick, Solid, Target};
 use super::raster::{self, Look};
 use super::{CameraPose, Turn};
 use crate::body::{self, Body, Detail, Display, Face, Finish, Mesh, Source, Surface};
@@ -221,6 +222,39 @@ pub fn render(a: &Ask, s: &Solved, screen: Option<&Frame>, transparent: bool) ->
     raster::render(&s.mesh, &s.shot, a.size, &look)
 }
 
+/// Where slot point `at` (pixels from the slot's top-left) lands on `a`'s live screen, solved as
+/// `s`: the upright frame's UV ((0, 0) its top-left, (1, 1) its bottom-right), cast through the
+/// drawn mesh as the desktop's pointer is ([`super::pick`]). None off the screen, and on a screen
+/// seen from behind, edge on or under another part of the body.
+pub fn locate(a: &Ask, s: &Solved, at: [f32; 2]) -> Option<[f32; 2]> {
+    let screen = a.body.screen(s.placement.display)?;
+    let solid = Solid::new(Target::Device, s.mesh.clone(), s.shot.models, screen.display, screen.rect(), screen.face, s.placement.quarters);
+    Pick::new(&s.shot.view_proj, (a.size.0 as f32, a.size.1 as f32), vec![solid])?.at(at).map(|hit| hit.uv)
+}
+
+/// Where the point `uv` of `a`'s upright frame is drawn in the slot, solved as `s`: the path
+/// [`locate`] undoes. None when that point of the screen faces away from the eye.
+pub fn project(a: &Ask, s: &Solved, uv: [f32; 2]) -> Option<[f32; 2]> {
+    let b = &a.body;
+    let screen = b.screen(s.placement.display)?;
+    let [l, r, bottom, top] = screen.rect();
+    // The frame's point on the face: undo the roll, then the mirror of a back face.
+    let [u, v] = frame::frame_uv(uv, (4 - s.placement.quarters % 4) % 4);
+    let u = if screen.face == Face::Front { u } else { 1.0 - u };
+    let (x, y) = (l + u * (r - l), top - v * (top - bottom));
+    let (z, normal) = if screen.face == Face::Front { (b.size[2] / 2.0, 1.0) } else { (-b.size[2] / 2.0, -1.0) };
+    let model = &s.shot.models[b.panel_at([x, y])];
+    let at = camera::apply(model, [x, y, z]);
+    // Seen from the side the screen faces, or not at all.
+    let facing = camera::turn(model, [0.0, 0.0, normal]);
+    let to_eye: [f32; 3] = std::array::from_fn(|k| s.shot.eye[k] - at[k]);
+    if facing.iter().zip(to_eye).map(|(n, e)| n * e).sum::<f32>() <= 0.0 {
+        return None;
+    }
+    let [cx, cy, _] = camera::apply(&s.shot.view_proj, at);
+    Some([(cx + 1.0) / 2.0 * a.size.0 as f32, (1.0 - cy) / 2.0 * a.size.1 as f32])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,5 +329,110 @@ mod tests {
         assert!(opaque.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         let clear = render(&a, &s, None, true);
         assert_eq!(clear.rgba[3], 0, "a corner is clear");
+    }
+
+    /// The upright frame's points a client might press: near each corner (inside its rounding,
+    /// which isn't screen), the center, and points off any axis.
+    const UVS: [[f32; 2]; 7] = [[0.15, 0.08], [0.85, 0.08], [0.85, 0.92], [0.15, 0.92], [0.5, 0.5], [0.3, 0.7], [0.9, 0.3]];
+
+    /// Every point of `a`'s screen drawn and then located comes back within one device pixel.
+    fn round_trips(a: &Ask, what: &str) {
+        let s = solve(a).expect("solved");
+        let px = a.body.screen(s.placement.display).expect("its screen").px;
+        let pixel = 1.0 / px.0.max(px.1) as f32;
+        for uv in UVS {
+            let at = project(a, &s, uv).unwrap_or_else(|| panic!("{what}: {uv:?} is drawn"));
+            let back = locate(a, &s, at).unwrap_or_else(|| panic!("{what}: {uv:?} drawn at {at:?} is on the screen"));
+            assert!((back[0] - uv[0]).abs() <= pixel && (back[1] - uv[1]).abs() <= pixel, "{what}: {uv:?} came back as {back:?}");
+        }
+    }
+
+    #[test]
+    fn a_point_on_a_tilted_screen_lands_on_its_pixel() {
+        for (yaw, pitch) in [(28.0, 14.0), (45.0, 30.0), (-50.0, -20.0), (60.0, 45.0)] {
+            let a = Ask { pose: CameraPose { yaw, pitch, ..CameraPose::default() }, ..ask("iPhone-17-Pro") };
+            round_trips(&a, &format!("iPhone at {yaw}/{pitch}"));
+        }
+        let zoomed = Ask { pose: CameraPose { zoom: 1.5, pan: [0.2, -0.1], ..CameraPose::default() }, ..ask("pixel_9") };
+        round_trips(&zoomed, "zoomed and panned");
+    }
+
+    #[test]
+    fn a_spun_or_landscape_body_lands_through_its_roll() {
+        for spin in 0..4 {
+            let a = Ask { turn: Turn { flipped: false, spin }, ..ask("pixel_9") };
+            round_trips(&a, &format!("spun {spin}"));
+        }
+        round_trips(&Ask { shown: Some((2424, 1080)), ..ask("pixel_9") }, "landscape");
+        // Spun a quarter, the frame's top-left is drawn where the upright one's bottom-left was.
+        let upright = Ask { pose: CameraPose::preset(View::Face), ..ask("pixel_9") };
+        let spun = Ask { turn: Turn { flipped: false, spin: 1 }, ..upright.clone() };
+        let top_left = project(&spun, &solve(&spun).expect("solved"), [0.0, 0.0]).expect("drawn");
+        let corners = solve(&spun).expect("solved").shot.screen.expect("faces the eye");
+        assert!((top_left[0] - corners[0][0]).abs() < 1.0 && (top_left[1] - corners[0][1]).abs() < 1.0, "{top_left:?} vs {corners:?}");
+    }
+
+    #[test]
+    fn both_panels_of_a_half_folded_foldable_land_on_their_pixels() {
+        let fold = body::all()
+            .iter()
+            .find(|b| b.fold.is_some() && b.screens.iter().any(|s| s.display == Display::Inner))
+            .expect("a book foldable");
+        let inner = fold.screens.iter().find(|s| s.display == Display::Inner).expect("inner").px;
+        for hinge in [180.0, 150.0, 120.0] {
+            let a = Ask { shown: Some(inner), hinge: Some(hinge), pose: CameraPose::preset(View::Front), ..ask(&fold.id) };
+            assert_eq!(solve(&a).expect("solved").placement.display, Display::Inner);
+            round_trips(&a, &format!("{} at {hinge}", fold.id));
+        }
+    }
+
+    #[test]
+    fn a_point_off_the_screen_or_on_its_back_lands_nowhere() {
+        let a = ask("pixel_9");
+        let s = solve(&a).expect("solved");
+        assert_eq!(locate(&a, &s, [2.0, 2.0]), None, "the slot's corner is the stage");
+        let behind = Ask { pose: CameraPose::preset(View::Back), ..ask("pixel_9") };
+        let s = solve(&behind).expect("solved");
+        let center = [behind.size.0 as f32 / 2.0, behind.size.1 as f32 / 2.0];
+        assert_eq!(locate(&behind, &s, center), None, "the body's back hides the screen");
+        assert_eq!(project(&behind, &s, [0.5, 0.5]), None, "and nothing of it is drawn");
+    }
+
+    /// A point of `scene_render`'s picture locates to the frame's point drawn there: the picture
+    /// shows a frame whose red is its u, green its v and blue 128, and every slot pixel well inside
+    /// the drawn screen that shows it reads back as the UV `locate` gives it.
+    #[test]
+    fn a_rendered_point_locates_to_the_pixel_drawn_there() {
+        let (w, h) = (256u32, 512u32);
+        let rgba =
+            (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 128, 255])).collect();
+        let frame = Frame { width: w, height: h, rgba };
+        let a = Ask { pose: CameraPose { yaw: 35.0, pitch: 20.0, ..CameraPose::default() }, size: (480, 360), ..ask("pixel_9") };
+        let s = solve(&a).expect("solved");
+        let picture = render(&a, &s, Some(&frame), false);
+        let mut checked = 0;
+        for y in (4..a.size.1 - 4).step_by(9) {
+            for x in (4..a.size.0 - 4).step_by(9) {
+                let at = [x as f32 + 0.5, y as f32 + 0.5];
+                let Some(uv) = locate(&a, &s, at) else { continue };
+                // Away from the screen's edge, where a pixel blends with the bezel.
+                if [[-2.0, 0.0], [2.0, 0.0], [0.0, -2.0], [0.0, 2.0]].iter().any(|d| locate(&a, &s, [at[0] + d[0], at[1] + d[1]]).is_none())
+                {
+                    continue;
+                }
+                let i = ((y * a.size.0 + x) * 4) as usize;
+                // The punch-hole camera is drawn over the screen (a press on it still reaches it).
+                if picture.rgba[i + 2].abs_diff(128) > 2 {
+                    continue;
+                }
+                let drawn = [f32::from(picture.rgba[i]) / 255.0, f32::from(picture.rgba[i + 1]) / 255.0];
+                assert!(
+                    (drawn[0] - uv[0]).abs() < 0.01 && (drawn[1] - uv[1]).abs() < 0.01,
+                    "slot ({x}, {y}): drawn {drawn:?}, located {uv:?}"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 200, "the screen covers the slot: {checked} points");
     }
 }

@@ -101,7 +101,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "scene_get" => Read,
         "scene_set" => Set,
         // Like `screenshot`: reads the device and the scene; `scene_render` may write its PNG to `path`.
-        "scene_describe" | "scene_render" => Read,
+        "scene_describe" | "scene_render" | "scene_locate" => Read,
+        // A tap on the device, where a point of the scene lands.
+        "scene_tap" => Act,
         // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
@@ -319,8 +321,9 @@ pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe"
-        | "scene_render" | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply"
-        | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "scene_render" | "scene_locate" | "scene_tap" | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin"
+        | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
+        | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).

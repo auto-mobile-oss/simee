@@ -111,7 +111,7 @@ See [form-factors.md](form-factors.md).
 | Check | Runs on | Covers |
 | --- | --- | --- |
 | `cargo clippy` + `cargo test` (CI `linux`) | Linux | the shared core, the API (both backends' dispatch), the CLI, `sim-android` against a fake emulator, emu-avd/ext4/fdt/sdk |
-| `cargo clippy --target aarch64-apple-darwin --no-default-features` | any host | type-checks and lints the macOS-only code without linking; `--target x86_64-apple-darwin` does the same for Intel Macs, where `emu` has no hypervisor backend (the crates that build C or Swift, such as `simee-rtc`, need a Mac's SDK) |
+| `cargo clippy --target aarch64-apple-darwin --no-default-features` | any host | type-checks and lints the macOS-only code without linking; `--target x86_64-apple-darwin` does the same for Intel Macs, where `emu` has no hypervisor backend. Off a Mac, add `--config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'`: blake3's C and `simee-rtc`'s CryptoKit shim need a Mac's SDK, and the cfg leaves them out ([development.md](development.md#linting-macos-code-from-linux)) |
 | CI `lint-intel` | macOS 15 (Intel) | lints the whole workspace on x86_64 macOS, links `simee` and `emu` and runs them: `emu` says it can't boot there |
 | CI `lint-test` | macOS 26 | everything above plus the iOS backend and the VMM's unit tests (modem, virtio, ...), and links the release `emu` |
 | CI `desktop`, `desktop-linux` | macOS, Linux | the window's headless view tests |

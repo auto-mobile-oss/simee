@@ -24,8 +24,10 @@ rust-crypto = ["str0m/rust-crypto"]
 [dependencies]
 str0m.workspace = true
 
-# CryptoKit (Security.framework and a Swift shim built by str0m-apple-crypto): no C to build.
-[target.'cfg(target_vendor = "apple")'.dependencies]
+# CryptoKit (Security.framework and a Swift shim built by str0m-apple-crypto): no C to build, but
+# its build script runs `xcrun`, so the macOS cross-lint from a host with no Apple SDK
+# (`--cfg simee_no_apple_sdk`) leaves it out and lints the no-backend build.
+[target.'cfg(all(target_vendor = "apple", not(simee_no_apple_sdk)))'.dependencies]
 str0m = { workspace = true, features = ["apple-crypto"] }
 
 # The tests' fake WHIP server answers with a str0m receiver of its own.

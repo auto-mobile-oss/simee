@@ -107,6 +107,13 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     global()?.call(method, p, &mut |p, screen| crate::stream::lookup(s, p, screen))
 }
 
+/// A recording's directory and manifest, for a reader in this process that opens its files itself:
+/// the desktop's player builds its frame index there (#1054). A recording whose writer died is
+/// marked `partial` first, as `recording` does.
+pub fn open_recording(id: &str) -> Result<(std::path::PathBuf, sim_core::recording::Manifest), String> {
+    global()?.open(id)
+}
+
 /// Stops every take of this process, finishing its files: for the server's exit.
 pub(crate) fn stop_all() {
     if let Some(recorders) = GLOBAL.get() {
@@ -860,6 +867,13 @@ impl Recorders {
 
     /// The device and manifest of recording `id`. One that says it is live but that no process holds
     /// (its owner died) is first marked `partial`: the files read as far as they go.
+    /// [`open_recording`] on these recorders.
+    fn open(&self, id: &str) -> Result<(std::path::PathBuf, sim_core::recording::Manifest), String> {
+        let (device, manifest) = self.read(id)?;
+        let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
+        Ok((dir, manifest))
+    }
+
     fn read(&self, id: &str) -> Result<(String, sim_core::recording::Manifest), String> {
         let device = self.store.locate(id).map_err(|e| e.to_string())?.ok_or_else(|| no_recording(id))?;
         let recording = self.store.open(&device, id).map_err(|e| e.to_string())?;

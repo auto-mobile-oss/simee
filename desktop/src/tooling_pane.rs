@@ -60,6 +60,14 @@ pub enum Kind {
     ApplePlan,
     /// The simulator cleanup plan, run.
     AppleCleanup,
+    /// `storage`: what everything takes (the Disk use section, #1495).
+    Storage,
+    /// `reclaim`'s dry run: what a removal would take.
+    ReclaimPlan,
+    /// The reviewed removal, run.
+    Reclaim,
+    /// `storage_mark {keep}`.
+    Mark,
 }
 
 impl Kind {
@@ -75,12 +83,21 @@ impl Kind {
             Kind::AppleInventory => "Reading Xcode and the simulator runtimes",
             Kind::ApplePlan => "Planning simulator cleanup",
             Kind::AppleCleanup => "Cleaning up simulators",
+            Kind::Storage => "Measuring disk use",
+            Kind::ReclaimPlan => "Planning what to remove",
+            Kind::Reclaim => "Removing",
+            Kind::Mark => "Marking",
         }
     }
 
     /// A call that changes the host (the others read).
     fn changes(self) -> bool {
-        matches!(self, Kind::Stage | Kind::Apply | Kind::Cleanup | Kind::AppleCleanup)
+        matches!(self, Kind::Stage | Kind::Apply | Kind::Cleanup | Kind::AppleCleanup | Kind::Reclaim | Kind::Mark)
+    }
+
+    /// A call Cancel can stop: every change, and measuring, which walks every file.
+    fn cancels(self) -> bool {
+        self.changes() || self == Kind::Storage
     }
 }
 
@@ -112,12 +129,14 @@ pub enum Op {
     Clean,
     /// `tooling_cleanup {platform: ios}` with the simulator plan on screen, the same way.
     CleanApple,
+    /// `reclaim` with the plan the Disk use section reviewed: its parameters, its token, the yes.
+    Reclaim,
 }
 
-struct Job {
-    kind: Kind,
-    method: &'static str,
-    params: Value,
+pub(crate) struct Job {
+    pub(crate) kind: Kind,
+    pub(crate) method: &'static str,
+    pub(crate) params: Value,
 }
 
 /// What the worker shares with the poll: the running call's last step, and the Cancel flag.
@@ -269,6 +288,8 @@ pub struct Tooling {
     /// The Android cleanup plan on screen.
     pub plan: Plan,
     pub apple: Apple,
+    /// The Disk use section (#1495).
+    pub disk: crate::disk_use::Disk,
     /// What the last stage, apply or cleanup said, one line a package or candidate.
     pub last: Vec<String>,
     pub error: Option<String>,
@@ -279,7 +300,7 @@ pub struct Tooling {
     /// The call in flight: what it is, and its last step.
     pub running: Option<Kind>,
     pub step: Option<String>,
-    queued: Vec<Job>,
+    pub(crate) queued: Vec<Job>,
     /// Opened once: the first look at the host.
     loaded: bool,
     call: Call,
@@ -301,6 +322,7 @@ impl Tooling {
             check: None,
             plan: Plan::default(),
             apple: Apple::default(),
+            disk: crate::disk_use::Disk::default(),
             last: Vec::new(),
             error: None,
             compact: false,
@@ -330,7 +352,7 @@ impl Tooling {
         self.worker.as_ref().is_some_and(|w| w.jobs.send(job).is_ok())
     }
 
-    fn queue(&mut self, kind: Kind, method: &'static str, params: Value) {
+    pub(crate) fn queue(&mut self, kind: Kind, method: &'static str, params: Value) {
         self.queued.push(Job { kind, method, params });
     }
 
@@ -371,6 +393,8 @@ impl Tooling {
         self.error = None;
         self.read_android();
         self.read_apple();
+        // Last: it measures every device, image and runtime, the slowest read.
+        self.read_disk();
     }
 
     /// Fetches the SDK manifests older than a day, then compares.
@@ -489,6 +513,7 @@ impl Tooling {
                     json!({"platform": "ios", "dry_run": false, "plan_token": token, "only": only, "confirm": true}),
                 );
             }
+            Op::Reclaim => self.run_reclaim(),
         }
     }
 
@@ -561,6 +586,7 @@ impl Tooling {
             }
             Kind::Cleanup => return Some(self.cleaned(Side::Android, v)),
             Kind::AppleCleanup => return Some(self.cleaned(Side::Apple, v)),
+            Kind::Storage | Kind::ReclaimPlan | Kind::Reclaim | Kind::Mark => return self.disk_done(kind, v),
         }
         None
     }
@@ -664,6 +690,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     if let Some(secs) = tick.wake {
         tx.wake_after(Duration::from_secs_f64(secs));
+    }
+    // A removal's dry run came back: its plan is the question.
+    if s.tooling.disk.ask {
+        crate::disk_use::ask(s);
     }
     tick.changed
 }
@@ -839,12 +869,13 @@ pub fn body(s: &State, t: Theme) -> El {
             .gap(8.0)
             .center_y()
             .child(text(line).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0));
-        if kind.changes() {
+        if kind.cancels() {
             r = r.child(icon_button("tooling-cancel", &icons::CLOSE, "Cancel", true, t, |s: &mut State| s.tooling.cancel()));
         }
         c = c.child(r);
     }
     c = c
+        .child(crate::disk_use::section(s, t))
         .child(platform_heading("tooling-platform-android", "Android SDK", t))
         .child(inventory(m, t))
         .child(updates(m, t))
@@ -1136,6 +1167,7 @@ pub fn demo(m: &mut Tooling) {
     m.compact = true;
     m.plan.unchecked.insert("/sdk/system-images/android-36/google-tv".into());
     apple_demo(&mut m.apple);
+    crate::disk_use::demo(&mut m.disk);
     m.loaded = true;
 }
 
@@ -1234,6 +1266,7 @@ mod tests {
                 Ok(json!({"status": "replanned", "note": "the plan changed", "plan_token": "ffff", "candidates": []}))
             }
             "tooling_cleanup" => Ok(json!({"plan_token": "0123456789abcdef", "candidates": [], "kept": []})),
+            "storage" => Ok(json!({"items": [], "bytes": 0, "reclaimable_bytes": 0, "suggestions": [], "now_unix": 0})),
             other => Err(format!("unexpected {other}")),
         }
     }
@@ -1256,6 +1289,14 @@ mod tests {
 
     fn scene(s: &mut State) {
         crate::sidebar::scene(s, PaneId::Tooling, false, true);
+    }
+
+    /// Scrolls the pane until the Android SDK's heading is at its top: Disk use sits above it.
+    fn show_android(rt: &mut rune::Runtime<State>) {
+        let top = |rt: &rune::Runtime<State>, key: &str| info(rt, key).map_or(0.0, |e| e.rect[1]);
+        let y = top(rt, "tooling-platform-android") - top(rt, "sidebar-body");
+        rt.update(move |_, tx| tx.scroll_to_instant("sidebar-body", 0.0, y));
+        crate::registry::testing::settle(rt);
     }
 
     /// Scrolls the pane until the Apple section's heading is at its top: it sits below the
@@ -1301,6 +1342,7 @@ mod tests {
     fn cleaning_up_asks_first_and_runs_the_reviewed_token_with_the_checked_paths_and_devices() {
         let mut rt = window(scene);
         rt.poll = None;
+        show_android(&mut rt);
         press(&mut rt, "tooling-check-3");
         press(&mut rt, "tooling-run");
         assert!(info(&rt, "tool-confirm-sheet").is_some() && rt.state.actions.is_empty(), "asked, not run");
@@ -1588,7 +1630,8 @@ mod tests {
     }
 
     /// Off macOS the API answers that Apple's tools need macOS: the section says it, the pane shows
-    /// no error, the Android half reads as before, and Apple's call comes after Android's.
+    /// no error, the Android half reads as before, Apple's call comes after Android's, and the
+    /// Disk use section's `storage` after both.
     #[test]
     fn off_macos_the_apple_section_says_why_and_the_pane_has_no_error() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1598,7 +1641,9 @@ mod tests {
         assert_eq!(m.apple.inventory, Some(Err(APPLE_NOT_HERE.to_owned())));
         assert!(m.error.is_none() && m.inventory.is_some() && m.check.is_some());
         let calls: Vec<(String, Value)> = CALLS.lock().expect("calls").clone();
-        assert_eq!(calls.last(), Some(&("tooling_inventory".to_owned(), json!({"platform": "ios"}))));
+        // Apple's read after Android's, and Disk use's measuring, the slowest, last.
+        let tail: Vec<&(String, Value)> = calls.iter().rev().take(2).rev().collect();
+        assert_eq!(tail, [&("tooling_inventory".to_owned(), json!({"platform": "ios"})), &("storage".to_owned(), json!({}))]);
         let mut rt = window(scene);
         rt.poll = None;
         rt.update(|s, _| s.tooling.apple.inventory = Some(Err(APPLE_NOT_HERE.into())));

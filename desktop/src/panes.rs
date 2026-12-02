@@ -756,7 +756,6 @@ impl ViewItem {
         ViewItem::ALL.into_iter().find(|a| a.key() == c)
     }
 
-    #[cfg(any(target_os = "macos", test))]
     pub fn id(self) -> &'static str {
         match self {
             ViewItem::Sidebar => "view-device-list",
@@ -808,23 +807,54 @@ impl ViewItem {
         }
     }
 
-    /// Picked in the View menu (macOS only; tests pick items directly).
-    #[cfg(any(target_os = "macos", test))]
+    /// Picked in the View menu.
     pub fn pick(self, s: &mut State, tx: &mut Tx) {
         sliding(s, tx, |s| self.perform(s, Cause::Menu));
         tx.request_poll();
     }
 }
 
+/// One of the menu bar's own items, as data (#1557): what it says, where it goes and what it does.
+/// The menus are built from these on every host, so their tests run everywhere; only installing
+/// them ([`sync_menu`], the pop-out's `set_menu`) is macOS's, as Rune has a menu bar nowhere else.
+#[derive(Clone, Debug)]
+pub struct MenuEntry<S> {
+    pub id: &'static str,
+    pub title: String,
+    /// Its top-level menu: `Some("View")`, or `None` for the app menu (after About).
+    pub menu: Option<&'static str>,
+    /// Its key equivalent as Rune parses it: "cmd+alt+s".
+    pub shortcut: String,
+    pub checked: bool,
+    pub action: fn(&mut S, &mut Tx),
+}
+
+impl<S> MenuEntry<S> {
+    /// Rune's item for it. Its shortcut goes to the window's keys first
+    /// ([`rune::MenuItem::keys_first`]), so a press is logged as a key and a click in the menu as
+    /// the menu.
+    #[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS has a menu bar to install it in"))]
+    pub fn item(&self) -> rune::MenuItem<S> {
+        let shortcut = self.shortcut.parse().unwrap_or_else(|e| panic!("{}: shortcut {:?}: {e:?}", self.id, self.shortcut));
+        let item =
+            rune::MenuItem::new(self.title.clone(), self.action).id(self.id).key_equivalent(shortcut).keys_first().checked(self.checked);
+        match self.menu {
+            Some(menu) => item.menu(menu),
+            None => item,
+        }
+    }
+}
+
 /// The View menu, titled for the window as it is (macOS's menu bar; Rune has none elsewhere).
-/// Each item's shortcut goes to the window's keys first ([`rune::MenuItem::keys_first`]), so a
-/// press is logged as a key and a click in the menu as the menu.
-#[cfg(target_os = "macos")]
-pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
-    let item = |a: ViewItem, action: fn(&mut State, &mut Tx)| {
-        let shortcut = format!("cmd+alt+{}", a.key()).parse().expect("a valid shortcut");
-        let checked = matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate | ViewItem::TabsLayout) && a.on(s);
-        rune::MenuItem::new(a.title(s), action).id(a.id()).menu("View").key_equivalent(shortcut).keys_first().checked(checked)
+#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS has a menu bar to install it in"))]
+pub fn menu(s: &State) -> Vec<MenuEntry<State>> {
+    let item = |a: ViewItem, action: fn(&mut State, &mut Tx)| MenuEntry {
+        id: a.id(),
+        title: a.title(s).to_owned(),
+        menu: Some("View"),
+        shortcut: format!("cmd+alt+{}", a.key()),
+        checked: matches!(a, ViewItem::Resources | ViewItem::Data(_) | ViewItem::FrameRate | ViewItem::TabsLayout) && a.on(s),
+        action,
     };
     vec![
         item(ViewItem::Sidebar, |s, tx| ViewItem::Sidebar.pick(s, tx)),
@@ -839,16 +869,16 @@ pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
 
 /// The app menu's own items: Settings…, after About, where macOS apps put it (#1370). Rune's
 /// `set_menu` replaces every custom item, so [`sync_menu`] installs these with the View menu.
-#[cfg(target_os = "macos")]
-pub fn app_menu() -> Vec<rune::MenuItem<State>> {
-    vec![
-        rune::MenuItem::new(format!("{}…", crate::settings_window::TITLE), |s: &mut State, tx: &mut Tx| {
-            crate::settings_window::open(s, tx)
-        })
-        .id("app-settings")
-        .key_equivalent("cmd+comma".parse().expect("a valid shortcut"))
-        .keys_first(),
-    ]
+#[cfg_attr(not(any(target_os = "macos", test)), expect(dead_code, reason = "only macOS has a menu bar to install it in"))]
+pub fn app_menu() -> Vec<MenuEntry<State>> {
+    vec![MenuEntry {
+        id: "app-settings",
+        title: format!("{}…", crate::settings_window::TITLE),
+        menu: None,
+        shortcut: "cmd+comma".to_owned(),
+        checked: false,
+        action: crate::settings_window::open,
+    }]
 }
 
 #[cfg(target_os = "macos")]
@@ -913,7 +943,7 @@ fn sync_menu(s: &mut State) {
     #[cfg(target_os = "macos")]
     APP.with(|cell| {
         if let Some(app) = cell.borrow().as_ref()
-            && let Err(e) = app.set_menu(menu(s).into_iter().chain(app_menu()))
+            && let Err(e) = app.set_menu(menu(s).iter().chain(&app_menu()).map(MenuEntry::item))
         {
             eprintln!("simee-desktop: View menu: {e}");
         }
@@ -1301,16 +1331,22 @@ mod tests {
         }
     }
 
+    /// Picks the View menu's item `id` as the menu bar would: the action its entry carries.
+    fn pick_menu(rt: &mut Runtime<State>, id: &str) {
+        let entry = menu(&rt.state).into_iter().find(|e| e.id == id).unwrap_or_else(|| panic!("the View menu has {id}"));
+        rt.update(move |s, tx| (entry.action)(s, tx));
+    }
+
     /// The View menu's items (macOS's menu bar) do what the buttons do, titled for what they'll
-    /// do next, and logged as the menu.
+    /// do next, and logged as the menu. Built as data, so this runs on every host (#1557).
     #[test]
     fn the_view_menu_hides_and_shows_the_panes() {
         let mut rt = runtime(crate::demo);
         let titles = |rt: &Runtime<State>| ViewItem::ALL.map(|a| a.title(&rt.state));
         assert_eq!(titles(&rt), ["Hide Device List", "Hide Panel", "Resources", "Logs", "Network", "Frame Rate", "Tabs Layout"]);
         assert!(!ViewItem::Resources.on(&rt.state));
-        for item in [ViewItem::Sidebar, ViewItem::Inspector, ViewItem::Resources] {
-            rt.update(move |s, tx| item.pick(s, tx));
+        for id in ["view-device-list", "view-panel", "view-resources"] {
+            pick_menu(&mut rt, id);
         }
         settle(&mut rt);
         // Hide Device List, then Resources: resource mode, with its list shown again (#701).
@@ -1320,12 +1356,12 @@ mod tests {
         assert!(ViewItem::Resources.on(&rt.state));
         assert!(rt.state.panes.changes.iter().all(|c| c.cause == Cause::Menu), "{:?}", rt.state.panes.changes);
         // Logs' item selects the sidebar's Logs pane; resource mode, in the list, stays.
-        rt.update(|s, tx| ViewItem::Data(PaneId::Logs).pick(s, tx));
+        pick_menu(&mut rt, "view-logs");
         settle(&mut rt);
         assert!(ViewItem::Data(PaneId::Logs).on(&rt.state) && ViewItem::Resources.on(&rt.state));
         assert!(target(&rt, "resources-host").is_some() && target(&rt, "pane-host").is_some());
         assert_eq!(crate::sidebar::selected(&rt.state), PaneId::Logs);
-        rt.update(|s, tx| ViewItem::Resources.pick(s, tx));
+        pick_menu(&mut rt, "view-resources");
         settle(&mut rt);
         assert!(!ViewItem::Resources.on(&rt.state) && target(&rt, "resources-host").is_none(), "the plain list");
         assert!(target(&rt, "pane-host").is_some() && crate::sidebar::selected(&rt.state) == PaneId::Logs, "the panel as it was");
@@ -1333,19 +1369,54 @@ mod tests {
             ViewItem::ALL.map(ViewItem::id),
             ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate", "view-tabs-layout"]
         );
-        // The seven View items, and the app menu's Settings… on its own list (#1370).
-        #[cfg(target_os = "macos")]
-        {
-            assert_eq!(menu(&rt.state).len(), 7, "the View menu");
-            assert_eq!(app_menu().len(), 1, "Settings…, in the app menu");
-        }
         // Tabs Layout switches the window to tabs and back to the rail, checked while on (#1352).
-        rt.update(|s, tx| ViewItem::TabsLayout.pick(s, tx));
+        pick_menu(&mut rt, "view-tabs-layout");
         settle(&mut rt);
         assert!(ViewItem::TabsLayout.on(&rt.state) && target(&rt, "group-tabs").is_some());
-        rt.update(|s, tx| ViewItem::TabsLayout.pick(s, tx));
+        assert!(menu(&rt.state).iter().any(|e| e.id == "view-tabs-layout" && e.checked), "checked while on");
+        pick_menu(&mut rt, "view-tabs-layout");
         settle(&mut rt);
         assert!(!ViewItem::TabsLayout.on(&rt.state) && target(&rt, "group-tabs").is_none());
+    }
+
+    /// The menu bar's items as macOS installs them, checked on every host (#1557): the seven View
+    /// items in order, each on its ⌘⌥ chord and checked only for a view that is on, then the app
+    /// menu's Settings… (#1370); every shortcut parses, so none panics as the menu is installed.
+    #[test]
+    fn the_menu_bar_lists_the_view_items_and_settings() {
+        let mut rt = runtime(crate::demo);
+        let rows =
+            |rt: &Runtime<State>| menu(&rt.state).into_iter().map(|e| (e.id, e.title, e.menu, e.shortcut, e.checked)).collect::<Vec<_>>();
+        let row = |id, title: &str, key, checked| (id, title.to_owned(), Some("View"), format!("cmd+alt+{key}"), checked);
+        assert_eq!(
+            rows(&rt),
+            [
+                row("view-device-list", "Hide Device List", 's', false),
+                row("view-panel", "Hide Panel", 'i', false),
+                row("view-resources", "Resources", 'r', false),
+                row("view-logs", "Logs", 'l', false),
+                row("view-network", "Network", 'n', false),
+                row("view-frame-rate", "Frame Rate", 'f', false),
+                row("view-tabs-layout", "Tabs Layout", 't', false),
+            ]
+        );
+        // Every View item is a ViewItem, on that item's own chord (what ⌘⌥ in the window does too).
+        assert_eq!(menu(&rt.state).iter().map(|e| e.id).collect::<Vec<_>>(), ViewItem::ALL.map(ViewItem::id));
+        // A pane's item retitles; a view's is checked instead.
+        pick_menu(&mut rt, "view-panel");
+        pick_menu(&mut rt, "view-resources");
+        settle(&mut rt);
+        let now = rows(&rt);
+        assert_eq!((now[1].1.as_str(), now[1].4), ("Show Panel", false));
+        assert_eq!((now[2].1.as_str(), now[2].4), ("Resources", true));
+        let app = app_menu();
+        assert_eq!(
+            app.iter().map(|e| (e.id, e.title.as_str(), e.menu, e.shortcut.as_str(), e.checked)).collect::<Vec<_>>(),
+            [("app-settings", "Settings…", None, "cmd+comma", false)]
+        );
+        for entry in menu(&rt.state).iter().chain(&app) {
+            let _ = entry.item();
+        }
     }
 
     /// #559, #560: a window too narrow for the panel collapses it with a note on the stage, logs
