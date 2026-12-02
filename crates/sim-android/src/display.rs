@@ -8,6 +8,8 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sim_core::hostfs::FileExt;
 use sim_core::net::UnixStream;
@@ -70,6 +72,8 @@ impl Display {
 /// it closes the connection, and its thread ends.
 pub struct RotationWatch {
     stream: UnixStream,
+    /// Cleared when the connection ends on the emulator's side (it quit or restarted).
+    running: Arc<AtomicBool>,
 }
 
 /// Frames a [`RotationWatch`] asks for per second: a turn is seen within this many of one.
@@ -87,14 +91,23 @@ impl RotationWatch {
         display.cap_fps(WATCH_FPS)?;
         display.send(&Input::Hello { max_width: WATCH_WIDTH })?;
         let mut frames = Frames::new(display.try_clone()?).on_rotation(on_turn);
+        let running = Arc::new(AtomicBool::new(true));
+        let ended = running.clone();
         std::thread::Builder::new()
             .name("simee-rotation".into())
             .spawn(move || {
                 // Returns only when the connection ends: every frame is passed over unread.
                 let _ = frames.next_frame_when(|| false);
+                ended.store(false, Ordering::Release);
             })
             .map_err(|e| e.to_string())?;
-        Ok(RotationWatch { stream: display.stream })
+        Ok(RotationWatch { stream: display.stream, running })
+    }
+
+    /// Whether the connection is still up: false once the emulator closed it (it quit, or
+    /// restarted and serves a new socket), after which the watch sees no more turns.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
     }
 }
 
@@ -354,11 +367,11 @@ impl Ring {
         }
         // The seqlock reader's barriers: the pixels are read after the header, and the second
         // read of the sequence number after the pixels (the syscalls order them in practice).
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        std::sync::atomic::fence(Ordering::Acquire);
         let mut f = &self.file;
         f.seek(SeekFrom::Start(self.layout.slot_data_offset(slot)))?;
         read_exactly_into(&mut f, header.len as usize, buf)?;
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        std::sync::atomic::fence(Ordering::Acquire);
         let mut seq = [0u8; 8];
         self.file.read_exact_at(&mut seq, at)?;
         Ok(before.read_is_whole(u64::from_le_bytes(seq), header.frame))
@@ -443,6 +456,7 @@ mod tests {
         let watch = RotationWatch::start(&dir, move |r| tx.send(r).expect("send")).expect("watch");
         let wait = || rx.recv_timeout(std::time::Duration::from_secs(5)).expect("rotation");
         assert_eq!([wait(), wait(), wait()], [Rotation::Deg0, Rotation::Deg90, Rotation::Deg270]);
+        assert!(watch.is_running());
         drop(watch);
         let (lines, closed) = server.join().expect("server");
         assert_eq!(lines, vec!["rotates".to_owned(), "fps 10".to_owned(), "hello 16".to_owned()]);
@@ -454,7 +468,7 @@ mod tests {
     fn frames_tell_their_rotation_observer_before_the_frame() {
         let header = FrameHeader::new(1, 1, 1, 1, 7).expect("size");
         let input = [Record::Rotation(Rotation::Deg180).encode().to_vec(), header.encode().to_vec(), vec![1, 2, 3, 4]].concat();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let s = seen.clone();
         let mut frames = Frames::new(std::io::Cursor::new(input)).on_rotation(move |r| s.lock().expect("lock").push(r));
         let (h, _) = frames.next_frame().expect("frame");

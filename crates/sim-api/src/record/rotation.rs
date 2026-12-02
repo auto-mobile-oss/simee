@@ -55,20 +55,25 @@ impl Recorders {
     }
 
     /// Starts watching `target`'s rotations if it is an Android device this process doesn't watch
-    /// yet. A device whose display can't be reached (an emulator without a display server) just
-    /// has no rotation events: the take goes on, with a note on stderr.
+    /// yet, or whose watch ended with its emulator (#1524: one restarted mid-recording serves a
+    /// new display socket, and the next take or ring on it watches that). A device whose display
+    /// can't be reached (an emulator without a display server) just has no rotation events: the
+    /// take goes on, with a note on stderr.
     pub(super) fn watch_rotations(&self, target: &Target) {
         let (Platform::Android, Some(dir)) = (target.platform, target.avd_dir.as_ref()) else { return };
         let mut watches = self.rotations();
-        if watches.contains_key(&target.udid) {
+        if watches.get(&target.udid).is_some_and(RotationWatch::is_running) {
             return;
         }
+        let dead = watches.remove(&target.udid);
         match RotationWatch::start(dir, observer(self.me.clone(), target.udid.clone())) {
             Ok(watch) => {
                 watches.insert(target.udid.clone(), watch);
             }
             Err(e) => eprintln!("simee: {}: no rotation events in its recordings: {e}", target.name),
         }
+        drop(watches);
+        drop(dead);
     }
 
     /// Stops watching `device` (it isn't recorded here any more); the watch closes as it drops.
@@ -79,5 +84,11 @@ impl Recorders {
     #[cfg(all(test, unix))]
     pub(super) fn watches_rotations(&self, device: &str) -> bool {
         self.rotations().contains_key(device)
+    }
+
+    /// Whether `device`'s watch is still connected; None without one.
+    #[cfg(all(test, unix))]
+    pub(super) fn rotation_watch_running(&self, device: &str) -> Option<bool> {
+        self.rotations().get(device).map(RotationWatch::is_running)
     }
 }

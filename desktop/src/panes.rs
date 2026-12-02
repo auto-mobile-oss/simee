@@ -1333,6 +1333,7 @@ mod tests {
             ViewItem::ALL.map(ViewItem::id),
             ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate", "view-tabs-layout"]
         );
+        // The seven View items, and the app menu's Settings… on its own list (#1370).
         #[cfg(target_os = "macos")]
         {
             assert_eq!(menu(&rt.state).len(), 7, "the View menu");
