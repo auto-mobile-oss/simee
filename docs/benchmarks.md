@@ -1001,6 +1001,14 @@ changed. The listing's floor with exact validation is 5 system calls per AVD (po
 config, image, lock). The remembered listing of the home is not used when a pointer is a link or
 any read failed. `devices` with `booted` is 0.63 / 0.74 ms (none / 2 running) and `info` of
 `booted` 0.44 / 0.35 ms, also within noise of the build before.
+
+Each device's `links` in `devices` (#427) cost 0.16 ms of server work with these 44 AVDs, none in a
+link: `devices` p50 0.678 → 0.837 ms in the server process (medians of 5 rounds of 1000 calls, the
+build before and after alternating; same VM, 2026-12-02, 1-minute load 2.0). `devices` reads each
+AVD's `simee/links.json` (absent: one failed open each) from the listing it made already. Without
+that reuse, linking the records to their members took a second listing and was 2.9 ms. Reproduce:
+the home above, then `SIMEE_BENCH_SDK=DIR/sdk SIMEE_BENCH_AVD_HOME=DIR/avd cargo test --release
+-p simee-api devices_links_cost -- --ignored --nocapture`.
 A cold one-shot `list` or fuzzy name
 reads every AVD's two files (about 700 system calls for 44 AVDs, ~5 ms over the floor); an on-disk
 cache would still `stat` each file, and wasn't built. With nothing running, the one-shot exact-name

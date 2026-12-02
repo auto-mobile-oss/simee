@@ -38,7 +38,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Which running devices load the host, sampled without forking: per device (iOS simulator: its launchd_sim tree; Android: \
          simee's emu or the stock emulator's qemu, with their children) id, name, platform, form factor, CPU % of a core over 1 s and \
          1 min, resident memory and footprint (an emu's with its guest RAM counted once), disk read/write bytes/s, energy (W) where the kernel reports it, and process count, \
-         costliest first; simee's own processes; and host totals (busy CPU, the devices' and simee's share of it)",
+         costliest first, each with its device's link ids; simee's own processes; and host totals (busy CPU, the devices' and simee's share of it)",
     ),
     (
         "form_factors",
@@ -48,7 +48,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices with their platform, form factor and sub-platform",
+        "List devices with their platform, form factor and sub-platform, and the links each is in",
     ),
     ("runtimes", "platform?; iOS: set?", "List installed runtimes (Android: system images)"),
     (
@@ -256,7 +256,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "boot",
         "device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, \
          settle_foreground?(true), settle_timeout_s?, profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?",
-        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots the devices it is linked to (kept links and iOS watch pairs), the phone first and the rest after the device, each as `boot` with the same timeout and admission, judged one by one (refuse and wait apply to each, a canceled boot shuts its device down); the result's `companions` lists each with `booted`, its `admission` or its `error` (a companion that fails doesn't fail the boot, and none boots after a device that failed). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
+        "Boot and wait until finished. iOS: env (the launchd environment), shaped (network shaper), settle (wait for the CPU to settle), profile (daemons to leave off: slim, or automobile for AutoMobile's set). Android: audio plays on the host's output (the console port is the lowest free pair of SIMEE_EMU_PORTS, else of 5554-5682); camera_back and camera_front link a camera first. companions also boots its linked devices (kept links, iOS watch pairs), phone first, each as `boot` with the same timeout and admission, judged one by one (a canceled boot shuts its device down); `companions` lists each with `booted` and its `admission` or `error` (a failed companion doesn't fail the boot; none boots after a failed device). Returns `admission`: refuse fails fast unless the verdict is admit, wait waits (admission_timeout_s)",
     ),
     (
         "boot_many",
@@ -1015,7 +1015,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          true with a cursor ends its feed now)",
     ),
     ("crash_reports", "device, set?", "Host crash reports for this device"),
-    ("info", "device; iOS: set?", "Paths and identity"),
+    ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
@@ -2890,9 +2890,14 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     if let Some(started) = started {
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
-    let result = outcome?;
+    let mut result = outcome?;
     if matches!(method, "boot" | "boot_many") {
         crate::links::reconcile(s);
+    }
+    // The device's links, as `devices` lists them (#427).
+    if method == "info" && result["device"].is_object() {
+        let links = crate::links::device_links_of(s, None);
+        crate::links::put_links(&links, &mut result["device"]);
     }
     Ok(result)
 }
@@ -2961,8 +2966,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             } else {
                 serde_json::from_value(crate::ios::call(&mut s.ios, method, p)?).map_err(|e| e.to_string())?
             };
-            if platform != Some(Platform::Ios) {
-                list.extend(s.android.devices().into_iter().filter(|d| !booted || d.state == sim_core::device::DeviceState::Booted));
+            // The AVDs are listed once: their links (below) read each one's file from this listing.
+            let avds = if platform == Some(Platform::Ios) { None } else { Some(s.android.backend().listed_devices()) };
+            for d in avds.iter().flatten() {
+                if !booted || d.info.state == sim_core::device::DeviceState::Booted {
+                    list.push(d.info.clone());
+                }
             }
             let keep = |d: &DeviceInfo| platform.is_none_or(|x| x == d.platform) && form_factor.is_none_or(|x| d.form_factor == Some(x));
             let list: Vec<DeviceInfo> = list.into_iter().filter(keep).collect();
@@ -2972,7 +2981,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             // watcher of every MCP client polls `devices` each second or two.
             let parked = if crate::park::any_parked() { crate::ios::parked_states(&booted) } else { Default::default() };
             let mut out = serde_json::to_value(&list).map_err(|e| e.to_string())?;
+            // Each device's links (#427), read from the files and the pairs only: no guest is asked.
+            let links = if list.is_empty() { Default::default() } else { crate::links::device_links_of(s, avds) };
             for (d, v) in list.iter().zip(out.as_array_mut().into_iter().flatten()) {
+                crate::links::put_links(&links, v);
                 if d.platform == Platform::Ios {
                     put_parked(v, parked.get(&d.udid).copied());
                 }
@@ -3316,6 +3328,35 @@ pub(crate) mod tests {
         (Session::with_android(android), root)
     }
 
+    /// What `devices` costs in the server with each device's links (#427), over a home made by
+    /// `scripts/bench/android-resolve.py --make-home DIR` (docs/benchmarks.md "Android device
+    /// resolution"): `SIMEE_BENCH_SDK=DIR/sdk SIMEE_BENCH_AVD_HOME=DIR/avd cargo test --release -p
+    /// simee-api devices_links_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a benchmark: needs SIMEE_BENCH_SDK and SIMEE_BENCH_AVD_HOME"]
+    fn devices_links_cost() {
+        let (Some(sdk), Some(home)) = (std::env::var_os("SIMEE_BENCH_SDK"), std::env::var_os("SIMEE_BENCH_AVD_HOME")) else {
+            panic!("set SIMEE_BENCH_SDK and SIMEE_BENCH_AVD_HOME (scripts/bench/android-resolve.py --make-home DIR)");
+        };
+        let env = emu_avd::Env { sdk_root: Some(sdk.into()), avd_home: home.into() };
+        let mut s = Session::with_android(sim_android::Android::new(env));
+        let mut measure = |label: &str, f: &mut dyn FnMut(&mut Session)| {
+            f(&mut s);
+            let mut ms: Vec<f64> = (0..1000)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    f(&mut s);
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!("{label}: p50 {:.3} ms, p95 {:.3} ms", ms[500], ms[950]);
+        };
+        measure("the AVD listing", &mut |s| drop(s.android.backend().listed_devices()));
+        measure("every device's links, listing them", &mut |s| drop(crate::links::device_links_of(s, None)));
+        measure("devices (all of it)", &mut |s| drop(call(s, "devices", &json!({"platform": "android"}))));
+    }
+
     /// #951: a created device's home goes to the session's state directory, and to none when the
     /// test names none, never to the user's real one.
     #[test]
@@ -3355,6 +3396,18 @@ pub(crate) mod tests {
         assert_eq!(made["link"]["kind"], "headset-phone", "{made}");
         let id = made["link"]["id"].clone();
         assert_eq!(call(&mut s, "links", &json!({"device": "phone"})).expect("links")[0]["id"], id);
+        // `devices` and `info` name each device's links (#427).
+        let devices = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
+        let phone = devices.as_array().expect("array").iter().find(|d| d["udid"] == "phone").expect("phone").clone();
+        assert_eq!(
+            phone["links"],
+            json!([{"id": id, "kind": "headset-phone", "role": "phone", "state": "pending",
+                    "peers": [{"platform": "android", "device": "visor", "role": "headset"}]}]),
+            "{phone}"
+        );
+        let info = call(&mut s, "info", &json!({"device": "visor"})).expect("info");
+        assert_eq!(info["device"]["links"][0]["id"], id, "{info}");
+        assert_eq!(info["device"]["links"][0]["role"], "headset");
 
         // Two phones make no link: the new one is deleted again.
         let err = call(&mut s, "create", &json!({"platform": "android", "name": "phone2", "system_image": mobile, "companion": "phone"}))

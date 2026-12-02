@@ -543,6 +543,55 @@ pub fn pair_state(connected: bool, watch: Member<'_>, phone: Member<'_>) -> (Lin
     if connected { (LinkState::Active, "connected".into()) } else { (LinkState::Pending, "both run; the pair isn't connected yet".into()) }
 }
 
+/// A link as `devices`, `info` and `devices_usage` see it: its id, kind, state and members.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkView {
+    pub id: String,
+    pub kind: String,
+    pub state: LinkState,
+    pub members: Vec<RecordMember>,
+}
+
+/// One link as a device in it sees it: an entry of its `links` in `devices` and `info` (#427).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeviceLink {
+    pub id: String,
+    pub kind: String,
+    /// This device's role in it.
+    pub role: String,
+    pub state: &'static str,
+    /// The other members, in the link's order.
+    pub peers: Vec<RecordMember>,
+}
+
+/// Each device's links, keyed by its platform and its id in lower case (ids compare in any case).
+pub type DeviceLinks = std::collections::BTreeMap<(Platform, String), Vec<DeviceLink>>;
+
+/// The key of `(platform, id)` in [`DeviceLinks`].
+pub fn device_key(platform: Platform, id: &str) -> (Platform, String) {
+    (platform, id.to_ascii_lowercase())
+}
+
+/// `views` per device: each member of each link gets an entry naming its role and its peers, in
+/// the order the links come. A member of an unknown platform is skipped.
+pub fn by_device(views: &[LinkView]) -> DeviceLinks {
+    let mut out = DeviceLinks::new();
+    for v in views {
+        for (i, m) in v.members.iter().enumerate() {
+            let Some(platform) = Platform::parse(&m.platform) else { continue };
+            let peers = v.members.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| p.clone()).collect();
+            out.entry(device_key(platform, &m.device)).or_default().push(DeviceLink {
+                id: v.id.clone(),
+                kind: v.kind.clone(),
+                role: m.role.clone(),
+                state: v.state.as_str(),
+                peers,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,5 +848,53 @@ mod tests {
         assert!(b.member_with_role(Role::Car).is_none());
         let tomb = b.tombstone();
         assert_eq!(bridge_ports(&[tomb], ""), [49153], "a tombstone keeps its port until it is applied");
+    }
+
+    fn rm(platform: &str, device: &str, role: &str) -> RecordMember {
+        RecordMember { platform: platform.into(), device: device.into(), role: role.into() }
+    }
+
+    #[test]
+    fn by_device_gives_each_member_its_role_and_peers() {
+        let views = [
+            LinkView {
+                id: "lnk-00000001".into(),
+                kind: "headset-phone".into(),
+                state: LinkState::Active,
+                members: vec![rm("android", "Pixel", "phone"), rm("android", "xr", "headset")],
+            },
+            LinkView {
+                id: "lnk-00000002".into(),
+                kind: "watch-phone".into(),
+                state: LinkState::Pending,
+                members: vec![rm("android", "pixel", "phone"), rm("android", "wear", "watch")],
+            },
+            LinkView {
+                id: "lnk-00000003".into(),
+                kind: "network".into(),
+                state: LinkState::Broken,
+                members: vec![rm("ios", "UDID-1", "peer"), rm("android", "xr", "peer"), rm("tvos", "x", "peer")],
+            },
+        ];
+        let by = by_device(&views);
+        let pixel = &by[&device_key(Platform::Android, "PIXEL")];
+        assert_eq!(pixel.len(), 2, "one entry per link, ids compared in any case");
+        assert_eq!(
+            pixel[0],
+            DeviceLink {
+                id: "lnk-00000001".into(),
+                kind: "headset-phone".into(),
+                role: "phone".into(),
+                state: "active",
+                peers: vec![rm("android", "xr", "headset")],
+            }
+        );
+        assert_eq!((pixel[1].state, pixel[1].peers[0].device.as_str()), ("pending", "wear"));
+        let xr = &by[&device_key(Platform::Android, "xr")];
+        assert_eq!(xr.iter().map(|l| l.role.as_str()).collect::<Vec<_>>(), ["headset", "peer"]);
+        assert_eq!(xr[1].peers, [rm("ios", "UDID-1", "peer"), rm("tvos", "x", "peer")], "peers keep every other member");
+        assert_eq!(by[&device_key(Platform::Ios, "udid-1")][0].state, "broken");
+        assert_eq!(by.len(), 4, "a member of an unknown platform gets no entry: {by:?}");
+        assert!(!by.contains_key(&device_key(Platform::Ios, "pixel")), "the platform is part of the key");
     }
 }

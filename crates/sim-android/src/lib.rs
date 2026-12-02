@@ -371,9 +371,15 @@ impl Android {
 
     /// Every AVD, labeled with its form factor; running ones (simee or stock) are `Booted`.
     pub fn devices(&self) -> Vec<DeviceInfo> {
+        self.listed_devices().into_iter().map(|d| d.info).collect()
+    }
+
+    /// [`Android::devices`] with each one's AVD: every AVD resolved and described once, for a
+    /// listing that reads more of each than its `DeviceInfo` (its state directory).
+    pub fn listed_devices(&self) -> Vec<Device> {
         let avds = self.listed();
         let running = self.running_among(&avds);
-        avds.iter().map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running).info).collect()
+        avds.iter().map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running)).collect()
     }
 
     /// AVD `name` as a booted device, from its config alone (no emulator lookup: the caller saw

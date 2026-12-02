@@ -186,6 +186,28 @@ impl Hosts<'_> {
         }
     }
 
+    /// [`RecordHost::listing`] with the AVDs `avds` (`Android::listed_devices`), each one's file
+    /// read from the state directory its description gave, and every simulator.
+    fn listing_of(&mut self, avds: Vec<sim_android::Device>) -> Result<Vec<(Dev, Vec<Record>)>, String> {
+        let mut out = Vec::new();
+        for d in avds {
+            let dev = android_dev(&d);
+            let copy = match d.state_dir() {
+                Some(dir) => self.read_file(&dev, &dir),
+                None => Err(format!("{}'s config can't be read", dev.name)),
+            };
+            let copy = copy.unwrap_or_else(|e| records::skipped(&dev, &e));
+            out.push((dev, copy));
+        }
+        #[cfg(target_os = "macos")]
+        for sim in crate::ios::link_devices(&mut self.0.ios)? {
+            let dev = ios_dev(sim);
+            let copy = self.read(&dev).unwrap_or_else(|e| records::skipped(&dev, &e));
+            out.push((dev, copy));
+        }
+        Ok(out)
+    }
+
     /// adb bound to the running Android `dev`.
     fn adb(&mut self, dev: &Dev) -> Result<sim_android::apps::Adb, String> {
         if dev.platform == Platform::Ios {
@@ -227,12 +249,15 @@ impl RecordHost for Hosts<'_> {
         }
     }
     fn all(&mut self) -> Result<Vec<Dev>, String> {
-        let android = self.0.android.backend();
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-        let mut out: Vec<Dev> = android.devices().iter().filter_map(|i| android.device(&i.udid).ok()).map(|d| android_dev(&d)).collect();
+        let mut out: Vec<Dev> = self.0.android.backend().listed_devices().iter().map(android_dev).collect();
         #[cfg(target_os = "macos")]
         out.extend(crate::ios::link_devices(&mut self.0.ios)?.into_iter().map(ios_dev));
         Ok(out)
+    }
+    fn listing(&mut self) -> Result<Vec<(Dev, Vec<Record>)>, String> {
+        let avds = self.0.android.backend().listed_devices();
+        self.listing_of(avds)
     }
     fn read(&mut self, dev: &Dev) -> Result<Vec<Record>, String> {
         let dir = self.state_dir(dev)?;
@@ -396,6 +421,61 @@ pub(crate) fn dispatch<H: PairHost + RecordHost>(
         "links" => links_any(h, p, device),
         "link_status" => status_any(h, p, device),
         other => Err(format!("unknown link method `{other}`")),
+    }
+}
+
+/// Every device's links (`link::by_device`): CoreSimulator's pairs and the links simee keeps, each
+/// state from the members alone ([`records::views`]), so no guest is asked: what `devices`, `info`
+/// and `devices_usage` list per device.
+pub(crate) fn device_links<H: PairHost + RecordHost>(h: &mut H) -> Result<link::DeviceLinks, String> {
+    let listing = h.listing()?;
+    device_links_in(h, listing)
+}
+
+/// [`device_links`] over a listing made already ([`RecordHost::listing`]'s answer).
+fn device_links_in<H: PairHost + RecordHost>(h: &mut H, listing: Vec<(Dev, Vec<Record>)>) -> Result<link::DeviceLinks, String> {
+    let mut views = Vec::new();
+    for pair in PairHost::pairs(h)? {
+        let state = pair_state(h, &pair)?.0;
+        let member = |device: &str, role: Role| link::RecordMember {
+            platform: Platform::Ios.as_str().into(),
+            device: device.into(),
+            role: role.as_str().into(),
+        };
+        let members = vec![member(&pair.phone, Role::Phone), member(&pair.watch, Role::Watch)];
+        views.push(link::LinkView { id: pair.id, kind: LinkKind::WatchPhone.as_str().into(), state, members });
+    }
+    views.extend(records::views(h, listing)?);
+    Ok(link::by_device(&views))
+}
+
+/// [`device_links`] on the call's session. A failure lists no links and says why on stderr: a
+/// device listing never fails over its links.
+/// `android` is the AVDs the caller listed already (`Android::listed_devices`), so they aren't
+/// listed again; `None` lists them.
+pub(crate) fn device_links_of(s: &mut Session, android: Option<Vec<sim_android::Device>>) -> link::DeviceLinks {
+    let mut h = Hosts(s);
+    let links = match android {
+        Some(avds) => h.listing_of(avds).and_then(|listing| device_links_in(&mut h, listing)),
+        None => device_links(&mut h),
+    };
+    links.unwrap_or_else(|e| {
+        eprintln!("simee: devices' links skipped: {e}");
+        link::DeviceLinks::new()
+    })
+}
+
+/// The links of the device `platform` and `id` name (as a device object or a usage row has them):
+/// none when it is in no link, `None` when it doesn't say its platform and id.
+pub(crate) fn links_of<'a>(by: &'a link::DeviceLinks, platform: &Value, id: &Value) -> Option<&'a [link::DeviceLink]> {
+    let key = link::device_key(Platform::parse(platform.as_str()?)?, id.as_str()?);
+    Some(by.get(&key).map_or(&[], Vec::as_slice))
+}
+
+/// `links` on a device object (`udid`, `platform`): its entries in `by`.
+pub(crate) fn put_links(by: &link::DeviceLinks, device: &mut Value) {
+    if let Some(links) = links_of(by, &device["platform"], &device["udid"]) {
+        device["links"] = json!(links);
     }
 }
 
@@ -709,9 +789,8 @@ fn find_pair(host: &mut dyn PairHost, id: &str) -> Result<Pair, String> {
     host.pairs()?.into_iter().find(|p| p.id.eq_ignore_ascii_case(id)).ok_or_else(|| format!("no link `{id}` (`links` lists them)"))
 }
 
-/// A pair as the link object every method returns: its members (phone first), the state derived
-/// from them, and whether it is its phone's active pair.
-fn link_json(host: &mut dyn PairHost, pair: &Pair) -> Result<Value, String> {
+/// A pair's state and why, derived from its members, and the phone and the watch (`None` when gone).
+fn pair_state(host: &mut dyn PairHost, pair: &Pair) -> Result<(LinkState, String, Option<Sim>, Option<Sim>), String> {
     let phone = host.device(&pair.phone)?;
     let watch = host.device(&pair.watch)?;
     fn member<'a>(udid: &'a str, sim: &'a Option<Sim>) -> Member<'a> {
@@ -722,6 +801,13 @@ fn link_json(host: &mut dyn PairHost, pair: &Pair) -> Result<Value, String> {
         }
     }
     let (state, reason) = link::pair_state(pair.connected, member(&pair.watch, &watch), member(&pair.phone, &phone));
+    Ok((state, reason, phone, watch))
+}
+
+/// A pair as the link object every method returns: its members (phone first), the state derived
+/// from them, and whether it is its phone's active pair.
+fn link_json(host: &mut dyn PairHost, pair: &Pair) -> Result<Value, String> {
+    let (state, reason, phone, watch) = pair_state(host, pair)?;
     let json_member = |udid: &str, sim: &Option<Sim>, role: Role| {
         json!({
             "device": udid,
@@ -1408,6 +1494,61 @@ mod tests {
             .iter()
             .map(|c| (c["name"].as_str().expect("name").to_owned(), c["ok"].as_bool().expect("ok")))
             .collect()
+    }
+
+    #[test]
+    fn device_links_give_each_device_its_links_without_asking_a_guest() {
+        let mut h = both();
+        let headset =
+            on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("headset")["link"]["id"].clone();
+        let wear = on(&mut h, "link", json!({"devices": ["wear", "pixel"]})).expect("wear")["link"]["id"].clone();
+        let pair = on(&mut h, "link", json!({"devices": [WATCH, PHONE]})).expect("pair")["link"]["id"].clone();
+        let (calls, observed) = (h.rec.calls.len(), h.rec.observed.len());
+        let of = |by: &link::DeviceLinks, platform, id| serde_json::to_value(&by[&link::device_key(platform, id)]).expect("json");
+
+        let by = device_links(&mut h).expect("device links");
+        assert_eq!((h.rec.calls.len(), h.rec.observed.len()), (calls, observed), "no forward, file write or guest was asked");
+        assert_eq!(
+            of(&by, Platform::Android, "PIXEL"),
+            json!([
+                {"id": headset, "kind": "headset-phone", "role": "phone", "state": "active",
+                 "peers": [{"platform": "android", "device": "xr", "role": "headset"}]},
+                {"id": wear, "kind": "watch-phone", "role": "phone", "state": "active",
+                 "peers": [{"platform": "android", "device": "wear", "role": "watch"}]},
+            ])
+        );
+        assert_eq!(
+            of(&by, Platform::Ios, WATCH),
+            json!([{"id": pair, "kind": "watch-phone", "role": "watch", "state": "active",
+                    "peers": [{"platform": "ios", "device": PHONE, "role": "phone"}]}])
+        );
+        assert!(!by.contains_key(&link::device_key(Platform::Ios, IPAD)), "a device in no link has no entry");
+
+        // The phone shut down: each link takes the state `links` gives it, the Wear OS pair by its own rule.
+        h.rec.dev_mut("pixel").running = false;
+        let by = device_links(&mut h).expect("device links");
+        let listed = on(&mut h, "links", json!({"device": "pixel"})).expect("links");
+        let states: Vec<Value> = listed.as_array().expect("array").iter().map(|l| json!([l["id"], l["state"]])).collect();
+        assert_eq!(states, [json!([headset, "pending"]), json!([wear, "broken"])]);
+        let quick: Vec<Value> = by[&link::device_key(Platform::Android, "pixel")].iter().map(|l| json!([l.id, l.state])).collect();
+        assert_eq!(quick, states, "the same states as `links`");
+    }
+
+    #[test]
+    fn put_links_names_a_devices_links_and_an_empty_list_for_none() {
+        let mut h = both();
+        let id = on(&mut h, "link", json!({"devices": ["xr", "pixel"], "ports": {"xr": [8080]}})).expect("linked")["link"]["id"].clone();
+        let by = device_links(&mut h).expect("device links");
+        let mut pixel = json!({"udid": "Pixel", "platform": "android", "name": "Pixel"});
+        put_links(&by, &mut pixel);
+        assert_eq!(pixel["links"][0]["id"], id, "{pixel}");
+        assert_eq!(pixel["links"][0]["peers"][0]["device"], "xr");
+        let mut ipad = json!({"udid": IPAD, "platform": "ios"});
+        put_links(&by, &mut ipad);
+        assert_eq!(ipad["links"], json!([]), "in no link");
+        let mut odd = json!({"udid": "pixel"});
+        put_links(&by, &mut odd);
+        assert_eq!(odd, json!({"udid": "pixel"}), "no platform, no key: left as it was");
     }
 
     #[test]
