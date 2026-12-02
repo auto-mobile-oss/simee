@@ -529,10 +529,13 @@ pub struct Scene {
     /// and draw, at the same time as the focused one's.
     panes: Vec<(u32, Gpu)>,
     drew: bool,
+    /// The device whose adapter [`super::set_software`] last noted ([`Scene::note_adapter`]).
+    adapter: Option<DeviceKey>,
 }
 
 impl Compositor<State> for Scene {
     fn render(&mut self, f: &mut Frame<'_, State>) {
+        self.note_adapter(f);
         let job = Job::from_state(&f.rt.state);
         // An environment lights the glass (#1378): the window's device's for its scene, and each
         // split pane's own device's for that pane's (#1460).
@@ -560,6 +563,7 @@ impl Compositor<State> for Scene {
         self.gpu = None;
         self.panes.clear();
         self.drew = false;
+        self.adapter = None;
     }
 }
 
@@ -568,6 +572,7 @@ impl Compositor<crate::popout::Window> for Scene {
     fn render(&mut self, f: &mut Frame<'_, crate::popout::Window>) {
         // Each pane lit by its own device's environment (#1460), at the quality the main window's
         // governor holds; never metered (`metered`).
+        self.note_adapter(f);
         let w = &f.rt.state;
         let panes: Vec<Lit> = crate::popout::scenes(w)
             .iter()
@@ -590,7 +595,14 @@ impl Compositor<crate::popout::Window> for Scene {
         self.gpu = None;
         self.panes.clear();
         self.drew = false;
+        self.adapter = None;
     }
+}
+
+/// Whether an adapter draws in software: a CPU one (Mesa's lavapipe, WARP), whose frame rate the
+/// scene's detail and quality are chosen for ([`super::set_software`]).
+fn is_software(kind: wgpu::DeviceType) -> bool {
+    kind == wgpu::DeviceType::Cpu
 }
 
 /// A pane's scene to draw: its slot's effect mark, its job and the environment lighting it.
@@ -607,6 +619,17 @@ fn metered(main_window: bool, stage_lit: bool, mut panes_lit: impl Iterator<Item
 }
 
 impl Scene {
+    /// Notes whether `f`'s device draws in software, once a device and before the frame builds
+    /// its jobs: they mesh and shade by it, so a CPU adapter's first frame of a cabin is Low like
+    /// its later ones, not the 140k-triangle High mesh at full quality (#1551).
+    fn note_adapter<S>(&mut self, f: &Frame<'_, S>) {
+        let key = f.device_key();
+        if self.adapter != Some(key) {
+            self.adapter = Some(key);
+            super::set_software(is_software(f.device.adapter_info().device_type));
+        }
+    }
+
     /// Draws the window's scene (`job`, the stage's own 3D view, lit by `env`) and each pane's
     /// (`panes`, by effect mark, each lit by its own) behind the UI, every scene's pass timed for
     /// the governor when the frame is `metered`.
@@ -684,11 +707,27 @@ struct Targets {
 }
 
 struct MeshBuffers {
-    id: String,
+    key: MeshKey,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     /// Where the floor's quad starts in the index buffer, after the body's own indices.
     floor: u32,
+}
+
+/// Which mesh a body's buffers hold: its body and that mesh's size. A body's High and Low meshes
+/// differ in size, so a change of detail remakes the buffers rather than drawing the new mesh's
+/// parts out of the old one's (#1551).
+#[derive(Debug, PartialEq)]
+struct MeshKey {
+    body: String,
+    vertices: usize,
+    indices: usize,
+}
+
+impl MeshKey {
+    fn of(body: &Body, mesh: &Mesh) -> MeshKey {
+        MeshKey { body: body.id.clone(), vertices: mesh.positions.len(), indices: mesh.indices.len() }
+    }
 }
 
 struct Gpu {
@@ -863,7 +902,6 @@ fn flat(m: &Mat4) -> impl Iterator<Item = f32> + '_ {
 
 impl Gpu {
     fn new(device: &wgpu::Device, key: DeviceKey) -> Gpu {
-        super::set_software(device.adapter_info().device_type == wgpu::DeviceType::Cpu);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("simee scene"),
             source: wgpu::ShaderSource::Wgsl(SCENE_WGSL.into()),
@@ -1018,9 +1056,10 @@ impl Gpu {
         self.targets = Some(Targets { size, msaa, depth, resolve, blit });
     }
 
-    /// The body's vertex and index buffers, made once per body.
+    /// The body's vertex and index buffers, made once per body and mesh ([`MeshKey`]).
     fn buffers(device: &wgpu::Device, slot: &mut Option<MeshBuffers>, body: &Body, mesh: &Mesh) {
-        if slot.as_ref().is_some_and(|m| m.id == body.id) {
+        let key = MeshKey::of(body, mesh);
+        if slot.as_ref().is_some_and(|m| m.key == key) {
             return;
         }
         let buffer = |label, data: Vec<u8>, usage| {
@@ -1033,7 +1072,7 @@ impl Gpu {
         vertices.extend(quad_v);
         indices.extend(quad_i);
         *slot = Some(MeshBuffers {
-            id: body.id.clone(),
+            key,
             vertices: buffer("simee body vertices", vertices, wgpu::BufferUsages::VERTEX),
             indices: buffer("simee body indices", indices, wgpu::BufferUsages::INDEX),
             floor: mesh.indices.len() as u32,
@@ -1503,6 +1542,30 @@ fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Cro
 mod tests {
     use super::camera::IDENTITY;
     use super::*;
+
+    /// A body's buffers are remade when its mesh's detail changes, not only when the body does
+    /// (#1551): lavapipe's Low frames drew their parts out of the High mesh's buffers.
+    #[test]
+    fn a_change_of_detail_is_a_new_mesh() {
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        let key = |d| MeshKey::of(&unit, &body::cached_mesh_at(&unit, d));
+        assert_eq!(key(Detail::High), key(Detail::High));
+        assert_ne!(key(Detail::High), key(Detail::Low));
+        let phone = body::get("iPhone-17-Pro").expect("a phone");
+        let mesh = body::cached_mesh_at(&phone, Detail::High);
+        assert_ne!(MeshKey::of(&phone, &mesh), key(Detail::High), "another body");
+    }
+
+    /// Only a CPU adapter draws in software (#1551): an integrated or discrete GPU, or one wgpu
+    /// can't name, draws the cabin's High mesh.
+    #[test]
+    fn only_a_cpu_adapter_is_software() {
+        assert!(is_software(wgpu::DeviceType::Cpu));
+        use wgpu::DeviceType::{DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        for kind in [IntegratedGpu, DiscreteGpu, VirtualGpu, Other] {
+            assert!(!is_software(kind), "{kind:?}");
+        }
+    }
 
     #[test]
     fn a_main_window_frame_is_metered_while_any_scene_on_it_is_lit() {
