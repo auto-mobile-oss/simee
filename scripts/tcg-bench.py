@@ -69,10 +69,10 @@ def vbmeta(sysdir):
 
 
 # What emu gives an API 36 guest's graphics on ANGLE (apps/emu/src/instance.rs, `bootconfig` and
-# `guest_graphics` for a `VulkanVirtualQueue` image).
+# `guest_graphics` for a `VulkanVirtualQueue` image; RenderEngine on Skia GL since #1476).
 GRAPHICS = [('androidboot.hardware.gltransport', 'virtio-gpu-asg'), ('androidboot.hardware.vulkan', 'ranchu'),
             ('androidboot.hardwareegl', 'angle'), ('androidboot.debug.hwui.renderer', 'skiavk'),
-            ('androidboot.debug.renderengine.backend', 'skiavkthreaded'),
+            ('androidboot.debug.renderengine.backend', 'skiaglthreaded'),
             ('androidboot.hardware.angle_feature_overrides_disabled', 'exposeN*'),
             ('androidboot.hardware.angle_feature_overrides_enabled', '')]
 

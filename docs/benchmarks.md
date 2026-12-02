@@ -1412,6 +1412,14 @@ Claims that would belong in the README once someone runs them:
   emu devices joined (`-bt-netsim`), against the built-in controller (no netsimd), under the
   quiet-host protocol. Not measured: the only device run so far shared the host with other lanes
   (load above 100).
+- SurfaceFlinger's RenderEngine on Skia GL against Skia on Vulkan (#1476): API 36 and 37 phones
+  went back to the image's `skiaglthreaded` because Glasses Core's BGRA buffers abort the Vulkan one.
+  `scripts/android-jank.sh` janky frames and p90, and emu's CPU, on one phone with
+  `debug.renderengine.backend` each way, under the quiet-host protocol. Not run. Rows measured on
+  API 36 and newer between 2026-11-25 (Vulkan RenderEngine landed) and this change ran RenderEngine
+  on Vulkan: the launcher-swipe jank and CPU rows of the vCPU kick and Metal shader cache sections
+  (2026-11-26), and possibly the Frame pacing headline row (2026-11-25). Re-run them on the GL
+  RenderEngine before quoting them again.
 
 - Medium against high in daylight (#1480): high adds the sun's scatter halo, a few ALU ops per glass
   pixel; its GPU time against medium's is unmeasured (the HUD's new `gpu` figure, from timestamp
