@@ -243,6 +243,7 @@ pub fn swiftui_summary(updates: &Table, groups: Option<&Table>, pid: Option<i64>
     let (start, duration, kind, description) = (need("start")?, need("duration")?, need("update-type")?, need("description")?);
     let (view_name, process, causes) = (need("view-name")?, need("process")?, updates.column("root-causes"));
 
+    static MISSING: Cell = Cell { kind: String::new(), fmt: String::new(), text: String::new(), pid: None };
     struct Sum {
         updates: u64,
         ns: u64,
@@ -252,7 +253,7 @@ pub fn swiftui_summary(updates: &Table, groups: Option<&Table>, pid: Option<i64>
     let mut spans: Vec<(u64, u64)> = Vec::new();
     let mut summary = Summary::default();
     for row in &updates.rows {
-        let cell = |i: usize| row.get(i).cloned().unwrap_or_default();
+        let cell = |i: usize| row.get(i).unwrap_or(&MISSING);
         summary.events += 1;
         let (Some(start_ns), Some(ns)) = (cell(start).number(), cell(duration).number()) else { continue };
         let at = start_ns as f64 / 1e9;
@@ -261,15 +262,18 @@ pub fn swiftui_summary(updates: &Table, groups: Option<&Table>, pid: Option<i64>
         if pid.is_some() && cell(process).pid != pid {
             continue;
         }
-        let description = cell(description).text;
-        let Some(view) = view_of(&cell(kind).text, &description, &cell(view_name).text).map(str::to_owned) else { continue };
-        let sum = by_view.entry(view).or_insert_with(|| Sum { updates: 0, ns: 0, causes: HashMap::new() });
+        let description = cell(description).text.as_str();
+        let Some(view) = view_of(&cell(kind).text, description, &cell(view_name).text) else { continue };
+        if !by_view.contains_key(view) {
+            by_view.insert(view.to_owned(), Sum { updates: 0, ns: 0, causes: HashMap::new() });
+        }
+        let sum = by_view.get_mut(view).expect("inserted above");
         sum.updates += 1;
         sum.ns += ns;
         if let Some(causes) = causes {
-            let fmt = cell(causes).fmt;
+            let fmt = cell(causes).fmt.as_str();
             let mut seen: Vec<&str> = Vec::new();
-            for cause in descriptions(&fmt) {
+            for cause in descriptions(fmt) {
                 // The node itself ends its own cause chain; once per row is enough.
                 if cause != description && !seen.contains(&cause) {
                     seen.push(cause);
