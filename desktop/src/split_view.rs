@@ -379,7 +379,7 @@ pub fn look<S: Host>(s: &mut S, id: PaneId, p: &PointerEvent, tx: &mut Tx) {
         return;
     }
     if before != (s.sv().tree.focus, s.head_device().map(|d| d.udid.clone())) {
-        tx.focus_when_shown(&s.screen_key(id), false);
+        tx.focus_when_shown(s.screen_key(id), false);
     }
     tx.request_poll();
 }
