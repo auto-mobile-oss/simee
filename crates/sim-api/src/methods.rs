@@ -1020,6 +1020,34 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew; stop: \
          true with a cursor ends its feed now)",
     ),
+    (
+        "db_list",
+        "device, bundle_id; iOS: set?",
+        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file \
+         methods take it. iOS: the app's data container and its app groups', on the host; Android: its data directory, through \
+         run-as (a debuggable build)",
+    ),
+    (
+        "db_tables",
+        "device, bundle_id, path, snapshot?; iOS: set?",
+        "A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, \
+         read as db_query reads",
+    ),
+    (
+        "db_query",
+        "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?; iOS: set?",
+        "Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most \
+         limit rows (500 unless asked), {columns, rows, row_count, truncated}. params binds ?1 or :name ({\"1\": v}, {\"name\": v}; \
+         a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true reads a \
+         consistent copy of the database and its WAL instead",
+    ),
+    (
+        "db_exec",
+        "device, bundle_id, path, sql, params?, limit?(1-10000); iOS: set?; Android: stop_app?",
+        "Write with `sqlite3`: {changes, columns, rows (what RETURNING gave), app, running, through, note}. It goes \
+         through SQLite's own locking beside the running app, which reads the rows on its next query but whose caches (Room \
+         observers, Core Data objects) don't see it; Android stop_app: true runs am force-stop first",
+    ),
     ("crash_reports", "device, set?", "Host crash reports for this device"),
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
@@ -1645,6 +1673,11 @@ const ALL_PLATFORMS: &[&str] = &[
     "prefs_delete",
     "prefs_batch",
     "prefs_watch",
+    // App databases (#185): the host's sqlite3 on iOS, the guest's through run-as on Android (`db.rs`).
+    "db_list",
+    "db_tables",
+    "db_query",
+    "db_exec",
     // App files: Android through run-as or root (`android_files.rs`).
     "containers",
     "ls",
@@ -3277,6 +3310,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
         }
         "boot_many" => boot_many_hooked(s, p, &crate::progress::Unwatched),
+        // Resolves `device` itself: the host's sqlite3 on iOS, the guest's on Android.
+        m if crate::db::is_method(m) => crate::db::call(s, m, p),
         m if crate::prefs::is_method(m) => {
             let (platform, udid) = resolve(s, p)?;
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;

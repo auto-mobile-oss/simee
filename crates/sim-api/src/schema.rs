@@ -67,6 +67,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "wait_ms" => Int,
         "stop" if method == "prefs_watch" => Bool,
         "ops" => Objects,
+        // db_* (#185); their `limit` is mem_*'s, below.
+        "sql" => Str,
+        "params" if method.starts_with("db_") => Obj,
+        "snapshot" | "stop_app" => Bool,
         // mem_* (and launch's stack logging for them)
         "address" | "record" | "path_to" => Str,
         "raw" | "malloc_stack_logging" | "gc_first" | "details" | "retained" => Bool,

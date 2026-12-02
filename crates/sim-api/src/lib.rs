@@ -36,6 +36,7 @@ mod carplay_shim;
 pub mod catalog;
 mod certs;
 mod contrast;
+mod db;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
