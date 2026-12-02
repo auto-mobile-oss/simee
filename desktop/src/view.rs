@@ -51,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             if crate::panes::rail_shown(s) { root.child(crate::layouts::rail(s, t)) } else { root }
         }
         Layout::Grid => crate::layouts::grid(s, t, clock, leading, cx),
-        Layout::Tabs => crate::layouts::tabs(s, t, clock, leading, reduced, stage, panel),
+        Layout::Tabs => crate::tabs::window(s, t, clock, leading, reduced, stage, panel, cx),
     };
     let root = match tools.menu(s, t) {
         Some(menu) => root.child(menu),
@@ -341,8 +341,9 @@ fn lead_width(s: &State) -> f32 {
 /// ([`sidebar_bottom`]). The list scrolls between the search field and the button, so the button
 /// and the toggles stay in sight however long it grows.
 fn sidebar(s: &State, t: Theme, clock: Option<f32>, leading: f32) -> El {
-    // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list.
-    let bar = crate::panes::sidebar_bar(leading).child(crate::debug::icon_button(
+    // Refresh at the top area's end: an icon, so the toggle and it fit the narrowest list. The
+    // layout's switch before it (#1352).
+    let bar = crate::panes::sidebar_bar(leading).child(crate::tabs::layout_switch(s, t)).child(crate::debug::icon_button(
         "refresh-button",
         &icons::REFRESH,
         "Refresh",
@@ -772,6 +773,11 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::split_view::on_key(s, k, tx) {
         return true;
     }
+    // A Vision Pro in Look around walks and turns with the keys (`vision_nav`).
+    if crate::vision_nav::key(s, k) {
+        tx.request_poll();
+        return true;
+    }
     let action = crate::keys::map(k);
     let handled = action != crate::keys::KeyAction::Ignore;
     if handled {
@@ -836,20 +842,33 @@ pub fn screen(s: &State) -> El {
             s.screen_points = (r[2], r[3]);
             s.bezel.screen = r;
         })
-        .on_pointer_move_local(|s: &mut State, p: PointerEvent, _: &mut Tx| {
+        .on_pointer_move_local(|s: &mut State, p: PointerEvent, tx: &mut Tx| {
             crate::overlays::on_pointer(s, &p);
             // In ruler or magnifier mode the pen doesn't hover over the device (#190).
             if crate::overlays::takes_pointer(s) {
                 return;
             }
-            if s.stylus && !p.pressing {
+            // A headset's head turns with ⌘ held and the mouse moving (`vision_nav`).
+            if !p.pressing {
+                let (w, h) = s.screen_size();
+                let at = (p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32);
+                if crate::vision_nav::command_move(s, at, tx.mods().cmd) {
+                    tx.request_poll();
+                    return;
+                }
+            }
+            // A Vision Pro's gaze follows the pointer (`vision_nav`).
+            if (s.stylus || crate::vision_nav::wants_hover(s)) && !p.pressing {
                 let (w, h) = s.screen_size();
                 s.inputs.push(Input::Hover(p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
             }
         })
         .on_hover_change(|s: &mut State, inside: bool, _: &mut Tx| {
-            if !inside {
+            if inside {
+                crate::vision_nav::entered(s);
+            } else {
                 crate::overlays::on_leave(s);
+                crate::vision_nav::left(s);
             }
             if s.stylus && !inside && !crate::overlays::takes_pointer(s) {
                 s.inputs.push(Input::Leave);

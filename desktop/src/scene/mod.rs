@@ -170,6 +170,10 @@ pub struct Toggle {
     pub view: View,
     /// How finely bodies are meshed, when asked for (`SIMEE_SCENE_DETAIL`); else [`detail`] chooses.
     pub detail: Option<Detail>,
+    /// ⌘3 asked for the 3D view while a headset (a Vision Pro, Android XR) was on screen. Until
+    /// then a headset shows flat even with the view on: its screen is what matters, and ⌘ with the
+    /// mouse turns its head there (`crate::vision_nav`).
+    pub headsets: bool,
 }
 
 impl Toggle {
@@ -177,7 +181,7 @@ impl Toggle {
     pub fn from_env(view: Option<&str>, camera: Option<&str>, supported: bool) -> (Toggle, Option<String>) {
         let asked = view.is_some_and(|v| v.trim().eq_ignore_ascii_case("3d"));
         let preset = Preset::parse(camera);
-        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None };
+        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None, headsets: false };
         (t, (asked && !supported).then(|| UNAVAILABLE.to_string()))
     }
 
@@ -461,7 +465,13 @@ pub fn body_with(d: &sim_core::device::DeviceInfo, android: Option<&sim_android:
 
 /// The body to draw when the 3D view is on and the screen is showing.
 pub fn active(s: &State) -> Option<Arc<Body>> {
-    (s.view3d.on && s.showing_screen()).then(|| body_for(s)).flatten()
+    (s.view3d.on && s.showing_screen() && (s.view3d.headsets || !headset(s))).then(|| body_for(s)).flatten()
+}
+
+/// Whether the device on screen is a headset (a Vision Pro, an Android XR headset or glasses),
+/// which shows flat until ⌘3 asks for its body ([`Toggle::headsets`]).
+pub fn headset(s: &State) -> bool {
+    s.selected_info().is_some_and(|d| d.form_factor == Some(sim_core::form_factor::FormFactor::Vision))
 }
 
 /// Whether the screen the 3D view shows faces -z, so its camera looks from behind (a folded
@@ -1456,7 +1466,17 @@ mod tests {
         let still = |p| View::new(p);
         assert_eq!(
             Toggle::from_env(None, None, true),
-            (Toggle { on: false, supported: true, preset: Preset::ThreeQuarter, view: still(Preset::ThreeQuarter), detail: None }, None)
+            (
+                Toggle {
+                    on: false,
+                    supported: true,
+                    preset: Preset::ThreeQuarter,
+                    view: still(Preset::ThreeQuarter),
+                    detail: None,
+                    headsets: false
+                },
+                None
+            )
         );
         assert!(Toggle::from_env(Some("3d"), None, true).0.on);
         assert!(Toggle::from_env(Some("3D"), Some("side"), true).0.on);
