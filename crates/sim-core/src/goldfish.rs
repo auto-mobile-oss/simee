@@ -242,10 +242,13 @@ mod tests {
 
     #[test]
     fn ctrl_is_mapped_from_api_34() {
-        assert!(!keyboard_has_ctrl(Some(31)));
-        assert!(!keyboard_has_ctrl(Some(33)));
-        assert!(keyboard_has_ctrl(Some(34)));
-        assert!(keyboard_has_ctrl(Some(36)));
+        // `dumpsys input` was read on 31-33 only; 29 and 30 follow the rule unchecked on a device (#1420).
+        for api in [29, 30, 31, 32, 33] {
+            assert!(!keyboard_has_ctrl(Some(api)), "API {api}");
+        }
+        for api in [34, 35, 36] {
+            assert!(keyboard_has_ctrl(Some(api)), "API {api}");
+        }
         assert!(!keyboard_has_ctrl(None), "unknown: the Alt forms work on every image");
     }
 
