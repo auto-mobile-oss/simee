@@ -2559,6 +2559,8 @@ static SCENES: &[Scene] = &[
     ("pane-recordings-empty", recordings::empty_scene),
     ("recordings-export", recordings::export_scene),
     ("recordings-attach", recordings::attach_scene),
+    ("tooling-apple", tooling_pane::apple_scene),
+    ("tooling-apple-confirm", tooling_pane::apple_confirm_scene),
     ("sidebar-narrow", sidebar::narrow_scene),
     ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
     ("sidebar-wide", sidebar::wide_scene),
