@@ -140,6 +140,9 @@ pub struct Settings {
     /// they reopen at launch with their trees from [`Settings::stage_splits`]. A pop-out its user
     /// closes leaves this and its tree.
     pub popout_windows: BTreeMap<String, Option<WindowFrame>>,
+    /// The budget the Performance pane holds the device to (#670, [`crate::perf_pane`]): a `.toml`
+    /// or `.json` file in `perf_check`'s budget format. Unset: [`crate::perf_pane::DEFAULT_BUDGET`].
+    pub perf_budget: Option<PathBuf>,
     /// The window's layout (#1352, [`crate::layouts::Layout::saved`]): `tabs`, else the rail.
     /// `SIMEE_LAYOUT` wins over it for a run.
     pub layout: String,
@@ -186,6 +189,7 @@ impl Default for Settings {
             tool_layout: crate::registry::Prefs::default(),
             stage_splits: BTreeMap::new(),
             popout_windows: BTreeMap::new(),
+            perf_budget: None,
             layout: String::new(),
             device_groups: Vec::new(),
             tabs_booted: false,

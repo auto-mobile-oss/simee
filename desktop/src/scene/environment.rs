@@ -20,8 +20,25 @@ use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, 
 
 use crate::State;
 
-/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl).
-pub const VEC4: usize = 26;
+pub mod city;
+
+/// Where each environment's block starts in the frame uniform's `env` (vec4s): the glass's own
+/// slots run from 0 to [`FOREST_AT`], then one block per environment that needs one, in this
+/// order and never overlapping (`every_environments_uniform_slots_are_its_own` checks it).
+/// The canopy overhead (#1381): one vec4 (environment.wgsl reads `fr.env[14]`). The night city
+/// follows it at [`city::BASE`].
+pub const FOREST_AT: usize = 14;
+/// Jogging (#1383) holds its two vec4s reserved after the night city's block until it lands.
+pub const JOGGING_AT: usize = city::BASE + city::VEC4;
+pub const JOGGING_VEC4: usize = 2;
+/// The highway drive (#1382): on, night, the windshield's rain and the road's curvature, then the
+/// car's heading, speed and distance (environment.wgsl reads `fr.env[24]` and `fr.env[25]`).
+pub const HIGHWAY_AT: usize = JOGGING_AT + JOGGING_VEC4;
+pub const HIGHWAY_VEC4: usize = 2;
+
+/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, the
+/// forest's canopy, the night city's block, jogging's reserved pair, then the highway's.
+pub const VEC4: usize = HIGHWAY_AT + HIGHWAY_VEC4;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -196,9 +213,13 @@ pub fn quality(r: &Resolved) -> Quality {
     r.quality.unwrap_or_else(|| meter(|m| m.governor.quality()))
 }
 
-/// The readability line for an environment that has one: the screen's contrast ratio under the
-/// glare at the pose it holds `seconds` in, against WCAG's 4.5:1 for body text and 3:1 for large.
+/// The readability line for an environment that has one: the night city's screen against its
+/// street (#1380), or sunlight's contrast ratio under the glare at the pose it holds `seconds` in,
+/// against WCAG's 4.5:1 for body text and 3:1 for large.
 fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
+    if let Some(c) = &r.city {
+        return Some(city::readout(r, c));
+    }
     if r.canopy.is_some() {
         return forest_text(r, seconds);
     }
@@ -347,17 +368,21 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
-    put(14, forest_canopy(r));
+    put(FOREST_AT, forest_canopy(r));
     if let Some(d) = &r.drive {
-        put(24, [1.0, r.night(), d.rain, d.curvature_at(seconds)]);
-        put(25, [d.heading_at(seconds).to_radians(), d.speed, d.speed * seconds, 0.0]);
+        put(HIGHWAY_AT, [1.0, r.night(), d.rain, d.curvature_at(seconds)]);
+        put(HIGHWAY_AT + 1, [d.heading_at(seconds).to_radians(), d.speed, d.speed * seconds, 0.0]);
     }
+    city::pack(r, &mut u);
     Draw { uniform: u, stage: stage(r) }
 }
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
 /// from blowing the window out (a quarter of the way from the window's dark to the sky).
 pub fn stage(r: &Resolved) -> [f32; 3] {
+    if let Some(c) = &r.city {
+        return city::stage(r, c);
+    }
     let expose = |nits: f32| 1.0 - (-nits / 4000.0).exp();
     let sky = [0, 1, 2].map(|i| expose(0.5 * (r.horizon[i] + r.zenith[i])));
     let base = super::background();
@@ -637,6 +662,53 @@ mod tests {
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
+    }
+
+    /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
+    /// [`FOREST_AT`]. A new environment that packs its own slots adds its row here.
+    /// Jogging (#1383) holds its block reserved until it lands: no preset packs it.
+    const BLOCKS: &[(&str, std::ops::Range<usize>)] = &[
+        ("forest", FOREST_AT..FOREST_AT + 1),
+        ("night_city", city::BASE..city::BASE + city::VEC4),
+        ("jogging", JOGGING_AT..JOGGING_AT + JOGGING_VEC4),
+        ("highway", HIGHWAY_AT..HIGHWAY_AT + HIGHWAY_VEC4),
+    ];
+
+    /// Two environments sharing a slot switch each other's effect on in the shader, and nothing
+    /// else notices (#1380 and #1381 both took slot 14): the blocks are disjoint, follow each other
+    /// from the glass's slots to [`VEC4`], each environment writes only its own and the shader
+    /// reads each where it is packed.
+    #[test]
+    fn every_environments_uniform_slots_are_its_own() {
+        let mut end = FOREST_AT;
+        for (name, block) in BLOCKS {
+            assert_eq!(block.start, end, "{name}'s block starts where the one before ends");
+            end = block.end;
+        }
+        assert_eq!(end, VEC4, "the blocks fill the uniform");
+        for p in sim_core::environment::PRESETS {
+            let own = BLOCKS.iter().find(|(n, _)| *n == p.name).map(|(_, b)| b.clone());
+            // Before dawn, by day and at night: the city's lights are on only at night, the highway's
+            // block and the forest's canopy at any hour.
+            for hours in [3.0, 16.5, 22.0] {
+                let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
+                let d = pack(&r, Quality::High, 3.0);
+                if let (Some(b), 22.0) = (&own, hours) {
+                    assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
+                }
+                for slot in FOREST_AT..VEC4 {
+                    let v = &d.uniform[slot * 4..slot * 4 + 4];
+                    if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
+                        assert_eq!(v, [0.0; 4], "{} at {hours} writes slot {slot}, which isn't its own", p.name);
+                    }
+                }
+            }
+        }
+        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        assert!(wgsl.contains(&format!("fr.env[{FOREST_AT}].x > 0.0")), "environment.wgsl reads the canopy at FOREST_AT");
+        assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
+        assert!(wgsl.contains(&format!("fr.env[{HIGHWAY_AT}].x > 0.5")), "environment.wgsl reads the highway at HIGHWAY_AT");
+        assert!(wgsl.contains(&format!("env: array<vec4f, {VEC4}>,")), "scene.wgsl's env array is VEC4 long");
     }
 
     #[test]
@@ -976,36 +1048,6 @@ mod tests {
         assert_eq!(d.uniform[40], 0.0, "and out by day");
         let elsewhere = pack(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), Quality::High, 3.0);
         assert!(elsewhere.uniform[96..104].iter().all(|v| *v == 0.0));
-    }
-
-    /// The slots of `fr.env` past the shared ones (0-13) that each environment owns, by preset name:
-    /// no two overlap, so a shader gate on one environment's slot never fires for another's. The
-    /// night city (#1380) and jogging (#1383) hold theirs reserved until they land.
-    const SLOTS: &[(&str, std::ops::Range<usize>)] = &[("forest", 14..15), ("city", 15..22), ("jogging", 22..24), ("highway", 24..26)];
-
-    /// #1382 review: each environment writes only its own slots past the shared ones, and no two
-    /// environments' slots overlap (on a shared slot, a forest's canopy cover would read as the
-    /// highway's switch).
-    #[test]
-    fn each_environment_writes_only_its_own_slots_and_none_overlap() {
-        let mut owned = vec![None; VEC4];
-        for (name, range) in SLOTS {
-            assert!(range.start >= 14 && range.end <= VEC4, "{name}: {range:?} outside 14..{VEC4}");
-            for i in range.clone() {
-                assert!(owned[i].replace(*name).is_none(), "slot {i}: {name} and {:?}", owned[i]);
-            }
-        }
-        for p in sim_core::environment::PRESETS {
-            for hours in [3.0, 16.5, 22.0] {
-                let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
-                let d = pack(&r, Quality::High, 3.0);
-                for (slot, owner) in owned.iter().enumerate().skip(14) {
-                    if d.uniform[slot * 4..slot * 4 + 4].iter().any(|v| *v != 0.0) {
-                        assert_eq!(*owner, Some(p.name), "{} at {hours} writes slot {slot}", p.name);
-                    }
-                }
-            }
-        }
     }
 
     /// The `--snap` scenes: a head unit by day, at night and in the rain, a phone in a mount, each

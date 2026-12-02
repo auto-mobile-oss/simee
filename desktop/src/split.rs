@@ -91,8 +91,8 @@ pub enum Zone {
     Edge(Edge),
 }
 
-/// One pane: the device it shows (by UDID or AVD name; `None` for an empty pane) and whether it
-/// shows it in 3D.
+/// One pane: the device it shows (by UDID or AVD name; `None` for an empty pane), whether it
+/// shows it in 3D, and its 3D camera as last left (#1460).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pane {
     pub id: PaneId,
@@ -100,6 +100,55 @@ pub struct Pane {
     pub device: Option<String>,
     #[serde(default)]
     pub view3d: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Pose>,
+}
+
+impl Pane {
+    pub fn new(id: PaneId, device: Option<String>, view3d: bool) -> Pane {
+        Pane { id, device, view3d, camera: None }
+    }
+}
+
+/// A 3D pane's camera at rest, as the settings keep it (#1460): the orbit (`yaw`, `pitch`,
+/// radians), the zoom (stops), the pan (slot heights), how far it frames the screen 1:1, and the
+/// device's turn (`flip`, `spin`, radians). Plain numbers: `split_view` makes the scene's `View`
+/// from it and reads one back into it, so this file needs nothing of the scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pose {
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    pub one_to_one: f32,
+    pub flip: f32,
+    pub spin: f32,
+}
+
+/// The widest pan, zoom and turn a saved pose keeps (slot heights, stops, radians): past these a
+/// hand-edited file holds a camera lost off the stage.
+const POSE_PAN: f32 = 4.0;
+const POSE_ZOOM: f32 = 8.0;
+const POSE_TURN: f32 = 64.0 * std::f32::consts::PI;
+
+impl Pose {
+    /// Every number finite and in reach: one that isn't finite is the default's (0), and one past
+    /// its range is held to it. The scene holds pitch and zoom again as it moves the camera; this
+    /// keeps a file from carrying a camera nothing can draw.
+    pub fn repaired(self) -> Pose {
+        let held = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        Pose {
+            yaw: held(self.yaw, -POSE_TURN, POSE_TURN),
+            pitch: held(self.pitch, -half_pi, half_pi),
+            zoom: held(self.zoom, -POSE_ZOOM, POSE_ZOOM),
+            pan: self.pan.map(|p| held(p, -POSE_PAN, POSE_PAN)),
+            one_to_one: held(self.one_to_one, 0.0, 1.0),
+            flip: held(self.flip, -POSE_TURN, POSE_TURN),
+            spin: held(self.spin, -POSE_TURN, POSE_TURN),
+        }
+    }
 }
 
 /// Two subtrees and the share of the room the first takes (`0..1`, the divider aside).
@@ -224,6 +273,16 @@ impl Node {
         }
     }
 
+    fn each_mut(&mut self, f: &mut impl FnMut(&mut Pane)) {
+        match self {
+            Node::Pane(p) => f(p),
+            Node::Split(s) => {
+                s.first.each_mut(f);
+                s.second.each_mut(f);
+            }
+        }
+    }
+
     fn find(&self, id: PaneId) -> Option<&Pane> {
         match self {
             Node::Pane(p) => (p.id == id).then_some(p),
@@ -264,7 +323,7 @@ impl Node {
     fn replace(&mut self, id: PaneId, f: &mut dyn FnMut(Node) -> Node) -> bool {
         match self {
             Node::Pane(p) if p.id == id => {
-                let leaf = std::mem::replace(self, Node::Pane(Pane { id: 0, device: None, view3d: false }));
+                let leaf = std::mem::replace(self, Node::Pane(Pane::new(0, None, false)));
                 *self = f(leaf);
                 true
             }
@@ -277,7 +336,7 @@ impl Node {
     /// (where focus goes) when it was found and wasn't the root.
     fn remove(&mut self, id: PaneId) -> Option<PaneId> {
         let Node::Split(s) = self else { return None };
-        let take = |n: &mut Box<Node>| std::mem::replace(n.as_mut(), Node::Pane(Pane { id: 0, device: None, view3d: false }));
+        let take = |n: &mut Box<Node>| std::mem::replace(n.as_mut(), Node::Pane(Pane::new(0, None, false)));
         if matches!(s.first.as_ref(), Node::Pane(p) if p.id == id) {
             let rest = take(&mut s.second);
             let to = rest.first_pane().id;
@@ -329,6 +388,7 @@ impl Node {
                     *next += 1;
                 }
                 seen.push(p.id);
+                p.camera = p.camera.map(Pose::repaired);
             }
             Node::Split(s) => {
                 s.ratio = if s.ratio.is_finite() { s.ratio.clamp(MIN_RATIO, 1.0 - MIN_RATIO) } else { 0.5 };
@@ -342,7 +402,7 @@ impl Node {
 impl Tree {
     /// One pane showing `device`.
     pub fn new(device: Option<String>) -> Tree {
-        Tree { root: Node::Pane(Pane { id: 1, device, view3d: false }), focus: 1 }
+        Tree { root: Node::Pane(Pane::new(1, device, false)), focus: 1 }
     }
 
     /// The panes in order: left to right, top to bottom within each split.
@@ -355,6 +415,11 @@ impl Tree {
     /// Calls `f` on each pane in order, without collecting them.
     pub fn each_pane<'a>(&'a self, mut f: impl FnMut(&'a Pane)) {
         self.root.each(&mut f);
+    }
+
+    /// Calls `f` on each pane in order, to change it (no allocation).
+    pub fn each_pane_mut(&mut self, mut f: impl FnMut(&mut Pane)) {
+        self.root.each_mut(&mut f);
     }
 
     /// Whether pane `id` is in the tree (no allocation: it runs every poll).
@@ -411,7 +476,7 @@ impl Tree {
     /// that side, half the room. Returns the new pane's id; focus stays where it was.
     pub fn split(&mut self, id: PaneId, edge: Edge, device: Option<String>, view3d: bool) -> Option<PaneId> {
         let new = self.next_id();
-        let mut fresh = Some(Node::Pane(Pane { id: new, device, view3d }));
+        let mut fresh = Some(Node::Pane(Pane::new(new, device, view3d)));
         let found = self.root.replace(id, &mut |old| {
             let fresh = fresh.take().expect("one replacement");
             let (first, second) = if edge.first() { (fresh, old) } else { (old, fresh) };
@@ -512,7 +577,8 @@ impl Tree {
         out
     }
 
-    /// Swaps what panes `a` and `b` show (device and view); their places stay.
+    /// Swaps what panes `a` and `b` show (device and view); their places stay, and so do their
+    /// cameras (a pane's camera is its place's, as the window keeps it live).
     pub fn swap(&mut self, a: PaneId, b: PaneId) -> bool {
         if a == b {
             return false;
@@ -557,7 +623,10 @@ impl Tree {
             }
             Zone::Edge(edge) => {
                 self.close(from);
-                self.split(target, edge, moved.device, moved.view3d)?
+                let to = self.split(target, edge, moved.device, moved.view3d)?;
+                // Its camera goes with it to its new place.
+                self.pane_mut(to)?.camera = moved.camera;
+                to
             }
         };
         self.focus = to;
@@ -572,11 +641,12 @@ impl Tree {
     }
 
     /// A pane from another tree dropped on pane `target` at `zone` (#1459): as [`Tree::drop_device`],
-    /// keeping its view.
+    /// keeping its view and its camera.
     pub fn drop_pane(&mut self, target: PaneId, zone: Zone, pane: Pane) -> Option<PaneId> {
         let device = pane.device.clone()?;
         let to = self.drop_device(target, zone, &device)?;
-        self.pane_mut(to)?.view3d = pane.view3d;
+        let arrived = self.pane_mut(to)?;
+        (arrived.view3d, arrived.camera) = (pane.view3d, pane.camera);
         Some(to)
     }
 
@@ -887,7 +957,7 @@ mod tests {
 
     #[test]
     fn a_pane_from_another_window_lands_by_the_drag_or_beside_focus() {
-        let pane = |d: &str| Pane { id: 9, device: Some(d.into()), view3d: true };
+        let pane = |d: &str| Pane::new(9, Some(d.into()), true);
         let mut empty = Tree::new(None);
         let at = empty.receive(pane("A"), None).unwrap();
         assert_eq!((devices(&empty), empty.len()), (vec![Some("A")], 1), "an empty window takes it in its pane");
@@ -913,5 +983,55 @@ mod tests {
         assert_eq!(to.focus, at);
         let mut one = Tree::new(Some("A".into()));
         assert_eq!(one.take(1), None, "the last pane stays");
+    }
+
+    fn pose(yaw: f32) -> Pose {
+        Pose { yaw, pitch: 0.3, zoom: 0.5, pan: [0.1, -0.2], one_to_one: 0.0, flip: 0.0, spin: std::f32::consts::FRAC_PI_2 }
+    }
+
+    #[test]
+    fn a_panes_camera_round_trips_and_an_older_file_has_none() {
+        let (mut t, [_, b, c, _]) = four();
+        t.pane_mut(c).unwrap().camera = Some(pose(1.2));
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(r#""camera":{"yaw":1.2"#), "{json}");
+        assert_eq!(json.matches("\"camera\"").count(), 1, "a pane with no camera writes none: {json}");
+        let back: Tree = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.pane(c).unwrap().camera, Some(pose(1.2)));
+        assert_eq!(back.pane(b).unwrap().camera, None);
+        // A file from before #1460, and a camera missing fields, read as they can.
+        let old: Tree = serde_json::from_str(r#"{"root":{"kind":"pane","id":1,"device":"A","view3d":true},"focus":1}"#).unwrap();
+        assert_eq!(old.focused().camera, None);
+        let part: Tree = serde_json::from_str(r#"{"root":{"kind":"pane","id":1,"camera":{"yaw":0.5}},"focus":1}"#).unwrap();
+        assert_eq!(part.focused().camera, Some(Pose { yaw: 0.5, ..Pose::default() }));
+    }
+
+    #[test]
+    fn a_hand_edited_camera_is_held_in_reach() {
+        let json = r#"{"root":{"kind":"pane","id":1,"camera":{"yaw":1e30,"pitch":9.0,"zoom":-50.0,"pan":[100.0,0.25],"one_to_one":3.0,"spin":-1.5}},"focus":1}"#;
+        let mut t: Tree = serde_json::from_str(json).unwrap();
+        t.repair();
+        let p = t.focused().camera.unwrap();
+        assert_eq!(p.yaw, POSE_TURN);
+        assert_eq!(p.pitch, std::f32::consts::FRAC_PI_2);
+        assert_eq!((p.zoom, p.pan, p.one_to_one, p.spin), (-POSE_ZOOM, [POSE_PAN, 0.25], 1.0, -1.5), "in range stays");
+        let nan = Pose { yaw: f32::NAN, zoom: f32::INFINITY, ..pose(0.0) }.repaired();
+        assert_eq!((nan.yaw, nan.zoom, nan.pitch), (0.0, 0.0, 0.3), "not a number is the default's");
+        assert_eq!(pose(0.7).repaired(), pose(0.7), "a pose in reach is left alone");
+    }
+
+    #[test]
+    fn a_camera_stays_with_its_place_on_a_swap_and_travels_on_a_move() {
+        let (mut t, [a, b, c, _]) = four();
+        t.pane_mut(c).unwrap().camera = Some(pose(2.0));
+        t.move_pane(c, a, Zone::Center);
+        assert_eq!(t.pane(c).unwrap().camera, Some(pose(2.0)), "a swap moves the devices, not the cameras");
+        let to = t.move_pane(c, b, Zone::Edge(Edge::Top)).unwrap();
+        assert_eq!(t.pane(to).unwrap().camera, Some(pose(2.0)), "a pane moved to an edge takes its camera");
+        // Between trees too.
+        let pane = t.take(to).unwrap();
+        let mut other = Tree::new(Some("Z".into()));
+        let at = other.drop_pane(1, Zone::Edge(Edge::Right), pane).unwrap();
+        assert_eq!(other.pane(at).unwrap().camera, Some(pose(2.0)));
     }
 }

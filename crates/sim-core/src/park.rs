@@ -451,8 +451,9 @@ const NEVER: &[&str] = &[
 /// Reads answered from the host, which work on a stopped device, so they leave it parked:
 /// `info` (CoreSimulatorService, which keeps answering because `launchd_sim` runs; the MCP
 /// server's confirmations and device policies call it on their own), `processes` (libproc reads
-/// a stopped process), and `screen` and `screenshot` (the display's surface: its last frame).
-const ANSWER: &[&str] = &["info", "processes", "screen", "screenshot"];
+/// a stopped process), and `screen`, `screenshot` and `thumbnail` (the display's surface: its
+/// last frame; a thumbnail's file is the host's).
+const ANSWER: &[&str] = &["info", "processes", "screen", "screenshot", "thumbnail"];
 
 /// Methods that stop or remove the device: continued first (a stopped process can't exit in
 /// order), with no wait for readiness.
@@ -861,7 +862,7 @@ mod tests {
             assert!(!before(m).reaches(), "{m}");
         }
         // Answered from the host: the MCP server's own `info` calls never unpark.
-        for m in ["info", "processes", "screen", "screenshot"] {
+        for m in ["info", "processes", "screen", "screenshot", "thumbnail"] {
             assert_eq!(before(m), Before::Answer, "{m}");
             assert!(!before(m).reaches(), "{m}");
         }

@@ -1450,6 +1450,11 @@ and read the "frames at 60 fps" line (delete `/tmp/frames` after: it holds a PNG
 
 Claims that would belong in the README once someone runs them:
 
+- The desktop grid's thumbnails at 30 and 100 devices (#1351): the window's resident memory and CPU
+  with the grid shown against the rail, on a Mac with that many simulators and AVDs, under the
+  quiet-host protocol. By design the cache holds at most 24 MB of thumbnails and the one capture
+  worker takes at most four a second, but neither cost has been measured on devices yet.
+
 - netsimd's idle cost per device (#435): CPU and resident memory of a group's netsimd with two idle
   emu devices joined (`-bt-netsim`), against the built-in controller (no netsimd), under the
   quiet-host protocol. Not measured: the only device run so far shared the host with other lanes
@@ -1473,6 +1478,12 @@ Claims that would belong in the README once someone runs them:
 - Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
   scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
   a Mac yet.
+- Four 3D panes in split view on an Apple M1 (#1460): frame time p50 and p95, and the HUD's summed
+  GPU time, of the `split-3d-4` (four unlit 3D panes) and `split-3d-4-env` (each lit by its own
+  device's environment) scenes against `hud-3d` (one 3D view) at the default window, with the
+  governor's steps, under the quiet-host protocol. Only a Linux lavapipe smoke run exists
+  ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)), and lavapipe's frame CPU
+  can't show a shader's or a pass's GPU cost.
 - The highway drive's cost per quality level (#1382): the `highway-day`, `highway-night` and
   `highway-rain` scenes (a CarPlay head unit in its cabin, the road drawn in the windshield) and
   `highway-mount` (a phone), each at low, medium and high (`render_quality`), GPU time from the HUD's `gpu`

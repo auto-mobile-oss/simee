@@ -6,7 +6,7 @@
 //!   under `<state dir>/finish/`, so the CLI, an agent and this panel set the same thing, and it
 //!   survives a relaunch. [`styled`] is the one call the scene's job makes: the body with that
 //!   finish, the body itself when nothing is chosen.
-//! - **Environment:** off, daylight, direct sunlight or a highway drive, and the knobs that matter for each: time of
+//! - **Environment:** off, daylight, direct sunlight, the night city or a highway drive, and the knobs that matter for each: time of
 //!   day, sun angle (the heading), cloud cover and render quality. It is the API's `environment`,
 //!   saved per device under `<state dir>/environment/`; the 3D view reads it from there
 //!   (`scene::environment`).
