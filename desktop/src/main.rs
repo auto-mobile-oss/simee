@@ -83,6 +83,7 @@ mod scan;
 mod scene;
 mod scope;
 mod settings;
+mod settings_window;
 mod shot_preview;
 mod sidebar;
 mod signals;
@@ -200,6 +201,14 @@ pub enum Input {
     Key(KeyAction),
 }
 
+impl Input {
+    /// A pointer sample on the screen (not a key): it was made over the device shown when it was
+    /// queued, so it is dropped when the window's device changes before it goes out (#1536).
+    pub fn on_screen(&self) -> bool {
+        !matches!(self, Input::Key(_))
+    }
+}
+
 pub struct State {
     pub devices: Vec<DeviceInfo>,
     pub selected: Option<String>,
@@ -304,18 +313,9 @@ pub struct State {
     focused: bool,
     /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
     pub stylus: bool,
-    /// Vision Pro: Look around is on ([`vision_nav`]).
-    pub look_around: bool,
-    /// Vision Pro: the head's steps waiting for the line to the device.
-    pub head: sim_core::headnav::Pending,
-    /// Vision Pro: the last point of a Look around drag.
-    pub look_drag: Option<(f32, f32)>,
-    /// Vision Pro: where the pointer last rested, waiting to be gazed at.
-    pub gaze: Option<(f32, f32)>,
-    /// Vision Pro and Android XR: the pointer's last place while ⌘ was held ([`vision_nav`]).
-    pub mouse_look: sim_core::headnav::MouseLook,
-    /// Android XR: an `xr rotate` is on the console, so the next waits ([`vision_nav`]).
-    pub xr_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Vision Pro and Android XR: Look around, the head's steps and gaze waiting for the line,
+    /// a ⌘ look ([`vision_nav`]).
+    pub nav: vision_nav::Nav,
     /// The stylus's own line to the device while it's on (one console session, samples
     /// coalesced; see [`stylus::Pen`]).
     pen: Option<stylus::Pen>,
@@ -363,6 +363,9 @@ pub struct State {
     pub perf: perf_pane::Perf,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
+    /// The Settings window (⌘,, [`settings_window`], #1370): its native window, or its page drawn
+    /// in this one where there are no native windows (headless scenes, tests).
+    pub settings_ui: settings_window::Main,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
     /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
@@ -400,6 +403,37 @@ struct Paused {
 /// Paused Android screens kept at most. Each holds its display connection, a parked frame thread
 /// and its last frame (about 10 MB for a 1080x2400 phone); the oldest goes first.
 const PAUSED_LIMIT: usize = 4;
+
+/// The main window moves its selected device's head, on the bezel's line after its pinches.
+impl vision_nav::Host for State {
+    fn nav(&self) -> &vision_nav::Nav {
+        &self.nav
+    }
+
+    fn nav_mut(&mut self) -> &mut vision_nav::Nav {
+        &mut self.nav
+    }
+
+    fn head_device(&self) -> Option<&DeviceInfo> {
+        self.selected_info()
+    }
+
+    fn head_screen_size(&self) -> (u32, u32) {
+        self.screen_size()
+    }
+
+    fn head_screen(&self) -> Option<&android::Screen> {
+        self.screen.as_ref()
+    }
+
+    fn head_line(&self) -> &bezel::Bezel {
+        &self.bezel
+    }
+
+    fn status_mut(&mut self) -> &mut Option<String> {
+        &mut self.status
+    }
+}
 
 impl State {
     pub fn selected_info(&self) -> Option<&DeviceInfo> {
@@ -808,12 +842,7 @@ fn init() -> State {
         visible: true,
         focused: true,
         stylus: false,
-        look_around: false,
-        head: sim_core::headnav::Pending::default(),
-        look_drag: None,
-        gaze: None,
-        mouse_look: sim_core::headnav::MouseLook::default(),
-        xr_busy: std::sync::Arc::default(),
+        nav: vision_nav::Nav::default(),
         pen: None,
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
@@ -831,6 +860,7 @@ fn init() -> State {
         tooling: tooling_pane::Tooling::default(),
         perf: perf_pane::Perf::default(),
         popouts: popout::Popouts::default(),
+        settings_ui: settings_window::Main::default(),
         admission: admission::Gate::default(),
         thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
@@ -900,6 +930,7 @@ impl State {
 /// read `SIMEE_LAYOUT`, so tests don't see the host's.
 fn init_startup() -> State {
     let mut s = init();
+    s.settings_ui.layout_env = layouts::Layout::env();
     if let Some(layout) = layouts::Layout::from_env() {
         s.layout = layout;
     }
@@ -2195,6 +2226,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed |= split_view::poll(s, t, tx);
+    changed |= settings_window::poll(s);
     changed
 }
 
@@ -2303,7 +2335,8 @@ fn toggle_carplay(s: &mut State) {
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
 /// ⌘⌥R resource mode ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if new_device::on_key(s, k, tx)
+    if settings_window::on_key(s, k, tx)
+        || new_device::on_key(s, k, tx)
         || split_view::on_key(s, k, tx)
         || panes::on_key(s, k, tx)
         || sidebar::on_key(s, k, tx)
@@ -2521,30 +2554,6 @@ pub fn live_point_of(turn: Rotation, raw: Option<(u32, u32)>, p: (f32, f32), edg
     }
 }
 
-/// Sends a press on the screen as the selected device takes it when it isn't a touch: a Vision
-/// Pro's gaze and pinch (the API's `vision`, on the bezel's line so the samples keep their order),
-/// or an Android XR headset's hand ray (the console's `xr hand`). False for a device that takes a
-/// touch (#1220, #1134).
-fn spatial_press(s: &State, udid: Option<&str>, phase: Phase, x: f32, y: f32) -> bool {
-    use sim_core::pointing::{Route, pointing, route};
-    match route(pointing(s.selected_info().and_then(DeviceInfo::kind)), phase, x, y, s.screen_size()) {
-        Route::Touch => false,
-        Route::Vision(command) => {
-            if let (Some(udid), Ok(mut params)) = (udid, serde_json::to_value(command)) {
-                params["device"] = udid.into();
-                s.bezel.send_call("vision", params, phase);
-            }
-            true
-        }
-        Route::Xr(command) => {
-            if let Some(sc) = &s.screen {
-                sc.console(move |d| d.xr(&command).map(|_| None));
-            }
-            true
-        }
-    }
-}
-
 /// Sends one touch or keystroke input to the device on screen.
 fn apply(s: &State, input: Input) {
     let (x, y, phase) = match input {
@@ -2556,12 +2565,12 @@ fn apply(s: &State, input: Input) {
             return;
         }
         // A headset has no edge gestures: a press that began on the bezel is a press on the screen.
-        Input::Edge(x, y, phase, _) if spatial_press(s, s.live.as_ref().map(|l| l.udid.as_str()), phase, x, y) => return,
+        Input::Edge(x, y, phase, _) if vision_nav::press(s, s.live.as_ref().map(|l| l.udid.as_str()), phase, x, y) => return,
         Input::Edge(x, y, phase, edge) => return edge_touch(s, x, y, phase, edge),
         Input::Companion(x, y, phase) => return s.live.iter().for_each(|l| l.carplay_touch(x, y, phase)),
         Input::Key(_) | Input::Hover(..) | Input::Leave => return,
     };
-    if spatial_press(s, s.live.as_ref().map(|l| l.udid.as_str()), phase, x, y) {
+    if vision_nav::press(s, s.live.as_ref().map(|l| l.udid.as_str()), phase, x, y) {
         return;
     }
     if let Some(live) = &s.live {
@@ -2708,6 +2717,7 @@ static SCENES: &[Scene] = &[
     ("environment-low", scene::environment::low_scene),
     ("environment-medium", scene::environment::medium_scene),
     ("environment-moving", scene::environment::moving_scene),
+    ("environment-bench", scene::environment::bench_scene),
     // Direct sunlight (#1379): noon with the glint on the glass, golden hour and full cloud.
     ("sunlight-noon", scene::environment::sunlight_noon_scene),
     ("sunlight-golden", scene::environment::sunlight_golden_scene),
@@ -2723,6 +2733,11 @@ static SCENES: &[Scene] = &[
     ("forest-low", scene::environment::forest_low_scene),
     ("forest-overcast", scene::environment::forest_overcast_scene),
     ("forest-walking", scene::environment::forest_walking_scene),
+    // Highway drive (#1382): a CarPlay head unit by day, at night and in the rain, and a phone in a mount.
+    ("highway-day", scene::environment::highway_day_scene),
+    ("highway-night", scene::environment::highway_night_scene),
+    ("highway-rain", scene::environment::highway_rain_scene),
+    ("highway-mount", scene::environment::highway_mount_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),
@@ -2803,6 +2818,12 @@ static SCENES: &[Scene] = &[
 ];
 
 fn main() {
+    // `--list-environments`: the environments `--scene environment-bench` can draw, one a line
+    // (scripts/bench/environment.sh reads them, so a new preset is benchmarked with no change).
+    if std::env::args().any(|a| a == "--list-environments") {
+        sim_core::environment::PRESETS.iter().for_each(|p| println!("{}", p.name));
+        return;
+    }
     // The window outlives a call, so a pinch held by `vision` can be let go by the next one.
     sim_api::set_long_lived();
     // Live Rust editing runs the spec as it is: no saved window frame.
@@ -2819,6 +2840,7 @@ fn main() {
                 &split_view::SCENES[..],
                 &look::SCENES[..],
                 &logs::SCENES[..],
+                &settings_window::SCENES[..],
             ]
             .concat()
             .into_boxed_slice(),
@@ -2862,7 +2884,12 @@ fn main() {
             .on_window(panes::remember_window)
             .on_close(popout::on_main_close)
             .on_quit(popout::on_main_close)
-            .init(move || init_with(store, layouts::Layout::from_env()))
+            .init(move || {
+                // `SIMEE_LAYOUT` wins over the layout chosen in the Settings window (#1370).
+                let mut s = init_with(store, layouts::Layout::from_env());
+                s.settings_ui.layout_env = layouts::Layout::env();
+                s
+            })
             .compositor(scene::Scene::default());
         let app = match opened_at {
             Some(options) => app.window_options(options),
@@ -3072,9 +3099,9 @@ mod tests {
         rt.state.bezel = bezel::Bezel::with_call(recording_nav_call);
         let s = &mut rt.state;
         assert!(vision_nav::input(s, &Input::Hover(1.0, 1.0)), "outside Look around the pointer gazes");
-        s.gaze = None;
+        s.nav.gaze = None;
         vision_nav::toggle(s);
-        assert!(s.look_around && s.status.as_deref() == Some(vision_nav::LOOK_HELP));
+        assert!(s.nav.look_around && s.status.as_deref() == Some(vision_nav::LOOK_HELP));
         // A click doesn't pinch, and a drag 1/10 of the 1366-pixel screen right turns 9° left.
         assert!(vision_nav::input(s, &Input::Down(100.0, 100.0)));
         assert!(vision_nav::input(s, &Input::Move(236.6, 100.0)));
@@ -3094,7 +3121,7 @@ mod tests {
 
         let s = &mut rt.state;
         assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Escape)));
-        assert!(!s.look_around);
+        assert!(!s.nav.look_around);
         assert!(vision_nav::input(s, &Input::Hover(10.0, 20.0)));
         assert!(vision_nav::input(s, &Input::Hover(5000.0, 30.0)), "only the latest place is gazed at");
         assert!(!vision_nav::input(s, &Input::Down(10.0, 20.0)), "a click pinches");
@@ -3103,9 +3130,9 @@ mod tests {
         assert_eq!((calls[2]["action"].as_str(), calls[2]["x"].as_f64(), calls[2]["y"].as_f64()), (Some("gaze"), Some(1365.0), Some(30.0)));
 
         let s = &mut rt.state;
-        s.head.add(sim_core::headnav::NavKey::Forward.step());
+        s.nav.head.add(sim_core::headnav::NavKey::Forward.step());
         vision_nav::recenter(s);
-        assert!(s.head.is_empty(), "a recenter drops the steps waiting");
+        assert!(s.nav.head.is_empty(), "a recenter drops the steps waiting");
         assert_eq!(nav_calls(&rt, 4)[3]["action"], "recenter");
 
         // W then a drag, made while the line was busy: the walk goes out before the turn.
@@ -3121,7 +3148,7 @@ mod tests {
         // Off a running Vision Pro, Look around says why it doesn't start.
         let mut phone = polled_runtime(demo);
         vision_nav::toggle(&mut phone.state);
-        assert!(!phone.state.look_around);
+        assert!(!phone.state.nav.look_around);
         assert!(phone.state.status.as_deref().is_some_and(|m| m.contains("needs the Vision Pro running")), "{:?}", phone.state.status);
     }
 
@@ -3153,7 +3180,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while (rt.state.bezel.busy() || !rt.state.head.is_empty()) && std::time::Instant::now() < deadline {
+        while (rt.state.bezel.busy() || !rt.state.nav.head.is_empty()) && std::time::Instant::now() < deadline {
             vision_nav::flush(&mut rt.state);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -3166,7 +3193,7 @@ mod tests {
         let s = &mut rt.state;
         assert!(!vision_nav::command_move(s, (900.0, 500.0), false));
         assert!(vision_nav::input(s, &Input::Hover(900.0, 500.0)));
-        assert!(s.head.is_empty());
+        assert!(s.nav.head.is_empty());
         // A phone's mouse never turns anything.
         let mut phone = polled_runtime(demo);
         assert!(!vision_nav::command_move(&mut phone.state, (1.0, 1.0), true));
@@ -3194,7 +3221,7 @@ mod tests {
         rt.state.bezel = bezel::Bezel::with_call(recording_vision_call);
         let samples = [(Phase::Down, 100.0, 200.0), (Phase::Move, 150.0, 220.0), (Phase::Up, 150.0, 220.0)];
         for (phase, x, y) in samples {
-            assert!(spatial_press(&rt.state, Some("G7"), phase, x, y), "a Vision Pro takes no touch");
+            assert!(vision_nav::press(&rt.state, Some("G7"), phase, x, y), "a Vision Pro takes no touch");
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while VISION_CALLS.lock().expect("calls").len() < 3 && std::time::Instant::now() < deadline {
@@ -3211,9 +3238,9 @@ mod tests {
         assert_eq!(calls[1].1["x"], 150.0);
 
         let phone = polled_runtime(demo);
-        assert!(!spatial_press(&phone.state, Some("A1"), Phase::Down, 1.0, 2.0), "a phone takes a touch");
+        assert!(!vision_nav::press(&phone.state, Some("A1"), Phase::Down, 1.0, 2.0), "a phone takes a touch");
         let xr = polled_runtime(android_xr_scene);
-        assert!(spatial_press(&xr.state, None, Phase::Down, 1.0, 2.0), "an XR headset takes the hand ray");
+        assert!(vision_nav::press(&xr.state, None, Phase::Down, 1.0, 2.0), "an XR headset takes the hand ray");
     }
 
     /// A running iPhone 17 in the 3D view, from a tilted camera (#1220).
@@ -4652,6 +4679,9 @@ mod tests {
         let boots = FakeBoots::default();
         let mut rt = booting_runtime(&boots, admit);
         press(&mut rt, "device-row:B2"); // B2
+        // The list's last rows sit under its bottom group until scrolled to, as a user would.
+        rt.update(|_, tx| tx.scroll_into_view("device-row:pixel_fold".to_owned()));
+        glide(&mut rt);
         press(&mut rt, "device-row:pixel_fold"); // pixel_fold
         assert_eq!(boots.booted(), ["B2", "pixel_fold"]);
         assert!(rt.state.jobs.booting("B2") && rt.state.jobs.booting("pixel_fold"));

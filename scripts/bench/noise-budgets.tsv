@@ -14,6 +14,10 @@
 *failures*	-
 *shown (*	-
 *janky*	0.50
+*% of frames*	0.50
+*governor steps*	-
+*gpu samples*	-
+*quality at the end*	-
 *mb/s*	0.15
 *cpu*	0.25
 *% of a core*	0.25

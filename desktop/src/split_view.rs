@@ -352,44 +352,83 @@ fn touch(s: &mut State, id: PaneId, d: &Drag, tx: &mut Tx) {
 }
 
 /// The headset pane `id` shows, if it shows one (`vision_nav::is_headset`).
-fn pane_headset(s: &State, id: PaneId) -> bool {
-    let Some(udid) = s.split.tree.pane(id).and_then(|p| p.device.as_deref()) else { return false };
-    s.devices.iter().find(|d| d.udid == udid).is_some_and(crate::vision_nav::is_headset)
+fn pane_headset<S: Host>(s: &S, id: PaneId) -> bool {
+    let Some(udid) = s.sv().tree.pane(id).and_then(|p| p.device.as_deref()) else { return false };
+    s.info_of(udid).is_some_and(crate::vision_nav::is_headset)
 }
 
-/// The pointer moving over pane `id`'s flat screen while the pane isn't the window's stage: with
-/// ⌘ held over a headset, the pane takes focus, as a touch's press does, and the move turns that
-/// device's head (`vision_nav::command_move`; from then on the pane is the stage's own screen,
-/// which takes the moves that follow). Without ⌘ nothing happens here: hover and gaze never move
-/// focus, and a gaze goes only to the focused pane's Vision Pro.
-fn look(s: &mut State, id: PaneId, p: &PointerEvent, tx: &mut Tx) {
-    if p.pressing || !look_at(s, id, (p.x / p.w.max(1.0), p.y / p.h.max(1.0)), tx.mods().cmd) {
+/// Whether pane `id` is the focused pane and shows the window's own device: its pointer is that
+/// device's (a pop-out's panes, the main window's stage).
+fn shows_window_device<S: Host>(s: &S, id: PaneId) -> bool {
+    let tree = &s.sv().tree;
+    tree.focus == id && tree.focused().device.is_some() && tree.focused().device.as_deref() == s.head_device().map(|d| d.udid.as_str())
+}
+
+/// The pointer moving over pane `id`'s flat screen, in either window (#1536). With ⌘ held over a
+/// headset in a pane that isn't focused, the pane takes focus, as a touch's press does, and the
+/// move turns that device's head (`vision_nav::command_move`); keys then go to its screen
+/// ([`Host::screen_key`]). Over the focused pane's own device, ⌘ turns the head and a plain move
+/// is a Vision Pro's gaze, as on the main window's stage. Hover and gaze never move focus, and a
+/// gaze goes only to the focused pane's Vision Pro.
+pub fn look<S: Host>(s: &mut S, id: PaneId, p: &PointerEvent, tx: &mut Tx) {
+    if p.pressing {
         return;
     }
-    // The pane is the window's stage now: keys go to its screen.
-    tx.focus_when_shown("device-screen", false);
+    // Only a ⌘ move over a pane that isn't the window's own takes focus ([`look_at`]).
+    let takes_focus = !shows_window_device(s, id);
+    if !look_at(s, id, (p.x / p.w.max(1.0), p.y / p.h.max(1.0)), tx.mods().cmd) {
+        return;
+    }
+    if takes_focus {
+        tx.focus_when_shown(s.screen_key(id), false);
+    }
     tx.request_poll();
 }
 
 /// [`look`]'s decision, the pointer at `frac` of pane `id`'s screen across and down: true when
-/// the pane took focus for a ⌘ move over its headset and the move went to that head.
-fn look_at(s: &mut State, id: PaneId, (fx, fy): (f32, f32), command: bool) -> bool {
-    if !command || !pane_headset(s, id) || !focus_now(s, id) {
-        return false;
+/// the move went to a head (the pane taking focus for a ⌘ move over its headset) or became a gaze.
+pub fn look_at<S: Host>(s: &mut S, id: PaneId, (fx, fy): (f32, f32), command: bool) -> bool {
+    let at = |s: &S| {
+        let (w, h) = s.head_screen_size();
+        (fx * w as f32, fy * h as f32)
+    };
+    if !shows_window_device(s, id) {
+        if !command || !pane_headset(s, id) || !s.focus_now(id) {
+            return false;
+        }
+        crate::vision_nav::command_move(s, at(s), true);
+        return true;
     }
-    let (w, h) = s.screen_size();
-    crate::vision_nav::command_move(s, (fx * w as f32, fy * h as f32), true);
-    true
+    let at = at(s);
+    if crate::vision_nav::command_move(s, at, command) {
+        return true;
+    }
+    if crate::vision_nav::wants_hover(s) {
+        s.push_input(crate::Input::Hover(at.0, at.1));
+        return true;
+    }
+    false
 }
 
-/// The pointer coming over or leaving pane `id`'s flat screen while it isn't the stage: over a
-/// headset the status line says how to look around; leaving ends a ⌘ look.
-fn hovered(s: &mut State, id: PaneId, inside: bool) {
+/// The pointer coming over or leaving pane `id`'s flat screen: over a headset the status line
+/// says how to look around; leaving ends a ⌘ look.
+pub fn hovered<S: Host>(s: &mut S, id: PaneId, inside: bool) {
     if !inside {
         crate::vision_nav::left(s);
-    } else if pane_headset(s, id) && s.status.is_none() {
-        s.status = Some(crate::vision_nav::MOUSE_LOOK_HINT.into());
+    } else if pane_headset(s, id) && s.status_mut().is_none() {
+        *s.status_mut() = Some(crate::vision_nav::MOUSE_LOOK_HINT.into());
     }
+}
+
+/// A pane's flat screen taking the pointer and keys, in either window: a press focuses the pane
+/// and its drag goes to its device ([`Host::touch`]), its keys too ([`Host::pane_key`]), and the
+/// pointer moving over it turns a headset's head or gazes ([`look`], [`hovered`]).
+pub fn flat_pane<S: Host>(flat: El, id: PaneId) -> El {
+    flat.focusable(true)
+        .on_key(move |s: &mut S, k: &KeyEvent, tx: &mut Tx| s.pane_key(id, k, tx))
+        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| s.touch(id, d, tx))
+        .on_pointer_move_local(move |s: &mut S, p: PointerEvent, tx: &mut Tx| look(s, id, &p, tx))
+        .on_hover_change(move |s: &mut S, inside: bool, _: &mut Tx| hovered(s, id, inside))
 }
 
 /// A drag on pane `id`'s 3D slot: its press focuses the pane, then it is the 3D view's drag (a
@@ -476,13 +515,11 @@ pub fn before_select(s: &mut State, new: &str) {
     if old.as_deref() == Some(new) {
         return;
     }
-    // Head steps, a gaze point or a look drag still waiting were meant for the device being left:
-    // they never go to the next one, even when it is a headset too.
-    s.head.clear();
-    s.gaze = None;
-    s.look_drag = None;
-    s.mouse_look.reset();
-    s.look_around = false;
+    // Head steps, a gaze point or a look drag still waiting were meant for the device being left,
+    // and so were the pointer samples queued over its screen (a gaze's hover among them): they
+    // never go to the next one, even when it is a headset too.
+    s.nav.forget();
+    s.inputs.retain(|i| !i.on_screen());
     if let Some(old) = old
         && !s.split.tree.panes_of(&old).is_empty()
         && !s.popouts.is_open(&old)
@@ -997,7 +1034,7 @@ pub fn on_key<S: Host>(s: &mut S, k: &KeyEvent, tx: &mut Tx) -> bool {
 /// What a window that holds a split tree does for its panes (#1459): the main window ([`State`])
 /// and every pop-out (`popout::Window`) implement it, so the panes, their titles, dividers, menus,
 /// drops and 3D slots are drawn and handled by the same code in each.
-pub trait Host: Sized + 'static {
+pub trait Host: crate::vision_nav::Host + Sized + 'static {
     fn sv(&self) -> &SplitView;
     fn sv_mut(&mut self) -> &mut SplitView;
     fn dark(&self) -> bool;
@@ -1041,6 +1078,15 @@ pub trait Host: Sized + 'static {
     fn lit(&self, udid: &str) -> Option<&sim_core::environment::Resolved> {
         self.sv().envs.resolved(udid)
     }
+    /// A drag on pane `id`'s flat screen: its press focuses the pane, and it goes to its device.
+    fn touch(&mut self, id: PaneId, d: &Drag, tx: &mut Tx);
+    /// Focuses pane `id` now, within the gesture that asked: true when the window's device is
+    /// then the pane's, so what follows reaches that device and no other.
+    fn focus_now(&mut self, id: PaneId) -> bool;
+    /// The element keys go to once pane `id` has focus: the window's stage screen.
+    fn screen_key(&self, id: PaneId) -> String;
+    /// Queues a pointer sample for the window's device (a Vision Pro's gaze).
+    fn push_input(&mut self, input: crate::Input);
 }
 
 impl Host for State {
@@ -1137,6 +1183,23 @@ impl Host for State {
 
     fn lit(&self, udid: &str) -> Option<&sim_core::environment::Resolved> {
         crate::scene::pane_env::resolved_for(self, udid)
+    }
+
+    fn touch(&mut self, id: PaneId, d: &Drag, tx: &mut Tx) {
+        touch(self, id, d, tx);
+    }
+
+    fn focus_now(&mut self, id: PaneId) -> bool {
+        focus_now(self, id)
+    }
+
+    /// Once focused, the pane is the stage's own screen.
+    fn screen_key(&self, _: PaneId) -> String {
+        "device-screen".into()
+    }
+
+    fn push_input(&mut self, input: crate::Input) {
+        self.inputs.push(input);
     }
 }
 
@@ -1497,12 +1560,7 @@ fn mirror(s: &State, p: &Pane, t: Theme) -> El {
     if let Some(flat) = shown {
         return match three {
             Some((body, size, turn)) => scene_stage(s, p, flat, body, size, turn),
-            None => flat
-                .focusable(true)
-                .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| pane_key(s, id, k, tx))
-                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| touch(s, id, d, tx))
-                .on_pointer_move_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| look(s, id, &p, tx))
-                .on_hover_change(move |s: &mut State, inside: bool, _: &mut Tx| hovered(s, id, inside)),
+            None => flat_pane::<State>(flat, id),
         };
     }
     why_not(s, id, udid, t)
@@ -1889,6 +1947,48 @@ pub fn split_3d_4_env_scene(s: &mut State) {
     crate::scene::pane_env::fix(s, "D4", &Settings { weather: Some(Weather::Rain), ..lit("daylight") });
 }
 
+/// `n` 3D panes for the environment bench (#1384, `scene::environment::bench_scene`): the demo's
+/// iPhone and `n - 1` more like it, each with a synthetic screen, in a square-ish grid (2x2 for
+/// 4, 3x3 for 9). Panes split in halves, so a row or column of three isn't even: the bench
+/// measures what `n` scenes cost, not a layout. One pane is the stage as it was.
+pub fn bench_panes(s: &mut State, n: usize) {
+    if n < 2 {
+        return;
+    }
+    let Some(first) = s.devices.iter().find(|d| d.udid == "A1").cloned() else { return };
+    let udids: Vec<String> = (1..n).map(|i| format!("bench-{i}")).collect();
+    for (i, udid) in udids.iter().enumerate() {
+        let mut d = first.clone();
+        d.udid = udid.clone();
+        d.name = format!("{} {}", first.name, i + 2);
+        d.state = DeviceState::Booted;
+        s.devices.push(d);
+    }
+    s.split.tree = Tree::new(Some("A1".into()));
+    // Device k (0 is the iPhone) goes in column k % cols: the top row first, then down each column.
+    let cols = (1..=3).find(|c| c * c >= n).unwrap_or(3);
+    let device = |k: usize| if k == 0 { "A1".to_owned() } else { udids[k - 1].clone() };
+    let mut bottoms = vec![1];
+    for c in 1..cols {
+        bottoms.extend(s.split.tree.split(bottoms[c - 1], Edge::Right, Some(device(c)), true));
+    }
+    for k in cols..n {
+        let c = k % cols;
+        if let Some(id) = bottoms.get(c).and_then(|&above| s.split.tree.split(above, Edge::Bottom, Some(device(k)), true)) {
+            bottoms[c] = id;
+        }
+    }
+    for id in s.split.tree.panes().into_iter().map(|p| p.id).collect::<Vec<_>>() {
+        if let Some(p) = s.split.tree.pane_mut(id) {
+            p.view3d = true;
+        }
+    }
+    for udid in &udids {
+        add_side(s, udid, (390, 844), [40, 80, 140]);
+    }
+    s.split.synced_focus = Some(1);
+}
+
 /// The split scenes (`--scene split-2`, …).
 pub static SCENES: [crate::Scene; 9] = [
     ("split-2", split_2_scene),
@@ -1911,6 +2011,10 @@ mod tests {
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         let mut s = crate::init();
         scene(&mut s);
+        runtime_of(s)
+    }
+
+    fn runtime_of(s: State) -> Runtime<State> {
         let mut rt = Runtime::new(s, crate::view::view, (1500.0, 900.0), Env::new(true, 2.0));
         rt.poll = Some(crate::poll);
         rt.on_key = Some(crate::on_key);
@@ -1972,6 +2076,22 @@ mod tests {
         }
     }
 
+    /// #1384: the environment bench's 1, 4 and 9 devices are that many 3D panes, each drawing
+    /// its own scene beside the focused one's.
+    #[test]
+    fn the_bench_grid_is_n_panes_in_3d() {
+        for n in [1, 4, 9] {
+            let mut s = crate::init();
+            crate::demo(&mut s);
+            s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+            bench_panes(&mut s, n);
+            let rt = runtime_of(s);
+            assert_eq!(rt.state.split.tree.len(), n);
+            assert!(rt.state.split.tree.panes().iter().all(|p| p.view3d && p.device.is_some()), "{n}: every pane 3D with a device");
+            assert_eq!(scenes(&rt.state).len(), n - 1, "{n}: the focused pane is the window's scene, the rest their own");
+        }
+    }
+
     #[test]
     fn unfocused_panes_show_their_device_or_why_not() {
         let rt = runtime(split_4_scene);
@@ -2029,7 +2149,7 @@ mod tests {
         assert!(crate::vision_nav::head_tracked(s));
         // From here the pane is the stage's own screen, whose moves go to `command_move`.
         assert!(crate::vision_nav::command_move(s, (136.6, 512.0), true));
-        assert!(!s.head.is_empty(), "the move turned the headset's head");
+        assert!(!s.nav.head.is_empty(), "the move turned the headset's head");
     }
 
     /// Head steps still waiting when the selection moves on were for the device being left: they
@@ -2047,11 +2167,15 @@ mod tests {
         let s = &mut rt.state;
         assert!(look_at(s, 3, (0.0, 0.5), true));
         assert!(crate::vision_nav::command_move(s, (136.6, 512.0), true));
-        s.gaze = Some((0.5, 0.5));
-        assert!(!s.head.is_empty());
+        s.nav.gaze = Some((0.5, 0.5));
+        assert!(!s.nav.head.is_empty());
+        // A gaze's hover and a key queued but not yet sent: the hover was over G7's screen.
+        s.inputs.push(crate::Input::Hover(10.0, 10.0));
+        s.inputs.push(crate::Input::Key(crate::keys::KeyAction::Home));
         before_select(s, "A1");
-        assert!(s.head.is_empty() && s.gaze.is_none() && s.look_drag.is_none(), "nothing waits for the device left behind");
-        assert!(!s.mouse_look.active() && !s.look_around);
+        assert!(matches!(s.inputs.as_slice(), [crate::Input::Key(_)]), "only the key is left: {:?}", s.inputs);
+        assert!(s.nav.head.is_empty() && s.nav.gaze.is_none() && s.nav.look_drag.is_none(), "nothing waits for the device left behind");
+        assert!(!s.nav.mouse_look.active() && !s.nav.look_around);
     }
 
     #[test]

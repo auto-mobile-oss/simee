@@ -199,7 +199,7 @@ fn head_unit(
         crown: None,
         fold: None,
         extras: cabin.blocks,
-        rings: cabin.rings,
+        rings: Vec::new(),
         sculpts: cabin.sculpts,
         // Gloss black glass over the display and a dark molded back.
         finish: Finish::new(Surface::Plastic, [0.016, 0.016, 0.018], Surface::Plastic, [0.02, 0.02, 0.022]),
