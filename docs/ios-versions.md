@@ -263,7 +263,8 @@ an API).
   The inner screen comes back upright, as the interface faces (#899): 2853×2007 in portrait and
   2007×2853 in landscape, though its framebuffer holds it 2007×2853 in portrait. Coordinates and
   edges (`--edge`) are upright too, mapped back onto the framebuffer, so home is `--edge bottom`
-  as on any iPhone; `panel: true` takes the framebuffer's own pixels ([api.md](api.md)).
+  as on any iPhone; `panel: true` on `screen`, `swipe` and `touch` takes the framebuffer's own
+  pixels ([api.md](api.md)).
 - **Touch.** Each screen has its own digitizer, addressed by its screen ID with the screen bit
   (`IndigoHIDTargetForScreen`). The main digitizer follows SpringBoard's primary screen, so after a
   fold it lands on the inner screen: on a device with two screens every touch names its screen.
