@@ -215,10 +215,11 @@ impl VcpuThread<'_> {
         // parent runs at a low QoS. Not inherited by threads it spawns (see `set_qos`).
         // `UserInteractive`, not `UserInitiated`: on a Mac under 16 busy default-class loops it cut
         // the guest's missed frames from 13-20 to 8 per run (docs/research/frame-path-qos.md,
-        // section 6; a noisy host, two runs, so unverified as a size).
-        emu_hvf::host::set_qos(emu_hvf::host::Qos::UserInteractive);
-        // The framework waits out an idle guest's timer on this thread: fire it on time (#1619).
-        emu_hvf::host::set_timer_latency_tier0();
+        // section 6; a noisy host, two runs, so unverified as a size). The framework also waits
+        // out an idle guest's timer on this thread: fire it on time (#1619). Tier first, then the
+        // class: a tier set after the class drops the class (`set_frame_thread`), which until
+        // now left these threads unclassed.
+        emu_hvf::host::set_frame_thread();
         let vcpu = Vcpu::new()?;
         vcpu.set_sys_reg(SysReg::MPIDR_EL1, idx as u64)?;
         vcpu.set_vtimer_offset(self.vtimer_offset)?;

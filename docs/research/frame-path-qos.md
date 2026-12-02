@@ -135,6 +135,18 @@ A class can't be set on another thread from user space: `thread_policy_set(THREA
 returns `KERN_INVALID_ARGUMENT` unless the boot arg `-qos-policy-allow` is set
 (`thread_policy.c:280-287`).
 
+**Order matters: a legacy policy drops the class.** `thread_policy.c:311-318`: "Threads without
+static_param set reset their QoS when other policies are applied", so `thread_policy_set` with the
+latency tier, a time-constraint or a precedence policy removes the QoS class set before it
+(`pthread_get_qos_class_np` then reads unspecified). A hosted macOS CI run showed it: after
+`set_qos(UserInteractive)` then the tier-0 request, `qos()` read `None`. **Before this change the
+vCPUs and `post-ticker` (#1621) did exactly that**, so they ran unclassed, with a tier-0 request.
+Now the tier is set first and the class after it (`host::set_frame_thread`), and a test pins the
+order on macOS. Three consequences: a Mac run that compares "UserInitiated vCPUs" with
+"UserInteractive vCPUs" has to say in which order the tier was set; `EMU_FRAME_RT`'s real-time
+policy drops the class too (the thread is real-time without one); and what section 6's runs had
+under the label "UserInteractive" is **unverified**.
+
 ### 2.2 Latency tier (timer coalescing)
 
 `THREAD_LATENCY_QOS_POLICY` (flavor 7, `thread_policy.h`) and the table above set how late a timer

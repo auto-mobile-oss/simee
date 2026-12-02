@@ -57,15 +57,18 @@ thread_local! {
     static SET_HERE: std::cell::Cell<Option<Qos>> = const { std::cell::Cell::new(None) };
 }
 
-/// Readies the calling thread for work a frame waits on: `USER_INTERACTIVE` ([`set_qos`]) and
-/// timer latency tier 0 ([`set_timer_latency_tier0`]), so its wakeups come on time and ahead of
-/// the default-class threads of a busy host. For `display-frames`, `post-ticker` and the desktop's
-/// frame reader (docs/research/frame-path-qos.md). A no-op off macOS. Unmeasured as a pair: the
-/// class alone cut the guest's missed frames under load on a Mac, the tier fixed vsync wakeups
-/// (#1619).
+/// Readies the calling thread for work a frame waits on: timer latency tier 0
+/// ([`set_timer_latency_tier0`]) and then `USER_INTERACTIVE` ([`set_qos`]), so its wakeups come on
+/// time and ahead of the default-class threads of a busy host. In that order: the kernel drops a
+/// thread's QoS class when a legacy policy (the tier, a real-time policy) is set after it, which
+/// a macOS CI run showed (`thread_policy.c`: "Threads without static_param set reset their QoS
+/// when other policies are applied"). For `display-frames`, `post-ticker`, the vCPUs and the
+/// desktop's frame reader (docs/research/frame-path-qos.md). A no-op off macOS. Unmeasured as a
+/// pair: the class cut the guest's missed frames under load on a Mac, the tier fixed vsync
+/// wakeups (#1619), each on its own.
 pub fn set_frame_thread() {
-    set_qos(Qos::UserInteractive);
     set_timer_latency_tier0();
+    set_qos(Qos::UserInteractive);
 }
 
 /// [`set_qos`] for a callback that runs on a thread this process didn't create (a native
@@ -176,7 +179,8 @@ impl Realtime {
 /// (`sched_prim.c`), and its quantum is capped at that budget (`thread_quantum_init`). The
 /// scheduler orders real-time threads by deadline (`wake time + constraint`), and a
 /// computation or constraint larger than needed makes the thread look like a bigger reservation to
-/// every other real-time thread on the host. Not undone by [`set_qos`]: the thread stays real-time
+/// every other real-time thread on the host. Like the latency tier it drops the thread's QoS class
+/// (see [`set_timer_latency_tier0`]); the thread is real-time without one. Not undone by [`set_qos`]: the thread stays real-time
 /// until it exits, or asks for `THREAD_STANDARD_POLICY`.
 pub fn set_realtime(policy: Realtime) -> Result<bool, RealtimeError> {
     #[cfg(target_os = "macos")]
@@ -254,6 +258,10 @@ fn timebase() -> (u32, u32) {
 /// every guest timer interrupt, the guest composer's vsync included (#1619). Tier 0's leeway is an
 /// eighth of the wait up to 1 ms. Measured on this host with 16.7 ms waits: tier 1 mean 2.2 ms
 /// late, max 4.2; tier 0 mean 0.9, max 1.0.
+///
+/// Call it **before** [`set_qos`]: a legacy `thread_policy_set` removes the thread's QoS class
+/// (`thread_policy.c:311-318`; [`qos`] then reads `None`, which macOS CI showed), so after it the
+/// thread runs unclassed. [`set_realtime`] does the same.
 pub fn set_timer_latency_tier0() {
     #[cfg(target_os = "macos")]
     {
@@ -389,6 +397,29 @@ mod tests {
         .expect("thread");
         assert_eq!(class, cfg!(target_os = "macos").then_some(Qos::UserInteractive));
         assert!(!once, "set_qos_once leaves a classed thread alone");
+    }
+
+    /// The order matters on macOS: a latency tier set after the class drops it (the kernel resets a
+    /// thread's QoS when a legacy policy is applied), set before it the class holds. Pinned from
+    /// what a macOS CI run read back; off macOS both read `None`.
+    #[test]
+    fn a_latency_tier_set_after_the_class_drops_it() {
+        let read = |tier_first: bool| {
+            std::thread::spawn(move || {
+                if tier_first {
+                    set_timer_latency_tier0();
+                    set_qos(Qos::UserInteractive);
+                } else {
+                    set_qos(Qos::UserInteractive);
+                    set_timer_latency_tier0();
+                }
+                qos()
+            })
+            .join()
+            .expect("thread")
+        };
+        assert_eq!(read(true), cfg!(target_os = "macos").then_some(Qos::UserInteractive));
+        assert_eq!(read(false), None);
     }
 
     #[test]
