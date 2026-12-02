@@ -29,6 +29,9 @@ pub struct Scan {
     pub running: Vec<(String, String)>,
     /// Why there's nothing to list.
     pub error: Option<String>,
+    /// When the scan began (`None` for one not taken): a finished stop yields to a scan that
+    /// began after it.
+    pub began: Option<std::time::Instant>,
 }
 
 impl Scan {
@@ -45,7 +48,7 @@ impl Scan {
 
 /// Scans every iOS device and AVD; resolves `selected` when it's an AVD.
 fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut scope::Scope, selected: Option<&str>) -> Scan {
-    let mut out = Scan { selected: selected.map(str::to_owned), ..Scan::default() };
+    let mut out = Scan { selected: selected.map(str::to_owned), began: Some(std::time::Instant::now()), ..Scan::default() };
     match ctx {
         Ok(ctx) => match device::list(ctx) {
             Ok(l) => out.devices.extend(l),

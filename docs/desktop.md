@@ -425,18 +425,27 @@ stage (each later environment, #1379-#1383, adds its own).
 **Quality and the budget.** Each level sheds work in `environment.wgsl`. `low` draws a plain
 sky gradient and the sun's lobe where it is bright, with no ground edge, no blur of the sky, no
 viewer silhouette, no lamps and no rain. `medium` adds the ground, the rough glass's blur of the
-sky, the viewer, lamps and drops on the glass; `high` makes the drops slide. The Fresnel term is
+sky, the viewer, lamps and drops on the glass; `high` makes the drops slide and adds the sun's
+scatter halo (#1480): dirt, the coating and the pane's micro-roughness send a small share of the sun
+into a wide tail that the Gaussian lobe can't draw, so on `high` the glare lifts the blacks around
+the glint, in daylight too (a test checks that medium and high differ in the
+`environment-medium` and `environment-glare` snapshots). The Fresnel term is
 Schlick's with the fifth power by multiplication, and the sun's lobe is skipped past 40 σ² (about
 e⁻²⁰ of it), at every level. The governor (`sim_core::environment::Governor`) steps down at once
 when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10% slack, since a
 display's refresh rounds a frame up) and up only after 300 calm frames, never right after a step
-down. It is fed the frame's render time (the CPU time to encode the scene), or the frame interval
-when that ran past the budget: the interval alone is never under the display's refresh, so on a
-60 Hz display it could not show the headroom a step up needs. The governor starts again at `high`
+down. It is fed what the frame cost to make (#1479): the slower of the CPU time to encode the scene and
+the scene pass's GPU time, which a pair of timestamp queries meters where the adapter has them
+(`scene/gputime.rs`; read back a frame or two late, nothing waits), else the frame interval when
+that ran past the budget: the interval alone is never under the display's refresh, so on a 60 Hz
+display it could not show the headroom a step up needs. A climb that has to be undone soon after
+doubles the calm the next climb waits for (300 frames, up to 2400), so a scene that doesn't fit a
+level retries it ever more rarely instead of every ~900 frames, and a climb that holds for 1200
+frames forgets the penalty. The governor starts again at `high`
 when the environment, its on/off state or the device changes. A pinned `render_quality` is never
 moved. A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
 are shown, while an environment is on in the 3D view, shows the frame time (average, p95, fps),
-the quality and the CPU time to encode the scene. The frame time is the gap between the scene's
+the quality, the CPU time to encode the scene and, where metered, the scene pass's GPU time. The frame time is the gap between the scene's
 draws, so it reads only while something animates (the hand's sway does); a still scene draws
 nothing. The sway redraws the scene from a timer without rebuilding the window's UI, and the
 HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
@@ -588,6 +597,21 @@ a poll never gets an empty log; a stream that prints nothing for 10 seconds is s
 asked for while no pane shows the log, and the API stops a device's `adb logcat` once nobody has
 read it for 30 seconds. The main window also reads while the Android Tools pane shows its last four
 lines of the log.
+
+**Reading it** (`desktop/src/logs.rs`, #1468; the line parsing and the find in
+`sim_core::logview`): both platforms' lines are in a monospaced font, so columns line up, one line to
+a row with no ellipsis. The pane scrolls both ways and follows the newest line; a line's time and
+level sit in a gutter that stays in view while the rest scrolls sideways. **Wrap** (off at first)
+wraps long lines to the pane instead. Each line is colored by its level (logcat's V, D, I, W, E, F;
+the unified log's Default, Info, Debug, Error and Fault), and the **find box** marks its matches
+and says how many lines match: plain text, or a regex with `.*`, and `Aa` for case. **+ Rule** keeps
+the find as a highlight rule in the next color; a press on a rule's chip removes it. Wrap, the
+options and the rules are kept per window in the settings file (`logs`, and `popout_logs` by
+device); the text in the find box is not. Only the rows in view and a little past them are built
+(Rune's `virtual_rows`), what is read from the log is worked out once per change of it, not per row
+or frame, and the log's 300-line window and its refresh are as they were. The headless scenes
+`logs-wrap-off`, `logs-wrap-on` and `logs-highlighted` (each with `-light`; `logs-highlighted-ios`)
+draw them.
 
 ### Network requests
 

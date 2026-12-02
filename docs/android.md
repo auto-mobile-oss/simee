@@ -847,9 +847,10 @@ stock). Every other method answers `UNIMPLEMENTED`. AutoMobile's `captureAudio` 
 - Limits, since anything on the host can connect before it authenticates: 8 connections at
   once (a ninth replaces the oldest connection that hasn't authenticated and is over 500 ms old;
   when all 8 have authenticated or are inside that grace, it is closed on accept. So a peer
-  without the token can't lock out one that has it, and a flood can't evict a client that
-  authenticates within the grace; while it holds every slot it can only refuse newcomers, each
-  slot for at most 500 ms, and a client retries); 5 s from connecting to the first authenticated call,
+  without the token can't lock out a client that has it, and a flood can't evict a client that is
+  already connected and authenticates within the grace. It does not help a client that connects
+  during a sustained reconnect flood: every slot is then a flooder inside its grace and the
+  newcomer is refused at accept, usually every time, until the flood stops); 5 s from connecting to the first authenticated call,
   preface included, or the connection closes; a frame begun must arrive whole within 5 s and a
   write must complete within 5 s (a peer that stops reading is dropped); an authenticated
   connection with no call open closes after 60 s. Per connection: 4 calls at once (announced

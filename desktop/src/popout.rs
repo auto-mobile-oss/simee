@@ -173,6 +173,8 @@ pub struct Hub {
     /// The devices whose ring the settings keep, as the main window last mirrored them, so a
     /// pop-out follows a change made anywhere.
     pub(crate) kept: std::collections::BTreeSet<String>,
+    /// Pop-outs' Logs panes' wrap, find options and rules as they changed, by device.
+    log_prefs: Vec<(String, crate::logs::LogPrefs)>,
     /// Wakes the main window for what's returned.
     main_waker: Option<Waker>,
     /// Pop-outs opened so far, for unique window keys.
@@ -601,6 +603,8 @@ pub struct Window {
     /// it shows.
     pub frame_rate: bool,
     frame_rate_synced: Option<bool>,
+    /// Its Logs pane's prefs as the hub last heard them.
+    logs_synced: Option<crate::logs::LogPrefs>,
     pub hud: crate::hud::Hud,
     /// Its key among the windows ([`windows::popout_key`]): its tree's in the settings (#1459).
     pub key: String,
@@ -627,6 +631,16 @@ pub struct Window {
     /// Its app, to check or uncheck View > Frame Rate (macOS's menu bar).
     #[cfg(target_os = "macos")]
     app: Option<rune::AppHandle<Window>>,
+}
+
+impl crate::logs::LogHost for Window {
+    fn log_data(&self) -> &crate::debug::Debug {
+        &self.debug
+    }
+
+    fn log_edit(&mut self) -> &mut crate::logs::LogView {
+        &mut self.debug.log_view
+    }
 }
 
 impl crate::debug::Queue for Window {
@@ -689,6 +703,15 @@ impl crate::requests::Streams for Window {
 }
 
 impl Window {
+    /// The Logs pane's prefs when they changed since the hub last heard them.
+    fn logs_unsynced(&mut self) -> Option<crate::logs::LogPrefs> {
+        let now = &self.debug.log_view.prefs;
+        (self.logs_synced.as_ref() != Some(now)).then(|| {
+            self.logs_synced = Some(now.clone());
+            now.clone()
+        })
+    }
+
     pub fn udid(&self) -> Option<&str> {
         self.device.as_ref().map(|d| d.info.udid.as_str())
     }
@@ -1149,12 +1172,18 @@ fn open_window(
         key: key.clone(),
         devices: s.devices.clone(),
         keep_ring: first.as_deref().is_some_and(|u| crate::record::keeping(s, u)),
+        logs_synced: first.as_ref().map(|u| s.prefs.current.popout_logs.get(u).cloned().unwrap_or_default()),
         ..Window::default()
     };
     w.split.tree = tree;
     w.split.side = side;
     w.split.listed = !s.devices.is_empty();
     w.had_device = !w.split.tree.devices().is_empty();
+    // Its Logs pane, as it was the last time this device was out (#1468).
+    if let Some(u) = &first {
+        w.debug.log_view.prefs = s.prefs.current.popout_logs.get(u).cloned().unwrap_or_default();
+        w.debug.log_view.loaded = true;
+    }
     if let Some(d) = &device {
         w.debug.aim(&d.info.udid, d.info.platform == sim_core::platform::Platform::Android);
         // Storage's "Reveal in Finder" opens the iOS device's data folder.
@@ -1424,6 +1453,16 @@ fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         _ => crate::hud::Source::Nothing,
     };
     let mut changed = w.hud.poll(on, t, source, tx);
+    // Its Logs pane's wrap and rules go to the settings by device, as its sidebar does (#1468).
+    if let Some(udid) = w.udid().map(str::to_owned)
+        && let Some(prefs) = w.logs_unsynced()
+    {
+        let mut hub = w.hub.borrow_mut();
+        hub.log_prefs.push((udid, prefs));
+        if let Some(wake) = &hub.main_waker {
+            wake();
+        }
+    }
     if w.frame_rate_synced != Some(w.frame_rate)
         && let Some(udid) = w.udid().map(str::to_owned)
     {
@@ -1498,6 +1537,9 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     for (udid, panel) in std::mem::take(&mut s.popouts.hub.borrow_mut().panels) {
         s.prefs.current.popout_panes.insert(udid, panel);
     }
+    for (udid, prefs) in std::mem::take(&mut s.popouts.hub.borrow_mut().log_prefs) {
+        s.prefs.current.popout_logs.insert(udid, prefs);
+    }
     for (udid, on) in std::mem::take(&mut s.popouts.hub.borrow_mut().frame_rates) {
         s.prefs.current.popout_frame_rate.insert(udid, on);
     }
@@ -1506,12 +1548,16 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     changed |= poll_windows(s, t, tx);
     // A device out in its own window that stopped (here or elsewhere): its window lets go of it.
+    // One whose shutdown from here is still under way keeps its connection until the stop is done
+    // (a refused one keeps running): its stream ends with the emulator anyway, and the window lets
+    // go in the frame the stop finishes, not on a later scan (#1462).
     {
         let mut hub = s.popouts.hub.borrow_mut();
+        let in_flight = |udid: &str| s.stopping.shown(udid) == Some(DeviceState::ShuttingDown);
         let stopped: Vec<String> = hub
             .open
             .iter()
-            .flat_map(|o| o.devices.iter().filter(|u| !o.stopped.contains(u)).cloned().collect::<Vec<_>>())
+            .flat_map(|o| o.devices.iter().filter(|u| !o.stopped.contains(u) && !in_flight(u)).cloned().collect::<Vec<_>>())
             .filter(|u| s.devices.iter().any(|d| d.udid == *u && d.state != DeviceState::Booted))
             .collect();
         stopped.iter().for_each(|udid| hub.stop(udid));
@@ -2432,7 +2478,7 @@ fn sidebar(w: &Window, tabs_w: Option<f32>, t: Theme) -> El {
         .fill(crate::panes::pane_fill(t))
         .child(el().key("popout-sidebar-line").w(1.0).h_full().fill(t.separator).pin(Some(0.0), Some(0.0), None, Some(0.0)))
         .child(crate::sidebar::tab_bar::<Window>(&PaneId::ALL, pane, tabs_w, w.menu, t))
-        .child(body_area(body, pane == PaneId::Network))
+        .child(body_area(body, pane.scrolls_itself()))
 }
 
 /// Why a pop-out's pane has nothing to show for its device, if it hasn't.
@@ -2449,15 +2495,17 @@ pub fn logs_body(w: &Window, t: Theme) -> El {
         return no_device(PaneId::Logs, &why, t);
     }
     if w.device.as_ref().is_some_and(|d| d.info.platform == sim_core::platform::Platform::Android) {
-        return col().w_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::view::android_log(
-            &w.debug.logs,
+        return col().w_full().h_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::logs::pane::<Window>(
+            &w.debug,
             "pane-log",
             None,
+            crate::view::EMPTY_LOG,
             t,
         ));
     }
     col()
         .w_full()
+        .h_full()
         .gap(6.0)
         .child(header(PaneId::Logs, crate::debug::view_trailing::<Window>(&w.debug, t), t))
         .child(crate::debug::logs_view::<Window>(&w.debug, t))
@@ -3573,6 +3621,31 @@ mod tests {
         assert_eq!(on_shape((600.0, 848.0), shape), (MIN_W, 848.0));
         assert_eq!(on_shape((MIN_W, 848.0), shape), (MIN_W, 848.0));
         assert_eq!(on_shape((600.0, 500.0), None), (600.0, 500.0));
+    }
+
+    /// #1468: a pop-out's Logs pane has its own wrap and rules, remembered by device through the
+    /// main window; the main window's are its own.
+    #[test]
+    fn a_pop_outs_logs_pane_keeps_its_own_wrap_and_rules() {
+        let mut main = main_window(two_running);
+        main.update(|s, _| {
+            s.prefs.current.popout_logs.insert("A1".into(), crate::logs::LogPrefs { wrap: true, ..Default::default() });
+        });
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_window(&mut main, "A1");
+        assert!(win.state.debug.log_view.prefs.wrap, "opens as it was left");
+        assert!(!main.state.debug.log_view.prefs.wrap, "the main window's is its own");
+        win.update(|w, _| {
+            w.debug.log_view.prefs.wrap = false;
+            w.debug.log_view.find = rune::TextEdit::new("boom");
+            w.debug.log_view.add_rule();
+        });
+        for _ in 0..8 {
+            win.frame(1.0 / 60.0);
+        }
+        settle(&mut main);
+        let saved = main.state.prefs.current.popout_logs.get("A1").expect("saved by device");
+        assert!(!saved.wrap && saved.rules.len() == 1 && saved.rules[0].pattern == "boom", "{saved:?}");
     }
 
     /// #667: a pop-out has its own framerate HUD, toggled with ⌘⌥F, over its stage's corner,

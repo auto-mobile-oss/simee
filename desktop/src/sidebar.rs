@@ -63,6 +63,11 @@ pub enum PaneId {
 }
 
 impl PaneId {
+    /// Whether the pane scrolls its own content, so its frame doesn't ([`body_area`]).
+    pub fn scrolls_itself(self) -> bool {
+        matches!(self, PaneId::Network | PaneId::Logs)
+    }
+
     /// Every pane, in the tab bar's order.
     pub const ALL: [PaneId; 11] = [
         PaneId::Tools,
@@ -590,7 +595,8 @@ pub fn tab_menu<S: Host>(offered: &[PaneId], selected: PaneId, width: Option<f32
 }
 
 /// A pane body's frame: it fills the sidebar under the tab bar and scrolls, unless it scrolls
-/// its own content (`scrolls_itself`: the Network table, both ways under its search).
+/// its own content (`scrolls_itself`: the Network table, both ways under its search, and the
+/// Logs pane's rows under its find box).
 pub fn body_area(body: El, scrolls_itself: bool) -> El {
     let area = col().key("sidebar-body").w_full().child(body).shrink().grow(1.0).min_h(0.0);
     if scrolls_itself { area } else { area.scroll(ScrollSpec { stick_bottom: false }) }
@@ -609,7 +615,7 @@ pub fn panel(s: &State, t: Theme, bar_w: Option<f32>) -> El {
         .gap(10.0)
         .fill(crate::panes::pane_fill(t))
         .child(tab_bar::<State>(&crate::placement::offered(s), pane, bar_w, s.sidebar.menu, t))
-        .child(body_area((pane.pane().body)(s, t), pane == PaneId::Network))
+        .child(body_area((pane.pane().body)(s, t), pane.scrolls_itself()))
 }
 
 // ----- pane bodies ------------------------------------------------------------------------------
@@ -697,15 +703,17 @@ fn logs_body(s: &State, t: Theme) -> El {
         return no_device(PaneId::Logs, &why, t);
     }
     if android(s) {
-        return col().w_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::view::android_log(
-            &s.debug.logs,
+        return col().w_full().h_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::logs::pane::<State>(
+            &s.debug,
             "pane-log",
             None,
+            crate::view::EMPTY_LOG,
             t,
         ));
     }
     col()
         .w_full()
+        .h_full()
         .gap(6.0)
         .child(header(PaneId::Logs, reload::<State>(&s.debug, t), t))
         .child(crate::debug::logs_view::<State>(&s.debug, t))

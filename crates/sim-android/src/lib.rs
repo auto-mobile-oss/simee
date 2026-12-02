@@ -150,6 +150,21 @@ fn stop_child(child: &mut std::process::Child, grace: Duration, console: Option<
     child.wait().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Waits for an emulator this process started and booted, on a thread of its own, so it is reaped
+/// the moment it exits (#1462). Unreaped, it stays a zombie of a long-lived caller (the desktop,
+/// `simee serve`), which signal 0 still finds: a shutdown waited out its whole 15 s for a process
+/// that had exited at once, then said it was still running.
+fn reap_when_done(mut child: std::process::Child) {
+    let spawned = std::thread::Builder::new().name("simee-emu-reaper".into()).spawn(move || {
+        let _ = child.wait();
+    });
+    // No thread: the child is dropped unreaped, as before.
+    drop(spawned);
+}
+
+/// How often a shutdown checks whether the emulator has gone.
+const SHUTDOWN_POLL: Duration = Duration::from_millis(25);
+
 /// Sends Ctrl+Break to the process group `pid` roots; whether it was sent. Only Windows has one.
 fn ctrl_break(pid: u32) -> bool {
     #[cfg(windows)]
@@ -1459,6 +1474,9 @@ impl Device {
                 if let Some(r) = find()
                     && booted(&r, adb.as_deref())
                 {
+                    if let Some(c) = child.take() {
+                        reap_when_done(c);
+                    }
                     return Ok(());
                 }
             }
@@ -1507,7 +1525,7 @@ impl Device {
         }
         let deadline = Instant::now() + Duration::from_secs(15);
         while r.alive() && Instant::now() < deadline {
-            sleep(Duration::from_millis(200));
+            sleep(SHUTDOWN_POLL);
         }
         if r.alive() { Err(format!("{} is still running after `kill`", self.info.name)) } else { Ok(()) }
     }
@@ -3982,6 +4000,33 @@ esac
         assert!(err.starts_with("emu exited") && err.contains("no hypervisor"), "{err}");
         assert!(t.elapsed() < Duration::from_secs(5), "not the 60 s timeout");
         assert_eq!(adb_runs(&runs), 0);
+    }
+
+    /// An emulator this process booted is reaped once it exits (#1462): a zombie of a long-lived
+    /// caller answers signal 0, and a shutdown waited out its whole limit for it.
+    #[test]
+    fn a_booted_emulator_is_reaped_when_it_exits() {
+        let f = fixture("reaped");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        fake_adb(&f);
+        let d = f.android.device("phone").expect("stopped");
+        let _fake = fake_emulator(&f.android, "phone");
+        let pid_file = f.root.join("phone.pid");
+        let script = format!("echo $$ > {}; echo 'emu: boot completed in 0.1s'; sleep 0.3", pid_file.display());
+        d.boot_with(&f.android, Duration::from_secs(30), sh(&script)).expect("boots");
+        let pid: i32 = std::fs::read_to_string(&pid_file).expect("pid").trim().parse().expect("pid");
+        let start = Instant::now();
+        let gone = loop {
+            let alive = Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().expect("kill -0");
+            if !alive.success() {
+                break true;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                break false;
+            }
+            sleep(Duration::from_millis(25));
+        };
+        assert!(gone, "pid {pid} exited but was never reaped");
     }
 
     #[test]

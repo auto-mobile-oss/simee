@@ -398,7 +398,7 @@ impl Job {
 #[derive(Debug)]
 enum Outcome {
     Sample(Result<Reading, String>),
-    /// A quick action's status line, whether it worked, and the device it shut down.
+    /// A quick action's status line, whether it worked, and the device it shut down (or tried to).
     Done(String, bool, Option<String>),
 }
 
@@ -422,8 +422,8 @@ fn run(call: Call, session: &mut Session, job: &Job) -> Outcome {
         }
         Job::Shutdown { name, device, .. } => match answers.next() {
             Some(Ok(_)) => Outcome::Done(format!("{name}: shut down"), true, Some(device.clone())),
-            Some(Err(e)) => Outcome::Done(format!("shut down {name}: {e}"), false, None),
-            None => Outcome::Done(format!("shut down {name}: no answer"), false, None),
+            Some(Err(e)) => Outcome::Done(format!("shut down {name}: {e}"), false, Some(device.clone())),
+            None => Outcome::Done(format!("shut down {name}: no answer"), false, Some(device.clone())),
         },
         Job::StopStream { name, .. } => match answers.next() {
             Some(Ok(_)) => Outcome::Done(format!("{name}: stream stopped"), true, None),
@@ -468,6 +468,8 @@ pub struct Tick {
     pub rescan: bool,
     /// Devices the API shut down.
     pub stopped: Vec<String>,
+    /// Devices whose shutdown failed: the next scan says what they are.
+    pub refused: Vec<String>,
     /// Seconds until the next sample is due.
     pub wake: Option<f64>,
 }
@@ -657,9 +659,9 @@ impl Resources {
                     tick.changed |= self.error.as_ref() != Some(&e);
                     self.error = Some(e);
                 }
-                Outcome::Done(line, ok, stopped) => {
+                Outcome::Done(line, ok, device) => {
                     tick.status.push(line);
-                    tick.stopped.extend(stopped);
+                    if ok { &mut tick.stopped } else { &mut tick.refused }.extend(device);
                     tick.rescan |= ok;
                     self.pacer.hurry();
                 }
@@ -704,9 +706,14 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if let Some(line) = tick.status.into_iter().last() {
         s.status = Some(line);
     }
-    // A device that's out in its own window lets go of its connection once its shutdown worked.
+    // A device that's out in its own window lets go of its connection once its shutdown worked;
+    // every view shows it down at once (#1462).
     for udid in &tick.stopped {
         s.popouts.hub.borrow_mut().stop(udid);
+        s.stop_finished(udid, true);
+    }
+    for udid in &tick.refused {
+        s.stop_finished(udid, false);
     }
     if tick.rescan {
         s.rescan();
@@ -1010,6 +1017,7 @@ pub fn shut_down(s: &mut State, udid: &str, platform: &str, name: &str) {
         s.actions.push(Action::Shutdown);
     } else {
         s.resources.queued.push(Job::Shutdown { device: udid.to_owned(), platform: platform.to_owned(), name: name.to_owned() });
+        s.stop_started(udid);
     }
 }
 

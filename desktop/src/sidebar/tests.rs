@@ -146,7 +146,7 @@ fn every_pane_builds_on_both_platforms() {
         match (pane, android) {
             (PaneId::Tools, false) => &["ios-tools", "tools-pane", "overlay-blended-layers"],
             (PaneId::Tools, true) => &["android-tools-pane", "tools-pane", "log-0"],
-            (PaneId::Logs, false) => &["log-0", "logs-2m"],
+            (PaneId::Logs, false) => &["pane-log-0", "logs-2m"],
             (PaneId::Logs, true) => &["pane-log-0"],
             (PaneId::Network, _) => &["panel-network", "net-lte", "net-traffic", "requests-table", "request-detail"],
             (PaneId::Storage, _) => &["panel-storage", "container-0"],
