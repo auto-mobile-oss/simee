@@ -26,6 +26,14 @@ use crate::METHODS;
 /// Shared types, by name.
 const DEFS: &[(&str, &str)] = &[
     (
+        "storage_item",
+        r#"{platform: "android"|"ios"|null, kind: "device"|"image"|"runtime"|"snapshot"|"recording"|"cache"|null, source: string, id: string,
+            name: string, path?: string, bytes?: number, last_used_unix?: number, last_used_from?: "inventory"|"mtime", in_use: boolean|null,
+            in_use_by?: [string], depends_on?: string, depends_on_installed?: boolean, used_by?: [string], linked?: [string], kept: boolean,
+            created_by?: string, broken?: string, home?: string, reclaimable?: boolean, protected?: string,
+            action?: "delete"|"remove_stub"|"recording_delete"|"tooling_cleanup"}"#,
+    ),
+    (
         "apple_inventory",
         r#"{platform: "ios", developer_dir?: object, xcode_select?: string|null,
             helpers?: [{name: string, path: string|null, version: string|null, for: string, found: boolean}],
@@ -189,7 +197,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             items: [{kind: "system_image"|"renderer"|"ffmpeg"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
                 in_use: boolean|null, in_use_by: [string], installed_by?: "simee"|"sdkmanager", managed: boolean, note?: string,
-                home?: string, image?: string|null, found?: boolean, usable?: boolean, origin?: "env"|"path", encoders?: {"libvpx-vp9": boolean, audio: string|null}, loaded?: boolean, image_installed?: boolean, empty?: boolean,
+                home?: string, image?: string|null, found?: boolean, usable?: boolean, origin?: "env"|"path", encoders?: {"libvpx-vp9": boolean, audio: string|null}, loaded?: boolean, image_installed?: boolean|null, empty?: boolean,
                 entries?: number, partial?: [string], staged?: [string]}],
             totals: {*: {count: number, bytes?: number}}, bytes?: number, note?: string, apple?: object}"#,
     ),
@@ -205,6 +213,21 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "tooling_rollback",
         r#"{platform: "android", method: string, done: number, needs_confirmation: boolean, results: [object], note?: string, policy_note?: string, note_emulator?: string}"#,
     ),
+    (
+        "storage",
+        r#"{items: [@storage_item], totals: {*: {count: number, bytes: number, reclaimable_bytes: number}}, bytes: number, reclaimable_bytes: number,
+            suggestions: [{title: string, rule: object, count: number, bytes: number}], note: string, notes: [string], now_unix: number}"#,
+    ),
+    (
+        "reclaim",
+        r#"{dry_run: boolean, rule: object, plan_token: string, selected: [@storage_item],
+            kept: [{id: string, name: string, kind: string|null, platform: string|null, bytes: number|null, why: string}],
+            count: number, reclaimable_bytes: number, note: string, notes: [string], unknown?: [string], next?: string,
+            status?: "replanned", executed?: boolean, needs_confirmation?: boolean, done?: number, freed_bytes?: number,
+            results?: [{id: string, kind: string|null, platform: string|null, action: "delete"|"remove_stub"|"recording_delete"|"tooling_cleanup",
+                status: string, reason?: string, freed_bytes?: number}]}"#,
+    ),
+    ("storage_mark", r#"{changed: boolean, marks: {*: {kept?: boolean, created_by?: string}}, path: string}"#),
     (
         "tooling_cleanup",
         r#"{platform: "android", method: string, dry_run: boolean, executed?: boolean, status?: "replanned", plan_token: string,
@@ -621,7 +644,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "environment",
         r#"{device: string, environment: string, on: boolean, settings: object, environments: [{name: string, label: string, summary: string}],
             summary?: string, sun_elevation_deg?: number, sun_lux?: number, screen_nits?: number, contrast_ratio?: number,
-            surround_ratio?: number}"#,
+            shade_contrast_ratio?: number, sunfleck_contrast_ratio?: number, surround_ratio?: number}"#,
     ),
     (
         "device_finish",

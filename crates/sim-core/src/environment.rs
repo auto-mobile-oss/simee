@@ -206,6 +206,8 @@ pub enum MotionKind {
     Hand,
     /// Held leaned back at the reading angle and steady: the pose is the setting's, nothing animates.
     Held,
+    /// Read while walking (#1381): the hand's sway with each step's bob and the stride's roll.
+    Walk,
 }
 
 /// Every environment the system knows. The starter is `daylight`; #1379-#1383 add the others
@@ -230,6 +232,16 @@ pub const PRESETS: &[Preset] = &[
         coating: Coating::Glossy,
         lamps: &[],
         motion: MotionKind::Held,
+    },
+    Preset {
+        name: "forest",
+        label: "Forest hike",
+        summary: "A trail under a leaf canopy: green light, the sun through gaps in the leaves as bright patches drifting over the screen, and a walking hand's sway.",
+        time_of_day: 13.0,
+        weather: Weather::Clear,
+        coating: Coating::Glossy,
+        lamps: &[],
+        motion: MotionKind::Walk,
     },
     city::PRESET,
 ];
@@ -356,6 +368,9 @@ impl Settings {
             r.motion.rest.roll = roll;
         }
         r.quality = self.quality;
+        if let Some(c) = canopy(p.name) {
+            r.under(c);
+        }
         if r.name == city::NAME {
             city::apply(&mut r, self);
         }
@@ -405,6 +420,8 @@ pub struct Resolved {
     pub cloud_cover: f32,
     /// Polarized sunglasses between the viewer and the glass.
     pub polarized: bool,
+    /// Leaves overhead (#1381): the sky is mostly them, and the sun lands only in their gaps.
+    pub canopy: Option<Canopy>,
     /// The night city's lights (#1380), for that environment.
     pub city: Option<city::City>,
 }
@@ -521,6 +538,7 @@ impl Resolved {
             quality: None,
             cloud_cover: 0.0,
             polarized: false,
+            canopy: None,
             city: None,
         }
     }
@@ -561,6 +579,13 @@ impl Resolved {
     /// `pose`, cd/m² (luminance): the sky and ground and the sun's lobe, times the Fresnel
     /// reflectance, with the viewer's body hiding what is behind them (as the shader does).
     pub fn reflected_nits(&self, pose: Pose) -> f32 {
+        let (sky, sun) = self.reflected_split(pose);
+        sky + sun
+    }
+
+    /// [`Resolved::reflected_nits`] as (what the sky, ground and leaves give, what the sun's lobe
+    /// gives): under a canopy the sun's part is there only in a sunfleck.
+    fn reflected_split(&self, pose: Pose) -> (f32, f32) {
         let m = pose.matrix();
         // The glass's normal in the world: the pose applied to +z, a row-major matrix's third column.
         let n = [m[0][2], m[1][2], m[2][2]];
@@ -583,7 +608,8 @@ impl Resolved {
             })
             .sum();
         let seen = 1.0 - VIEWER_BLOCK * smoothstep(0.86, 0.95, dot(d, normalize([0.0, -0.25, 1.0])));
-        fres * (sky + sun + lamps) * seen * self.glare_scale()
+        let k = fres * seen * self.glare_scale();
+        (k * (sky + lamps), k * sun)
     }
 
     /// The sky overhead blending to the horizon's, the ground below, and a rough glass's blur of
@@ -639,7 +665,7 @@ impl Resolved {
             self.sun_elevation,
             self.sun_lux,
             self.coating.as_str()
-        )
+        ) + &self.canopy.map_or(String::new(), |c| format!(", {:.0}% leaf cover", c.cover * 100.0))
     }
 }
 
@@ -679,6 +705,104 @@ pub fn sun_glare_nits(sun_lux: f32, fresnel: f32, angle: f32, roughness: f32) ->
 /// The ratio of the white to the black the eye sees once `reflected` cd/m² lie over both.
 pub fn contrast_ratio(white: f32, black: f32, reflected: f32) -> f32 {
     (white + reflected) / (black + reflected)
+}
+
+// Forest (#1381): a canopy over a trail. Under leaves the sky the glass mirrors is mostly them, lit
+// green from above, and the sun reaches the device only through gaps: each gap is a pinhole that
+// projects an image of the sun's disk, about the gap's height / 108 across (the disk is 0.53°;
+// Smith et al. 1989, "Penumbral effects on sunlight penetration in plant communities"), so a canopy
+// 12 m up throws sunflecks about 11 cm across, the size of a phone. Where one lands the sun both
+// glints in the glass and lights the screen's surface, whose diffuse reflection (ρE/π, ρ about 1%
+// for a phone's front stack) lifts the blacks as a bright patch; the shader draws the gaps as an
+// animated projected pattern that the walk and the wind move across the screen.
+
+/// A phone's front stack's diffuse reflectance (specular excluded): what of the light landing on
+/// the screen comes back as a veil, ρE/π cd/m² under E lux.
+pub const SCREEN_DIFFUSE: f32 = 0.01;
+/// Steps a second at a hiker's walking cadence (about 110 a minute).
+pub const STEP_HZ: f32 = 1.8;
+/// The sun's disk's angular diameter, radians: a pinhole's sunfleck is its height times this.
+pub const SUN_DIAMETER: f32 = 0.0093;
+
+/// Leaves over the device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Canopy {
+    /// The share of the sky the leaves hide, 0..1: the rest are gaps, and the share of the screen in a sunfleck.
+    pub cover: f32,
+    /// How high the leaves are over the device, meters: sets a sunfleck's size.
+    pub height_m: f32,
+    /// The color of light through and off sunlit leaves (linear, brightest channel 1).
+    pub leaf: [f32; 3],
+    /// What the leaves under a clear sun shine with, as a share of the sun's illuminance on the
+    /// ground over π: the leaves' transmittance and reflectance, averaged with their shaded ones.
+    pub glow: f32,
+    /// How fast the flecks drift with the wind, m/s.
+    pub wind: f32,
+    /// The walk's pace, m/s: the canopy's pattern sweeps down the screen at it.
+    pub walk: f32,
+}
+
+/// A temperate broadleaf canopy over a trail at a hiking pace: 12% of the sky open (a closed
+/// canopy's sky view, as hemispherical photographs measure it, is 5-20%) and about 4 km/h.
+pub const FOREST_CANOPY: Canopy = Canopy { cover: 0.88, height_m: 12.0, leaf: [0.42, 1.0, 0.30], glow: 0.015, wind: 0.08, walk: 1.1 };
+
+/// The canopy an environment walks under, if any.
+pub fn canopy(name: &str) -> Option<Canopy> {
+    name.eq_ignore_ascii_case("forest").then_some(FOREST_CANOPY)
+}
+
+impl Canopy {
+    /// A sunfleck's diameter on the screen, meters.
+    pub fn fleck_m(&self) -> f32 {
+        self.height_m * SUN_DIAMETER
+    }
+}
+
+impl Resolved {
+    /// Puts `c` overhead: the sky becomes mostly leaves, lit by the sun from above, the horizon
+    /// the trunks and understory in their shade, the ground a dim forest floor (its sunflecks
+    /// averaged in). The sun's own light is kept: it is what lands in a gap.
+    pub fn under(&mut self, c: Canopy) {
+        let gap = 1.0 - c.cover;
+        let on_ground = self.sun_lux * self.sun_elevation.max(0.0).to_radians().sin();
+        let leaves = c.glow * on_ground / std::f32::consts::PI + 0.08 * luma(self.zenith);
+        let shade = 0.3 * leaves + gap * luma(self.horizon) * 0.3;
+        let floor = 0.12 * (gap * on_ground + std::f32::consts::PI * leaves) / std::f32::consts::PI;
+        let trunk = [0.55, 0.8, 0.4];
+        for i in 0..3 {
+            self.zenith[i] = c.cover * leaves * c.leaf[i] + gap * self.zenith[i];
+            self.horizon[i] = shade * trunk[i];
+            self.ground[i] = floor * [0.6, 0.75, 0.45][i];
+        }
+        self.canopy = Some(c);
+    }
+
+    /// The light a sunfleck adds to the screen's surface at `pose`, cd/m²: the sun's illuminance
+    /// on the glass, ρE/π. Zero without a canopy (elsewhere the sun is everywhere or nowhere).
+    pub fn fleck_nits(&self, pose: Pose) -> f32 {
+        if self.canopy.is_none() {
+            return 0.0;
+        }
+        let m = pose.matrix();
+        let n = [m[0][2], m[1][2], m[2][2]];
+        let lit = self.sun_lux * dot(n, self.sun_dir).max(0.0);
+        SCREEN_DIFFUSE * lit / std::f32::consts::PI * self.glare_scale()
+    }
+
+    /// The screen's contrast ratio in shade and in a sunfleck at `pose`: in shade the glass
+    /// mirrors the leaves and the screen's surface takes their light; in a fleck the sun's glint
+    /// and its diffuse veil join them. `None` without a canopy.
+    pub fn dapple_contrast(&self, pose: Pose) -> Option<(f32, f32)> {
+        self.canopy?;
+        let (sky, sun) = self.reflected_split(pose);
+        // The shade's own veil: the leaves and the sky through the gaps, ρ·πL/π.
+        let ambient = SCREEN_DIFFUSE * luma(self.zenith) * self.glare_scale();
+        let white = self.screen_nits * self.screen_scale(pose.roll);
+        let black = white / NATIVE_CONTRAST;
+        let shade = contrast_ratio(white, black, sky + ambient);
+        let fleck = contrast_ratio(white, black, sky + ambient + sun + self.fleck_nits(pose));
+        Some((shade, fleck))
+    }
 }
 
 /// A device's pose: small rotations about its axes, degrees.
@@ -781,6 +905,18 @@ impl PoseMotion {
                     s(Axis::Roll, 1.2, 0.41, 2.1),
                     s(Axis::Pitch, 0.4, 1.7, 0.7),
                     s(Axis::Yaw, 0.3, 2.3, 4.0),
+                ],
+            },
+            // Walking at a hiker's cadence: each step (STEP_HZ) bobs the screen's top, each stride
+            // (two steps) rolls and turns it, over the hand's own slower drift.
+            MotionKind::Walk => PoseMotion {
+                rest: Pose { pitch: HELD_PITCH, ..Pose::default() },
+                sways: vec![
+                    s(Axis::Pitch, 2.0, 0.27, 0.0),
+                    s(Axis::Yaw, 1.8, 0.19, 1.3),
+                    s(Axis::Pitch, 1.1, STEP_HZ, 0.4),
+                    s(Axis::Roll, 1.6, STEP_HZ / 2.0, 2.1),
+                    s(Axis::Yaw, 0.9, STEP_HZ / 2.0, 0.9),
                 ],
             },
         }
@@ -1354,5 +1490,62 @@ mod tests {
         assert!(n[1] > 0.3, "{n:?}");
         let d = reflect([0.0, 0.0, 1.0], n);
         near(d[1].asin().to_degrees(), 40.0, 1e-3);
+    }
+
+    fn forest(f: impl FnOnce(&mut Settings)) -> Resolved {
+        let mut s = Settings { name: "forest".into(), ..Settings::default() };
+        f(&mut s);
+        s.resolve().expect("ok").expect("on")
+    }
+
+    #[test]
+    fn a_forest_is_green_dim_light_under_leaves_with_the_sun_kept_for_the_gaps() {
+        let r = forest(|_| {});
+        let open = Settings { name: "daylight".into(), time_of_day: Some(13.0), ..Settings::default() }.resolve().expect("ok").expect("on");
+        assert_eq!((r.name, r.canopy), ("forest", Some(FOREST_CANOPY)));
+        assert_eq!(r.sun_lux, open.sun_lux, "a gap lets the whole sun through");
+        assert!(r.zenith[1] > r.zenith[0] && r.zenith[1] > r.zenith[2], "the leaves are green: {:?}", r.zenith);
+        assert!(luma(r.zenith) < 0.5 * luma(open.zenith), "and darker than the open sky: {:?} vs {:?}", r.zenith, open.zenith);
+        assert!(luma(r.horizon) < luma(r.zenith) && luma(r.ground) < luma(open.ground));
+        assert!(r.describe().contains("88% leaf cover"), "{}", r.describe());
+        assert_eq!(open.canopy, None);
+        assert_eq!(canopy("Forest"), Some(FOREST_CANOPY));
+        // A sunfleck is a pinhole image of the sun: about a phone across, 12 m under the leaves.
+        let d = FOREST_CANOPY.fleck_m();
+        assert!((0.08..0.15).contains(&d), "{d}");
+    }
+
+    #[test]
+    fn walking_bobs_with_each_step_and_never_strays_far() {
+        let walk = PoseMotion::of(MotionKind::Walk);
+        assert!(walk.moves() && walk.rest.pitch == HELD_PITCH);
+        assert!(walk.sways.iter().any(|w| w.axis == Axis::Pitch && w.hz == STEP_HZ), "a bob per step");
+        assert!(walk.sways.iter().any(|w| w.axis == Axis::Roll && w.hz == STEP_HZ / 2.0), "a roll per stride");
+        for t in 0..600 {
+            let p = walk.pose(t as f32 * 0.05);
+            assert!((p.pitch - HELD_PITCH).abs() < 3.2 && p.yaw.abs() < 2.8 && p.roll.abs() < 1.7, "{p:?}");
+        }
+        assert!(forest(|_| {}).motion.moves());
+    }
+
+    #[test]
+    fn a_sunfleck_washes_the_screen_out_where_the_shade_keeps_it() {
+        let r = forest(|_| {});
+        let pose = r.motion.rest;
+        let (shade, fleck) = r.dapple_contrast(pose).expect("a canopy");
+        assert!(shade > 3.0 * fleck, "shade {shade}, fleck {fleck}");
+        assert!(shade >= 4.5, "the shade reads: {shade}");
+        assert!(fleck < 4.5, "a fleck at the default brightness doesn't: {fleck}");
+        // ρE/π: the sun at 1% on a glass turned toward it is a few hundred nits.
+        let veil = r.fleck_nits(pose);
+        assert!((100.0..1000.0).contains(&veil), "{veil}");
+        // A brighter screen, cloud or polarized lenses win some of it back; no canopy, no flecks.
+        assert!(forest(|s| s.brightness = Some(1.0)).dapple_contrast(pose).expect("canopy").1 > fleck);
+        assert!(forest(|s| s.cloud_cover = Some(1.0)).dapple_contrast(pose).expect("canopy").1 > 2.0 * fleck);
+        assert!(forest(|s| s.polarized = Some(true)).fleck_nits(pose) < veil);
+        let open = sunlight(|_| {});
+        assert_eq!((open.dapple_contrast(pose), open.fleck_nits(pose)), (None, 0.0));
+        // At night there is no sun to let through.
+        assert_eq!(forest(|s| s.time_of_day = Some(0.5)).fleck_nits(pose), 0.0);
     }
 }

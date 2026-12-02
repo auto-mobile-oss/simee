@@ -1184,6 +1184,8 @@ pub(crate) mod fake {
             if !already {
                 self.serving.push(phone.id.clone());
                 self.wear_calls.push(format!("debug-boot {}", phone.id));
+                // The reboots take the phone's adb forwards down, as a real emulator's exit does.
+                self.forwards.retain(|(d, ..)| *d != phone.id);
             }
             self.wear_calls.push(format!("play-prepare {}", phone.id));
             Ok(sim_android::wear_debug::PlayPrepared { already, rebooted: !already, ..Default::default() })

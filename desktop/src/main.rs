@@ -93,6 +93,7 @@ mod surface;
 mod tooling_pane;
 mod tools;
 mod view;
+mod windows;
 mod work;
 
 use std::sync::Arc;
@@ -2538,6 +2539,11 @@ static SCENES: &[Scene] = &[
     ("night-city-street", scene::environment::city::night_city_street_scene),
     ("night-city-low", scene::environment::city::night_city_low_scene),
     ("night-city-dim", scene::environment::city::night_city_dim_scene),
+    // A forest hike (#1381): a sunfleck across the screen, quality low, full cloud and the walk running.
+    ("forest", scene::environment::forest_scene),
+    ("forest-low", scene::environment::forest_low_scene),
+    ("forest-overcast", scene::environment::forest_overcast_scene),
+    ("forest-walking", scene::environment::forest_walking_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),
@@ -2598,6 +2604,8 @@ static SCENES: &[Scene] = &[
     ("pane-recordings-empty", recordings::empty_scene),
     ("recordings-export", recordings::export_scene),
     ("recordings-attach", recordings::attach_scene),
+    ("tooling-apple", tooling_pane::apple_scene),
+    ("tooling-apple-confirm", tooling_pane::apple_confirm_scene),
     ("sidebar-narrow", sidebar::narrow_scene),
     ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
     ("sidebar-wide", sidebar::wide_scene),
@@ -2644,6 +2652,12 @@ fn main() {
     rune::run(spec);
     #[cfg(not(feature = "hot"))]
     {
+        // A pop-out's own scenes (#1459) run the pop-out as the window.
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if popout::names_scene(&args) {
+            scene::set_supported(true);
+            return popout::run_scene(rune_args(args));
+        }
         let setting = std::env::var("SIMEE_GPU_BACKEND").ok();
         // Before the window's state is made: it reads whether the 3D view can draw. Both
         // backends draw it (Rune's native Metal one since anomalyco/rune#2563, #193).

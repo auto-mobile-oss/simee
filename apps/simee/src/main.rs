@@ -12,6 +12,7 @@ mod mcp_install;
 mod mcp_safety;
 mod perf_cli;
 mod record_cli;
+mod storage_cli;
 mod stream_cli;
 mod tooling_cli;
 
@@ -668,6 +669,17 @@ enum Cmd {
         #[command(subcommand)]
         command: tooling_cli::ToolingCmd,
     },
+    /// What devices, Android system images, Apple simulator runtimes, goldens, recordings and caches
+    /// take on disk: a table, largest first, with last use, what each is used by or why it is
+    /// kept, totals by kind and one-command suggestions. Changes nothing (docs/storage.md)
+    Storage(storage_cli::StorageArgs),
+    /// Free disk by a rule (`--unused 14d`, `--orphaned`, `--broken`, `--created-by lane`) or by
+    /// name. Plans by default and deletes nothing; `--run` shows the plan, asks once and deletes
+    /// what it selected. Running, kept and linked devices and anything in use are never selected
+    Reclaim(storage_cli::ReclaimArgs),
+    /// Keep items out of every reclaim (`--keep`, `--unkeep`), or tag who created them
+    /// (`--created-by test`)
+    StorageMark(storage_cli::MarkArgs),
     /// Publish device screens over WHIP (WebRTC): start, inspect, keep alive and stop streams.
     /// Streams live in a running `simee serve` (never in this process).
     Stream {
@@ -1816,6 +1828,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
+        Cmd::Storage(a) => storage_cli::storage(a, &mut call, out)?,
+        Cmd::Reclaim(a) => storage_cli::reclaim(a, &mut call, out, &mut std::io::stderr(), &mut ask_a_person)?,
+        Cmd::StorageMark(a) => storage_cli::mark(a, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);
             let mut stop = stream_cli::enter_to_stop();

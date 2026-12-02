@@ -259,6 +259,8 @@ fn avds_orphans_and_goldens_in_every_home() {
     let old = item(&v, "avd", "old");
     assert_eq!(old["image"], Value::Null);
     assert!(old["note"].as_str().expect("note").contains("isn't installed"));
+    // Whether its image is installed, as it boots: known missing in an SDK that is there.
+    assert_eq!((pixel["image_installed"].clone(), old["image_installed"].clone()), (json!(true), json!(false)));
 
     let orphans = items(&v, "orphan_avd_dir");
     assert_eq!(orphans.len(), 1, "pixel.avd, tv.avd and old.avd have pointers: {orphans:#?}");
@@ -318,6 +320,25 @@ fn known_homes_puts_the_current_one_first_once() {
     reg.note(registry::Kind::AvdHome, &cur, 1);
     let homes = known_homes(&cur, reg);
     assert_eq!(homes, vec![Home { path: cur, sources: vec!["env", "registry"] }, Home { path: other, sources: vec!["registry"] }]);
+}
+
+/// `storage` calls an AVD orphaned only when its image is known to be missing (#1495): one that
+/// boots from an absolute `image.sysdir` outside the SDK is installed, and one whose image path is
+/// on a volume that isn't there can't be told.
+#[test]
+fn an_avds_image_installed_is_resolved_the_way_it_boots() {
+    let f = Fixture::new("image-installed");
+    let outside = f.root.join("elsewhere/images/arm64-v8a");
+    write(&outside.join("system.img"), "system");
+    write(&f.lane.join("ext.ini"), &format!("path={}\n", f.lane.join("ext.avd").display()));
+    write(&f.lane.join("ext.avd/config.ini"), &format!("image.sysdir.1={}/\n", outside.display()));
+    let unmounted = f.root.join("Volumes/Ext/images/arm64-v8a");
+    write(&f.lane.join("vol.ini"), &format!("path={}\n", f.lane.join("vol.avd").display()));
+    write(&f.lane.join("vol.avd/config.ini"), &format!("image.sysdir.1={}/\n", unmounted.display()));
+    let v = inventory(&f.scan(false), Some("avd")).expect("inventory");
+    assert_eq!(item(&v, "avd", "ext")["image_installed"], true);
+    assert_eq!(item(&v, "avd", "vol")["image_installed"], Value::Null);
+    assert_eq!(item(&v, "avd", "old")["image_installed"], false);
 }
 
 #[cfg(unix)]

@@ -11,7 +11,7 @@
 //     street's slots that hold a car
 //  6: x the near lane's lamps' elevation (rad), y how much higher the far lane's are, z a car's two
 //     lamps apart (rad), w which way the user faces (rad): the street turns with them
-const CITY_AT: u32 = 14u;
+const CITY_AT: u32 = 15u;
 // A cell of the field is this many disc radii tall; a disc keeps inside its cell, so the one cell a
 // direction falls in is all it needs to look at.
 const CITY_CELL: f32 = 3.4;

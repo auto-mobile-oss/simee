@@ -8,7 +8,7 @@ use sim_core::environment::{Quality, Resolved, Settings};
 use crate::State;
 
 /// Where the city's vec4s start in the frame uniform's `env` (environment_city.wgsl `CITY_AT`).
-pub const BASE: usize = 14;
+pub const BASE: usize = super::FOREST_AT + 1;
 /// How many it takes.
 pub const VEC4: usize = 7;
 

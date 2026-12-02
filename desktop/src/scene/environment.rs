@@ -22,9 +22,16 @@ use crate::State;
 
 pub mod city;
 
-/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, then
-/// the night city's block.
-pub const VEC4: usize = 14 + city::VEC4;
+/// Where each environment's block starts in the frame uniform's `env` (vec4s): the glass's own
+/// slots run from 0 to [`FOREST_AT`], then one block per environment that needs one, in this
+/// order and never overlapping (`every_environments_uniform_slots_are_its_own` checks it).
+/// The canopy overhead (#1381): one vec4 (environment.wgsl reads `fr.env[14]`). The night city
+/// follows it at [`city::BASE`].
+pub const FOREST_AT: usize = 14;
+
+/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, the
+/// forest's canopy, then the night city's block.
+pub const VEC4: usize = city::BASE + city::VEC4;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -203,6 +210,9 @@ fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
     if let Some(c) = &r.city {
         return Some(city::readout(r, c));
     }
+    if r.canopy.is_some() {
+        return forest_text(r, seconds);
+    }
     (r.name == "sunlight").then(|| {
         let c = r.contrast_at(r.motion.pose(seconds));
         let verdict = if c >= 4.5 {
@@ -345,6 +355,7 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
+    put(FOREST_AT, forest_canopy(r));
     city::pack(r, &mut u);
     Draw { uniform: u, stage: stage(r) }
 }
@@ -516,6 +527,51 @@ fn sunlight(hours: f32, f: impl FnOnce(&mut Settings)) -> Settings {
     v
 }
 
+// Forest (#1381).
+
+/// The canopy's slot of the uniform (environment.wgsl's `fr.env[14]`): zeros without one.
+fn forest_canopy(r: &Resolved) -> [f32; 4] {
+    r.canopy.map_or([0.0; 4], |c| [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk])
+}
+
+/// Under a canopy the screen reads two ways at once: in the leaves' shade and in a sunfleck.
+fn forest_text(r: &Resolved, seconds: f32) -> Option<String> {
+    let (shade, fleck) = r.dapple_contrast(r.motion.pose(seconds))?;
+    if r.sun_lux <= 0.0 {
+        return Some(format!("contrast {shade:.1}:1 · no sun through the leaves"));
+    }
+    Some(format!("contrast {shade:.1}:1 in shade · {fleck:.1}:1 in a sunfleck"))
+}
+
+/// `--scene forest`: a hike at midday under the leaves, a sunfleck across the screen's lower half
+/// (the pattern's time 0) and its top in shade.
+pub fn forest_scene(s: &mut State) {
+    scene_with(s, forest(|_| {}));
+}
+
+/// The same at quality low (one layer of leaves, hard edges), for the cost's comparison.
+pub fn forest_low_scene(s: &mut State) {
+    scene_with(s, forest(|v| v.quality = Some(Quality::Low)));
+}
+
+/// The same under full cloud: no sun through the gaps, so no flecks, and dimmer leaves.
+pub fn forest_overcast_scene(s: &mut State) {
+    scene_with(s, forest(|v| v.cloud_cover = Some(1.0)));
+}
+
+/// The walk running at the quality the governor holds: the flecks sweep down the screen
+/// (`--frames`).
+pub fn forest_walking_scene(s: &mut State) {
+    scene_with(s, forest(|v| v.quality = None));
+    s.envfx.started = Some(Instant::now());
+}
+
+fn forest(f: impl FnOnce(&mut Settings)) -> Settings {
+    let mut v = Settings { name: "forest".into(), quality: Some(Quality::High), ..Settings::default() };
+    f(&mut v);
+    v
+}
+
 fn scene_with(s: &mut State, settings: Settings) {
     crate::demo(s);
     s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
@@ -533,6 +589,43 @@ mod tests {
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
+    }
+
+    /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
+    /// [`FOREST_AT`]. A new environment that packs its own slots adds its row here.
+    const BLOCKS: &[(&str, std::ops::Range<usize>)] =
+        &[("forest", FOREST_AT..FOREST_AT + 1), ("night_city", city::BASE..city::BASE + city::VEC4)];
+
+    /// Two environments sharing a slot switch each other's effect on in the shader, and nothing
+    /// else notices (#1380 and #1381 both took slot 14): the blocks are disjoint, follow each other
+    /// from the glass's slots to [`VEC4`], each environment writes only its own and the shader
+    /// reads each where it is packed.
+    #[test]
+    fn every_environments_uniform_slots_are_its_own() {
+        let mut end = FOREST_AT;
+        for (name, block) in BLOCKS {
+            assert_eq!(block.start, end, "{name}'s block starts where the one before ends");
+            end = block.end;
+        }
+        assert_eq!(end, VEC4, "the blocks fill the uniform");
+        for p in sim_core::environment::PRESETS {
+            // At night, so the city's lights are on; the forest's canopy is there at any hour.
+            let r = resolved(Settings { name: p.name.into(), time_of_day: Some(22.0), ..Settings::default() });
+            let d = pack(&r, Quality::High, 0.0);
+            let own = BLOCKS.iter().find(|(n, _)| *n == p.name).map(|(_, b)| b.clone());
+            if let Some(b) = &own {
+                assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
+            }
+            for slot in FOREST_AT..VEC4 {
+                let v = &d.uniform[slot * 4..slot * 4 + 4];
+                if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
+                    assert_eq!(v, [0.0; 4], "{} writes slot {slot}, which isn't its own", p.name);
+                }
+            }
+        }
+        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        assert!(wgsl.contains(&format!("fr.env[{FOREST_AT}].x > 0.0")), "environment.wgsl reads the canopy at FOREST_AT");
+        assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
     }
 
     #[test]
@@ -803,5 +896,41 @@ mod tests {
         let began = frame_begin();
         frame_end(began);
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "a frame with no fresh sample keeps the last sum");
+    }
+
+    #[test]
+    fn the_forest_canopy_reaches_the_uniform_and_the_hud_reads_shade_and_fleck() {
+        let r = resolved(forest(|_| {}));
+        let d = pack(&r, Quality::High, 0.0);
+        let c = sim_core::environment::FOREST_CANOPY;
+        assert_eq!(d.uniform[56..60], [c.cover, 1.0 / c.fleck_m(), c.wind, c.walk], "the canopy's slot");
+        assert!(d.uniform[57] > 5.0 && d.uniform[57] < 12.0, "flecks about a phone across: {}", d.uniform[57]);
+        // Other environments leave the slot zero, which the shader reads as no canopy.
+        let open = resolved(Settings { name: "daylight".into(), ..Settings::default() });
+        assert_eq!(pack(&open, Quality::High, 0.0).uniform[56..60], [0.0; 4]);
+        // The walk moves the pose, so the view keeps drawing.
+        assert!(r.motion.moves());
+        assert_ne!(pack(&r, Quality::High, 0.4).uniform[24..36], d.uniform[24..36]);
+        let line = contrast_text(&r, 0.0).expect("a forest has a readout");
+        assert!(line.contains("in shade") && line.contains("in a sunfleck"), "{line}");
+        // The stage under the leaves is green, not the open sky's blue.
+        let st = stage(&r);
+        assert!(st[1] > st[0] && st[1] > st[2], "{st:?}");
+    }
+
+    #[test]
+    fn the_forest_scenes_pin_the_quality_and_the_walk_runs() {
+        let mut s = crate::init();
+        forest_scene(&mut s);
+        let r = s.envfx.resolved().expect("on");
+        assert_eq!((r.name, r.quality), ("forest", Some(Quality::High)));
+        assert!(s.envfx.readout.as_deref().is_some_and(|l| l.contains("sunfleck")));
+        forest_low_scene(&mut s);
+        assert_eq!(s.envfx.resolved().and_then(|r| r.quality), Some(Quality::Low));
+        forest_overcast_scene(&mut s);
+        assert_eq!(s.envfx.resolved().map(|r| r.sun_lux), Some(0.0));
+        assert!(s.envfx.readout.as_deref().is_some_and(|l| l.ends_with("no sun through the leaves")), "{:?}", s.envfx.readout);
+        forest_walking_scene(&mut s);
+        assert!(s.envfx.started.is_some() && s.envfx.resolved().is_some_and(|r| r.quality.is_none()));
     }
 }
