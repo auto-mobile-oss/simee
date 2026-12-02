@@ -1478,6 +1478,12 @@ Claims that would belong in the README once someone runs them:
 - Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
   scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
   a Mac yet.
+- Four 3D panes in split view on an Apple M1 (#1460): frame time p50 and p95, and the HUD's summed
+  GPU time, of the `split-3d-4` (four unlit 3D panes) and `split-3d-4-env` (each lit by its own
+  device's environment) scenes against `hud-3d` (one 3D view) at the default window, with the
+  governor's steps, under the quiet-host protocol. Only a Linux lavapipe smoke run exists
+  ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)), and lavapipe's frame CPU
+  can't show a shader's or a pass's GPU cost.
 
 - Linux with KVM on a GitHub-hosted runner (#453): boot, memory and idle CPU of emu, from
   `scripts/bench/linux-kvm.sh` in `.github/workflows/bench-linux.yml` (nightly, `ubuntu-latest`,
