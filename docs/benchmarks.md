@@ -1569,8 +1569,8 @@ Claims that would belong in the README once someone runs them:
   host, one run, `OBJECTS=<n> cargo test -p simee-core --release --lib hprof::graph::tests::scale -- --ignored --nocapture`:
   2 million objects (50 MB dump) in 1.9 s, 8 million (200 MB) in 11 s, which is about 1.4 µs per
   object and slightly super-linear, as resolving each reference is a binary search over the sorted
-  ids. The graph's memory is estimated at 80 bytes per object and 12 per reference (750 MB for the
-  8 million) and the analysis refuses a dump needing over 2 GiB.
+  ids. The graph's memory was estimated then at 80 bytes per object and 12 per reference (750 MB for
+  the 8 million; 88 per object since leak paths record each object's place in the file) and the analysis refuses a dump needing over 2 GiB.
 
 - The iOS camera feed's protocol 2 (#679): per-frame CPU and latency of surfaces against socket
   bytes at 720p and 1080p, 30 fps, `docs/research/camera-feed-v2/run.sh <udid>` under the
