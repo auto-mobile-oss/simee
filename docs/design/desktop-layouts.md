@@ -45,9 +45,11 @@ closes it again.
 
 ## (b) A device grid with a floating inspector
 
-No list. Each device is a tile (state mark, name, runtime, platform and state); the inspector is a
-card over the right edge with the selected device's screen above its panes, shown or hidden from
-the top bar.
+No list. Each device is a tile: its last frame at low resolution (#1351), then its state mark, name,
+runtime, platform and state, and how old the frame is ("12 s ago", "no frame yet"). A click
+selects a tile and a double-click opens the device in the rail layout. The inspector is a card
+over the right edge with the selected device's screen above its panes, shown or hidden from the
+top bar.
 
 | 5 | 30 | 100 |
 |---|----|-----|
@@ -55,11 +57,20 @@ the top bar.
 
 - Best for the question "what is my fleet doing": 100 devices are 20 rows of tiles, and booted ones
   sort first.
-- The tiles are the place to put live thumbnails and per-device CPU and memory later (#701).
+- Thumbnails (#1351): a running device's frame is captured about once a second by one worker for
+  the whole grid (four captures a second in all, so each of 30 running devices in view refreshes
+  every 7.5 s), only for the rows in view, and never for a device that is off or parked. A device
+  that is off shows the frame kept before it shut down: the API's `thumbnail` keeps each one on
+  disk (`<avd>/simee/thumbnail.png`; iOS in simee's state directory), and `shutdown` keeps the
+  last frame first. At most 240 pixels on the long side (an iPhone's is 109 x 238, about 100 KB in
+  memory); the window keeps 24 MB of them, the least recently shown going first. Logic and
+  policy: `sim_core::thumbnail`; the worker: `desktop/src/thumbs.rs`.
+- The tiles are the place to put per-device CPU and memory later (#701).
 - The screen shrinks to a thumbnail in the card, so working on one device is worse than today;
   the grid wants a "focus" step into the three-pane window.
-- Tiles are not virtual (100 is fine; a few hundred need `virtual_rows` per tile row), and the card
-  covers the grid's right edge when the window is narrow.
+- Tile rows are virtual (`virtual_rows`): only the rows in view and a little past are built, so a
+  tile out of view draws no thumbnail. The card covers the grid's right edge when the window is
+  narrow.
 - Loses the list's search, sort, collapsing and hiding until the grid grows them.
 
 ## (c) A tabbed workspace per group of devices

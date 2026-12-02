@@ -762,6 +762,7 @@ mod tests {
                 p
             })),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
+            (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),

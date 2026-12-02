@@ -92,6 +92,7 @@ mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
 mod tabs;
+mod thumbs;
 mod tooling_pane;
 mod tools;
 mod view;
@@ -364,6 +365,8 @@ pub struct State {
     pub popouts: popout::Popouts,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
+    /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
+    pub thumbs: thumbs::Thumbs,
     /// The New device sheet and its calls ([`new_device`]).
     pub new_device: new_device::NewDevice,
     /// The right sidebar's own state (its pane is in the settings, [`sidebar`]).
@@ -829,6 +832,7 @@ fn init() -> State {
         perf: perf_pane::Perf::default(),
         popouts: popout::Popouts::default(),
         admission: admission::Gate::default(),
+        thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
         sidebar: sidebar::Live::default(),
         dark: true,
@@ -1555,6 +1559,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.perf.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
+        s.thumbs.connect(w.clone());
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
@@ -1689,6 +1694,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
+    changed |= thumbs::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1817,6 +1823,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     // (`car_start`) stops too.
                     let udid = sc.udid.clone();
                     if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
+                        // Its last frame kept first, as the API's `shutdown` keeps it, so the grid
+                        // shows it while it's off (#1351). Best effort: it never stops the shutdown.
+                        let keep = serde_json::json!({"device": sc.udid, "platform": "android", "refresh": true});
+                        let _ = sim_api::call_method(&mut sim_api::Session::default(), "thumbnail", &keep);
                         let device = backend.device(&sc.udid)?;
                         backend.shutdown(&device)
                     }) {

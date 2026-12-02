@@ -6,17 +6,17 @@
 //! and run, each documented where it only approximates: [`FileExt`] is over `seek_read` and
 //! `seek_write`, which move the file's cursor (don't mix them with `Read`/`Write` on one
 //! handle); [`MetadataExt`] has no inode or change time; [`PermissionsExt`] only knows read-only;
-//! [`OpenOptionsExt::mode`] and [`CommandExt::process_group`] do nothing.
+//! [`OpenOptionsExt::mode`], [`DirBuilderExt::mode`] and [`CommandExt::process_group`] do nothing.
 
 use std::fs::Metadata;
 
 #[cfg(unix)]
-pub use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+pub use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]
 pub use std::os::unix::process::CommandExt;
 
 #[cfg(windows)]
-pub use windows::{CommandExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+pub use windows::{CommandExt, DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 
 /// The `CreateProcess` flag that makes a child the root of its own process group, the target of
 /// `GenerateConsoleCtrlEvent` (its group id is the child's PID).
@@ -103,6 +103,18 @@ mod windows {
     }
 
     impl OpenOptionsExt for std::fs::OpenOptions {
+        fn mode(&mut self, _mode: u32) -> &mut Self {
+            self
+        }
+    }
+
+    /// Directory modes don't exist on Windows either: `mode` is accepted and ignored. A directory
+    /// under the user's profile is private by its ACL.
+    pub trait DirBuilderExt {
+        fn mode(&mut self, mode: u32) -> &mut Self;
+    }
+
+    impl DirBuilderExt for std::fs::DirBuilder {
         fn mode(&mut self, _mode: u32) -> &mut Self {
             self
         }
