@@ -98,7 +98,8 @@ unsafe impl Sync for SharedView {}
 
 #[cfg(unix)]
 impl SharedView {
-    /// Maps all of `file`, at the length it has now.
+    /// Maps all of `file`, at the length it has now: for a shared memory object, its length set
+    /// rounded up to whole pages on macOS (16 KiB on Apple silicon), so at least what was set.
     pub fn new(file: &File) -> io::Result<SharedView> {
         use std::os::fd::AsRawFd;
         let len = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;

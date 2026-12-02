@@ -76,7 +76,9 @@ mod tests {
         map.as_mut_slice()[100..103].copy_from_slice(&[7, 8, 9]);
         map.store_u64(8, 42);
         let view = SharedView::new(&open_read(&name).expect("open")).expect("view");
-        assert_eq!(view.len(), 4096);
+        // The host rounds an object up to whole pages: 16 KiB on Apple silicon's macOS, so the
+        // view is longer than what was set there (rings are sized in 16 KiB pages, `ring::PAGE`).
+        assert_eq!(view.len(), 4096usize.next_multiple_of(rustix::param::page_size()));
         let mut got = [0u8; 3];
         view.read_at(100, &mut got);
         assert_eq!(got, [7, 8, 9]);
