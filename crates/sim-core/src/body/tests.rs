@@ -1511,3 +1511,17 @@ fn only_a_running_android_device_reads_its_own_screen() {
     assert!(!runs_live(&iphone), "an iOS device's body is its type's");
     assert_eq!(for_listed(&iphone, never).expect("listed").expect("a body").id, "iPhone-17");
 }
+
+/// #1567: an id `get` doesn't know points at the table's nearest ids, in their own spelling.
+#[test]
+fn an_unknown_id_names_the_nearest_bodies() {
+    assert!(get("iphone-17-pro").is_none(), "ids are exact");
+    assert_eq!(nearest("iphone-17-pro", 3).first(), Some(&"iPhone-17-Pro"), "case and separators aside");
+    assert_eq!(nearest("com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pr", 1), ["iPhone-17-Pro"], "a typo, in full form");
+    let pixels = nearest("pixel9", 5);
+    assert_eq!(pixels.first(), Some(&"pixel_9"), "{pixels:?}");
+    assert!(pixels.iter().all(|id| get(id).is_some()), "every suggestion is a table id: {pixels:?}");
+    assert!(nearest("toaster-oven-deluxe", 3).is_empty(), "nothing close");
+    assert!(nearest("", 3).is_empty());
+    assert_eq!(nearest("pixel", 2).len(), 2, "at most n");
+}

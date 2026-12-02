@@ -525,7 +525,8 @@ While the 3D view shows a body, a **Look** button over the stage's bottom-right 
 (`sim_core::finish`: an iPhone's, a Pixel's, an Apple Watch's or Pixel Watch's case, an iPad's),
 the body's own (the default, so nothing changes until you choose) and a `#rrggbb` field. The choice
 is the API's `device_finish`, saved per device under `<state dir>/finish/` (private files), so the
-CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors), an agent and the
+CLI (`simee finish <device> deep-blue`; `simee finish --body <device type>` lists that type's colors
+and `simee finish --bodies` the device types, no device needed), an agent and the
 panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
 frames. **Environment** picks off or one of the environments (a chip each) and steps its time of day, sun angle
 (`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per

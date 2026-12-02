@@ -674,7 +674,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "device_finish",
-        "{device: string, finish: string, custom: boolean, swatches?: [{id: string, label: string, frame: string, back: string}]}",
+        "{device: string, finish: string, custom: boolean, swatches?: [{id: string, label: string, frame: string, back: string}]}
+            | {body: string, name: string, swatches: [{id: string, label: string, frame: string, back: string}]}
+            | {bodies: [{id: string, name: string, platform: string, form_factor: string}]}",
     ),
     ("network_env", "{*: string}"),
     ("console", "[string]"),
