@@ -194,9 +194,13 @@ pub(crate) fn host_inventory(
     // Off macOS, an Apple `kind` says why it is empty; with no `kind` the Android half stands alone.
     let with_apple = platform.is_none() && (apple_kind || kind.is_none() && cfg!(target_os = "macos"));
     let env = s.android.backend().env.clone();
+    #[cfg(test)]
+    let fake_processes = s.fake_processes.clone();
     let (android, apple) = std::thread::scope(|scope| {
         let apple = with_apple.then(|| scope.spawn(|| apple::inventory(kind, sizes)));
         let (scan, reg_note) = scan_for(&env, sizes);
+        #[cfg(test)]
+        let scan = Scan { processes: fake_processes.unwrap_or(scan.processes), ..scan };
         let android = inventory(&scan, kind).map(|mut out| {
             if let Some(n) = reg_note {
                 out["registry_note"] = json!(n);
