@@ -771,6 +771,11 @@ pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
     if crate::split_view::on_key(s, k, tx) {
         return true;
     }
+    // A Vision Pro in Look around walks and turns with the keys (`vision_nav`).
+    if crate::vision_nav::key(s, k) {
+        tx.request_poll();
+        return true;
+    }
     let action = crate::keys::map(k);
     let handled = action != crate::keys::KeyAction::Ignore;
     if handled {
@@ -835,20 +840,33 @@ pub fn screen(s: &State) -> El {
             s.screen_points = (r[2], r[3]);
             s.bezel.screen = r;
         })
-        .on_pointer_move_local(|s: &mut State, p: PointerEvent, _: &mut Tx| {
+        .on_pointer_move_local(|s: &mut State, p: PointerEvent, tx: &mut Tx| {
             crate::overlays::on_pointer(s, &p);
             // In ruler or magnifier mode the pen doesn't hover over the device (#190).
             if crate::overlays::takes_pointer(s) {
                 return;
             }
-            if s.stylus && !p.pressing {
+            // A headset's head turns with ⌘ held and the mouse moving (`vision_nav`).
+            if !p.pressing {
+                let (w, h) = s.screen_size();
+                let at = (p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32);
+                if crate::vision_nav::command_move(s, at, tx.mods().cmd) {
+                    tx.request_poll();
+                    return;
+                }
+            }
+            // A Vision Pro's gaze follows the pointer (`vision_nav`).
+            if (s.stylus || crate::vision_nav::wants_hover(s)) && !p.pressing {
                 let (w, h) = s.screen_size();
                 s.inputs.push(Input::Hover(p.x / p.w.max(1.0) * w as f32, p.y / p.h.max(1.0) * h as f32));
             }
         })
         .on_hover_change(|s: &mut State, inside: bool, _: &mut Tx| {
-            if !inside {
+            if inside {
+                crate::vision_nav::entered(s);
+            } else {
                 crate::overlays::on_leave(s);
+                crate::vision_nav::left(s);
             }
             if s.stylus && !inside && !crate::overlays::takes_pointer(s) {
                 s.inputs.push(Input::Leave);

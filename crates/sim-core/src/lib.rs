@@ -46,6 +46,7 @@ pub mod geometry;
 pub mod gesture;
 pub mod goldfish;
 pub mod grpc;
+pub mod headnav;
 pub mod hid;
 pub mod hinge;
 pub mod hinge_relay;

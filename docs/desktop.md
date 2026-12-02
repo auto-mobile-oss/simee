@@ -337,7 +337,7 @@ on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘]
 | iPhone / iPad | Home, Lock, Rotate, Appearance |
 | Apple Watch | Crown press, Side button, Crown up / down |
 | Apple TV | Menu, TV, arrows and Select (the Siri Remote), Appearance |
-| Apple Vision Pro | Home, Appearance |
+| Apple Vision Pro | Home, Look around, Look left / Recenter / Look right, Appearance |
 | Android phone | Back, Home, Recents, Power, Rotate |
 | Android tablet | the above, plus Stylus (the pointer becomes a pen: moving over the screen hovers, dragging draws) |
 | Android foldable | the above, plus Fold / Half open / Unfold (folded, the view takes the outer screen's shape) |
@@ -345,6 +345,30 @@ on and off, and while it shows, ⌘0, ⌘1, ⌘2, ⌘4, ⌘5, ⌘F and ⌘[ ⌘]
 | Android TV | Back, Home, Power, D-pad and Select |
 | Android Automotive | Back, Home |
 | Android XR | Back, Home, Power, Look left / Recenter / Look right |
+
+A Vision Pro takes no touch: a click is a pinch where the pointer is, a drag a held pinch, and the
+gaze follows the pointer as it moves over the screen, so what a click would select lights up
+first (the API's `vision gaze`, sent only when the line to the device is idle, so a slow device
+gazes at the pointer's latest place). **Look around** (the eye) turns the pointer and keys to the
+head instead (#1135): a drag turns it, the world following the pointer at 90° per screen width
+(the 4K screen's field of view); W A S D walk 10 cm forward, left, back and right, E and Q rise
+and sink, and the arrows turn 5° (a held key repeats); Esc or the button again stops, and other
+keys still type. Look left and right turn 15°, Recenter puts the head back where it booted. Each
+step is the API's `vision look` or `vision move`, on the same line as the pinches; steps made while
+the device is busy fold into one (`sim_core::headnav`). A pop-out window pinches and gazes but has
+no Look around yet.
+
+On any headset (a Vision Pro, an Android XR headset or glasses), **hold ⌘ and move the mouse** over
+the flat screen to turn the head, no click needed: moving right turns right and moving up looks up,
+at 90° per screen width. Letting go of ⌘ stops it, and pressing it again starts from where the
+pointer is, so the view never jumps. The status line says so when the pointer first comes over a
+headset's screen. A Vision Pro gets `vision look`, Android XR the console's `xr rotate` (radians,
+relative), one call in flight at a time with the moves made meanwhile folded into the next. In
+split view the pane under the pointer gets the head: a ⌘ move over a headset's pane that isn't
+focused focuses it, as a touch does, and turns that device's head; plain hover and the gaze never
+move focus, and only the focused pane's Vision Pro gazes. A
+headset shows flat even with the 3D view on, since its screen is what matters; ⌘3 with it on screen
+shows its body, and ⌘3 again goes back to flat.
 
 iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly). Android
 frames stream from the emulator's display socket. The canvas shows the device alone. Everything
