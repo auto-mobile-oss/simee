@@ -1,0 +1,311 @@
+#![allow(clippy::unwrap_used)]
+
+use serde_json::json;
+
+use super::*;
+use crate::recording::events::{Event, Flow, Sample};
+use crate::recording::manifest::Attachment;
+
+const MS: u64 = 1_000_000;
+const S: u64 = 1_000_000_000;
+
+fn event(t: u64, d: Option<u64>, track: &str, kind: &str, ok: Option<bool>) -> Event {
+    Event { t: t as i64, d_ns: d.map(|d| d as i64), track: track.into(), kind: kind.into(), src: "api".into(), args: json!({"x": 1}), ok }
+}
+
+fn flow(t: u64, end: u64, status: Option<u16>) -> Flow {
+    Flow {
+        t: t as i64,
+        end: end as i64,
+        method: "GET".into(),
+        url: "https://example.test/a".into(),
+        status,
+        bytes_in: 0,
+        bytes_out: 0,
+        ttfb_ms: None,
+        http_version: None,
+        headers: Default::default(),
+    }
+}
+
+/// Ten seconds over 100 columns: each column is 100 ms.
+fn fixture() -> (View, Data) {
+    let mut d = Data::default();
+    // Input: two taps in column 5, one in column 20, and a swipe across columns 30 to 34.
+    d.push_event(&event(500 * MS, None, "input", "tap", Some(true)));
+    d.push_event(&event(550 * MS, None, "input", "tap", Some(true)));
+    d.push_event(&event(2 * S, None, "input", "tap", Some(false)));
+    d.push_event(&event(3 * S, Some(500 * MS), "input", "swipe", Some(true)));
+    // App: a launch and a crash in column 40.
+    d.push_event(&event(4 * S, None, "app", "launch", Some(true)));
+    d.push_event(&event(4 * S + 10 * MS, None, "app", "crash", None));
+    d.push_event(&event(6 * S, None, "device", "rotate", Some(true)));
+    let mut marker = event(9 * S, None, "marker", "marker", None);
+    marker.args = json!({"label": "checkout"});
+    d.push_event(&marker);
+    // Network, pushed out of order as flows are written at completion.
+    d.push_flow(&flow(5 * S, 5 * S + 300 * MS, Some(500)));
+    d.push_flow(&flow(S, S + 200 * MS, Some(200)));
+    d.push_flow(&flow(S + 100 * MS, S + 400 * MS, Some(404)));
+    d.push_flow(&flow(7 * S, 7 * S, None));
+    // Logs: ten lines in column 10, two of them errors; one warning in column 80.
+    for i in 0..10 {
+        d.push_log((S + i * MS) as i64, if i < 2 { "E" } else { "I" });
+    }
+    d.push_log((8 * S) as i64, "W");
+    for (t, v) in [(0, 60.0), (S, 58.0), (2 * S, 30.0), (2 * S + 50 * MS, 40.0), (9 * S, 60.0)] {
+        d.push_sample(&Sample { t: t as i64, m: "frames.fps".into(), v });
+    }
+    d.push_attachment(&Attachment {
+        name: "trace.perfetto-trace".into(),
+        path: "attachments/trace.perfetto-trace".into(),
+        kind: "perfetto".into(),
+        t0_ns: 2 * S,
+        t1_ns: 4 * S,
+        record_id: Some("r1".into()),
+        extra: Default::default(),
+    });
+    d.finish();
+    (View::new(10 * S, 100.0), d)
+}
+
+#[test]
+fn time_and_x_map_both_ways_over_the_view() {
+    let v = View::new(10 * S, 100.0);
+    assert_eq!(v.columns(), 100);
+    assert_eq!(v.x_of(5 * S), 50.0);
+    assert_eq!(v.t_at(25.0), 2_500 * MS);
+    assert_eq!(v.t_at(-5.0), 0, "clamped to the view");
+    assert_eq!(v.t_at(500.0), 10 * S);
+    assert_eq!(v.edge(0), 0);
+    assert_eq!(v.edge(100), 10 * S);
+    assert_eq!(v.column_of(99 * MS), Some(0));
+    assert_eq!(v.column_of(100 * MS), Some(1));
+    assert_eq!(v.column_of(10 * S), None, "the end is past the last column");
+    assert_eq!(View::new(0, 0.0).columns(), 1, "an empty recording still has a column");
+}
+
+#[test]
+fn zoom_keeps_the_time_under_the_pointer_and_stays_in_the_recording() {
+    let mut v = View::new(10 * S, 100.0);
+    let under = v.t_at(25.0);
+    v.zoom(2.0, 25.0);
+    assert_eq!(v.span(), 5 * S);
+    assert_eq!(v.t_at(25.0), under);
+    assert_eq!((v.t0(), v.t1()), (1_250 * MS, 6_250 * MS));
+    // Zooming far in stops at the narrowest span; far out at the whole recording.
+    v.zoom(1e12, 50.0);
+    assert_eq!(v.span(), MIN_SPAN_NS);
+    v.zoom(1e-12, 50.0);
+    assert!(v.is_whole());
+    // A zoom near the end slides the span back inside.
+    v.zoom(4.0, 100.0);
+    assert_eq!((v.t0(), v.t1()), (7_500 * MS, 10 * S));
+    v.zoom(f64::NAN, 10.0);
+    assert_eq!(v.span(), 2_500 * MS, "a bad factor changes nothing");
+}
+
+#[test]
+fn the_wheel_zooms_with_dy_and_pans_with_dx_within_the_recording() {
+    let mut v = View::new(10 * S, 100.0);
+    assert!(v.wheel(0.0, WHEEL_POINTS as f32, 0.0));
+    assert_eq!((v.t0(), v.t1()), (0, 5 * S));
+    assert!(!v.wheel(50.0, 0.0, 0.0), "already at the start");
+    assert!(v.wheel(-50.0, 0.0, 0.0));
+    assert_eq!((v.t0(), v.t1()), (2_500 * MS, 7_500 * MS));
+    v.pan(-1000.0);
+    assert_eq!(v.t1(), 10 * S);
+    assert!(v.wheel(0.0, -(WHEEL_POINTS as f32) * 4.0, 50.0));
+    assert!(v.is_whole());
+}
+
+#[test]
+fn reveal_and_show_range_bring_times_on_screen() {
+    let mut v = View::new(10 * S, 100.0);
+    v.zoom(10.0, 0.0);
+    assert_eq!((v.t0(), v.t1()), (0, S));
+    v.reveal(500 * MS);
+    assert_eq!(v.t0(), 0, "already shown");
+    v.reveal(3 * S);
+    assert_eq!((v.t0(), v.t1()), (2 * S + 1, 3 * S + 1));
+    v.reveal(S);
+    assert_eq!(v.t0(), S);
+    v.show_range(6 * S, 4 * S);
+    assert_eq!((v.t0(), v.t1()), (4 * S - 100 * MS, 6 * S + 100 * MS));
+    v.fit();
+    assert!(v.is_whole());
+}
+
+#[test]
+fn layout_stacks_the_shown_lanes_in_order() {
+    let lanes = layout(&[Track::Video, Track::Perf], 2.0);
+    let tracks: Vec<_> = lanes.iter().map(|l| l.track).collect();
+    assert_eq!(tracks, [Track::Input, Track::Device, Track::App, Track::Network, Track::Logs, Track::Attachments, Track::Markers]);
+    assert_eq!(lanes[0].y, 0.0);
+    assert_eq!(lanes[1].y, height(Track::Input) + 2.0);
+    assert_eq!(lane_at(&lanes, 1.0), Some((Track::Input, 1.0 / 16.0)));
+    assert_eq!(lane_at(&lanes, 16.5), None, "in the gap");
+    assert_eq!(lane_at(&lanes, 1e4), None);
+    assert_eq!(layout(&[], 0.0).len(), Track::ALL.len());
+}
+
+#[test]
+fn input_lane_has_a_dot_per_column_with_counts_and_a_bar_for_a_swipe() {
+    let (v, d) = fixture();
+    let g = marks(&v, &d.input);
+    let dots: Vec<_> = g.iter().filter(|g| !g.bar).map(|g| (g.c0, g.count, g.tone)).collect();
+    assert_eq!(dots, [(5, 2, Tone::Plain), (20, 1, Tone::Failed)]);
+    let bars: Vec<_> = g.iter().filter(|g| g.bar).map(|g| (g.c0, g.c1, g.tone)).collect();
+    assert_eq!(bars, [(30, 34, Tone::Plain)]);
+}
+
+#[test]
+fn app_lane_shows_the_crash_over_the_launch_in_a_shared_column() {
+    let (v, d) = fixture();
+    let g = marks(&v, &d.app);
+    assert_eq!(g, [Glyph { c0: 40, c1: 40, row: 0, tone: Tone::Crash, count: 2, bar: false }]);
+    assert_eq!(marks(&v, &d.device).len(), 1);
+    assert_eq!(marks(&v, &d.markers)[0].c0, 90);
+}
+
+#[test]
+fn a_span_that_started_before_the_view_is_still_drawn() {
+    let (mut v, d) = fixture();
+    v.show_range(3_300 * MS, 4_300 * MS);
+    assert_eq!((v.t0(), v.t1()), (3_250 * MS, 4_350 * MS));
+    let g = marks(&v, &d.input);
+    assert_eq!(g.len(), 1);
+    assert!(g[0].bar && g[0].c0 == 0, "{g:?}");
+}
+
+#[test]
+fn network_lane_colors_flows_by_status_in_packed_rows() {
+    let (v, d) = fixture();
+    assert_eq!(d.flow_rows, [0, 1, 0, 0], "the 404 overlaps the 200 and takes the next row");
+    let mut g: Vec<_> = flows(&v, &d).into_iter().map(|g| (g.row, g.c0, g.c1, g.tone)).collect();
+    g.sort();
+    assert_eq!(g, [(0, 10, 11, Tone::Ok), (0, 50, 52, Tone::ServerError), (0, 70, 70, Tone::Failed), (1, 11, 13, Tone::ClientError)]);
+    assert_eq!(Tone::of_status(Some(302)), Tone::Redirect);
+    assert_eq!(Tone::of_status(Some(101)), Tone::Plain);
+}
+
+#[test]
+fn logs_lane_counts_lines_per_column_and_ticks_errors() {
+    let (v, d) = fixture();
+    let l = logs(&v, &d);
+    assert_eq!(l.counts.len(), 100);
+    assert_eq!((l.counts[10], l.counts[80], l.max), (10, 1, 10));
+    assert_eq!(l.counts.iter().sum::<u32>(), 11);
+    let ticks: Vec<_> = l.errors.iter().enumerate().filter(|(_, n)| **n > 0).map(|(c, n)| (c, *n)).collect();
+    assert_eq!(ticks, [(10, 2)], "the warning is no error");
+    assert_eq!(l.level(10), 1.0);
+    assert!(l.level(80) > 0.0 && l.level(80) < 1.0);
+    assert_eq!(l.level(0), 0.0);
+}
+
+#[test]
+fn perf_lane_scales_each_column_to_the_values_on_screen() {
+    let (v, d) = fixture();
+    let s = spark(&v, &d, "frames.fps");
+    assert_eq!((s.lo, s.hi), (30.0, 60.0));
+    assert_eq!(s.cols[0], Some([1.0, 1.0, 1.0]));
+    let mid = s.cols[20].unwrap();
+    assert_eq!(mid[0], 0.0);
+    assert!((mid[1] - 1.0 / 3.0).abs() < 1e-6 && mid[1] == mid[2], "{mid:?}");
+    assert_eq!(s.cols.iter().flatten().count(), 4);
+    assert!(spark(&v, &d, "cpu.pct").cols.iter().all(Option::is_none));
+}
+
+#[test]
+fn attachments_lane_draws_each_attachment_over_its_span() {
+    let (mut v, d) = fixture();
+    assert_eq!(attachments(&v, &d), [Bar { c0: 20, c1: 39, index: 0 }]);
+    v.zoom(10.0, 90.0);
+    assert!(attachments(&v, &d).is_empty());
+}
+
+#[test]
+fn hover_names_the_nearest_item_and_a_press_seeks_to_it() {
+    let (v, d) = fixture();
+    let h = hit(&v, &d, Track::Input, 5.1, 0.5);
+    assert_eq!(h.target, Target::Row(Track::Input, 0));
+    assert_eq!(h.t, 500 * MS);
+    assert!(h.text.starts_with("tap x=1 · 0:00.5") && h.text.ends_with("(+1 near)"), "{}", h.text);
+    let swipe = hit(&v, &d, Track::Input, 32.0, 0.5);
+    assert_eq!(swipe.t, 3_200 * MS, "inside a span the time is the pointer's");
+    assert!(swipe.text.contains("for 500 ms"), "{}", swipe.text);
+    assert_eq!(hit(&v, &d, Track::Input, 60.0, 0.5).target, Target::Time);
+    let net = hit(&v, &d, Track::Network, 12.0, 0.5);
+    assert_eq!(net.target, Target::Row(Track::Network, 1), "the middle row is the 404's");
+    assert!(net.text.contains("· 404"), "{}", net.text);
+    let logs = hit(&v, &d, Track::Logs, 10.0, 0.5);
+    assert_eq!(logs.target, Target::Logs { lines: 10, errors: 2 });
+    assert!(logs.text.starts_with("10 lines, 2 errors"), "{}", logs.text);
+    let perf = hit(&v, &d, Track::Perf, 20.0, 0.1);
+    assert_eq!(perf.text, "frames.fps 30 · 0:02.0");
+    assert!(hit(&v, &d, Track::Perf, 20.0, 0.6).text.contains("cpu.pct: no samples"));
+    let att = hit(&v, &d, Track::Attachments, 25.0, 0.5);
+    assert_eq!(att.target, Target::Attachment(0));
+    assert!(att.text.ends_with("double-click to open"), "{}", att.text);
+    assert_eq!(hit(&v, &d, Track::Video, 50.0, 0.5).text, "Frame at 0:05.0");
+}
+
+#[test]
+fn a_click_seeks_and_a_drag_selects_and_the_ruler_always_scrubs() {
+    let v = View::new(10 * S, 100.0);
+    assert_eq!(press(&v, 10.0, 12.0, false), Press::Seek(1_200 * MS));
+    assert_eq!(press(&v, 10.0, 40.0, false), Press::Select(S, 4 * S));
+    assert_eq!(press(&v, 40.0, 10.0, false), Press::Select(4 * S, S));
+    assert_eq!(press(&v, 10.0, 40.0, true), Press::Seek(4 * S));
+}
+
+#[test]
+fn the_ruler_labels_round_steps_far_enough_apart() {
+    let v = View::new(10 * S, 720.0);
+    let (ticks, step) = ruler(&v);
+    assert_eq!(step, S);
+    assert_eq!(ticks.len(), 11);
+    assert_eq!(ticks[3], (216.0, "0:03".to_owned()));
+    let mut z = v;
+    z.zoom(1000.0, 360.0);
+    let (ticks, step) = ruler(&z);
+    assert_eq!(step, MS);
+    assert!(ticks.iter().all(|(_, l)| l.starts_with("0:0") && l.len() == 8), "{ticks:?}");
+    assert_eq!(clock(75 * S + 250 * MS, 100 * MS), "1:15.2");
+    assert_eq!(clock(1_500, 1), "0:00.000001");
+}
+
+#[test]
+fn drawing_a_million_log_lines_visits_only_the_columns() {
+    let mut d = Data::default();
+    for i in 0..1_000_000u64 {
+        d.push_log((i * 10_000) as i64, if i % 1000 == 0 { "E" } else { "D" });
+    }
+    d.finish();
+    let v = View::new(10 * S, 1000.0);
+    let l = logs(&v, &d);
+    assert_eq!(l.counts.iter().sum::<u32>(), 1_000_000);
+    assert!(l.counts.iter().all(|&n| n == 1000));
+    assert_eq!(l.errors.iter().sum::<u32>(), 1000);
+}
+
+/// The coarse timing the PR quotes: `cargo test -p simee-core --release -- --ignored
+/// lanes_draw_cost --nocapture`.
+#[test]
+#[ignore]
+fn lanes_draw_cost() {
+    for n in [10_000u64, 1_000_000] {
+        let mut d = Data::default();
+        for i in 0..n {
+            d.push_log((i * (10 * S / n)) as i64, if i % 1000 == 0 { "E" } else { "D" });
+        }
+        d.finish();
+        let v = View::new(10 * S, 1600.0);
+        let runs = 200;
+        let start = std::time::Instant::now();
+        for _ in 0..runs {
+            std::hint::black_box(logs(&v, &d));
+        }
+        println!("{n} lines, 1600 columns: {:?} per draw", start.elapsed() / runs);
+    }
+}

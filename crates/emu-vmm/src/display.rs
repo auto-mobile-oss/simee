@@ -776,6 +776,9 @@ impl PostTicker {
     }
 
     fn run(&self, sink: &dyn DisplaySink, width: u32, height: u32, pace: &Pace) {
+        // Its sleeps decide when a post is noticed: macOS's default timer leeway (a quarter of a
+        // wait, up to 5 ms) would push a sleep to the next frame past that frame's post (#1619).
+        emu_hvf::host::set_timer_latency_tier0();
         let mut pacer = Pacer::new(pace.interval, pace.tail, pace.probe.as_ref().map(|(_, poll)| *poll));
         loop {
             let (hold, last) = {
@@ -850,18 +853,28 @@ struct Pace {
     probe: Option<(PostProbe, Duration)>,
 }
 
-/// How often a probed ticker asks for a new post once a burst's first post was noticed: the
-/// rest of an animation's posts come a display frame apart, so a coarser poll still notices each
-/// within it, for a quarter of the wakeups (see [`Pacer`]).
-const SETTLED_POLL: Duration = Duration::from_millis(4);
+/// Once a burst's first post was noticed, a probed ticker sleeps until this long before the next
+/// guest frame is due and polls from there: the rest of an animation's posts come a frame apart,
+/// so each is still noticed within a poll of its post, for about a quarter of the wakeups of
+/// polling all the time (see [`Pacer`]). Covers a vsync firing up to this early.
+const SETTLED_LEAD: Duration = Duration::from_millis(2);
+
+/// How long past a due frame a probed ticker keeps polling for its post before it sleeps until
+/// the next frame's [`SETTLED_LEAD`]: a frame the guest skipped costs this many polls, not a
+/// frame's worth.
+const SETTLED_LAG: Duration = Duration::from_millis(3);
 
 /// A [`PostTicker`]'s decisions, apart from its thread, locks and clock, so tests can drive them
 /// on a fake clock. A burst is the ticker's time awake: from the fence that wakes it to a tail
 /// with none.
 ///
 /// Probed, a burst polls every `poll` until its first new post is noticed (a tap's frame on a
-/// quiet screen comes within `poll`), then every [`SETTLED_POLL`] for the rest of it: a steady
-/// 60 Hz animation wakes the ticker about 250 times a second instead of 1000. The handle can't
+/// quiet screen comes within `poll`). For the rest of it the ticker sleeps until [`SETTLED_LEAD`]
+/// before each frame (`interval` apart, from the last notice) and polls every `poll` from there
+/// until the post comes or [`SETTLED_LAG`] has passed: a steady 60 Hz animation wakes the ticker
+/// about 250 times a second instead of 1000, and every post is noticed within a poll. (Polling
+/// every 4 ms instead, which macOS's timer leeway stretched to 5, noticed 60 Hz posts 15 or 20 ms
+/// apart: visible judder, #1619.) The handle can't
 /// tell every post: a compositor with a single target keeps it, three posts between two polls
 /// cycle back to it, reallocated targets reuse it, and it may be set before its frame is
 /// composed. So when the tail runs out, one more notice is given if a fence came since the last
@@ -875,8 +888,11 @@ struct Pacer {
     seen: Option<u32>,
     /// When the last notice was given.
     noticed: Option<Instant>,
-    /// This burst's first new post was noticed: poll every [`SETTLED_POLL`].
-    settled: bool,
+    /// Notices of a probed post this burst. From the second on the ticker polls only around each
+    /// frame ([`SETTLED_LEAD`]): the burst's first notice may be of the frame already on screen,
+    /// read when the first fence woke it, so it can't say when the guest's frames come; the
+    /// second was polled for, within a poll of its post.
+    probed: u32,
 }
 
 /// What the ticker does on one wakeup: give a notice (unless held), then sleep for `next`, or go
@@ -889,7 +905,7 @@ struct Step {
 
 impl Pacer {
     fn new(interval: Duration, tail: Duration, poll: Option<Duration>) -> Pacer {
-        Pacer { interval, tail, poll, seen: None, noticed: None, settled: false }
+        Pacer { interval, tail, poll, seen: None, noticed: None, probed: 0 }
     }
 
     /// The step at `now`, the last fence having come at `last` and the probe reading `post`.
@@ -904,23 +920,45 @@ impl Pacer {
         }
         let notice = post.is_none() || post != self.seen || held;
         let next = match (self.poll, post) {
-            (Some(poll), Some(_)) if self.settled => poll.max(SETTLED_POLL),
+            // Not past the tail's end by more than a poll: its notice stays on time.
+            (Some(poll), Some(_)) if self.probed >= 2 => {
+                let tail_end = (last + self.tail).saturating_duration_since(now) + poll;
+                self.settled_next(now, poll).min(tail_end)
+            }
             (Some(poll), Some(_)) => poll,
             _ => self.interval,
         };
         Step { notice, next: Some(next) }
     }
 
+    /// The wait after a settled poll at `now`: `poll` from [`SETTLED_LEAD`] before a frame is due
+    /// (a whole number of `interval`s after the last notice) to [`SETTLED_LAG`] after it,
+    /// otherwise until the next frame's lead.
+    fn settled_next(&self, now: Instant, poll: Duration) -> Duration {
+        // An interval longer than any display's frame (a test's minute) is no frame to wait for.
+        let Some(noticed) = self.noticed.filter(|_| self.interval <= Duration::from_millis(100)) else { return poll };
+        let frame = self.interval.max(SETTLED_LEAD + SETTLED_LAG + poll);
+        let since = now.saturating_duration_since(noticed);
+        let open = frame - SETTLED_LEAD;
+        if since < open {
+            return open - since;
+        }
+        let phase = Duration::from_nanos((since.as_nanos() % frame.as_nanos()) as u64);
+        if phase >= open || phase < SETTLED_LAG { poll } else { open - phase }
+    }
+
     /// A notice was given at `now` for `post`.
     fn noticed(&mut self, now: Instant, post: Option<u32>) {
         self.seen = post;
         self.noticed = Some(now);
-        self.settled |= post.is_some();
+        if post.is_some() {
+            self.probed = self.probed.saturating_add(1);
+        }
     }
 
     /// The burst ended (the ticker went idle): the next one polls every `poll` again.
     fn quiet(&mut self) {
-        self.settled = false;
+        self.probed = 0;
     }
 }
 
@@ -1141,6 +1179,17 @@ mod tests {
     /// ms (sorted), `posts` the times the handle changes to a value (sorted), `start` the handle
     /// before the first. Returns the wakeups and the notices' times.
     fn simulate(pacer: &mut Pacer, fences: &[f64], posts: &[(f64, u32)], start: u32) -> (usize, Vec<f64>) {
+        simulate_late(pacer, fences, posts, start, |_| Duration::ZERO)
+    }
+
+    /// [`simulate`], each sleep of `d` waking `late(d)` after it (the host's timer leeway).
+    fn simulate_late(
+        pacer: &mut Pacer,
+        fences: &[f64],
+        posts: &[(f64, u32)],
+        start: u32,
+        late: impl Fn(Duration) -> Duration,
+    ) -> (usize, Vec<f64>) {
         let t0 = Instant::now();
         let at = |ms: f64| t0 + Duration::from_secs_f64(ms / 1000.0);
         let since = |t: Instant| t.duration_since(t0).as_secs_f64() * 1000.0;
@@ -1161,7 +1210,7 @@ mod tests {
                 notices.push(since(now));
             }
             match step.next {
-                Some(d) => now += d,
+                Some(d) => now += d + late(d),
                 None => {
                     pacer.quiet();
                     awake = false;
@@ -1170,9 +1219,9 @@ mod tests {
         }
     }
 
-    /// The machine's pacer (16 ms interval, 50 ms tail, 1 ms poll).
+    /// The machine's pacer for a 60 Hz guest (a frame's interval, 50 ms tail, 1 ms poll).
     fn machine_pacer() -> Pacer {
-        Pacer::new(Duration::from_millis(16), Duration::from_millis(50), Some(Duration::from_millis(1)))
+        Pacer::new(Duration::from_secs_f64(1.0 / 60.0), Duration::from_millis(50), Some(Duration::from_millis(1)))
     }
 
     #[test]
@@ -1210,11 +1259,46 @@ mod tests {
         // The frame on screen when it starts, every post once, and the tail's notice after the
         // last.
         assert!((61..=62).contains(&notices.len()), "{} notices of 60 posts", notices.len());
-        // The coarse poll still follows each post within a poll of its own.
-        let settled = SETTLED_POLL.as_secs_f64() * 1000.0 + 1e-6;
+        // Each post still noticed within a poll of it.
         for (i, &(t, _)) in posts.iter().enumerate() {
             let n = notices[i + 1];
-            assert!(n >= t && n - t <= settled, "post {i} at {t:.1} noticed at {n:.1}");
+            assert!(n >= t && n - t <= 1.0 + 1e-6, "post {i} at {t:.1} noticed at {n:.1}");
+        }
+    }
+
+    /// The gaps between consecutive notices of `posts`' posts, in ms (`notices[0]` is the frame on
+    /// screen when the burst starts).
+    fn notice_gaps(notices: &[f64], posts: usize) -> Vec<f64> {
+        notices[1..=posts].windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    /// #1619: with timers firing up to 1 ms late (latency tier 0, which the ticker's thread asks
+    /// for), 60 Hz posts are noticed a frame apart, not in the 15/20 ms rhythm of a coarse poll.
+    #[test]
+    fn a_steady_animation_is_noticed_a_frame_apart_with_timer_leeway() {
+        let mut pacer = machine_pacer();
+        let (fences, posts) = animation(1.0, 3);
+        let tier0 = |d: Duration| (d / 8).min(Duration::from_millis(1));
+        let (wakeups, notices) = simulate_late(&mut pacer, &fences, &posts, 1, tier0);
+        assert!(wakeups <= 300, "{wakeups} wakeups for a second of 60 Hz");
+        let gaps = notice_gaps(&notices, posts.len());
+        let frame = 1000.0 / 60.0;
+        for (i, g) in gaps.iter().enumerate() {
+            assert!((g - frame).abs() <= 1.5, "posts {i} and {} noticed {g:.2} ms apart: {gaps:.1?}", i + 1);
+        }
+    }
+
+    /// A skipped frame (a post two frames after the last) is noticed within a poll of its post
+    /// too, and the frames after it a frame apart again.
+    #[test]
+    fn a_skipped_frame_is_noticed_on_time() {
+        let mut pacer = machine_pacer();
+        let (fences, mut posts) = animation(0.5, 3);
+        posts.remove(10);
+        let (_, notices) = simulate(&mut pacer, &fences, &posts, 1);
+        for (i, &(t, _)) in posts.iter().enumerate() {
+            let n = notices[i + 1];
+            assert!(n >= t && n - t <= 1.0 + 1e-6, "post {i} at {t:.1} noticed at {n:.1}");
         }
     }
 
@@ -1240,7 +1324,7 @@ mod tests {
         let (_, notices) = simulate(&mut pacer, &fences, &posts, 1);
         let last = *fences.last().expect("fences");
         assert_eq!(notices.len(), 2, "the first post and the tail's notice: {notices:?}");
-        let end = last + 50.0 + SETTLED_POLL.as_secs_f64() * 1000.0;
+        let end = last + 50.0 + 1.0 + 1e-6;
         assert!(notices[1] > last + 50.0 && notices[1] <= end, "the tail's notice at {:.1}, last fence {last:.1}", notices[1]);
 
         // Three posts between two polls: the cycle lands on the noticed handle.

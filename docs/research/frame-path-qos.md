@@ -257,15 +257,15 @@ with a `// SAFETY:` comment) and their call sites.
 
 - `display-frames`: `USER_INTERACTIVE` (`display_server.rs`); real-time only with `EMU_FRAME_RT=1`.
 - `display-client`: `USER_INITIATED`.
-- `post-ticker`: `USER_INTERACTIVE`, set in the spawn closure (not in `run`, which #1621 edits).
+- `post-ticker`: `USER_INTERACTIVE`, set in the spawn closure (`run` calls `set_timer_latency_tier0` since #1621).
 - `fence_handler()` (`gpu.rs:177`): `set_qos_once(USER_INTERACTIVE)`.
 
 ### 4.3 Not done
 
 - `desktop/`'s frame thread: needs `desktop/Cargo.toml` and `desktop/Cargo.lock` changes in the
   separate workspace, and Rune's render thread wasn't readable here.
-- Timer tier 0 on `post-ticker` and the vCPUs: that is #1621's `set_timer_latency_tier0`, open.
-  Its call sites should wait for step 0.
+- Timer tier 0: `set_timer_latency_tier0` (#1621, merged) is already called by `post-ticker` and the
+  vCPUs. Whether it does anything on a `USER_INITIATED` vCPU is step 0's question (2.2).
 - Real-time for gfxstream's Post Worker, and `pthread_create` interposition.
 
 ### 4.4 Linux tests

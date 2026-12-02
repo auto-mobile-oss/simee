@@ -233,6 +233,35 @@ fn timebase() -> (u32, u32) {
     if rc != 0 || info.numer == 0 || info.denom == 0 { (1, 1) } else { (info.numer, info.denom) }
 }
 
+/// Asks the kernel to fire the calling thread's timers within about 1 ms of their deadline
+/// (latency QoS tier 0) instead of coalescing them. A no-op off macOS.
+///
+/// macOS lets a timed wait fire late by a fraction of its length: a QoS-class thread gets latency
+/// tier 1, whose leeway is a quarter of the wait up to 5 ms (`kern.timer_coalesce_tier1_*`), so a
+/// 16.7 ms wait fires 0-4.2 ms late. Hypervisor.framework sleeps an idle vCPU inside
+/// `hv_vcpu_run` until the guest's timer deadline on the vCPU's own thread, so that leeway delays
+/// every guest timer interrupt, the guest composer's vsync included (#1619). Tier 0's leeway is an
+/// eighth of the wait up to 1 ms. Measured on this host with 16.7 ms waits: tier 1 mean 2.2 ms
+/// late, max 4.2; tier 0 mean 0.9, max 1.0.
+pub fn set_timer_latency_tier0() {
+    #[cfg(target_os = "macos")]
+    {
+        // LATENCY_QOS_TIER_0 from <mach/thread_policy.h>: (0xFF << 16) | 1.
+        let mut policy = libc::thread_latency_qos_policy { thread_latency_qos_tier: (0xFF << 16) | 1 };
+        // SAFETY: `pthread_mach_thread_np(pthread_self())` names the calling thread without taking
+        // a port reference; the policy pointer references a live local whose size is
+        // THREAD_LATENCY_QOS_POLICY_COUNT integers. It affects only this thread's timer leeway.
+        let _ = unsafe {
+            libc::thread_policy_set(
+                libc::pthread_mach_thread_np(libc::pthread_self()),
+                libc::THREAD_LATENCY_QOS_POLICY as libc::thread_policy_flavor_t,
+                (&raw mut policy).cast(),
+                libc::THREAD_LATENCY_QOS_POLICY_COUNT,
+            )
+        };
+    }
+}
+
 /// The calling thread's requested QoS class; `None` for `QOS_CLASS_DEFAULT`, unspecified, or off
 /// macOS.
 pub fn qos() -> Option<Qos> {

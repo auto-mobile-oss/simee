@@ -733,7 +733,11 @@ are shown, while an environment is on in the 3D view, shows the frame time (aver
 the quality, the CPU time to encode the scene and, where metered, the scene pass's GPU time. The frame time is the gap between the scene's
 draws, so it reads only while something animates (the hand's sway does); a still scene draws
 nothing. The sway redraws the scene from a timer without rebuilding the window's UI, and the
-HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
+HUD's words change once a second. Between those samples a frame allocates nothing: metering it
+(the governor, the frame-time rings, the p95, sorted on the stack) and the window's poll, apart
+from the wake list Rune's own `Tx` allocates. Two tests count every allocation on their thread
+(`allocation-counter`, a test-only global allocator), so a change that adds one fails (#1440).
+The saved settings' file is `sim-api`'s `EnvironmentStore`:
 `sim-core` does no file I/O. Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
 
 **The frame log** (#1384). `SIMEE_FRAME_LOG=<file>` makes the window (live or headless) append a
@@ -1509,6 +1513,37 @@ and `-light`.
 Not yet: shift-click to record with audio (`record_start` has no audio option), and the question
 on quit whether to save a ring that holds data.
 
+
+## Recording timeline (#1066)
+
+A recording playing on the stage (the player, #1054) has its timeline under the transport: one
+lane per track, in the design's order (docs/design/record-playback.md section 7): the video (a
+band where the player's filmstrip goes), input (taps as dots, swipes as bars), device events, app events (a crash in
+purple, a failed call in red), network flows (bars colored by status as the Network pane colors
+them, overlapping flows in three rows), logs (density on a log scale, an error or fatal line as a
+red tick), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
+the values on screen), attachments (bars) and markers.
+
+- **The pointer's item** is named in a tooltip: an event's type and arguments, a flow's method, URL
+  and status, the lines and errors under the pointer, a sample's value, an attachment's span.
+- **Click** a lane to move the cursor there; **drag** across lanes to select a range; press or drag
+  on the **ruler** to scrub. Both clear the cursor's anchor (`Cursor::seek`).
+- **The wheel** zooms about the pointer (down to 1 ms across the lanes) and pans sideways; **Fit**
+  shows the whole recording again.
+- **Double-click** an attachment with a perf record to open it with `perf_record_open`.
+- **Press a lane's name** to hide it; the hidden lanes are chips under the lanes that bring them
+  back. They are kept in the settings (`tool_layout.timeline_hidden`).
+
+The tracks are read once, on a thread of their own, through `recording` and `recording_events`
+pages (redacted, as the API pages them). Drawing then costs the width, not the row count
+(`sim_core::timeline::lanes`): a lane is at most a few primitives per pixel column for the span on
+screen, logs are counted with two binary searches per column edge, and the lanes are one memoized
+canvas that a hover or a cursor move doesn't rebuild. The cursor is the playback session's own: the
+timeline, the scrubber and the transport all move the same one. Scenes: `timeline`,
+`timeline-light`.
+
+Not yet: filmstrip thumbnails (the player supplies them), and the Logs, Network and Events panes
+following the cursor (#1056).
 
 ## Admission before a boot
 
