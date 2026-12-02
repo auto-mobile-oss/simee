@@ -572,6 +572,15 @@ impl Android {
         Ok(self.describe(name, &[]).info)
     }
 
+    /// Tags AVD `name`, just made by `clone` or `import`, with who made it: `config.ini`'s
+    /// [`sim_core::storage::CREATED_BY_KEY`], as [`Android::create_device`] writes it (#1495).
+    pub fn tag_created(&self, name: &str, tag: &str) -> Result<(), String> {
+        if !sim_core::storage::valid_tag(tag) {
+            return Err(format!("`created_by` '{tag}' isn't a tag (lowercase letters, digits, - and _, at most 32)"));
+        }
+        self.env.set_config(name, sim_core::storage::CREATED_BY_KEY, tag).map(drop).map_err(|e| e.to_string())
+    }
+
     /// Renames `device`: its display name becomes `name` (trimmed and checked by
     /// [`sim_core::device::checked_name`] against every other AVD's id and display name, under a lock on the AVD home). The AVD's id,
     /// folder and `.ini` stay. Works on a running AVD too. Returns the device as it now lists and

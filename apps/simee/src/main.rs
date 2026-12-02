@@ -371,7 +371,14 @@ enum Cmd {
     },
     /// Create a device as a copy of a shut-down one (iOS: a simulator; Android: an AVD from a
     /// golden booted once under simee); prints its UDID (an AVD's name).
-    Clone { template: String, name: String },
+    Clone {
+        template: String,
+        name: String,
+        /// Tag the device as made by this (`test`, `lane`), so `simee reclaim --created-by` can tell
+        /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
+        #[arg(long, env = "SIMEE_CREATED_BY")]
+        created_by: Option<String>,
+    },
     /// Pack a shut-down device into a portable bundle (a .tar file, else a new directory) with no
     /// host path in it; prints its sizes. Android: an AVD's simee disks; iOS: a simulator's data
     /// directory, without its caches.
@@ -386,6 +393,10 @@ enum Cmd {
         /// Use another installed revision of the same system image (API level, tag, ABI).
         #[arg(long)]
         allow_mismatch: bool,
+        /// Tag the device as made by this (`test`, `lane`), so `simee reclaim --created-by` can tell
+        /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
+        #[arg(long, env = "SIMEE_CREATED_BY")]
+        created_by: Option<String>,
     },
     /// Shut a device down.
     Shutdown { device: String },
@@ -1642,8 +1653,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: {} left disabled", text(l))?;
             }
         }
-        Cmd::Clone { template, name } => {
-            let d = call("clone", json!({"device": template, "name": name}))?;
+        Cmd::Clone { template, name, created_by } => {
+            let mut params = json!({"device": template, "name": name});
+            if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
+                params["created_by"] = json!(tag);
+            }
+            let d = call("clone", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
         }
         Cmd::Export { device, to } => {
@@ -1670,8 +1685,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(err, "simee: left out the contents of {caches} cache and tmp directories")?;
             }
         }
-        Cmd::Import { from, name, allow_mismatch } => {
-            let r = call("import", json!({"from": absolute(&from), "name": name, "allow_mismatch": allow_mismatch}))?;
+        Cmd::Import { from, name, allow_mismatch, created_by } => {
+            let mut params = json!({"from": absolute(&from), "name": name, "allow_mismatch": allow_mismatch});
+            if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
+                params["created_by"] = json!(tag);
+            }
+            let r = call("import", params)?;
             writeln!(out, "{}", text(&r["device"]["udid"]))?;
             writeln!(err, "simee: {}", text(&r["note"]))?;
             if r["mismatch"].is_string() {
@@ -3029,6 +3048,27 @@ mod tests {
         let config = std::fs::read_to_string(root.join("avd/scratch.avd/config.ini")).expect("config");
         assert!(config.lines().any(|l| l == "simee.created_by=lane"), "{config}");
         let bad = outputs(&mut local, &["create", "bad", "--platform", "android", "--system-image", image, "--created-by", "Lane"]);
+        assert!(bad.2.as_deref().is_some_and(|e| e.contains("isn't a tag")), "{bad:?}");
+        assert!(!root.join("avd/bad.avd").exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `clone --created-by` tags the copy as `create --created-by` does (#1495); a bad tag
+    /// clones nothing.
+    #[test]
+    fn clone_tags_the_copy_it_makes() {
+        let root = android_root("clone-created-by");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        assert_eq!(outputs(&mut local, &["create", "golden", "--platform", "android", "--system-image", image]).2, None);
+        let state = emu_avd::state_dir(&root.join("avd/golden.avd"));
+        std::fs::create_dir_all(&state).expect("state dir");
+        std::fs::write(state.join("userdata.img"), [0u8; 16]).expect("user data");
+        let made = outputs(&mut local, &["clone", "golden", "copy", "--created-by", "lane"]);
+        assert_eq!((made.0.as_str(), made.2), ("copy\n", None));
+        let config = std::fs::read_to_string(root.join("avd/copy.avd/config.ini")).expect("config");
+        assert!(config.lines().any(|l| l == "simee.created_by=lane"), "{config}");
+        let bad = outputs(&mut local, &["clone", "golden", "bad", "--created-by", "Lane"]);
         assert!(bad.2.as_deref().is_some_and(|e| e.contains("isn't a tag")), "{bad:?}");
         assert!(!root.join("avd/bad.avd").exists());
         std::fs::remove_dir_all(root).ok();

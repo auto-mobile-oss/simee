@@ -397,10 +397,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "clone",
-        "device, name, admission?(ignore|refuse); iOS: set?",
+        "device, name, admission?(ignore|refuse), created_by?; iOS: set?",
         "Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD \
          from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the \
-         first-boot work. Returns the copy with `admission`, as `create` does",
+         first-boot work. created_by tags the copy as `create`'s does (#1495); the template's own tag never carries over. Returns \
+         the copy with `admission`, as `create` does",
     ),
     (
         "rename",
@@ -423,7 +424,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "import",
-        "from, name; iOS: set?; Android: allow_mismatch?(false)",
+        "from, name, created_by?; iOS: set?; Android: allow_mismatch?(false)",
         "Create device `name` from a bundle `export` wrote, on the platform its manifest names (`platform` only checks it). \
          Checks every chunk and file hash and writes nothing unless it all succeeds. Android: finds the system image by \
          content (API, tag, ABI, revision, BLAKE3 of its images, fingerprint) and refuses, naming what to install, when none \
@@ -439,7 +440,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          absolute target, compared folded with // and . collapsed and /System/Volumes/Data read as /, under or holding \
          /Users, /Volumes, /tmp, /var/tmp, /var/folders (or their /private forms), /Library/Caches, /opt/homebrew, \
          /Applications or /.vol, or with a `..`. It writes nothing through a symlink. An iOS bundle carries app executables and data its apps \
-         trust: import one as you would run its code. Links nothing: the bundle's link hints come back as `relink_hints`, to `link` again",
+         trust: import one as you would run its code. Links nothing: the bundle's link hints come back as `relink_hints`, to `link` again. \
+         created_by tags the new device as `create`'s does (#1495), returned as `device.created_by`; the bundle's own tag never carries over",
     ),
     ("shutdown", "device; iOS: set?", "Shut down"),
     (
@@ -1834,8 +1836,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         crate::park::BOARD.board_call(method, query, set.clone().ok().flatten())
     });
     s.ios.use_set(set);
+    // Checked before anything is made; `create` checks its own (its AVD is written tagged).
+    let created_by = if matches!(method, "clone" | "import") { crate::storage::created_by_param(p)? } else { None };
     let prior = ensure_unparked(s, method, p, passive)?;
     let result = routed(s, method, p);
+    let result = match (result, created_by) {
+        (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
+        (result, _) => result,
+    };
     if let Ok(made) = &result {
         remember_home(s, method, p, made);
     }
@@ -1844,6 +1852,29 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         Prior::Parked => result.map(|r| with_flag(r, "parked", false)),
         Prior::Unparked { .. } => result.map(|r| with_flag(r, "unparked", true)),
     }
+}
+
+/// Tags the device `clone` or `import` made (`import`'s is its result's `device`) with who made
+/// it, as `create {created_by}` does (#1495): an AVD's `config.ini` key, a simulator's
+/// `storage_mark` tag. A tag that can't be written deletes the device again, so a lane's device
+/// is never left untagged. The result carries `created_by`.
+fn tag_made(s: &mut Session, method: &str, mut result: Value, tag: &str) -> Result<Value, String> {
+    let made = if method == "import" { &mut result["device"] } else { &mut result };
+    let Some(udid) = made["udid"].as_str().map(str::to_owned) else { return Ok(result) };
+    let platform = made["platform"].clone();
+    let tagged = match platform.as_str() {
+        Some("android") => s.android.backend().tag_created(&udid, tag),
+        _ => crate::storage::tag_created(s, &udid, tag),
+    };
+    if let Err(e) = tagged {
+        let undone = match dispatch(s, "delete", &json!({"device": udid, "platform": platform})) {
+            Ok(_) => "it was deleted again".to_owned(),
+            Err(d) => format!("deleting it again failed too ({d})"),
+        };
+        return Err(format!("made {udid} but tagging it `created_by: {tag}` failed: {e}; {undone}"));
+    }
+    made["created_by"] = json!(tag);
+    Ok(result)
 }
 
 /// After a device was made (`create`, `clone`, `import`), records where it lives in the tooling
