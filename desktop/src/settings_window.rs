@@ -5,7 +5,7 @@
 //! Settings… in the app menu, and the Settings entry in the left pane's bottom group) opens it or
 //! brings it forward; a toolbar of pages that always shows which one is open; the title names the page; it
 //! reopens on the page last left; there is no OK or Cancel, each change takes effect as it is made.
-//! The few that are hard to take back (resetting the Tools sections, showing every hidden device,
+//! The few that are hard to take back (resetting the pane widths or the Tools sections, showing every hidden device,
 //! letting cleanup delete without asking) ask first with the confirmation sheet
 //! ([`crate::palette::sheet`]) in whichever window draws the pages.
 //!
@@ -471,6 +471,12 @@ pub enum Ask {
 /// The question a change that is hard to take back asks ([`Model::press`]), or `None` to make it at once.
 fn question(ask: &Ask) -> Option<crate::tools::Tool> {
     let (id, label, about, consequence) = match ask {
+        Ask::Change(Change::ResetPaneWidths) => (
+            "reset-widths",
+            "Reset pane widths",
+            "Put the device list and the inspector back at their default widths",
+            "The widths you dragged them to are lost.",
+        ),
         Ask::Change(Change::ResetToolSections) => (
             "reset-sections",
             "Reset Tools sections",
@@ -1143,7 +1149,7 @@ fn layout<W: Host>(m: &Model, t: Theme) -> El {
     let defaults = vec![
         row()
             .gap(8.0)
-            .child(button::<W>("reset-widths", "Reset pane widths", widths, t, |m| m.outbox.push(Change::ResetPaneWidths)))
+            .child(button::<W>("reset-widths", "Reset pane widths", widths, t, |m| m.press(Ask::Change(Change::ResetPaneWidths))))
             .child(button::<W>("reset-sections", "Reset Tools sections", tools, t, |m| m.press(Ask::Change(Change::ResetToolSections)))),
         row().gap(8.0).child(button::<W>(
             "show-hidden",

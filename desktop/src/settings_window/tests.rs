@@ -266,8 +266,11 @@ fn pane_defaults_reset_widths_sections_and_hidden_devices() {
     cmd(&mut rt, ',');
     press(&mut rt, "settings-tab-layout");
     assert_eq!(info(&rt, "settings-show-hidden").and_then(|e| e.label).as_deref(), Some("Show 2 hidden in the list"));
+    // Each reset and showing the hidden devices ask first; Cancel changes nothing.
     press(&mut rt, "settings-reset-widths");
-    // Resetting the sections and showing the hidden devices ask first; Cancel changes nothing.
+    assert!(info(&rt, "tool-confirm-sheet").is_some(), "resetting the widths asks");
+    assert_eq!(rt.state.prefs.current.sidebar.width, 300.0, "not before Run");
+    press(&mut rt, "tool-confirm-yes");
     press(&mut rt, "settings-reset-sections");
     assert!(info(&rt, "tool-confirm-sheet").is_some(), "the reset asks");
     press(&mut rt, "tool-confirm-cancel");
