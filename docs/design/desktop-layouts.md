@@ -310,6 +310,10 @@ changes only when a device turns inspection on.
 |---|
 | ![](desktop-layouts/placed-camera-sources.png) |
 
+| The host's inspection CA on the Settings window's Network page (`settings-network`) |
+|---|
+| ![](desktop-layouts/settings-network.png) |
+
 Remaining gaps: the page replaces the stage instead of sharing it; its title names the platform
 sections it holds ("Tooling · Android SDK and Xcode", #1371). The scenes are dark only.
 
