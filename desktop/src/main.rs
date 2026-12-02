@@ -82,6 +82,7 @@ mod scan;
 mod scene;
 mod scope;
 mod settings;
+mod settings_window;
 mod shot_preview;
 mod sidebar;
 mod signals;
@@ -338,6 +339,9 @@ pub struct State {
     pub tooling: tooling_pane::Tooling,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
+    /// The Settings window (⌘,, [`settings_window`], #1370): its native window, or its page drawn
+    /// in this one where there are no native windows (headless scenes, tests).
+    pub settings_ui: settings_window::Main,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
     /// The New device sheet and its calls ([`new_device`]).
@@ -795,6 +799,7 @@ fn init() -> State {
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
         popouts: popout::Popouts::default(),
+        settings_ui: settings_window::Main::default(),
         admission: admission::Gate::default(),
         new_device: new_device::NewDevice::default(),
         sidebar: sidebar::Live::default(),
@@ -862,7 +867,8 @@ impl State {
 /// read `SIMEE_LAYOUT`, so tests don't see the host's.
 fn init_startup() -> State {
     let mut s = init();
-    s.layout = layouts::Layout::from_env();
+    s.settings_ui.layout_env = layouts::Layout::env();
+    s.layout = layouts::Layout::chosen(s.settings_ui.layout_env.as_deref(), "");
     s
 }
 
@@ -2037,6 +2043,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed |= split_view::poll(s, t, tx);
+    changed |= settings_window::poll(s);
     changed
 }
 
@@ -2138,7 +2145,8 @@ fn toggle_carplay(s: &mut State) {
 /// wherever the focus is. ⌘⌥S and ⌘⌥I hide and show the sidebar and the inspector ([`panes`]),
 /// ⌘⌥R resource mode ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    if new_device::on_key(s, k, tx)
+    if settings_window::on_key(s, k, tx)
+        || new_device::on_key(s, k, tx)
         || split_view::on_key(s, k, tx)
         || panes::on_key(s, k, tx)
         || sidebar::on_key(s, k, tx)
@@ -2626,6 +2634,7 @@ fn main() {
                 &split_view::SCENES[..],
                 &look::SCENES[..],
                 &logs::SCENES[..],
+                &settings_window::SCENES[..],
             ]
             .concat()
             .into_boxed_slice(),
@@ -2669,7 +2678,14 @@ fn main() {
             .on_window(panes::remember_window)
             .on_close(popout::on_main_close)
             .on_quit(popout::on_main_close)
-            .init(move || init_with(store, layouts::Layout::from_env()))
+            .init(move || {
+                // `SIMEE_LAYOUT` wins over the layout chosen in the Settings window (#1370).
+                let env = layouts::Layout::env();
+                let layout = layouts::Layout::chosen(env.as_deref(), &store.current.layout);
+                let mut s = init_with(store, layout);
+                s.settings_ui.layout_env = env;
+                s
+            })
             .compositor(scene::Scene::default());
         let app = match opened_at {
             Some(options) => app.window_options(options),
@@ -4315,6 +4331,9 @@ mod tests {
         let boots = FakeBoots::default();
         let mut rt = booting_runtime(&boots, admit);
         press(&mut rt, "device-row:B2"); // B2
+        // The list's last rows sit under its bottom group until scrolled to, as a user would.
+        rt.update(|_, tx| tx.scroll_into_view("device-row:pixel_fold".to_owned()));
+        glide(&mut rt);
         press(&mut rt, "device-row:pixel_fold"); // pixel_fold
         assert_eq!(boots.booted(), ["B2", "pixel_fold"]);
         assert!(rt.state.jobs.booting("B2") && rt.state.jobs.booting("pixel_fold"));

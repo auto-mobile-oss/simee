@@ -52,10 +52,31 @@ impl Layout {
         }
     }
 
-    /// The layout `SIMEE_LAYOUT` names. Only the binary's startup calls this: `init()` doesn't read
-    /// `SIMEE_LAYOUT`, and `init_with` takes the layout, so no test sees the host's.
-    pub fn from_env() -> Layout {
-        std::env::var("SIMEE_LAYOUT").map_or_else(|_| Layout::default(), |v| Layout::named(&v))
+    /// Its name, as `SIMEE_LAYOUT` and the settings' `layout` take it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Layout::Panes => "panes",
+            Layout::Rail => "rail",
+            Layout::Grid => "grid",
+            Layout::Tabs => "tabs",
+            Layout::Placed => "placed",
+        }
+    }
+
+    /// The layout the window starts with: what `SIMEE_LAYOUT` (`env`) names when it is set and not
+    /// empty, else the Settings window's choice (`setting`, empty for the default).
+    pub fn chosen(env: Option<&str>, setting: &str) -> Layout {
+        match env.filter(|v| !v.trim().is_empty()) {
+            Some(v) => Layout::named(v),
+            None => Layout::named(setting),
+        }
+    }
+
+    /// `SIMEE_LAYOUT`, when it is set and not empty: it chooses the layout over the settings. Only
+    /// the binary's startup calls this: `init()` doesn't read `SIMEE_LAYOUT`, and `init_with` takes
+    /// the layout, so no test sees the host's.
+    pub fn env() -> Option<String> {
+        std::env::var("SIMEE_LAYOUT").ok().filter(|v| !v.trim().is_empty())
     }
 }
 

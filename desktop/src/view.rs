@@ -85,7 +85,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = root.children(crate::split_view::menu(s, t)).children(crate::split_view::ghost(s, t));
     // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
     // question, over everything.
-    root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
+    let root = root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t));
+    // The Settings window's pages, drawn here where Rune opens no native windows (#1370, #1362).
+    root.children(crate::settings_window::overlay(s, t))
 }
 
 /// A toolbar button: an icon (labeled for accessibility), with visible text only for the primary
@@ -444,10 +446,16 @@ fn nav_item(item: NavItem, on: bool, s: &State, t: Theme) -> El {
 /// What the Resources toggle's tooltip says.
 pub const RESOURCES_HELP: &str = "Show or hide host and device resources in the device list (⌘⌥R)";
 
+/// What the left pane's Settings entry says (#1370).
+pub const SETTINGS_HELP: &str =
+    "Settings for this host and every device: screenshots, layout, Android ports, the tooling policy, the API (⌘,)";
+
 /// The left pane's simee-wide toggles, pinned at its bottom (#602): what isn't about one device.
 /// - **Resources** (performance): resource mode's toggle. It turns the list above it into
 ///   resource mode and back (#701, [`crate::resources::toggle`]), and is pressed while the mode
 ///   is on. ⌘⌥R does the same.
+/// - **Settings**: opens the Settings window ([`crate::settings_window`], #1370), or brings it
+///   forward; pressed while it is open. ⌘, does the same.
 /// - **API**: whether this window serves simee's API (the socket scripts and `simee` reach the
 ///   window's devices through), with the socket in its tooltip, or, when it couldn't serve, a red
 ///   dot and why in its tooltip (#725). It is a status, not a switch: the window starts the
@@ -499,7 +507,15 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
     } else {
         Vec::new()
     };
-    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).child(resources).children(pages).child(api)
+    // Configuration set once, for the host and every device (#1370): the Settings window.
+    let settings = nav_item(
+        NavItem { key: "settings-toggle", glyph: &icons::GEAR, label: "Settings", hint: Some("⌘,"), help: SETTINGS_HELP },
+        s.settings_ui.is_open(),
+        s,
+        t,
+    )
+    .on_press_tx(crate::settings_window::open);
+    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).child(resources).children(pages).child(settings).child(api)
 }
 
 /// One device's row: its state mark (booting while a boot from here runs), name and platform. A

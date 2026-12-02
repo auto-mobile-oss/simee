@@ -1482,6 +1482,9 @@ mod tests {
     #[test]
     fn erase_asks_first() {
         let (mut rt, _g) = window();
+        // The list's last rows sit under its bottom group until scrolled to, as a user would.
+        rt.update(|_, tx| tx.scroll_into_view("device-row:pixel_fold".to_owned()));
+        settle(&mut rt);
         right_click(&mut rt, "device-row:pixel_fold");
         press(&mut rt, "device-menu-erase");
         assert_eq!(text_of(&rt, "confirm-title").as_deref(), Some("Erase “pixel_fold”?"));

@@ -825,6 +825,13 @@ pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
         item(ViewItem::Data(PaneId::Logs), |s, tx| ViewItem::Data(PaneId::Logs).pick(s, tx)),
         item(ViewItem::Data(PaneId::Network), |s, tx| ViewItem::Data(PaneId::Network).pick(s, tx)),
         item(ViewItem::FrameRate, |s, tx| ViewItem::FrameRate.pick(s, tx)),
+        // Settings… in the app menu, after About, where macOS apps put it (#1370).
+        rune::MenuItem::new(format!("{}…", crate::settings_window::TITLE), |s: &mut State, tx: &mut Tx| {
+            crate::settings_window::open(s, tx)
+        })
+        .id("app-settings")
+        .key_equivalent("cmd+comma".parse().expect("a valid shortcut"))
+        .keys_first(),
     ]
 }
 

@@ -6,7 +6,9 @@
 //! hidden devices and tools, order, favorites), the last selected device, the window's frame,
 //! each popped-out device window's frame ([`crate::popout`]), the sidebar's pane in the main window
 //! and in each pop-out ([`crate::sidebar`]), the Tools pane's section order, collapsed and hidden
-//! sections and pinned tools ([`crate::registry`]) and the screenshot folder. It is read once at start; changes are written a
+//! sections and pinned tools ([`crate::registry`]), the screenshot folder and the layout. The Settings
+//! window ([`crate::settings_window`], ⌘,) edits what is set once rather than used while working.
+//! It is read once at start; changes are written a
 //! moment after they stop ([`DEBOUNCE`]), and once more as the window closes. Every write goes
 //! to a temporary file beside it that is then renamed over it, so a crash never leaves half a
 //! file.
@@ -140,6 +142,13 @@ pub struct Settings {
     /// they reopen at launch with their trees from [`Settings::stage_splits`]. A pop-out its user
     /// closes leaves this and its tree.
     pub popout_windows: BTreeMap<String, Option<WindowFrame>>,
+    /// The window's layout by [`crate::layouts::Layout::id`] (`rail`, `tabs`), chosen in the
+    /// Settings window ([`crate::settings_window`], #1370); empty is the default, the rail.
+    /// `SIMEE_LAYOUT` wins over it.
+    pub layout: String,
+    /// The Settings window's page as it was last left, by [`crate::settings_window::Page::id`]:
+    /// it opens there again. Empty is the first page.
+    pub settings_page: String,
 }
 
 impl Default for Settings {
@@ -176,6 +185,8 @@ impl Default for Settings {
             tool_layout: crate::registry::Prefs::default(),
             stage_splits: BTreeMap::new(),
             popout_windows: BTreeMap::new(),
+            layout: String::new(),
+            settings_page: String::new(),
         }
     }
 }
