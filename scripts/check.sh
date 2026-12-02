@@ -193,8 +193,8 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
     elif ! command -v clang >/dev/null 2>&1; then
       printf 'check: %-34sskipped: install clang (it assembles psm for the target)\n' "desktop clippy ($mac)"
     else
-      step "desktop clippy ($mac)" bash -c 'cd desktop && cargo clippy --target "$1" --config "$2" --config "$3" --all-targets --quiet -- -D warnings' _ \
-        "$mac" "$no_apple_sdk" 'env.CC_aarch64_apple_darwin="clang"'
+      step "desktop clippy ($mac)" cargo clippy --manifest-path desktop/Cargo.toml --target "$mac" --config "$no_apple_sdk" \
+        --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets --quiet -- -D warnings
     fi
   fi
   step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
