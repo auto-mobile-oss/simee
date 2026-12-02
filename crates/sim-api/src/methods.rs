@@ -5580,6 +5580,9 @@ pub(crate) mod tests {
     fn the_schema_requires_what_the_dispatchers_require() {
         use sim_android::testing::fake_emulator;
         use sim_core::form_factor::FormFactor;
+        // The tooling, perf, recording, environment and finish methods keep state: in this process's
+        // own folders, never the user's, and with or without a `HOME` (#1580).
+        crate::isolate_for_tests();
         let root = std::path::PathBuf::from("/tmp").join(format!("sa-schema-{}", std::process::id()));
         let sdk = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&sdk).expect("image dir");
