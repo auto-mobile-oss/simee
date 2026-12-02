@@ -734,10 +734,10 @@ doesn't use it.
 - netsimd stopped itself 15 s after both emus exited.
 - Once Glasses Core started streaming, the phone's surfaceflinger aborted in RenderEngine
   ("Failed to create a valid texture ... [24,24] ... format:5") and system_server restarted,
-  about every 15 s (the bond and the associations survived). Fixed (#1476): RenderEngine now
-  stays on Skia GL; see "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" under Performance notes.
-  The glasses' display was still black after the fix (the glasses were asleep; not yet
-  followed up).
+  about every 15 s (the bond and the associations survived). Worked around (#1476): RenderEngine
+  now stays on Skia GL, and one run streamed 2.5 minutes without an abort; the root cause isn't
+  confirmed and the glasses' display was still black (the glasses were asleep; not yet followed
+  up). See "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" under Performance notes.
 
 ## Automotive
 
