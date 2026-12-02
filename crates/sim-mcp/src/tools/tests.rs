@@ -436,6 +436,23 @@ fn thumbnail_returns_an_image_and_takes_no_host_path() {
     assert_eq!(none["structuredContent"]["label"], "no frame yet", "no frame: just the structure");
 }
 
+/// #156: the scene's picture is an image block, and a host path isn't offered.
+#[test]
+fn a_scene_render_is_an_image_and_offers_no_path() {
+    let tools = all();
+    let render = tool(&tools, "scene_render");
+    assert_eq!(render["inputSchema"]["properties"].get("path"), None);
+    assert_eq!(render["inputSchema"]["properties"]["width"]["default"], 1280);
+    assert_eq!(render["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
+    let picture = json!({"width": 2, "height": 1, "png": "iVBOR", "device": "d", "body": "pixel_9", "frame": false,
+        "frame_error": "d isn't running", "scene_revision": 3});
+    let out = result("scene_render", Ok(picture), Era::Modern);
+    assert_eq!(out["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
+    assert_eq!(out["structuredContent"]["body"], "pixel_9");
+    assert_eq!(out["structuredContent"].get("png"), None);
+    assert_eq!(misfit(&output_schema("scene_render", Era::Modern), &out["structuredContent"], "scene_render"), None);
+}
+
 #[test]
 fn the_docs_list_every_destructive_tool() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
