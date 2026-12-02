@@ -40,11 +40,11 @@ posts it, emu notices the post, a client asks for it and gets the pixels, the de
 | Thread | Spawned at | Class today | Waits on |
 |---|---|---|---|
 | `vcpuN` | `crates/emu-vmm/src/hv/hvf.rs:152`, class set at `:216` | `USER_INITIATED` | `hv_vcpu_run`: an idle vCPU sleeps in the kernel until the guest's timer deadline or an interrupt (#1619) |
-| `gpu` (virtio-gpu worker) | `crates/emu-vmm/src/virtio/gpu.rs:323` | `USER_INITIATED` (`device_thread`, `lib.rs:48`) | `mpsc` channel: `Kick` from a vCPU's MMIO write, `Fence` from the renderer. Submits composition commands to gfxstream, writes the used ring, raises the interrupt |
+| `gpu` (virtio-gpu worker) | `crates/emu-vmm/src/virtio/gpu.rs:323` | `USER_INITIATED` (`device_thread`, `lib.rs:47`) | `mpsc` channel: `Kick` from a vCPU's MMIO write, `Fence` from the renderer. Submits composition commands to gfxstream, writes the used ring, raises the interrupt |
 | `gl-pipe-N`, `gl-pipe-wN` | `crates/emu-vmm/src/pipe/opengles.rs:81`, `:174` | `USER_INITIATED` | the render channel (`READ_WAIT`). The GL pipe path only, not the virtio-gpu frame path |
 | `post-ticker` | `crates/emu-vmm/src/display.rs:722` | **default** before this change; now `USER_INTERACTIVE` | a condvar while idle; while fences come it sleeps `poll` (a few ms) between probes of the renderer's last-post handle. It is the first to know a post happened |
-| `display-frames` | `apps/emu/src/display_server.rs:221` | **default**; now `USER_INTERACTIVE` | `FrameStore::wait_newer` (condvar), then the pacing sleep. Runs the readback (`read_last_posted_to`, the direct Vulkan readback), the downscale and ring write, and the frame notice on the socket |
-| `display-client` | `display_server.rs:101` | **default**; now `USER_INITIATED` | blocking socket reads of the client's lines. Touch and keys go to the guest from here |
+| `display-frames` | `apps/emu/src/display_server.rs:237` | **default**; now `USER_INTERACTIVE` | `FrameStore::wait_newer` (condvar), then the pacing sleep. Runs the readback (`read_last_posted_to`, the direct Vulkan readback), the downscale and ring write, and the frame notice on the socket |
+| `display-client` | `display_server.rs:101` | **default**; now `USER_INITIATED` | blocking socket reads of the client's lines. Input only: it never builds or paces frames |
 | `display-server` | `display_server.rs:93` | default | `accept`. Not on the frame path |
 | `renderer-init` | `crates/emu-vmm/src/machine.rs:92` | default | parked after init. gfxstream's threads it creates start at default too |
 
