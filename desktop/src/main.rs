@@ -2836,6 +2836,16 @@ fn main() {
         sim_core::environment::PRESETS.iter().for_each(|p| println!("{}", p.name));
         return;
     }
+    // A headless run reads and writes a private state directory, never the user's saved looks
+    // (#1566); before anything resolves it, the pop-out scenes included.
+    match state_dir::isolate_headless(headless(), std::env::var_os("SIMEE_STATE_DIR")) {
+        Ok(Some(dir)) => eprintln!("simee-desktop: state: {} (private to this headless run)", dir.display()),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("simee-desktop: no private state directory for a headless run: {e}; set SIMEE_STATE_DIR to choose one");
+            std::process::exit(1);
+        }
+    }
     // The window outlives a call, so a pinch held by `vision` can be let go by the next one.
     sim_api::set_long_lived();
     // Live Rust editing runs the spec as it is: no saved window frame.

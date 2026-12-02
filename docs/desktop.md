@@ -406,6 +406,14 @@ release build has them only with the `tooling` feature. The shipped release buil
 it adds 1,338,496 B to the stripped binary (32,950,904 → 34,289,400 B, Linux x86_64, 2026-11-26)
 and no measurable startup time.
 
+**Headless runs keep their own state (#1566).** A headless run (`--snap`, `--tree`, `--script`,
+`--video`, `--list-scenes`) reads and writes a new private folder (`simee-state-desktop-headless-*`
+under the temp directory, 0700) instead of simee's state directory, unless `SIMEE_STATE_DIR`
+names one: the host's saved finishes and environments don't change a render, and a scripted
+click in the Look menu doesn't change them. It names the folder on stderr
+(`simee-desktop: state: <path>`). The desktop's tests never resolve the user's state directory
+either (`desktop/src/state_dir.rs`, #1565).
+
 **Scripting shortcuts headless (#1547).** A `--script` or `--window-script` key step names the key
 and holds modifiers with booleans: `{"type": "key", "name": "d", "cmd": true}` is ⌘D, and
 `{"type": "key", "name": "Right", "cmd": true, "alt": true}` is ⌘⌥→. `"cmd"` is the platform's

@@ -117,10 +117,26 @@ pub use sim_camera::device::DeviceKind;
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
 
-/// simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on
-/// macOS and `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere. Parked devices'
-/// ledgers live here (`parked/`), and the MCP server's token, certificate and audit log.
+/// simee's state directory: the folder [`use_state_dir`] gave this process, else
+/// `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS and
+/// `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere. Parked devices' ledgers live
+/// here (`parked/`), saved finishes and environments, and the MCP server's token, certificate and
+/// audit log. Built with the `isolated-state` feature (the desktop's tests), never the user's: a
+/// private folder of the process's own ([`private_state_dir`]), or none if it can't be made.
 pub fn state_dir() -> Option<PathBuf> {
+    if let Some(dir) = STATE_DIR.get() {
+        return Some(dir.clone());
+    }
+    if cfg!(feature = "isolated-state") {
+        static ISOLATED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        return ISOLATED.get_or_init(|| private_state_dir("isolated").ok()).clone();
+    }
+    user_state_dir()
+}
+
+/// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
+/// process was given instead ([`state_dir`] is the one to use).
+pub fn user_state_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("SIMEE_STATE_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
@@ -133,6 +149,33 @@ pub fn state_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| home.map(|h| h.join(".local/state")))
         .map(|d| d.join("simee"))
+}
+
+static STATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Makes `dir` this process's state directory, ahead of `$SIMEE_STATE_DIR` and the home
+/// directory, for a run that must not read or write the user's state (a headless desktop run,
+/// #1566). Every method resolves it through [`state_dir`]. The first call wins; a later one is an
+/// error naming the directory in use.
+pub fn use_state_dir(dir: PathBuf) -> Result<(), PathBuf> {
+    match STATE_DIR.set(dir) {
+        Ok(()) => Ok(()),
+        Err(dir) => match STATE_DIR.get() {
+            Some(set) if *set == dir => Ok(()),
+            Some(set) => Err(set.clone()),
+            None => Err(dir),
+        },
+    }
+}
+
+/// A new, empty folder only this user can open (0700), under the host's temp directory and named
+/// for `tag`, the process and random bytes: a state directory nothing else has written.
+pub fn private_state_dir(tag: &str) -> std::io::Result<PathBuf> {
+    use sim_core::hostfs::DirBuilderExt as _;
+    let dir = std::env::temp_dir().join(format!("simee-state-{tag}-{}-{}", std::process::id(), sim_core::entropy::hex(6)?));
+    // `create`, not `create_all`: a folder already there (planted or not) is an error.
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    Ok(dir)
 }
 
 /// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
@@ -774,6 +817,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A private state directory is new, empty, the user's alone and never another's (#1566).
+    #[test]
+    fn a_private_state_dir_is_new_empty_and_owner_only() {
+        let a = private_state_dir("test").expect("made");
+        let b = private_state_dir("test").expect("made");
+        assert_ne!(a, b);
+        assert!(a.starts_with(std::env::temp_dir()), "{}", a.display());
+        assert_eq!(std::fs::read_dir(&a).expect("listed").count(), 0);
+        #[cfg(unix)]
+        {
+            use sim_core::hostfs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&a).expect("stat").permissions().mode() & 0o777, 0o700);
+        }
+        for d in [a, b] {
+            std::fs::remove_dir(d).expect("removed");
+        }
+    }
 
     #[cfg(unix)]
     #[test]
