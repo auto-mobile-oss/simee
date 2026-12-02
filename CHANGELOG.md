@@ -27,6 +27,11 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 - Direct sunlight on the glass (#1379): the `sunlight` environment adds `cloud_cover`, `tilt`, `roll`
   and `polarized` to `environment`, a screen contrast ratio under the glare (in the API's answer and
   the 3D view's HUD), and polarized sunglasses that cut glare and dim the screen by its roll.
+- Night city lights on the glass (#1380): the `night_city` environment mirrors streetlights, lit
+  windows, neon signs and passing cars in the screen's glass as out-of-focus discs (the eye's own
+  bokeh), dims the screen for the dark, and rates the screen against the street (`surround_ratio` in
+  the API's answer, a line in the 3D view's HUD). Scenes `night-city`, `night-city-street`,
+  `night-city-low` and `night-city-dim`.
 - A forest hike (#1381): the `forest` environment lights the glass from under a leaf canopy, with
   sunflecks drifting over the screen as the user walks, a walking hand's sway, and the screen's
   contrast in shade and in a sunfleck (`shade_contrast_ratio`, `sunfleck_contrast_ratio`).

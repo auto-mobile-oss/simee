@@ -20,8 +20,18 @@ use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, 
 
 use crate::State;
 
-/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl).
-pub const VEC4: usize = 15;
+pub mod city;
+
+/// Where each environment's block starts in the frame uniform's `env` (vec4s): the glass's own
+/// slots run from 0 to [`FOREST_AT`], then one block per environment that needs one, in this
+/// order and never overlapping (`every_environments_uniform_slots_are_its_own` checks it).
+/// The canopy overhead (#1381): one vec4 (environment.wgsl reads `fr.env[14]`). The night city
+/// follows it at [`city::BASE`].
+pub const FOREST_AT: usize = 14;
+
+/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, the
+/// forest's canopy, then the night city's block.
+pub const VEC4: usize = city::BASE + city::VEC4;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -154,7 +164,11 @@ pub fn gpu_sample(ms: f32, epoch: u32) {
 /// A frame of the scene is about to be recorded: the time since the last one (when it was a
 /// continuous run) is its frame time. Returns when it began, for [`frame_end`].
 pub fn frame_begin() -> Instant {
-    let now = Instant::now();
+    frame_begin_at(Instant::now())
+}
+
+/// [`frame_begin`] at `now`: the clock is the caller's, so a test runs frames on a clock it steps.
+fn frame_begin_at(now: Instant) -> Instant {
     meter(|m| {
         m.interval = m.last.replace(now).filter(|l| now.duration_since(*l) < IDLE_GAP).map(|l| {
             let ms = now.duration_since(l).as_secs_f32() * 1000.0;
@@ -168,7 +182,12 @@ pub fn frame_begin() -> Instant {
 /// The frame's CPU time: encoding the scene, apart from what the GPU then spends. It and the
 /// interval go to the governor as one sample ([`render_sample`]).
 pub fn frame_end(began: Instant) {
-    let cpu = began.elapsed().as_secs_f32() * 1000.0;
+    frame_end_at(began, Instant::now());
+}
+
+/// [`frame_end`] at `now`, on the caller's clock like [`frame_begin_at`].
+fn frame_end_at(began: Instant, now: Instant) {
+    let cpu = now.saturating_duration_since(began).as_secs_f32() * 1000.0;
     meter(|m| {
         m.cpu.push(cpu);
         if let Some(gpu) = m.gpu_pending.take() {
@@ -193,9 +212,13 @@ pub fn quality(r: &Resolved) -> Quality {
     r.quality.unwrap_or_else(|| meter(|m| m.governor.quality()))
 }
 
-/// The readability line for an environment that has one: the screen's contrast ratio under the
-/// glare at the pose it holds `seconds` in, against WCAG's 4.5:1 for body text and 3:1 for large.
+/// The readability line for an environment that has one: the night city's screen against its
+/// street (#1380), or sunlight's contrast ratio under the glare at the pose it holds `seconds` in,
+/// against WCAG's 4.5:1 for body text and 3:1 for large.
 fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
+    if let Some(c) = &r.city {
+        return Some(city::readout(r, c));
+    }
     if r.canopy.is_some() {
         return forest_text(r, seconds);
     }
@@ -341,13 +364,17 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
-    put(14, forest_canopy(r));
+    put(FOREST_AT, forest_canopy(r));
+    city::pack(r, &mut u);
     Draw { uniform: u, stage: stage(r) }
 }
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
 /// from blowing the window out (a quarter of the way from the window's dark to the sky).
 pub fn stage(r: &Resolved) -> [f32; 3] {
+    if let Some(c) = &r.city {
+        return city::stage(r, c);
+    }
     let expose = |nits: f32| 1.0 - (-nits / 4000.0).exp();
     let sky = [0, 1, 2].map(|i| expose(0.5 * (r.horizon[i] + r.zenith[i])));
     let base = super::background();
@@ -573,6 +600,43 @@ mod tests {
         s.resolve().expect("ok").expect("on")
     }
 
+    /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
+    /// [`FOREST_AT`]. A new environment that packs its own slots adds its row here.
+    const BLOCKS: &[(&str, std::ops::Range<usize>)] =
+        &[("forest", FOREST_AT..FOREST_AT + 1), ("night_city", city::BASE..city::BASE + city::VEC4)];
+
+    /// Two environments sharing a slot switch each other's effect on in the shader, and nothing
+    /// else notices (#1380 and #1381 both took slot 14): the blocks are disjoint, follow each other
+    /// from the glass's slots to [`VEC4`], each environment writes only its own and the shader
+    /// reads each where it is packed.
+    #[test]
+    fn every_environments_uniform_slots_are_its_own() {
+        let mut end = FOREST_AT;
+        for (name, block) in BLOCKS {
+            assert_eq!(block.start, end, "{name}'s block starts where the one before ends");
+            end = block.end;
+        }
+        assert_eq!(end, VEC4, "the blocks fill the uniform");
+        for p in sim_core::environment::PRESETS {
+            // At night, so the city's lights are on; the forest's canopy is there at any hour.
+            let r = resolved(Settings { name: p.name.into(), time_of_day: Some(22.0), ..Settings::default() });
+            let d = pack(&r, Quality::High, 0.0);
+            let own = BLOCKS.iter().find(|(n, _)| *n == p.name).map(|(_, b)| b.clone());
+            if let Some(b) = &own {
+                assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
+            }
+            for slot in FOREST_AT..VEC4 {
+                let v = &d.uniform[slot * 4..slot * 4 + 4];
+                if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
+                    assert_eq!(v, [0.0; 4], "{} writes slot {slot}, which isn't its own", p.name);
+                }
+            }
+        }
+        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        assert!(wgsl.contains(&format!("fr.env[{FOREST_AT}].x > 0.0")), "environment.wgsl reads the canopy at FOREST_AT");
+        assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
+    }
+
     #[test]
     fn the_uniform_is_what_the_shader_reads() {
         let r = resolved(Settings { name: "daylight".into(), time_of_day: Some(12.0), ..Settings::default() });
@@ -714,6 +778,22 @@ mod tests {
         assert!(hud_sample(&r).1, "a 60 Hz display's 16.7 ms is inside it with the slack");
     }
 
+    /// A clock the tests step: frames begin and end at the times it reads, however loaded the host.
+    struct Clock(Instant);
+
+    impl Clock {
+        fn new() -> Self {
+            Clock(Instant::now())
+        }
+
+        fn advance(&mut self, ms: u64) -> Instant {
+            self.0 += Duration::from_millis(ms);
+            self.0
+        }
+    }
+
+    /// #1512: on a stepped clock, a 16 ms frame after a 5 ms one is counted, and a frame after a
+    /// 5 s gap is a still scene waking, not a frame time.
     #[test]
     fn the_meter_counts_continuous_frames_and_ignores_a_still_scene_waking() {
         let _turn = serial();
@@ -721,22 +801,31 @@ mod tests {
         // resets the shared meter (`reset_meter` bumps the epoch, as a quality step does): a run
         // that saw the epoch move measured a meter that changed under it, so it starts over.
         for _ in 0..50 {
+            reset_meter();
             let epoch = super::epoch();
-            let began = frame_begin();
-            std::thread::sleep(Duration::from_millis(5));
-            frame_end(began);
-            let first = meter(|m| m.frames.report().map(|r| r.max_ms));
-            let _ = frame_begin();
-            let second = meter(|m| m.frames.report().map(|r| r.max_ms));
-            meter(|m| m.last = Instant::now().checked_sub(Duration::from_secs(5)));
+            let mut clock = Clock::new();
+            let began = frame_begin_at(clock.0);
+            frame_end_at(began, clock.advance(5));
+            let opening = meter(|m| m.frames.report());
+            let cpu = meter(|m| m.cpu.report().map(|r| r.max_ms.round()));
+            let _ = frame_begin_at(clock.advance(11));
+            let first = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
+            let _ = frame_begin_at(clock.advance(20));
+            let second = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
             let before = meter(|m| m.frames.report().map(|r| r.avg_ms));
-            let _ = frame_begin();
+            let _ = frame_begin_at(clock.advance(5000));
             let after = meter(|m| m.frames.report().map(|r| r.avg_ms));
+            let _ = frame_begin_at(clock.advance(30));
+            let resumed = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
             if super::epoch() != epoch {
                 continue;
             }
-            assert!(second.is_some() && second >= first, "{first:?} {second:?}");
+            assert_eq!(opening, None, "the first frame of a run has no interval");
+            assert_eq!(cpu, Some(5.0), "its CPU time is counted");
+            assert_eq!(first, Some(16.0), "16 ms since the last frame began");
+            assert_eq!(second, Some(20.0));
             assert_eq!(after, before, "a 5 s gap is not a frame time");
+            assert_eq!(resumed, Some(30.0), "the next frame starts a run again");
             return;
         }
         panic!("the meter was reset during every attempt");
@@ -805,12 +894,13 @@ mod tests {
 
     /// One frame of a metered run: its CPU time elapses, the samples whose readback arrives now
     /// (each with the generation it was recorded under) are delivered, and the frame ends.
-    fn metered_frame(arrivals: &[(f32, u32)]) {
-        let began = frame_begin();
+    /// The frames are 16 ms apart with 3 ms of CPU time, on the test's clock.
+    fn metered_frame(clock: &mut Clock, arrivals: &[(f32, u32)]) {
+        let began = frame_begin_at(clock.advance(13));
         for &(ms, epoch) in arrivals {
             gpu_sample(ms, epoch);
         }
-        frame_end(began);
+        frame_end_at(began, clock.advance(3));
     }
 
     /// #1493: a readback comes 1-3 frames late, so after a step down the next frames' samples
@@ -823,12 +913,13 @@ mod tests {
         let mut in_flight: std::collections::VecDeque<(f32, u32)> = Default::default();
         let mut lowest = Quality::High;
         let mut stepped = false;
+        let mut clock = Clock::new();
         for _ in 0..600 {
             // The frame recorded now, at the quality it draws at, delivers 3 frames from now.
             let q = meter(|m| m.governor.quality());
             in_flight.push_back((if q == Quality::High { 22.0 } else { 6.0 }, epoch()));
             let arrived = if in_flight.len() > 3 { in_flight.pop_front().into_iter().collect() } else { vec![] };
-            metered_frame(&arrived);
+            metered_frame(&mut clock, &arrived);
             let now = meter(|m| m.governor.quality());
             stepped |= now < Quality::High;
             lowest = lowest.min(now);
@@ -843,15 +934,16 @@ mod tests {
         let _turn = serial();
         reset_meter();
         let e = epoch();
-        let _ = frame_begin();
-        let began = frame_begin();
+        let mut clock = Clock::new();
+        let _ = frame_begin_at(clock.0);
+        let began = frame_begin_at(clock.advance(16));
         gpu_sample(5.0, e);
         gpu_sample(7.0, e);
         gpu_sample(9.0, e.wrapping_add(1));
-        frame_end(began);
+        frame_end_at(began, clock.advance(3));
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "two panes, 5 + 7 ms, and the stale one dropped");
-        let began = frame_begin();
-        frame_end(began);
+        let began = frame_begin_at(clock.advance(13));
+        frame_end_at(began, clock.advance(3));
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "a frame with no fresh sample keeps the last sum");
     }
 

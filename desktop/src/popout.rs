@@ -1275,10 +1275,14 @@ fn move_out(s: &mut State) -> bool {
 /// connection (#1459). Every pane of the main window showing the device goes with it; a device
 /// already out in another pop-out comes from there.
 pub fn move_from_main(s: &mut State, source: Source, to: Option<String>, target: Option<(PaneId, Zone)>, at: Option<(i32, i32)>) {
-    let (udid, view3d) = match &source {
-        Source::Device(u) => (u.clone(), false),
+    let (udid, view3d, camera) = match &source {
+        Source::Device(u) => (u.clone(), false, None),
+        // A pane takes its camera along (#1460): as it is now, else as last kept.
         Source::Pane(id) => match s.split.tree.pane(*id) {
-            Some(Pane { device: Some(u), view3d, .. }) => (u.clone(), *view3d),
+            Some(Pane { device: Some(u), view3d, camera, .. }) => {
+                let live = (*view3d).then(|| crate::split_view::pose_of(&crate::split_view::Host::pane_view(s, *id)));
+                (u.clone(), *view3d, live.or(*camera))
+            }
             _ => return,
         },
     };
@@ -1296,7 +1300,7 @@ pub fn move_from_main(s: &mut State, source: Source, to: Option<String>, target:
     }
     let device = take_main(s, &udid);
     s.split.tree.remove_device(&udid);
-    let pane = Pane { id: 0, device: Some(udid.clone()), view3d };
+    let pane = Pane { camera, ..Pane::new(0, Some(udid.clone()), view3d) };
     match to {
         Some(to) => {
             let mut hub = s.popouts.hub.borrow_mut();
@@ -1305,7 +1309,8 @@ pub fn move_from_main(s: &mut State, source: Source, to: Option<String>, target:
         }
         None => {
             let mut tree = Tree::new(Some(udid.clone()));
-            tree.focused_mut().view3d = view3d;
+            let pane = tree.focused_mut();
+            (pane.view3d, pane.camera) = (view3d, camera);
             let key = windows::next_key(taken_keys(s).iter().map(String::as_str));
             open_window(s, key, tree, device, Vec::new(), None, at);
         }
@@ -1659,7 +1664,8 @@ fn poll_windows(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
         let NewWindow { pane, device, at } = nw;
         let Some(udid) = pane.device.clone() else { continue };
         let mut tree = Tree::new(Some(udid));
-        tree.focused_mut().view3d = pane.view3d;
+        let first = tree.focused_mut();
+        (first.view3d, first.camera) = (pane.view3d, pane.camera);
         let key = windows::next_key(taken_keys(s).iter().map(String::as_str));
         open_window(s, key, tree, device, Vec::new(), None, at);
         changed = true;
@@ -2710,6 +2716,11 @@ fn poll_split(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    // Each camera at rest kept with its pane, so the saved layout brings it back (#1460), and each
+    // 3D pane lit by its own device's environment.
+    crate::split_view::keep_cameras(&mut w.split, None);
+    let supported = crate::scene::supported();
+    changed |= w.split.envs.poll(&w.split.tree, |p| supported && p.view3d, t, tx);
     // What the hub knows of this window: its devices, name and panes.
     {
         let title = w.split.tree.focused().device.as_deref().map(|u| w.name_of(u)).unwrap_or_default();
@@ -4555,7 +4566,7 @@ mod tests {
             let mut hub = main.state.popouts.hub.borrow_mut();
             hub.transfers.push(Transfer {
                 to: "popout-1".into(),
-                pane: Pane { id: 0, device: Some("D4".into()), view3d: false },
+                pane: Pane::new(0, Some("D4".into()), false),
                 target: Some((1, Zone::Center)),
                 device: None,
             });
@@ -4582,6 +4593,29 @@ mod tests {
         s.prefs.current.popout_windows.insert("popout-3".into(), None);
         restore_windows(&mut s);
         assert_eq!(s.popouts.unopened.len(), 1, "a failed scan doesn't drop the window");
+    }
+
+    /// #1460: a pop-out's panes keep their cameras: a saved pose comes back as its pane's camera,
+    /// and a camera brought to rest is what its pane saves; a 2D pane that never had one saves none.
+    #[test]
+    fn pop_out_panes_keep_their_cameras() {
+        let mut s = crate::init();
+        three_running(&mut s);
+        s.selected = Some("A1".into());
+        let mut tree = Tree::new(Some("pixel_9".into()));
+        let d4 = tree.split(1, Edge::Right, Some("D4".into()), true).unwrap();
+        let pose = crate::split::Pose { yaw: 0.8, spin: std::f32::consts::FRAC_PI_2, ..Default::default() };
+        tree.pane_mut(d4).unwrap().camera = Some(pose);
+        s.prefs.current.stage_splits.insert("popout-3".into(), tree);
+        s.prefs.current.popout_windows.insert("popout-3".into(), None);
+        restore_windows(&mut s);
+        let w = &mut s.popouts.unopened[0];
+        crate::split_view::keep_cameras(&mut w.split, None);
+        assert_eq!(crate::split_view::pose_of(&w.pane_view(d4)), pose, "the saved camera is the pane's");
+        w.pane_view_mut(d4).spin = crate::scene::Motion::still(0.0);
+        crate::split_view::keep_cameras(&mut w.split, None);
+        assert_eq!(w.split.tree.pane(d4).unwrap().camera, Some(crate::split::Pose { spin: 0.0, ..pose }), "its rest is saved");
+        assert_eq!(w.split.tree.pane(1).unwrap().camera, None, "the flat Pixel saves none");
     }
 
     /// At launch the pop-outs open at quit reopen with their trees; a device the main window shows

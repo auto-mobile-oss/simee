@@ -903,7 +903,10 @@ stock). Every other method answers `UNIMPLEMENTED`. AutoMobile's `captureAudio` 
   as `SETTINGS_MAX_CONCURRENT_STREAMS`; more get `RST_STREAM(REFUSED_STREAM)`), a header block
   (HEADERS plus CONTINUATIONs) of at most 16 KiB and a decoded header list of at most 16 KiB
   (`SETTINGS_MAX_HEADER_LIST_SIZE`, counted while decoding): past either, `GOAWAY
-  (ENHANCE_YOUR_CALM)` and close. A `SETTINGS_MAX_FRAME_SIZE` outside 2^14..2^24-1 is `GOAWAY(PROTOCOL_ERROR)`, as RFC 9113 says. A writer whose flow-control window stays shut for 10 s
+  (ENHANCE_YOUR_CALM)` and close. Every close after a GOAWAY is staged (RFC 9112 §9.6): emu
+  half-closes, then reads and discards what the peer still sends for up to 1 s, so it never
+  closes with unread input, which would send a TCP reset that can make the peer's stack discard
+  the unread GOAWAY (Windows does). A `SETTINGS_MAX_FRAME_SIZE` outside 2^14..2^24-1 is `GOAWAY(PROTOCOL_ERROR)`, as RFC 9113 says. A writer whose flow-control window stays shut for 10 s
   resets its stream.
 - `streamAudio` takes an output rate of 1 Hz to 48 kHz, as stock does. `injectAudio` takes 8 to 48 kHz, at most 1 s of audio per packet (AutoMobile sends 20 ms),
   and paces it into the card at real time with a 300 ms lead on its own thread, never on the
