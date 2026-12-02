@@ -714,7 +714,7 @@ mod tests {
         host.sent.clear();
 
         // Reads answered from the host, and methods that never look, leave it parked.
-        for m in ["info", "processes", "screen", "screenshot"] {
+        for m in ["info", "processes", "screen", "screenshot", "thumbnail"] {
             assert_eq!(before_call(&mut host, &store, UDID, m, false), Ok(Prior::Parked), "{m}");
         }
         for m in ["devices", "stream_stop", "stream_status", "audio_capture_stop", "park", "unpark"] {

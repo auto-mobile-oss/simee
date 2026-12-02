@@ -71,6 +71,7 @@ mod new_device;
 mod overlays;
 mod palette;
 mod panes;
+mod perf_pane;
 mod placement;
 mod popout;
 mod record;
@@ -92,6 +93,7 @@ mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
 mod tabs;
+mod thumbs;
 mod tooling_pane;
 mod tools;
 mod view;
@@ -358,6 +360,8 @@ pub struct State {
     pub stopping: sim_core::stopping::Stopping,
     /// The Tooling pane: the SDK's inventory, updates and cleanup plan ([`tooling_pane`]).
     pub tooling: tooling_pane::Tooling,
+    /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
+    pub perf: perf_pane::Perf,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
     /// The Settings window (⌘,, [`settings_window`], #1370): its native window, or its page drawn
@@ -365,6 +369,8 @@ pub struct State {
     pub settings_ui: settings_window::Main,
     /// The check before a boot and its warning sheet ([`admission`]).
     pub admission: admission::Gate,
+    /// The grid's thumbnails and their capture worker ([`thumbs`], #1351).
+    pub thumbs: thumbs::Thumbs,
     /// The New device sheet and its calls ([`new_device`]).
     pub new_device: new_device::NewDevice,
     /// The right sidebar's own state (its pane is in the settings, [`sidebar`]).
@@ -827,9 +833,11 @@ fn init() -> State {
         resources: resources::Resources::default(),
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
+        perf: perf_pane::Perf::default(),
         popouts: popout::Popouts::default(),
         settings_ui: settings_window::Main::default(),
         admission: admission::Gate::default(),
+        thumbs: thumbs::Thumbs::default(),
         new_device: new_device::NewDevice::default(),
         sidebar: sidebar::Live::default(),
         dark: true,
@@ -1386,6 +1394,100 @@ fn watch_ultra_scene(s: &mut State) {
     select_added(s, ultra, (422, 514), Shape::Rounded);
 }
 
+// #1470: each remaining body from behind, and the boxes and remotes beside the sets.
+
+/// [`watch_scene`]'s round Wear OS watch from behind: the sensor dome in its polished collar, the
+/// charging pins and the speaker slot.
+fn watch_back_scene(s: &mut State) {
+    watch_scene(s);
+    back_angle(s);
+}
+
+/// [`apple_watch_scene`]'s Series 10 from behind: the sensor crystal, the band-release buttons.
+fn apple_watch_back_scene(s: &mut State) {
+    apple_watch_scene(s);
+    back_angle(s);
+}
+
+/// [`watch_ultra_scene`] from behind: the Action button, the speaker slots and the titanium back.
+fn watch_ultra_back_scene(s: &mut State) {
+    watch_ultra_scene(s);
+    back_angle(s);
+}
+
+/// [`ipad_scene`]'s iPad Pro from behind: the camera island and the Smart Connector.
+fn ipad_back_scene(s: &mut State) {
+    ipad_scene(s);
+    back_angle(s);
+}
+
+/// [`tv_scene`]'s Android TV from behind: the set's back, the streamer and its remote.
+fn tv_back_scene(s: &mut State) {
+    tv_scene(s);
+    back_angle(s);
+}
+
+/// [`apple_tv_scene`] from behind: the set's back, the Apple TV box's ports and the Siri Remote.
+fn apple_tv_back_scene(s: &mut State) {
+    apple_tv_scene(s);
+    back_angle(s);
+}
+
+/// The 3D view close on the surface in front of a TV: the box and the remote beside its stand,
+/// from above and to the right.
+fn tv_accessories(s: &mut State) {
+    view_3d(s, scene::Preset::ThreeQuarter);
+    let camera =
+        scene::Camera { yaw: 20f32.to_radians(), pitch: 30f32.to_radians(), zoom: 0.9, pan: [0.0, -0.17], ..scene::Camera::default() };
+    s.view3d.view.camera = scene::Motion::still(camera);
+}
+
+/// [`apple_tv_scene`] close on the Apple TV 4K and the Siri Remote.
+fn apple_tv_remote_scene(s: &mut State) {
+    apple_tv_scene(s);
+    tv_accessories(s);
+}
+
+/// [`tv_scene`] close on the Google TV Streamer and its voice remote.
+fn tv_remote_scene(s: &mut State) {
+    tv_scene(s);
+    tv_accessories(s);
+}
+
+/// [`android_xr_scene`] from behind: the visor's front glass, its cameras and the head band.
+fn android_xr_back_scene(s: &mut State) {
+    android_xr_scene(s);
+    back_angle(s);
+}
+
+/// [`glasses_scene`] from behind (the outside): the rims, the hinges and the camera.
+fn glasses_back_scene(s: &mut State) {
+    glasses_scene(s);
+    back_angle(s);
+}
+
+/// [`duo_scene`]'s iPhone Duo unfolded, from behind: the cover screen and the camera plateau.
+fn duo_back_scene(s: &mut State) {
+    duo_scene(s);
+    back_angle(s);
+}
+
+/// A Surface Duo (an AVD made for the `surface_duo` hardware definition) unfolded, at half size
+/// of its 2784x1800 span.
+fn surface_duo_scene(s: &mut State) {
+    let duo = DeviceInfo {
+        device_type_id: "surface_duo".into(),
+        ..android_info("surface_duo", FormFactor::Foldable, "android-36;google_apis", DeviceState::Booted)
+    };
+    select_added(s, duo, (1392, 900), Shape::Rectangle);
+}
+
+/// [`surface_duo_scene`] from behind.
+fn surface_duo_back_scene(s: &mut State) {
+    surface_duo_scene(s);
+    back_angle(s);
+}
+
 fn empty(s: &mut State) {
     s.offline = true;
     s.actions.clear();
@@ -1554,8 +1656,10 @@ fn setup(s: &mut State, waker: Waker) {
         s.rec.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
+        s.perf.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
+        s.thumbs.connect(w.clone());
         s.admission.connect(w);
     }
     // The window also serves the API, so scripts can drive the device it shows.
@@ -1690,6 +1794,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
+    changed |= thumbs::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1818,6 +1923,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     // (`car_start`) stops too.
                     let udid = sc.udid.clone();
                     if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
+                        // Its last frame kept first, as the API's `shutdown` keeps it, so the grid
+                        // shows it while it's off (#1351). Best effort: it never stops the shutdown.
+                        let keep = serde_json::json!({"device": sc.udid, "platform": "android", "refresh": true});
+                        let _ = sim_api::call_method(&mut sim_api::Session::default(), "thumbnail", &keep);
                         let device = backend.device(&sc.udid)?;
                         backend.shutdown(&device)
                     }) {
@@ -2086,6 +2195,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= resources::poll(s, t, tx);
     changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
+    changed |= perf_pane::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
@@ -2576,6 +2686,20 @@ static SCENES: &[Scene] = &[
     ("pro-fold-back", pro_fold_back_scene),
     ("pro-fold-half", pro_fold_half_scene),
     ("watch-ultra", watch_ultra_scene),
+    // The other bodies from behind (#1470).
+    ("watch-back", watch_back_scene),
+    ("apple-watch-back", apple_watch_back_scene),
+    ("watch-ultra-back", watch_ultra_back_scene),
+    ("ipad-back", ipad_back_scene),
+    ("tv-back", tv_back_scene),
+    ("apple-tv-back", apple_tv_back_scene),
+    ("apple-tv-remote", apple_tv_remote_scene),
+    ("tv-remote", tv_remote_scene),
+    ("android-xr-back", android_xr_back_scene),
+    ("glasses-back", glasses_back_scene),
+    ("duo-back", duo_back_scene),
+    ("surface-duo", surface_duo_scene),
+    ("surface-duo-back", surface_duo_back_scene),
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
     ("empty", empty),
@@ -2620,6 +2744,8 @@ static SCENES: &[Scene] = &[
     ("toggled-panel", panes::toggled_panel_scene),
     ("panel-empty", panes::panel_empty_scene),
     ("resources", resources::scene),
+    ("perf-breach", perf_pane::breach_scene),
+    ("perf-pass", perf_pane::pass_scene),
     ("resources-memory", resources::memory_scene),
     ("popped", popout::scene),
     ("admission", admission::scene),

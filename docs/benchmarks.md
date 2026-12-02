@@ -1450,6 +1450,11 @@ and read the "frames at 60 fps" line (delete `/tmp/frames` after: it holds a PNG
 
 Claims that would belong in the README once someone runs them:
 
+- The desktop grid's thumbnails at 30 and 100 devices (#1351): the window's resident memory and CPU
+  with the grid shown against the rail, on a Mac with that many simulators and AVDs, under the
+  quiet-host protocol. By design the cache holds at most 24 MB of thumbnails and the one capture
+  worker takes at most four a second, but neither cost has been measured on devices yet.
+
 - netsimd's idle cost per device (#435): CPU and resident memory of a group's netsimd with two idle
   emu devices joined (`-bt-netsim`), against the built-in controller (no netsimd), under the
   quiet-host protocol. Not measured: the only device run so far shared the host with other lanes

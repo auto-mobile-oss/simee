@@ -40,7 +40,8 @@ pub fn scope(pane: PaneId) -> Scope {
         | PaneId::Database
         | PaneId::Certificates
         | PaneId::Memory
-        | PaneId::Camera => Scope::Device,
+        | PaneId::Camera
+        | PaneId::Performance => Scope::Device,
         // The host's SDKs: Android system images, emulator and platform-tools, their updates and
         // the cleanup of images no device uses; Xcodes, simulator runtimes, SDK mismatches and the
         // simulator cleanup (#1371). Apple setup joins it (#1357).

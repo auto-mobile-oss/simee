@@ -399,6 +399,20 @@ enum Cmd {
         #[arg(long)]
         quality: Option<u64>,
     },
+    /// Save the device's last kept frame at low resolution (a PNG at most 240 pixels on its long
+    /// side), and print how old it is. A device that is off answers with the frame kept before it
+    /// shut down.
+    Thumbnail {
+        device: String,
+        /// Where to write the PNG.
+        path: String,
+        /// Capture it first when the device is running (never boots one).
+        #[arg(long)]
+        refresh: bool,
+        /// The longest side in pixels, 16-1024 (default 240).
+        #[arg(long)]
+        max_size: Option<u64>,
+    },
     /// Tap at a point, in pixels from the top-left of the upright screen (as a screenshot shows it).
     Tap {
         device: String,
@@ -1647,6 +1661,20 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     writeln!(err, "simee: {note}")?;
                 }
             }
+        }
+        Cmd::Thumbnail { device, path, refresh, max_size } => {
+            let mut params = json!({"device": device, "refresh": refresh, "path": absolute(&path)});
+            if let Some(max) = max_size {
+                params["max_size"] = json!(max);
+            }
+            let r = call("thumbnail", params)?;
+            if let Some(e) = r["refresh_error"].as_str() {
+                writeln!(err, "simee: not refreshed: {e}")?;
+            }
+            if r["captured_ms"].is_null() {
+                anyhow::bail!("{} has no frame yet", r["device"].as_str().unwrap_or("the device"));
+            }
+            writeln!(out, "{}x{}, {}", r["width"], r["height"], r["label"].as_str().unwrap_or_default())?;
         }
         Cmd::Tap { device, x, y, hold, display } => {
             call("tap", json!({"device": device, "x": x, "y": y, "hold_ms": hold, "display": display}))?;

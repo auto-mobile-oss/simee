@@ -440,6 +440,10 @@ fn restart(s: &mut State, d: &DeviceInfo) {
     }
 }
 
+/// The labels an erase and a delete run under.
+const ERASING: &str = "Erasing…";
+const DELETING: &str = "Deleting…";
+
 /// A confirmation's answer: the destructive call on yes, nothing on no.
 pub fn answer(s: &mut State, yes: bool) {
     let Some(c) = s.device_menu.confirm.take() else { return };
@@ -453,8 +457,8 @@ pub fn answer(s: &mut State, yes: bool) {
         return;
     }
     match c.pick {
-        Pick::Erase => job(s, &d, "Erasing…", "erase", target(&d), format!("Erased {}", crate::list::display_name(&d)), false),
-        Pick::Delete => job(s, &d, "Deleting…", "delete", target(&d), format!("Deleted {}", crate::list::display_name(&d)), true),
+        Pick::Erase => job(s, &d, ERASING, "erase", target(&d), format!("Erased {}", crate::list::display_name(&d)), false),
+        Pick::Delete => job(s, &d, DELETING, "delete", target(&d), format!("Deleted {}", crate::list::display_name(&d)), true),
         _ => {}
     }
 }
@@ -462,6 +466,11 @@ pub fn answer(s: &mut State, yes: bool) {
 /// A device job finished: the line its pick left, when it worked; a deleted device leaves the
 /// list (and the selection) at once, before the rescan says so.
 pub fn finished(s: &mut State, done: &crate::jobs::Finished) {
+    // An erased (or deleted) device's last frame went with its content: its tile says so now,
+    // not at its next capture (#1351; the API removed the kept file).
+    if matches!(done.label, ERASING | DELETING) && done.result.is_ok() {
+        s.thumbs.cache.remove(&done.udid);
+    }
     if s.device_menu.restarts.remove(&done.udid) && done.result.is_ok() {
         // The scan still says Booted: the device is down now, and Boot ignores a booted one.
         if let Some(d) = s.devices.iter_mut().find(|d| d.udid == done.udid) {
