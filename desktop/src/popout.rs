@@ -2383,6 +2383,8 @@ impl Bar {
 /// beside the traffic lights, on the window's own background with no rule under it, and its
 /// empty parts move the window; the screen is centered below it.
 pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
+    // Its 3D panes hold their environments' motion still under reduced motion (#1383).
+    w.split.envs.note_reduced_motion(cx.is_reduced_motion());
     let t = tok::theme(true);
     let root = col().key("popout-window").w_full().h_full().fill(t.bg);
     let split = w.split_mode();

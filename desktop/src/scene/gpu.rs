@@ -688,6 +688,9 @@ struct MeshBuffers {
 struct Gpu {
     key: DeviceKey,
     pipeline: wgpu::RenderPipeline,
+    /// An environment's surroundings behind the body (a runner's trail, #1383): one triangle over
+    /// the target, drawn first, testing and writing no depth.
+    backdrop: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
     frame_u: wgpu::Buffer,
     /// The second body's frame uniform: the same, with its own screen's rect.
@@ -901,6 +904,38 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
+        let backdrop_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("simee scene backdrop"),
+            bind_group_layouts: &[Some(&frame_layout)],
+            immediate_size: 0,
+        });
+        let backdrop = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("simee scene backdrop"),
+            layout: Some(&backdrop_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_backdrop"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_backdrop"),
+                compilation_options: Default::default(),
+                targets: &[Some(COLOR.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let align = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(1);
         let blit_layout = textured_layout(device, 48);
         let blit_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -915,6 +950,7 @@ impl Gpu {
         Gpu {
             key,
             pipeline,
+            backdrop,
             frame_u: uniform_buffer(device, "simee scene frame", FRAME_BYTES),
             mate_frame_u: uniform_buffer(device, "simee scene mate frame", FRAME_BYTES),
             frame_layout,
@@ -1217,6 +1253,13 @@ impl Gpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        // The surroundings first, behind everything: a runner's trail in place of the stage.
+        let backdrop = env.is_some_and(super::environment::Draw::backdrop);
+        if backdrop {
+            pass.set_pipeline(&self.backdrop);
+            pass.set_bind_group(0, &frame_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         pass.set_pipeline(&self.pipeline);
         let draw_body = |pass: &mut wgpu::RenderPass<'_>,
                          buffers: &MeshBuffers,
@@ -1248,9 +1291,12 @@ impl Gpu {
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
         }
-        // The floor last: the bodies have already written their depth over it.
-        pass.set_bind_group(1, draw_group, &[((parts + mate_parts) as u64 * self.draw_stride) as u32]);
-        pass.draw_indexed(mesh.floor..mesh.floor + 6, 0, 0..1);
+        // The floor last: the bodies have already written their depth over it. A device carried
+        // through surroundings stands on no floor.
+        if !backdrop {
+            pass.set_bind_group(1, draw_group, &[((parts + mate_parts) as u64 * self.draw_stride) as u32]);
+            pass.draw_indexed(mesh.floor..mesh.floor + 6, 0, 0..1);
+        }
         drop(pass);
         if let Some(mut t) = timer {
             t.finish(encoder, super::environment::epoch());
@@ -1596,6 +1642,8 @@ mod tests {
     fn uniform_layouts_match_the_shader() {
         // view_proj, eye, the camera's three axes, uv_rect, flags, stage, foot (8 vec4).
         assert_eq!(FRAME_BYTES, 64 + (8 + super::super::environment::VEC4 as u64) * 16);
+        // The shader's struct holds as many vec4s as the environment packs.
+        assert!(SCENE_WGSL.contains(&format!("env: array<vec4f, {}>", super::super::environment::VEC4)));
         // model, base, params.
         assert_eq!(DRAW_BYTES, 64 + 2 * 16);
         assert_eq!(bytes(&[1.0, -2.0]).len(), 8);

@@ -2737,6 +2737,13 @@ static SCENES: &[Scene] = &[
     ("highway-night", scene::environment::highway_night_scene),
     ("highway-rain", scene::environment::highway_rain_scene),
     ("highway-mount", scene::environment::highway_mount_scene),
+    // Jogging on a trail (#1383): paused at fixed moments of the run, a phone and a watch.
+    ("jogging", scene::environment::jogging_scene),
+    ("jogging-shade", scene::environment::jogging_shade_scene),
+    ("jogging-low", scene::environment::jogging_low_scene),
+    ("jogging-watch", scene::environment::jogging_watch_scene),
+    ("jogging-watch-swing", scene::environment::jogging_watch_swing_scene),
+    ("jogging-moving", scene::environment::jogging_moving_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),

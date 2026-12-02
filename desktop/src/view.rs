@@ -37,6 +37,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The record bar centers on the stage's width as the last layout gave it.
     let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
     let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
+    // The 3D view's environment holds its motion still under reduced motion (#1383).
+    crate::scene::environment::note_reduced_motion(s, reduced);
     // A page of the left pane's bottom group takes the stage's place (#1348, #1349).
     let stage = match crate::placement::open_page(s) {
         Some(pane) => crate::placement::page(s, pane, leading, t),

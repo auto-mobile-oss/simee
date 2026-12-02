@@ -245,3 +245,28 @@ fn the_highway_scenes_show_the_road_by_day_at_night_and_in_the_rain() {
     eprintln!("screen day {ds:?} night {ns:?}");
     assert!(ds.luma > ns.luma + 0.05, "day screen {ds:?} against night {ns:?}");
 }
+
+/// #1383: the trail behind a runner's device. The screen is never blurred; the trail is, more at
+/// high than at low; it is darker under the trees than in the sun.
+#[test]
+fn the_jogging_scenes_draw_a_trail_behind_a_sharp_screen() {
+    let names = ["jogging", "jogging-low", "jogging-shade", "environment"];
+    let Some(shots) = names.iter().map(|s| snap(s).map(|p| (*s, p))).collect::<Option<Vec<_>>>() else { return };
+    let get = |name: &str| &shots.iter().find(|(s, _)| *s == name).expect("scene").1;
+    // Beside the phone: trees, so the stage is greener than blue (daylight's stage is a cool sky).
+    let side = [0.2, 0.3, 0.27, 0.6];
+    let trees = get("jogging").mean(side);
+    assert!(trees.rgb[1] > trees.rgb[2], "jogging: trees beside the phone {trees:?}");
+    assert!(get("environment").mean(side).rgb[2] > get("environment").mean(side).rgb[1], "daylight's plain stage");
+    // The ground below the phone: lit in the clearing, darker under the trees.
+    let ground = [0.22, 0.8, 0.3, 0.92];
+    let (sun, shade) = (get("jogging").mean(ground).luma, get("jogging-shade").mean(ground).luma);
+    assert!(sun > shade + 0.03, "ground in the sun {sun} against the shade {shade}");
+    // Low takes one sharp sample, high eight along the streak: the pictures differ, but the screen
+    // (its clean patch) is the same picture in both.
+    let d = get("jogging-low").distance(get("jogging"));
+    eprintln!("jogging low vs high distance {d}");
+    assert!(d > 0.002, "low and high draw the same trail (distance {d})");
+    let (lo, hi) = (get("jogging-low").mean(CLEAN).luma, get("jogging").mean(CLEAN).luma);
+    assert!((lo - hi).abs() < 0.05, "the screen: low {lo}, high {hi}");
+}
