@@ -339,7 +339,13 @@ impl Safety {
         }
         // The pair an `unlink {link}` removes, by its members' names (the id alone says nothing).
         let pair = if tool == "unlink" { linked_members(backend, tool, args).unwrap_or_default() } else { Vec::new() };
-        let what = what_it_does(tool, args, &resolved, sometimes, &pair);
+        let what = if tool == "reclaim" {
+            // What the run deletes, read now as the plan it must hash to: a person says yes to
+            // named items and a size, not to a token.
+            reclaim_what(args, Some(reclaim_preview(backend, args)))
+        } else {
+            what_it_does(tool, args, &resolved, sometimes, &pair)
+        };
         let sent = prepared.args.as_ref().unwrap_or(args);
         let state = self.seal_state(client, tool, sent);
         Verdict::Confirm(Confirmation { tool: tool.to_owned(), message: format!("An agent asks to {what}."), state, what }, prepared)
@@ -675,6 +681,79 @@ fn linked_members(backend: &dyn Backend, method: &str, params: &Value) -> Result
         .collect())
 }
 
+/// How many of a reclaim's items a confirmation names before "and N more".
+const RECLAIM_NAMED: usize = 5;
+
+/// The plan a reclaim run would carry out: the same call as a dry run (it only reads).
+fn reclaim_preview(backend: &dyn Backend, args: &Value) -> Result<Value, String> {
+    let mut plan = args.clone();
+    if let Some(fields) = plan.as_object_mut() {
+        fields.remove("confirm");
+        fields.remove("plan_token");
+        fields.insert("dry_run".into(), Value::Bool(true));
+    }
+    backend.call("reclaim", &plan)
+}
+
+/// What a reclaim run does, for its confirmation: the rule, the plan's token (or that it names
+/// items and has none), and from `preview` (the plan read now) how many items, how many bytes, and
+/// the first few by name.
+fn reclaim_what(args: &Value, preview: Option<Result<Value, String>>) -> String {
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    let rule: Vec<String> = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform"]
+        .into_iter()
+        .filter_map(|k| args.get(k).filter(|v| !v.is_null()).map(|v| format!("{k}: {}", text(v))))
+        .collect();
+    let rule = if rule.is_empty() { String::new() } else { format!(" ({})", rule.join(", ")) };
+    let token = args.get("plan_token").and_then(Value::as_str).filter(|t| !t.is_empty());
+    let run = match token {
+        Some(t) => format!("run the reclaim plan with token `{t}`{rule}"),
+        None => format!("run a reclaim of the named items{rule} with no reviewed plan token"),
+    };
+    let what = match preview {
+        None => "delete everything it selects".to_owned(),
+        Some(Err(e)) => format!("delete everything it selects (what that is couldn't be read now: {e})"),
+        Some(Ok(plan)) => {
+            let selected = plan["selected"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let bytes = plan["reclaimable_bytes"].as_u64().unwrap_or(0);
+            let mut names: Vec<String> = selected
+                .iter()
+                .take(RECLAIM_NAMED)
+                .map(|i| {
+                    let (name, id) = (text(&i["name"]), text(&i["id"]));
+                    let label = if name.is_empty() || name == id { format!("`{id}`") } else { format!("`{name}` ({id})") };
+                    let size = i["bytes"].as_u64().map_or(String::new(), |b| format!(", {}", sim_core::storage::human_bytes(b)));
+                    format!("{label} ({}{size})", text(&i["kind"]))
+                })
+                .collect();
+            if selected.len() > RECLAIM_NAMED {
+                names.push(format!("and {} more", selected.len() - RECLAIM_NAMED));
+            }
+            let changed = match (token, plan["plan_token"].as_str()) {
+                (Some(t), Some(now)) if t != now => format!(
+                    ". The selection has changed since that plan (it now hashes to `{now}`), so this run deletes nothing and returns the new plan"
+                ),
+                _ => String::new(),
+            };
+            if selected.is_empty() {
+                format!("delete nothing: the plan selects no item now{changed}")
+            } else {
+                format!(
+                    "delete {} item{} ({}): {}{changed}",
+                    selected.len(),
+                    if selected.len() == 1 { "" } else { "s" },
+                    sim_core::storage::human_bytes(bytes),
+                    names.join(", ")
+                )
+            }
+        }
+    };
+    format!(
+        "{run}: {what}. Devices go with everything on them. Running, kept and linked devices and anything in use are never \
+         selected; nothing runs if the selection changed since the plan was reviewed"
+    )
+}
+
 /// `tool`'s effect on its devices, as a clause the user reads: `erase iPhone 17 (UDID)`.
 fn what_it_does(
     tool: &str,
@@ -751,20 +830,7 @@ fn what_it_does(
             )
         }
         "tooling_pin" => format!("unpin `{}`: updates and cleanup can then reach it", text("item")),
-        "reclaim" => {
-            let rule: Vec<String> = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform"]
-                .into_iter()
-                .filter(|k| args.get(*k).is_some_and(|v| !v.is_null()))
-                .map(|k| format!("{k}: {}", text(k)))
-                .collect();
-            format!(
-                "run the reclaim plan with token `{}` ({}): delete everything it selected (devices with everything on them, \
-                 system images, simulator runtimes, goldens, recordings, broken AVD stubs). Running, kept and linked devices and \
-                 anything in use are never selected; nothing runs if the selection changed since the plan was reviewed",
-                text("plan_token"),
-                rule.join(", ")
-            )
-        }
+        "reclaim" => reclaim_what(args, None),
         "tooling_cleanup" if args.get("platform").and_then(Value::as_str) == Some("ios") => {
             let only = match args.get("only").and_then(Value::as_array) {
                 Some(o) if !o.is_empty() => format!("the planned items {}", text("only")),

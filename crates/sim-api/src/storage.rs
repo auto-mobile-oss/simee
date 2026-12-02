@@ -19,7 +19,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use sim_core::platform::Platform;
-use sim_core::storage::{self as model, Action, AvdDirFacts, DANGLING_INI, Facts, Item, Kind, Marks, Rule, Selection, UPPER_BOUND_NOTE};
+use sim_core::storage::{
+    self as model, Action, AvdDirFacts, AvdEntry, DANGLING_INI, Facts, IniTarget, Item, Kind, Marks, Rule, Selection, UPPER_BOUND_NOTE,
+};
 
 use crate::params::{opt_bool, opt_platform, opt_u64, str_param, strings};
 
@@ -141,8 +143,13 @@ pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value 
 
 /// The items on this host, with what was read beside the inventory, and notes on what couldn't be.
 fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result<(Vec<Item>, Vec<String>), String> {
+    gather_sized(s, platform, true)
+}
+
+/// [`gather`], without sizes when `sizes` is false (what `storage_mark` needs: which ids exist).
+fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, sizes: bool) -> Result<(Vec<Item>, Vec<String>), String> {
     let mut notes = Vec::new();
-    let inv = crate::tooling::call(s, "tooling_inventory", &json!({"platform": platform.map(Platform::as_str)}))?;
+    let inv = crate::tooling::call(s, "tooling_inventory", &json!({"platform": platform.map(Platform::as_str), "sizes": sizes}))?;
     for half in [Some(&inv), inv.get("apple")].into_iter().flatten() {
         if let Some(e) = half.get("error").and_then(Value::as_str) {
             notes.push(format!("the Apple inventory: {e}"));
@@ -161,7 +168,7 @@ fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result
         let Some(path) = i["path"].as_str().filter(|p| !p.is_empty()) else { continue };
         match i["kind"].as_str() {
             Some("orphan_avd_dir") => {
-                if let Some(why) = model::broken_avd_dir(avd_dir_facts(Path::new(path))) {
+                if let Some(why) = model::broken_avd_dir(&avd_dir_facts(Path::new(path))) {
                     facts.broken.insert(path.to_owned(), why);
                 }
             }
@@ -180,7 +187,16 @@ fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result
             facts.mtimes.insert(path.to_owned(), t);
         }
     }
-    match links(s) {
+    // Links in every device set the inventory lists, not only the default one: a watch pair in a
+    // farm's set protects its devices too.
+    let sets: Vec<String> = raw
+        .iter()
+        .filter(|i| i["kind"] == "sim_device")
+        .filter_map(|i| i["set"].as_str().map(str::to_owned))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    match links(s, &sets) {
         Ok(l) => facts.links = l,
         Err(e) => notes.push(format!("links couldn't be read ({e}): every device is kept until they can")),
     }
@@ -199,7 +215,15 @@ fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result
         // A `.ini` whose directory is gone: the inventory lists it as an AVD at a missing path;
         // here it is the stub it is (the `.ini`, which is all there is to remove).
         let homes = inv["avd_homes"].as_array().into_iter().flatten().filter(|h| h["exists"] == true).filter_map(|h| h["path"].as_str());
-        let dangling: Vec<Item> = homes.flat_map(|h| dangling_inis(Path::new(h))).collect();
+        let mut dangling: Vec<Item> = homes.flat_map(|h| dangling_inis(Path::new(h))).collect();
+        // Whether something runs it is the inventory's running check of the AVD the `.ini` names
+        // (an advertisement or a held lock); one the inventory doesn't list stays unknown, kept.
+        for d in &mut dangling {
+            if let Some(avd) = items.iter().find(|i| i.source == "avd" && i.id == d.name && i.home == d.home) {
+                d.in_use = avd.in_use;
+                d.in_use_by.clone_from(&avd.in_use_by);
+            }
+        }
         items.retain(|i| {
             let gone = i.source == "avd" && i.path.as_deref().is_some_and(|p| !Path::new(p).exists());
             !(gone && dangling.iter().any(|d| d.name == i.id && d.home == i.home))
@@ -212,18 +236,27 @@ fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result
             }
         }
     }
+    // Marks keep every kind of item: recordings and dangling `.ini` files too.
+    model::apply_marks(&mut items, &facts.marks);
     model::sort(&mut items);
     Ok((items, notes))
 }
 
-/// Each device id's links (`links`), kept links and CoreSimulator's watch pairs alike.
-fn links(s: &mut crate::methods::Session) -> Result<BTreeMap<String, Vec<String>>, String> {
+/// Each device id's links (`links`), kept links and CoreSimulator's watch pairs alike: those of
+/// the default set and of each of `sets`.
+fn links(s: &mut crate::methods::Session, sets: &[String]) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for link in crate::methods::call(s, "links", &json!({}))?.as_array().into_iter().flatten() {
-        let id = link["id"].as_str().unwrap_or("a link").to_owned();
-        for m in link["members"].as_array().into_iter().flatten() {
-            if let Some(d) = m["device"].as_str() {
-                out.entry(d.to_owned()).or_default().push(id.clone());
+    let queries = std::iter::once(json!({})).chain(sets.iter().map(|set| json!({"set": set})));
+    for q in queries {
+        for link in crate::methods::call(s, "links", &q)?.as_array().into_iter().flatten() {
+            let id = link["id"].as_str().unwrap_or("a link").to_owned();
+            for m in link["members"].as_array().into_iter().flatten() {
+                if let Some(d) = m["device"].as_str() {
+                    let ids = out.entry(d.to_owned()).or_default();
+                    if !ids.contains(&id) {
+                        ids.push(id.clone());
+                    }
+                }
             }
         }
     }
@@ -264,17 +297,54 @@ fn mtime(path: &Path) -> Option<u64> {
     std::fs::symlink_metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
-/// What an `.avd` directory holds: a `config.ini`, and a disk (`*.img`, `*.qcow2`) at its top level.
+/// Every entry under an `.avd` directory, links not followed, up to one past
+/// [`model::STUB_MAX_ENTRIES`]; anything unreadable makes the facts incomplete (never a stub).
 pub(crate) fn avd_dir_facts(dir: &Path) -> AvdDirFacts {
-    let has_disk = std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        name.ends_with(".img") || name.ends_with(".qcow2")
-    });
-    AvdDirFacts { has_config: dir.join("config.ini").exists(), has_disk }
+    let mut f = AvdDirFacts::default();
+    let mut todo = vec![PathBuf::new()];
+    while let Some(rel) = todo.pop() {
+        let Ok(read) = std::fs::read_dir(dir.join(&rel)) else {
+            f.incomplete = true;
+            return f;
+        };
+        for entry in read {
+            let Ok(entry) = entry else {
+                f.incomplete = true;
+                return f;
+            };
+            let Ok(meta) = entry.metadata() else {
+                f.incomplete = true;
+                return f;
+            };
+            let child = rel.join(entry.file_name());
+            let kind = if meta.file_type().is_symlink() {
+                AvdEntry::Other
+            } else if meta.is_dir() {
+                todo.push(child.clone());
+                AvdEntry::Dir
+            } else if meta.is_file() {
+                AvdEntry::File { size: meta.len() }
+            } else {
+                AvdEntry::Other
+            };
+            let name = child.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            f.entries.push((name, kind));
+            if f.entries.len() > model::STUB_MAX_ENTRIES {
+                f.incomplete = true;
+                return f;
+            }
+        }
+    }
+    f
 }
 
-/// The `<name>.ini` files in an AVD home whose `path=` (or `path.rel=`) names a directory that is gone.
+fn is_dir(p: &Path) -> bool {
+    p.is_dir()
+}
+
+/// The `<name>.ini` files in an AVD home that lead nowhere, resolved the way every tool boots them
+/// (`model::ini_target`): whether one is in use is left unknown here (`gather` takes it from the
+/// inventory's running check).
 pub(crate) fn dangling_inis(home: &Path) -> Vec<Item> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
@@ -283,11 +353,10 @@ pub(crate) fn dangling_inis(home: &Path) -> Vec<Item> {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let Some(target) = model::ini_target(&text, home) else { continue };
-        if target.exists() {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if !matches!(model::ini_target(&text, home, &name, &is_dir), IniTarget::Dangling(_)) {
             continue;
         }
-        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let id = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         out.push(Item {
             platform: Some(Platform::Android),
@@ -299,7 +368,7 @@ pub(crate) fn dangling_inis(home: &Path) -> Vec<Item> {
             bytes: std::fs::metadata(&path).ok().map(|m| m.len()),
             last_used_unix: mtime(&path),
             last_used_from: Some("mtime".into()),
-            in_use: Some(false),
+            in_use: None,
             broken: Some(DANGLING_INI.into()),
             home: Some(home.display().to_string()),
             ..Item::default()
@@ -324,8 +393,8 @@ pub(crate) fn remove_stub(item: &Item) -> Result<u64, String> {
             if !meta.is_dir() || path.extension().is_none_or(|e| e != "avd") {
                 return Err(format!("{} isn't an .avd directory", path.display()));
             }
-            if model::broken_avd_dir(avd_dir_facts(&path)).is_none() {
-                return Err("it has a config or a disk now: not a stub any more".into());
+            if model::broken_avd_dir(&avd_dir_facts(&path)).is_none() {
+                return Err("it holds something now (a file, a snapshots/ or data/ directory): not a stub any more".into());
             }
             std::fs::remove_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
@@ -334,8 +403,11 @@ pub(crate) fn remove_stub(item: &Item) -> Result<u64, String> {
                 return Err(format!("{} isn't an .ini file", path.display()));
             }
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            if model::ini_target(&text, &home).is_none_or(|t| t.exists()) {
-                return Err("its path= names a directory that exists now".into());
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            match model::ini_target(&text, &home, &name, &is_dir) {
+                IniTarget::Dangling(_) => {}
+                IniTarget::Present(d) => return Err(format!("it leads to {}, which exists now", d.display())),
+                IniTarget::Unknown(why) => return Err(format!("where it leads can't be told now: {why}")),
             }
             std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
@@ -603,6 +675,21 @@ fn mark(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
     }
     let path = marks_path(s)?;
     let mut marks = read_marks(s)?;
+    // Only what `storage` lists can be marked; a mark already there can still be cleared (the
+    // item may be gone).
+    let platform = opt_platform(p)?;
+    let (items, _) = gather_sized(s, platform, false)?;
+    let clears = keep != Some(true) && created_by.is_none_or(str::is_empty);
+    let unknown: Vec<&String> = ids
+        .iter()
+        .filter(|id| !items.iter().any(|i| i.id == **id))
+        .filter(|id| !(clears && marks.items.contains_key(id.as_str())))
+        .collect();
+    if !unknown.is_empty() {
+        let names = unknown.iter().map(|u| format!("`{u}`")).collect::<Vec<_>>().join(", ");
+        let scope = platform.map_or(String::new(), |p| format!(" among {} items", p.as_str()));
+        return Err(format!("no item {names}{scope}: mark the ids `storage` lists (nothing was marked)"));
+    }
     let changed = marks.set(&ids, keep, created_by);
     if changed {
         let dir = path.parent().ok_or("the marks file has no directory")?;

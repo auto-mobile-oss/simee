@@ -154,6 +154,7 @@ pub fn from_inventory(inventory: &Value, facts: &Facts) -> Vec<Item> {
     let installed: BTreeSet<String> =
         raw.iter().filter(|i| matches!(i["kind"].as_str(), Some("system_image" | "sim_runtime"))).filter_map(|i| text(i, "id")).collect();
     let mut items: Vec<Item> = raw.into_iter().filter_map(|i| item_of(i, &installed, facts)).collect();
+    apply_marks(&mut items, &facts.marks);
     sort(&mut items);
     items
 }
@@ -168,12 +169,14 @@ fn item_of(i: &Value, installed: &BTreeSet<String>, facts: &Facts) -> Option<Ite
         "sim_device" => text(i, "runtime"),
         _ => None,
     };
+    // An AVD says whether its image is installed (`image_installed`, resolved the way it boots: an
+    // image outside the scanned SDK counts); when it can't say, it is unknown, never orphaned.
     let depends_on_installed = match source.as_str() {
-        "golden" => i["image_installed"].as_bool(),
-        "sim_device" => i["runtime_installed"].as_bool(),
+        "avd" => i["image_installed"].as_bool(),
+        "golden" => i["image_installed"].as_bool().or_else(|| depends_on.as_ref().map(|d| installed.contains(d))),
+        "sim_device" => i["runtime_installed"].as_bool().or_else(|| depends_on.as_ref().map(|d| installed.contains(d))),
         _ => None,
-    }
-    .or_else(|| depends_on.as_ref().map(|d| installed.contains(d)));
+    };
     let used_by = i["referenced_by"]
         .as_array()
         .into_iter()
@@ -188,14 +191,13 @@ fn item_of(i: &Value, installed: &BTreeSet<String>, facts: &Facts) -> Option<Ite
         (last_used_unix, last_used_from) = (Some(*t), Some("mtime".to_owned()));
     }
     let broken = path.as_ref().and_then(|p| facts.broken.get(p)).cloned();
-    let mark = facts.marks.items.get(&id);
     Some(Item {
         platform: Some(platform),
         kind: Some(kind),
         name: text(i, "name").unwrap_or_else(|| short_name(&id)),
         linked: facts.links.get(&id).cloned().unwrap_or_default(),
-        kept: mark.is_some_and(|m| m.kept),
-        created_by: mark.and_then(|m| m.created_by.clone()).or_else(|| facts.created_by.get(&id).cloned()),
+        kept: false,
+        created_by: facts.created_by.get(&id).cloned(),
         home: text(i, "home").or_else(|| text(i, "set")),
         in_use: i["in_use"].as_bool(),
         in_use_by: strings(i, "in_use_by"),
@@ -548,36 +550,130 @@ pub fn created_by_of_config(config: &str) -> Option<String> {
     })
 }
 
-/// What an `.avd` directory holds, as far as being a stub goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// One entry under an `.avd` directory, as far as being a stub goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AvdEntry {
+    Dir,
+    File {
+        size: u64,
+    },
+    /// A symlink, a socket, anything else: never part of a stub.
+    Other,
+}
+
+/// What an `.avd` directory holds: every entry under it, by its path relative to the directory
+/// (`/` between parts), as far as the walk went.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AvdDirFacts {
-    pub has_config: bool,
-    /// Any `*.img` or `*.qcow2` file (a disk), at its top level.
-    pub has_disk: bool,
+    pub entries: Vec<(String, AvdEntry)>,
+    /// The walk stopped early (too many entries, or one couldn't be read): never a stub.
+    pub incomplete: bool,
 }
 
-/// Why an `.avd` directory is a broken stub, or `None` when it is a device (with a config or a disk).
-pub fn broken_avd_dir(f: AvdDirFacts) -> Option<String> {
-    (!f.has_config && !f.has_disk).then(|| "no config.ini and no disk image: a stub a failed create or delete left".to_owned())
+/// The most entries a stub may have: past this a directory is somebody's, whatever it holds.
+pub const STUB_MAX_ENTRIES: usize = 64;
+
+/// Whether `name` is a file a stub may hold: a lock or a temp file the emulator or a failed create
+/// leaves (empty ones only: see [`broken_avd_dir`]).
+fn lock_or_temp(name: &str) -> bool {
+    name.ends_with(".lock") || name.ends_with(".tmp") || name.ends_with(".temp")
 }
 
-/// The directory an AVD's `<name>.ini` points at: `path=`, else `path.rel=` (relative to the
-/// directory holding the AVD home, as the stock emulator writes it: `avd/<name>.avd`).
-pub fn ini_target(ini: &str, home: &Path) -> Option<PathBuf> {
-    let get = |key: &str| {
-        ini.lines().find_map(|l| {
-            let (k, v) = l.split_once('=')?;
-            (k.trim() == key).then(|| v.trim().to_owned()).filter(|v| !v.is_empty())
-        })
-    };
-    if let Some(p) = get("path") {
-        return Some(PathBuf::from(p));
+/// Why an `.avd` directory is a broken stub, or `None` when it may hold something of value. A stub is
+/// empty, or holds nothing but empty directories and empty lock or temp files. Anything under a
+/// `snapshots/` or `data/` directory, any other file, any file with a byte in it, and any link mean
+/// it isn't one (`broken` never removes it; `simee tooling clean --device <path>` can).
+pub fn broken_avd_dir(f: &AvdDirFacts) -> Option<String> {
+    if f.incomplete || f.entries.len() > STUB_MAX_ENTRIES {
+        return None;
     }
-    get("path.rel").map(|rel| home.parent().unwrap_or(home).join(rel))
+    let stub = f.entries.iter().all(|(rel, e)| {
+        let top = rel.split('/').next().unwrap_or_default();
+        if top == "snapshots" || top == "data" {
+            return false;
+        }
+        match e {
+            AvdEntry::Dir => true,
+            AvdEntry::File { size: 0 } => rel.rsplit('/').next().is_some_and(lock_or_temp),
+            _ => false,
+        }
+    });
+    stub.then(|| "nothing in it but empty directories and empty lock files: a stub a failed create or delete left".to_owned())
+}
+
+/// The `key=value` lines of an SDK `.ini`, read the way `emu_avd` reads them: trimmed, `#` and `;`
+/// comments skipped, later keys win.
+fn ini_values(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with(';'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .collect()
+}
+
+/// The directory AVD `name`'s `<name>.ini` resolves to, the one rule every tool boots by
+/// (`emu_avd::Env::content_dir` calls this): `path=` when it is a directory, else `path.rel=`
+/// (relative to the directory holding the AVD home, as the stock emulator writes it:
+/// `avd/<name>.avd`), else `<home>/<name>.avd`.
+pub fn avd_content_dir(path: Option<&str>, path_rel: Option<&str>, home: &Path, name: &str, is_dir: &dyn Fn(&Path) -> bool) -> PathBuf {
+    path.map(PathBuf::from)
+        .filter(|p| is_dir(p))
+        .or_else(|| path_rel.map(|r| home.parent().unwrap_or(home).join(r)))
+        .unwrap_or_else(|| home.join(format!("{name}.avd")))
+}
+
+/// Where an AVD's `<name>.ini` leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IniTarget {
+    /// To a directory that exists: a device.
+    Present(PathBuf),
+    /// To nothing, for certain: a stub.
+    Dangling(PathBuf),
+    /// It can't be told (no path at all, or a `path=` on a volume that isn't there: an unmounted
+    /// disk): kept.
+    Unknown(String),
+}
+
+/// Where `<home>/<name>.ini` (text `ini`) leads, by [`avd_content_dir`]. A `path=` whose parent
+/// directory doesn't exist (`/Volumes/Ext/avd/x.avd` with the disk unmounted) is unknown, not
+/// dangling, even when `path.rel=` names a missing directory too: the disk may come back.
+pub fn ini_target(ini: &str, home: &Path, name: &str, is_dir: &dyn Fn(&Path) -> bool) -> IniTarget {
+    let v = ini_values(ini);
+    let (path, rel) = (v.get("path").map(String::as_str), v.get("path.rel").map(String::as_str));
+    if path.is_none_or(str::is_empty) && rel.is_none_or(str::is_empty) {
+        return IniTarget::Unknown("it has no path= or path.rel=".into());
+    }
+    let dir = avd_content_dir(path, rel, home, name, is_dir);
+    if is_dir(&dir) {
+        return IniTarget::Present(dir);
+    }
+    if let Some(p) = path.filter(|p| !p.is_empty()).map(Path::new)
+        && !p.parent().is_some_and(is_dir)
+    {
+        return IniTarget::Unknown(format!(
+            "its path= {} is on a volume or in a directory that isn't there (an unmounted disk?)",
+            p.display()
+        ));
+    }
+    IniTarget::Dangling(dir)
 }
 
 /// The reason a dangling `.ini` is broken.
-pub const DANGLING_INI: &str = "its path= points at a directory that doesn't exist: no tool can boot it";
+pub const DANGLING_INI: &str = "neither its path= nor its path.rel= leads to a directory that exists: no tool can boot it";
+
+/// Applies `marks` to `items`: a kept mark keeps any item (an AVD, a simulator, a recording, a
+/// dangling `.ini`), and a mark's `created_by` wins over the one the item records.
+pub fn apply_marks(items: &mut [Item], marks: &Marks) {
+    for item in items {
+        if let Some(m) = marks.items.get(&item.id) {
+            item.kept |= m.kept;
+            if m.created_by.is_some() {
+                item.created_by.clone_from(&m.created_by);
+            }
+        }
+    }
+}
 
 /// Days in `14`, `14d` or `2w`.
 pub fn parse_days(text: &str) -> Result<u64, String> {
@@ -604,12 +700,18 @@ mod tests {
             "platform": "android",
             "items": [
                 {"kind": "avd", "id": "pixel", "path": "/a/pixel.avd", "home": "/a", "bytes": 3_000_000_000u64, "image": "img36",
-                    "last_used_unix": NOW - 30 * DAY, "in_use": false, "in_use_by": [], "referenced_by": []},
+                    "image_installed": true, "last_used_unix": NOW - 30 * DAY, "in_use": false, "in_use_by": [], "referenced_by": []},
                 {"kind": "avd", "id": "lane-1", "path": "/a/lane-1.avd", "home": "/a", "bytes": 2_000_000_000u64, "image": "img36",
-                    "last_used_unix": NOW - 20 * DAY, "in_use": false, "in_use_by": [], "referenced_by": []},
+                    "image_installed": true, "last_used_unix": NOW - 20 * DAY, "in_use": false, "in_use_by": [], "referenced_by": []},
                 {"kind": "avd", "id": "running", "path": "/a/running.avd", "home": "/a", "bytes": 1_000, "image": "img36",
                     "last_used_unix": NOW - 40 * DAY, "in_use": true, "in_use_by": ["emulator-5554"], "referenced_by": []},
-                {"kind": "avd", "id": "old-image", "path": "/a/old-image.avd", "home": "/a", "bytes": 5_000, "image": "img29",
+                {"kind": "avd", "id": "old-image", "path": "/a/old-image.avd", "home": "/a", "bytes": 5_000, "image": null,
+                    "image_installed": false, "in_use": false, "in_use_by": [], "referenced_by": []},
+                // Its image is outside the scanned SDK (an absolute `image.sysdir`) but boots: never orphaned.
+                {"kind": "avd", "id": "ext-image", "path": "/a/ext-image.avd", "home": "/a", "bytes": 6_000, "image": "/opt/images/x86",
+                    "image_installed": true, "in_use": false, "in_use_by": [], "referenced_by": []},
+                // Nothing could tell whether its image is there: unknown, never orphaned.
+                {"kind": "avd", "id": "unknown-image", "path": "/a/unknown-image.avd", "home": "/a", "bytes": 7_000, "image": "img29",
                     "in_use": false, "in_use_by": [], "referenced_by": []},
                 {"kind": "orphan_avd_dir", "id": "stub.avd", "path": "/a/stub.avd", "home": "/a", "bytes": 4096, "in_use": false,
                     "in_use_by": [], "referenced_by": []},
@@ -639,7 +741,7 @@ mod tests {
 
     fn facts() -> Facts {
         let mut f = Facts::default();
-        f.broken.insert("/a/stub.avd".into(), broken_avd_dir(AvdDirFacts::default()).expect("stub"));
+        f.broken.insert("/a/stub.avd".into(), broken_avd_dir(&AvdDirFacts::default()).expect("stub"));
         f.links.insert("UDID-W".into(), vec!["pair-1".into()]);
         f.created_by.insert("lane-1".into(), "lane".into());
         f.mtimes.insert("/d/UDID-1".into(), NOW - 15 * DAY);
@@ -676,6 +778,8 @@ mod tests {
         assert_eq!(by("img36").used_by, vec!["avd:pixel", "avd:lane-1"]);
         assert_eq!(by("old-image").depends_on_installed, Some(false));
         assert_eq!(by("pixel").depends_on_installed, Some(true));
+        assert_eq!(by("ext-image").depends_on_installed, Some(true), "an image outside the SDK that boots is installed");
+        assert_eq!(by("unknown-image").depends_on_installed, None, "img29 isn't in the SDK, but the AVD didn't say");
         assert_eq!((by("UDID-1").last_used_unix, by("UDID-1").last_used_from.as_deref()), (Some(NOW - 15 * DAY), Some("mtime")));
         assert_eq!(by("pixel").last_used_from.as_deref(), Some("inventory"));
         assert_eq!(by("lane-1").created_by.as_deref(), Some("lane"));
@@ -768,7 +872,7 @@ mod tests {
         assert_eq!(token(&rule, &[a]).len(), 16);
         let t = totals(&items);
         assert_eq!(t["runtime"], Total { count: 2, bytes: 17_000_000_000, reclaimable_bytes: 8_000_000_000 });
-        assert_eq!(t["device"].count, 8);
+        assert_eq!(t["device"].count, 10);
         let s = suggestions(&items, NOW);
         let titles: Vec<&str> = s.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles[0], "Remove 1 broken AVD stubs (4.1 kB)");
@@ -790,14 +894,97 @@ mod tests {
     }
 
     #[test]
-    fn stubs_inis_tags_and_days() {
-        assert!(broken_avd_dir(AvdDirFacts { has_config: false, has_disk: false }).is_some());
-        assert!(broken_avd_dir(AvdDirFacts { has_config: true, has_disk: false }).is_none());
-        assert!(broken_avd_dir(AvdDirFacts { has_config: false, has_disk: true }).is_none());
+    fn a_kept_mark_keeps_every_kind_of_item_recordings_and_inis_too() {
+        let rec = Item {
+            kind: Some(Kind::Recording),
+            source: "recording".into(),
+            id: "rec-1".into(),
+            last_used_unix: Some(NOW - 90 * DAY),
+            in_use: Some(false),
+            ..Item::default()
+        };
+        let ini = Item {
+            kind: Some(Kind::Device),
+            source: "dangling_ini".into(),
+            id: "gone.ini".into(),
+            broken: Some("x".into()),
+            ..rec.clone()
+        };
+        let mut items = vec![rec, ini];
+        let by_use = Rule { unused_days: Some(14), ..Rule::default() };
+        let broken = Rule { broken: true, ..Rule::default() };
+        assert_eq!(select(&items, &by_use, NOW).selected, vec![0]);
+        assert_eq!(select(&items, &broken, NOW).selected, vec![1]);
+        let mut marks = Marks::default();
+        marks.set(&["rec-1".into(), "gone.ini".into()], Some(true), Some("lane"));
+        apply_marks(&mut items, &marks);
+        for rule in [by_use, broken] {
+            let s = select(&items, &rule, NOW);
+            assert!(s.selected.is_empty(), "{s:?}");
+            assert!(s.kept.len() == 1 && s.kept[0].1.starts_with("kept"), "{s:?}");
+        }
+        assert_eq!(items[0].created_by.as_deref(), Some("lane"));
+    }
+
+    #[test]
+    fn orphaned_devices_are_those_whose_image_is_known_missing() {
+        let (selected, _) = picked(Rule { orphaned: true, kinds: vec![Kind::Device], ..Rule::default() });
+        assert_eq!(selected, vec!["old-image"], "not ext-image (boots from outside the SDK), not unknown-image (can't be told)");
+    }
+
+    fn entries(list: &[(&str, AvdEntry)]) -> AvdDirFacts {
+        AvdDirFacts { entries: list.iter().map(|(p, e)| ((*p).to_owned(), *e)).collect(), incomplete: false }
+    }
+
+    #[test]
+    fn only_an_empty_avd_directory_is_a_stub() {
+        use AvdEntry::{Dir, File, Other};
+        assert!(broken_avd_dir(&entries(&[])).is_some());
+        assert!(broken_avd_dir(&entries(&[("tmp", Dir), ("tmp/x", Dir), ("multiinstance.lock", File { size: 0 })])).is_some());
+        for not in [
+            entries(&[("snapshots", Dir)]),
+            entries(&[("snapshots", Dir), ("snapshots/default_boot", Dir)]),
+            entries(&[("data", Dir)]),
+            entries(&[("multiinstance.lock", File { size: 12 })]),
+            entries(&[("emulator-user.ini", File { size: 10 })]),
+            entries(&[("notes.txt", File { size: 0 })]),
+            entries(&[("config.ini", File { size: 40 })]),
+            entries(&[("userdata-qemu.img", File { size: 4096 })]),
+            entries(&[("link", Other)]),
+            AvdDirFacts { entries: vec![], incomplete: true },
+            AvdDirFacts { entries: vec![("d".into(), Dir); STUB_MAX_ENTRIES + 1], incomplete: false },
+        ] {
+            assert!(broken_avd_dir(&not).is_none(), "{not:?}");
+        }
+    }
+
+    #[test]
+    fn an_ini_resolves_as_the_emulator_boots_it() {
         let home = Path::new("/u/.android/avd");
-        assert_eq!(ini_target("avd.ini.encoding=UTF-8\npath=/x/p.avd\npath.rel=avd/p.avd\n", home), Some(PathBuf::from("/x/p.avd")));
-        assert_eq!(ini_target("path.rel=avd/p.avd\n", home), Some(PathBuf::from("/u/.android/avd/p.avd")));
-        assert_eq!(ini_target("target=android-36\n", home), None);
+        let dirs = |have: &'static [&'static str]| move |p: &Path| have.iter().any(|d| Path::new(d) == p);
+        let both = "avd.ini.encoding=UTF-8\npath=/x/p.avd\npath.rel=avd/p.avd\n";
+        // `path=` that exists wins.
+        assert_eq!(ini_target(both, home, "p", &dirs(&["/x/p.avd", "/x"])), IniTarget::Present(PathBuf::from("/x/p.avd")));
+        // A moved AVD home: a stale `path=` (its parent still there), a good `path.rel=`: a device.
+        let moved = &dirs(&["/x", "/u/.android/avd/p.avd"]);
+        assert_eq!(ini_target(both, home, "p", moved), IniTarget::Present(PathBuf::from("/u/.android/avd/p.avd")));
+        assert_eq!(avd_content_dir(Some("/x/p.avd"), Some("avd/p.avd"), home, "p", moved), PathBuf::from("/u/.android/avd/p.avd"));
+        // Both gone, with `path=`'s parent there: dangling.
+        assert_eq!(ini_target(both, home, "p", &dirs(&["/x"])), IniTarget::Dangling(PathBuf::from("/u/.android/avd/p.avd")));
+        assert_eq!(ini_target("path.rel=avd/p.avd\n", home, "p", &dirs(&[])), IniTarget::Dangling(PathBuf::from("/u/.android/avd/p.avd")));
+        // `path=` on a disk that isn't mounted: unknown, kept.
+        let unmounted = "path=/Volumes/Ext/avd/p.avd\npath.rel=avd/p.avd\n";
+        assert!(matches!(ini_target(unmounted, home, "p", &dirs(&["/Volumes"])), IniTarget::Unknown(_)));
+        assert!(matches!(ini_target("target=android-36\n", home, "p", &dirs(&[])), IniTarget::Unknown(_)));
+        // Later keys win and comments are skipped, as emu_avd reads them.
+        assert_eq!(
+            ini_target("path=/old/p.avd\n# path=/c\npath=/x/p.avd\n", home, "p", &dirs(&["/x/p.avd"])),
+            IniTarget::Present(PathBuf::from("/x/p.avd"))
+        );
+    }
+
+    #[test]
+    fn stubs_inis_tags_and_days() {
         assert_eq!(created_by_of_config("hw.ramSize=2048\nsimee.created_by = lane\n").as_deref(), Some("lane"));
         assert_eq!(created_by_of_config("simee.created_by=Not Valid\n"), None);
         assert!(valid_tag("test") && valid_tag("lane_2") && !valid_tag("") && !valid_tag("A"));

@@ -137,7 +137,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          revisions, `.downloads`) take on disk, changing nothing (#1495). Each item: platform, kind, its inventory `source`, id, name, \
          path, allocated `bytes`, `last_used_unix` (simctl's lastBootedAt or the AVD's files, else the directory's mtime: \
          `last_used_from`), `in_use`, what it depends on and whether that is installed, what uses it, its links, `kept`, \
-         `created_by` and, for a broken AVD stub (an .avd directory with no config or disk, a .ini whose path is gone), `broken`; \
+         `created_by` and, for a broken AVD stub (an .avd directory holding nothing but empty directories and empty lock files, a .ini \
+         that leads nowhere the way the emulator resolves it), `broken`; \
          `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
          one-click `suggestions` (a `reclaim` rule each, with what it selects and frees). Sizes are per item: APFS clones share \
          blocks, so totals are an upper bound of what deleting frees. `kinds` filters: device, image, runtime, snapshot, \
@@ -149,7 +150,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Free disk by a rule or a list (#1495), in two steps. The default is a dry run: the plan (`selected` with each item's \
          `action`, `kept` with why, `reclaimable_bytes`, a `plan_token`). Rules, all that are given must hold: `unused_days` (last \
          used that long ago; an item with no last use never matches), `orphaned` (an image or runtime no device uses, or a device \
-         or golden whose image or runtime is gone), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
+         or golden whose image or runtime is known to be gone; unknown is never orphaned), `broken` (broken AVD stubs), `created_by` (an AVD's `simee.created_by` or a \
          `storage_mark` tag); `kinds` and `platform` narrow; `items` names ids or paths. Never selected: a running device or one \
          whose state is unknown, anything kept (`storage_mark`), a device in a link, an image or runtime something uses. Running it \
          takes `dry_run: false`, `confirm: true` (a person's yes: the CLI asks, the MCP server confirms) and, for a rule, the \
@@ -160,9 +161,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "storage_mark",
-        "items, keep?, created_by?",
-        "Mark items `storage` lists (#1495): `keep: true` keeps them out of every `reclaim`, `created_by` tags who made them \
-         (`test`, `lane`: what `reclaim {created_by}` selects; empty clears it). Kept in `<state dir>/storage/marks.json`",
+        "items, keep?, created_by?, platform?(android|ios)",
+        "Mark items `storage` lists (#1495): `keep: true` keeps them out of every `reclaim` (any kind: devices, images, \
+         recordings, stubs), `created_by` tags who made them (`test`, `lane`: what `reclaim {created_by}` selects; empty clears \
+         it). An id `storage` doesn't list (among `platform`'s items when given) is refused and nothing is marked; a mark already \
+         there can still be cleared. Kept in `<state dir>/storage/marks.json`",
     ),
     (
         "tooling_setup_plan",

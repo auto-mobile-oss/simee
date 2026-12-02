@@ -1829,7 +1829,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,
         Cmd::Storage(a) => storage_cli::storage(a, &mut call, out)?,
-        Cmd::Reclaim(a) => storage_cli::reclaim(a, &mut call, out, &mut ask_a_person)?,
+        Cmd::Reclaim(a) => storage_cli::reclaim(a, &mut call, out, &mut std::io::stderr(), &mut ask_a_person)?,
         Cmd::StorageMark(a) => storage_cli::mark(a, &mut call, out)?,
         Cmd::Stream { command } => {
             let mut api = ServerOnly(transport);

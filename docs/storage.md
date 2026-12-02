@@ -19,8 +19,17 @@ simulator runtime, a golden (`snapshot`, the base simee clones AVDs from), a rec
 (simee's renderer revisions, the SDK's `.downloads`). It says the size, when it was last used and,
 when it can't be reclaimed, why: a running device, one in a link (a watch and its phone), an image
 or runtime a device or an Xcode SDK uses, or something marked kept. Broken AVD stubs are listed
-too: an `.avd` directory with no `config.ini` and no disk image, and a `<name>.ini` whose `path=`
-points at a directory that is gone (what a failed create or delete leaves).
+too (what a failed create or delete leaves):
+
+- an `.avd` directory no `.ini` points at that is empty, or holds nothing but empty directories and
+  empty lock or temp files (`*.lock`, `*.tmp`). One with a `snapshots/` or `data/` directory, any
+  other file, or any file with a byte in it is not a stub: `--broken` never removes it (`simee
+  tooling clean --device <path>` can, after its own checks);
+- a `<name>.ini` that leads nowhere, resolved exactly as the emulator boots it: `path=` when it is
+  a directory, else `path.rel=` (so an AVD home that was moved or copied, with a stale `path=` and
+  a good `path.rel=`, is a device, not a stub). A `path=` on a volume that isn't there (an
+  unmounted disk) can't be told, so it isn't listed as a stub. Whether one is in use comes from the
+  same running check as its AVD's.
 
 Last use comes from the tools' own records (simctl's `lastBootedAt`, the AVD's files); where there
 is none, the item's directory modification time stands in, and the JSON says which
@@ -40,9 +49,16 @@ simee reclaim lane-1 0D2C...-UDID         # named items
 
 Every rule given must hold, and `--kind` and `--platform` narrow further. A reclaim is a dry run
 unless `--run` (or `--plan-token` from an earlier plan) says otherwise, and a run asks first
-(`--yes` answers for a person who already agreed). A rule's run carries the plan's token: when what
+(`--yes` answers for a person who already agreed). A run always reads the plan again and shows it
+before the question, on stderr with `--json` (stdout stays the one JSON result); a `--plan-token`
+the fresh plan doesn't match deletes nothing and asks nothing. A rule's run carries the plan's token: when what
 the rule selects changed since the plan (a device was booted, another was created), nothing is
 deleted and the new plan is shown instead.
+
+`--orphaned` selects a device only when its image or runtime is known to be missing: an AVD says
+whether its image is installed the way it boots (an absolute `image.sysdir` outside the scanned SDK
+counts), and one that can't say (no SDK found, a config that can't be read, an image path on a
+volume that isn't there) is never orphaned.
 
 Never selected, whatever the rule: a running device or one whose state can't be told, a device in
 a link, an image or runtime something uses, and anything marked kept. Each item goes the way simee
@@ -57,7 +73,9 @@ simee storage-mark pixel_9 --keep          # never reclaimed (--unkeep undoes it
 simee storage-mark lane-1 --created-by lane
 ```
 
-Marks live in `<state dir>/storage/marks.json`. An AVD can also carry its creator in its
+A kept mark keeps any item `storage` lists: devices, images, runtimes, recordings and stubs. Marking
+an id `storage` doesn't list is refused and marks nothing (clearing a mark on something already
+gone still works). Marks live in `<state dir>/storage/marks.json`. An AVD can also carry its creator in its
 `config.ini` as `simee.created_by=test`. A marks file that doesn't parse stops every reclaim
 until it is fixed, rather than forgetting what was kept.
 

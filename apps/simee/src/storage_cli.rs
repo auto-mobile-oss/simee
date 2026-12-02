@@ -143,7 +143,9 @@ pub fn storage(a: StorageArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     Ok(())
 }
 
-pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, ask: Ask<'_>) -> Result<()> {
+/// `simee reclaim`. A run always reads the plan first and shows it before asking (to `err` with
+/// `--json`, so stdout stays one JSON document): a person says yes to what they saw.
+pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Write, ask: Ask<'_>) -> Result<()> {
     let unused_days = a.unused.as_deref().map(parse_days).transpose().map_err(anyhow::Error::msg)?;
     let mut params = json!({
         "items": (!a.items.is_empty()).then_some(&a.items),
@@ -154,35 +156,31 @@ pub fn reclaim(a: ReclaimArgs, call: Call<'_>, out: &mut dyn Write, ask: Ask<'_>
         "kinds": (!a.kinds.is_empty()).then_some(&a.kinds),
         "platform": a.platform,
     });
-    let token = match a.plan_token {
-        Some(t) => t,
-        None => {
-            let plan = call("reclaim", params.clone())?;
-            if !a.run {
-                if a.json {
-                    writeln!(out, "{}", serde_json::to_string_pretty(&plan)?)?;
-                } else {
-                    print_plan(&plan, out)?;
-                    if plan["count"].as_u64().unwrap_or(0) > 0 {
-                        writeln!(out, "run it: simee reclaim {} --plan-token {}", flags(&plan["rule"]), text(&plan["plan_token"]))?;
-                    }
-                }
-                return Ok(());
+    let plan = call("reclaim", params.clone())?;
+    let runs = a.run || a.plan_token.is_some();
+    let empty = plan["count"].as_u64().unwrap_or(0) == 0;
+    if !runs || empty {
+        if a.json {
+            writeln!(out, "{}", serde_json::to_string_pretty(&plan)?)?;
+        } else {
+            print_plan(&plan, out)?;
+            if !runs && !empty {
+                writeln!(out, "run it: simee reclaim {} --plan-token {}", flags(&plan["rule"]), text(&plan["plan_token"]))?;
             }
-            if plan["count"].as_u64().unwrap_or(0) == 0 {
-                if a.json {
-                    writeln!(out, "{}", serde_json::to_string_pretty(&plan)?)?;
-                } else {
-                    print_plan(&plan, out)?;
-                }
-                return Ok(());
-            }
-            if !a.json {
-                print_plan(&plan, out)?;
-            }
-            text(&plan["plan_token"])
         }
-    };
+        return Ok(());
+    }
+    // What is about to go, where a person reads it.
+    print_plan(&plan, if a.json { err } else { out })?;
+    let token = text(&plan["plan_token"]);
+    if let Some(t) = a.plan_token.as_deref()
+        && t != token
+    {
+        anyhow::bail!(
+            "nothing deleted: the selection changed since the plan with token {t} (shown above is what it selects now); review it and run \
+             it with --plan-token {token}"
+        );
+    }
     if !a.yes {
         let question = "Delete everything selected above? Devices go with everything on them.";
         match ask(question)? {
@@ -378,6 +376,7 @@ mod tests {
                 Ok(plan())
             },
             &mut out,
+            &mut Vec::new(),
             &mut |_| panic!("a plan asks nothing"),
         )
         .expect("plan");
@@ -407,6 +406,7 @@ mod tests {
                 })
             },
             &mut out,
+            &mut Vec::new(),
             &mut |_| {
                 asked += 1;
                 Ok(Some(true))
@@ -422,23 +422,72 @@ mod tests {
     #[test]
     fn no_yes_deletes_nothing() {
         let mut calls = 0;
+        let mut out = Vec::new();
         let r = reclaim(
-            ReclaimArgs { plan_token: Some("t".into()), ..reclaim_args() },
+            ReclaimArgs { plan_token: Some("0123456789abcdef".into()), ..reclaim_args() },
             &mut |_, _| {
                 calls += 1;
-                Ok(json!({}))
+                Ok(plan())
             },
+            &mut out,
             &mut Vec::new(),
             &mut |_| Ok(None),
         );
         assert!(r.expect_err("no yes").to_string().contains("--yes"));
-        assert_eq!(calls, 0);
+        assert_eq!(calls, 1, "only the plan was read");
+        assert!(String::from_utf8(out).expect("utf8").contains("lane-1"), "the plan is shown before the question");
         assert!(
-            reclaim(ReclaimArgs { unused: Some("soon".into()), ..reclaim_args() }, &mut |_, _| Ok(json!({})), &mut Vec::new(), &mut |_| {
-                Ok(None)
-            })
+            reclaim(
+                ReclaimArgs { unused: Some("soon".into()), ..reclaim_args() },
+                &mut |_, _| Ok(json!({})),
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut |_| Ok(None)
+            )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_stale_token_asks_nothing_and_shows_the_new_plan() {
+        let mut out = Vec::new();
+        let r = reclaim(
+            ReclaimArgs { plan_token: Some("ffffffffffffffff".into()), ..reclaim_args() },
+            &mut |_, p| {
+                assert!(p.get("dry_run").is_none(), "only the plan is read: {p}");
+                Ok(plan())
+            },
+            &mut out,
+            &mut Vec::new(),
+            &mut |_| panic!("a stale token asks nothing"),
+        );
+        let e = r.expect_err("stale").to_string();
+        assert!(e.contains("--plan-token 0123456789abcdef") && e.contains("nothing deleted"), "{e}");
+        assert!(String::from_utf8(out).expect("utf8").contains("lane-1"));
+    }
+
+    #[test]
+    fn a_json_run_shows_the_plan_on_stderr_before_asking() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut shown_before_asking = false;
+        reclaim(
+            ReclaimArgs { run: true, json: true, ..reclaim_args() },
+            &mut |_, p| {
+                Ok(if p["dry_run"] == false { json!({"executed": true, "done": 1, "freed_bytes": 1, "results": []}) } else { plan() })
+            },
+            &mut out,
+            &mut err,
+            &mut |q| {
+                shown_before_asking = q.contains("selected above");
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert!(shown_before_asking);
+        let err = String::from_utf8(err).expect("utf8");
+        assert!(err.contains("lane-1") && err.contains("would free 3.0 GB"), "{err}");
+        let out: Value = serde_json::from_slice(&out).expect("stdout is one JSON document");
+        assert_eq!(out["executed"], true);
     }
 
     #[test]

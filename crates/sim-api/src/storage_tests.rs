@@ -137,14 +137,16 @@ fn a_dry_run_lists_what_goes_and_what_is_kept_and_deletes_nothing() {
     let r = reclaim(&items, &[], &opts(json!({"unused_days": 14, "kinds": ["device"]})), NOW, &mut host);
     assert!(host.calls.is_empty());
     let ids: Vec<&str> = r["selected"].as_array().expect("selected").iter().filter_map(|i| i["id"].as_str()).collect();
-    assert_eq!(ids, vec!["pixel", "lane-1", "UDID-1", "stub.avd"]);
+    // The stub is `broken`'s to select: a rule about use leaves it out.
+    assert_eq!(ids, vec!["pixel", "lane-1", "UDID-1"]);
     let kept: Vec<(&str, &str)> =
         r["kept"].as_array().expect("kept").iter().map(|k| (k["id"].as_str().unwrap_or(""), k["why"].as_str().unwrap_or(""))).collect();
     assert_eq!(kept.iter().map(|k| k.0).collect::<Vec<_>>(), vec!["running", "KEPT", "WATCH"]);
     assert!(kept[0].1.starts_with("in use") && kept[1].1.starts_with("kept") && kept[2].1.contains("link"));
-    assert_eq!(r["reclaimable_bytes"], 3000 + 2000 + 800 + 4096);
+    assert_eq!(r["reclaimable_bytes"], 3000 + 2000 + 800);
     assert_eq!(r["selected"][0]["action"], "delete");
-    assert_eq!(r["selected"][3]["action"], "remove_stub");
+    let stubs = reclaim(&items, &[], &opts(json!({"broken": true})), NOW, &mut host);
+    assert_eq!(stubs["selected"][0]["action"], "remove_stub");
     assert!(r["next"].as_str().expect("next").contains(r["plan_token"].as_str().expect("token")));
 }
 
@@ -214,23 +216,34 @@ fn created_by_selects_scratch_devices_only() {
 fn stubs_and_dangling_inis_are_found_and_only_removed_while_still_broken() {
     let root = temp("stubs");
     let home = root.join("avd");
-    // A stub (the 4 KB leftovers: an emulator-user.ini and an empty snapshots dir), a real AVD
-    // directory no .ini points at, a dangling .ini and a good one.
-    write(&home.join("stub.avd/emulator-user.ini"), "window.x=0\n");
-    fs::create_dir_all(home.join("stub.avd/snapshots")).expect("snapshots");
+    // A stub (an empty lock file and empty directories), directories that hold something (a real
+    // AVD no .ini points at, a window-state file, snapshots), a dangling .ini and a good one.
+    write(&home.join("stub.avd/multiinstance.lock"), "");
+    fs::create_dir_all(home.join("stub.avd/cache/x")).expect("cache");
     write(&home.join("unregistered.avd/config.ini"), "hw.ramSize=2048\n");
+    write(&home.join("window.avd/emulator-user.ini"), "window.x=0\n");
+    fs::create_dir_all(home.join("snap.avd/snapshots/default_boot")).expect("snapshots");
+    fs::create_dir_all(home.join("data.avd/data")).expect("data");
+    // A moved AVD home: a stale `path=` (its directory gone with the old home), a good `path.rel=`.
+    write(&home.join("moved.ini"), &format!("path={}\npath.rel=avd/moved.avd\n", root.join("old-home/avd/moved.avd").display()));
+    write(&home.join("moved.avd/config.ini"), "hw.ramSize=2048\n");
+    // On a disk that isn't mounted: can't be told, so not a stub.
+    write(&home.join("ext.ini"), &format!("path={}\npath.rel=avd/ext.avd\n", root.join("Volumes/Ext/avd/ext.avd").display()));
     write(&home.join("gone.ini"), &format!("path={}\n", home.join("gone.avd").display()));
     write(&home.join("pixel.ini"), &format!("path={}\n", home.join("pixel.avd").display()));
     write(&home.join("pixel.avd/config.ini"), "hw.ramSize=2048\n");
     write(&home.join("rel.ini"), "path.rel=avd/rel.avd\n");
 
-    assert!(model::broken_avd_dir(avd_dir_facts(&home.join("stub.avd"))).is_some());
-    assert!(model::broken_avd_dir(avd_dir_facts(&home.join("unregistered.avd"))).is_none());
+    assert!(model::broken_avd_dir(&avd_dir_facts(&home.join("stub.avd"))).is_some());
+    for dir in ["unregistered.avd", "window.avd", "snap.avd", "data.avd", "moved.avd"] {
+        assert!(model::broken_avd_dir(&avd_dir_facts(&home.join(dir))).is_none(), "{dir}");
+    }
     let mut dangling = dangling_inis(&home);
     dangling.sort_by(|a, b| a.id.cmp(&b.id));
     let ids: Vec<&str> = dangling.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, vec!["gone.ini", "rel.ini"]);
-    assert!(dangling.iter().all(|i| i.broken.is_some() && i.in_use == Some(false) && i.kind == Some(Kind::Device)));
+    // In use is the inventory's to say (`gather` copies the AVD's running check): unknown here.
+    assert!(dangling.iter().all(|i| i.broken.is_some() && i.in_use.is_none() && i.kind == Some(Kind::Device)));
 
     // A dangling .ini goes; once its target exists it doesn't.
     let gone = dangling[0].clone();
@@ -238,18 +251,19 @@ fn stubs_and_dangling_inis_are_found_and_only_removed_while_still_broken() {
     assert!(!home.join("gone.ini").exists());
     fs::create_dir_all(home.join("rel.avd")).expect("rel");
     assert!(remove_stub(&dangling[1]).expect_err("target is back").contains("exists now"));
+    // Removing re-checks with the same rule: the moved home's .ini and the unmounted one are refused.
+    let ini = |id: &str| Item { source: "dangling_ini".into(), path: Some(home.join(id).display().to_string()), ..stub_of(&home, id) };
+    assert!(remove_stub(&ini("moved.ini")).expect_err("present").contains("exists now"));
+    assert!(remove_stub(&ini("ext.ini")).expect_err("unknown").contains("can't be told"));
+    assert!(home.join("moved.ini").exists() && home.join("ext.ini").exists());
     assert!(home.join("rel.ini").exists());
 
-    let stub = |id: &str| Item {
-        source: "orphan_avd_dir".into(),
-        id: id.into(),
-        path: Some(home.join(id).display().to_string()),
-        home: Some(home.display().to_string()),
-        broken: Some("stub".into()),
-        ..Item::default()
-    };
-    // A directory that gained a config isn't a stub any more; one outside its home is refused.
-    assert!(remove_stub(&stub("unregistered.avd")).expect_err("has a config").contains("not a stub"));
+    let stub = |id: &str| stub_of(&home, id);
+    // A directory that holds anything isn't a stub; one outside its home is refused.
+    for dir in ["unregistered.avd", "window.avd", "snap.avd", "data.avd"] {
+        assert!(remove_stub(&stub(dir)).expect_err("holds something").contains("not a stub"), "{dir}");
+        assert!(home.join(dir).exists());
+    }
     let outside = Item { home: Some(root.display().to_string()), ..stub("stub.avd") };
     assert!(remove_stub(&outside).expect_err("outside").contains("isn't directly in"));
     remove_stub(&stub("stub.avd")).expect("stub removed");
@@ -261,6 +275,17 @@ fn stubs_and_dangling_inis_are_found_and_only_removed_while_still_broken() {
     assert!(remove_stub(&stub("link.avd")).is_err());
     assert!(elsewhere.exists());
     fs::remove_dir_all(root).ok();
+}
+
+fn stub_of(home: &Path, id: &str) -> Item {
+    Item {
+        source: "orphan_avd_dir".into(),
+        id: id.into(),
+        path: Some(home.join(id).display().to_string()),
+        home: Some(home.display().to_string()),
+        broken: Some("stub".into()),
+        ..Item::default()
+    }
 }
 
 fn session(tag: &str) -> (crate::methods::Session, PathBuf) {
@@ -288,7 +313,7 @@ fn storage_lists_a_fake_home_and_reclaim_removes_only_its_stubs() {
         "system_image": "system-images;android-36;google_apis;arm64-v8a"}),
     )
     .expect("create");
-    write(&home.join("stub.avd/emulator-user.ini"), "window.x=0\n");
+    write(&home.join("stub.avd/multiinstance.lock"), "");
     write(&home.join("gone.ini"), &format!("path={}\n", home.join("gone.avd").display()));
 
     let listed = crate::methods::call(&mut s, "storage", &json!({"platform": "android"})).expect("storage");
@@ -322,7 +347,8 @@ fn storage_lists_a_fake_home_and_reclaim_removes_only_its_stubs() {
     assert!(keep.exists() && home.join("keepme.ini").exists());
 
     // Kept: a named run leaves it, and says why.
-    let marked = crate::methods::call(&mut s, "storage_mark", &json!({"items": ["keepme"], "keep": true})).expect("mark");
+    let marked =
+        crate::methods::call(&mut s, "storage_mark", &json!({"items": ["keepme"], "keep": true, "platform": "android"})).expect("mark");
     assert_eq!(marked["changed"], true);
     let r = crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "items": [keep], "dry_run": false, "confirm": true}))
         .expect("named run");
@@ -335,15 +361,37 @@ fn storage_lists_a_fake_home_and_reclaim_removes_only_its_stubs() {
 #[test]
 fn marks_validate_and_persist() {
     let (mut s, root) = session("marks");
+    crate::methods::call(
+        &mut s,
+        "create",
+        &json!({"platform": "android", "name": "a", "system_image": "system-images;android-36;google_apis;arm64-v8a"}),
+    )
+    .expect("create");
+    let mark = |s: &mut crate::methods::Session, mut p: Value| {
+        p["platform"] = json!("android");
+        crate::methods::call(s, "storage_mark", &p)
+    };
+    // An id nothing has is refused, not "changed".
+    let e = mark(&mut s, json!({"items": ["a", "nope"], "keep": true})).expect_err("unknown id");
+    assert!(e.contains("`nope`") && e.contains("nothing was marked"), "{e}");
+    assert!(!root.join("state/storage/marks.json").exists());
     assert!(crate::methods::call(&mut s, "storage_mark", &json!({"items": ["a"]})).is_err());
     assert!(crate::methods::call(&mut s, "storage_mark", &json!({"keep": true})).is_err());
     assert!(crate::methods::call(&mut s, "storage_mark", &json!({"items": ["a"], "created_by": "Not A Tag"})).is_err());
-    let r = crate::methods::call(&mut s, "storage_mark", &json!({"items": ["a"], "created_by": "lane"})).expect("tag");
+    let r = mark(&mut s, json!({"items": ["a"], "created_by": "lane"})).expect("tag");
     assert_eq!(r["marks"]["a"], json!({"created_by": "lane"}));
-    let again = crate::methods::call(&mut s, "storage_mark", &json!({"items": ["a"], "created_by": "lane"})).expect("same");
+    let again = mark(&mut s, json!({"items": ["a"], "created_by": "lane"})).expect("same");
     assert_eq!(again["changed"], false);
-    let cleared = crate::methods::call(&mut s, "storage_mark", &json!({"items": ["a"], "created_by": ""})).expect("clear");
-    assert_eq!(cleared["marks"]["a"], json!({}));
+    // A mark on something gone can still be cleared.
+    let mut stale = Marks::default();
+    stale.set(&["gone".into()], Some(true), None);
+    write(&root.join("state/storage/marks.json"), &{
+        let mut m = Marks::parse(&fs::read_to_string(root.join("state/storage/marks.json")).expect("marks")).expect("parse");
+        m.items.extend(stale.items);
+        m.to_text()
+    });
+    let cleared = mark(&mut s, json!({"items": ["a", "gone"], "created_by": "", "keep": false})).expect("clear");
+    assert_eq!((cleared["marks"]["a"].clone(), cleared["marks"]["gone"].clone()), (json!({}), json!({})));
     // A marks file that doesn't parse stops a reclaim rather than forgetting what is kept.
     write(&root.join("state/storage/marks.json"), "{broken");
     let e = crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "broken": true})).expect_err("unparsable marks");
