@@ -143,11 +143,12 @@ t0=$(date +%s)
 
 "$dir/host-profile.sh" --window 5 >"$run/profile.json" || log "host-profile.sh failed"
 
-# The network: one download of a file the repository pins, checked.
+# The network: one download of a file the repository pins, checked. A stalled connection gives up
+# after 10 minutes rather than holding the run.
 qemu_version=$(sed -n 's/^QEMU_VERSION=//p' "$dir/soft-host.sh")
 qemu_sha=$(sed -n 's/^QEMU_SHA256=//p' "$dir/soft-host.sh")
 net=$(mktemp -d "${TMPDIR:-/tmp}/cloud-host-net.XXXXXX")
-net_line=$(curl -sSfL -o "$net/qemu.tar.xz" -w '%{time_total} %{size_download} %{speed_download}' \
+net_line=$(curl -sSfL --max-time 600 -o "$net/qemu.tar.xz" -w '%{time_total} %{size_download} %{speed_download}' \
   "https://download.qemu.org/qemu-$qemu_version.tar.xz" 2>"$net/err") || net_line="failed $(tr '\n' ' ' <"$net/err")"
 net_sha=$( (sha256sum "$net/qemu.tar.xz" 2>/dev/null || true) | cut -d' ' -f1)
 rm -rf "$net"

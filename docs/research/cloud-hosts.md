@@ -6,8 +6,8 @@ Claude cloud sessions). Such a VM has no `/dev/kvm` and no GPU, so Android runs 
 (QEMU's TCG with emu's devices and a software Vulkan renderer). This page says what one of those
 hosts is, what simee measured there, how noisy it was, and what it is good for.
 
-Two scripts produce everything below, and `scripts/bench/cloud-host.sh` runs them (with
-`encode-linux.sh`) as one command; nothing here was typed from memory.
+Two scripts produce everything below, and `scripts/bench/encode-linux.sh` the encoder numbers;
+`scripts/bench/cloud-host.sh` runs all three as one command. Nothing here was typed from memory.
 
 - `scripts/bench/host-profile.sh` writes the host fingerprint as one JSON object. Its first fields
   are the host record itself, taken from `scripts/bench/summarize.py host` (the record every
@@ -167,13 +167,14 @@ at 97.2% of a core). The full table is in the run's `summary.md`.
 5-round soft-host result: `adb exec-out screencap` (IQR/p50 0.40), `simee screenshot` base64 and
 file (0.28, 0.38: a median of 2 to 12 ms moves by milliseconds), the 0.3 s rebuild (0.33: one round
 at 0.5 s), steal during the boot (0.29) and the first idle window (0.28); in the 3-round result only
-the screencap (0.36). The encode results had 5 and 2 of 72 measures just over their 0.10 budgets,
-all at full size or the colour conversion. The boots, builds, RSS, settled idle and tap were inside
+the screencap (0.36). The encode results had 5 and 2 of 72 measures over their 0.10 budgets,
+all at full size or the color conversion. The boots, builds, RSS, settled idle and tap were inside
 their budgets in both runs.
 
-So the Claude session is a much better software-mode host than the Hive worker: a warm boot in
-about 75 s instead of 5 to 12 minutes, a cold boot in 2.5 minutes instead of 16, and an idle device at
-0.22 cores 4 to 5 minutes after boot where the Hive worker never went idle. Its 15.7 GB against
+Read from these unpublishable runs, on different days and builds, the Claude session looks like a
+much better software-mode host than the Hive worker: a warm boot in about 75 s instead of 5 to 12
+minutes, a cold boot in 2.5 minutes instead of 16, and an idle device at 0.22 cores 4 to 5 minutes
+after boot where the Hive worker never went idle. Its 15.7 GB against
 3.8 GiB is the obvious candidate cause (the Hive section names memory pressure as one), not tested.
 
 ## What simee on such a host is good for

@@ -643,7 +643,7 @@ five arms booted back to back.
 The VMs agents run simee in: a Claude Code cloud session and a Hive worker, both x86_64 with no
 `/dev/kvm` and no GPU, so Android runs in software mode (QEMU's TCG with emu's devices,
 `-accel off`). These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
-one VM on one day, and a cloud VM's neighbours are invisible to it. One command produces a host's
+one VM on one day, and a cloud VM's neighbors are invisible to it. One command produces a host's
 fingerprint and its numbers ([#454](https://github.com/kaeawc/simee/issues/454)):
 
 ```bash
