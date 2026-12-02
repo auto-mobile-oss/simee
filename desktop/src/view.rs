@@ -750,12 +750,13 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
 }
 
 /// An Android device's log (the console's critical lines, then logcat), the last `last` lines or
-/// all of them, keyed `<prefix>-<line>`; with none, why.
+/// all of them, keyed `<prefix>-<line>`; with none, why. The Tools pane's tail: the Logs pane is
+/// [`crate::logs::pane`].
 pub fn android_log(lines: &[String], prefix: &str, last: Option<usize>, t: Theme) -> El {
     let mut log = col().key(prefix.to_owned()).w_full().gap(1.0);
     let from = last.map_or(0, |n| lines.len().saturating_sub(n));
     for (i, line) in lines.iter().enumerate().skip(from) {
-        log = log.child(text(line.clone()).key(format!("{prefix}-{i}")).font(type_::MONO_CAPTION).color(t.text).truncate());
+        log = log.child(text(line.clone()).key(format!("{prefix}-{i}")).font(crate::logs::FONT).color(t.text).truncate());
     }
     if lines.is_empty() {
         log = log.child(text(EMPTY_LOG).key(format!("{prefix}-empty")).font(type_::BODY).color(t.text_secondary).wrap());
@@ -1003,7 +1004,7 @@ pub fn screen_radius(shape: Shape, width: f32) -> f32 {
 
 /// What the Android log says when there's none: logcat (info and up) streams in from the running
 /// device, and emu keeps the kernel console quiet.
-const EMPTY_LOG: &str = "No log yet. Logcat (info and up) streams here from the running device. \
+pub const EMPTY_LOG: &str = "No log yet. Logcat (info and up) streams here from the running device. \
                          The kernel console only has critical messages: for the full kernel log, \
                          start emu with -show-kernel or EMU_CONSOLE=full.";
 

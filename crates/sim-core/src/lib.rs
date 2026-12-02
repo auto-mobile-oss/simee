@@ -60,6 +60,7 @@ pub mod launchd_profiles;
 pub mod link;
 pub mod logcat;
 pub mod logline;
+pub mod logview;
 pub mod mark;
 // Not on wasm: it builds on the perf store's records.
 #[cfg(not(target_family = "wasm"))]

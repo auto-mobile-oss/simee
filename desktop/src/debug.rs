@@ -180,6 +180,8 @@ pub struct Debug {
     pub traffic: Vec<Traffic>,
     pub containers: Vec<App>,
     pub logs: Vec<String>,
+    /// The Logs pane's find box, wrap and highlight rules ([`crate::logs`]).
+    pub log_view: crate::logs::LogView,
     /// `network_state`: profile, proxy port, injection.
     pub net_state: Value,
     /// What turning HTTPS inspection on was refused with when the image has no root shell (#873):
@@ -1477,18 +1479,16 @@ pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
     c
 }
 
-/// The Logs pane on iOS: the unified log's last 30 seconds or 2 minutes.
-pub fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
-    let mut c = col().w_full().gap(2.0).child(
-        row()
-            .gap(6.0)
-            .child(icon_button("logs-30s", &icons::TERMINAL, "Last 30s", true, t, act::<S>(DebugAction::Logs("30s"))))
-            .child(icon_button("logs-2m", &icons::TERMINAL, "Last 2m", true, t, act::<S>(DebugAction::Logs("2m")))),
-    );
-    for (i, line) in d.logs.iter().enumerate() {
-        c = c.child(text(line.clone()).key(format!("log-{i}")).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
-    }
-    c
+/// What the Logs pane says on iOS before a log is loaded.
+const NO_IOS_LOG: &str = "No log yet. Load the unified log's last 30 seconds or 2 minutes.";
+
+/// The Logs pane on iOS: the unified log's last 30 seconds or 2 minutes ([`crate::logs`]).
+pub fn logs_view<S: crate::logs::LogHost>(d: &Debug, t: Theme) -> El {
+    let loaders = row()
+        .gap(6.0)
+        .child(icon_button("logs-30s", &icons::TERMINAL, "Last 30s", true, t, act::<S>(DebugAction::Logs("30s"))))
+        .child(icon_button("logs-2m", &icons::TERMINAL, "Last 2m", true, t, act::<S>(DebugAction::Logs("2m"))));
+    crate::logs::pane::<S>(d, "pane-log", Some(loaders), NO_IOS_LOG, t)
 }
 
 /// A pane header's busy mark and reload button.
