@@ -1412,6 +1412,10 @@ Claims that would belong in the README once someone runs them:
   emu devices joined (`-bt-netsim`), against the built-in controller (no netsimd), under the
   quiet-host protocol. Not measured: the only device run so far shared the host with other lanes
   (load above 100).
+- SurfaceFlinger's RenderEngine on Skia GL against Skia on Vulkan (#1476): API 36 and 37 phones
+  went back to the image's `skiaglthreaded` because Glasses Core's BGRA buffers abort the Vulkan one.
+  `scripts/android-jank.sh` janky frames and p90, and emu's CPU, on one phone with
+  `debug.renderengine.backend` each way, under the quiet-host protocol. Not run.
 
 - Environment effects at 60 fps or more (#1378, #1384): the 3D view with one device and an
   environment on, at the default window on an Apple M1, frame time p50 and p95 at each quality
