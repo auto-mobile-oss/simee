@@ -1,6 +1,6 @@
 //! Log lines for a recording (docs/design/record-playback.md, "The files" and "One clock"):
-//! `adb logcat -v threadtime,monotonic,usec` (or `epoch`) and `log stream --style ndjson` parsed
-//! into [`LogLine`]s, multi-line messages joined, each line's own stamp mapped onto the recording
+//! `adb logcat -v threadtime,monotonic,usec` (or `epoch`) and `log stream --style ndjson` (or
+//! `compact`, for a runtime without ndjson) parsed into [`LogLine`]s, multi-line messages joined, each line's own stamp mapped onto the recording
 //! clock, and the bounded queue the tap stages lines in. Pure: the caller spawns the processes
 //! and reads the clocks. A line that doesn't parse is skipped, never a panic.
 
@@ -185,6 +185,53 @@ pub fn parse_unified_ndjson(line: &str) -> Option<LogLine> {
     let pid = o.get("processID").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()).unwrap_or(0);
     let tid = o.get("threadID").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok());
     Some(LogLine { source: Source::Unified, lvl, tag, pid, tid, msg, stamp })
+}
+
+/// One `log stream --style compact` line, for a runtime with no ndjson style:
+/// `<date> <time> <Ty> <process>[<pid>:<tid, hex>] [<subsystem>:<category>] <message>`, the
+/// subsystem part only when the message has one. The stamp is the host's local time to the
+/// millisecond with no zone, so the caller passes the host's offset east of UTC in seconds
+/// (`utc_offset_s`). Types: `Df` (Default) and `I` are `I`, `Db` is `D`, `E` is `E`, `F` and `Fa`
+/// (Fault) are `F`; another type reads as `I`. `None` for the header (`Timestamp Ty
+/// Process[PID:TID]`), the `Filtering the log data` banner and anything else that isn't one.
+pub fn parse_unified_compact(line: &str, utc_offset_s: i64) -> Option<LogLine> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    let mut rest = line.trim_start();
+    let mut head = [""; 3];
+    for h in &mut head {
+        let end = rest.find(char::is_whitespace)?;
+        *h = &rest[..end];
+        rest = rest[end..].trim_start();
+    }
+    let [date, time, ty] = head;
+    let utc = parse_unified_wall(&format!("{date} {time}"))?;
+    let wall = u64::try_from(i128::from(utc) - i128::from(utc_offset_s) * 1_000_000_000).ok()?;
+    // The process name may hold spaces and brackets: its `[pid:tid]` is the first bracket that parses.
+    let (process, pid, tid, after) = rest.match_indices('[').find_map(|(at, _)| {
+        let close = at + rest[at..].find(']')?;
+        let (pid, tid) = rest[at + 1..close].split_once(':')?;
+        let pid = pid.parse::<u32>().ok()?;
+        let tid = u64::from_str_radix(tid, 16).ok()?;
+        Some((rest[..at].trim_end(), pid, u32::try_from(tid).ok(), &rest[close + 1..]))
+    })?;
+    let after = after.strip_prefix(' ').unwrap_or(after);
+    // `[subsystem:category]` names no spaces; a bracket that does is the message's own.
+    let subsystem = after.strip_prefix('[').and_then(|s| {
+        let close = s.find(']')?;
+        let tag = &s[..close];
+        (tag.contains(':') && !tag.contains(char::is_whitespace)).then(|| (tag, &s[close + 1..]))
+    });
+    let (tag, msg) = match subsystem {
+        Some((tag, msg)) => (tag, msg.strip_prefix(' ').unwrap_or(msg)),
+        None => (process, after),
+    };
+    let lvl = match ty {
+        "Db" => 'D',
+        "E" => 'E',
+        "F" | "Fa" => 'F',
+        _ => 'I',
+    };
+    Some(LogLine { source: Source::Unified, lvl, tag: tag.to_owned(), pid, tid, msg: msg.to_owned(), stamp: Stamp::Wall(wall) })
 }
 
 /// Joins consecutive lines of one message: logcat prints a multi-line message as one line per
@@ -395,6 +442,53 @@ mod tests {
             "\u{0}",
         ] {
             assert_eq!(parse_unified_ndjson(bad), None, "{bad:?}");
+        }
+    }
+
+    // `log stream --style compact` lines as a simulator printed them (duo.rs' fixtures, 2026-11-29),
+    // and the header `log` prints first.
+    const COMPACT: &str = "2026-11-29 14:36:19.571 Df SpringBoard[59554:1b92e9b5] [com.apple.SpringBoard:DevicePose] DCMPose: 166.6° (0.93 fold:0.95): partiallyOpen";
+    const COMPACT_HEADER: &str = "Timestamp               Ty Process[PID:TID]";
+
+    #[test]
+    fn compact_fields_with_the_hosts_utc_offset() {
+        let l = parse_unified_compact(COMPACT, 0).unwrap();
+        assert_eq!(
+            (l.source, l.lvl, l.tag.as_str(), l.pid, l.tid),
+            (Source::Unified, 'I', "com.apple.SpringBoard:DevicePose", 59554, Some(0x1b92_e9b5))
+        );
+        assert_eq!(l.msg, "DCMPose: 166.6° (0.93 fold:0.95): partiallyOpen");
+        let utc = parse_unified_wall("2026-11-29 14:36:19.571+0000").unwrap();
+        assert_eq!(l.stamp, Stamp::Wall(utc));
+        // The stamp is local time: an hour east of UTC is an hour earlier in Unix time.
+        assert_eq!(parse_unified_compact(COMPACT, 3600).unwrap().stamp, Stamp::Wall(utc - 3600 * S));
+    }
+
+    #[test]
+    fn compact_types_map_to_levels_and_a_line_without_a_subsystem_is_tagged_by_its_process() {
+        for (ty, lvl) in [("Df", 'I'), ("I ", 'I'), ("Db", 'D'), ("E ", 'E'), ("F ", 'F'), ("Fa", 'F')] {
+            let line = format!("2026-11-29 14:36:19.571 {ty} backboardd[64:2f1] touch began");
+            let l = parse_unified_compact(&line, 0).unwrap_or_else(|| panic!("{line}"));
+            assert_eq!((l.lvl, l.tag.as_str(), l.pid, l.msg.as_str()), (lvl, "backboardd", 64, "touch began"), "{ty}");
+        }
+        // A message that starts with a bracket but has no subsystem:category is the message.
+        let l = parse_unified_compact("2026-11-29 14:36:19.571 E  MyApp[7:a] [not a tag] boom", 0).unwrap();
+        assert_eq!((l.tag.as_str(), l.msg.as_str()), ("MyApp", "[not a tag] boom"));
+    }
+
+    #[test]
+    fn malformed_compact_lines_are_skipped() {
+        for bad in [
+            "",
+            COMPACT_HEADER,
+            "Filtering the log data using \"process == 1\"",
+            "2026-11-29 14:36:19.571 Df SpringBoard 59554 no brackets",
+            "2026-11-29 14:36:19.571 Df SpringBoard[x:1] pid",
+            "2026-13-29 14:36:19.571 Df SpringBoard[1:1] month",
+            "99999-11-29 14:36:19.571 Df SpringBoard[1:1] year",
+            "2026-11-29 14:36:19.571",
+        ] {
+            assert_eq!(parse_unified_compact(bad, 0), None, "{bad:?}");
         }
     }
 

@@ -25,8 +25,8 @@ impl Drop for Temp {
 }
 
 /// A fake `ffmpeg`: logs each call (its niceness and arguments), and for the last pass writes
-/// `$0.out` to the output. `$0.fail` makes it exit 1; `$0.gate` makes it wait for that file after
-/// reporting half its progress; `$0.slow` holds each call for that many tenths of a second.
+/// `$0.out` to the output. `$0.fail` makes it exit 1; `$0.gate` makes it wait for `$0.go` after
+/// reporting half its progress and writing `$0.pid`, with `$0.waiting` saying it is there; `$0.slow` holds each call for that many tenths of a second.
 const FAKE: &str = r#"#!/bin/sh
 me="$0"
 for last; do :; done
@@ -34,6 +34,7 @@ echo "start nice=$(ps -o ni= -p $$ | tr -d " ") $*" >> "$me.log"
 echo "out_time_us=500000"
 echo $$ > "$me.pid"
 if [ -f "$me.gate" ]; then
+  touch "$me.waiting"
   while [ ! -f "$me.go" ]; do sleep 0.05; done
 fi
 [ -f "$me.slow" ] && sleep 0.3
@@ -518,7 +519,15 @@ fn alive(pid: &str) -> bool {
 
 #[test]
 fn a_shutdown_kills_ffmpegs_group_and_requeues_the_recording() {
-    let (rig, id) = shutdown_rig();
+    let (mut rig, id) = shutdown_rig();
+    // The shutdown comes once ffmpeg is held at its gate, its pid written (#1648): `|| true`
+    // could kill its group before the script got that far.
+    static WAITING: OnceLock<PathBuf> = OnceLock::new();
+    fn at_gate() -> bool {
+        WAITING.get().is_some_and(|p| p.exists())
+    }
+    WAITING.set(PathBuf::from(format!("{}.waiting", rig.script.display()))).unwrap();
+    rig.env.stop = at_gate;
     let Outcome::Interrupted(why) = run_job(&rig.store, &rig.env, "dev", &id).unwrap() else { panic!("not interrupted") };
     assert!(why.starts_with("ffmpeg_stopped_by_shutdown"), "{why}");
     let pid = fs::read_to_string(format!("{}.pid", rig.script.display())).unwrap();
@@ -710,4 +719,18 @@ fn a_take_queued_while_the_worker_finishes_its_last_scan_is_drained() {
     assert_eq!(rig.manifest("dev", &first).video.unwrap().state, VideoState::Webm);
     let late = late.into_inner().unwrap();
     assert_eq!(rig.manifest("other", &late).video.unwrap().state, VideoState::Webm);
+}
+
+#[test]
+fn a_lock_just_released_is_retaken_once_a_forked_child_copy_of_it_is_gone() {
+    // A child between `fork` and `exec` holds a copy of the lock's descriptor: the lock stays
+    // taken after its owner closed it, until the child execs. Hold it here and let go shortly.
+    let rig = Rig::new();
+    let phantom = host_lock(rig.store.root()).unwrap().unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(phantom);
+    });
+    assert!(retake_lock(rig.store.root()).unwrap().is_some());
+    releaser.join().unwrap();
 }

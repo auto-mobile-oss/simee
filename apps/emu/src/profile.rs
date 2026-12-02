@@ -5,8 +5,11 @@
 //! display settled idle host CPU at 0.61 against 0.73 cores (docs/android.md "Software mode").
 //! A headless boot (no window: `-no-window`, CI, a host with no display) has nobody to see 60 Hz,
 //! so it defaults to the lite profile; a person at a display, an explicit `-profile` or an AVD that
-//! sets its own screen or refresh rate keeps what they chose. The AVD's files are never rewritten:
-//! the choice is applied to the in-memory config of this boot.
+//! sets its own screen or refresh rate keeps what they chose. Only phones are shrunk, asked or
+//! not: the other form factors have screens of their own (`-create-avd` refuses the profile for
+//! them too). The AVD's files are never rewritten: the choice is applied to the in-memory config of
+//! this boot. Only software mode reads it; a hypervisor boot refuses `-profile software-lite`
+//! ([`hypervisor_boot`]) rather than ignore it.
 
 use emu_avd::{Avd, SOFTWARE_LITE_LCD, SOFTWARE_LITE_VSYNC_HZ};
 
@@ -70,15 +73,16 @@ pub fn is_ci(value: Option<&str>) -> bool {
 }
 
 pub fn decide(i: &Input) -> Decision {
-    match i.requested {
-        Some(FULL) => return Decision::full("-profile full"),
-        Some(_) => {
+    match (i.requested, i.phone) {
+        (Some(FULL), _) => return Decision::full("-profile full"),
+        (Some(_), false) => {
+            return Decision::full("-profile software-lite shrinks phones only; this image's form factor has a screen of its own");
+        }
+        (Some(_), true) => {
             return Decision { lcd: Some(SOFTWARE_LITE_LCD), vsync_hz: Some(SOFTWARE_LITE_VSYNC_HZ), why: "-profile software-lite".into() };
         }
-        None => {}
-    }
-    if !i.phone {
-        return Decision::full("this image's form factor has a screen of its own");
+        (None, false) => return Decision::full("this image's form factor has a screen of its own"),
+        (None, true) => {}
     }
     let headless = if i.no_window {
         "-no-window"
@@ -98,6 +102,21 @@ pub fn decide(i: &Input) -> Decision {
         lcd: screen_free.then_some(SOFTWARE_LITE_LCD),
         vsync_hz: vsync_free.then_some(SOFTWARE_LITE_VSYNC_HZ),
         why: format!("headless software mode by default ({headless})"),
+    }
+}
+
+/// Whether a boot on the hypervisor (Apple silicon, arm64 Linux) can take `-profile requested`.
+/// It gives the guest the AVD's own display, so `full` is what it does anyway; `software-lite` is
+/// refused, not ignored.
+#[cfg_attr(not(hv), allow(dead_code))]
+pub fn hypervisor_boot(requested: Option<&str>) -> Result<(), String> {
+    match requested {
+        None | Some(FULL) => Ok(()),
+        Some(name) => Err(format!(
+            "-profile {name} chooses the display of a boot in software mode (x86_64 Linux); this host boots \
+             on the hypervisor at the AVD's own display. For a smaller phone make one with \
+             emu -create-avd NAME -sysdir ... -profile {name}, or boot with -profile full"
+        )),
     }
 }
 
@@ -176,6 +195,29 @@ mod tests {
         assert_eq!((d.lcd, d.vsync_hz), (None, Some(30)), "the screen is the AVD's own");
         let d = decide(&Input { avd_vsync_set: true, avd_lcd: (1080, 2400, 420), ..headless() });
         assert!(!d.lite() && d.why.contains("AVD"), "{d:?}");
+    }
+
+    #[test]
+    fn software_lite_shrinks_only_phones() {
+        // A TV, watch or other form factor keeps its own screen even when asked, as `-create-avd`
+        // refuses to make one with the profile.
+        let tv = Input { requested: Some("software-lite"), phone: false, avd_lcd: (1920, 1080, 320), ..headless() };
+        let d = decide(&tv);
+        assert!(!d.lite(), "{d:?}");
+        assert!(d.why.contains("software-lite") && d.why.contains("phone"), "says why it wasn't applied: {}", d.why);
+        assert!(d.banner().contains("full"), "{}", d.banner());
+        // A phone asked for it still gets it, whatever it set and wherever it shows.
+        let phone = Input { requested: Some("software-lite"), no_window: false, avd_lcd: (1080, 2400, 420), ..headless() };
+        assert_eq!((decide(&phone).lcd, decide(&phone).vsync_hz), (Some(SOFTWARE_LITE_LCD), Some(SOFTWARE_LITE_VSYNC_HZ)));
+    }
+
+    #[test]
+    fn a_hypervisor_boot_refuses_software_lite_and_takes_full() {
+        assert_eq!(hypervisor_boot(None), Ok(()));
+        assert_eq!(hypervisor_boot(Some(FULL)), Ok(()), "the AVD's own display is what a hypervisor boot gives");
+        let why = hypervisor_boot(Some("software-lite")).expect_err("refused, not silently ignored");
+        assert!(why.contains("-profile software-lite") && why.contains("software mode"), "{why}");
+        assert!(why.contains("-create-avd") && why.contains("-profile full"), "says what to do instead: {why}");
     }
 
     #[test]
