@@ -1324,9 +1324,9 @@ and `limits` says why.
 ## App preferences (`prefs_*`)
 
 One typed API over Android SharedPreferences and DataStore preferences and iOS user defaults,
-with no SDK in the app (`crates/sim-api/src/prefs.rs`). The iOS backend is implemented; the
-Android backend is not yet: every `prefs_*` call on an Android device checks its parameters and
-then fails with "app preferences (`prefs_*`) are not yet available on android devices".
+with no SDK in the app (`crates/sim-api/src/prefs.rs`). Both backends are implemented: iOS
+(`prefs/ios.rs`, on a macOS host) and Android (`prefs/android.rs`, over adb; see "On Android"
+below).
 `defaults_read` and `defaults_write` are deprecated (#177; see "Deprecated methods"): use
 `prefs_read` and `prefs_write`.
 
@@ -1394,6 +1394,32 @@ On Android a running app keeps its preferences in memory and writes the whole co
 next `apply`/`commit` (SharedPreferences) or update (single-process DataStore), over a write made
 under it. So an Android write can't promise `after_relaunch` to a running app: it stops the app,
 writes, and says whether it relaunched it.
+
+**On Android** the stores are files in the app's data dir, reached the way the app-file methods
+reach it: `run-as <package>` for a debuggable app, else root where the image has it (adbd root or
+`su 0`); `adb root` is never run for preferences, and a release app on a production image is
+refused with the reason. A SharedPreferences store is `shared_prefs/<name>.xml`, read and written
+as Android's `XmlUtils` does (`<null>`, `<double>` and the other elements Android's API never
+writes read as `unsupported` and are written back as they were); a DataStore store is
+`files/datastore/<name>.preferences_pb`, DataStore's `PreferenceMap` protobuf. While a
+`<name>.xml.bak` exists the store reads as the backup, since that is what the app loads (Android
+renames the file aside while it rewrites it). Each read or write call opens one adb shell in the
+data dir and reads the files back as base64 through it.
+
+A write is `stopped` mode. A write that changes nothing (deleting a key that isn't there, a value
+the key already has) touches neither the file nor the app and answers `app: "untouched"`.
+Otherwise, if the app runs, it is stopped (`am force-stop`) and the store read again, since its
+last `apply` may have landed; the ops are applied, the file is written atomically (a temp file
+beside it, renamed over it, keeping the owner, mode and SELinux label it had), a stale
+`<name>.xml.bak` is removed (the app would restore it over the write), and the app is launched
+again: `app: "relaunched"`, or `"stopped"` with a note when the launch failed. An app that wasn't
+running is left alone. `visible` is always `now`.
+
+`prefs_watch` on Android keeps one adb shell open in the app's data dir and polls it every 250 ms
+for the `cksum` of each store file (one round trip, nothing read back); a store whose checksum
+moved is read and diffed per key. A file caught mid-write (it doesn't parse, or only its backup is
+there) is read again on the next poll, so a write in progress is never reported as keys removed.
+When the shell ends and can't be opened again (the device stopped), the feed ends.
 
 **Batches.** `prefs_batch {device, bundle_id, store, ops}` takes `{key, type, value}` sets and
 `{key, delete: true}` deletes and is all or nothing: every op is checked first (each key at most
