@@ -649,6 +649,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("network_clear", "null"),
     (
+        "port_reverse",
+        r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null}], note?: string}"#,
+    ),
+    (
         "inspect_ca",
         r#"{ca: {label: string, subject: string, issuer: string, sha256: string, not_before: number, not_after: number, expires: string,
             expired: boolean, certificate: string}|null, directory: string, devices: [{platform: string, device: string, inspecting: boolean,

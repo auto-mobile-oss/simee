@@ -324,7 +324,7 @@ fn reverses_json(android: &Android, d: &Device, recorded: &[Reverse]) -> Result<
 /// Puts back the reverses recorded for the AVD `udid` once it has booted (adbd forgot them when it
 /// stopped): each one that fails says why, and the rest still go. Nothing recorded is nothing to do.
 /// The boot arms of `android.rs` call it once they route `port_reverse` here (#168's follow-up).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(all(test, unix)), allow(dead_code))]
 pub(crate) fn restore_reverses(android: &Android, udid: &str) -> Vec<String> {
     let d = match android.device(udid) {
         Ok(d) => d,
