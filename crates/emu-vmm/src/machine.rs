@@ -568,7 +568,6 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         };
         eprintln!("emu: guest memory granule {} KiB{why}", vm.granule_kib());
     }
-    vm.use_clock(&cfg.clock)?;
     let mem = Arc::new(GuestRam::new(RAM_BASE, cfg.ram_bytes)?);
     vm.map_ram(&mem)?;
     crate::guest_ram::register(&mem);
@@ -833,6 +832,8 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
 
     let cpus = Arc::new(Cpus::new(bus, cfg.cpus as usize, vm.clone()));
     *EXIT_STATS.lock().unwrap_or_else(PoisonError::into_inner) = Some(cpus.stats.clone());
+    // Bound last, so the guest's counter starts near zero at the vCPUs' start, not at setup.
+    vm.use_clock(&cfg.clock)?;
     let threads = vm.start_vcpus(&cpus, entry, DTB_ADDR)?;
     if let Some(launched) = cfg.launched {
         eprintln!(

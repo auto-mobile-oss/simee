@@ -164,7 +164,11 @@ fn a_release_is_settled_only_once_the_vcpus_it_freed_report() {
     let t = std::thread::spawn({
         let gate = gate.clone();
         move || {
-            // Arrives at the hold, then is released; says nothing more by itself.
+            // Arrives at the hold, then is released; says nothing more by itself. Wait for
+            // the hold to be on, or the gate's fast path lets it through without arriving.
+            while !gate.held.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
             gate.pass(0, &mut seen, || Some(5));
         }
     });
@@ -320,4 +324,14 @@ fn timer_waits_follow_the_model() {
     }
     clock.freeze().expect("applied");
     assert_eq!(clock.timer_wait(SEC, host.host_ticks(), offset), TimerWait::Deferred, "a frozen guest's timer waits");
+}
+
+#[test]
+fn a_vcpu_going_out_takes_its_deadline_with_it() {
+    let gate = Gate::new(2, 0);
+    gate.collect(true);
+    gate.publish(0, Some(40));
+    gate.publish(1, Some(50));
+    gate.out(0);
+    assert_eq!(gate.deadlines(), vec![None, Some(50)]);
 }

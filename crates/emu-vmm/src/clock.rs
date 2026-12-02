@@ -181,6 +181,8 @@ impl Gate {
     pub fn out(&self, idx: usize) {
         let mut s = self.lock();
         s.running &= !(1 << idx);
+        // A vCPU that is out arms no timer: a step must not stop at its stale deadline.
+        s.deadlines[idx] = None;
         self.cv.notify_all();
     }
 
