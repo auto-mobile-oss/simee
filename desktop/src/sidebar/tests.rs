@@ -59,7 +59,20 @@ fn the_pane_table_is_in_order_and_complete() {
     let names: Vec<&str> = PaneId::ALL.map(PaneId::name).to_vec();
     assert_eq!(
         names,
-        ["Tools", "Logs", "Network", "Storage", "Processes", "Preferences", "Database", "Certificates", "Memory", "Camera", "Tooling"]
+        [
+            "Tools",
+            "Logs",
+            "Network",
+            "Storage",
+            "Processes",
+            "Preferences",
+            "Database",
+            "Certificates",
+            "Memory",
+            "Camera",
+            "Tooling",
+            "Recordings"
+        ]
     );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
     assert_eq!(PaneId::Network.shortcuts(), "⌘⌥3, ⌘⌥N");
@@ -162,6 +175,9 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Memory, true) => &["pane-empty-memory", "pane-empty"],
             (PaneId::Camera, _) => &["panel-camera", "camera-link-back", "camera-sources", "camera-thumb:pattern:testcard"],
             (PaneId::Tooling, _) => &["panel-tooling", "tooling-inventory", "tooling-updates", "tooling-cleanup", "tooling-cand-0"],
+            (PaneId::Recordings, _) => {
+                &["panel-recordings", "recordings-total", "recording-20261201-110000", "recording-20261128-090000-delete"]
+            }
         }
     };
     for pane in PaneId::ALL {

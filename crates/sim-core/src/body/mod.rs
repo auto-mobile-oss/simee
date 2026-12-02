@@ -52,7 +52,7 @@ pub use colors::{Colorway, colorways};
 pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
 
-use crate::device::DeviceTypeInfo;
+use crate::device::{DeviceInfo, DeviceTypeInfo};
 use crate::fold::Hinge;
 use crate::form_factor::{Density, FormFactor, Profile, Shape};
 use crate::platform::Platform;
@@ -568,6 +568,37 @@ pub fn all() -> &'static [Arc<Body>] {
 pub fn get(id: &str) -> Option<Arc<Body>> {
     let id = id.strip_prefix("com.apple.CoreSimulator.SimDeviceType.").unwrap_or(id);
     all().iter().find(|b| b.answers_to(id)).cloned()
+}
+
+/// What a device that runs here tells about its screen: its profile and its AVD's own hinge.
+pub struct Live {
+    pub profile: Option<Profile>,
+    pub hinge: Option<Hinge>,
+}
+
+/// The body drawn for a listed device (the one rule the desktop's 3D view and `device_finish` share,
+/// so a color is offered where the body is drawn): an iOS device's type row, else a generic body
+/// for its screen; an Android device's hardware row when it doesn't run here, else the body its
+/// running screen and hinge (`live`) or its system image's reference screen make
+/// ([`for_android_image`]). `None` for a form factor with no body.
+pub fn for_device(d: &DeviceInfo, live: Option<&Live>) -> Option<Arc<Body>> {
+    match d.platform {
+        Platform::Ios => get(&d.device_type_id).or_else(|| for_profile(&d.kind()?.profile())),
+        Platform::Android => {
+            // `system-images;android-36;ai-glasses;arm64-v8a`: the image's tag.
+            let tag = d.runtime_id.split(';').nth(2).unwrap_or_default();
+            // A device not running here has no screen to check a row against: its hardware
+            // definition's row is its body (a `pixel_9` AVD is a Pixel 9).
+            if live.is_none()
+                && let Some(row) =
+                    get(&d.device_type_id).filter(|b| b.platform == Platform::Android && Some(b.form_factor) == d.form_factor)
+            {
+                return Some(row);
+            }
+            let profile = live.and_then(|l| l.profile.clone()).or_else(|| d.kind().map(|k| k.image_profile(tag)))?;
+            for_android_image(&d.device_type_id, &profile, live.and_then(|l| l.hinge.as_ref()), tag)
+        }
+    }
 }
 
 /// The body for an Apple device type as simee lists it: the table's row when it knows the type and

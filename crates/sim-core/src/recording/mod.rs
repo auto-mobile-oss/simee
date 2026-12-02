@@ -25,6 +25,7 @@ pub mod attach;
 pub mod events;
 pub mod feed;
 pub mod har;
+pub mod listing;
 pub mod manifest;
 pub mod perfetto_export;
 pub mod plan_export;

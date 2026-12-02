@@ -24,6 +24,7 @@ pub mod contrast;
 pub mod debug;
 pub mod device;
 pub mod device_icons;
+pub mod dtuhidd;
 pub mod duo;
 pub mod dyld;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).

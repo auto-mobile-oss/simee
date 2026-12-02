@@ -1008,6 +1008,18 @@ impl Device {
         device_call!(self, "set notification state", darwinNotificationSetState: state, name: &*rt::nsstring(name))
     }
 
+    /// Reads a Darwin notification's state value inside the device.
+    pub fn notification_state(&self, name: &str) -> Result<u64> {
+        rt::require(&self.obj, sel!(darwinNotificationGetState:name:error:))?;
+        let mut state: u64 = 0;
+        let state_ptr: *mut u64 = &mut state;
+        // SAFETY: the method exists (checked) and takes (uint64_t *, NSString *, NSError **),
+        // returning BOOL; `state` outlives the call.
+        let done: std::result::Result<(), Retained<NSError>> =
+            unsafe { msg_send![&*self.obj, darwinNotificationGetState: state_ptr, name: &*rt::nsstring(name), error: _] };
+        done.map_err(|e| rt::service_error("get notification state", &e)).map(|()| state)
+    }
+
     /// Spawns `path` inside the device with `args` (argv\[1..]) and `env`, wiring stdout/stderr to
     /// host file descriptors. Returns the pid. The child is not waited for: read its output pipe to EOF.
     pub fn spawn(&self, path: &str, args: &[String], env: &[(String, String)], stdout: Option<i32>, stderr: Option<i32>) -> Result<i32> {

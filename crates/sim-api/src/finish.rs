@@ -6,11 +6,15 @@
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
-use sim_core::body;
+use sim_core::body::{self, Body};
+use sim_core::device::DeviceInfo;
 use sim_core::finish::{Choice, swatches};
+use sim_core::fold::Hinge;
 use sim_core::hostfs::OpenOptionsExt as _;
+use sim_core::platform::Platform;
 
 use crate::methods::Session;
 use crate::params::str_param;
@@ -86,6 +90,18 @@ impl Store {
     }
 }
 
+/// Drops a deleted device's saved 3D look: its finish and its environment.
+pub(crate) fn forget(device: &str) {
+    if let Some(dir) = crate::state_dir() {
+        forget_in(&dir, device);
+    }
+}
+
+fn forget_in(state: &std::path::Path, device: &str) {
+    let _ = Store::at(state.join("finish")).write(device, &Choice::Default);
+    let _ = crate::EnvironmentStore::at(state.join("environment")).remove(device);
+}
+
 fn store() -> Result<Store, String> {
     crate::state_dir().map(|d| Store::at(d.join("finish"))).ok_or_else(|| "no state directory: set HOME or SIMEE_STATE_DIR".to_owned())
 }
@@ -93,24 +109,43 @@ fn store() -> Result<Store, String> {
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "device_finish" => {
-            let (_, device) = crate::methods::resolve(s, p)?;
-            run(&store()?, &device, p)
+            let (platform, device) = crate::methods::resolve(s, p)?;
+            // The device's own body decides which colors it is sold in; `body` names another.
+            let body = match str_param(p, "body") {
+                Some(id) => Some(body::get(id).ok_or_else(|| format!("no 3D body for device type `{id}`"))?),
+                None => device_body(s, platform, &device, p),
+            };
+            run(&store()?, &device, body, p)
         }
         other => Err(format!("unknown finish method `{other}`")),
     }
 }
 
-/// One call against a store; the dispatcher's body, apart from resolving the device.
-pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, String> {
-    let body = match str_param(p, "body") {
-        Some(id) => Some(body::get(id).ok_or_else(|| format!("no 3D body for device type `{id}`"))?),
-        None => None,
-    };
+/// The 3D body the desktop draws for the device (`sim_core::body::for_device`, the one rule both
+/// use): an Android device that runs tells its own screen and hinge. None when the device can't be
+/// read or has no body (the colors are then only checked against the known ones).
+fn device_body(s: &mut Session, platform: Platform, device: &str, p: &Value) -> Option<Arc<Body>> {
+    if platform == Platform::Android {
+        let d = s.android.backend().device(device).ok()?;
+        let live = d.running.is_some().then(|| {
+            let hinge = d.avd.as_ref().and_then(|a| Hinge::from_config(|k| a.get(k).map(str::to_owned)));
+            body::Live { profile: d.avd.as_ref().map(|a| a.profile()), hinge }
+        });
+        return body::for_device(&d.info, live.as_ref());
+    }
+    let ask = json!({"device": device, "platform": platform, "set": p.get("set")});
+    let info = crate::methods::dispatch(s, "info", &ask).ok()?;
+    let d: DeviceInfo = serde_json::from_value(info["device"].clone()).ok()?;
+    body::for_device(&d, None)
+}
+
+/// One call against a store; the dispatcher's body, apart from resolving the device and its body.
+pub(crate) fn run(store: &Store, device: &str, body: Option<Arc<Body>>, p: &Value) -> Result<Value, String> {
     let choice = match str_param(p, "finish") {
         Some(text) => {
             let c = Choice::parse(text)?;
             c.check()?;
-            // A body named in the call is the one the choice must be offered in.
+            // The device's body is the one the choice must be offered in.
             if let Some(b) = &body {
                 sim_core::finish::resolve(b, &c)?;
             }
@@ -149,27 +184,27 @@ mod tests {
     #[test]
     fn reads_default_sets_a_swatch_and_a_custom_color_and_clears() {
         let st = temp("set");
-        assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "default");
-        let r = run(&st, "A1", &json!({"finish": "Cosmic-Orange"})).expect("set");
+        assert_eq!(run(&st, "A1", None, &json!({})).expect("read")["finish"], "default");
+        let r = run(&st, "A1", None, &json!({"finish": "Cosmic-Orange"})).expect("set");
         assert_eq!((r["finish"].as_str(), r["custom"].as_bool()), (Some("cosmic-orange"), Some(false)));
-        assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "cosmic-orange", "kept");
-        let r = run(&st, "A1", &json!({"finish": "#1A2B3C"})).expect("custom");
+        assert_eq!(run(&st, "A1", None, &json!({})).expect("read")["finish"], "cosmic-orange", "kept");
+        let r = run(&st, "A1", None, &json!({"finish": "#1A2B3C"})).expect("custom");
         assert_eq!((r["finish"].as_str(), r["custom"].as_bool()), (Some("#1a2b3c"), Some(true)));
-        assert_eq!(run(&st, "A1", &json!({"finish": "default"})).expect("clear")["finish"], "default");
-        assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "default");
+        assert_eq!(run(&st, "A1", None, &json!({"finish": "default"})).expect("clear")["finish"], "default");
+        assert_eq!(run(&st, "A1", None, &json!({})).expect("read")["finish"], "default");
     }
 
     #[test]
     fn bad_finishes_are_refused_and_change_nothing() {
         let st = temp("bad");
-        run(&st, "A1", &json!({"finish": "#000000"})).expect("set");
+        run(&st, "A1", None, &json!({"finish": "#000000"})).expect("set");
         for bad in ["#12", "mauve-ish"] {
-            run(&st, "A1", &json!({"finish": bad})).expect_err(bad);
+            run(&st, "A1", None, &json!({"finish": bad})).expect_err(bad);
         }
-        let e = run(&st, "A1", &json!({"finish": "peony", "body": "iPhone-17"})).expect_err("not offered");
+        let e = run(&st, "A1", body::get("iPhone-17"), &json!({"finish": "peony"})).expect_err("not offered");
         assert!(e.contains("lavender"), "{e}");
-        assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "#000000");
-        run(&st, "../x", &json!({})).expect_err("device id");
+        assert_eq!(run(&st, "A1", None, &json!({})).expect("read")["finish"], "#000000");
+        run(&st, "../x", None, &json!({})).expect_err("device id");
     }
 
     #[test]
@@ -190,9 +225,76 @@ mod tests {
 
     #[test]
     fn a_body_lists_its_swatches() {
-        let r = run(&temp("list"), "A1", &json!({"body": "pixel_9"})).expect("list");
+        let r = run(&temp("list"), "A1", body::get("pixel_9"), &json!({})).expect("list");
         let ids: Vec<_> = r["swatches"].as_array().expect("swatches").iter().map(|s| s["id"].as_str().expect("id")).collect();
         assert_eq!(ids, ["obsidian", "porcelain", "wintergreen", "peony"]);
         assert_eq!(r["swatches"][0]["frame"], "#2f3033");
+    }
+
+    fn listed(platform: &str, ty: &str, image: &str) -> DeviceInfo {
+        let sub = if platform == "ios" { "ios" } else { "android" };
+        serde_json::from_value(json!({"udid": "U", "name": "n", "state": "Shutdown", "runtime_id": image, "device_type_id": ty,
+            "available": true, "platform": platform, "form_factor": "phone", "sub_platform": sub}))
+        .expect("device")
+    }
+
+    /// A device's own body decides what it may be set to: an iPhone 17 isn't sold in peony.
+    #[test]
+    fn a_devices_own_body_decides_its_colors() {
+        let iphone = body::for_device(&listed("ios", "com.apple.CoreSimulator.SimDeviceType.iPhone-17", "r"), None).expect("a body");
+        assert_eq!(iphone.id, "iPhone-17");
+        let pixel =
+            body::for_device(&listed("android", "pixel_9", "system-images;android-36;google_apis;arm64-v8a"), None).expect("a body");
+        assert_eq!(pixel.id, "pixel_9");
+        let st = temp("own");
+        let e = run(&st, "U", Some(iphone), &json!({"finish": "peony"})).expect_err("an iPhone 17 isn't sold in peony");
+        assert!(e.contains("lavender"), "{e}");
+        assert_eq!(run(&st, "U", Some(pixel), &json!({"finish": "peony"})).expect("a Pixel 9 is")["finish"], "peony");
+    }
+
+    /// #1500: the body is the one the desktop draws. An AVD with no table row is drawn as a generic
+    /// body, which offers the generic colors and not a Pixel's; so does a `pixel_9` AVD running a
+    /// custom resolution (the row is its exact screen).
+    #[test]
+    fn the_body_is_the_one_the_desktop_draws() {
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        let st = temp("generic");
+        let unlisted = body::for_device(&listed("android", "Medium_Phone_API_36", image), None).expect("a generic body");
+        assert!(!unlisted.id.starts_with("pixel_"), "{}", unlisted.id);
+        let e = run(&st, "U", Some(unlisted.clone()), &json!({"finish": "peony"})).expect_err("peony is a Pixel 9's");
+        assert!(e.contains("graphite") && e.contains("#rrggbb"), "{e}");
+        run(&st, "U", Some(unlisted), &json!({"finish": "graphite"})).expect("a generic color");
+
+        let d = listed("android", "pixel_9", image);
+        let mut profile = d.kind().expect("kind").image_profile("google_apis");
+        profile.width = 777;
+        profile.height = 1500;
+        let live = body::Live { profile: Some(profile), hinge: None };
+        let custom = body::for_device(&d, Some(&live)).expect("a body");
+        assert_ne!(custom.id, "pixel_9", "a custom resolution isn't the Pixel 9's screen");
+        run(&st, "U", Some(custom), &json!({"finish": "peony"})).expect_err("the generic body has no peony");
+        // The same AVD not running is its hardware row.
+        let row = body::for_device(&d, None).expect("a body");
+        assert_eq!(run(&st, "U", Some(row), &json!({"finish": "peony"})).expect("the row's color")["finish"], "peony");
+    }
+
+    /// A deleted device keeps no saved look, and another device's stays.
+    #[test]
+    fn deleting_a_device_drops_its_finish_and_environment() {
+        let dir = std::env::temp_dir().join(format!("simee-finish-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (fs, es) = (Store::at(dir.join("finish")), crate::EnvironmentStore::at(dir.join("environment")));
+        let env = sim_core::environment::Settings { name: "daylight".into(), ..Default::default() };
+        for d in ["A1", "B2"] {
+            fs.write(d, &Choice::Custom([1, 2, 3])).expect("finish");
+            es.write(d, &env).expect("environment");
+        }
+        forget_in(&dir, "A1");
+        assert_eq!(fs.read("A1").expect("read"), Choice::Default);
+        assert!(es.read("A1").expect("read").is_none());
+        assert_eq!(fs.read("B2").expect("read"), Choice::Custom([1, 2, 3]));
+        assert!(es.read("B2").expect("read").is_some());
+        forget_in(&dir, "A1");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

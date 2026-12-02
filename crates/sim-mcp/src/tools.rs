@@ -29,6 +29,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // A park waits up to 30 s for the device to settle; an unpark up to ready_timeout_s for it to be ready.
     "park",
     "unpark",
+    // Restarts backboardd and waits for SpringBoard: about 10 s, up to 33 (#1177).
+    "repair_input",
     "create",
     "clone",
     "install",
