@@ -1973,7 +1973,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
     changed |= scene::poll_hinge(s, t, tx);
     changed |= scene::environment::poll(s, t, tx);
-    changed |= look::poll(s, t, tx);
+    changed |= look::poll(s, t);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
     changed |= s.previews.step(t);
     if let Some(secs) = s.previews.wake_in(t) {
