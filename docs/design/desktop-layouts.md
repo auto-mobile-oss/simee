@@ -275,10 +275,15 @@ Take option 2 for Tooling now, #1349, and keep the rest of the design as a direc
 3. Configuration that is set once goes to a Settings window, not a pane.
 4. The grid (layout b) stays the fleet overview, as decided on #281.
 
-Prototype gaps: the palette still lists Tooling and `⌘⌥` still numbers it, but under `placed` both
-open its page (#1412), as does a saved Tooling pane; the page replaces the stage instead of sharing
-it; its title names the platform sections it holds ("Tooling · Android SDK and Xcode", #1371).
-The scenes are dark only.
+Done in #1349: Tooling is a page of the left pane's bottom group in every layout with a left
+pane (rail, the default; panes; tabs, whose group list gains the entry), not only under `placed`.
+The inspector never offers a Tooling tab; the palette, a saved Tooling pane and the Tools pane's
+`tooling_*` tools open the page. The grid has no left pane, so its inspector card keeps the tab
+until the grid's future is settled (#1351). Recordings moves only under `placed` until it gets its
+host page (#1372).
+
+Remaining gaps: the page replaces the stage instead of sharing it; its title names the platform
+sections it holds ("Tooling · Android SDK and Xcode", #1371). The scenes are dark only.
 
 ## Implementation issues
 
