@@ -582,6 +582,44 @@ pub fn get(id: &str) -> Option<Arc<Body>> {
     all().iter().find(|b| b.answers_to(id)).cloned()
 }
 
+/// The table's body ids nearest an id [`get`] doesn't know, best first, at most `n`: compared
+/// without case, `-`, `_` or spaces, an id that contains the query or is contained in it first,
+/// then by edit distance; ids too far from it (more than half its length) are left out.
+pub fn nearest(id: &str, n: usize) -> Vec<&'static str> {
+    let fold = |s: &str| s.chars().filter(|c| !matches!(c, '-' | '_' | ' ')).flat_map(char::to_lowercase).collect::<Vec<_>>();
+    let id = id.strip_prefix("com.apple.CoreSimulator.SimDeviceType.").unwrap_or(id);
+    let q = fold(id);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut ranked: Vec<_> = all()
+        .iter()
+        .map(|b| {
+            let k = fold(&b.id);
+            let contains = k.windows(q.len()).any(|w| w == q.as_slice()) || q.windows(k.len().max(1)).any(|w| w == k.as_slice());
+            (!contains, edit_distance(&q, &k), b.id.as_str())
+        })
+        .filter(|&(far, d, _)| !far || d <= q.len() / 2)
+        .collect();
+    ranked.sort();
+    ranked.into_iter().take(n).map(|(.., id)| id).collect()
+}
+
+/// Levenshtein distance between two strings of characters.
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (row[j + 1] + 1).min(row[j] + 1).min(diag + usize::from(ca != cb));
+            diag = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
 /// What a device that runs here tells about its screen: its profile and its AVD's own hinge.
 pub struct Live {
     pub profile: Profile,
