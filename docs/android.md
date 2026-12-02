@@ -484,8 +484,17 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
   The two halves do not add: 30 Hz is what lowers the idle cost and the smaller screen is what
   lowers the swiping cost and frame times, and the profile gets about a tenth less idle CPU and
   about 17% less swiping CPU, with no more frames and no faster boot or less memory. It is
-  opt-in because apps see the smaller, slower display; a default AVD stays 720x1280 at 60 Hz. It
-  applies to phone images only (the other form factors have screens of their own and are refused),
+  a created AVD stays 720x1280 at 60 Hz because apps see the smaller, slower display. **A
+  headless software-mode boot defaults to it** (#1655): with `-no-window`, `CI` set in the
+  environment, or no `DISPLAY`/`WAYLAND_DISPLAY`, `emu -avd NAME` boots the guest at 540x960 and
+  30 Hz for that boot only and prints which display it chose (`emu: display profile
+  software-lite (...): headless software mode by default (-no-window); -profile full keeps the
+  AVD's own display`). `-profile full` keeps the AVD's own display, `-profile software-lite`
+  forces the profile on a boot with a window, and an AVD that sets its own `hw.lcd.vsync` keeps
+  its refresh rate and one whose screen isn't the created 720x1280@320 keeps its screen. Only
+  phone images are shrunk. The AVD's files are not touched, so an existing AVD boots at the
+  smaller size over user data settled at its own (the guest re-lays out its density; boot a fresh
+  AVD from `-create-avd -profile software-lite` for a settled golden). It applies to phone images only (the other form factors have screens of their own and are refused),
   RAM and vCPUs stay as `-memory` and `-cores` say, and an explicit `-lcd` wins over its screen. An image's
   golden user data is keyed by screen size, so the first software-lite AVD of an image boots once
   to settle its own golden. `scripts/bench/software-profile.sh --arms "default lcd540 vsync30 lite shipped"` reproduces the table (the software-lite column is its `shipped` arm).

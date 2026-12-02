@@ -24,6 +24,8 @@ mod instance;
 #[cfg_attr(not(boots), allow(dead_code))]
 mod netsim;
 mod on_signal;
+#[cfg_attr(not(soft), allow(dead_code))]
+mod profile;
 mod provision;
 #[cfg(soft)]
 mod software;
