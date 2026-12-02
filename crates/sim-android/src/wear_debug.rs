@@ -32,6 +32,10 @@ const GONE_WAIT: Duration = Duration::from_secs(90);
 pub trait Reboots {
     /// adb for the phone once it has booted again, with `emu -debug-boot` when `debug`.
     fn reboot(&mut self, debug: bool) -> Result<Adb, String>;
+    /// Why the phone can't be set up across reboots, asked before the first one: `None` when it can.
+    fn refusal(&self) -> Option<String> {
+        None
+    }
 }
 
 /// What [`prepare_play`] did.
@@ -117,6 +121,9 @@ pub fn prepare_play(phone: &Adb, sqlite: &Path, reboots: &mut dyn Reboots, pace:
     if serving(phone, Pace { wait: pace.wait.min(PROBE), ..pace }) {
         return Ok(PlayPrepared { already: true, ..PlayPrepared::default() });
     }
+    if let Some(why) = reboots.refusal() {
+        return Err(format!("{} can't be set up across a debug boot: {why}", phone.serial));
+    }
     let done = match reboots.reboot(true) {
         Ok(debug) => on_debug_boot(&debug, sqlite, pace).map_err(|e| format!("setting {} up during its debug boot: {e}", phone.serial)),
         Err(e) => Err(format!("debug-booting {}: {e}", phone.serial)),
@@ -143,21 +150,46 @@ pub fn sqlite_for(sysdir: &Path, state: &Path) -> Result<PathBuf, String> {
 }
 
 /// [`Reboots`] for a running AVD: the console's `kill`, then emu again on the same console port,
-/// so its adb serial stays the same.
+/// so its adb serial stays the same, with the flags the phone was started with
+/// ([`sim_core::relaunch::carried_flags`] of its command line, #1265): a phone started with
+/// `-memory`, `-cores` or `-gpu`, by simee, the stock emulator or by hand, comes back with them.
 pub struct AvdReboots<'a> {
     pub android: &'a Android,
     pub avd: String,
     pub port: u16,
     pub timeout: Duration,
+    /// What each boot adds to simee's own launch flags.
+    pub flags: Vec<String>,
 }
 
 impl<'a> AvdReboots<'a> {
     pub fn new(android: &'a Android, device: &Device) -> Result<AvdReboots<'a>, String> {
-        Ok(AvdReboots { android, avd: device.info.udid.clone(), port: device.running()?.console_port, timeout: BOOT_WAIT })
+        let running = device.running()?;
+        let flags = android.instance_command_line(running).map(|argv| sim_core::relaunch::carried_flags(&argv)).unwrap_or_default();
+        Ok(AvdReboots { android, avd: device.info.udid.clone(), port: running.console_port, timeout: BOOT_WAIT, flags })
+    }
+
+    /// The flags of one boot: the phone's own, then `-debug-boot` when `debug`.
+    pub fn boot_flags(&self, debug: bool) -> Vec<&str> {
+        let mut flags: Vec<&str> = self.flags.iter().map(String::as_str).collect();
+        if debug {
+            flags.push("-debug-boot");
+        }
+        flags
     }
 }
 
 impl Reboots for AvdReboots<'_> {
+    fn refusal(&self) -> Option<String> {
+        sim_core::relaunch::read_only(&self.flags).then(|| {
+            format!(
+                "{} runs with -read-only, which keeps every disk write in memory: what its debug boot sets up would be gone at \
+                 the next boot. Start it without -read-only and link again",
+                self.avd
+            )
+        })
+    }
+
     fn reboot(&mut self, debug: bool) -> Result<Adb, String> {
         let now = self.android.device(&self.avd)?;
         // `shutdown` waits 15 s; an emulator syncing a large user disk can take longer, which the
@@ -176,7 +208,7 @@ impl Reboots for AvdReboots<'_> {
             }
             std::thread::sleep(Duration::from_millis(250));
         };
-        stopped.boot_with_flags(self.android, self.timeout, Some(self.port), if debug { &["-debug-boot"] } else { &[] })?;
+        stopped.boot_with_flags(self.android, self.timeout, Some(self.port), &self.boot_flags(debug))?;
         self.android.device(&self.avd)?.adb(self.android)
     }
 }
@@ -244,6 +276,28 @@ mod tests {
             at("FLAG_OVERRIDE") < at("simee-sqlite3 /data/data") && at("insert into") < at("rm -f /data/local/tmp/simee-sqlite3; sync")
         );
         assert!(calls.iter().all(|c| !c.starts_with("su 0")), "a Play image has no su: {calls:?}");
+    }
+
+    /// Reboots that refuse before the first one, as [`AvdReboots`] does for a `-read-only` phone.
+    struct Refusing(Vec<bool>);
+
+    impl Reboots for Refusing {
+        fn reboot(&mut self, debug: bool) -> Result<Adb, String> {
+            self.0.push(debug);
+            Err("rebooted".into())
+        }
+        fn refusal(&self) -> Option<String> {
+            Some("it runs with -read-only".into())
+        }
+    }
+
+    #[test]
+    fn a_phone_that_refuses_is_never_stopped() {
+        let rig = AdbRig::new("play-refuse");
+        let mut reboots = Refusing(Vec::new());
+        let e = prepare_play(&rig.adb(PHONE), &sqlite(&rig), &mut reboots, FAST).expect_err("refused");
+        assert!(e.contains("-read-only") && e.contains(PHONE), "{e}");
+        assert!(reboots.0.is_empty(), "not even the normal boot: it was never stopped");
     }
 
     #[test]

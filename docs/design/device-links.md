@@ -288,6 +288,15 @@ screen on the phone may stay manual. Two mechanisms:
      fails (it times out, or emu exits) or a step during it does; the error names the first
      failure and says whether that normal boot worked. Then the bridge and `verify` as above, and the
      link JSON carries a `note` saying the phone was debug-booted once.
+   - Both boots run simee's emu with the flags the phone was started with (#1265): its command
+     line from its running-instance advertisement (`cmdline`, which emu and stock 37.x with gRPC
+     write), else from the process table (stock 36.x), keeping everything but the program, the
+     AVD, the port, what simee's launch sets itself (logcat, `-no-boot-anim`, `-no-audio`) and the
+     one-shot `-wipe-data` and `-dry-run` (`sim_core::relaunch`). So `-memory`, `-cores`, `-gpu`
+     and `-prop` survive. A phone running with `-read-only` is refused before it is stopped:
+     what its debug boot writes would be gone at the next boot. The reboots take the phone's adb
+     forwards down, so once the link's locks are let go every other watch bridge on that phone is
+     rebuilt, as a boot's reconcile would, and the answer's `rebuilt` lists them.
    - The guest's `sqlite3` runs only on a database file that exists: run on a missing one it
      creates it owned by root, and Play services then crashes starting Wear
      (`SQLiteCantOpenDatabaseException`, seen on GMS 26.45.31). Wear reads the flag when Play

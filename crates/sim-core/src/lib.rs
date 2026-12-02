@@ -90,6 +90,7 @@ pub mod r8;
 #[cfg(not(target_family = "wasm"))]
 pub mod recording;
 pub mod redact;
+pub mod relaunch;
 pub mod reuse;
 pub mod rotation;
 pub mod runtime_label;

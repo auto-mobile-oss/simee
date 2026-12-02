@@ -288,6 +288,22 @@ impl Android {
         self.running_among(&self.listed())
     }
 
+    /// The command line the running instance `r` was started with, its program first: its
+    /// advertisement's `cmdline` (emu writes one; stock 37.x does with gRPC on), else the process's
+    /// own as the host lists it (words split at spaces); `None` when neither says.
+    pub fn instance_command_line(&self, r: &Running) -> Option<Vec<String>> {
+        let advertised = self
+            .running_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read_to_string(dir.join(format!("pid_{}.ini", r.pid))).ok())
+            .and_then(|text| emu_avd::parse_ini(&text).get("cmdline").map(|v| sim_core::relaunch::parse_cmdline(v)))
+            .filter(|words| !words.is_empty());
+        advertised.or_else(|| {
+            let words: Vec<String> = self.stock.host_args(r.pid)?.split_whitespace().map(String::from).collect();
+            (!words.is_empty()).then_some(words)
+        })
+    }
+
     /// Every AVD with its directory resolved once ([`Env::content_dir`], `None` where its pointer
     /// can't be read), for a listing to look at each AVD's lock and config without resolving it
     /// twice.
@@ -4401,5 +4417,57 @@ mod stop_tests {
         assert_eq!(stop_request(Os::Unix, Some(5554), 7), StopRequest::Interrupt, "SIGINT needs no console");
         assert_eq!(stop_request(Os::Windows, Some(5554), 7), StopRequest::Console(5554));
         assert_eq!(stop_request(Os::Windows, None, 7), StopRequest::CtrlBreak(7), "no console yet: Ctrl+Break to its group");
+    }
+}
+
+#[cfg(test)]
+mod relaunch_tests {
+    use super::*;
+
+    /// A host whose only process is PID 42, started as `args`.
+    struct ArgsHost(&'static str);
+
+    impl listing::Host for ArgsHost {
+        fn start(&self, _: i32) -> Option<u64> {
+            None
+        }
+        fn args(&self, pid: i32) -> Option<String> {
+            (pid == 42).then(|| self.0.to_owned())
+        }
+        fn listening(&self, _: i32) -> Vec<u16> {
+            Vec::new()
+        }
+        fn pids(&self) -> Vec<i32> {
+            vec![42]
+        }
+    }
+
+    fn running(pid: i32) -> Running {
+        Running { pid, avd_name: "pixel".into(), console_port: 5556, adb_port: 5557, avd_dir: None, simee: pid == 7 }
+    }
+
+    #[test]
+    fn an_instance_command_line_comes_from_its_advertisement_else_the_process_table() {
+        let root = std::env::temp_dir().join(format!("sa-relaunch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("running");
+        std::fs::create_dir_all(&dir).expect("running dir");
+        let env = Env { sdk_root: None, avd_home: root.join("avd") };
+        let mut android =
+            Android::with_host(env, std::sync::Arc::new(ArgsHost("/sdk/emulator/qemu/qemu-system-aarch64 -avd pixel -cores 6")));
+        android.running_dir = Some(dir.clone());
+        std::fs::write(
+            dir.join("pid_7.ini"),
+            "port.serial=5556\navd.name=pixel\ncmdline=\"/x/emu\" \"-avd\" \"pixel\" \"-memory\" \"4096\" \"-gpu\" \"swiftshader_indirect\"\nemulator=simee\n",
+        )
+        .expect("ad");
+        let simee = android.instance_command_line(&running(7)).expect("advertised");
+        assert_eq!(simee, ["/x/emu", "-avd", "pixel", "-memory", "4096", "-gpu", "swiftshader_indirect"]);
+        assert_eq!(sim_core::relaunch::carried_flags(&simee), ["-memory", "4096", "-gpu", "swiftshader_indirect"]);
+        // Stock 36.x advertises nothing: its command line is the process's.
+        let stock = android.instance_command_line(&running(42)).expect("from ps");
+        assert_eq!(sim_core::relaunch::carried_flags(&stock), ["-cores", "6"]);
+        assert_eq!(android.instance_command_line(&running(43)), None, "gone, and never advertised");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
