@@ -3,14 +3,17 @@
 //! mirrored and turned upright (the track's matrix) as they are copied out.
 //!
 //! What plays: uncompressed 24-bit RGB (`raw `) and Motion JPEG (`jpeg`) always (the JPEG decoder is
-//! already a dependency, for webcams), and H.264 (`avc1`, `avc3`) in a build with the `openh264`
-//! feature, which brings Cisco's decoder ([`crate::avc`]). Anything else (HEVC, VP9, AV1, ProRes)
-//! is refused at open and the error names the codec and what plays.
+//! already a dependency, for webcams); H.264 (`avc1`, `avc3`) in a build with the `openh264`
+//! feature, which brings Cisco's decoder ([`crate::avc`]); HEVC (`hvc1`, `hev1`), VP9 (`vp09`)
+//! and AV1 (`av01`) in a build with the `hevc`, `vp9` and `av1` features, each a pure-Rust decoder
+//! ([`crate::hevc`], [`crate::vp9`], [`crate::av1`]). A coded format without its feature is
+//! refused at open, naming the feature; anything else (ProRes, VP8, MPEG-4 Part 2) is refused
+//! naming the codec and what plays.
 //!
-//! Only intra-coded frames (`raw `, `jpeg`) are read on demand; H.264 frames are decoded forward from
-//! a keyframe. A decoder gives pictures in display order, which a stream with B-frames differs
-//! from decoding order in, so each picture is stamped with the earliest time of those fed and not
-//! yet shown.
+//! Only intra-coded frames (`raw `, `jpeg`) are read on demand; coded frames are decoded forward
+//! from a keyframe. A decoder gives pictures in display order, which a stream with B-frames
+//! differs from decoding order in, so each picture is stamped with the earliest time of those fed
+//! and not yet shown.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
@@ -34,42 +37,217 @@ pub(crate) fn open(path: &Path) -> Result<Box<dyn Source>> {
         Error::Unsupported(m) => Error::Unsupported(format!("video:{m}")),
         other => other,
     })?;
-    let decoder = MovieDecoder::new(&name, movie, h264_decoder)?;
+    let decoder = MovieDecoder::new(&name, movie, decoder_for)?;
     Ok(Box::new(Player::new(name, decoder)?))
 }
 
+/// The decoder this build has for a coded format, or why it has none.
+fn decoder_for(codec: &Codec) -> Result<Box<dyn VideoDecoder>> {
+    match codec {
+        Codec::Avc(_) => h264_decoder(),
+        Codec::Hevc(_) => hevc_decoder(),
+        Codec::Vp9 => vp9_decoder(),
+        Codec::Av1(_) => av1_decoder(),
+        Codec::Raw24 | Codec::Jpeg | Codec::Other(_) => Err(Error::Unsupported("its frames aren't a coded stream".into())),
+    }
+}
+
+/// Why a build has no decoder for `what`: the feature that brings one.
+#[cfg_attr(
+    all(target_os = "linux", feature = "openh264", feature = "hevc", feature = "vp9", feature = "av1"),
+    allow(dead_code, reason = "a build with every decoder never says one is missing")
+)]
+fn no_decoder(what: &str, feature: &str) -> Error {
+    Error::Unsupported(format!(
+        "its video is {what}, and this build has no {what} decoder: build simee with the {feature} feature (cargo build --features {feature}), or use a Motion JPEG or uncompressed movie"
+    ))
+}
+
 #[cfg(all(target_os = "linux", feature = "openh264"))]
-fn h264_decoder() -> Result<Box<dyn H264>> {
+fn h264_decoder() -> Result<Box<dyn VideoDecoder>> {
     Ok(Box::new(crate::avc::OpenH264::new()?))
 }
 
 #[cfg(not(all(target_os = "linux", feature = "openh264")))]
-fn h264_decoder() -> Result<Box<dyn H264>> {
-    Err(Error::Unsupported(
-        "its video is H.264, and this build has no H.264 decoder: build simee with the openh264 feature (cargo build --features openh264), or use a Motion JPEG or uncompressed movie"
-            .into(),
-    ))
+fn h264_decoder() -> Result<Box<dyn VideoDecoder>> {
+    Err(no_decoder("H.264", "openh264"))
 }
 
-/// One decoded H.264 picture: tight I420 planes (Y, then U, then V), both sides even.
+#[cfg(all(target_os = "linux", feature = "hevc"))]
+fn hevc_decoder() -> Result<Box<dyn VideoDecoder>> {
+    Ok(Box::new(crate::hevc::Hevc::new()))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "hevc")))]
+fn hevc_decoder() -> Result<Box<dyn VideoDecoder>> {
+    Err(no_decoder("HEVC (H.265)", "hevc"))
+}
+
+#[cfg(all(target_os = "linux", feature = "vp9"))]
+fn vp9_decoder() -> Result<Box<dyn VideoDecoder>> {
+    Ok(Box::new(crate::vp9::Vp9::new()))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "vp9")))]
+fn vp9_decoder() -> Result<Box<dyn VideoDecoder>> {
+    Err(no_decoder("VP9", "vp9"))
+}
+
+#[cfg(all(target_os = "linux", feature = "av1"))]
+fn av1_decoder() -> Result<Box<dyn VideoDecoder>> {
+    Ok(Box::new(crate::av1::Av1::new()?))
+}
+
+#[cfg(not(all(target_os = "linux", feature = "av1")))]
+fn av1_decoder() -> Result<Box<dyn VideoDecoder>> {
+    Err(no_decoder("AV1", "av1"))
+}
+
+/// One decoded picture: tight 8-bit I420 planes (Y, then U, then V), both sides even.
 pub(crate) struct Yuv {
     pub width: u32,
     pub height: u32,
     pub data: Vec<u8>,
 }
 
-/// An H.264 decoder: Annex B in, pictures in display order out, possibly late (a stream with
-/// B-frames holds pictures back until `flush`).
-pub(crate) trait H264: Send {
-    /// Forgets everything decoded: the next packet starts a stream.
+/// A decoder of a coded format: one unit in (an H.264 or HEVC access unit as Annex B, a VP9
+/// frame or superframe, an AV1 temporal unit), pictures in display order out, possibly late (a
+/// stream with B-frames holds pictures back until `flush`).
+pub(crate) trait VideoDecoder: Send {
+    /// Forgets everything decoded: the next unit starts a stream.
     fn reset(&mut self) -> Result<()>;
-    /// Feeds one access unit; the picture released by it, if any.
-    fn decode(&mut self, annexb: &[u8]) -> Result<Option<Yuv>>;
+    /// Feeds one unit; the pictures released by it, in display order.
+    fn decode(&mut self, unit: &[u8]) -> Result<Vec<Yuv>>;
     /// The pictures still held back, in display order.
     fn flush(&mut self) -> Result<Vec<Yuv>>;
+    /// The decoder drops a picture it can't decode instead of releasing it, and releases each
+    /// picture of a stream without B-frames as its unit is fed (OpenH264). Such a stream then
+    /// stamps each picture with the sample just fed, so a dropped picture doesn't shift the times
+    /// after it. Otherwise (a decoder that may hold pictures back, as the HEVC bumping process
+    /// does) each picture is stamped with the earliest time fed and not yet shown.
+    fn drops_pictures(&self) -> bool {
+        false
+    }
 }
 
-/// A frame out of the demuxer or the H.264 decoder, not yet turned into pixels.
+/// Runs a call into a decoder of this crate's dependencies on an untrusted file's data: a panic
+/// in it is that frame failing (the player then restarts the decoder, as after any failed
+/// frame), not the end of the capture thread or of the emulator linking this crate.
+#[cfg_attr(
+    not(all(target_os = "linux", any(feature = "hevc", feature = "vp9", feature = "av1"))),
+    allow(dead_code, reason = "the hevc, vp9 and av1 decoders' (and the tests')")
+)]
+pub(crate) fn guarded<T>(codec: &str, call: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+        .unwrap_or_else(|_| Err(Error::Capture(format!("the {codec} decoder failed on a frame (it panicked)"))))
+}
+
+/// One plane of a decoded picture as a decoder hands it out.
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "hevc", feature = "vp9", feature = "av1")),
+    allow(dead_code, reason = "the hevc, vp9 and av1 decoders' (and the tests'): a build without one leaves part unused")
+)]
+#[derive(Clone, Copy)]
+pub(crate) enum Samples<'a> {
+    /// A byte a sample (8 bits).
+    Bytes(&'a [u8]),
+    /// A `u16` a sample (more than 8 bits).
+    Wide(&'a [u16]),
+    /// Two bytes a sample, little-endian (more than 8 bits).
+    WideLe(&'a [u8]),
+}
+
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "hevc", feature = "vp9", feature = "av1")),
+    allow(dead_code, reason = "the hevc, vp9 and av1 decoders' (and the tests'): a build without one leaves part unused")
+)]
+impl Samples<'_> {
+    fn at(&self, i: usize) -> Option<u16> {
+        match self {
+            Samples::Bytes(b) => b.get(i).map(|&v| u16::from(v)),
+            Samples::Wide(w) => w.get(i).copied(),
+            Samples::WideLe(b) => b.get(2 * i..2 * i + 2).map(|p| u16::from_le_bytes([p[0], p[1]])),
+        }
+    }
+}
+
+/// A decoded picture's planes, to be copied out as a tight 8-bit I420 [`Yuv`].
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "hevc", feature = "vp9", feature = "av1")),
+    allow(dead_code, reason = "the hevc, vp9 and av1 decoders' (and the tests'): a build without one leaves part unused")
+)]
+pub(crate) struct Planes<'a> {
+    pub width: usize,
+    pub height: usize,
+    /// Y, U and V, each with its row stride in samples.
+    pub planes: [(Samples<'a>, usize); 3],
+    /// Bits per sample (8 to 16): deeper samples are cut to their top 8 bits.
+    pub depth: u32,
+    /// How many times each chroma plane is halved across and down: (1, 1) for 4:2:0, (1, 0) for
+    /// 4:2:2, (0, 0) for 4:4:4. A plane fuller than 4:2:0 is sampled at every other pixel.
+    pub subsampling: (u32, u32),
+}
+
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "hevc", feature = "vp9", feature = "av1")),
+    allow(dead_code, reason = "the hevc, vp9 and av1 decoders' (and the tests'): a build without one leaves part unused")
+)]
+impl Planes<'_> {
+    /// The picture as tight 8-bit I420, an odd side cropped by one; `None` when a plane is
+    /// shorter than its size or the picture is empty.
+    pub(crate) fn to_i420(&self) -> Option<Yuv> {
+        let (w, h) = (self.width & !1, self.height & !1);
+        if w == 0 || h == 0 || !(8..=16).contains(&self.depth) || self.subsampling.0 > 1 || self.subsampling.1 > 1 {
+            return None;
+        }
+        let mut data = Vec::with_capacity(w * h * 3 / 2);
+        let (ys, ystride) = self.planes[0];
+        if let (Samples::Bytes(y), true) = (ys, self.depth == 8) {
+            for row in 0..h {
+                data.extend_from_slice(y.get(row * ystride..row * ystride + w)?);
+            }
+        } else {
+            self.copy(ys, ystride, w, h, |x| x, |y| y, &mut data)?;
+        }
+        let (sx, sy) = self.subsampling;
+        for &(plane, stride) in &self.planes[1..] {
+            match (plane, self.depth, self.subsampling) {
+                (Samples::Bytes(p), 8, (1, 1)) => {
+                    for row in 0..h / 2 {
+                        data.extend_from_slice(p.get(row * stride..row * stride + w / 2)?);
+                    }
+                }
+                _ => self.copy(plane, stride, w / 2, h / 2, |x| (2 * x) >> sx, |y| (2 * y) >> sy, &mut data)?,
+            }
+        }
+        Some(Yuv { width: w as u32, height: h as u32, data })
+    }
+
+    /// Appends `w` by `h` samples of `plane`, sample (x, y) read at (`col(x)`, `row(y)`) and cut
+    /// to 8 bits.
+    #[allow(clippy::too_many_arguments, reason = "one plane's geometry")]
+    fn copy(
+        &self,
+        plane: Samples<'_>,
+        stride: usize,
+        w: usize,
+        h: usize,
+        col: impl Fn(usize) -> usize,
+        row: impl Fn(usize) -> usize,
+        out: &mut Vec<u8>,
+    ) -> Option<()> {
+        let shift = self.depth - 8;
+        for y in 0..h {
+            let start = row(y) * stride;
+            for x in 0..w {
+                out.push((plane.at(start + col(x))? >> shift) as u8);
+            }
+        }
+        Some(())
+    }
+}
+
+/// A frame out of the demuxer or a video decoder, not yet turned into pixels.
 pub(crate) enum Frame {
     /// A `raw ` or `jpeg` frame's bytes.
     Encoded(Vec<u8>),
@@ -82,13 +260,26 @@ enum Mode {
     Intra {
         next: usize,
     },
-    Avc(Box<Avc>),
+    Coded(Box<Coded>),
 }
 
-/// The H.264 side: samples fed in decoding order from a keyframe.
-struct Avc {
-    h264: Box<dyn H264>,
-    config: AvcConfig,
+/// How a sample becomes a decoder's unit.
+#[derive(Clone)]
+enum Input {
+    /// H.264 or HEVC: length-prefixed NAL units as Annex B, the parameter sets in front of the
+    /// first unit after each start.
+    NalUnits(AvcConfig),
+    /// VP9 and AV1: the sample as it is, with these bytes (AV1's configuration OBUs) in front of
+    /// the first unit after each start.
+    Whole(Vec<u8>),
+}
+
+/// The coded side (H.264, HEVC, VP9, AV1): samples fed in decoding order from a keyframe.
+struct Coded {
+    decoder: Box<dyn VideoDecoder>,
+    /// The codec's name, for errors.
+    codec: &'static str,
+    input: Input,
     /// The next sample to feed, in decoding order.
     feed: usize,
     /// One past the last sample (decoding order) shown: the samples after it only show after
@@ -96,7 +287,7 @@ struct Avc {
     feed_end: usize,
     /// Pictures from this time on are past the edit list's end and dropped.
     end: i64,
-    /// The parameter sets have been fed since the last reset.
+    /// The parameter sets (or configuration OBUs) have been fed since the last reset.
     primed: bool,
     /// Presentation times of the samples fed and not yet shown; a picture released is the
     /// earliest of them.
@@ -108,7 +299,8 @@ struct Avc {
     flushed: bool,
     /// Samples fed since the last picture came out.
     silent: usize,
-    /// The stream has no B-frames: the picture a decoder releases is the sample just fed, so its
+    /// The stream has no B-frames and the decoder drops pictures it can't decode
+    /// ([`VideoDecoder::drops_pictures`]): the picture it releases is the sample just fed, so its
     /// time is that sample's, whatever pictures the decoder has dropped before.
     in_order: bool,
     /// The decoder is to be reset before the next sample (a restart, put off until something is
@@ -132,23 +324,31 @@ pub(crate) struct MovieDecoder {
 }
 
 impl MovieDecoder {
-    /// A decoder at the first frame. `h264` makes the H.264 decoder when the track needs one.
-    pub(crate) fn new(name: &str, movie: Movie, h264: impl FnOnce() -> Result<Box<dyn H264>>) -> Result<MovieDecoder> {
+    /// A decoder at the first frame. `decoder` makes the video decoder for a coded track's codec.
+    pub(crate) fn new(name: &str, movie: Movie, decoder: impl FnOnce(&Codec) -> Result<Box<dyn VideoDecoder>>) -> Result<MovieDecoder> {
         let track = &movie.track;
         let refuse = |why: String| Error::Unsupported(format!("{name}: {why}"));
         // The frames shown, by index: those the edit list keeps.
         let shown = |f: &crate::mp4::Entry| f.pts >= track.shown_from && f.pts < track.end;
         let mode = match &track.codec {
             Codec::Raw24 | Codec::Jpeg => Mode::Intra { next: 0 },
-            Codec::Avc(config) => {
-                let h264 = h264().map_err(|e| match e {
+            Codec::Avc(_) | Codec::Hevc(_) | Codec::Vp9 | Codec::Av1(_) => {
+                let (codec, input) = match &track.codec {
+                    Codec::Avc(config) => ("H.264", Input::NalUnits(config.clone())),
+                    Codec::Hevc(config) => ("HEVC", Input::NalUnits(config.clone())),
+                    Codec::Av1(obus) => ("AV1", Input::Whole(obus.clone())),
+                    _ => ("VP9", Input::Whole(Vec::new())),
+                };
+                let decoder = decoder(&track.codec).map_err(|e| match e {
                     Error::Unsupported(m) => refuse(m),
                     other => other,
                 })?;
                 let feed_end = track.frames.iter().rposition(shown).map_or(0, |i| i + 1);
-                Mode::Avc(Box::new(Avc {
-                    h264,
-                    config: config.clone(),
+                let in_order = !track.reorders && decoder.drops_pictures();
+                Mode::Coded(Box::new(Coded {
+                    decoder,
+                    codec,
+                    input,
                     feed: 0,
                     feed_end,
                     end: track.end,
@@ -158,7 +358,7 @@ impl MovieDecoder {
                     skip_before: i64::MIN,
                     flushed: false,
                     silent: 0,
-                    in_order: !track.reorders,
+                    in_order,
                     stale: false,
                 }))
             }
@@ -176,7 +376,7 @@ impl MovieDecoder {
         let interval = track.time(each).max(Duration::from_millis(1));
         let mut decoder = MovieDecoder { movie, order, interval, mode };
         if track_is_cut(&decoder.movie.track) {
-            // H.264 starts at the keyframe before the edit and drops the pictures before it.
+            // A coded track starts at the keyframe before the edit and drops the pictures before it.
             decoder.seek(Duration::ZERO)?;
         }
         Ok(decoder)
@@ -200,17 +400,14 @@ fn track_is_cut(track: &crate::mp4::Track) -> bool {
 
 fn unsupported_codec(code: &str) -> String {
     let what = match code {
-        "hvc1" | "hev1" => "HEVC (H.265)",
         "vp08" => "VP8",
-        "vp09" => "VP9",
-        "av01" => "AV1",
         "mp4v" => "MPEG-4 Part 2",
         "apch" | "apcn" | "apcs" | "apco" | "ap4h" | "ap4x" => "Apple ProRes",
         "mjpa" | "mjpb" => "interlaced Motion JPEG",
         _ => "a codec",
     };
     format!(
-        "its video is {what} ({code}), which this host doesn't decode; it plays H.264 (in a build with the openh264 feature), Motion JPEG and uncompressed movies. Re-encode it as H.264 in an MP4 or MOV"
+        "its video is {what} ({code}), which this host doesn't decode; it plays Motion JPEG and uncompressed movies, and H.264, HEVC, VP9 and AV1 in a build with their features (openh264, hevc, vp9, av1). Re-encode it as H.264 in an MP4 or MOV"
     )
 }
 
@@ -232,10 +429,10 @@ fn annexb(sample: &[u8], length_size: usize, sets: &[&[u8]]) -> Result<Vec<u8>> 
     }
     let mut rest = sample;
     while !rest.is_empty() {
-        let prefix = rest.get(..length_size).ok_or_else(|| Error::Capture("an H.264 frame is cut short".into()))?;
+        let prefix = rest.get(..length_size).ok_or_else(|| Error::Capture("a frame's NAL unit length is cut short".into()))?;
         let len = prefix.iter().fold(0usize, |n, &b| n << 8 | usize::from(b));
         let end = length_size.saturating_add(len);
-        let nal = rest.get(length_size..end).ok_or_else(|| Error::Capture("an H.264 NAL unit overruns its frame".into()))?;
+        let nal = rest.get(length_size..end).ok_or_else(|| Error::Capture("a NAL unit overruns its frame".into()))?;
         // An empty NAL unit is no unit: a bare start code is a decode error to some decoders.
         if !nal.is_empty() {
             out.extend_from_slice(&START);
@@ -246,7 +443,7 @@ fn annexb(sample: &[u8], length_size: usize, sets: &[&[u8]]) -> Result<Vec<u8>> 
     Ok(out)
 }
 
-impl Avc {
+impl Coded {
     /// Starts decoding over at sample `at`, dropping the pictures before `skip_before`.
     fn restart(&mut self, at: usize, skip_before: i64) {
         self.stale = true;
@@ -276,38 +473,48 @@ impl Avc {
         let Some(entry) = frames.get(self.feed).filter(|_| self.feed < self.feed_end) else {
             if !self.flushed {
                 self.flushed = true;
-                let tail = self.h264.flush()?;
-                // Without reordering the pictures a decoder still holds are those of the last
-                // samples it was fed, in order; with it, the waiting times say which they are.
-                let first = self.feed.saturating_sub(tail.len());
-                for (n, yuv) in tail.into_iter().enumerate() {
-                    let fed = if self.in_order { frames.get(first + n).map(|f| f.pts) } else { None };
-                    self.release(yuv, fed);
-                }
+                let tail = self.decoder.flush()?;
+                self.release_all(tail, frames);
             }
             return Ok(());
         };
         if std::mem::take(&mut self.stale) {
-            self.h264.reset()?;
+            self.decoder.reset()?;
         }
         let bytes = movie.read(self.feed)?;
-        let sets: Vec<&[u8]> =
-            if self.primed { Vec::new() } else { self.config.sps.iter().chain(&self.config.pps).map(Vec::as_slice).collect() };
-        let unit = annexb(&bytes, self.config.length_size, &sets)?;
+        let unit = match &self.input {
+            Input::NalUnits(config) => {
+                let sets: Vec<&[u8]> = if self.primed { Vec::new() } else { config.sets.iter().map(Vec::as_slice).collect() };
+                annexb(&bytes, config.length_size, &sets)?
+            }
+            Input::Whole(prefix) if !self.primed && !prefix.is_empty() => [prefix.as_slice(), &bytes].concat(),
+            Input::Whole(_) => bytes,
+        };
         self.primed = true;
         if !self.in_order {
             self.waiting.push(Reverse(entry.pts));
         }
         self.feed += 1;
         self.silent += 1;
-        if let Some(yuv) = self.h264.decode(&unit)? {
-            self.release(yuv, Some(entry.pts));
-        } else if self.silent > MAX_SILENT {
+        let pictures = self.decoder.decode(&unit)?;
+        if pictures.is_empty() && self.silent > MAX_SILENT {
             return Err(Error::Capture(format!(
-                "the H.264 decoder released no picture in {MAX_SILENT} frames: the stream isn't decodable"
+                "the {} decoder released no picture in {MAX_SILENT} frames: the stream isn't decodable",
+                self.codec
             )));
         }
+        self.release_all(pictures, frames);
         Ok(())
+    }
+
+    /// Takes the pictures one feed or the flush released. Without reordering they are those of
+    /// the last samples fed, in order; with it, the waiting times say which they are.
+    fn release_all(&mut self, pictures: Vec<Yuv>, frames: &[crate::mp4::Entry]) {
+        let first = self.feed.saturating_sub(pictures.len());
+        for (n, yuv) in pictures.into_iter().enumerate() {
+            let fed = if self.in_order { frames.get(first + n).map(|f| f.pts) } else { None };
+            self.release(yuv, fed);
+        }
     }
 }
 
@@ -324,7 +531,7 @@ impl Decode for MovieDecoder {
                 let bytes = self.movie.read(index as usize)?;
                 Ok(Some(self.sample(pts, width, height, Frame::Encoded(bytes))))
             }
-            Mode::Avc(avc) => {
+            Mode::Coded(avc) => {
                 while avc.ready.is_empty() {
                     if avc.flushed {
                         return Ok(None);
@@ -354,7 +561,7 @@ impl Decode for MovieDecoder {
                 Matrix::for_size(width, height),
                 Range::Limited,
             )
-            .ok_or_else(|| Error::Capture("a decoded H.264 picture is shorter than its size".into()))?,
+            .ok_or_else(|| Error::Capture("a decoded picture is shorter than its size".into()))?,
             Frame::Encoded(bytes) if track.codec == Codec::Jpeg => {
                 let (w, h, bgra) = convert::mjpeg_to_bgra(bytes)?;
                 if (w, h) != (width, height) {
@@ -393,14 +600,14 @@ impl Decode for MovieDecoder {
         let position = self.order.partition_point(|&i| track.frames[i as usize].pts <= t).saturating_sub(1);
         match &mut self.mode {
             Mode::Intra { next } => *next = if past { self.order.len() } else { position },
-            Mode::Avc(avc) => {
+            Mode::Coded(avc) => {
                 if past {
                     avc.restart(avc.feed_end, i64::MIN);
                     avc.flushed = true;
                 } else {
                     let target = self.order[position] as usize;
                     let keyframe = track.frames[..=target].iter().rposition(|f| f.sync).unwrap_or(0);
-                    // H.264 has to decode every sample from the keyframe to the target. Up to one
+                    // A decoder has to decode every sample from the keyframe to the target. Up to one
                     // tick's work that is done here and the first picture is the target's; beyond
                     // it the first picture is the keyframe's and the player catches up over its
                     // next ticks, as it does with any decoder that seeks to a keyframe.
@@ -578,14 +785,160 @@ pub(crate) mod tests {
 
     #[test]
     fn unsupported_codecs_are_named_with_what_plays() {
-        for (code, what) in [(b"hvc1", "HEVC"), (b"av01", "AV1"), (b"vp09", "VP9"), (b"ap4h", "ProRes"), (b"zzzz", "a codec (zzzz)")] {
+        for (code, what) in [(b"ap4h", "ProRes"), (b"vp08", "VP8"), (b"mp4v", "MPEG-4 Part 2"), (b"zzzz", "a codec (zzzz)")] {
             let (_clip, source) = open_clip(&Build::new(code, W, H, raw_frames()), "other-codec");
             let err = source.err();
             assert!(
-                matches!(&err, Some(Error::Unsupported(m)) if m.starts_with("video:") && m.contains(what) && m.contains("Motion JPEG")),
+                matches!(&err, Some(Error::Unsupported(m)) if m.starts_with("video:") && m.contains(what) && m.contains("Motion JPEG") && m.contains("hevc, vp9, av1")),
                 "{err:?}"
             );
         }
+    }
+
+    /// The coded formats this build has no decoder for: each refused at open, naming its feature.
+    #[test]
+    fn coded_formats_without_their_feature_say_how_to_get_it() {
+        let hvcc = [vec![1; 21], vec![0xff, 0]].concat();
+        for (code, config, feature, built) in [
+            (b"hvc1", Some((*b"hvcC", hvcc)), "hevc", cfg!(all(target_os = "linux", feature = "hevc"))),
+            (b"vp09", None, "vp9", cfg!(all(target_os = "linux", feature = "vp9"))),
+            (b"av01", None, "av1", cfg!(all(target_os = "linux", feature = "av1"))),
+        ] {
+            let mut b = Build::new(code, W, H, raw_frames());
+            if let Some((kind, body)) = config {
+                (b.config_box, b.avcc) = (kind, Some(body));
+            }
+            let (_clip, source) = open_clip(&b, "coded-off");
+            let err = source.err();
+            if built {
+                // A decoder there is: these frames aren't its format, which shows when they are read.
+                assert!(!matches!(&err, Some(Error::Unsupported(_))), "{feature}: {err:?}");
+            } else {
+                let flag = format!("{feature} feature (cargo build --features {feature})");
+                assert!(matches!(&err, Some(Error::Unsupported(m)) if m.contains(&flag) && m.starts_with("video:")), "{err:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_fragmented_movie_plays_from_its_first_frame_in_every_build() {
+        // fixtures/clip-mjpeg-frag-64x48.mov: Motion JPEG, an empty header and three fragments;
+        // the frames' colors are the raw clip's, twice over.
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/clip-mjpeg-frag-64x48.mov");
+        let mut source = open(&path).unwrap_or_else(|e| panic!("{e}"));
+        let near = |px: [u8; 4], c: [u8; 3]| [c[2], c[1], c[0]].iter().zip(px).all(|(&a, b)| a.abs_diff(b) <= 24);
+        for (ms, want) in [(0, 0), (150, 1), (250, 2), (350, 3), (450, 0), (750, 3), (800, 0), (1_050, 2)] {
+            let f = play(&mut *source, u32::from(W), u32::from(H), ms);
+            assert!(near(f.pixel(8, 8), COLORS[want]), "at {ms} ms: {:?}, want {:?}", f.pixel(8, 8), COLORS[want]);
+        }
+    }
+
+    #[test]
+    fn a_decoder_that_panics_fails_the_frame_instead_of_the_thread() {
+        let failed: Result<()> = guarded("AV1", || panic!("a malformed frame"));
+        assert!(matches!(&failed, Err(Error::Capture(m)) if m.contains("AV1 decoder") && m.contains("panicked")), "{failed:?}");
+        assert_eq!(guarded("AV1", || Ok(7)).ok(), Some(7));
+    }
+
+    #[test]
+    fn planes_of_any_depth_and_layout_come_out_as_tight_i420() {
+        // 4x2, 8-bit 4:2:0 with padded strides.
+        let y = [1, 2, 3, 4, 0, 5, 6, 7, 8, 0];
+        let (u, v) = ([9, 10, 0], [11, 12, 0]);
+        let planes = Planes {
+            width: 4,
+            height: 2,
+            planes: [(Samples::Bytes(&y), 5), (Samples::Bytes(&u), 3), (Samples::Bytes(&v), 3)],
+            depth: 8,
+            subsampling: (1, 1),
+        };
+        let yuv = planes.to_i420().unwrap_or_else(|| panic!("no picture"));
+        assert_eq!((yuv.width, yuv.height, yuv.data), (4, 2, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
+        // 10-bit 4:4:4, 3x3 (cropped to 2x2), as u16 and as little-endian bytes: the top 8 bits,
+        // chroma sampled at every other pixel.
+        let y10: Vec<u16> = (0..9).map(|i| i * 4 + 4).collect();
+        let u10: Vec<u16> = (0..9).map(|i| 400 + i * 4).collect();
+        let v10: Vec<u16> = vec![1020; 9];
+        let le = |s: &[u16]| s.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let (yb, ub, vb) = (le(&y10), le(&u10), le(&v10));
+        for planes in [
+            [(Samples::Wide(&y10), 3), (Samples::Wide(&u10), 3), (Samples::Wide(&v10), 3)],
+            [(Samples::WideLe(&yb), 3), (Samples::WideLe(&ub), 3), (Samples::WideLe(&vb), 3)],
+        ] {
+            let yuv =
+                Planes { width: 3, height: 3, planes, depth: 10, subsampling: (0, 0) }.to_i420().unwrap_or_else(|| panic!("no picture"));
+            assert_eq!((yuv.width, yuv.height, yuv.data), (2, 2, vec![1, 2, 4, 5, 100, 255]));
+        }
+        // A plane shorter than its size, an empty picture, a layout past 4:2:0: no picture.
+        let short = Planes {
+            width: 4,
+            height: 2,
+            planes: [(Samples::Bytes(&y[..6]), 5), (Samples::Bytes(&u), 3), (Samples::Bytes(&v), 3)],
+            depth: 8,
+            subsampling: (1, 1),
+        };
+        assert!(short.to_i420().is_none());
+        let empty = Planes {
+            width: 1,
+            height: 1,
+            planes: [(Samples::Bytes(&y), 1), (Samples::Bytes(&u), 1), (Samples::Bytes(&v), 1)],
+            depth: 8,
+            subsampling: (1, 1),
+        };
+        assert!(empty.to_i420().is_none());
+        let odd = Planes {
+            width: 4,
+            height: 2,
+            planes: [(Samples::Bytes(&y), 5), (Samples::Bytes(&u), 3), (Samples::Bytes(&v), 3)],
+            depth: 8,
+            subsampling: (2, 1),
+        };
+        assert!(odd.to_i420().is_none());
+    }
+
+    #[test]
+    fn a_decoder_that_holds_pictures_back_has_them_stamped_by_the_earliest_waiting() {
+        // No B-frames, a decoder that releases each picture two frames late and never drops one
+        // (HEVC's bumping process): each picture still takes its own frame's time.
+        let (_clip, mut d, _) = avc_movie(&[0, 1, 2, 3, 4], 2, Some(vec![1]));
+        if let Mode::Coded(c) = &mut d.mode {
+            c.in_order = false;
+        }
+        assert_eq!(shown(&mut d, 10), [(0, 0), (100, 1), (200, 2), (300, 3), (400, 4)]);
+    }
+
+    #[test]
+    fn a_decoder_releasing_several_pictures_at_once_stamps_each_with_its_own_frame() {
+        /// Releases nothing for the first frame and then two pictures for the second, and so on:
+        /// a decoder that finishes a picture only when the next one arrives, in pairs.
+        struct Pairs(Vec<u8>);
+        impl VideoDecoder for Pairs {
+            fn reset(&mut self) -> Result<()> {
+                self.0.clear();
+                Ok(())
+            }
+            fn decode(&mut self, unit: &[u8]) -> Result<Vec<Yuv>> {
+                self.0.push(*unit.last().unwrap_or(&0));
+                Ok(if self.0.len().is_multiple_of(2) {
+                    self.0[self.0.len() - 2..].iter().map(|&id| Fake::picture(id)).collect()
+                } else {
+                    Vec::new()
+                })
+            }
+            fn flush(&mut self) -> Result<Vec<Yuv>> {
+                Ok(if self.0.len() % 2 == 1 { vec![Fake::picture(*self.0.last().unwrap_or(&0))] } else { Vec::new() })
+            }
+
+            fn drops_pictures(&self) -> bool {
+                true
+            }
+        }
+        let mut b = Build::new(b"avc1", W, H, (0..5).map(nal).collect());
+        b.avcc = Some(avcc(&[0x67, 1], &[0x68, 2]));
+        let clip = b.write("avc-pairs");
+        let movie = Movie::open(&clip.0).unwrap_or_else(|e| panic!("{e}"));
+        let mut d = MovieDecoder::new("video:test", movie, |_| Ok(Box::new(Pairs(Vec::new())))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(shown(&mut d, 10), [(0, 0), (100, 1), (200, 2), (300, 3), (400, 4)]);
     }
 
     #[cfg(not(all(target_os = "linux", feature = "openh264")))]
@@ -641,7 +994,7 @@ pub(crate) mod tests {
         }
     }
 
-    impl H264 for Fake {
+    impl VideoDecoder for Fake {
         fn reset(&mut self) -> Result<()> {
             self.fed.clear();
             self.out = 0;
@@ -649,7 +1002,7 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn decode(&mut self, annexb: &[u8]) -> Result<Option<Yuv>> {
+        fn decode(&mut self, annexb: &[u8]) -> Result<Vec<Yuv>> {
             self.seen.lock().map(|mut s| s.units.push(annexb.to_vec())).unwrap_or_default();
             self.fed.push(*annexb.last().unwrap_or(&0));
             // The pictures still to come, from the first frame fed (a restart at a keyframe skips
@@ -659,9 +1012,9 @@ pub(crate) mod tests {
             match wanted.get(self.out) {
                 Some(&id) if self.out < released && self.fed.contains(&id) && id < self.hold_from => {
                     self.out += 1;
-                    Ok(Some(Fake::picture(id)))
+                    Ok(vec![Fake::picture(id)])
                 }
-                _ => Ok(None),
+                _ => Ok(Vec::new()),
             }
         }
 
@@ -671,6 +1024,10 @@ pub(crate) mod tests {
             let rest = wanted.get(self.out..).unwrap_or_default().iter().map(|&id| Fake::picture(id)).collect();
             self.out = wanted.len();
             Ok(rest)
+        }
+
+        fn drops_pictures(&self) -> bool {
+            true
         }
     }
 
@@ -722,7 +1079,7 @@ pub(crate) mod tests {
         let shown: Vec<u8> = display.iter().copied().filter(|d| !dropped.contains(d)).collect();
         let fake = Fake { display: shown, delay, fed: Vec::new(), out: 0, hold_from, seen: seen.clone() };
         let movie = Movie::open(&clip.0).unwrap_or_else(|e| panic!("{e}"));
-        let decoder = MovieDecoder::new("video:test", movie, || Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
+        let decoder = MovieDecoder::new("video:test", movie, |_| Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
         (clip, decoder, seen)
     }
 
@@ -748,7 +1105,7 @@ pub(crate) mod tests {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let fake = Fake { display: (0..8).collect(), delay: 0, fed: Vec::new(), out: 0, hold_from: u8::MAX, seen: seen.clone() };
         let movie = Movie::open(&clip.0).unwrap_or_else(|e| panic!("{e}"));
-        let mut d = MovieDecoder::new("video:test", movie, || Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
+        let mut d = MovieDecoder::new("video:test", movie, |_| Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(shown(&mut d, 10), [(0, 2), (100, 3), (200, 4)]);
         let fed: Vec<u8> = seen.lock().map(|s| s.units.iter().map(|u| *u.last().unwrap_or(&0)).collect()).unwrap_or_default();
         assert_eq!(fed, [0, 1, 2, 3, 4], "from the keyframe before the edit, and nothing after it");
@@ -782,7 +1139,7 @@ pub(crate) mod tests {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let fake = Fake { display: Vec::new(), delay: 0, fed: Vec::new(), out: 0, hold_from: u8::MAX, seen: seen.clone() };
         let movie = Movie::open(&clip.0).unwrap_or_else(|e| panic!("{e}"));
-        let mut d = MovieDecoder::new("video:test", movie, || Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
+        let mut d = MovieDecoder::new("video:test", movie, |_| Ok(Box::new(fake))).unwrap_or_else(|e| panic!("{e}"));
         let err = d.next().err();
         assert!(matches!(&err, Some(Error::Capture(m)) if m.contains("isn't decodable")), "{err:?}");
         let fed = seen.lock().map(|s| s.units.len()).unwrap_or(0);
@@ -925,7 +1282,7 @@ pub(crate) mod tests {
     fn intra_movies_seek_by_position() {
         let clip = raw_clip().write("raw-seek");
         let movie = Movie::open(&clip.0).unwrap_or_else(|e| panic!("{e}"));
-        let mut d = MovieDecoder::new("video:test", movie, || Err(Error::Unsupported("no".into()))).unwrap_or_else(|e| panic!("{e}"));
+        let mut d = MovieDecoder::new("video:test", movie, |_| Err(Error::Unsupported("no".into()))).unwrap_or_else(|e| panic!("{e}"));
         let times = |d: &mut MovieDecoder| (0..6).map_while(|_| d.next().unwrap_or(None)).map(|s| s.pts.as_millis()).collect::<Vec<_>>();
         assert_eq!(times(&mut d), [0, 100, 200, 300]);
         d.seek(Duration::from_millis(250)).unwrap_or_default();
@@ -1081,7 +1438,7 @@ mod h264 {
 
     fn decoder_of(path: &std::path::Path) -> MovieDecoder {
         let movie = Movie::open(path).unwrap_or_else(|e| panic!("{e}"));
-        MovieDecoder::new("video:fixture", movie, super::h264_decoder).unwrap_or_else(|e| panic!("{e}"))
+        MovieDecoder::new("video:fixture", movie, super::decoder_for).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn picture(d: &mut MovieDecoder) -> Option<(u128, Vec<u8>, u32)> {
@@ -1168,5 +1525,84 @@ mod h264 {
             assert_eq!(which(f.pixel(w - 8, h / 2)), Some(want), "at {ms} ms, the top half is now the right half");
             assert!(f.pixel(8, h / 2)[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "at {ms} ms, the left half is gray");
         }
+    }
+}
+
+/// HEVC, VP9 and AV1 through their decoders, on clips ffmpeg made of the raw clip's frames
+/// (fixtures/README.md): eight frames at 10 fps, red, green, blue and white over a gray bottom
+/// half, twice, keyframes at frames 0 and 4.
+#[cfg(all(test, target_os = "linux", any(feature = "hevc", feature = "vp9", feature = "av1")))]
+mod coded {
+    use super::tests::{COLORS, H, W};
+    use super::*;
+    use crate::frame::FrameSpec;
+
+    /// How far a decoded channel may be from the color written (see the H.264 tests).
+    const LOSSY: u8 = 24;
+
+    fn which(px: [u8; 4]) -> Option<usize> {
+        COLORS.iter().position(|c| [c[2], c[1], c[0]].iter().zip(px).all(|(&a, b)| a.abs_diff(b) <= LOSSY))
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
+    }
+
+    /// The next picture's time in ms and the color of its top half.
+    fn picture(d: &mut MovieDecoder) -> Option<(u128, Option<usize>)> {
+        let s = d.next().unwrap_or_else(|e| panic!("{e}"))?;
+        let bgra = d.pixels(&s).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((s.width, s.height), (u32::from(W), u32::from(H)));
+        let at = |x: usize, y: usize| <[u8; 4]>::try_from(&bgra[(y * usize::from(W) + x) * 4..][..4]).unwrap_or_default();
+        let gray = at(8, usize::from(H) - 8);
+        assert!(gray[..3].iter().all(|&c| c.abs_diff(128) <= LOSSY), "the bottom half is gray: {gray:?}");
+        Some((s.pts.as_millis(), which(at(8, 8))))
+    }
+
+    /// Every frame of the clip in order, then a seek into the second group of pictures, then the
+    /// player showing the first frame at time 0.
+    fn plays(name: &str) {
+        let movie = Movie::open(&fixture(name)).unwrap_or_else(|e| panic!("{e}"));
+        let mut d = MovieDecoder::new("video:fixture", movie, decoder_for).unwrap_or_else(|e| panic!("{e}"));
+        let all: Vec<_> = std::iter::from_fn(|| picture(&mut d)).collect();
+        let want: Vec<_> = (0..8).map(|i| (i as u128 * 100, Some(i % 4))).collect();
+        assert_eq!(all, want, "{name}");
+        d.seek(Duration::from_millis(650)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(picture(&mut d), Some((600, Some(2))), "{name}: the frame showing at 650 ms");
+        assert_eq!(picture(&mut d).map(|p| p.0), Some(700));
+        let mut source = open(&fixture(name)).unwrap_or_else(|e| panic!("{e}"));
+        let f = source
+            .frame(FrameSpec { width: u32::from(W), height: u32::from(H), fps: 10 }, super::tests::tick(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(which(f.pixel(8, 8)), Some(0), "{name}: the first frame shown is the first frame");
+    }
+
+    #[cfg(feature = "hevc")]
+    #[test]
+    fn hevc_plays_in_order_with_its_b_frames_and_edit_list() {
+        let movie = Movie::open(&fixture("clip-hevc-64x48.mp4")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(movie.track.codec, Codec::Hevc(_)) && movie.track.reorders);
+        plays("clip-hevc-64x48.mp4");
+    }
+
+    #[cfg(feature = "hevc")]
+    #[test]
+    fn ten_bit_hevc_plays_cut_to_eight_bits() {
+        plays("clip-hevc10-64x48.mp4");
+    }
+
+    #[cfg(feature = "vp9")]
+    #[test]
+    fn vp9_plays_in_order() {
+        assert_eq!(Movie::open(&fixture("clip-vp9-64x48.mp4")).map(|m| m.track.codec).ok(), Some(Codec::Vp9));
+        plays("clip-vp9-64x48.mp4");
+    }
+
+    #[cfg(feature = "av1")]
+    #[test]
+    fn av1_plays_in_order() {
+        let movie = Movie::open(&fixture("clip-av1-64x48.mp4")).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(&movie.track.codec, Codec::Av1(obus) if !obus.is_empty()), "av1C carries the sequence header");
+        plays("clip-av1-64x48.mp4");
     }
 }

@@ -1,5 +1,5 @@
 //! H.264 for `video:` files on Linux: Cisco's OpenH264 decoder (built from source behind the
-//! `openh264` feature), behind the [`H264`] trait the movie decoder feeds, so the movie decoder's
+//! `openh264` feature), behind the [`VideoDecoder`] trait the movie decoder feeds, so the movie decoder's
 //! frame ordering is tested with a fake and this wrapper with a real stream.
 
 use openh264::OpenH264API;
@@ -7,9 +7,9 @@ use openh264::decoder::{Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
 
 use crate::error::{Error, Result};
-use crate::movie::{H264, Yuv};
+use crate::movie::{VideoDecoder, Yuv};
 
-/// OpenH264 as an [`H264`] decoder.
+/// OpenH264 as a [`VideoDecoder`].
 pub(crate) struct OpenH264 {
     decoder: Decoder,
 }
@@ -51,19 +51,23 @@ fn copy_out(yuv: &impl YUVSource) -> Option<Yuv> {
     Some(Yuv { width: w as u32, height: h as u32, data })
 }
 
-impl H264 for OpenH264 {
+impl VideoDecoder for OpenH264 {
     fn reset(&mut self) -> Result<()> {
         self.decoder = new_decoder()?;
         Ok(())
     }
 
-    fn decode(&mut self, annexb: &[u8]) -> Result<Option<Yuv>> {
+    fn decode(&mut self, annexb: &[u8]) -> Result<Vec<Yuv>> {
         let out = self.decoder.decode(annexb).map_err(|e| failed("a frame doesn't decode", e))?;
-        Ok(out.as_ref().and_then(copy_out))
+        Ok(out.as_ref().and_then(copy_out).into_iter().collect())
     }
 
     fn flush(&mut self) -> Result<Vec<Yuv>> {
         let frames = self.decoder.flush_remaining().map_err(|e| failed("flushing", e))?;
         Ok(frames.iter().filter_map(copy_out).collect())
+    }
+
+    fn drops_pictures(&self) -> bool {
+        true
     }
 }

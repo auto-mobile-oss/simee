@@ -32,6 +32,8 @@
 //! VideoToolbox encoder, the iOS feed) copies one in with `sim_coresim::videotoolbox`'s
 //! `PixelBufferPool::fill`, the one copy on that path; this crate doesn't link VideoToolbox.
 
+#[cfg(all(target_os = "linux", feature = "av1"))]
+mod av1;
 #[cfg(all(target_os = "linux", feature = "openh264"))]
 mod avc;
 #[cfg(target_os = "macos")]
@@ -45,6 +47,8 @@ mod error;
 #[cfg(unix)]
 pub mod feed;
 pub mod frame;
+#[cfg(all(target_os = "linux", feature = "hevc"))]
+mod hevc;
 pub mod hotplug;
 pub mod hub;
 pub mod id;
@@ -66,6 +70,8 @@ pub mod tcc;
 mod v4l2;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod video;
+#[cfg(all(target_os = "linux", feature = "vp9"))]
+mod vp9;
 pub mod yuv;
 
 pub use catalog::{CameraKind, Change, Format, HostCamera, host_cameras};

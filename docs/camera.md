@@ -25,7 +25,7 @@ tried again after 0.5 s, doubling to 8 s.
 | Capture from a host camera | `AVCaptureSession` with a BGRA video data output, in the format nearest the request, scaled to each request | V4L2 streaming (4 mmap buffers), YUYV and Motion JPEG to BGRA, NV12 and I420 kept planar ([details](#capture-details)) |
 | Camera permission (`tcc::status`) | `authorizationStatusForMediaType:`, never prompts | none needed (`not-required`) |
 | Synthetic sources (`pattern:`, `qr:`, `text:`, `image:`, `solid:`) | all | all |
-| Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate: Motion JPEG and uncompressed RGB always, H.264 in a build with the `openh264` feature; the same player, upright, looped ([details](#capture-details)) |
+| Video files (`video:`) | `AVAssetReader`, BGRA, upright, looped at the file's own rate ([details](#capture-details)) | MP4/MOV/M4V demuxed in this crate, fragmented or not: Motion JPEG and uncompressed RGB always; H.264, HEVC, VP9 and AV1 in a build with the `openh264`, `hevc`, `vp9` and `av1` features; the same player, upright, looped ([details](#capture-details)) |
 | Another device's screen (`device:`) | AVDs and simulators | AVDs |
 | Hot-plug (`Hub::events`) | `AVCaptureDeviceWasConnected` / `WasDisconnected`, debounced, then a fresh listing diffed against the last | inotify on `/dev` for `video*` nodes, the same way |
 
@@ -52,7 +52,7 @@ cargo test -p simee-camera lists_host_cameras -- --nocapture
 | `text:<text>` | the text in white on dark gray, centered, wrapped at spaces, as large as fits (`\n` breaks lines) |
 | `image:<path>` | a PNG or JPEG still, filling the frame (aspect kept, overflow cropped) |
 | `solid:<color>` | one color: a name (`red`, `gray`, `orange`, …) or hex (`#336699`, `#369`) |
-| `video:<path>` | a movie file's first video track, looped at its own frame rate, upright (the track's rotation applied), filling the frame. macOS: anything AVFoundation decodes (H.264, HEVC, ProRes, Motion JPEG in `.mov`/`.mp4`/`.m4v`). Linux: H.264 (in a build with the `openh264` feature, which the catalog reports `video` as supported by; without it H.264 is refused at open, naming the feature), Motion JPEG and uncompressed RGB in `.mp4`/`.m4v`/`.mov`; another codec is refused at open, naming it. Frames up to 8192 px a side and 36 megapixels, as for `image:`. `Unsupported` on other hosts. |
+| `video:<path>` | a movie file's first video track, looped at its own frame rate, upright (the track's rotation applied), filling the frame. macOS: anything AVFoundation decodes (H.264, HEVC, ProRes, Motion JPEG in `.mov`/`.mp4`/`.m4v`). Linux: H.264 (in a build with the `openh264` feature, which the catalog reports `video` as supported by; without it H.264 is refused at open, naming the feature), HEVC, VP9 and AV1 (with the `hevc`, `vp9` and `av1` features, each refused at open without its feature, naming it), Motion JPEG and uncompressed RGB in `.mp4`/`.m4v`/`.mov`, fragmented or not; another codec is refused at open, naming it. Frames up to 8192 px a side and 36 megapixels, as for `image:`. `Unsupported` on other hosts. |
 | `device:<udid or name>[:x,y,w,h]` | another simee device's live screen, optionally cropped to a region in that device's pixels: an AVD name, or a simulator's UDID, name or `booted` (macOS). [Below](#another-devices-screen). |
 | `feed:<socket>` | a camera feed's socket (absolute path): what emu reads another device's screen from, served by simee. Not for linking by hand: `camera_link` refuses it (link `device:`). |
 
@@ -218,7 +218,8 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
 **Video files (Linux):** `video:<path>` plays through the same looping player as macOS
 (`src/video.rs`: timeline, rate, loop, jumps, retries) with a decoder of this crate's own.
 `src/mp4.rs` reads the first video track of an MP4, M4V or MOV file into one table entry per frame
-(file offset, size, presentation time, keyframe); `src/movie.rs` decodes the frames:
+(file offset, size, presentation time, keyframe), from its sample table and, in a fragmented
+file, its movie fragments; `src/movie.rs` decodes the frames:
 
 - **Codecs:** uncompressed 24-bit RGB (`raw `) and Motion JPEG (`jpeg`) in every build (the JPEG
   decoder is the one webcams use); H.264 (`avc1`, `avc3`) with `--features openh264`, which builds
@@ -228,25 +229,37 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   with, and the catalog (`camera_sources`) lists `video` as not supported on Linux, with a
   description saying what to build and that Motion JPEG and uncompressed movies still play:
   release builds leave the feature off, so a shipped binary doesn't offer `video:` for the
-  files people have (turning it on is a license and size decision). HEVC, VP9, AV1, ProRes and interlaced Motion JPEG are refused at open, naming the codec and
-  what plays: there is no pure-Rust decoder for them to build on, and a system library would make
-  the build depend on the host. Decoding is software: there is no VA-API or other GPU path.
+  files people have (turning it on is a license and size decision). HEVC (`hvc1`, `hev1`; Main
+  and Main 10), VP9 (`vp09`; profiles 0 to 3) and AV1 (`av01`) play with the `hevc`, `vp9` and
+  `av1` features, each a pure-Rust decoder with no C and no system library, forwarded like
+  `openh264` (`cargo build -p simee --features openh264,hevc,vp9,av1`): `rust_h265`, `rusty_vp9`
+  and `re_rav1d` (Rerun's fork of the rav1d port of dav1d, the one with a safe Rust API; built
+  without its assembly, so no `nasm`). Off by default like `openh264`: each adds to the binary,
+  and HEVC carries patent terms of its own. Without its feature a file of that codec is refused
+  at open, naming the feature. Pictures deeper than 8 bits are cut to their top 8, and 4:2:2 and
+  4:4:4 chroma is sampled down to 4:2:0; monochrome AV1 is refused as it is decoded. ProRes, VP8,
+  MPEG-4 Part 2 and interlaced Motion JPEG are refused at open, naming the codec and what plays.
+  Decoding is software: there is no VA-API or other GPU path.
 - **Containers:** MP4, M4V and MOV. WebM, Matroska and AVI files are refused at open by name
   (their first bytes), saying to remux an H.264 one to MP4 or re-encode it.
 - **B-frames:** a stream whose decode order differs from its display order (`ctts` offsets) is
-  played in display order. OpenH264 releases pictures in display order, late; each is stamped
+  played in display order. The decoders release pictures in display order, late; each is stamped
   with the earliest presentation time among the frames fed and not yet shown (so a frame the
-  decoder drops skews the times after it until the next jump or loop). A stream with no
-  B-frames stamps each picture with the frame just fed, whatever the decoder dropped. At the end
-  of the file the decoder is flushed, and the pictures it still holds are the last frames fed:
-  with no B-frames each takes its own frame's time, so the tail of a clip isn't lost.
+  decoder drops skews the times after it until the next jump or loop). With OpenH264, which
+  drops a picture it can't decode and releases each of a stream with no B-frames as it is fed,
+  a stream with no B-frames stamps each picture with the frame just fed, whatever the decoder
+  dropped. The others never drop a picture but may hold one back (HEVC's output process does,
+  by what the stream signals), so they are stamped by the earliest time waiting. At the end of
+  the file the decoder is flushed, and the pictures it still holds are the last frames fed:
+  each takes its own frame's time, so the tail of a clip isn't lost.
 - **Jumps and loops:** the player asks the decoder to start over at a time. H.264 restarts at the
   keyframe at or before the frame due and decodes forward without copying the frames before it.
   When the frame due is within one tick's decode budget of that keyframe (`DECODES_PER_TICK`,
   120 frames) the first frame handed out is the one showing at that time; further away the first
   frame is the keyframe's and the player decodes the rest over its next ticks (its catch-up,
   120 frames a tick, with no second jump before it gets there), so a jump into a long group of
-  pictures never stalls one capture tick. Motion JPEG and raw frames are read by position.
+  pictures never stalls one capture tick. Motion JPEG and raw frames are read by position. HEVC, VP9 and AV1
+  restart the same way as H.264.
 - **Color:** I420 is converted as BT.709 for pictures at least 1280 wide or 720 high and BT.601
   below, limited range: the stream's own color signaling isn't read.
 - **Rotation and mirror:** the track's matrix (`tkhd`), as its nearest quarter turn and whether it
@@ -268,17 +281,32 @@ and a BGRA track output (`crates/sim-camera/src/avf.rs`; the timeline is `src/vi
   where playback is, five failures in a row ending the capture. A stream whose decoder releases
   no picture in 300 frames in a row (parameter sets it can't read, say) fails at once instead of
   being fed the whole file.
-- **Not read:** fragmented files (a `mvex` in the header: refused, saying to remux, even when
-  the header holds some frames), a second video track, audio. A track
+- **Fragmented files:** a header with `mvex` (a live recording's, a stream's, ffmpeg's
+  `-movflags frag_keyframe+empty_moov`) plays its frames from every movie fragment after the
+  header (`moof`), following the frames the header's own table holds: each track fragment of the
+  video track (`traf`, by track ID), its runs (`trun`) with their data offsets, durations, sizes,
+  keyframe flags and composition offsets, what a run leaves out taken from the fragment header
+  (`tfhd`) or the track's defaults (`trex`), a fragment's decoding time from its `tfdt` or else
+  running on from the frames before it. A fragment cut short by the end of the file (a recording
+  still being written) is left out with any after it: the frames before it play. Fragment
+  headers together are capped at 256 MiB, and the frame cap below counts every fragment's.
+  The random-access index (`mfra`) and segment index (`sidx`) aren't needed and aren't read.
+- **Not read:** a second video track, audio. A track
   whose boxes don't parse is skipped for the next video track; a time table longer than the
   frame table is cut to it. A file is refused if a frame lies past its end (a truncated
   download), has more than 2 million frames, or a `moov` over 256 MiB. Every table count is
-  checked against its box before anything is allocated.
+  checked against its box before anything is allocated, and times, offsets and edit lists use
+  checked arithmetic: a value that would overflow refuses the file. Tests open mutated files
+  (flipped bytes, 32- and 64-bit fields set to extremes, cut short), fragmented or not, and
+  every test clip, and read what opens, without a panic.
 - Test clips (`crates/sim-camera/fixtures/`, their generation commands in its README):
   `clip-64x48.mp4` is OpenH264's own encoding of eight frames (`cargo test -p simee-camera
   --features openh264 write_the_h264_fixture -- --ignored` writes it again), and
   `clip-x264-64x48.mp4` the same frames from ffmpeg's libx264 with B-frames, so the decoder is
-  also checked against a stream it didn't encode.
+  also checked against a stream it didn't encode. The same frames as HEVC (8-bit with B-frames
+  and an edit list, and 10-bit), VP9 and AV1, each 1 to 4 KB, play through their decoders
+  (`cargo test -p simee-camera --features hevc,vp9,av1`), and two fragmented files (Motion JPEG
+  in MOV, which every build plays, and H.264 with B-frames in MP4) are read whole.
 
 **Hot-plug:** `Hub::events()` gives `Added` and `Removed` events.
 
@@ -575,10 +603,11 @@ and the relink to `qr:hello`.
 
 Left of #335, each in an issue of its own:
 
-- `video:` on Linux plays only H.264 (with `--features openh264`), Motion JPEG and uncompressed
-  movies in MP4, M4V and MOV, decoded in software; other codecs, fragmented files, WebM,
-  Matroska and AVI, and edit lists that splice or change the rate are refused by name
-  ([above](#capture-details), #682). macOS doesn't apply a mirrored track's flip. A `video:` link hasn't been run on a device yet (a guest's
+- `video:` on Linux plays H.264, HEVC, VP9 and AV1 only in a build with their features (release
+  builds leave them off), Motion JPEG and uncompressed movies always, in MP4, M4V and MOV,
+  fragmented or not, decoded in software; other codecs (ProRes, VP8), WebM, Matroska and AVI,
+  and edit lists that splice or change the rate are refused by name ([above](#capture-details),
+  #682). macOS doesn't apply a mirrored track's flip. A `video:` link hasn't been run on a device yet (a guest's
   camera app showing the file, Android and iOS). Linux decode cost isn't measured under the
   quiet-host protocol (docs/benchmarks.md "Not yet measured").
 - A live capture from a macOS camera has no automated test: it needs the camera permission, which

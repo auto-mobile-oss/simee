@@ -126,6 +126,14 @@ vmm-sys-util = { version = "0.15", default-features = false }
 # safe crate lacks (a runtime bitrate change).
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
 openh264-sys2 = { version = "0.9", default-features = false }
+# Pure-Rust decoders for `video:` files on Linux (sim-camera's `hevc`, `vp9` and `av1` features;
+# docs/camera.md "Video files (Linux)"), opt-in like `openh264`. No C and no build script:
+# rust_h265 (HEVC Main and Main 10), rusty_vp9 (profiles 0-3), and re_rav1d, Rerun's fork of the
+# rav1d port of dav1d with a safe Rust API (upstream rav1d has only the C one), its assembly left
+# out so no `nasm` is needed.
+rust_h265 = { version = "0.4", default-features = false }
+rusty_vp9 = { version = "0.3", default-features = false }
+re_rav1d = { version = "0.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 # WebRTC for the WHIP publisher (sim-rtc): sans-IO, no async runtime (webrtc-rs needs tokio). No
 # crypto backend here: sim-rtc picks CryptoKit on Apple targets and opts into RustCrypto on Linux
 # (whose certificate generation builds aws-lc's C, which would break cross-target clippy).

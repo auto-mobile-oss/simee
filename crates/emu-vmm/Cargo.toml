@@ -19,6 +19,10 @@ doctest = false
 # H.264 `video:` files on Linux (`simee-camera`'s `openh264`: OpenH264 built from its C++ source).
 # Off by default; macOS decodes with AVFoundation.
 openh264 = ["sim-camera/openh264"]
+# HEVC, VP9 and AV1 `video:` files on Linux (`simee-camera`'s pure-Rust decoders). Off by default.
+hevc = ["sim-camera/hevc"]
+vp9 = ["sim-camera/vp9"]
+av1 = ["sim-camera/av1"]
 
 [dependencies]
 anyhow.workspace = true
