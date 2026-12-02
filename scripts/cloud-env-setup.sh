@@ -35,8 +35,8 @@ SHFMT_V=3.14.1
 TYPOS_V=1.52.2
 ACTIONLINT_V=1.7.12
 # SHA-256 of the release tarballs (amd64 is ci.yml's `Install actionlint` value).
-ACTIONLINT_SHA_amd64=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-ACTIONLINT_SHA_arm64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
+ACTIONLINT_SHA_AMD64=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+ACTIONLINT_SHA_ARM64=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
 
 step "system packages"
 PKGS=(
@@ -112,10 +112,14 @@ install_shfmt() {
   $SUDO install -m 0755 /tmp/shfmt "$BIN/shfmt"
 }
 install_actionlint() {
-  local sha="ACTIONLINT_SHA_$GO_ARCH" tgz=/tmp/actionlint.tar.gz
-  [ -n "${!sha:-}" ] || return 1
+  local sha tgz=/tmp/actionlint.tar.gz
+  case "$GO_ARCH" in
+    amd64) sha=$ACTIONLINT_SHA_AMD64 ;;
+    arm64) sha=$ACTIONLINT_SHA_ARM64 ;;
+    *) return 1 ;;
+  esac
   curl -fsSL --retry 3 -o "$tgz" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_V/actionlint_${ACTIONLINT_V}_linux_$GO_ARCH.tar.gz" || return 1
-  echo "${!sha}  $tgz" | sha256sum -c - >/dev/null || return 1
+  echo "$sha  $tgz" | sha256sum -c - >/dev/null || return 1
   tar -xzf "$tgz" -C /tmp actionlint || return 1
   $SUDO install -m 0755 /tmp/actionlint "$BIN/actionlint"
 }
