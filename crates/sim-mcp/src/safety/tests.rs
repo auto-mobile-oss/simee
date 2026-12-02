@@ -423,6 +423,77 @@ fn a_cleanup_run_respects_a_clients_device_limit() {
     assert!(matches!(open.check(&TwoSets, "agent", "tooling_cleanup", &bulk), Verdict::Confirm(..)));
 }
 
+/// `reclaim` (#1495): the plan reads, a run is confirmed with what its rule is and runs with the
+/// person's yes; a client limited to some devices or read-only can't run one.
+#[test]
+fn a_reclaim_plan_reads_and_running_it_is_confirmed() {
+    let open = Safety::default();
+    for args in [json!({"unused_days": 14}), json!({"broken": true, "dry_run": true, "confirm": true})] {
+        assert!(matches!(open.check(&TwoSets, "agent", "reclaim", &args), Verdict::Go(_)), "a plan isn't asked about: {args}");
+    }
+    let run = json!({"unused_days": 14, "kinds": ["device"], "dry_run": false, "plan_token": "0123456789abcdef", "confirm": false});
+    let Verdict::Confirm(c, prepared) = open.check(&TwoSets, "agent", "reclaim", &run) else { panic!("a run must be confirmed") };
+    assert!(
+        c.message.contains("0123456789abcdef") && c.message.contains("unused_days: 14") && c.message.contains("devices"),
+        "{}",
+        c.message
+    );
+    assert_eq!(prepared.args(&run)["confirm"], json!(true), "the method sees the person's yes, not the client's");
+    let limited = Safety::new(Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy"), None);
+    match limited.check(&TwoSets, "agent", "reclaim", &run) {
+        Verdict::Refuse(why) => assert!(why.contains("reclaim"), "{why}"),
+        _ => panic!("a reclaim run must be refused for a limited client"),
+    }
+    assert!(matches!(limited.check(&TwoSets, "agent", "reclaim", &json!({"broken": true})), Verdict::Go(_)), "a plan only reads");
+    let read_only = Safety::new(Policy::parse(r#"{"default": {"read_only": true}}"#).expect("policy"), None);
+    assert!(matches!(read_only.check(&TwoSets, "agent", "reclaim", &json!({"orphaned": true})), Verdict::Go(_)));
+    assert!(matches!(read_only.check(&TwoSets, "agent", "reclaim", &run), Verdict::Refuse(_)));
+    assert!(matches!(read_only.check(&TwoSets, "agent", "storage", &json!({})), Verdict::Go(_)));
+}
+
+/// A backend whose reclaim plan selects seven items.
+struct Plan7;
+
+impl Backend for Plan7 {
+    fn call(&self, method: &str, params: &Value) -> Result<Value, String> {
+        assert!(method != "reclaim" || params["dry_run"] == true, "a confirmation only reads the plan: {params}");
+        assert!(params.get("confirm").is_none() && params.get("plan_token").is_none(), "{params}");
+        let selected: Vec<Value> = (1..=7)
+            .map(|n| json!({"id": format!("lane-{n}"), "name": format!("lane-{n}"), "kind": "device", "bytes": 1_000_000_000u64}))
+            .collect();
+        Ok(json!({"selected": selected, "count": 7, "reclaimable_bytes": 7_000_000_000u64, "plan_token": "0123456789abcdef"}))
+    }
+}
+
+fn stale_token() -> Value {
+    json!({"unused_days": 14, "dry_run": false, "plan_token": "ffffffffffffffff"})
+}
+
+#[test]
+fn a_reclaim_confirmation_names_what_goes() {
+    let open = Safety::default();
+    let run = json!({"unused_days": 14, "dry_run": false, "plan_token": "0123456789abcdef"});
+    let Verdict::Confirm(c, _) = open.check(&Plan7, "agent", "reclaim", &run) else { panic!("a run must be confirmed") };
+    for part in ["delete 7 items (7.0 GB)", "`lane-1` (device, 1.0 GB)", "`lane-5`", "and 2 more", "token `0123456789abcdef`"] {
+        assert!(c.message.contains(part), "{part}: {}", c.message);
+    }
+    assert!(!c.message.contains("lane-6"), "{}", c.message);
+    // Named items run without a token: the sentence says so, never "token `?`".
+    let named = json!({"items": ["lane-1"], "dry_run": false});
+    let Verdict::Confirm(c, prepared) = open.check(&Plan7, "agent", "reclaim", &named) else { panic!("a run must be confirmed") };
+    assert!(!c.message.contains('?') && c.message.contains("no reviewed plan token"), "{}", c.message);
+    // It runs pinned to the plan the person was shown: a selection that changed since replans.
+    assert_eq!(prepared.args(&named)["plan_token"], json!("0123456789abcdef"), "the run is pinned to the confirmed plan");
+    let Verdict::Confirm(_, prepared) = open.check(&Plan7, "agent", "reclaim", &stale_token()) else { panic!("a run must be confirmed") };
+    assert_eq!(prepared.args(&stale_token())["plan_token"], json!("ffffffffffffffff"), "a token the client sent is never replaced");
+    // A token the selection no longer hashes to: the person is told the run deletes nothing.
+    let stale = json!({"unused_days": 14, "dry_run": false, "plan_token": "ffffffffffffffff"});
+    let Verdict::Confirm(c, _) = open.check(&Plan7, "agent", "reclaim", &stale) else { panic!("a run must be confirmed") };
+    assert!(c.message.contains("has changed since that plan"), "{}", c.message);
+    // A plan that can't be read is said so.
+    assert!(reclaim_what(&run, Some(Err("no inventory".into()))).contains("couldn't be read now: no inventory"));
+}
+
 /// An iOS cleanup names no device, so a client limited to some devices can't run one; an open
 /// client is told what goes (runtimes and caches), not the SDK's text.
 #[test]
