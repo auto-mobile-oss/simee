@@ -163,7 +163,7 @@ fn mark_cadence(all: &[f64], vsync_ms: f64, require_mixed: bool, min_run_ms: f64
         i = last + 1;
     }
     // A cadence's first and last intervals, which no full period vouches for, and a frame the
-    // cadence itself may hold (a 3 in 2:3), follow their steady neighbour; a value the clip
+    // cadence itself may hold (a 3 in 2:3), follow their steady neighbor; a value the clip
     // never had (a 3 in 30 fps) does not.
     let ok = |k: usize, mask: u8| m[k] != 0 && mask & bit(m[k]) != 0;
     for k in 1..n {
