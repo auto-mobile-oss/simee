@@ -21,7 +21,10 @@ drops QEMU's soft TLB and jump cache, because TCG has no PCID. All numbers are f
 - **Upstream has nothing.** QEMU 11.1.3 and master (2026-11-26) list PCID and INVPCID as unsupported by TCG
   (section 5).
 - **Recommendation: stop.** Do not ship a patched QEMU through `EMU_QEMU` for this. Keep the patch as a record;
-  an upstream RFC is optional and low value for simee (section 7).
+  an upstream RFC is optional and low value for simee (section 7). **Superseded** by
+  [#1654](https://github.com/kaeawc/simee/issues/1654): the patch is built by `scripts/qemu-build.sh` and used
+  through `EMU_QEMU`, as an opt-in; [tcg-jump-cache.md](tcg-jump-cache.md) has what it measured and a flaw this
+  note's prototype had.
 
 The profile's rank 2 attribution also needs two corrections (section 3): finding the next block is 32 to 36% of
 vCPU time in a loop that makes no context switches at all, and "TLB partial flushes" counts MMU-index tables, not
@@ -135,7 +138,7 @@ measured idle gain is larger than this ceiling (below), so real processes' switc
 
 ## 6. The prototype
 
-[patches/tcg-pcid.patch](patches/tcg-pcid.patch), against the 11.1.3 tarball (`patch -p1`, 9 files):
+[0001-tcg-pcid.patch](../../scripts/qemu/patches/0001-tcg-pcid.patch) (this section describes version 2; the patch has since gained table resizing, see [tcg-jump-cache.md](tcg-jump-cache.md)), against the 11.1.3 tarball (`patch -p1`, 9 files):
 
 - `target/i386`: `cpu_x86_update_cr3` reads CR4.PCIDE and CR3 bit 63 and calls the new `tlb_switch_pcid(cpu, pcid,
   flush)`; a CR4.PCIDE change flushes everything and makes the current PCID 0; `helper_write_crN` no longer treats bit 63 as a
@@ -232,7 +235,7 @@ that of the guest alone, 0.3 to 0.6 at the start of a cycle.
 
 ```bash
 # QEMU: the release tarball, the profile's configure flags; the patched one adds the patch
-patch -p1 < docs/research/patches/tcg-pcid.patch
+scripts/qemu-build.sh                 # the pinned tarball plus scripts/qemu/patches/
 # emu in software mode, QEMU through EMU_QEMU (a wrapper may add -monitor unix:...,server,nowait)
 gcc -O2 -static -o pingpong docs/research/tcg-pingpong.c -lpthread
 gcc -O2 -static -o mmstress docs/research/tcg-mmstress.c
