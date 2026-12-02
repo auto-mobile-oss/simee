@@ -1926,15 +1926,20 @@ simee perf check Pixel_9 --budget perf-budget.toml --baseline main --app com.exa
 The desktop's Performance pane (the right sidebar's last tab, `desktop/src/perf_pane.rs`) holds
 the device on screen to a budget: the settings file's `perf_budget` (a `.toml` or `.json` path),
 else `frames.fps p50 >= 55 error`, `frames.long per_min <= 3 warning` and `cpu.pct mean <= 80
-warning`. It charts the last 5 minutes of each metric the budget names (`perf_series`, raw at 1 s)
-and shows one pass/fail line from `perf_check` over the last 60 s. The pane asks with
+warning`. It charts each metric the budget names over the range its header picks: 1 m, 15 m (the
+default), 1 h or 24 h (`perf_series`: raw at 1 s up to 15 m, then `step_s` 10 and 60, the 10 s and
+1 min tiers), and shows one pass/fail line from `perf_check` over the last 60 s. The pane asks with
 `fail_on: "never"` and judges the answer as `fail_on: error` would, so leaving it open on a failing
 device writes no `budget_breach` record a second; an explicit check (`simee perf check`, MCP) still
-records one, and its record is a tick on the chart of each metric it breached. The breach markers
-are `sim_core::perf::live`'s `Head::breaches` (#670): the rules slid along the charts in 1 s steps
-of a 60 s window, the same verdicts as `perf_check`. Only absolute rules are judged live; a
+records one, and its record is a tick on the chart of each metric it breached. Every record
+`perf_series` returns for the range (any kind: a trace, a heap dump, a hang, an audit, a budget
+breach) is a marker at its span `[t0, t1]` in a lane under the charts, and clicking one opens it
+with `perf_record_open {id}`. The breach bands are `sim_core::perf::live`'s `Head::breaches`
+(#670): the rules slid along raw 1 s samples in 1 s steps of a 60 s window, the same verdicts as
+`perf_check`; past 15 m the pane reads the raw last 15 minutes in a second `perf_series` call
+beside the chart's points, so the bands cover those 15 minutes. Only absolute rules are judged live; a
 baseline rule is `not_evaluated`. The pane checks at most once a second, only while it is on
-screen, on a worker thread of its own. Headless scenes: `perf-breach`, `perf-pass`.
+screen, on a worker thread of its own. Headless scenes: `perf-breach`, `perf-pass`, `perf-records`.
 
 ## The 3D view's scene (`scene_get`, `scene_set`, `scene_describe`, `scene_render`, `scene_tap`)
 
