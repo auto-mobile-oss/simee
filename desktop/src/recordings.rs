@@ -898,10 +898,21 @@ mod tests {
         rt.state.debug.load_host();
         pump(&mut rt.state);
         assert_eq!(rt.state.debug.recordings.rows.len(), 6, "an answer is applied with no device aimed");
+        // The window opened Recordings as a page in the stage's place (#1372): with it still open,
+        // another pane leaves the page reading.
+        assert_eq!(rt.state.debug.page, Some(PaneId::Recordings), "the scene's page");
         rt.state.debug.set_pane(Some(PaneId::Logs));
-        let before = CALLS.lock().expect("calls").len();
+        let count = || CALLS.lock().expect("calls").len();
+        let before = count();
         rt.state.debug.load_host();
-        assert_eq!(CALLS.lock().expect("calls").len(), before, "another pane reads no recordings");
+        pump(&mut rt.state);
+        assert_eq!(count(), before + 1, "the open page reads once");
+        // Count only after the worker drains: a call still queued would pass by timing alone.
+        rt.state.debug.set_page(None);
+        let before = count();
+        rt.state.debug.load_host();
+        pump(&mut rt.state);
+        assert_eq!(count(), before, "another pane, and no page, reads no recordings");
     }
 
     #[test]
