@@ -12,7 +12,9 @@
 //!   who the client is but can't act as it (`ImpersonateNamedPipeClient` yields a token that
 //!   can't open objects). Without the flags `CreateFile` allows full impersonation.
 //! - [`dacl`]: a pipe's discretionary access list, from its handle with `GetSecurityInfo`: what
-//!   the kernel checks the next caller against.
+//!   the kernel checks the next caller against. [`path_dacl`] reads a file's or a directory's.
+//! - [`create_dir_with_sddl`]: a directory made with its own access list from the start, what a
+//!   unix `mkdir` with mode 0700 becomes (`sim_core::hostfs::PRIVATE_DIR_SDDL`).
 //!
 //! - [`ctrl_break`]: Ctrl+Break to a child started with `CREATE_NEW_PROCESS_GROUP`, the clean stop
 //!   before it advertises a console.
@@ -25,20 +27,24 @@
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
-use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1,
+    SE_FILE_OBJECT, SE_KERNEL_OBJECT,
+};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION, GetAce, GetAclInformation,
-    GetSecurityDescriptorControl, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
+    GetSecurityDescriptorControl, GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    CreateDirectoryW, CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -231,7 +237,7 @@ pub fn connect(path: &str, wait: Duration) -> io::Result<OwnedHandle> {
     }
 }
 
-/// One entry of a pipe's access list.
+/// One entry of an access list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// The SID the entry names.
@@ -244,7 +250,7 @@ pub struct Entry {
     pub inherited: bool,
 }
 
-/// A pipe's discretionary access list.
+/// A pipe's, a file's or a directory's discretionary access list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dacl {
     /// `SE_DACL_PROTECTED`: nothing is inherited into the list.
@@ -272,13 +278,47 @@ pub fn dacl(handle: BorrowedHandle<'_>) -> io::Result<Dacl> {
             &mut descriptor,
         )
     };
+    // SAFETY: on success `GetSecurityInfo` returned that descriptor and the list in it.
+    unsafe { read_dacl(status, acl, descriptor) }
+}
+
+/// The access list of the file or directory at `path`, read by name (`GetNamedSecurityInfoW`), so
+/// a directory needs no handle of its own. What a check of [`create_dir_with_sddl`] reads back.
+pub fn path_dacl(path: &Path) -> io::Result<Dacl> {
+    let name = wide_path(path);
+    let mut acl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `name` is NUL-terminated and outlives the call; the out pointers are valid; on
+    // success `descriptor` is a LocalAlloc'd block that owns the memory `acl` points into.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    // SAFETY: on success `GetNamedSecurityInfoW` returned that descriptor and the list in it.
+    unsafe { read_dacl(status, acl, descriptor) }
+}
+
+/// The [`Dacl`] in `descriptor`, which it then frees; `status` is the call's that filled both.
+///
+/// # Safety
+/// When `status` is `ERROR_SUCCESS`, `descriptor` is a LocalAlloc'd security descriptor nothing
+/// else frees and `acl` is null or points to the list inside it.
+unsafe fn read_dacl(status: u32, acl: *mut ACL, descriptor: PSECURITY_DESCRIPTOR) -> io::Result<Dacl> {
     if status != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(status as i32));
     }
     let read = || -> io::Result<Dacl> {
         let mut control = 0u16;
         let mut revision = 0u32;
-        // SAFETY: `descriptor` is the valid descriptor `GetSecurityInfo` returned.
+        // SAFETY: `descriptor` is the valid descriptor the caller's call returned.
         if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
             return Err(last_error());
         }
@@ -314,9 +354,39 @@ pub fn dacl(handle: BorrowedHandle<'_>) -> io::Result<Dacl> {
         Ok(Dacl { protected, entries: Some(entries) })
     };
     let result = read();
-    // SAFETY: `descriptor` came from `GetSecurityInfo`, to be freed with `LocalFree`; nothing uses it after.
+    // SAFETY: `descriptor` came from the caller's call, to be freed with `LocalFree`; nothing uses it after.
     unsafe { LocalFree(descriptor) };
     result
+}
+
+/// Makes the directory `path` (not its parents) with the security descriptor `sddl` from the
+/// start, so there is no moment when it has the access list it would inherit from its parent.
+/// What a unix `mkdir` with mode 0700 is on Windows: give it `sim_core::hostfs::PRIVATE_DIR_SDDL`.
+/// An existing `path` is an `AlreadyExists` error and is left as it is, as `std::fs::create_dir`.
+pub fn create_dir_with_sddl(path: &Path, sddl: &str) -> io::Result<()> {
+    let text = wide(sddl);
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: `text` is NUL-terminated and outlives the call; `descriptor` receives a LocalAlloc'd
+    // block on success; the size out pointer may be null.
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut descriptor, null_mut()) } == 0 {
+        return Err(last_error());
+    }
+    let attributes =
+        SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
+    let name = wide_path(path);
+    // SAFETY: `name` is NUL-terminated; `attributes` and the descriptor it points to are valid for the call.
+    let made = unsafe { CreateDirectoryW(name.as_ptr(), &attributes) };
+    let result = if made == 0 { Err(last_error()) } else { Ok(()) };
+    // SAFETY: the descriptor came from `ConvertStringSecurityDescriptorToSecurityDescriptorW`, to be
+    // freed with `LocalFree`; nothing uses it after.
+    unsafe { LocalFree(descriptor) };
+    result
+}
+
+/// `path` as a NUL-terminated wide string.
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt as _;
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 /// Sends Ctrl+Break to the console process group whose id is `group`: a child this process
@@ -605,6 +675,63 @@ mod tests {
     fn a_job_spawn_that_fails_leaves_nothing() {
         let error = Job::spawn(&mut std::process::Command::new("simee-winpipe-no-such-program")).expect_err("no program");
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    /// `sim_core::hostfs::PRIVATE_DIR_SDDL`, spelled out: this crate doesn't link sim-core.
+    const PRIVATE: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
+    /// SYSTEM, the Administrators group and Owner Rights: the trustees `PRIVATE` names.
+    const TRUSTEES: [&str; 3] = ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"];
+    /// `FILE_ALL_ACCESS`, what `FA` grants.
+    const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("simee-winpipe-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_dir_made_with_a_descriptor_has_only_its_entries_and_what_is_made_in_it_inherits_them() {
+        let dir = scratch("private");
+        create_dir_with_sddl(&dir, PRIVATE).expect("made");
+        let made = path_dacl(&dir).expect("dir dacl");
+        assert!(made.protected, "nothing inherited from the temp dir: {made:?}");
+        let entries = made.entries.expect("a list");
+        let sids: Vec<&str> = entries.iter().map(|e| e.sid.as_str()).collect();
+        assert_eq!(sids, TRUSTEES, "{entries:?}");
+        assert!(entries.iter().all(|e| e.allow && !e.inherited && e.mask == FILE_ALL_ACCESS), "{entries:?}");
+
+        // A file and a folder made inside by std (no descriptor of their own) get the same three.
+        std::fs::write(dir.join("console.log"), "x").expect("file");
+        std::fs::create_dir(dir.join("disks")).expect("subdir");
+        for child in [dir.join("console.log"), dir.join("disks")] {
+            let inherited = path_dacl(&child).expect("child dacl").entries.expect("a list");
+            let mut sids: Vec<&str> = inherited.iter().map(|e| e.sid.as_str()).collect();
+            sids.sort_unstable();
+            let mut want = TRUSTEES.to_vec();
+            want.sort_unstable();
+            assert_eq!(sids, want, "{}: {inherited:?}", child.display());
+            assert!(inherited.iter().all(|e| e.allow && e.inherited), "{}: {inherited:?}", child.display());
+        }
+        std::fs::remove_dir_all(&dir).expect("its owner can remove it");
+    }
+
+    #[test]
+    fn an_existing_dir_is_already_there_and_left_as_it_is() {
+        let dir = scratch("existing");
+        std::fs::create_dir(&dir).expect("plain");
+        let before = path_dacl(&dir).expect("before");
+        let error = create_dir_with_sddl(&dir, PRIVATE).expect_err("already there");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+        assert_eq!(path_dacl(&dir).expect("after"), before, "untouched");
+        std::fs::remove_dir(&dir).expect("remove");
+    }
+
+    #[test]
+    fn a_descriptor_that_is_not_sddl_makes_nothing() {
+        let dir = scratch("bad-sddl");
+        assert!(create_dir_with_sddl(&dir, "not sddl").is_err());
+        assert!(!dir.exists());
     }
 
     #[test]

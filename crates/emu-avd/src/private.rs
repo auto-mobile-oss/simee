@@ -4,14 +4,17 @@
 //! in it that hold screen content or logs (0600). Every program that makes the directory or such
 //! a file (emu, its launcher, the API's thumbnail) goes through here, so the mode is decided once.
 //!
-//! On Windows modes don't exist (`sim_core::hostfs`): a directory under the user's profile is
-//! private by its access list, and these only create.
+//! On Windows modes don't exist (`sim_core::hostfs`): [`private_dir`] makes the directory with
+//! its own access list instead (`sim_core::hostfs::PRIVATE_DIR_SDDL`), which the files made in
+//! it inherit, and [`private_file`] only creates.
 
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use sim_core::hostfs::{DirBuilderExt as _, OpenOptionsExt as _};
+#[cfg(not(windows))]
+use sim_core::hostfs::DirBuilderExt as _;
+use sim_core::hostfs::OpenOptionsExt as _;
 
 /// The mode simee's private directories get.
 pub const DIR_MODE: u32 = 0o700;
@@ -40,7 +43,23 @@ pub fn owned(owner: u32, me: u32) -> bool {
 /// another user owns is refused ([`owned`]) with `PermissionDenied`. A link there is followed: its
 /// target must be the user's own directory too, and it is never chmodded (the user put it there,
 /// pointing at a directory they chose).
+///
+/// On Windows the directory is made with `sim_core::hostfs::PRIVATE_DIR_SDDL`'s access list (the
+/// parents it needs with their inherited one); one that was already there is left as it is.
 pub fn private_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if !dir.is_dir() {
+        if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        // Made by another process in between: there now, which `create_dir_all` allows too.
+        if let Err(e) = sim_winpipe::create_dir_with_sddl(dir, sim_core::hostfs::PRIVATE_DIR_SDDL)
+            && !(e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir())
+        {
+            return Err(e);
+        }
+    }
+    #[cfg(not(windows))]
     std::fs::DirBuilder::new().recursive(true).mode(DIR_MODE).create(dir)?;
     #[cfg(unix)]
     {
@@ -138,6 +157,27 @@ mod tests {
         let e = private_state_dir(&avd).expect_err("refused");
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
         assert!(e.to_string().contains("simee"), "names the path: {e}");
+        let _ = std::fs::remove_dir_all(avd);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_state_dir_is_made_with_a_private_access_list_on_windows() {
+        let avd = std::env::temp_dir().join(format!("emu-avd-private-acl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&avd);
+        std::fs::create_dir_all(&avd).expect("avd");
+        let dir = private_state_dir(&avd).expect("made");
+        let dacl = sim_winpipe::path_dacl(&dir).expect("dacl");
+        assert!(dacl.protected, "nothing inherited from the AVD directory: {dacl:?}");
+        let sids: Vec<String> = dacl.entries.expect("a list").into_iter().map(|e| e.sid).collect();
+        assert_eq!(sids, ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"], "SYSTEM, Administrators, its owner");
+        // Again with the directory there: fine, and still the same list.
+        private_state_dir(&avd).expect("again");
+        assert!(sim_winpipe::path_dacl(&dir).expect("dacl").protected);
+        // Parents that are missing are made too, as on unix.
+        let deep = avd.join("a").join("b");
+        private_dir(&deep).expect("with parents");
+        assert!(sim_winpipe::path_dacl(&deep).expect("dacl").protected);
         let _ = std::fs::remove_dir_all(avd);
     }
 
