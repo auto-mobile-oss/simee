@@ -48,6 +48,9 @@ pub struct GpuSpec {
     /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients
     /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back.
     pub metal_present: bool,
+    /// The guest composer's vsync rate (`hw.lcd.vsync`): a Vulkan-only renderer's post notices
+    /// expect a post once per frame of it.
+    pub vsync_hz: u32,
 }
 
 #[cfg(target_os = "macos")]
@@ -58,10 +61,8 @@ static RENDERER: std::sync::OnceLock<Arc<emu_gfxstream::Renderer>> = std::sync::
 static TICKER: std::sync::OnceLock<Arc<crate::display::PostTicker>> = std::sync::OnceLock::new();
 
 /// Post notices of a Vulkan-only renderer ([`crate::display::PostTicker`]): one per post while
-/// the renderer signals fences, and for 50 ms (three frames) after; at most one per display frame
-/// (60 Hz) while the last post can't be read.
-#[cfg(target_os = "macos")]
-const POST_NOTICE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+/// the renderer signals fences, and for 50 ms (three frames) after; at most one per guest frame
+/// (`GpuSpec::vsync_hz`) while the last post can't be read.
 #[cfg(target_os = "macos")]
 const POST_NOTICE_TAIL: std::time::Duration = std::time::Duration::from_millis(50);
 /// How often the ticker asks the renderer for a new post while fences come: a notice follows its
@@ -140,6 +141,7 @@ pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> 
         pipe_gles: false,
         image_features: Vec::new(),
         metal_present: false,
+        vsync_hz: 60,
     };
     renderer(&spec)?;
     Ok(t.elapsed())
@@ -269,7 +271,8 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let ticker = vulkan_only.then(|| {
         let (w, h) = (spec.width, spec.height);
         let probe = Some((probe, POST_PROBE_INTERVAL));
-        crate::display::PostTicker::start_probed(spec.display.clone(), w, h, POST_NOTICE_INTERVAL, POST_NOTICE_TAIL, probe)
+        let frame = std::time::Duration::from_secs_f64(1.0 / f64::from(spec.vsync_hz.max(1)));
+        crate::display::PostTicker::start_probed(spec.display.clone(), w, h, frame, POST_NOTICE_TAIL, probe)
     });
     let fences = virtio::gpu::fence_handler();
     if let Some(t) = &ticker {
@@ -1111,6 +1114,7 @@ mod tests {
             pipe_gles: false,
             image_features: Vec::new(),
             metal_present: false,
+            vsync_hz: 60,
         }
     }
 
