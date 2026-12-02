@@ -65,6 +65,8 @@ struct Job {
     /// Which frames of each display to stage and keep, and whether the live face shows its
     /// display's kept frame (a blank frame mid-posture-change, #896): `super::Hinge::hold`.
     hold: Hold<Display>,
+    /// Whether the mesh is the low level of detail: the shader's costly effects stay off with it.
+    low: bool,
 }
 
 /// The second body of a pair: it stands beside the first ([`body::beside`]) and shows its own
@@ -194,7 +196,8 @@ impl Job {
     fn from_state(s: &State) -> Option<Job> {
         let body = crate::look::styled(s, super::active(s)?);
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
-        let mesh = sim_core::body::cached_mesh_at(&body, super::detail(s, &body));
+        let detail = super::detail(s, &body);
+        let mesh = sim_core::body::cached_mesh_at(&body, detail);
         let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
@@ -212,6 +215,7 @@ impl Job {
             back,
             mate: super::mate(s),
             hold: s.hinge.hold.clone(),
+            low: detail == Detail::Low,
         })
     }
 
@@ -248,6 +252,7 @@ impl Job {
             back,
             mate: None,
             hold: Hold::default(),
+            low: detail == Detail::Low,
         })
     }
 
@@ -450,6 +455,7 @@ pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32;
         turn: Turn::default(),
         mate,
         hold: Hold::default(),
+        low: false,
     }
     .bleed()
 }
@@ -853,7 +859,7 @@ impl Gpu {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: STRIDE as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32],
                 })],
             },
             // Lit from both sides, so no face can vanish to a winding slip.
@@ -1047,23 +1053,33 @@ impl Gpu {
         let (bw, bh) = (bd.width().max(1) as f32, bd.height().max(1) as f32);
         let (x, y) = (x - site.origin[0], y - site.origin[1]);
         // A body's frame uniform: the scene's, and where its screen is in the backdrop.
-        let frame = |uv: [f32; 4], quarters: u32| {
+        // A car cabin (#1450): where its pad overhangs the fascia (the shader's shadow under it),
+        // and the quality its materials are drawn at (low with the low mesh, else the
+        // environment's, else high).
+        let overhang = job.body.cabin_overhang();
+        let quality = if job.low { 0.0 } else { env.map_or(2.0, |e| e.uniform[2]) };
+        let frame = |uv: [f32; 4], quarters: u32, cabin: Option<[f32; 3]>| {
             let mut frame: Vec<f32> = flat(&view_proj).collect();
             frame.extend([eye[0], eye[1], eye[2], sheen]);
-            for a in axes {
-                frame.extend([a[0], a[1], a[2], 0.0]);
+            let [shade_y, shade_z, floor_y] = cabin.unwrap_or([0.0; 3]);
+            for (a, w) in axes.iter().zip([shade_y, shade_z, floor_y]) {
+                frame.extend([a[0], a[1], a[2], w]);
             }
             frame.extend([uv[0] / bw, uv[1] / bh, uv[2] / bw, uv[3] / bh]);
-            frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, 0.0, 0.0]);
+            frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, if cabin.is_some() { 1.0 } else { 0.0 }, quality]);
             frame.extend([bg[0], bg[1], bg[2], SHADOW]);
             frame.extend(floor.foot);
             frame.extend(env.map_or([0.0; super::environment::VEC4 * 4], |e| e.uniform));
             bytes(&frame)
         };
-        queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters));
+        queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters, overhang));
         if let Some(m) = &job.mate {
             let [mx, my, mw, mh] = super::companion_rect(r, site.scale, site.data, right, m.aspect);
-            queue.write_buffer(&self.mate_frame_u, 0, &frame([mx - site.origin[0], my - site.origin[1], mw, mh], m.placement.quarters));
+            queue.write_buffer(
+                &self.mate_frame_u,
+                0,
+                &frame([mx - site.origin[0], my - site.origin[1], mw, mh], m.placement.quarters, m.body.cabin_overhang()),
+            );
         }
         let mut draws = vec![0u8; (parts + mate_parts + 1) * self.draw_stride as usize];
         let mut put = |i: usize, model: &Mat4, m: &layout::Material, extra: f32| {
@@ -1083,7 +1099,7 @@ impl Gpu {
             .filter_map(|c| c.copies.kept.as_ref().map(|k| (c, k)))
             .collect();
         for (c, k) in &cached {
-            queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters));
+            queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters, overhang));
         }
         let kept: Vec<Display> = cached.iter().map(|(c, _)| c.display).collect();
         // The live picture: the live frame, or the live display's kept one while held. A face
@@ -1628,6 +1644,7 @@ mod tests {
             turn,
             mate: None,
             hold: Hold::default(),
+            low: false,
         }
     }
 
@@ -1750,6 +1767,7 @@ mod tests {
             turn: Turn::default(),
             mate: None,
             hold: Hold::default(),
+            low: false,
         };
         let flat = laid_out(&job, shown, slot, true);
         (job, flat)

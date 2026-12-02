@@ -237,7 +237,10 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn closed_volume(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
     let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
     let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
-    let mut volume = 0.0;
+    let mut volume = 0.0f64;
+    // Measured from a point of the parts' own, in f64: a small part far from the origin (a stitch
+    // on a wide dash) has a volume far below f32's rounding of the big terms about the origin.
+    let o = parts.first().and_then(|p| m.part_indices(p).first()).map_or([0.0; 3], |&i| m.positions[i as usize]);
     for part in parts {
         for t in m.part_indices(part).chunks(3) {
             let p = [0, 1, 2].map(|i| m.positions[t[i] as usize]);
@@ -252,7 +255,11 @@ fn closed_volume(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
             for (a, b) in [(id[0], id[1]), (id[1], id[2]), (id[2], id[0])] {
                 *edges.entry((a, b)).or_default() += 1;
             }
-            volume += dot(p[0], cross(p[1], p[2])) / 6.0;
+            let q = p.map(|v| [0, 1, 2].map(|k| f64::from(v[k]) - f64::from(o[k])));
+            volume += (q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1])
+                + q[0][1] * (q[1][2] * q[2][0] - q[1][0] * q[2][2])
+                + q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0]))
+                / 6.0;
         }
     }
     for (&(a, b), &n) in &edges {
@@ -260,7 +267,7 @@ fn closed_volume(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
             return Err(format!("edge {a}-{b} used {n} times, back {:?}", edges.get(&(b, a))));
         }
     }
-    Ok(volume)
+    Ok(volume as f32)
 }
 
 #[test]
@@ -692,7 +699,7 @@ pub(super) fn fingerprint(b: &Body) -> u64 {
             h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3);
         }
     };
-    eat(format!("{b:?}").replace(", rings: []", "").replace(", extras: []", "").as_bytes());
+    eat(format!("{b:?}").replace(", rings: []", "").replace(", sculpts: []", "").replace(", extras: []", "").as_bytes());
     let m = mesh(b);
     for v in m.positions.iter().chain(&m.normals) {
         v.iter().for_each(|c| eat(&c.to_bits().to_le_bytes()));
@@ -1229,4 +1236,24 @@ fn the_iphone_18_pro_island_is_the_measured_one() {
     assert_eq!(island.size, size);
     let wide = get("iPhone-17-Pro").expect("row").screens[0].cutout.expect("island");
     assert!(island.size[0] < wide.size[0], "narrower than the 17 Pro's");
+}
+
+/// Each sculpt of every cabin closes up and faces out on its own, at both levels of detail, and
+/// carries an occlusion term in range on every vertex (#1450).
+#[test]
+fn every_sculpt_is_closed_and_faces_out() {
+    for b in all().iter().filter(|b| !b.sculpts.is_empty()) {
+        for (i, s) in b.sculpts.iter().enumerate() {
+            for detail in [Detail::High, Detail::Low] {
+                if detail == Detail::Low && s.minor {
+                    continue;
+                }
+                let m = mesh::sculpt_mesh(s, detail);
+                assert_eq!(m.ao.len(), m.positions.len());
+                assert!(m.ao.iter().all(|a| (0.0..=1.0).contains(a)), "{} sculpt {i}", b.id);
+                let v = closed_volume(&m, &m.parts).unwrap_or_else(|e| panic!("{} sculpt {i} {:?} {:?}: {e}", b.id, s.role, detail));
+                assert!(v > 0.0, "{} sculpt {i} {:?} faces in", b.id, s.role);
+            }
+        }
+    }
 }

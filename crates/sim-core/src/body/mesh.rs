@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use super::sculpt::{Form, Sculpt};
 use super::{Body, Display, Face, Side};
 use crate::form_factor::Shape;
 
@@ -74,6 +75,9 @@ pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    /// Each vertex's ambient occlusion, 0 (fully hidden) to 1 (open): a sculpt's crease or contact
+    /// (#1450). 1 everywhere else.
+    pub ao: Vec<f32>,
     pub indices: Vec<u32>,
     pub parts: Vec<Part>,
 }
@@ -141,8 +145,10 @@ pub enum Role {
     Knob,
     /// A lens: glasses', a headset's visor glass.
     Lens,
-    /// Open-pore wood trim: a dash's veneer.
-    Wood,
+    /// Glossy black glass trim: a fascia panel, a console's top.
+    GlossBlack,
+    /// Dark brushed titanium: a frame round the display, an accent line, a cluster's mount.
+    Titanium,
     /// Stitched leather or soft-touch: a dash's pad, a wheel's rim.
     Leather,
     /// Brushed aluminum trim: a vent's surround, a frame, a cup holder's ring.
@@ -155,6 +161,24 @@ pub enum Role {
     Window,
     /// A small part that [`Detail::Low`] leaves out: a vent's louver, a stitch line, a switch.
     Detail,
+    /// Carbon fiber under clear coat: a twill weave drawn by the shader.
+    Carbon,
+    /// Suede (Alcantara-like microfiber): a matte nap with a soft sheen at grazing angles.
+    Suede,
+    /// Perforated leather: a steering wheel's grip, a seat's center.
+    Perforated,
+    /// A speaker grille: dark metal punched with a grid of holes.
+    Grille,
+    /// A second instrument hue that shines: a warning lamp, a lit key in a row of them.
+    Accent,
+    /// Contrast stitching: a thread's stitches along a seam.
+    Stitch,
+    /// The cabin's one accent line that shines: a thin strip along the dash's edge.
+    Neon,
+    /// Ribbed leather: the grain, sewn into padded horizontal channels (a seat, a door card).
+    Ribbed,
+    /// Painted metal, worn through to bare steel in patches and scratches (a floor, a sill).
+    Paint,
     /// A headset's light seal: a fabric cushion round the eye side (the Vision Pro's Light Seal).
     Seal,
     /// A knit head band, ribbed along its length (the Vision Pro's Solo Knit Band).
@@ -317,6 +341,22 @@ pub fn mesh_at(body: &Body, detail: Detail) -> Mesh {
         // The recess the key is machined into, a hair proud of the side so it shows round the key.
         place(&mut b, Role::Recess, RECESS, RECESS_LIFT, 0.0);
         place(&mut b, role, 0.0, depth, bevel);
+    }
+    // The sculpts (#1450): every sculpt of one role is one part, in the order the roles first
+    // appear, after the body's own parts and before the rings and blocks.
+    let sculpts: Vec<&Sculpt> = body.sculpts.iter().filter(|s| detail == Detail::High || !s.minor).collect();
+    let mut roles: Vec<Role> = Vec::new();
+    for s in &sculpts {
+        if !roles.contains(&s.role) {
+            roles.push(s.role);
+        }
+    }
+    for role in roles {
+        b.part(role, 0, |b| {
+            for s in sculpts.iter().filter(|s| s.role == role) {
+                sculpt(b, s, detail);
+            }
+        });
     }
     // Each ring is a part of its own, before the blocks (which end the mesh's parts).
     for r in body.rings.iter().filter(|r| detail == Detail::High || !r.minor) {
@@ -577,6 +617,7 @@ impl Builder {
         m.positions.push(p);
         m.normals.push(normalize(n));
         m.uvs.push(uv.map(|c| c.clamp(0.0, 1.0)));
+        m.ao.push(1.0);
         (m.positions.len() - 1) as u32
     }
 
@@ -767,27 +808,52 @@ fn cap(
 }
 
 /// A torus: a tube of `ring.tube` radius round a circle of `ring.radius` about the frame's local
-/// z axis (leaning back by `ring.tilt` like a [`super::Block`]), closed and facing out.
+/// z axis (leaning back by `ring.tilt` like a [`super::Block`]), facing out: cut flat across its
+/// bottom when `ring.flat` says, and an open arc (its ends unclosed: a thin line's are too small
+/// to see) when `ring.arc` spans less than the whole circle.
 fn torus(b: &mut Builder, ring: &super::Ring) {
     let (major, minor) = b.steps.ring;
     let frame = Frame::tilted(ring.center, ring.tilt);
     let base = b.mesh.positions.len() as u32;
-    for i in 0..major {
-        let (sa, ca) = (i as f32 / major as f32 * TAU).sin_cos();
+    let [from, to] = ring.arc;
+    // An open arc has a last column of its own; a whole ring closes on its first.
+    let columns = if to - from < TAU - 1e-4 { major + 1 } else { major };
+    let floor = -ring.flat * ring.radius;
+    for i in 0..columns {
+        let (sa, ca) = (from + (to - from) * i as f32 / major as f32).sin_cos();
+        // The tube's middle and the in-plane direction out of it: below a flat cut, the chord.
+        let (mid, out) = if ring.flat > 0.0 && sa * ring.radius < floor {
+            ([ca * ring.radius, floor], [0.0, -1.0])
+        } else {
+            ([ca * ring.radius, sa * ring.radius], [ca, sa])
+        };
         for j in 0..minor {
             let (sb, cb) = (j as f32 / minor as f32 * TAU).sin_cos();
-            let reach = ring.radius + ring.tube * cb;
-            let p = frame.point([ca * reach, sa * reach], ring.tube * sb);
-            let n = frame.dir([ca * cb, sa * cb], sb);
+            let p = frame.point([mid[0] + out[0] * ring.tube * cb, mid[1] + out[1] * ring.tube * cb], ring.tube * sb);
+            let n = frame.dir([out[0] * cb, out[1] * cb], sb);
             b.vertex(p, n, [i as f32 / major as f32, j as f32 / minor as f32]);
         }
     }
-    let at = |i: usize, j: usize| base + ((i % major) * minor + j % minor) as u32;
+    let at = |i: usize, j: usize| base + ((i % columns) * minor + j % minor) as u32;
     for i in 0..major {
         for j in 0..minor {
             let (a, b0, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
             b.tri(a, b0, c);
             b.tri(a, c, d);
+        }
+    }
+    if columns == major {
+        return;
+    }
+    // An open arc's two ends: a fan across the tube from its middle, onto the end columns.
+    for (end, angle) in [(0, from), (major, to)] {
+        let (sa, ca) = angle.sin_cos();
+        let along = if end == 0 { -1.0 } else { 1.0 };
+        let middle = b.mesh.positions.len() as u32;
+        b.vertex(frame.point([ca * ring.radius, sa * ring.radius], 0.0), frame.dir([-sa * along, ca * along], 0.0), [0.5, 0.5]);
+        for j in 0..minor {
+            let (p, q) = (at(end, j), at(end, j + 1));
+            if end == 0 { b.tri(middle, p, q) } else { b.tri(middle, q, p) }
         }
     }
 }
@@ -807,4 +873,202 @@ fn fill(b: &mut Builder, frame: &Frame, outline: &RoundRect, z: f32, front: bool
         let (v0, v1) = (c + 1 + i as u32, c + 1 + ((i + 1) % ring_len) as u32);
         if front { b.tri(c, v0, v1) } else { b.tri(c, v1, v0) }
     }
+}
+
+/// One sculpt, closed and facing out ([`super::sculpt`]).
+fn sculpt(b: &mut Builder, s: &Sculpt, detail: Detail) {
+    let low = detail == Detail::Low;
+    match &s.form {
+        Form::Slab { center, axes, size, radius, bevel, ao } => {
+            let first = b.mesh.positions.len();
+            // Corners and edges as fine as their size needs: a stitch is a few points, a panel many.
+            let corner = ((radius * 1.5).ceil() as usize).clamp(1, if low { 2 } else { 10 });
+            let steps = ((bevel * 3.0).ceil() as usize).clamp(1, if low { 1 } else { 5 });
+            let saved = b.steps;
+            b.steps = Steps { corner, bevel: steps, ..saved };
+            let frame = Frame { origin: *center, ex: axes[0], ey: axes[1], ez: axes[2] };
+            let shape = RoundRect { center: [0.0, 0.0], half: [size[0] / 2.0, size[1] / 2.0], radii: [*radius; 4], exponent: 2.0 };
+            slab(b, &frame, &shape, size[2], *bevel, &Faces::default(), false);
+            b.steps = saved;
+            if *ao < 1.0 {
+                for i in first..b.mesh.positions.len() {
+                    let t = (pos_local(&frame, b.mesh.positions[i])[2] / size[2].max(1e-6) + 0.5).clamp(0.0, 1.0);
+                    b.mesh.ao[i] = ao + (1.0 - ao) * t.sqrt();
+                }
+            }
+        }
+        Form::Lathe { center, axes, profile, segments, knurl, ao } => {
+            // Low detail drops a knurl's ridges, and most of the segments that drew them.
+            let segments = match (low, knurl.is_some()) {
+                (true, true) => (*segments / 4).max(16),
+                (true, false) => (*segments / 2).max(8),
+                _ => (*segments).max(8),
+            } as usize;
+            let knurl = knurl.filter(|_| !low);
+            let frame = Frame { origin: *center, ex: axes[0], ey: axes[1], ez: axes[2] };
+            let rows: Vec<Vec<V3>> = profile
+                .iter()
+                .enumerate()
+                .map(|(i, &[r, z])| {
+                    (0..segments)
+                        .map(|k| {
+                            let theta = k as f32 / segments as f32 * TAU;
+                            let cut = knurl.filter(|n| r > 0.0 && i >= n.rows[0] && i <= n.rows[1]).map_or(0.0, |n| {
+                                let w = (theta * n.count as f32 / TAU).fract();
+                                n.depth * (1.0 - (2.0 * w - 1.0).abs())
+                            });
+                            let (sn, cs) = theta.sin_cos();
+                            frame.point([(r - cut) * cs, (r - cut) * sn], z)
+                        })
+                        .collect()
+                })
+                .collect();
+            let (lo, hi) = profile.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+            let zs: Vec<f32> = profile.iter().map(|p| p[1]).collect();
+            let shade = |i: usize, _: usize| {
+                let t = ((zs[i] - lo) / (hi - lo).max(1e-6)).clamp(0.0, 1.0);
+                ao[0] + (ao[1] - ao[0]) * t
+            };
+            // Concentric streaks: v runs along the profile. A profile clear of the axis is a ring.
+            let ring = profile.first().is_some_and(|p| p[0] > 1e-6);
+            let n = rows.len() - usize::from(!ring);
+            grid(b, &rows, ring, &|i, k| [k as f32 / segments as f32, i as f32 / n as f32], &shade);
+        }
+        Form::Loft { sections, ao } => {
+            let n = sections.first().map_or(0, Vec::len);
+            if n < 3 || sections.len() < 2 || sections.iter().any(|s| s.len() != n) {
+                return;
+            }
+            // Low detail keeps the end sections and every other one between, and every other
+            // point round each.
+            let (sections, ao, n) = if low && n >= 12 && n % 2 == 0 {
+                let last = sections.len() - 1;
+                let kept: Vec<Vec<V3>> = sections
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i < 2 || *i + 2 > last || i % 2 == 0)
+                    .map(|(_, s)| s.iter().step_by(2).copied().collect())
+                    .collect();
+                (kept, ao.iter().step_by(2).copied().collect(), n / 2)
+            } else {
+                (sections.clone(), ao.clone(), n)
+            };
+            let (sections, ao) = (&sections, &ao);
+            let first = &sections[0];
+            let middle = |s: &Vec<V3>| {
+                let sum = s.iter().fold([0.0; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
+                sum.map(|c| c / n as f32)
+            };
+            let last = &sections[sections.len() - 1];
+            // Each end a crease, then the point it closes on.
+            let mut rows = vec![vec![middle(first); n], first.clone()];
+            rows.extend(sections.iter().cloned());
+            rows.push(last.clone());
+            rows.push(vec![middle(last); n]);
+            let count = rows.len();
+            let mean = if ao.is_empty() { 1.0 } else { ao.iter().sum::<f32>() / ao.len() as f32 };
+            let shade = |i: usize, k: usize| if i == 0 || i == count - 1 { mean } else { ao.get(k % n).copied().unwrap_or(1.0) };
+            // Streaks along the loft: v runs round the sections.
+            grid(b, &rows, false, &|i, k| [i as f32 / (count - 1) as f32, k as f32 / n as f32], &shade);
+        }
+    }
+}
+
+/// A closed surface through `rows` of points, each a closed loop of the same length: the first and
+/// last rows each one point repeated (the poles), or, when `wrap`, the rows themselves a closed
+/// loop (a ring). It faces out whichever way the rows run. A row repeated is a crease across the
+/// surface, a point repeated in every row a crease along it.
+fn grid(b: &mut Builder, rows: &[Vec<V3>], wrap: bool, uv: &dyn Fn(usize, usize) -> [f32; 2], ao: &dyn Fn(usize, usize) -> f32) {
+    let (r, c) = (rows.len(), rows[0].len());
+    let near = |a: V3, b: V3| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5);
+    let same_row = |i: usize, j: usize| (0..c).all(|k| near(rows[i][k], rows[j][k]));
+    let pole = |i: usize| !wrap && (1..c).all(|k| near(rows[i][k], rows[i][0]));
+    let middle = |i: usize| {
+        let s = rows[i].iter().fold([0.0; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
+        s.map(|v| v / c as f32)
+    };
+    let base = b.mesh.positions.len() as u32;
+    let first = b.mark();
+    // A ring's rows close up: its first row again at the end, for the seam's UVs.
+    let count = if wrap { r + 1 } else { r };
+    // Normals worked out from the grid (they turn with the winding) or pointing out of a pole (they don't).
+    let mut fixed = Vec::with_capacity(count * (c + 1));
+    for i in 0..count {
+        let ii = i % r;
+        let at_pole = pole(ii);
+        let (before, after) = if wrap { ((ii + r - 1) % r, (ii + 1) % r) } else { (ii.saturating_sub(1), (ii + 1).min(r - 1)) };
+        let prev = if !same_row(ii, before) { before } else { ii };
+        let next = if !same_row(ii, after) { after } else { ii };
+        let mid = middle(ii);
+        for k in 0..=c {
+            let kk = k % c;
+            let p = rows[ii][kk];
+            let (n, absolute) = if at_pole {
+                // Out of the pole: away from the middle of the nearest row whose middle is
+                // elsewhere (a flat end's first ring has its middle on the pole).
+                let order: Vec<usize> = if ii == 0 { (1..r).collect() } else { (0..ii).rev().collect() };
+                let away = order.iter().map(|&j| sub3(p, middle(j))).find(|d| d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > 1e-6);
+                (away.unwrap_or([0.0, 0.0, 1.0]), true)
+            } else {
+                let (pk, nk) = ((kk + c - 1) % c, (kk + 1) % c);
+                let pk = if near(rows[ii][pk], p) { kk } else { pk };
+                let nk = if near(rows[ii][nk], p) { kk } else { nk };
+                let du = sub3(rows[next][kk], rows[prev][kk]);
+                let dv = sub3(rows[ii][nk], rows[ii][pk]);
+                let g = cross(du, dv);
+                if g[0] * g[0] + g[1] * g[1] + g[2] * g[2] > 1e-14 { (g, false) } else { (sub3(p, mid), true) }
+            };
+            fixed.push(absolute);
+            let v = b.vertex(p, n, uv(i, k));
+            b.mesh.ao[v as usize] = ao(ii, kk).clamp(0.0, 1.0);
+        }
+    }
+    let at = |i: usize, k: usize| base + (i * (c + 1) + k) as u32;
+    for i in 0..count - 1 {
+        for k in 0..c {
+            let (a, b0, c0, d) = (at(i, k), at(i + 1, k), at(i + 1, k + 1), at(i, k + 1));
+            b.tri(a, b0, c0);
+            b.tri(a, c0, d);
+        }
+    }
+    // Turn it inside out if its rows ran the other way: the volume it encloses is positive.
+    let end = b.mark() as usize;
+    // Measured from a point of its own, in f64: a small part far from the body's origin is lost in
+    // f32's rounding of the terms about the origin.
+    let o = b.mesh.positions[base as usize];
+    let volume: f64 = b.mesh.indices[first as usize..end]
+        .chunks(3)
+        .map(|t| {
+            let p = |j: usize| b.mesh.positions[t[j] as usize].map(f64::from);
+            let q = |j: usize| {
+                let v = p(j);
+                [v[0] - f64::from(o[0]), v[1] - f64::from(o[1]), v[2] - f64::from(o[2])]
+            };
+            let (p0, p1, p2) = (q(0), q(1), q(2));
+            p0[0] * (p1[1] * p2[2] - p1[2] * p2[1]) + p0[1] * (p1[2] * p2[0] - p1[0] * p2[2]) + p0[2] * (p1[0] * p2[1] - p1[1] * p2[0])
+        })
+        .sum();
+    if volume < 0.0 {
+        for t in b.mesh.indices[first as usize..end].chunks_mut(3) {
+            t.swap(1, 2);
+        }
+        for (j, absolute) in fixed.iter().enumerate() {
+            if !absolute {
+                let n = &mut b.mesh.normals[base as usize + j];
+                *n = n.map(|v| -v);
+            }
+        }
+    }
+}
+
+fn sub3(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// One sculpt meshed alone, as one part: what a test checks each closes up and faces out.
+#[cfg(test)]
+pub(super) fn sculpt_mesh(s: &Sculpt, detail: Detail) -> Mesh {
+    let mut b = Builder::new(Steps::of(detail));
+    b.part(s.role, 0, |b| sculpt(b, s, detail));
+    b.mesh
 }

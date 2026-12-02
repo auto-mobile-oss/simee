@@ -130,6 +130,7 @@ fn headset(id: &str, name: String, platform: Platform, source: Source, size: [f3
         fold: None,
         extras: headset_extras(size),
         rings: Vec::new(),
+        sculpts: Vec::new(),
         // A silver aluminum frame; the outside is the front glass block over it.
         finish: Finish::new(Surface::Aluminum, [0.62, 0.62, 0.63], Surface::Aluminum, [0.62, 0.62, 0.63]),
     }
@@ -170,6 +171,7 @@ fn vision_pro(id: &str, name: String, source: Source, px: (u32, u32)) -> Body {
         fold: None,
         extras: Vec::new(),
         rings: Vec::new(),
+        sculpts: Vec::new(),
         // A silver aluminum frame; the eye side behind the lenses is dark fabric.
         finish: Finish::new(Surface::Aluminum, [0.34, 0.345, 0.355], Surface::Fabric, [0.016, 0.016, 0.018]),
     }
@@ -256,6 +258,7 @@ fn ai_glasses(id: &str, name: String, platform: Platform, source: Source, px: (u
         fold: None,
         extras,
         rings: Vec::new(),
+        sculpts: Vec::new(),
         // Black acetate frames.
         finish: Finish::new(Surface::Plastic, [0.014, 0.014, 0.016], Surface::Plastic, [0.014, 0.014, 0.016]),
     }
