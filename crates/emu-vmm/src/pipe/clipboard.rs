@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use super::{HostMsg, PipeCtx, PipeHandler, PipeService};
 
-/// Largest clipboard we accept from the guest (the stock limit is in the same range).
-const MAX: usize = 16 << 20;
+/// Largest clipboard we accept from the guest (the stock limit is in the same range). The console's
+/// line cap fits a `clipboard set-hex` of this many bytes, so a saved clipboard can always go back.
+pub const MAX: usize = 16 << 20;
 
 /// Whether the guest has taken what [`Clipboard::set`] queued for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

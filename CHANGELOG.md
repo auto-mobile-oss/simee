@@ -40,6 +40,11 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 - A forest hike (#1381): the `forest` environment lights the glass from under a leaf canopy, with
   sunflecks drifting over the screen as the user walks, a walking hand's sway, and the screen's
   contrast in shade and in a sunfleck (`shade_contrast_ratio`, `sunfleck_contrast_ratio`).
+- Jogging on a trail (#1383): the `jogging` environment bobs and sways a phone in the hand or a watch
+  on the wrist at the running cadence (`cadence`, `hold`), raises and turns the watch for a glance,
+  passes the glass through the trees' shade, and draws the trail behind the device moving and
+  motion-blurred while the screen stays sharp. `paused` and `motion_time` freeze any motion at a
+  moment; the Look panel has Pause and Cadence.
 
 ### Changed
 

@@ -814,6 +814,36 @@ fn serve_on(listener: TcpListener, info: ConsoleInfo, token_file: Option<PathBuf
     Ok(())
 }
 
+/// The longest command line a session reads, terminator excluded: a `clipboard set-hex` of the
+/// largest clipboard the guest can hold, so simee can always put a saved clipboard back (and the
+/// largest `type` paste fits well within it). A longer line is refused and ends the session
+/// instead of growing a buffer for as long as a client keeps sending, authenticated or not (#1420).
+const MAX_LINE: usize = "clipboard set-hex ".len() + 2 * emu_vmm::pipe::clipboard::MAX;
+
+/// A line longer than the cap [`read_line`] was given.
+#[derive(Debug, PartialEq, Eq)]
+struct TooLong;
+
+/// The next line, without its `\n` or `\r\n`, read no further than `cap` bytes into it; `None` at
+/// the end of the stream. A line that isn't UTF-8 is an error, as `BufRead::lines` has it.
+fn read_line(reader: &mut impl BufRead, cap: usize) -> std::io::Result<Option<Result<String, TooLong>>> {
+    let mut buf = Vec::new();
+    // Room for a full line's `\r\n`: past that, the line is over the cap whatever follows.
+    if std::io::Read::take(&mut *reader, cap as u64 + 2).read_until(b'\n', &mut buf)? == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    if buf.len() > cap {
+        return Ok(Some(Err(TooLong)));
+    }
+    String::from_utf8(buf).map(|s| Some(Ok(s))).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path::Path>) -> std::io::Result<()> {
     // Replies are small and the client waits for each: no Nagle delay behind a delayed ACK.
     stream.set_nodelay(true)?;
@@ -832,8 +862,12 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
             .as_bytes(),
         )?;
     }
-    for line in BufReader::new(stream).lines() {
-        let line = line?;
+    let mut reader = BufReader::new(stream);
+    while let Some(line) = read_line(&mut reader, MAX_LINE)? {
+        let Ok(line) = line else {
+            out.write_all(format!("KO: line over {MAX_LINE} bytes\r\n").as_bytes())?;
+            return Ok(());
+        };
         let words: Vec<&str> = line.split_whitespace().collect();
         let Some(&cmd) = words.first() else { continue };
         let reply = match (cmd, authed) {
@@ -1282,6 +1316,65 @@ mod tests {
         assert!(out.starts_with("Android Console: Authentication required\r\n"), "{out}");
         assert!(out.contains("type 'help' for a list of commands\r\nOK\r\n"), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A line longer than [`MAX_LINE`] is refused and the session ends, before authentication
+    /// too, instead of emu buffering whatever a client sends (#1420).
+    #[test]
+    fn a_line_over_the_cap_is_refused_and_ends_the_session() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("emu-console-long-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let port = serve_with(0, console(FormFactor::Phone), Some(dir.join(".emulator_console_auth_token"))).expect("serve");
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
+        let mut w = s.try_clone().expect("clone");
+        // The server may close mid-write: that write's error is the point, not a failure.
+        let writer = std::thread::spawn(move || {
+            let chunk = vec![b'a'; 1 << 20];
+            let mut sent = 0;
+            while sent <= MAX_LINE && w.write_all(&chunk).is_ok() {
+                sent += chunk.len();
+            }
+        });
+        let mut out = Vec::new();
+        let read = s.read_to_end(&mut out);
+        let out = String::from_utf8_lossy(&out);
+        assert!(read.is_ok() || out.contains("KO:"), "the session neither answered nor closed: {read:?}");
+        assert!(out.ends_with(&format!("KO: line over {MAX_LINE} bytes\r\n")), "{out}");
+        writer.join().expect("writer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cap fits the longest lines simee sends: the largest `type` paste, and a restore of the
+    /// largest clipboard the guest can hold.
+    #[test]
+    fn the_line_cap_fits_the_largest_paste_and_clipboard_restore() {
+        let paste = "clipboard set-hex ".len() + 2 * 4 * sim_core::paste::MAX_TYPE_CHARS;
+        assert!(paste <= MAX_LINE, "{paste}");
+        let restore = "clipboard set-hex ".len() + 2 * emu_vmm::pipe::clipboard::MAX;
+        assert!(restore <= MAX_LINE, "{restore}");
+        let info = console(FormFactor::Phone);
+        let text = "\u{1f600}".repeat(sim_core::paste::MAX_TYPE_CHARS);
+        let mut reader = std::io::Cursor::new(format!("clipboard set-hex {}\r\nnext\n", sim_core::paste::hex_encode(text.as_bytes())));
+        let line = read_line(&mut reader, MAX_LINE).expect("read").expect("a line").expect("fits");
+        assert_eq!(run(&info, &line), "OK");
+        assert_eq!(info.clipboard.get(), text.as_bytes());
+        assert_eq!(read_line(&mut reader, MAX_LINE).expect("read").expect("next").expect("fits"), "next", "the terminator went");
+        assert!(read_line(&mut reader, MAX_LINE).expect("read").is_none(), "end of stream");
+    }
+
+    /// A line exactly at the cap is read, one byte more isn't, and the last line needs no newline.
+    #[test]
+    fn read_line_holds_lines_to_the_cap() {
+        let mut r = std::io::Cursor::new(b"abcd\r\nabcde\n".to_vec());
+        assert_eq!(read_line(&mut r, 4).expect("read").expect("line").expect("fits"), "abcd");
+        assert_eq!(read_line(&mut r, 4).expect("read").expect("line"), Err(TooLong));
+        let mut r = std::io::Cursor::new(b"tail".to_vec());
+        assert_eq!(read_line(&mut r, 4).expect("read").expect("line").expect("fits"), "tail");
+        let mut r = std::io::Cursor::new(vec![0xff, b'\n']);
+        assert!(read_line(&mut r, 4).is_err(), "not UTF-8 ends the session, as before");
     }
 
     /// The token exists, as stock's does, before a client reads it: a missing file gets one (16 hex

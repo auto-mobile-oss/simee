@@ -263,6 +263,8 @@ pub enum Knob {
     Cloud,
     /// The render quality's pin.
     Quality,
+    /// A runner's steps a minute (`jogging`, #1383).
+    Cadence,
 }
 
 /// Hours a press of the time knob moves.
@@ -271,6 +273,8 @@ const TIME_STEP: f32 = 1.0;
 const SUN_STEP: f32 = 15.0;
 /// What a press of the cloud knob moves, 0..1.
 const CLOUD_STEP: f32 = 0.25;
+/// Steps a minute a press of the cadence knob moves.
+const CADENCE_STEP: f32 = 10.0;
 
 /// The hour an environment's sun is at: its own, else its preset's.
 pub fn time_of_day(e: &Settings) -> f32 {
@@ -285,6 +289,10 @@ pub fn nudge(e: &Settings, knob: Knob, dir: i32) -> Settings {
         Knob::Time => n.time_of_day = Some((time_of_day(e) + d * TIME_STEP).rem_euclid(24.0)),
         Knob::Sun => n.heading = Some((e.heading.unwrap_or(0.0) + d * SUN_STEP).clamp(-180.0, 180.0)),
         Knob::Cloud => n.cloud_cover = Some((e.cloud_cover.unwrap_or(0.0) + d * CLOUD_STEP).clamp(0.0, 1.0)),
+        Knob::Cadence => {
+            let (lo, hi) = environment::jog::CADENCE_RANGE;
+            n.cadence = Some((e.cadence.unwrap_or(environment::jog::DEFAULT_CADENCE) + d * CADENCE_STEP).clamp(lo, hi));
+        }
         Knob::Quality => {
             n.quality = match (e.quality, dir.signum()) {
                 (None, 1) => Some(Quality::Low),
@@ -304,6 +312,23 @@ fn nudge_env(s: &mut State, knob: Knob, dir: i32) {
             set_env(s, Some(n));
         }
     }
+}
+
+/// Whether the environment's motion stands still.
+fn paused(e: &Settings) -> bool {
+    e.frozen_at().is_some()
+}
+
+/// Pauses the motion where the 3D view shows it now, or runs it again from there.
+fn toggle_pause(s: &mut State) {
+    let Some(mut e) = s.look.env.clone() else { return };
+    if paused(&e) {
+        (e.paused, e.motion_time) = (Some(false), None);
+    } else {
+        let now = crate::scene::environment::elapsed(s).clamp(0.0, environment::MAX_MOTION_TIME);
+        (e.paused, e.motion_time) = (Some(true), Some((now * 100.0).round() / 100.0));
+    }
+    set_env(s, Some(e));
 }
 
 fn pick_env(s: &mut State, name: &'static str) {
@@ -474,6 +499,25 @@ pub fn overlay(s: &State) -> Option<El> {
                 .child(stepper("sun", "Sun angle", format!("{:.0}°", e.heading.unwrap_or(0.0)), Knob::Sun, t, s.dark))
                 .child(stepper("cloud", "Cloud cover", format!("{:.0}%", e.cloud_cover.unwrap_or(0.0) * 100.0), Knob::Cloud, t, s.dark))
                 .child(stepper("quality", "Quality", quality.to_owned(), Knob::Quality, t, s.dark));
+            // A runner's cadence, and the pause that holds a moment of any motion to inspect it, on
+            // one row.
+            let preset = environment::preset(&e.name);
+            let mut motion = row().gap(6.0).center_y();
+            let mut any = false;
+            if preset.is_some_and(|p| p.motion == environment::MotionKind::Jog) {
+                let cadence = e.cadence.unwrap_or(environment::jog::DEFAULT_CADENCE);
+                motion = motion.child(stepper("cadence", "Cadence", format!("{cadence:.0} spm"), Knob::Cadence, t, s.dark));
+                any = true;
+            }
+            if preset.is_some_and(|p| p.motion != environment::MotionKind::Still && p.motion != environment::MotionKind::Held) {
+                let (label, help) =
+                    if paused(e) { ("Run", "Run the motion again") } else { ("Pause", "Pause the motion to inspect a moment") };
+                motion = motion.child(button("env-pause", label, paused(e), t, s.dark).help(help).on_press(toggle_pause));
+                any = true;
+            }
+            if any {
+                panel = panel.child(motion);
+            }
         }
         if let Some(err) = &s.look.error {
             panel = panel.child(
@@ -517,14 +561,26 @@ fn custom(s: &mut State) {
 fn environment_open(s: &mut State) {
     scene(s, "default", true, Some(Settings { time_of_day: Some(16.0), heading: Some(30.0), cloud_cover: Some(0.25), ..daylight() }));
 }
+/// The panel on a run, paused: the cadence and Run (#1383).
+fn jogging_open(s: &mut State) {
+    let run = Settings {
+        name: "jogging".into(),
+        paused: Some(true),
+        motion_time: Some(5.0),
+        quality: Some(Quality::High),
+        ..Settings::default()
+    };
+    scene(s, "default", true, Some(run));
+}
 
 /// The headless scenes: one phone in three finishes and a custom one, and the environment picker.
-pub static SCENES: [Scene; 5] = [
+pub static SCENES: [Scene; 6] = [
     ("finish-black", black),
     ("finish-white", white),
     ("finish-lavender", lavender),
     ("finish-custom", custom),
     ("look-environment", environment_open),
+    ("look-jogging", jogging_open),
 ];
 
 #[cfg(test)]
@@ -600,7 +656,7 @@ mod tests {
         }
     }
 
-    /// The panel shows the demo phone's own colors and the environment's off/daylight/sunlight/highway.
+    /// The panel shows the demo phone's own colors and the environments, from off to highway and jogging.
     #[test]
     fn the_panel_offers_the_bodys_finishes_and_the_environments() {
         let rt = window(black);
@@ -616,6 +672,7 @@ mod tests {
             "env-daylight",
             "env-sunlight",
             "env-highway",
+            "env-jogging",
         ] {
             assert!(rt.find(key).is_some(), "{key}");
         }
@@ -699,6 +756,40 @@ mod tests {
         assert_eq!(private.read(&device).expect("read"), None, "only the named folder");
         drop(state);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Jogging (#1383) adds a cadence and a pause; the pause holds the moment the view shows and Run
+    /// lets it go again.
+    #[test]
+    fn jogging_offers_a_cadence_and_a_pause() {
+        let mut rt = window(black);
+        press(&mut rt, "env-jogging");
+        assert_eq!(said(&rt, "env-cadence-value").as_deref(), Some("170 spm"));
+        // The panel grows by a row with an animation: let it settle before pressing in it.
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        press(&mut rt, "env-cadence-more");
+        assert_eq!(rt.state.look.env.as_ref().and_then(|e| e.cadence), Some(180.0));
+        assert!(rt.state.envfx.resolved().is_some_and(|r| r.motion.moves()), "running");
+        press(&mut rt, "env-pause");
+        let e = rt.state.look.env.clone().expect("environment");
+        assert_eq!(e.paused, Some(true));
+        assert!(e.motion_time.is_some());
+        assert!(rt.state.envfx.resolved().is_some_and(|r| !r.motion.moves()), "paused");
+        press(&mut rt, "env-pause");
+        let e = rt.state.look.env.clone().expect("environment");
+        assert_eq!((e.paused, e.motion_time), (Some(false), None));
+        assert!(rt.state.envfx.resolved().is_some_and(|r| r.motion.moves()), "running again");
+        // Direct sunlight holds still already: no pause, no cadence.
+        press(&mut rt, "env-sunlight");
+        assert!(rt.find("env-pause").is_none() && rt.find("env-cadence").is_none());
+        // The forest's walk moves: a pause, no cadence.
+        press(&mut rt, "env-forest");
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.find("env-pause").is_some() && rt.find("env-cadence").is_none());
     }
 
     /// The button opens and closes the panel; off 3D, or for a device with no body, nothing shows.

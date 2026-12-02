@@ -3077,6 +3077,37 @@ mod tests {
         assert!(!wait_for(&fake.console, 6).last().expect("last").starts_with("clipboard"));
     }
 
+    /// A control key between two pastes (`olé\nnaïve`) goes out in the text's order: the first
+    /// paste is pressed before Enter, and Enter before the second text is set. Whether the guest
+    /// applies them in that order needs a device (#1420).
+    #[test]
+    fn a_control_key_between_pastes_goes_out_in_order() {
+        let f = fixture("paste-order");
+        f.android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("fold");
+        let _adb = crate::testing::fake_adb(&f.android);
+        let fake = fake_emulator(&f.android, "fold");
+        let log = f.root.join("sdk/platform-tools/adb.log");
+        *fake.trail.lock().expect("trail") = Some(log.clone());
+        let d = f.android.device("booted").expect("the running device is `booted`");
+        assert_eq!(d.type_text(&f.android, "ol\u{e9}\nna\u{ef}ve", false, Duration::ZERO), Ok(false));
+        let text = std::fs::read_to_string(&log).expect("log");
+        // adb lines start `-s <serial>`; the console's `console`.
+        let calls: Vec<&str> =
+            text.lines().map(|l| l.strip_prefix("console ").unwrap_or_else(|| l.splitn(3, ' ').nth(2).unwrap_or(l))).collect();
+        assert_eq!(
+            calls,
+            [
+                "clipboard set-hex 6f6cc3a9",
+                "clipboard status",
+                "shell input keyevent 279",
+                "event send EV_KEY:28:1 EV_KEY:28:0",
+                "clipboard set-hex 6e61c3af7665",
+                "clipboard status",
+                "shell input keyevent 279",
+            ]
+        );
+    }
+
     #[test]
     fn mode_chooses_keys_or_paste_and_clear_and_select_send_chords() {
         let f = fixture("type-mode");

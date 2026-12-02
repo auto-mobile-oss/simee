@@ -221,6 +221,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
         "weather" | "coating" | "render_quality" => Str,
+        // environment's jogging (#1383)
+        "cadence" | "motion_time" => Num,
+        "hold" => Str,
+        "paused" => Bool,
         // device_finish (#1471)
         "finish" | "body" => Str,
         "polarized" => Bool,

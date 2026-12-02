@@ -40,6 +40,10 @@ pub struct FakeEmulator {
     /// When set, `memory` reports a balloon waiting for its driver (no statistics) until this
     /// file exists, as a guest that hasn't loaded `virtio_balloon`; None: the driver runs.
     pub balloon_driver: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// When set, every console command is also appended to this file, as `console <command>`,
+    /// before it is answered: pointed at [`FakeAdb`]'s `adb.log`, one file holds the console and
+    /// adb calls in the order the client made them.
+    pub trail: Arc<Mutex<Option<std::path::PathBuf>>>,
     /// [`fake_exiting_emulator`]'s process, ended when the fake goes if `kill` didn't end it.
     _stand_in: StandIn,
 }
@@ -166,6 +170,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     drop(skipped);
     let port = listener.local_addr().expect("addr").port();
     let log = console.clone();
+    let trail: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::default();
+    let served_trail = trail.clone();
     let served_exiting = exiting.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -175,7 +181,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
-            let (capture, exiting) = (capture.clone(), served_exiting.clone());
+            let (capture, exiting, trail) = (capture.clone(), served_exiting.clone(), served_trail.clone());
             std::thread::spawn(move || {
                 let mut out = stream.try_clone().expect("clone");
                 let _ = out.write_all(b"Android Console: type 'help' for a list of commands\r\nOK\r\n");
@@ -317,6 +323,10 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                         }
                         _ => "OK".to_owned(),
                     };
+                    if let Some(path) = trail.lock().expect("trail").as_deref() {
+                        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path).expect("trail");
+                        writeln!(f, "console {line}").expect("trail line");
+                    }
                     log.lock().expect("log").push(line);
                     let _ = out.write_all(format!("{reply}\r\n").as_bytes());
                 }
@@ -371,6 +381,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
         balloon_driver,
         clipboard_status,
         clipboard_fails_after,
+        trail,
         _stand_in: StandIn(exiting),
     }
 }

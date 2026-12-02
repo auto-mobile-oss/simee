@@ -25,6 +25,10 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
+use crate::form_factor::FormFactor;
+
+pub mod jog;
+pub use jog::{Gait, Hold};
 pub mod city;
 
 /// The environment a device has when none is named, and what `environment` with no name resets to.
@@ -211,6 +215,9 @@ pub enum MotionKind {
     /// Mounted in a moving car (#1382): a head unit in the dash or a phone in a mount, steady but for
     /// the road's vibration, a fine jitter of the pose. The car's own turns are [`Drive`]'s.
     Vehicle,
+    /// Carried by a runner (#1383): a phone in the hand or a watch on the wrist, bobbing and
+    /// swaying at the cadence ([`Gait`]).
+    Jog,
 }
 
 /// Every environment the system knows. The starter is `daylight`; #1379-#1383 add the others
@@ -257,6 +264,16 @@ pub const PRESETS: &[Preset] = &[
         motion: MotionKind::Vehicle,
     },
     city::PRESET,
+    Preset {
+        name: "jogging",
+        label: "Jogging",
+        summary: "Running on a wooded trail while glancing at a phone in the hand or a watch on the wrist: a bob and sway at the running cadence, the wrist's turn for a glance, sun and shade from the trees, and the trail blurred by the motion behind a sharp screen.",
+        time_of_day: 9.5,
+        weather: Weather::Clear,
+        coating: Coating::Glossy,
+        lamps: &[],
+        motion: MotionKind::Jog,
+    },
 ];
 
 /// A car's ambient light strip, up and behind the driver (the headliner's and doors' lighting): what
@@ -305,8 +322,23 @@ pub struct Settings {
     /// The viewer wears polarized sunglasses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polarized: Option<bool>,
+    /// A runner's steps a minute (`jogging`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cadence: Option<f32>,
+    /// How a runner carries the device (`jogging`); unset follows the device: a watch on the
+    /// wrist, anything else in the hand ([`Settings::resolve_as`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+    /// The motion stands still at [`Settings::motion_time`] (0 s unset), to inspect a moment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    /// Seconds into the motion it is frozen at; set alone, it pauses there too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_time: Option<f32>,
 }
 
+/// The latest moment the motion can be frozen at, seconds.
+pub const MAX_MOTION_TIME: f32 = 3600.0;
 /// The screen brightness a device has when the environment doesn't say.
 pub const DEFAULT_BRIGHTNESS: f32 = 0.5;
 /// The most intensity asks for.
@@ -358,7 +390,32 @@ impl Settings {
         {
             return Err(format!("`roll` is -180 to 180 degrees, not {r}"));
         }
+        let (lo, hi) = jog::CADENCE_RANGE;
+        if let Some(c) = self.cadence
+            && !(lo..=hi).contains(&c)
+        {
+            return Err(format!("`cadence` is {lo} to {hi} steps a minute, not {c}"));
+        }
+        if let Some(t) = self.motion_time
+            && !(0.0..=MAX_MOTION_TIME).contains(&t)
+        {
+            return Err(format!("`motion_time` is 0 to {MAX_MOTION_TIME} seconds, not {t}"));
+        }
         Ok(())
+    }
+
+    /// [`Settings::resolve`] for a device of `form`: an unset [`Settings::hold`] is the form's
+    /// ([`Hold::for_form`]: a watch on the wrist).
+    pub fn resolve_as(&self, form: FormFactor) -> Result<Option<Resolved>, String> {
+        if self.hold.is_some() {
+            return self.resolve();
+        }
+        Settings { hold: Some(Hold::for_form(form)), ..self.clone() }.resolve()
+    }
+
+    /// The moment the motion is frozen at, if it is paused.
+    pub fn frozen_at(&self) -> Option<f32> {
+        (self.paused == Some(true) || (self.paused.is_none() && self.motion_time.is_some())).then(|| self.motion_time.unwrap_or(0.0))
     }
 
     /// The preset with the overrides applied; `None` for no environment.
@@ -386,7 +443,13 @@ impl Settings {
         r.lamps = p.lamps.iter().map(|l| l.scaled(lamp_k)).collect();
         let brightness = if vehicle { head_unit_brightness(r.night()) } else { DEFAULT_BRIGHTNESS };
         r.screen_nits = screen_nits(self.brightness.unwrap_or(brightness));
-        r.motion = PoseMotion::of(p.motion);
+        r.motion = match p.motion {
+            MotionKind::Jog => {
+                PoseMotion::jog(Gait { cadence: self.cadence.unwrap_or(jog::DEFAULT_CADENCE), hold: self.hold.unwrap_or_default() })
+            }
+            kind => PoseMotion::of(kind),
+        };
+        r.motion.frozen = self.frozen_at();
         if let Some(t) = self.tilt {
             r.motion.rest.pitch = t;
         }
@@ -608,13 +671,21 @@ impl Resolved {
     /// `pose`, cd/m² (luminance): the sky and ground and the sun's lobe, times the Fresnel
     /// reflectance, with the viewer's body hiding what is behind them (as the shader does).
     pub fn reflected_nits(&self, pose: Pose) -> f32 {
-        let (sky, sun) = self.reflected_split(pose);
+        let (sky, sun) = self.reflected_split(pose, 1.0);
+        sky + sun
+    }
+
+    /// [`Resolved::reflected_nits`] with `sun` (0..1) of the sun reaching the glass (a runner's
+    /// shade).
+    fn reflected_in(&self, pose: Pose, sun: f32) -> f32 {
+        let (sky, sun) = self.reflected_split(pose, sun);
         sky + sun
     }
 
     /// [`Resolved::reflected_nits`] as (what the sky, ground and leaves give, what the sun's lobe
-    /// gives): under a canopy the sun's part is there only in a sunfleck.
-    fn reflected_split(&self, pose: Pose) -> (f32, f32) {
+    /// gives, `sun` (0..1) of it reaching the glass): under a canopy the sun's part is there only
+    /// in a sunfleck.
+    fn reflected_split(&self, pose: Pose, sun: f32) -> (f32, f32) {
         let m = pose.matrix();
         // The glass's normal in the world: the pose applied to +z, a row-major matrix's third column.
         let n = [m[0][2], m[1][2], m[2][2]];
@@ -624,7 +695,7 @@ impl Resolved {
         let fres = fresnel(self.f0, nv);
         let mut sky = luma(self.sky(d));
         let angle = dot(d, self.sun_dir).clamp(-1.0, 1.0).acos();
-        let mut sun = sun_glare_nits(self.sun_lux, 1.0, angle, self.roughness) * luma(self.sun_color);
+        let mut sun = sun * sun_glare_nits(self.sun_lux, 1.0, angle, self.roughness) * luma(self.sun_color);
         if self.drive.is_some() {
             // Inside a car the glass mirrors the cabin, and the world only through its windows.
             let open = cabin_open(d);
@@ -666,8 +737,18 @@ impl Resolved {
     /// [`NATIVE_CONTRAST`] (what a readability check is after: 3:1 is the floor WCAG sets for
     /// large text, 4.5:1 for body text).
     pub fn contrast_at(&self, pose: Pose) -> f32 {
+        self.contrast_in(pose, 1.0)
+    }
+
+    fn contrast_in(&self, pose: Pose, sun: f32) -> f32 {
         let white = self.screen_nits * self.screen_scale(pose.roll);
-        contrast_ratio(white, white / NATIVE_CONTRAST, self.reflected_nits(pose))
+        contrast_ratio(white, white / NATIVE_CONTRAST, self.reflected_in(pose, sun))
+    }
+
+    /// The share of the sun that reaches the glass `seconds` into the motion: a runner's trail
+    /// passes through shade ([`Gait::sun`]); anything else stands in the open.
+    pub fn sun_share(&self, seconds: f32) -> f32 {
+        self.motion.gait.map_or(1.0, |g| g.sun(self.motion.time(seconds)))
     }
 
     /// How dark it is, 0 (day) to 1 (night): from the sun's elevation, through civil twilight.
@@ -687,7 +768,8 @@ impl Resolved {
     pub fn contrast_at_time(&self, seconds: f32) -> f32 {
         let mut now = self.clone();
         now.sun_dir = self.sun_dir_at(seconds);
-        now.contrast_at(self.motion.pose(seconds))
+        // In the light that reaches the glass then: a runner's trail passes through shade (#1383).
+        now.contrast_in(self.motion.pose(seconds), self.sun_share(seconds))
     }
 
     /// A car's cabin as the glass mirrors it, cd/m²: its dark trim, lit by what comes in through the
@@ -717,7 +799,7 @@ impl Resolved {
         if let Some(c) = &self.city {
             return city::describe(self, c);
         }
-        format!(
+        let mut line = format!(
             "{} at {:02}:{:02}, {}, sun {:.0}° up, {:.0} lx, {} glass",
             self.name,
             self.time_of_day as u32,
@@ -726,7 +808,18 @@ impl Resolved {
             self.sun_elevation,
             self.sun_lux,
             self.coating.as_str()
-        ) + &self.canopy.map_or(String::new(), |c| format!(", {:.0}% leaf cover", c.cover * 100.0))
+        );
+        if let Some(c) = self.canopy {
+            line.push_str(&format!(", {:.0}% leaf cover", c.cover * 100.0));
+        }
+        if let Some(g) = self.motion.gait {
+            let carried = if g.hold == Hold::Wrist { "watch on wrist" } else { "phone in hand" };
+            line.push_str(&format!(", {:.0} spm, {carried}", g.cadence));
+        }
+        if let Some(t) = self.motion.frozen.filter(|_| self.motion.animates()) {
+            line.push_str(&format!(", paused {t:.2} s"));
+        }
+        line
     }
 }
 
@@ -855,7 +948,7 @@ impl Resolved {
     /// and its diffuse veil join them. `None` without a canopy.
     pub fn dapple_contrast(&self, pose: Pose) -> Option<(f32, f32)> {
         self.canopy?;
-        let (sky, sun) = self.reflected_split(pose);
+        let (sky, sun) = self.reflected_split(pose, 1.0);
         // The shade's own veil: the leaves and the sky through the gaps, ρ·πL/π.
         let ambient = SCREEN_DIFFUSE * luma(self.zenith) * self.glare_scale();
         let white = self.screen_nits * self.screen_scale(pose.roll);
@@ -985,6 +1078,8 @@ fn mul3(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
 pub const HELD_PITCH: f32 = 25.0;
 /// How far back a head unit set in a dash, or a phone in a mount, leans, degrees.
 pub const MOUNT_PITCH: f32 = 12.0;
+/// How far back a phone read while running leans: held lower, at the chest, and looked down at.
+pub const JOG_PITCH: f32 = 35.0;
 
 /// A sinusoid of the pose: motion a hand makes, a walking bob or a vehicle's vibration is a few
 /// of these at unrelated frequencies.
@@ -1003,13 +1098,17 @@ pub enum Axis {
     Roll,
 }
 
-/// The device's pose over time: a sum of [`Sway`]s, deterministic in time so a snapshot at a time
-/// is reproducible.
+/// The device's pose over time: a sum of [`Sway`]s and a runner's [`Gait`], deterministic in time
+/// so a snapshot at a time is reproducible.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PoseMotion {
     /// How the device is held when it isn't moving.
     pub rest: Pose,
     pub sways: Vec<Sway>,
+    /// A runner carrying the device (#1383).
+    pub gait: Option<Gait>,
+    /// Paused at this many seconds: every time is this one.
+    pub frozen: Option<f32>,
 }
 
 impl PoseMotion {
@@ -1017,7 +1116,8 @@ impl PoseMotion {
         let s = |axis, degrees, hz, phase| Sway { axis, degrees, hz, phase };
         match kind {
             MotionKind::Still => PoseMotion::default(),
-            MotionKind::Held => PoseMotion { rest: Pose { pitch: HELD_PITCH, ..Pose::default() }, sways: Vec::new() },
+            MotionKind::Held => PoseMotion { rest: Pose { pitch: HELD_PITCH, ..Pose::default() }, ..PoseMotion::default() },
+            MotionKind::Jog => PoseMotion::jog(Gait::default()),
             // A hand holding a phone drifts a few degrees, mostly slower than 1 Hz, with a faint tremor.
             MotionKind::Hand => PoseMotion {
                 // A phone read in the hand leans back about 25° from upright.
@@ -1029,6 +1129,7 @@ impl PoseMotion {
                     s(Axis::Pitch, 0.4, 1.7, 0.7),
                     s(Axis::Yaw, 0.3, 2.3, 4.0),
                 ],
+                ..PoseMotion::default()
             },
             // Walking at a hiker's cadence: each step (STEP_HZ) bobs the screen's top, each stride
             // (two steps) rolls and turns it, over the hand's own slower drift.
@@ -1041,6 +1142,7 @@ impl PoseMotion {
                     s(Axis::Roll, 1.6, STEP_HZ / 2.0, 2.1),
                     s(Axis::Yaw, 0.9, STEP_HZ / 2.0, 0.9),
                 ],
+                ..PoseMotion::default()
             },
             // A car's seat and dash measure two peaks: the body's bounce on its springs near 1.2 Hz
             // and the wheels' hop near 12 Hz. Mounted, they are a fraction of a degree.
@@ -1053,17 +1155,43 @@ impl PoseMotion {
                     s(Axis::Roll, 0.08, 12.9, 4.1),
                     s(Axis::Yaw, 0.06, 13.3, 1.2),
                 ],
+                ..PoseMotion::default()
             },
         }
     }
 
-    /// Whether the pose changes with time (the view must keep drawing).
+    /// A runner's motion: a phone read while running is held lower than at rest, so it leans back
+    /// further; a watch's raise and wrist turn are the gait's own.
+    pub fn jog(gait: Gait) -> PoseMotion {
+        let rest = match gait.hold {
+            Hold::Hand => Pose { pitch: JOG_PITCH, ..Pose::default() },
+            Hold::Wrist => Pose::default(),
+        };
+        PoseMotion { rest, gait: Some(gait), ..PoseMotion::default() }
+    }
+
+    /// Whether the motion would animate if it weren't paused.
+    pub fn animates(&self) -> bool {
+        !self.sways.is_empty() || self.gait.is_some()
+    }
+
+    /// Whether the pose changes with time (the view must keep drawing): not while paused.
     pub fn moves(&self) -> bool {
-        !self.sways.is_empty()
+        self.frozen.is_none() && self.animates()
+    }
+
+    /// The moment `seconds` stands for: itself, or the paused one.
+    pub fn time(&self, seconds: f32) -> f32 {
+        self.frozen.unwrap_or(seconds)
     }
 
     pub fn pose(&self, seconds: f32) -> Pose {
+        let seconds = self.time(seconds);
         let mut p = self.rest;
+        if let Some(g) = &self.gait {
+            let d = g.pose(seconds);
+            (p.pitch, p.yaw, p.roll) = (p.pitch + d.pitch, p.yaw + d.yaw, p.roll + d.roll);
+        }
         for w in &self.sways {
             let v = w.degrees * (std::f32::consts::TAU * w.hz * seconds + w.phase).sin();
             match w.axis {
@@ -1614,6 +1742,83 @@ mod tests {
             plain.contrast_at(Pose { roll: 0.0, ..landscape }),
             "no lens, no roll effect on the screen's light"
         );
+    }
+
+    fn jogging(f: impl FnOnce(&mut Settings)) -> Resolved {
+        let mut s = Settings { name: "jogging".into(), ..Settings::default() };
+        f(&mut s);
+        s.resolve().expect("ok").expect("on")
+    }
+
+    #[test]
+    fn jogging_bobs_a_phone_at_the_cadence_and_a_paused_run_holds_one_moment() {
+        let r = jogging(|_| {});
+        let g = r.motion.gait.expect("a gait");
+        assert_eq!((g.cadence, g.hold), (jog::DEFAULT_CADENCE, Hold::Hand));
+        assert!(r.motion.moves() && r.sun_lux > 10_000.0, "a morning sun on a moving phone");
+        assert_ne!(r.motion.pose(0.0), r.motion.pose(0.1));
+        // Leaned back further than a phone read standing, and the gait's few degrees round it.
+        for i in 0..300 {
+            let p = r.motion.pose(i as f32 * 0.01);
+            assert!((p.pitch - JOG_PITCH).abs() <= 3.0 + 1e-3, "{p:?}");
+        }
+        assert!(r.describe().contains("170 spm, phone in hand"), "{}", r.describe());
+        // Paused: every time is the moment it holds, and the view needn't redraw.
+        let paused = jogging(|s| (s.paused, s.motion_time) = (Some(true), Some(1.25)));
+        assert!(!paused.motion.moves() && paused.motion.animates());
+        assert_eq!(paused.motion.pose(0.0), r.motion.pose(1.25));
+        assert_eq!(paused.motion.pose(7.0), paused.motion.pose(0.0));
+        assert_eq!(paused.sun_share(99.0), r.sun_share(1.25));
+        assert!(paused.describe().ends_with("paused 1.25 s"), "{}", paused.describe());
+        // A moment alone pauses there; paused alone holds the start; paused false runs.
+        assert_eq!(jogging(|s| s.motion_time = Some(2.0)).motion.frozen, Some(2.0));
+        assert_eq!(jogging(|s| s.paused = Some(true)).motion.frozen, Some(0.0));
+        assert!(jogging(|s| (s.paused, s.motion_time) = (Some(false), Some(2.0))).motion.moves());
+        // The daylight hand's sway pauses the same way.
+        let still = Settings { name: "daylight".into(), paused: Some(true), ..Settings::default() };
+        assert!(!still.resolve().expect("ok").expect("on").motion.moves());
+    }
+
+    #[test]
+    fn jogging_on_a_watch_follows_the_device_and_takes_a_cadence() {
+        let s = Settings { name: "jogging".into(), cadence: Some(180.0), ..Settings::default() };
+        let watch = s.resolve_as(FormFactor::Watch).expect("ok").expect("on");
+        let g = watch.motion.gait.expect("a gait");
+        assert_eq!((g.cadence, g.hold), (180.0, Hold::Wrist));
+        assert!(watch.describe().contains("watch on wrist"));
+        assert_eq!(s.resolve_as(FormFactor::Phone).expect("ok").expect("on").motion.gait.map(|g| g.hold), Some(Hold::Hand));
+        // A hold the settings name wins over the device's.
+        let held = Settings { hold: Some(Hold::Hand), ..s.clone() };
+        assert_eq!(held.resolve_as(FormFactor::Watch).expect("ok").expect("on").motion.gait.map(|g| g.hold), Some(Hold::Hand));
+        for bad in [
+            Settings { cadence: Some(100.0), ..s.clone() },
+            Settings { cadence: Some(260.0), ..s.clone() },
+            Settings { motion_time: Some(-1.0), ..s.clone() },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        // Only the runner has a gait.
+        assert!(Settings { name: "daylight".into(), ..Settings::default() }.resolve().expect("ok").expect("on").motion.gait.is_none());
+    }
+
+    #[test]
+    fn shade_on_the_trail_gives_the_screen_its_contrast_back() {
+        // The runner faces away from the morning sun, so a glossy phone tipped back half its height
+        // mirrors it: the contrast swings with the shade.
+        let r = jogging(|s| s.heading = Some(-sun_azimuth(9.5)));
+        let g = r.motion.gait.expect("a gait");
+        let (sunny, shady) = (0..4000).map(|i| i as f32 * 0.01).fold((None, None), |(sun, shade), t| {
+            let k = g.sun(t);
+            (sun.or((k > 0.99).then_some(t)), shade.or((k < 0.15).then_some(t)))
+        });
+        let (sunny, shady) = (sunny.expect("a clearing"), shady.expect("shade"));
+        assert!(r.sun_share(shady) < r.sun_share(sunny));
+        // Same pose, less sun: the reflection drops and the contrast comes back.
+        let pose = Pose { pitch: sun_elevation(9.5) / 2.0, ..Pose::default() };
+        assert!(r.contrast_in(pose, r.sun_share(shady)) > 2.0 * r.contrast_in(pose, r.sun_share(sunny)));
+        // Off the trail nothing shades the sun.
+        assert_eq!(sunlight(|_| {}).sun_share(3.0), 1.0);
+        assert!(r.contrast_at_time(sunny).is_finite());
     }
 
     #[test]
