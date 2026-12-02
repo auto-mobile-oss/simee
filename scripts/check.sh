@@ -89,6 +89,8 @@ fi
 step "desktop-app test" bash scripts/test-desktop-app.sh
 # The bench summary that flags starved runs, on synthetic result lines.
 step "bench-summary test" bash scripts/test-android-bench-summary.sh
+# The environment effects bench and its frame-log reader, against a fake desktop.
+step "environment bench test" bash scripts/bench/test-environment.sh
 step "release-changelog test" bash scripts/test-release-changelog.sh
 step "check-new-crates test" bash scripts/test-check-new-crates.sh
 step "golden-cache test" bash scripts/ci/test-golden-complete.sh

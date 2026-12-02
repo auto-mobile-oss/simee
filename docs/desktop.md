@@ -643,9 +643,31 @@ nothing. The sway redraws the scene from a timer without rebuilding the window's
 HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
 `sim-core` does no file I/O. Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
 
+**The frame log** (#1384). `SIMEE_FRAME_LOG=<file>` makes the window (live or headless) append a
+JSON line for every metered frame of the 3D view: `interval_ms` (null when frames are more than
+250 ms apart: a still scene waking, or a software rasterizer that slow, and then the governor is
+not fed), `cpu_ms`, `gpu_ms` (the scene passes' timestamp queries whose readback arrived that
+frame, summed over split panes), `render_ms` (what the governor was fed), `quality` and `pinned`.
+A `step` line records each change the governor makes (`from`, `to`, and the frame cost that ended
+the window), a `reset` line each time it starts over at `high`, and an `adapter` line names the
+GPU, its backend and whether it has timestamp queries (without them no `gpu_ms` comes). With the
+log on, the 3D view is metered with no environment too, for the baseline. The line is written
+after the frame's CPU time is taken. To read a live window's governor:
+`SIMEE_FRAME_LOG=/tmp/frames.jsonl cargo run --release`, then
+`python3 -I scripts/bench/environment.py steps /tmp/frames.jsonl`.
+
+`--scene environment-bench` draws the environment `SIMEE_ENVIRONMENT` holds (the saved settings'
+JSON, `{"name": "daylight", "quality": "low"}`, or `off`; a key the settings don't have, such as
+the API's `render_quality`, is refused, exit status 2) on `SIMEE_BENCH_DEVICES` phones (1 to 9,
+split panes in a square-ish grid) in the 3D view, the hand's sway running.
+`simee-desktop --list-environments` prints the presets it can draw.
+`scripts/bench/environment.sh` runs it over every environment and quality
+([benchmarks.md](benchmarks.md#desktop-environment-effects)).
+
 **Adding an environment** is a row in `sim_core::environment::PRESETS` (its time, weather, coating,
 lamps and motion) with a test, plus a `--scene`. Add what it needs to `environment.wgsl` behind the
-quality levels, and measure it against the budget before it merges.
+quality levels, and measure it against the budget before it merges: `scripts/bench/environment.sh`
+picks a new preset up with no change (`--environments <name>` for it alone).
 
 ## Window layout
 
