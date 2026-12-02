@@ -225,3 +225,26 @@ fn the_forest_scenes_draw_green_light_and_a_sunfleck_on_the_screen() {
     eprintln!("forest low vs high distance {d}");
     assert!(d > 0.0005, "low and high draw the same canopy (distance {d})");
 }
+
+/// The highway (#1382) from a CarPlay head unit in its cabin, straight on: the windshield's strip
+/// and the screen.
+const WINDSHIELD: [f32; 4] = [0.27, 0.355, 0.58, 0.385];
+const HEAD_UNIT: [f32; 4] = [0.37, 0.48, 0.48, 0.58];
+
+#[test]
+fn the_highway_scenes_show_the_road_by_day_at_night_and_in_the_rain() {
+    let scenes = ["highway-day", "highway-night", "highway-rain", "highway-mount"];
+    let Some(shots) = scenes.iter().map(|s| snap(s)).collect::<Option<Vec<_>>>() else { return };
+    let [day, night, rain, _mount] = [&shots[0], &shots[1], &shots[2], &shots[3]];
+    let (dw, nw, rw) = (day.mean(WINDSHIELD), night.mean(WINDSHIELD), rain.mean(WINDSHIELD));
+    eprintln!("windshield day {dw:?} night {nw:?} rain {rw:?}");
+    // The road beyond the windshield: a bright afternoon, a dark night, a gray rain.
+    assert!(dw.luma > nw.luma + 0.25, "day {dw:?} against night {nw:?}");
+    assert!(rw.luma < dw.luma - 0.05 && rw.luma > nw.luma, "rain {rw:?} between day {dw:?} and night {nw:?}");
+    let spread = |m: Mean| m.rgb.iter().copied().fold(0.0, f32::max) - m.rgb.iter().copied().fold(1.0, f32::min);
+    assert!(spread(rw) < spread(dw), "the rain grays the scene: {rw:?} against {dw:?}");
+    // The afternoon sun and sky through the windows lift the screen's blacks; at night nothing does.
+    let (ds, ns) = (day.mean(HEAD_UNIT), night.mean(HEAD_UNIT));
+    eprintln!("screen day {ds:?} night {ns:?}");
+    assert!(ds.luma > ns.luma + 0.05, "day screen {ds:?} against night {ns:?}");
+}

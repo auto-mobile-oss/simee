@@ -48,6 +48,13 @@ struct Cli {
 }
 
 /// Which CPU an iOS settle wait judges (`settle_foreground`).
+/// What `simee scene` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum SceneAction {
+    Describe,
+    Render,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 enum SettleCpu {
     All,
@@ -493,6 +500,30 @@ enum Cmd {
         body: Option<String>,
         #[arg(long)]
         json: bool,
+    },
+    /// A device's 3D scene as the desktop's 3D view frames it, from the scene `scene_set` keeps:
+    /// `describe` prints the body, finish, camera and projection as JSON; `render <path>` writes a
+    /// software render of it as PNG (the device's screen on it while it runs).
+    Scene {
+        action: SceneAction,
+        device: String,
+        /// `render`: where to write the PNG.
+        path: Option<String>,
+        /// The slot's width, pixels (default 1280).
+        #[arg(long)]
+        width: Option<u64>,
+        /// The slot's height, pixels (default 800).
+        #[arg(long)]
+        height: Option<u64>,
+        /// A foldable's hinge angle to draw, degrees.
+        #[arg(long)]
+        hinge: Option<f64>,
+        /// `render`: a transparent background instead of the stage's color.
+        #[arg(long)]
+        transparent: bool,
+        /// `render`: draw the screen as dark glass, without the device's screenshot.
+        #[arg(long)]
+        no_frame: bool,
     },
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
@@ -1729,6 +1760,28 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}: {}", text(&r["device"]), text(&r["finish"]))?;
             for sw in items(&r["swatches"]) {
                 writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
+            }
+        }
+        Cmd::Scene { action, device, path, width, height, hinge, transparent, no_frame } => {
+            let mut params = json!({"device": device});
+            for (key, value) in [("width", json!(width)), ("height", json!(height)), ("hinge", json!(hinge))] {
+                if !value.is_null() {
+                    params[key] = value;
+                }
+            }
+            match action {
+                SceneAction::Describe => writeln!(out, "{}", serde_json::to_string_pretty(&call("scene_describe", params)?)?)?,
+                SceneAction::Render => {
+                    let path = path.context("`simee scene render` needs a path to write the PNG to")?;
+                    params["path"] = json!(absolute(&path));
+                    params["transparent"] = json!(transparent);
+                    params["frame"] = json!(!no_frame);
+                    let r = call("scene_render", params)?;
+                    if let Some(why) = r["frame_error"].as_str() {
+                        writeln!(err, "simee: drew the screen as dark glass: {why}")?;
+                    }
+                    writeln!(out, "{}", text(&r["path"]))?;
+                }
             }
         }
         Cmd::Appearance { device, mode } => drop(call("appearance", json!({"device": device, "mode": mode}))?),

@@ -67,6 +67,7 @@ pub mod prefs;
 mod progress;
 mod record;
 pub mod scene;
+mod scene_view;
 mod schema;
 pub mod settle;
 mod shrink;

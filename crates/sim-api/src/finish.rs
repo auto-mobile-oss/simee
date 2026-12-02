@@ -102,7 +102,7 @@ fn forget_in(state: &std::path::Path, device: &str) {
     let _ = crate::EnvironmentStore::at(state.join("environment")).remove(device);
 }
 
-fn store() -> Result<Store, String> {
+pub(crate) fn store() -> Result<Store, String> {
     crate::state_dir().map(|d| Store::at(d.join("finish"))).ok_or_else(|| "no state directory: set HOME or SIMEE_STATE_DIR".to_owned())
 }
 
@@ -124,7 +124,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 /// The 3D body the desktop draws for the device (`sim_core::body::for_device`, the one rule both
 /// use): an Android device that runs tells its own screen and hinge. None when the device can't be
 /// read or has no body (the colors are then only checked against the known ones).
-fn device_body(s: &mut Session, platform: Platform, device: &str, p: &Value) -> Option<Arc<Body>> {
+pub(crate) fn device_body(s: &mut Session, platform: Platform, device: &str, p: &Value) -> Option<Arc<Body>> {
     if platform == Platform::Android {
         let d = s.android.backend().device(device).ok()?;
         let live = d.running.is_some().then(|| {
