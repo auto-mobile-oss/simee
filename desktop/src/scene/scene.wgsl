@@ -480,15 +480,6 @@ fn film(x: vec3f) -> vec3f {
 }
 
 @fragment fn fs(v: V, @builtin(front_facing) facing: bool) -> @location(0) vec4f {
-    // Every derivative first, in uniform control flow: how the body's frame, the world and the UVs
-    // change across the pixel.
-    let dl1 = dpdx(v.local);
-    let dl2 = dpdy(v.local);
-    let dp1 = dpdx(v.world);
-    let dp2 = dpdy(v.world);
-    let duv1 = dpdx(v.uv);
-    let duv2 = dpdy(v.uv);
-
     let t = clamp(turned(v.uv, fr.flags.y), vec2f(0.0), vec2f(1.0));
     var frame = textureSample(screen, samp, fr.uv_rect.xy + t * fr.uv_rect.zw).rgb;
     if (fr.flags.x > 0.5) { frame = decode(frame); }
@@ -528,29 +519,49 @@ fn film(x: vec3f) -> vec3f {
     // How much of the surface mirrors (a hole doesn't), and a soft sheen at grazing angles (suede).
     var gloss = 1.0;
     var sheen = 0.0;
-    // A pixel's footprint on the body, mm: patterns finer than it fade to their average.
-    let foot = max(length(dl1), length(dl2));
-    // The plane a pattern is drawn on: the body's axes the surface faces most, and those axes in
-    // the world.
-    let nl = abs(v.nloc);
-    var plane = v.local.xy;
-    var dplane1 = dl1.xy;
-    var dplane2 = dl2.xy;
-    var pu = dr.model[0].xyz;
-    var pv = dr.model[1].xyz;
-    if (nl.x > nl.y && nl.x > nl.z) {
-        plane = v.local.zy;
-        dplane1 = dl1.zy;
-        dplane2 = dl2.zy;
-        pu = dr.model[2].xyz;
-    } else if (nl.y > nl.z) {
-        plane = v.local.xz;
-        dplane1 = dl1.xz;
-        dplane2 = dl2.xz;
-        pv = dr.model[2].xyz;
+    // How the body's frame and the world change across the pixel; a pixel's footprint on the body,
+    // mm (patterns finer than it fade to their average); and the plane a pattern is drawn on: the
+    // body's axes the surface faces most, and those axes in the world. Only the patterned
+    // materials read them (carbon, the leathers, the grille, worn paint: 8, 9 and 11 to 14), so
+    // every other body skips the setup (#1532). `dr` is a uniform, so the branch keeps the
+    // derivatives in uniform control flow, as are the earlier returns.
+    let patterned = dr.base.a > 7.5 && dr.base.a < 14.5 && abs(dr.base.a - 10.0) >= 0.5;
+    var dl1 = vec3f(0.0);
+    var dl2 = vec3f(0.0);
+    var dp1 = vec3f(0.0);
+    var dp2 = vec3f(0.0);
+    var foot = 0.0;
+    var plane = vec2f(0.0);
+    var dplane1 = vec2f(0.0);
+    var dplane2 = vec2f(0.0);
+    var pu = vec3f(0.0);
+    var pv = vec3f(0.0);
+    if (patterned) {
+        dl1 = dpdx(v.local);
+        dl2 = dpdy(v.local);
+        dp1 = dpdx(v.world);
+        dp2 = dpdy(v.world);
+        foot = max(length(dl1), length(dl2));
+        let nl = abs(v.nloc);
+        plane = v.local.xy;
+        dplane1 = dl1.xy;
+        dplane2 = dl2.xy;
+        pu = dr.model[0].xyz;
+        pv = dr.model[1].xyz;
+        if (nl.x > nl.y && nl.x > nl.z) {
+            plane = v.local.zy;
+            dplane1 = dl1.zy;
+            dplane2 = dl2.zy;
+            pu = dr.model[2].xyz;
+        } else if (nl.y > nl.z) {
+            plane = v.local.xz;
+            dplane1 = dl1.xz;
+            dplane2 = dl2.xz;
+            pv = dr.model[2].xyz;
+        }
+        pu = normalize(pu);
+        pv = normalize(pv);
     }
-    pu = normalize(pu);
-    pv = normalize(pv);
     let e = normalize(fr.eye.xyz - v.world);
 
     if (abs(dr.base.a - 7.0) < 0.5) { base = base * brushed(v.uv); }
@@ -652,7 +663,7 @@ fn film(x: vec3f) -> vec3f {
     if (abs(dr.base.a - 5.0) < 0.5) {
         // The cluster: its readouts, and the glass's reflection over them.
         let glass = (reflectance + (1.0 - reflectance) * grazing) * studio(mirrored, rough);
-        let fp = max(length(duv1), length(duv2));
+        let fp = max(length(dpdx(v.uv)), length(dpdy(v.uv)));
         return vec4f(gauges(v.uv, fp) + vec3f(min(glass, 0.2) * 0.6), 1.0);
     }
 
@@ -678,7 +689,7 @@ fn film(x: vec3f) -> vec3f {
     // direction its UVs' u runs), sampled more finely at higher quality.
     var mirror = studio(mirrored, rough);
     if (abs(dr.base.a - 7.0) < 0.5 && quality >= 1.0) {
-        let tg = dp1 * duv2.y - dp2 * duv1.y;
+        let tg = dpdx(v.world) * dpdy(v.uv).y - dpdy(v.world) * dpdx(v.uv).y;
         if (dot(tg, tg) > 1e-12) {
             let tangent = normalize(tg - n * dot(tg, n));
             let taps = select(3, 5, quality >= 2.0);
@@ -694,11 +705,13 @@ fn film(x: vec3f) -> vec3f {
     var spec_light = vec3f(mirror);
     var ao = 1.0;
     // The body's own frame: the surface's normal and what it mirrors (the cabin's lights are fixed
-    // to it, not to the camera).
-    let model_axes = mat3x3f(normalize(dr.model[0].xyz), normalize(dr.model[1].xyz), normalize(dr.model[2].xyz));
-    let n_body = normalize(transpose(model_axes) * n);
-    let r_body = transpose(model_axes) * r_world;
+    // to it, not to the camera). Only a cabin reads them.
+    var n_body = vec3f(0.0);
+    var r_body = vec3f(0.0);
     if (cabin) {
+        let model_axes = mat3x3f(normalize(dr.model[0].xyz), normalize(dr.model[1].xyz), normalize(dr.model[2].xyz));
+        n_body = normalize(transpose(model_axes) * n);
+        r_body = transpose(model_axes) * r_world;
         // The cabin at night: a soft key from over the camera's shoulder so its shapes read, the
         // night's cool light through the windshield (shaded under the pad), the instruments'
         // amber, the occlusion baked into the mesh.
