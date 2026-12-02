@@ -4530,6 +4530,8 @@ mod tests {
         "recording_attach",
         "recording_export",
         "recording_delete",
+        // The host's inspection CA: simee's state directory (#1372).
+        "inspect_ca",
         "audio_capture_stop",
         "camera_sources",
         // The 3D view's environment: a file on the host, keyed by device id (#1378).

@@ -804,7 +804,7 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Processes | ⌘⌥5 | CPU and memory, with terminate | | |
 | Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | empty: the API's Android backend is #179 |
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
-| Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA, the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
+| Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA (**CA in Settings** opens the Settings window's Network page, where the CA itself is), the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
 | Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
 | Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front independently | back and front independently |
 
@@ -1406,6 +1406,7 @@ reopens on the page last left (`settings_page`). ⌘W closes it, and it closes w
 | General | The screenshot folder (an absolute path; empty is the Desktop) and the device list's sort | `screenshot_dir`, `device_sort` |
 | Layout | The window's layout, rail (the default) or tabs, applied at once; resetting the panes' widths and the Tools pane's sections (pinned tools stay), and showing every hidden device and group | `layout`, `sidebar`, `inspector`, `tool_layout`, `hidden_devices`, `hidden_groups` |
 | Android | The console ports the window's boots pick from, checked as `emu` checks `SIMEE_EMU_PORTS`; it takes effect at the next start | `emu_ports` |
+| Network | Read only, the host's half of HTTPS inspection (#1372): simee's inspection CA (name, SHA-256, expiry, its file) and each device given it, inspecting through its proxy's port or left over by a simee that exited, and whether it holds an older CA; Refresh reads it again. A device's Inspect HTTPS and trust store stay in its Network and Certificates panes | `inspect_ca`, read when the page opens |
 | Tooling | The tooling approval policy per class (ask, auto, never), the maintenance window, a lock file from what is installed, and pins | `tooling_policy` and `tooling_pin`, the same state the CLI and MCP use |
 | API & MCP | Where the window serves the API (or why it doesn't), how MCP clients reach the host, and the settings file in use | Read only: `SIMEE_SOCKET` and `simee mcp`'s flags set them |
 
@@ -1413,8 +1414,9 @@ reopens on the page last left (`settings_page`). ⌘W closes it, and it closes w
 set, and keep the choice for when they are unset. An edit made in the window goes to the main
 window's settings, which write it as they write any change. A field saves on Return or when it
 loses focus; one that doesn't parse says why under it and saves nothing. The headless scenes
-`settings`, `settings-light`, `settings-layout`, `settings-android`, `settings-tooling`,
-`settings-tooling-light` and `settings-api` draw its pages over the main window, because headless
+`settings`, `settings-light`, `settings-layout`, `settings-android`, `settings-network`,
+`settings-network-light`, `settings-tooling`, `settings-tooling-light`, `settings-api` and
+`settings-confirm` draw its pages over the main window, because headless
 runs open no native windows (#1362); the pages' elements are the same either way.
 
 ## Resource mode

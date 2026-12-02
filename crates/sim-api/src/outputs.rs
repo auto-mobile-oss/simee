@@ -638,6 +638,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("network_clear", "null"),
     (
+        "inspect_ca",
+        r#"{ca: {label: string, subject: string, issuer: string, sha256: string, not_before: number, not_after: number, expires: string,
+            expired: boolean, certificate: string}|null, directory: string, devices: [{platform: string, device: string, inspecting: boolean,
+            pid: number, since_ms: number, proxy_port: number|null, ca_sha256: [string], current: boolean}], note?: string}"#,
+    ),
+    (
         "certs",
         r#"{platform: "android"|"ios", system: number, user: number, certs: [{sha256: string, label: string, subject: string,
             issuer: string, not_before: number, not_after: number, expires: string, expired: boolean, is_ca: boolean,

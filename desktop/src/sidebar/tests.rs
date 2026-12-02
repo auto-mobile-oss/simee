@@ -538,6 +538,36 @@ fn the_request_detail_stays_inside_a_narrow_window() {
     assert!(detail[1] + detail[3] <= window_h + 0.5, "the detail is in the window: {detail:?}");
 }
 
+/// The Certificates pane is the device's half: simee's CA itself is the host's, so its line links
+/// to the Settings window's Network page (#1372), opening it there or turning it to that page.
+#[test]
+fn the_certificates_pane_links_to_the_hosts_ca_in_settings() {
+    fn fake(_: &mut sim_api::Session, method: &str, _: &serde_json::Value) -> Result<serde_json::Value, String> {
+        match method {
+            "inspect_ca" => Ok(serde_json::json!({"ca": null, "directory": "/state/inspect", "devices": []})),
+            other => Err(format!("unexpected {other}")),
+        }
+    }
+    let mut rt = crate::registry::testing::window(|s| {
+        scene(s, PaneId::Certificates, false, true);
+        s.settings_ui.call = Some(fake);
+    });
+    press(&mut rt, "certs-ca-settings");
+    let page = |rt: &Runtime<State>| rt.state.settings_ui.inline.as_ref().map(|m| m.page);
+    assert_eq!(page(&rt), Some(crate::settings_window::Page::Network), "opens on the Network page");
+    press(&mut rt, "settings-tab-general");
+    assert_eq!(rt.state.prefs.current.settings_page, "", "the General page is kept as the page last left");
+    crate::settings_window::close(&mut rt.state);
+    rt.update(|s, tx| {
+        crate::settings_window::open(s, tx);
+    });
+    settle(&mut rt);
+    assert_eq!(page(&rt), Some(crate::settings_window::Page::General), "the window reopens where it was left");
+    rt.update(|s, tx| crate::settings_window::open_on(s, tx, crate::settings_window::Page::Network));
+    settle(&mut rt);
+    assert_eq!(page(&rt), Some(crate::settings_window::Page::Network), "an open window turns to the page");
+}
+
 /// A Certificates listing that failed shows its error, not "Reading…" under it: nothing is being
 /// read until Reload (#685).
 #[test]

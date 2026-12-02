@@ -687,7 +687,7 @@ fn process_start(pid: u32) -> Option<String> {
 
 /// Whether the process a record names is still running: its pid exists and, when the record has
 /// its start time, started then (a reused pid is another process).
-fn record_alive(r: &Record) -> bool {
+pub(crate) fn record_alive(r: &Record) -> bool {
     alive(r.pid) && (r.pid_start.is_empty() || process_start(r.pid).is_none_or(|now| same_start(&r.pid_start, &now)))
 }
 

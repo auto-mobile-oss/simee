@@ -1138,6 +1138,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
          emu, and airplane mode off)",
     ),
+    // The host's half of inspection (#1372): its CA and every device given it, no device named.
+    (
+        "inspect_ca",
+        "",
+        "This host's simee inspection CA and the devices given it, naming no device and making nothing: ca (null until \
+         network_inspect first turns on; else label, subject, issuer, sha256, not_before, not_after, expires, expired and \
+         certificate, its PEM file; never the key), directory (simee's inspect state) and devices, one per inspection \
+         record: platform, device, inspecting (the simee process that turned it on still runs; false: a leftover that \
+         network_inspect {on: false} or network_clear undoes), pid, since_ms, proxy_port (the host port of the device's \
+         proxy, on 127.0.0.1), ca_sha256 (each simee CA the device was given) and current (one of them is this CA)",
+    ),
     // A device's trusted CAs (#685), beside HTTPS inspection, whose CA they report on.
     (
         "certs",
@@ -1610,6 +1621,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "network_paused",
     "network_release",
     "network_inspect",
+    // The host's inspection CA (#1372): simee's state directory, no device.
+    "inspect_ca",
     // Trusted CAs (#685): the device's stores over adb on Android, its trust store on iOS.
     "certs",
     "cert_install",
@@ -3095,6 +3108,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             })
             .collect()),
         "identity" => Ok(crate::identity().clone()),
+        m if m == crate::certs::HOST_METHOD => crate::certs::host_report(),
         "host" => serde_json::to_value(sim_host::global().report(sim_host::Thresholds::default())).map_err(|e| e.to_string()),
         "devices_usage" => crate::usage::devices_usage(s),
         "form_factors" => {
