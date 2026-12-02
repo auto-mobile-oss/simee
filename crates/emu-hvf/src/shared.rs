@@ -81,6 +81,73 @@ impl Drop for SharedMap {
     }
 }
 
+/// A file (or shared memory object) mapped read-only: a client's view of what a [`SharedMap`]
+/// writes. A POSIX shared memory object on macOS can't be `pread`, only mapped.
+#[cfg(unix)]
+pub struct SharedView {
+    ptr: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the mapping is read-only plain bytes; no reference into it is handed out.
+#[cfg(unix)]
+unsafe impl Send for SharedView {}
+// SAFETY: as above: reads only.
+#[cfg(unix)]
+unsafe impl Sync for SharedView {}
+
+#[cfg(unix)]
+impl SharedView {
+    /// Maps all of `file`, at the length it has now.
+    pub fn new(file: &File) -> io::Result<SharedView> {
+        use std::os::fd::AsRawFd;
+        let len = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
+        if len == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty shared mapping"));
+        }
+        // SAFETY: a fresh read-only shared mapping of the file's first `len` bytes (its whole
+        // length) with no address hint; the result is checked before use.
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+        if p == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let ptr = NonNull::new(p.cast()).ok_or_else(|| io::Error::other("mmap returned null"))?;
+        Ok(SharedView { ptr, len })
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Copies `buf.len()` bytes from `offset` (in bounds, or this panics). The writer may be
+    /// changing them: a seqlock reader checks the sequence number after, as a `pread` reader does.
+    pub fn read_at(&self, offset: usize, buf: &mut [u8]) {
+        assert!(offset.checked_add(buf.len()).is_some_and(|end| end <= self.len), "{} bytes at {offset} outside the mapping", buf.len());
+        // SAFETY: in bounds; `buf` is a distinct allocation, so the ranges don't overlap. A
+        // concurrent write by the other process can tear the copy, which the seqlock detects.
+        unsafe { std::ptr::copy_nonoverlapping(self.ptr.as_ptr().add(offset), buf.as_mut_ptr(), buf.len()) };
+    }
+
+    /// Loads the u64 at `offset` (8-byte aligned, in bounds) with acquire ordering.
+    pub fn load_u64(&self, offset: usize) -> u64 {
+        assert!(offset.is_multiple_of(8) && offset + 8 <= self.len, "u64 at {offset} outside the mapping");
+        // SAFETY: in bounds and aligned (the mapping is page-aligned); an atomic load.
+        unsafe { AtomicU64::from_ptr(self.ptr.as_ptr().add(offset).cast::<u64>()) }.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SharedView {
+    fn drop(&mut self) {
+        // SAFETY: `ptr`/`len` are exactly what `mmap` returned; no borrow outlives `self`.
+        unsafe { unmap(self.ptr.as_ptr(), self.len) };
+    }
+}
+
 #[cfg(unix)]
 fn map(file: &File, len: usize) -> io::Result<*mut u8> {
     use std::os::fd::AsRawFd;

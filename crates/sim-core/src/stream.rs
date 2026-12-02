@@ -217,6 +217,26 @@ pub mod ring {
     /// Slot headers that fit in the header page.
     pub const MAX_SLOTS: u32 = ((PAGE as usize - FILE_HEADER_LEN) / SLOT_HEADER_LEN) as u32;
 
+    /// POSIX shared memory names are at most this long with their slash (macOS: 31).
+    pub const SHM_NAME_MAX: usize = 31;
+    const SHM_PREFIX: &str = "/simee-";
+
+    /// The shared memory name of process `pid`'s ring number `n`: `/simee-<pid>-<n>`. A ring
+    /// announced under such a name is opened with `shm_open`; any other announced name is a file
+    /// path. `None` when the name wouldn't fit a host's limit.
+    pub fn shm_name(pid: u32, n: u64) -> Option<String> {
+        Some(format!("{SHM_PREFIX}{pid}-{n}")).filter(|name| name.len() <= SHM_NAME_MAX)
+    }
+
+    /// `(pid, n)` of a [`shm_name`]; `None` for anything else, a file path included (those hold
+    /// more slashes or another prefix).
+    pub fn parse_shm_name(name: &str) -> Option<(u32, u64)> {
+        let (pid, n) = name.strip_prefix(SHM_PREFIX)?.split_once('-')?;
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        (digits(pid) && digits(n) && name.len() <= SHM_NAME_MAX).then_some(())?;
+        Some((pid.parse().ok()?, n.parse().ok()?))
+    }
+
     /// Where everything sits in a ring file.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Layout {
@@ -421,6 +441,20 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_shm_names_round_trip_and_stay_short() {
+        assert_eq!(ring::shm_name(1234, 7).as_deref(), Some("/simee-1234-7"));
+        assert_eq!(ring::parse_shm_name("/simee-1234-7"), Some((1234, 7)));
+        // The longest pid (Linux: 2^22) and a long count still fit macOS's 31 bytes.
+        let long = ring::shm_name(4_194_304, 99_999_999).expect("fits");
+        assert!(long.len() <= ring::SHM_NAME_MAX, "{long}");
+        assert_eq!(ring::shm_name(4_194_304, u64::MAX), None, "20-digit counts don't fit");
+        // File paths and similar names are not shm names.
+        for other in ["/tmp/frames-1-0.ring", "/simee-1-0/x", "/simee-x-0", "/simee-1-", "/simee--1", "simee-1-0", "/simee-1-0-2"] {
+            assert_eq!(ring::parse_shm_name(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn headers_round_trip_and_are_checked() {

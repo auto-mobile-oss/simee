@@ -4176,6 +4176,7 @@ name = "simee-emu-hvf"
 version = "0.3.0"
 dependencies = [
  "libc",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
 ]
 

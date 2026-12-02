@@ -170,6 +170,37 @@ mod on_a_display {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A turn's `t` is when emu's record reached this process on the host's monotonic clock, on
+    /// the recording's time: between a reading taken before the fake emulator sends it and one
+    /// taken once its line is written, so no wait in between can make it fail.
+    #[test]
+    fn a_guest_turn_is_stamped_when_its_record_arrives_on_the_recording_clock() {
+        let root = std::env::temp_dir().join(format!("simee-record-rot-time-{}", std::process::id()));
+        let rec = recorders(&root);
+        let emu = Emulator::new(Rotation::Deg0);
+        let mut devices = emu.devices();
+        let id = rec.call("record_start", &json!({"device": "pixel"}), &mut devices).unwrap()["id"].as_str().unwrap().to_owned();
+        let origin = rec.read(&id).unwrap().1.clock.origin_mono_ns;
+        let mut spans = Vec::new();
+        for (n, r) in [Rotation::Deg90, Rotation::Deg180].into_iter().enumerate() {
+            let before = sim_hostclock::mono_ns();
+            emu.turns.send(Some(r)).unwrap();
+            wait_until("the turn's line", || events(&rec, &id).len() > n);
+            spans.push((before, sim_hostclock::mono_ns()));
+        }
+        rec.call("record_stop", &json!({"id": id}), &mut devices).unwrap();
+        emu.join();
+        let rows = events(&rec, &id);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        for (row, (before, after)) in rows.iter().zip(spans) {
+            assert_eq!((&row["track"], &row["type"], &row["src"]), (&json!("device"), &json!("rotate"), &json!("guest")));
+            let t = row["t"].as_u64().unwrap();
+            assert!(t >= before - origin && t <= after - origin, "t {t} is outside [{}, {}]", before - origin, after - origin);
+        }
+        assert_eq!(rows[1]["args"], json!({"rotation": 180, "from": 90}));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// #1524: an emulator that restarts mid-recording ends the watch; the next take on the device
     /// watches the restarted emulator instead of keeping the dead watch.
     #[test]

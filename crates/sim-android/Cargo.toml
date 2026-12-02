@@ -19,8 +19,9 @@ doctest = false
 # `certs`: CA store files come back from the guest as base64.
 base64.workspace = true
 emu-avd.workspace = true
-# `host::set_frame_thread`, reached through `display::prioritize_frame_thread`: the desktop may not
-# hold `unsafe`, and its frame reader needs the class.
+# `display`: a shared memory frame ring is mapped, not read; `host::set_frame_thread`, reached through
+# `display::prioritize_frame_thread`: the desktop may not hold `unsafe`, and its frame reader needs
+# the class.
 emu-hvf.workspace = true
 png.workspace = true
 sim-core.workspace = true

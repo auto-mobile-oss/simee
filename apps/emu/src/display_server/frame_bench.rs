@@ -147,9 +147,13 @@ fn host() {
         .unwrap_or_default();
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     println!(
-        "host: Linux VM, {} vCPU, not this project's Mac; {cpu}; loadavg {}",
+        "host: {} {}, {} CPUs{}{}; loadavg {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
         std::thread::available_parallelism().map_or(0, |n| n.get()),
-        load.trim()
+        if cpu.is_empty() { "" } else { "; " },
+        cpu,
+        if load.is_empty() { "n/a" } else { load.trim() }
     );
     println!(
         "frame: {W}x{H} RGBA, {LEN} bytes; rounds {} x {} frames",
@@ -170,7 +174,15 @@ fn frame_copies_bench() {
 
     // The floor: what one full-frame memcpy costs here, into a warm heap buffer and a ring slot.
     let mut heap = vec![0u8; LEN];
-    rows.push(measure("memcpy heap -> heap (floor)", LEN, || {}, || heap.copy_from_slice(&staging)));
+    rows.push(measure(
+        "memcpy heap -> heap (floor)",
+        LEN,
+        || {},
+        || {
+            heap.copy_from_slice(&staging);
+            std::hint::black_box(&heap);
+        },
+    ));
     // First-touch cost: a mapping that is new every frame (glibc's malloc reuses a freed 10 MB
     // block, so a fresh Vec would not show it; macOS's allocator maps new pages for each one).
     {
@@ -335,20 +347,29 @@ fn frame_copies_bench() {
             "sim_core swap_red_blue_into (RGBA -> BGRA, the encoder's pool fill)",
             LEN,
             || {},
-            || assert!(pixels::swap_red_blue_into(&staging, (W * 4) as usize, &mut out, (W * 4) as usize, W as usize, H as usize)),
+            || {
+                assert!(pixels::swap_red_blue_into(&staging, (W * 4) as usize, &mut out, (W * 4) as usize, W as usize, H as usize));
+                std::hint::black_box(&out);
+            },
         ));
         let mut v = Vec::new();
         rows.push(measure(
             "sim_core to_rgba_into Bgra (reused Vec)",
             LEN,
             || {},
-            || assert!(pixels::to_rgba_into(&staging, W as usize, H as usize, (W * 4) as usize, PixelFormat::Bgra, &mut v)),
+            || {
+                assert!(pixels::to_rgba_into(&staging, W as usize, H as usize, (W * 4) as usize, PixelFormat::Bgra, &mut v));
+                std::hint::black_box(&v);
+            },
         ));
         rows.push(measure(
             "sim_core to_rgba_into Rgba (a memcpy by another name)",
             LEN,
             || {},
-            || assert!(pixels::to_rgba_into(&staging, W as usize, H as usize, (W * 4) as usize, PixelFormat::Rgba, &mut v)),
+            || {
+                assert!(pixels::to_rgba_into(&staging, W as usize, H as usize, (W * 4) as usize, PixelFormat::Rgba, &mut v));
+                std::hint::black_box(&v);
+            },
         ));
         for f in [2, 3, 4] {
             let (w, h) = downscaled_size(W, H, f);
@@ -359,6 +380,7 @@ fn frame_copies_bench() {
                 || {},
                 || {
                     pixels::downscale_into(W, H, &staging, f, &mut small);
+                    std::hint::black_box(&small);
                 },
             ));
         }
@@ -369,6 +391,7 @@ fn frame_copies_bench() {
                 || {},
                 || {
                     rotate_rgba_into(&staging, W, H, r, &mut out);
+                    std::hint::black_box(&out);
                 },
             ));
         }

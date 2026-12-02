@@ -1501,6 +1501,18 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- The frame ring in shared memory (#1652) and sized once for the screen (#1653), on a Mac: disk
+  writes while swiping (`fs_usage -f filesys` or `iostat` on emu, file ring against `/simee-*`),
+  frame-interval p99 while swiping, and the time to the first frame after a rotation, median of 5,
+  before and after. Linux tests cover naming, cleanup, fallback and that a turn makes no new ring;
+  no timing was taken.
+
+- Software-lite as the default of a headless software-mode boot (#1655): idle host CPU (240 to 300 s
+  after `sys.boot_completed`) and boot time with the default against `-profile full`, median of 3,
+  on the Linux bench host with QEMU 11.1 and an x86_64 phone image (`scripts/bench/software-profile.sh`,
+  the `default` and `shipped` arms, run `emu -no-window` against an AVD made without a profile). The
+  change was written on a 4-vCPU Linux VM with no `/dev/kvm`, QEMU or system image, so nothing was
+  run; the 2026-11-28 rows above are the profile's own numbers (0.53 against 0.59 cores idle).
 - `simee storage` on a Mac with dozens of simulators and AVDs and a few runtimes and Xcodes (#1546):
   wall time before and after the parallel size walk, cold and warm, under the quiet-host protocol.
   The issue's report was 18.1 s for about 84 items on a loaded host (load about 5), not a gated run.
