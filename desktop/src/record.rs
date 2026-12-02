@@ -496,6 +496,11 @@ pub fn bar_width(v: &View) -> f32 {
     2.0 * PAD + buttons as f32 * BUTTON + if time { TIME_W } else { 0.0 } + (items - 1) as f32 * GAP
 }
 
+/// The widest the bar gets (ring dot, button and elapsed time): what a neighbor leaves room for.
+pub fn bar_max_width() -> f32 {
+    2.0 * PAD + 2.0 * BUTTON + TIME_W + 2.0 * GAP
+}
+
 /// The overlay: the ring dot, the record button and the elapsed time, in a plate at the stage's
 /// bottom center (`room` is the stage's width as the last layout gave it). It is drawn the same
 /// on a light or a dark window: white on a dark translucent plate, over any screen.

@@ -855,7 +855,7 @@ impl Debug {
     }
 
     /// Applies finished jobs; returns a status line for the last command, if any.
-    pub fn drain(&mut self) -> (bool, Option<String>) {
+    pub fn drain(&mut self) -> (bool, Option<Note>) {
         let Some(w) = &self.worker else { return (false, None) };
         let mut done: Vec<_> = w.results.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
         // Two lanes finish out of order: apply in submission order, and skip what a newer result
@@ -939,7 +939,7 @@ impl Debug {
                 }
                 // The Camera pane says so itself, under the cameras it couldn't link or list.
                 Err(e) if tag == Tag::CameraDone => {
-                    status = Some(format!("camera: {e}"));
+                    status = Some(Note::error(&device, format!("camera: {e}")));
                     self.camera.error = Some(e);
                     continue;
                 }
@@ -980,7 +980,7 @@ impl Debug {
                     continue;
                 }
                 Err(e) if tag == Tag::Har => {
-                    status = Some(format!("HAR export failed: {e}"));
+                    status = Some(Note::error(&device, format!("HAR export failed: {e}")));
                     continue;
                 }
                 // A device adb doesn't have online yet (booting, or back from a restart) has
@@ -1003,7 +1003,7 @@ impl Debug {
                     } else {
                         ""
                     };
-                    status = Some(format!("{}: {e}{hint}", tag.label()));
+                    status = Some(Note::error(&device, format!("{}: {e}{hint}", tag.label())));
                     continue;
                 }
             };
@@ -1035,7 +1035,7 @@ impl Debug {
                 Tag::RecordStarted => {
                     if let (Some((id, path)), Some(cid)) = (self.recording.as_mut(), value["capture_id"].as_str()) {
                         *id = cid.to_owned();
-                        status = Some(format!("recording to {path}"));
+                        status = Some(Note::info(format!("recording to {path}")));
                     }
                 }
                 Tag::Flows => {
@@ -1069,9 +1069,9 @@ impl Debug {
                 Tag::CameraDone => {
                     self.camera.set_links(&value["links"], &device);
                     self.camera.note = value["note"].as_str().map(str::to_owned);
-                    status = Some("camera: done".into());
+                    status = Some(Note::info("camera: done"));
                 }
-                Tag::Har => status = Some(crate::requests::har_saved(&value)),
+                Tag::Har => status = Some(Note::info(crate::requests::har_saved(&value))),
                 Tag::Replay(seq) => self.requests.attach_replay(seq, Ok(value)),
                 Tag::Recordings => self.recordings.listed(&value),
                 Tag::Mocks => self.requests.mocks.listed(&value),
@@ -1090,7 +1090,7 @@ impl Debug {
                     if what == "installed" {
                         self.certs.path = rune::TextEdit::default();
                     }
-                    status = Some(line);
+                    status = Some(Note::info(line));
                 }
                 Tag::Done(label) => {
                     if (label == INSPECT_LABEL || label == INSPECT_OFF_LABEL)
@@ -1100,8 +1100,8 @@ impl Debug {
                     }
                     // An export says which file it wrote: a taken name got a -N suffix.
                     status = Some(match value["path"].as_str() {
-                        Some(path) if label == crate::recordings::EXPORT_LABEL => format!("{label}: saved {path}"),
-                        _ => format!("{label}: done"),
+                        Some(path) if label == crate::recordings::EXPORT_LABEL => Note::info(format!("{label}: saved {path}")),
+                        _ => Note::info(format!("{label}: done")),
                     });
                 }
             }
@@ -1112,6 +1112,24 @@ impl Debug {
 
 fn parse<T: serde::de::DeserializeOwned + Default>(v: Value) -> T {
     serde_json::from_value(v).unwrap_or_default()
+}
+
+/// A status line a drained job leaves: an error is tagged with the device its job ran on (it goes
+/// with that device, #1504); what a success says (a recording started, a HAR saved) stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub device: Option<String>,
+    pub msg: String,
+}
+
+impl Note {
+    fn info(msg: impl Into<String>) -> Self {
+        Self { device: None, msg: msg.into() }
+    }
+
+    fn error(device: &str, msg: String) -> Self {
+        Self { device: Some(device.to_owned()), msg }
+    }
 }
 
 // ----- view -------------------------------------------------------------------------------------
@@ -1778,7 +1796,7 @@ mod tests {
         let mut status = None;
         while status.is_none() {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the toggle finished while the listing waits");
-            status = d.drain().1;
+            status = d.drain().1.map(|n| n.msg);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(status.as_deref(), Some("contrast: done"));
@@ -1829,7 +1847,7 @@ mod tests {
         let (start, mut status) = (std::time::Instant::now(), None);
         while d.retry.is_none() {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the offline answer");
-            status = status.or(d.drain().1);
+            status = status.or(d.drain().1.map(|n| n.msg));
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(status, None, "a device not online yet isn't an error");
@@ -1844,7 +1862,7 @@ mod tests {
         assert_eq!(d.retry, None);
         while !d.muted {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the mute state loads");
-            status = status.or(d.drain().1);
+            status = status.or(d.drain().1.map(|n| n.msg));
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(audio(), 2, "read again, once");
@@ -1868,7 +1886,7 @@ mod tests {
         let mut status = None;
         while status.is_none() {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the failure is reported");
-            status = d.drain().1;
+            status = d.drain().1.map(|n| n.msg);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(status.as_deref(), Some("Storage: adb: error: device unauthorized."));
@@ -1894,7 +1912,7 @@ mod tests {
         let mut status = None;
         while status.is_none() {
             assert!(start.elapsed() < std::time::Duration::from_secs(20), "the error appears");
-            status = d.drain().1;
+            status = d.drain().1.map(|n| n.msg);
             if d.retry.is_some() {
                 d.due("restart-c", now);
                 now += crate::requests::INTERVAL;
@@ -2034,7 +2052,7 @@ mod tests {
         let mut status = None;
         while d.busy > 0 {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
-            status = d.drain().1.or(status);
+            status = d.drain().1.map(|n| n.msg).or(status);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         status

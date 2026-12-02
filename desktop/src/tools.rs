@@ -657,6 +657,8 @@ pub fn key(method: &str) -> String {
 pub fn invoke(s: &mut State, tool: &Tool) {
     if let Some(why) = &tool.why_not {
         s.status = Some(why.clone());
+        // What the selected device can't do goes with it (#1504).
+        s.status_device = s.selected.clone().map(|u| (u, why.clone()));
         return;
     }
     if tool.asks_first() {

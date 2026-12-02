@@ -269,6 +269,9 @@ pub struct State {
     pending_device: Option<String>,
     /// The next scan should (re)connect the selected device.
     connect_pending: bool,
+    /// The device a Tools/pane status line (a failed read, a command's error) is about, and its
+    /// words: dropped once that device stops or another is selected (#1504).
+    status_device: Option<(String, String)>,
     /// Status lines from background work.
     outbox: work::Outbox,
     waker: Option<Waker>,
@@ -477,6 +480,10 @@ impl State {
             && let Some(udid) = scope::resolve_selection(&self.devices, &scan.running, &q)
         {
             self.pending_device = None;
+            // The "waiting for it" status ([`scope::not_found`]) is answered.
+            if self.status.as_deref().is_some_and(|m| m.starts_with("SIMEE_DEVICE: waiting")) {
+                self.status = None;
+            }
             self.selected = Some(udid);
             self.connect_pending = true;
             changed = true;
@@ -650,6 +657,7 @@ impl State {
         let was = self.devices.iter().find(|d| d.udid == udid).map_or(DeviceState::Booted, |d| d.state);
         self.stopping.start(udid, was, now);
         self.stopping.overlay(&mut self.devices, now);
+        self.drop_stale_device_status();
         if self.debug_target().is_some_and(|(u, _)| u == udid)
             && let Some(screen) = self.release_screen()
         {
@@ -661,6 +669,23 @@ impl State {
         self.paused = kept;
         self.stopped_paused.retain(|p| p.screen.udid != udid);
         self.stopped_paused.extend(gone);
+    }
+
+    /// Clears the device-scoped status line ([`State::status_device`]) once its device is no longer
+    /// the selected, running one: stopped, stopping or another selected. Whether it changed.
+    pub fn drop_stale_device_status(&mut self) -> bool {
+        let Some((udid, msg)) = self.status_device.clone() else { return false };
+        let running =
+            self.selected.as_deref() == Some(&udid) && self.devices.iter().any(|d| d.udid == udid && d.state == DeviceState::Booted);
+        if running {
+            return false;
+        }
+        self.status_device = None;
+        if self.status.as_deref() == Some(&msg) {
+            self.status = None;
+            return true;
+        }
+        false
     }
 
     /// `udid`'s shutdown from here ended: stopped at once when it worked (before the rescan
@@ -740,6 +765,7 @@ fn init() -> State {
         android: None,
         android_for: None,
         resolve_pending: false,
+        status_device: None,
         pending_device: None,
         connect_pending: false,
         outbox: work::Outbox::default(),
@@ -1670,6 +1696,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.debug.pane = pane;
             continue;
         }
+        // Another device was chosen: the "waiting for it" status is answered.
+        if matches!(action, Action::Select(_)) && s.status.as_deref().is_some_and(|m| m.starts_with("SIMEE_DEVICE: waiting")) {
+            s.status = None;
+        }
         if popout::perform(s, &action, tx) {
             continue;
         }
@@ -1706,6 +1736,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 split_view::before_select(s, &udid);
                 s.selected = Some(udid);
                 s.pending_device = None;
+
                 if let Some(sc) = &s.scanner {
                     sc.follow(s.selected.as_deref());
                 }
@@ -1840,9 +1871,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     let (debug_changed, debug_status) = s.debug.drain();
-    if let Some(msg) = debug_status {
-        s.status = Some(msg);
+    if let Some(note) = debug_status {
+        s.status_device = note.device.map(|u| (u, note.msg.clone()));
+        s.status = Some(note.msg);
     }
+    changed |= s.drop_stale_device_status();
     changed |= debug_changed;
     // The sidebar's pane on screen loads its data; none does while the sidebar is closed (#662).
     let loading = sidebar::loading(s);
@@ -5182,6 +5215,85 @@ mod tests {
             assert!(s.paused.is_empty() && s.stopped_paused.is_empty(), "stopped: nothing to come back to");
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1504: a Tools error about a device goes when the device stops, or another is selected.
+    #[test]
+    fn a_device_scoped_tools_error_goes_with_the_device() {
+        let mut s = init();
+        demo(&mut s);
+        let udid = s.selected.clone().expect("a selected device");
+        let msg = "Tools: dumpsys audio failed: no stream volumes in its output".to_owned();
+        let set = |s: &mut State| {
+            s.status = Some(msg.clone());
+            s.status_device = Some((udid.clone(), msg.clone()));
+        };
+        set(&mut s);
+        assert!(!s.drop_stale_device_status() && s.status.is_some(), "a running, selected device keeps it");
+        s.stop_started(&udid);
+        assert_eq!(s.status, None, "the device is shutting down");
+        set(&mut s);
+        s.stop_finished(&udid, true);
+        assert!(s.drop_stale_device_status() && s.status.is_none(), "and stopped");
+        let mut s = init();
+        demo(&mut s);
+        set(&mut s);
+        s.selected = Some("pixel_9".into());
+        assert!(s.drop_stale_device_status() && s.status.is_none(), "another device selected");
+        // An untagged status line stays while a tagged one is held for a running device.
+        let mut s = init();
+        demo(&mut s);
+        set(&mut s);
+        s.status = Some("Wait for x".into());
+        assert!(!s.drop_stale_device_status() && s.status.is_some(), "other status lines stay");
+        s.selected = Some("pixel_9".into());
+        assert!(!s.drop_stale_device_status() && s.status.is_some() && s.status_device.is_none(), "the tag goes, an untagged line stays");
+
+        // A job's error belongs to the device it ran on, not the one on screen when it ended.
+        let mut s = init();
+        demo(&mut s);
+        let note = |device: Option<&str>| debug::Note { device: device.map(str::to_owned), msg: "boom".into() };
+        s.selected = Some("pixel_9".into());
+        let n = note(Some(&udid));
+        s.status_device = n.device.map(|u| (u, n.msg.clone()));
+        s.status = Some(n.msg);
+        assert!(s.drop_stale_device_status() && s.status.is_none(), "A's error isn't B's");
+        // A success has no device, so it survives the device stopping.
+        let n = note(None);
+        s.status_device = n.device.map(|u| (u, n.msg.clone()));
+        s.status = Some("recording to /tmp/x.mp4".into());
+        s.stop_started("pixel_9");
+        assert!(!s.drop_stale_device_status() && s.status.is_some(), "a success line survives");
+
+        // Choosing another device answers the "waiting for" line.
+        let mut s = init();
+        s.status = Some("SIMEE_DEVICE: waiting for `x`".into());
+        s.status_device = None;
+        let mut rt = Runtime::new(s, view::view, (1000.0, 700.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.update(|s, _| s.actions.push(Action::Select("pixel_9".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.status, None, "selecting a device answers the waiting line");
+    }
+
+    /// #1504: the environment caption and the record button share the stage's bottom: the caption
+    /// wraps left of the button, whatever the stage's width.
+    #[test]
+    fn the_environment_caption_clears_the_record_button() {
+        for size in [(1340.0, 870.0), (1000.0, 700.0), (360.0, 700.0)] {
+            let mut s = init();
+            iphone_3d(&mut s);
+            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
+            let mut rt = Runtime::new(s, view::view, size, Env::new(true, 2.0));
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let (hud, bar) = (hinge_el(&rt, scene::environment::HUD_KEY).target, hinge_el(&rt, record::BAR_KEY).target);
+            let (beside, above) = (hud[0] + hud[2] <= bar[0], hud[1] + hud[3] <= bar[1]);
+            assert!(beside || above, "the caption {hud:?} clears the record bar {bar:?} at {size:?}");
+            assert!(hud[0] >= 0.0 && hud[0] + hud[2] <= size.0, "the caption {hud:?} stays on the stage at {size:?}");
+        }
     }
 
     #[test]

@@ -1567,8 +1567,8 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     }
     let (debug_changed, debug_status) = w.debug.drain();
     changed |= debug_changed;
-    if let Some(msg) = debug_status {
-        w.status = Some(msg);
+    if let Some(note) = debug_status {
+        w.status = Some(note.msg);
     }
     // The pane on screen loads; none does while the sidebar is closed or the window hidden.
     let loading = w.loading();
