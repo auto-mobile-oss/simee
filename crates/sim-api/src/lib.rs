@@ -52,6 +52,8 @@ mod ios;
 #[path = "ios_unavailable.rs"]
 mod ios;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ios_logs;
 #[cfg(test)]
 mod ios_service;
 mod launchd_env;
@@ -595,11 +597,13 @@ pub fn spawn_transcode_worker(exe: &std::path::Path) -> std::io::Result<bool> {
     record::spawn_transcode_worker(exe)
 }
 
-/// Stops every running stream, each sending its WHIP DELETE, and every recording, finishing its
-/// files: call it before the process exits.
+/// Stops every running stream, each sending its WHIP DELETE, every recording, finishing its
+/// files, and every iOS device's kept log stream (`logs {stream: true}`): call it before the
+/// process exits.
 pub fn stop_streams() {
     stream::stop_all();
     record::stop_all();
+    ios::stop_log_streams();
 }
 
 /// How long a shutdown gives the calls in flight to finish, or to stop at a safe point, before it
@@ -687,15 +691,14 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
     served.map(|()| shutdown::signal().map_or(0, shutdown::exit_code))
 }
 
-/// [`serve`]'s shutdown: the calls in flight get `drain`, then the streams stop and the sockets
-/// are removed.
+/// [`serve`]'s shutdown: the calls in flight get `drain`, then the streams (WHIP streams,
+/// recordings and iOS log streams) stop and the sockets are removed.
 #[cfg(unix)]
 fn shut_down(drain: Duration) {
     if !shutdown::drain(drain) {
         shutdown::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
     }
-    stream::stop_all();
-    record::stop_all();
+    stop_streams();
     shutdown::remove_sockets();
 }
 

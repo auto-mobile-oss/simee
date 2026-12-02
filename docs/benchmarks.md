@@ -1501,6 +1501,12 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- An iOS kept log stream (`logs {stream: true}`, #139) carrying its readers' one `predicate` to the
+  in-device `log stream --predicate`: the device tree's CPU (the in-device `log`, diagnosticd and
+  CoreSimulatorService) with the stream unfiltered against filtered, on a settled device and during
+  a boot, under the quiet-host protocol, median of 3. The issue's own reading (unfiltered, idle:
+  about 0.8% of a core) is from one run; written on a Linux VM with no simulator, so nothing was run.
+
 - The frame ring in shared memory (#1652) and sized once for the screen (#1653), on a Mac: disk
   writes while swiping (`fs_usage -f filesys` or `iostat` on emu, file ring against `/simee-*`),
   frame-interval p99 while swiping, and the time to the first frame after a rotation, median of 5,

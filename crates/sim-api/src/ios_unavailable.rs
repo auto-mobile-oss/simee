@@ -80,3 +80,6 @@ pub fn call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
     }
 }
+
+/// No iOS log streams run on this host.
+pub(crate) fn stop_log_streams() {}
