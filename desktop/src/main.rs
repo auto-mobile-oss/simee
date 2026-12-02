@@ -2789,10 +2789,12 @@ mod tests {
         assert!(v(&[]).is_empty(), "a live window");
     }
 
+    /// 900 points tall: the demo's whole list fits above the left pane's bottom group (Resources,
+    /// Tooling, API; #1349), so a click on its last row never lands on an entry.
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         let mut s = init();
         scene(&mut s);
-        let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        let mut rt = Runtime::new(s, view::view, (1340.0, 900.0), Env::new(true, 2.0));
         rt.frame(0.0);
         rt
     }
