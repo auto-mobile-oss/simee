@@ -299,6 +299,9 @@ fn session(tag: &str) -> (crate::methods::Session, PathBuf) {
     android.running_dir = Some(root.join("running"));
     let mut s = crate::methods::Session::with_android(android);
     s.fake_state_dir = Some(root.join("state"));
+    // No host processes: a stock emulator running on the host (a CI runner's) would make every
+    // stub read "in use can't be told" and be kept.
+    s.fake_processes = Some(Some(Vec::new()));
     (s, root)
 }
 
@@ -355,6 +358,27 @@ fn storage_lists_a_fake_home_and_reclaim_removes_only_its_stubs() {
     assert_eq!(r["count"], 0, "{r:#}");
     assert!(r["kept"][0]["why"].as_str().expect("why").starts_with("kept"));
     assert!(keep.exists());
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_stub_is_kept_while_an_emulator_nothing_accounts_for_runs() {
+    let (mut s, root) = session("unaccounted");
+    let home = root.join("avd");
+    write(&home.join("stub.avd/multiinstance.lock"), "");
+    let stub = home.join("stub.avd");
+    // A stock emulator with no advertisement may be running the stub's directory.
+    s.fake_processes = Some(Some(vec![(4242, "qemu-system-aarch64".into())]));
+    let rule = json!({"platform": "android", "broken": true, "items": [stub]});
+    let plan = crate::methods::call(&mut s, "reclaim", &rule).expect("plan");
+    assert!(plan["selected"].as_array().expect("selected").is_empty(), "{plan:#}");
+    let kept = plan["kept"].as_array().expect("kept").iter().find(|k| k["id"] == "stub.avd").expect("stub kept");
+    assert!(kept["why"].as_str().expect("why").contains("an emulator nothing accounts for may be running"), "{plan:#}");
+    // Processes that can't be listed keep it the same way.
+    s.fake_processes = Some(None);
+    let plan = crate::methods::call(&mut s, "reclaim", &rule).expect("plan");
+    assert!(plan["selected"].as_array().expect("selected").is_empty(), "{plan:#}");
+    assert!(stub.exists());
     fs::remove_dir_all(root).ok();
 }
 
