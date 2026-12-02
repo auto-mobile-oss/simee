@@ -380,13 +380,7 @@ pub(crate) fn start_with(platform: Platform, device: &str, o: Start, make: MakeS
         platform,
         device: device.to_owned(),
         interval: o.interval,
-        inner: Mutex::new(Inner {
-            playback,
-            stopped: false,
-            error: None,
-            updates: 0,
-            done: false,
-        }),
+        inner: Mutex::new(Inner { playback, stopped: false, error: None, updates: 0, done: false }),
         wake: Condvar::new(),
     });
     let (tx, rx) = sync_channel(1);
