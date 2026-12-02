@@ -84,6 +84,7 @@ mod scene;
 mod scope;
 mod settings;
 mod settings_window;
+mod share;
 mod shot_preview;
 mod sidebar;
 mod signals;
@@ -159,6 +160,9 @@ pub enum Action {
     /// The Link control of Android XR glasses and their phone (#1451): open its picker, link,
     /// unlink, through the API ([`link_control`]).
     Link(link_control::Op),
+    /// The Share control (#266): open its popover, start or stop streaming the device over WHIP,
+    /// through the API ([`share`]).
+    Share(share::Op),
     /// ⌘3: the 3D device view on or off ([`scene`]).
     ToggleView3d,
     /// The record button, the ring dot and the ring setting ([`record`], #1053).
@@ -237,6 +241,8 @@ pub struct State {
     pub booter: Option<jobs::Booter>,
     /// The Link control's links, refusals and picker ([`link_control`], #1451).
     pub links: link_control::Links,
+    /// The Share control's streams, popover and WHIP URL field ([`share`], #266).
+    pub shares: share::Shares,
     /// The API calls the toolbar's device jobs make (an iPhone Duo's `fold`, `carplay`): the
     /// method table in a live window, a test's stand-in.
     pub api: admission::Call,
@@ -847,6 +853,7 @@ fn init() -> State {
         outbox: work::Outbox::default(),
         waker: None,
         links: Default::default(),
+        shares: Default::default(),
         sized_for: None,
         drawn_turn: Rotation::Deg0,
         fitted_bleed: [0.0; 2],
@@ -1347,6 +1354,49 @@ fn phone_link_glasses_scene(s: &mut State) {
     s.devices.push(android_info("ai_glasses", FormFactor::Vision, "android-36;ai-glasses", DeviceState::Booted));
 }
 
+/// The Share control's popover open on the demo's iPhone (#266), before a stream starts.
+fn share_scene(s: &mut State) {
+    demo(s);
+    share::perform(s, share::Op::Popover("A1".into()));
+}
+
+/// The iPhone while `stream_start` runs.
+fn share_starting_scene(s: &mut State) {
+    share_scene(s);
+    share::perform(s, share::Op::Start("A1".into()));
+}
+
+/// The iPhone streaming: the WHEP URL with its copy button, the rate, Stop sharing.
+fn share_live_scene(s: &mut State) {
+    share_starting_scene(s);
+    let started = serde_json::json!({"stream_id": "stream-1", "lease_ttl_s": 30, "whep_url": "http://127.0.0.1:8889/iphone-17/whep"});
+    let running = serde_json::json!({"state": "running", "stats": {"fps": 29.8, "bitrate_bps": 2_412_000.0}});
+    share::apply(&mut s.shares.phases, share::Landed::Started("A1".into(), Ok(started)));
+    share::apply(&mut s.shares.phases, share::Landed::Status("A1".into(), "stream-1".into(), Ok(running)));
+}
+
+/// The iPhone after `stream_start` refused: the API's reason under the URL.
+fn share_failed_scene(s: &mut State) {
+    share_starting_scene(s);
+    let why = "the WHIP server refused the offer (401 Unauthorized): pass a valid `token`".to_string();
+    share::apply(&mut s.shares.phases, share::Landed::Started("A1".into(), Err(why)));
+}
+
+/// The live share in the light theme.
+fn share_live_light_scene(s: &mut State) {
+    share_live_scene(s);
+    s.dark = false;
+}
+
+/// An Android phone streaming: the same control on the other platform.
+fn share_live_android_scene(s: &mut State) {
+    android_scene(s);
+    share::perform(s, share::Op::Popover("pixel_9".into()));
+    share::perform(s, share::Op::Start("pixel_9".into()));
+    let started = serde_json::json!({"stream_id": "stream-2", "lease_ttl_s": 30, "whep_url": "http://127.0.0.1:8889/pixel-9/whep"});
+    share::apply(&mut s.shares.phases, share::Landed::Started("pixel_9".into(), Ok(started)));
+}
+
 /// An iPhone 17 Pro: the camera plateau across its back (the 3D view's back and side views).
 fn iphone_pro_scene(s: &mut State) {
     let pro = info("P1", "iPhone 17 Pro", "iPhone-17-Pro", "iOS-26-5", DeviceState::Booted);
@@ -1831,6 +1881,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
+    changed |= share::poll(s);
     changed |= thumbs::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
@@ -1856,6 +1907,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
         if let Action::Link(op) = action {
             link_control::perform(s, op);
+            continue;
+        }
+        if let Action::Share(op) = action {
+            share::perform(s, op);
             continue;
         }
         if let Action::View3d(c) = action {
@@ -2022,7 +2077,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::ToggleLookAround => vision_nav::toggle(s),
             Action::Head(step) => vision_nav::step(s, step),
             Action::Recenter => vision_nav::recenter(s),
-            Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
+            Action::ToggleView3d
+            | Action::ToggleCarPlay
+            | Action::Link(_)
+            | Action::Share(_)
+            | Action::View3d(_)
+            | Action::PopOut(_)
+            | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
             Action::OpenRecording(id) => s.debug.recordings.select(&id),
             // The recordings are the host's: no device is needed to change them.
@@ -2698,6 +2759,13 @@ static SCENES: &[Scene] = &[
     ("glasses-linked", glasses_linked_scene),
     ("glasses-unavailable", glasses_unavailable_scene),
     ("phone-link-glasses", phone_link_glasses_scene),
+    // The Share control (#266).
+    ("share", share_scene),
+    ("share-starting", share_starting_scene),
+    ("share-live", share_live_scene),
+    ("share-failed", share_failed_scene),
+    ("share-live-light", share_live_light_scene),
+    ("share-live-android", share_live_android_scene),
     ("iphone-pro", iphone_pro_scene),
     ("pixel-pro", pixel_pro_scene),
     // Each Pixel from behind (#1469).
@@ -3054,6 +3122,55 @@ mod tests {
         let (l, _) = label(phone_link_glasses_scene).expect("a phone while glasses run");
         assert!(l.starts_with("Link glasses (ai_glasses)"), "{l}");
         assert!(label(android_scene).is_none(), "a phone with no glasses running has no Link control");
+    }
+
+    #[test]
+    fn the_share_control_shows_each_state_and_copies_the_whep_url() {
+        let find = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        // Idle: the toolbar button and the popover with a local MediaMTX URL and Start sharing.
+        let rt = runtime(share_scene);
+        let b = find(&rt, share::KEY).expect("the Share button");
+        assert_eq!(b.label.as_deref(), Some("Share screen over WebRTC (WHIP)"));
+        assert!(find(&rt, share::POPOVER).is_some() && find(&rt, "share-start").is_some());
+        assert_eq!(rt.state.shares.url.text, "http://127.0.0.1:8889/iphone-17/whip");
+        // Starting: no Start button while stream_start runs.
+        let rt = runtime(share_starting_scene);
+        assert!(find(&rt, "share-starting").is_some() && find(&rt, "share-start").is_none());
+        // Live: the WHEP URL, the rate, Copy and Stop; the button is on.
+        let mut rt = runtime(share_live_scene);
+        let b = find(&rt, share::KEY).expect("test");
+        assert_eq!(b.label.as_deref(), Some("Sharing live: http://127.0.0.1:8889/iphone-17/whep"));
+        assert_eq!(find(&rt, "share-whep-url").and_then(|e| e.label), Some("http://127.0.0.1:8889/iphone-17/whep".into()));
+        assert!(find(&rt, "share-rate").is_some() && find(&rt, "share-stop").is_some());
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        let (x, y) = rt.find("share-copy").expect("the copy button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(clipboard.content().map(|c| c.text().to_owned()).as_deref(), Some("http://127.0.0.1:8889/iphone-17/whep"));
+        // Stop sharing queues the stop for the device.
+        let (x, y) = rt.find("share-stop").expect("test");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.actions.contains(&Action::Share(share::Op::Stop("A1".into()))),
+            "{:?} {:?}",
+            rt.state.actions,
+            rt.find("share-stop")
+        );
+        // Failed: the API's reason, and Start again.
+        let rt = runtime(share_failed_scene);
+        assert!(find(&rt, "share-error").and_then(|e| e.label).is_some_and(|l| l.contains("401 Unauthorized")));
+        assert!(find(&rt, "share-start").is_some());
+        // Android has it too; a device that isn't running doesn't.
+        assert!(find(&runtime(share_live_android_scene), "share-whep-url").is_some());
+        let rt = runtime(|s: &mut State| {
+            demo(s);
+            s.selected = Some("B2".into());
+        });
+        assert!(find(&rt, share::KEY).is_none(), "a shut down device has no Share control");
     }
 
     #[test]

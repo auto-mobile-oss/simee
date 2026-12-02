@@ -65,6 +65,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(menu) => root.child(menu),
         None => root,
     };
+    // The Share control's popover (#266).
+    let root = match crate::share::popover(s, t) {
+        Some(p) => root.child(p),
+        None => root,
+    };
     // The sidebar tab bar's … menu.
     let root = root.children(crate::sidebar::tab_menu::<State>(
         &crate::placement::offered(s),
@@ -208,6 +213,18 @@ impl Toolbar {
                     Tool { key: crate::link_control::KEY.into(), glyph: crate::link_control::icon(&v), label: b.label, action, why: b.why },
                 );
             }
+            // Share (#266): stream the device over WHIP, on every running device of both
+            // platforms; a press opens its popover.
+            if crate::share::offered(d) {
+                let (label, _) = crate::share::button(&s.shares.phase(&d.udid));
+                tools.push(Tool {
+                    key: crate::share::KEY.into(),
+                    glyph: &icons::SHARE,
+                    label,
+                    action: Action::Share(crate::share::Op::Popover(d.udid.clone())),
+                    why: None,
+                });
+            }
             if d.state == DeviceState::Booted {
                 // The sidebar's Logs pane, and back (#662). Popping out is the title menu's Open
                 // In (#608), and ⌘⇧O.
@@ -255,6 +272,12 @@ impl Toolbar {
             .iter()
             .map(|c| match &c.why {
                 Some(why) => toggle_button(&c.key, c.glyph, &c.label, false, Some(why), t),
+                // Share shows as on while the device streams.
+                None if c.key == crate::share::KEY => {
+                    let on = s.selected.as_deref().is_some_and(|u| crate::share::button(&s.shares.phase(u)).1);
+                    let action = c.action.clone();
+                    toggle_button(&c.key, c.glyph, &c.label, on, None, t).on_press(move |s: &mut State| s.actions.push(action.clone()))
+                }
                 None => button(&c.key, c.glyph, &c.label, c.action.clone(), false, t),
             })
             .collect();

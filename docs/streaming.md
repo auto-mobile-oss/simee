@@ -715,6 +715,35 @@ stop (the CLI has no safe signal hook; the server's lease reaper deletes the res
 `stream_cli.rs` has the tests: argument parsing, the no-server refusal, and the watch loop's
 renew and stop against a fake client.
 
+**The desktop's Share control.** The stage toolbar's Share button (`desktop/src/share.rs`) is
+on every running device, iOS and Android, every form factor (an iOS device only where the
+simulator service runs: macOS); a device that isn't running has none. A press opens a popover
+under it:
+
+- **Idle**: the WHIP URL to publish to, `http://127.0.0.1:8889/<device>/whip` by default (a
+  MediaMTX on this host, its path named after the device: `iPhone 17 Pro` → `iphone-17-pro`;
+  `scripts/mediamtx.sh start` runs one), and **Start sharing**, which calls `stream_start
+  {device, whip_url}` on a thread of its own.
+- **Starting**: what `stream_start` waits for (the first frame and the WHIP connection, up to
+  40 s).
+- **Live**: the WHEP URL viewers play (`whep_url`) with a copy button, the rate from
+  `stream_status`, and **Stop sharing** (`stream_stop`). The toolbar button shows as on, its
+  tooltip the WHEP URL. A WHIP URL whose path doesn't end in `/whip` has no known WHEP URL, and
+  the popover says so.
+- **Failed**: the API's refusal or why the stream ended, under the URL, and Start again.
+
+The stream lives in the desktop's process (its API worker is the method table in process), so
+`simee stream list` against a `simee serve` doesn't see it. While it is live a thread renews its
+lease with `stream_status` every third of `lease_ttl_s` (as `simee stream watch` does), whether or
+not the window draws; a stream that ends on its own, or whose lease is gone, turns the control to
+Failed with the reason. Quitting the desktop ends its streams without the WHIP DELETE (MediaMTX
+drops the session when the peer goes). The popover publishes without a `token` and with the
+default `fps`, `max_size` and bitrate; the Tools pane's Capture section has `stream_start` with
+every parameter. The state machine (idle, starting, live, stopping, failed) is tested in
+`share.rs` against a fake method table; `the_share_control_shows_each_state_and_copies_the_whep_url`
+renders each state, copies the URL and stops; the scenes are `share`, `share-starting`,
+`share-live`, `share-failed` and `share-live-android`.
+
 **Tests.** `cargo test -p simee-api stream::` runs every method on fakes, with no network and no
 device: `simee-encode`'s own loop over a fake source and encoder, a fake WHIP publisher that logs
 each POST and DELETE (and can refuse with a status), a fake device input, and a fake clock for
@@ -852,8 +881,9 @@ observations and not [benchmarks](benchmarks.md) rows):
   the client's `stream_start`.
 - **Stream input gaps.** Multi-touch, key chords (a modifier held while another key is pressed:
   `key` presses one key), and a target orientation on Android aren't wired to devices yet.
-- **The CLI's `simee stream` and the desktop's Share control** (the rest of #266) call these
-  methods; they aren't built yet.
+- **A token from the desktop.** The Share control publishes without a bearer token (a loopback
+  MediaMTX needs none); a server that wants one is reached through the Tools pane's
+  `stream_start` or `simee stream start --token-file`.
 - **Linux hardware encoders** (VA-API, NVENC, V4L2) and a faster software path: OpenH264 runs one
   thread (one slice) per encoder, a full-size stream tops out near 30 fps on the VM measured, and
   the color conversion is single-threaded. The Linux encoder is behind the `openh264` feature
