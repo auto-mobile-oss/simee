@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 
 mod graph;
-pub use graph::{Dominator, Options, Retained, RetainedClass, analyze};
+pub use graph::{Dominator, Leak, LeakPath, Options, PathStep, Retained, RetainedClass, analyze};
 
 /// What the file's first bytes say.
 #[derive(Clone, Debug, PartialEq, Eq)]

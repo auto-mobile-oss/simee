@@ -105,6 +105,51 @@ fn graph_hprof() -> Vec<u8> {
     out
 }
 
+/// A destroyed `android.app.Activity` (0x200, 20 bytes) that `com.example.Holder.sActivity` keeps.
+fn leak_hprof() -> Vec<u8> {
+    let mut out = b"JAVA PROFILE 1.0.3\0".to_vec();
+    out.extend(4u32.to_be_bytes());
+    out.extend(1_700_000_000_000u64.to_be_bytes());
+    let mut record = |tag: u8, body: &[u8]| {
+        out.push(tag);
+        out.extend(0u32.to_be_bytes());
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+    };
+    for (id, s) in [(1u32, "android.app.Activity"), (2, "mDestroyed"), (3, "com.example.Holder"), (4, "sActivity")] {
+        record(0x01, &[&id.to_be_bytes()[..], s.as_bytes()].concat());
+    }
+    for (class, name) in [(8u32, 1u32), (0x30, 3)] {
+        record(0x02, &[&1u32.to_be_bytes()[..], &class.to_be_bytes(), &0u32.to_be_bytes(), &name.to_be_bytes()].concat());
+    }
+    let id = |v: u32| v.to_be_bytes().to_vec();
+    // A class dump: id, serial, super, five ids, size, constants, then statics and fields.
+    let class = |class: u32, size: u32, statics: &[(u32, u32)], fields: &[(u32, u8)]| {
+        let mut b = vec![0x20];
+        b.extend(
+            [id(class), id(0), id(0), id(0), id(0), id(0), id(0), id(0), size.to_be_bytes().to_vec(), 0u16.to_be_bytes().to_vec()].concat(),
+        );
+        b.extend((statics.len() as u16).to_be_bytes());
+        for (name, target) in statics {
+            b.extend([id(*name), vec![2], id(*target)].concat());
+        }
+        b.extend((fields.len() as u16).to_be_bytes());
+        for (name, ty) in fields {
+            b.extend([id(*name), vec![*ty]].concat());
+        }
+        b
+    };
+    let mut heap = class(8, 20, &[], &[(2, 4)]);
+    heap.extend(class(0x30, 8, &[(4, 0x200)], &[]));
+    heap.push(0x21);
+    heap.extend([id(0x200), id(0), id(8), 1u32.to_be_bytes().to_vec(), vec![1]].concat());
+    heap.push(0x05);
+    heap.extend(id(0x30));
+    record(0x1C, &heap);
+    record(0x2C, &[]);
+    out
+}
+
 fn records_of(name: &str) -> PathBuf {
     super::store().expect("store").root().join("records").join(name)
 }
@@ -401,6 +446,7 @@ fn retained_sizes_and_dominators_come_with_the_histogram_when_asked() {
         "nested instances count once"
     );
     assert_eq!(r["classes"][0]["class"], "com.example.Leaky", "the histogram is still there");
+    assert_eq!((g["leak_count"].as_u64(), g["leaks"].clone()), (Some(0), json!([])), "no Activity, Fragment, View or ViewModel");
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }
@@ -417,6 +463,9 @@ fn the_path_from_a_gc_root_to_an_object_comes_with_retained() {
     let ids: Vec<&str> = p["steps"].as_array().expect("steps").iter().map(|s| s["id"].as_str().expect("id")).collect();
     assert_eq!(ids, ["0x100", "0x108", "0x110"]);
     assert_eq!(p["steps"][0]["class"], "com.example.Leaky");
+    let refs: Vec<&Value> = p["steps"].as_array().expect("steps").iter().map(|s| &s["reference"]).collect();
+    assert_eq!(refs, [&json!("next"), &json!("next"), &Value::Null], "the field each step holds the next by");
+    assert_eq!(p["root"], "sticky class");
     // The unreachable one and an id the dump lacks.
     let r = run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "288"})).expect("decimal");
     assert_eq!(r["retained"]["path"]["reachable"], false);
@@ -425,6 +474,25 @@ fn the_path_from_a_gc_root_to_an_object_comes_with_retained() {
     assert!(run(&mut s, "mem_heap", json!({"record": id, "retained": true, "path_to": "zz"})).is_err());
     let e = run(&mut s, "mem_heap", json!({"record": id, "path_to": "0x110"})).expect_err("without retained");
     assert!(e.contains("needs `retained: true`"), "{e}");
+    std::fs::remove_dir_all(records_of(&device())).ok();
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn leaks_come_with_retained_with_their_paths_from_a_gc_root() {
+    let (mut s, root, adb, _emulator) = session("retained-leaks");
+    adb.put("hprof.sample", &leak_hprof());
+    let r = run(&mut s, "mem_heap", json!({"bundle_id": "com.example.app", "retained": true})).expect("heap");
+    let g = &r["retained"];
+    assert_eq!(g["leak_count"], 1);
+    assert_eq!(
+        g["leaks"][0],
+        json!({"id": "0x200", "class": "android.app.Activity", "kind": "activity", "reason": "Activity.mDestroyed is true",
+            "shallow_bytes": 20, "retained_bytes": 20, "also_leaking": 0,
+            "path": {"target": "0x200", "root": "sticky class", "found": true, "reachable": true, "hops": 2, "elided": 0, "steps": [
+                {"id": "0x30", "class": "class com.example.Holder", "heap": "default", "shallow_bytes": 0, "reference": "static sActivity"},
+                {"id": "0x200", "class": "android.app.Activity", "heap": "default", "shallow_bytes": 20, "reference": null}]}})
+    );
     std::fs::remove_dir_all(records_of(&device())).ok();
     std::fs::remove_dir_all(root).ok();
 }

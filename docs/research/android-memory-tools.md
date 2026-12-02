@@ -23,9 +23,10 @@ a record in the perf store's layout, listed and deleted by #664's `perf_records`
 with its issue: `launch`'s `malloc_stack_logging` and `mem_leaks` stacks
 [#697](https://github.com/kaeawc/simee/issues/697), device fixtures and measurements
 [#698](https://github.com/kaeawc/simee/issues/698), `mem_history`
-[#699](https://github.com/kaeawc/simee/issues/699), leak paths (the shortest path from a GC root)
-[#700](https://github.com/kaeawc/simee/issues/700). Retained sizes and dominators are built
-(`mem_heap {retained: true}`, `sim_core::hprof::analyze`). Perfetto and heapprofd stay with #167.
+[#699](https://github.com/kaeawc/simee/issues/699). Retained sizes, dominators, shortest paths from a
+GC root with their field names, and leaks found by LeakCanary's rules are built
+([#700](https://github.com/kaeawc/simee/issues/700): `mem_heap {retained: true}`,
+`sim_core::hprof::analyze`). Perfetto and heapprofd stay with #167.
 
 ## Summary
 
@@ -248,7 +249,7 @@ Android Studio Profiler".) simee has no graph library and the work (dominators, 
 the platform's leak-pattern knowledge) is far past "small PR". Recommendation: out of scope for
 `mem_*`. A cheap proxy is in `dumpsys meminfo`: the `Activities`, `AppContexts`, `ViewRootImpl` and
 `Views` counts, which Android's docs call a way to "quickly identify leaked `Activity` objects".
-**[sourced]** (dumpsys page)
+**[sourced]** (dumpsys page) (Since built after all, in #700: see "Not in `mem_*`" below.)
 
 ## 2. What works on which image
 
@@ -383,10 +384,12 @@ the research answer is "no equivalent that is reliable", which is what #415 aske
 
 - Perfetto/heapprofd recording (profiles, flamegraphs): #167's trace method, with heapprofd as one
   of its data sources. Analysis stays in `ui.perfetto.dev` (protobuf, above).
-- Leak-pattern knowledge (LeakCanary's list of what an Activity or Fragment should not be held by)
-  and field names on a path's edges: not built (#700). The shortest path from a GC root to a chosen
-  object is (`path_to`: a breadth-first search over the same graph). Retained sizes and
-  dominators are: two streaming passes over the hprof into a compact graph (`u32` node numbers, ids
+- The leak rules beyond LeakCanary's four (Activity, Fragment, View, ViewModel): its library leak
+  patterns (known framework leaks marked as such) and its other inspectors (services, dialogs,
+  windows) are not built. Built in #700: those four rules (`mem_heap`'s `retained.leaks`, with a leak
+  on another's path counted under it, as Shark deduplicates traces), the shortest path from a GC root
+  to a chosen object (`path_to`), field names on a path's edges (a third walk decoding only the
+  path's objects), and retained sizes and dominators: two streaming passes over the hprof into a compact graph (`u32` node numbers, ids
   resolved by binary search over the sorted object ids), dominators by Cooper, Harvey and Kennedy's
   iterative algorithm, `Reference.referent` not followed (docs/api.md "Android memory tools").
 

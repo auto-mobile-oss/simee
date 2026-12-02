@@ -457,7 +457,7 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
         let analysis = std::fs::File::open(&artifact).map_err(|e| e.to_string()).and_then(|f| {
             sim_core::hprof::analyze(
                 std::io::BufReader::new(f),
-                &sim_core::hprof::Options { top: opts.top, path_to: opts.path_to, ..Default::default() },
+                &sim_core::hprof::Options { top: opts.top, path_to: opts.path_to, leaks: opts.top, ..Default::default() },
             )
         });
         match analysis {
@@ -475,7 +475,14 @@ fn heap(android: &Android, d: &Device, p: &Value, opts: &Options, store: &Store)
     Ok(finish(m, opts.raw.then_some(raw)))
 }
 
-/// `mem_heap`'s `retained`: the graph's totals, `limit` classes and the biggest dominators.
+/// A path from a GC root as `mem_heap` lists it.
+fn path_json(p: &sim_core::hprof::LeakPath) -> Value {
+    json!({"target": format!("0x{:x}", p.target), "root": p.root, "found": p.found, "reachable": p.reachable,
+        "hops": p.hops, "elided": p.elided, "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
+            "shallow_bytes": s.shallow_bytes, "reference": s.reference})).collect::<Vec<_>>()})
+}
+
+/// `mem_heap`'s `retained`: the graph's totals, `limit` classes, the biggest dominators and leaks.
 fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
     let percent = |bytes: u64| (bytes as f64 / r.reachable_bytes.max(1) as f64 * 1000.0).round() / 10.0;
     let mut v = json!({
@@ -490,11 +497,13 @@ fn retained_json(r: &sim_core::hprof::Retained, limit: usize) -> Value {
         "dominators": r.dominators.iter().map(|d| json!({"id": format!("0x{:x}", d.id), "class": d.class, "heap": d.heap,
             "shallow_bytes": d.shallow_bytes, "retained_bytes": d.retained_bytes, "dominated": d.dominated,
             "percent": percent(d.retained_bytes)})).collect::<Vec<_>>(),
+        "leak_count": r.leak_count,
+        "leaks": r.leaks.iter().map(|l| json!({"id": format!("0x{:x}", l.id), "class": l.class, "kind": l.kind, "reason": l.reason,
+            "shallow_bytes": l.shallow_bytes, "retained_bytes": l.retained_bytes, "also_leaking": l.also_leaking,
+            "path": path_json(&l.path)})).collect::<Vec<_>>(),
     });
     if let Some(p) = &r.path {
-        v["path"] = json!({"target": format!("0x{:x}", p.target), "found": p.found, "reachable": p.reachable,
-            "hops": p.hops, "elided": p.elided, "steps": p.steps.iter().map(|s| json!({"id": format!("0x{:x}", s.id), "class": s.class, "heap": s.heap,
-                "shallow_bytes": s.shallow_bytes})).collect::<Vec<_>>()});
+        v["path"] = path_json(p);
     }
     v
 }

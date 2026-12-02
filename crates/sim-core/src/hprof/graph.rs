@@ -1,7 +1,8 @@
-//! Retained sizes and dominators of an hprof heap dump (#700): what each object keeps alive, by
-//! class and for the biggest single objects.
+//! Retained sizes, dominators and leaks of an hprof heap dump (#700): what each object keeps alive,
+//! by class and for the biggest single objects, and which objects that should be gone a GC root
+//! still holds, by what path.
 //!
-//! Two streaming passes over a seekable dump, with compact state:
+//! Two streaming passes over a seekable dump, with compact state, and a third for paths:
 //!
 //! 1. Names, class layouts, GC roots and an index of every object (id, shallow size, class, heap).
 //!    The index is sorted by id, so an object's number is its position and an id is resolved by
@@ -9,7 +10,12 @@
 //! 2. The references: each instance's object fields (decoded through its class's layout and its
 //!    superclasses'), each object array's elements and each class's statics and superclass become
 //!    edges between `u32` numbers, then a compressed-row graph (offsets and targets, 4 bytes per
-//!    edge).
+//!    edge). The same pass reads the few fields the leak rules need (`leaks.rs`).
+//! 3. Only when paths are listed: the names of the references between their steps, decoding just the
+//!    objects that hold them.
+//!
+//! Leaks and paths share one breadth-first search from the virtual root (a parent per object), so
+//! each listed path is the fewest-references one.
 //!
 //! Node 0 is a virtual root with an edge to every GC root, so a heap with many roots has one
 //! dominator tree. Dominators are Cooper, Harvey and Kennedy's iterative algorithm ("A Simple, Fast
@@ -24,10 +30,12 @@
 //! are counted apart and keep nothing alive. Memory is estimated before the graph is built and a dump
 //! that wouldn't fit [`Options::max_bytes`] is refused saying so, rather than swapping the host.
 
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 
 use super::{Header, MAX_STRING, Reader, pretty, primitive_array, read_header, value_size};
+
+mod leaks;
 
 /// A node number; 0 is the virtual root.
 type Node = u32;
@@ -46,11 +54,13 @@ pub struct Options {
     pub top: usize,
     /// An object id to find the shortest path to from a GC root.
     pub path_to: Option<u64>,
+    /// How many leaks (see [`Leak`]) to list with their paths, the biggest first; 0 looks for none.
+    pub leaks: usize,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { max_bytes: 2 << 30, top: 20, path_to: None }
+        Options { max_bytes: 2 << 30, top: 20, path_to: None, leaks: 20 }
     }
 }
 
@@ -90,12 +100,17 @@ pub struct PathStep {
     pub class: String,
     pub heap: String,
     pub shallow_bytes: u64,
+    /// The reference in this object that the next step is: a field (`mContext`), `static sInstance`,
+    /// an array element (`[3]`) or `superclass`. None for the last step, and before an elided middle.
+    pub reference: Option<String>,
 }
 
 /// What `Options::path_to` found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LeakPath {
     pub target: u64,
+    /// What kind of GC root the first step is (`thread object`, `JNI global`, `sticky class`, …).
+    pub root: Option<String>,
     /// The dump has an object with this id.
     pub found: bool,
     /// Some GC root reaches it (through strong references).
@@ -106,6 +121,23 @@ pub struct LeakPath {
     /// more than [`PATH_STEPS`] objects keeps its first and last half and `elided` counts the middle.
     pub steps: Vec<PathStep>,
     pub elided: u64,
+}
+
+/// An object the platform says should be gone that a GC root still reaches (see `leaks.rs`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leak {
+    pub id: u64,
+    pub class: String,
+    /// `activity`, `fragment`, `view` or `view_model`.
+    pub kind: String,
+    /// The field that says it should be gone.
+    pub reason: String,
+    pub shallow_bytes: u64,
+    pub retained_bytes: u64,
+    /// The shortest strong path from a GC root to it.
+    pub path: LeakPath,
+    /// Other leaking objects whose shortest path runs through this one: fixing this frees them too.
+    pub also_leaking: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +156,10 @@ pub struct Retained {
     pub dominators: Vec<Dominator>,
     /// The shortest GC-root path to `Options::path_to`.
     pub path: Option<LeakPath>,
+    /// Leaks found, each explaining those on its path; the `Options::leaks` biggest are listed.
+    pub leak_count: u64,
+    /// The biggest leaks, most retained bytes first.
+    pub leaks: Vec<Leak>,
     /// What the graph needed at its biggest (an estimate).
     pub peak_bytes: u64,
 }
@@ -159,9 +195,12 @@ enum Kind {
     Array,
 }
 
-/// Where a reference sits in an instance's data.
+/// Where a reference sits in an instance's data, and the fields the leak rules read.
 struct Layout {
-    refs: Vec<u32>,
+    /// (offset, field name id) of each object field.
+    refs: Vec<(u32, u64)>,
+    /// (offset, type, probe) of each field a leak rule reads.
+    probes: Vec<(u32, u8, leaks::Probe)>,
 }
 
 #[derive(Default)]
@@ -174,7 +213,8 @@ struct Index {
     dense: HashMap<u64, u32>,
     keys: Vec<u64>,
     objs: Vec<Obj>,
-    roots: Vec<u64>,
+    /// (object id, root sub-record tag).
+    roots: Vec<(u64, u8)>,
 }
 
 impl Index {
@@ -200,11 +240,60 @@ impl Index {
     }
 }
 
-/// Which pass a walk is.
+/// Which pass a walk is: the index, or a walk over the references ([`Out`] says what for).
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Pass {
     Index,
-    Edges,
+    Refs,
+}
+
+/// How one reference is held, for a path's steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Via {
+    /// An instance field, by name id.
+    Field(u64),
+    /// A class's static field, by name id.
+    Static(u64),
+    Element(u32),
+    Super,
+}
+
+/// The references a path's steps are, found by a third walk that decodes only their holders.
+#[derive(Default)]
+struct Names {
+    pairs: HashMap<(Node, Node), Option<Via>>,
+    /// The ids of the objects holding them, sorted: a few thousand at most, searched before the
+    /// heap's whole index is.
+    holders: Vec<u64>,
+}
+
+/// What a references walk feeds: the edges and the leak rules' facts (pass 2), or the names of a
+/// path's references (pass 3).
+enum Out<'a> {
+    Edges(&'a mut Edges, &'a mut leaks::Facts),
+    Names(&'a mut Names),
+}
+
+impl Out<'_> {
+    /// Whether the references of the object with id `id` are wanted.
+    fn wants(&self, id: u64) -> bool {
+        match self {
+            Out::Edges(..) => true,
+            Out::Names(n) => n.holders.binary_search(&id).is_ok(),
+        }
+    }
+
+    fn emit(&mut self, from: Node, to: Node, via: Via) -> Result<(), String> {
+        match self {
+            Out::Edges(e, _) => e.push(from, to),
+            Out::Names(n) => {
+                if let Some(slot @ None) = n.pairs.get_mut(&(from, to)) {
+                    *slot = Some(via);
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// The edges pass 2 collects, and the budget it keeps.
@@ -278,9 +367,10 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
     }
     let ids: Vec<u64> = idx.objs.iter().map(|o| o.id).collect();
     let mut edges = Edges { list: Vec::new(), nodes, max_bytes: opts.max_bytes };
+    let mut facts = leaks::Facts::default();
     input.seek(SeekFrom::Start(0)).map_err(|e| format!("reading the dump again: {e}"))?;
-    walk(&mut input, Pass::Edges, &mut idx, Some(&ids), Some(&mut edges))?;
-    for root in std::mem::take(&mut idx.roots) {
+    walk(&mut input, Pass::Refs, &mut idx, Some(&ids), Some(&mut Out::Edges(&mut edges, &mut facts)))?;
+    for &(root, _) in &idx.roots {
         if let Some(to) = find(&ids, root) {
             edges.push(0, to)?;
         }
@@ -295,7 +385,10 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
     let pred = Csr::build(nodes as usize, &edges.list, true);
     drop(edges);
 
-    let path_nodes = opts.path_to.map(|id| (id, find(&ids, id).map(|t| shortest_path(&succ, t))));
+    // One breadth-first search gives every shortest path from a root: the one asked for and the leaks'.
+    let suspects = if opts.leaks > 0 { facts.suspects() } else { Vec::new() };
+    drop(facts);
+    let parent = if opts.path_to.is_some() || !suspects.is_empty() { parents(&succ) } else { Vec::new() };
     let order = postorder(&succ);
     let idom = dominators(&pred, &order);
     let nodes_n = nodes as usize;
@@ -407,15 +500,77 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
         let name = idx.name_of(idx.keys[o.class as usize]);
         let class = if o.kind == Kind::Class { format!("class {}", idx.name_of(o.id)) } else { name };
         let heap = idx.heap_names.get(&u32::from(o.heap)).and_then(|n| idx.strings.get(n)).cloned().unwrap_or_else(|| "default".to_owned());
-        PathStep { id: o.id, class, heap, shallow_bytes: u64::from(o.size) }
+        PathStep { id: o.id, class, heap, shallow_bytes: u64::from(o.size), reference: None }
     };
-    let path = path_nodes.map(|(target, found)| {
-        let nodes = found.clone().unwrap_or_default();
+    // A path as listed, and the nodes of its steps (for their references, named below).
+    let path_of = |target: u64, found: bool, to: Option<Node>| -> (LeakPath, Vec<Node>) {
+        let nodes = to.map(|t| chain(&parent, t)).unwrap_or_default();
         let hops = nodes.len();
         let (head, tail) = if hops > PATH_STEPS { (PATH_STEPS / 2, PATH_STEPS / 2) } else { (hops, 0) };
-        let steps = nodes[..head].iter().chain(&nodes[hops - tail..]).map(|&v| describe(v)).collect();
-        LeakPath { target, found: found.is_some(), reachable: hops > 0, hops: hops as u64, steps, elided: (hops - head - tail) as u64 }
+        let shown: Vec<Node> = nodes[..head].iter().chain(&nodes[hops - tail..]).copied().collect();
+        let steps = shown.iter().map(|&v| describe(v)).collect();
+        let elided = (hops - head - tail) as u64;
+        (LeakPath { target, root: None, found, reachable: hops > 0, hops: hops as u64, steps, elided }, shown)
+    };
+    let mut paths: Vec<(LeakPath, Vec<Node>)> = Vec::new();
+    if let Some(id) = opts.path_to {
+        let to = find(&ids, id);
+        paths.push(path_of(id, to.is_some(), to));
+    }
+    let mut kept = leaks::leaks(suspects, &parent);
+    let leak_count = kept.len() as u64;
+    kept.sort_by(|a, b| retained[b.0.node as usize].cmp(&retained[a.0.node as usize]).then(a.0.node.cmp(&b.0.node)));
+    kept.truncate(opts.leaks);
+    let kept: Vec<(leaks::Suspect, u64, PathStep)> = kept.into_iter().map(|(s, also)| (s, also, describe(s.node))).collect();
+    for (s, _, first) in &kept {
+        paths.push(path_of(first.id, true, Some(s.node)));
+    }
+
+    // A third walk names the references between listed steps, decoding only the objects holding them.
+    let mut names = Names::default();
+    for (path, shown) in &paths {
+        for (i, pair) in shown.windows(2).enumerate() {
+            if path.elided == 0 || i + 1 != PATH_STEPS / 2 {
+                names.pairs.insert((pair[0], pair[1]), None);
+                names.holders.push(ids[pair[0] as usize - 1]);
+            }
+        }
+    }
+    names.holders.sort_unstable();
+    names.holders.dedup();
+    if !names.pairs.is_empty() {
+        input.seek(SeekFrom::Start(0)).map_err(|e| format!("reading the dump again: {e}"))?;
+        walk(&mut input, Pass::Refs, &mut idx, Some(&ids), Some(&mut Out::Names(&mut names)))?;
+    }
+    let firsts: HashSet<Node> = paths.iter().filter_map(|(_, shown)| shown.first().copied()).collect();
+    let mut root_kinds: HashMap<Node, u8> = HashMap::new();
+    for &(id, tag) in &idx.roots {
+        if let Some(v) = find(&ids, id).filter(|v| firsts.contains(v)) {
+            root_kinds.entry(v).or_insert(tag);
+        }
+    }
+    let mut paths = paths.into_iter().map(|(mut path, shown)| {
+        path.root = shown.first().and_then(|v| root_kinds.get(v)).map(|&tag| root_name(tag).to_owned());
+        for (step, pair) in path.steps.iter_mut().zip(shown.windows(2)) {
+            step.reference = names.pairs.get(&(pair[0], pair[1])).copied().flatten().map(|via| via_name(&idx, via));
+        }
+        path
     });
+    let path = if opts.path_to.is_some() { paths.next() } else { None };
+    let leaks: Vec<Leak> = kept
+        .into_iter()
+        .zip(paths)
+        .map(|((s, also, first), path)| Leak {
+            id: first.id,
+            class: first.class,
+            kind: s.kind.to_owned(),
+            reason: s.reason.to_owned(),
+            shallow_bytes: first.shallow_bytes,
+            retained_bytes: retained[s.node as usize],
+            path,
+            also_leaking: also,
+        })
+        .collect();
 
     let total_bytes: u64 = idx.objs.iter().map(|o| u64::from(o.size)).sum();
     Ok(Retained {
@@ -429,8 +584,41 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
         classes,
         dominators,
         path,
+        leak_count,
+        leaks,
         peak_bytes,
     })
+}
+
+/// What a GC root sub-record's tag says the root is.
+fn root_name(tag: u8) -> &'static str {
+    match tag {
+        0x01 => "JNI global",
+        0x02 => "JNI local",
+        0x03 => "Java frame",
+        0x04 => "native stack",
+        0x05 => "sticky class",
+        0x06 => "thread block",
+        0x07 => "monitor used",
+        0x08 => "thread object",
+        0x89 => "interned string",
+        0x8A => "finalizing",
+        0x8B => "debugger",
+        0x8D => "VM internal",
+        0x8E => "JNI monitor",
+        _ => "unknown",
+    }
+}
+
+/// A reference as a path step names it.
+fn via_name(idx: &Index, via: Via) -> String {
+    let name = |id: u64| idx.strings.get(&id).cloned().unwrap_or_else(|| format!("<field 0x{id:x}>"));
+    match via {
+        Via::Field(id) => name(id),
+        Via::Static(id) => format!("static {}", name(id)),
+        Via::Element(i) => format!("[{i}]"),
+        Via::Super => "superclass".to_owned(),
+    }
 }
 
 /// The object numbered for `id`, if the dump has it.
@@ -480,18 +668,15 @@ impl Csr {
     }
 }
 
-/// The fewest-references path from a GC root to `target`, root first (empty when none reaches it):
-/// a breadth-first search from the virtual root with a parent per node and a queue, at most 8 bytes
-/// per object, freed before the dominators' arrays exist.
-fn shortest_path(g: &Csr, target: Node) -> Vec<Node> {
+/// Each reachable node's parent in a breadth-first search from the virtual root, `NONE` for the
+/// rest: the fewest-references path to any object is its parents back to 0. 4 bytes per object, and
+/// a queue that is gone before the dominators' arrays exist.
+fn parents(g: &Csr) -> Vec<Node> {
     let n = g.at.len() - 1;
     let mut parent = vec![NONE; n];
     parent[0] = 0;
     let mut queue = std::collections::VecDeque::from([0 as Node]);
     while let Some(v) = queue.pop_front() {
-        if v == target {
-            break;
-        }
         for &w in g.row(v as usize) {
             if parent[w as usize] == NONE {
                 parent[w as usize] = v;
@@ -499,7 +684,12 @@ fn shortest_path(g: &Csr, target: Node) -> Vec<Node> {
             }
         }
     }
-    if parent[target as usize] == NONE {
+    parent
+}
+
+/// The path to `target` in `parent`, root first; empty when no root reaches it.
+fn chain(parent: &[Node], target: Node) -> Vec<Node> {
+    if parent.get(target as usize).is_none_or(|&p| p == NONE) {
         return Vec::new();
     }
     let mut path = Vec::new();
@@ -582,46 +772,58 @@ fn intersect(idom: &[Node], number: &[Node], mut a: Node, mut b: Node) -> Node {
 }
 
 /// The reference slots of an instance of `class`: where its object fields sit in its data, those
-/// of its superclasses after its own, `referent` left out in a `java.lang.ref.Reference`.
+/// of its superclasses after its own, `referent` left out in a `java.lang.ref.Reference`; and where
+/// the fields the leak rules read sit.
 fn layout_of(idx: &Index, class: u64, ids: u64) -> Layout {
     let mut chain = Vec::new();
     let mut at = class;
-    let mut weak = false;
     while let Some(c) = idx.classes.get(&at) {
-        chain.push(c);
-        if idx.class_names.get(&at).and_then(|n| idx.strings.get(n)).is_some_and(|n| n == "java.lang.ref.Reference") {
-            weak = true;
-        }
+        let name = idx.class_names.get(&at).and_then(|n| idx.strings.get(n)).map(|n| pretty(n)).unwrap_or_default();
+        chain.push((c, name));
         if c.super_id == 0 || chain.len() > 1024 {
             break;
         }
         at = c.super_id;
     }
-    let referent = idx.strings.iter().find(|(_, s)| s.as_str() == "referent").map(|(id, _)| *id);
-    let mut refs = Vec::new();
+    let weak = chain.iter().any(|(_, n)| n == "java.lang.ref.Reference");
+    let mut layout = Layout { refs: Vec::new(), probes: Vec::new() };
     let mut offset = 0u64;
-    for c in chain {
+    for (c, class_name) in chain {
         for &(name, ty) in &c.fields {
-            if ty == 2 && !(weak && Some(name) == referent) {
-                refs.push(u32::try_from(offset).unwrap_or(u32::MAX));
+            let field = idx.strings.get(&name).map(String::as_str).unwrap_or_default();
+            let off = u32::try_from(offset).unwrap_or(u32::MAX);
+            if ty == 2 && !(weak && field == "referent") {
+                layout.refs.push((off, name));
+            }
+            if let Some(p) = leaks::probe(&class_name, field, ty) {
+                layout.probes.push((off, ty, p));
             }
             offset += value_size(ty, ids).unwrap_or(0);
         }
     }
-    Layout { refs }
+    layout
+}
+
+/// The object id at `off` in `buf`, 0 when the slot is past its end.
+fn id_at(buf: &[u8], off: usize, ids: usize) -> u64 {
+    match buf.get(off..off + ids) {
+        Some(b) if ids == 4 => u64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]])),
+        Some(b) if ids == 8 => u64::from_be_bytes(b.try_into().unwrap_or([0; 8])),
+        _ => 0,
+    }
 }
 
 fn unknown_type(ty: u8, pos: u64) -> String {
     format!("unknown value type {ty} in a class at byte {pos}")
 }
 
-/// One walk over the dump's records: pass 1 fills `idx`; pass 2 emits edges.
+/// One walk over the dump's records: pass 1 fills `idx`; a references walk feeds `out`.
 fn walk<R: Read>(
     input: &mut R,
     pass: Pass,
     idx: &mut Index,
     ids_sorted: Option<&[u64]>,
-    mut edges: Option<&mut Edges>,
+    mut out: Option<&mut Out>,
 ) -> Result<Header, String> {
     let mut r = Reader { inner: input, pos: 0 };
     let header = read_header(&mut r)?;
@@ -656,7 +858,7 @@ fn walk<R: Read>(
                         0xFF | 0x05 | 0x07 | 0x89 | 0x8A | 0x8B | 0x8D => {
                             let id = r.id(ids)?;
                             if pass == Pass::Index {
-                                idx.roots.push(id);
+                                idx.roots.push((id, sub));
                             }
                         }
                         0x90 => r.skip(ids)?,
@@ -665,7 +867,7 @@ fn walk<R: Read>(
                             let id = r.id(ids)?;
                             r.skip(ids)?;
                             if pass == Pass::Index {
-                                idx.roots.push(id);
+                                idx.roots.push((id, sub));
                             }
                         }
                         // JNI local, java frame, thread object, JNI monitor: object, thread, frame or depth.
@@ -673,7 +875,7 @@ fn walk<R: Read>(
                             let id = r.id(ids)?;
                             r.skip(8)?;
                             if pass == Pass::Index {
-                                idx.roots.push(id);
+                                idx.roots.push((id, sub));
                             }
                         }
                         // Native stack, thread block: object and thread.
@@ -681,7 +883,7 @@ fn walk<R: Read>(
                             let id = r.id(ids)?;
                             r.skip(4)?;
                             if pass == Pass::Index {
-                                idx.roots.push(id);
+                                idx.roots.push((id, sub));
                             }
                         }
                         0xFE => {
@@ -698,10 +900,9 @@ fn walk<R: Read>(
                             // loader, signers, protection domain, two reserved ids
                             r.skip(5 * ids)?;
                             let size = r.u32()?;
-                            let from = node(class);
-                            let to_super = node(super_id);
-                            if let (Some(e), Some(f), Some(t)) = (edges.as_deref_mut(), from, to_super) {
-                                e.push(f, t)?;
+                            let from = if out.as_deref().is_some_and(|o| o.wants(class)) { node(class) } else { None };
+                            if let (Some(o), Some(f), Some(t)) = (out.as_deref_mut(), from, node(super_id)) {
+                                o.emit(f, t, Via::Super)?;
                             }
                             for _ in 0..r.u16()? {
                                 r.skip(2)?;
@@ -710,13 +911,13 @@ fn walk<R: Read>(
                             }
                             let statics = r.u16()?;
                             for _ in 0..statics {
-                                r.skip(ids)?;
+                                let name = r.id(ids)?;
                                 let ty = r.u8()?;
                                 let width = value_size(ty, ids).ok_or_else(|| unknown_type(ty, r.pos))?;
-                                if ty == 2 && pass == Pass::Edges {
+                                if ty == 2 && pass == Pass::Refs {
                                     let target = r.id(ids)?;
-                                    if let (Some(e), Some(f), Some(t)) = (edges.as_deref_mut(), from, node(target)) {
-                                        e.push(f, t)?;
+                                    if let (Some(o), Some(f), Some(t)) = (out.as_deref_mut(), from, node(target)) {
+                                        o.emit(f, t, Via::Static(name))?;
                                     }
                                 } else {
                                     r.skip(width)?;
@@ -751,22 +952,29 @@ fn walk<R: Read>(
                                     heap: heap as u8,
                                     kind: Kind::Instance,
                                 });
-                            } else if let (Some(e), Some(from)) = (edges.as_deref_mut(), node(id)) {
-                                layouts.entry(class).or_insert_with(|| layout_of(idx, class, ids));
+                            } else if let Some(o) = out.as_deref_mut().filter(|o| o.wants(id))
+                                && let Some(from) = node(id)
+                            {
+                                let layout = layouts.entry(class).or_insert_with(|| layout_of(idx, class, ids));
                                 buf.resize(n as usize, 0);
                                 r.read_into(&mut buf)?;
-                                for &off in &layouts[&class].refs {
-                                    let off = off as usize;
-                                    if off + ids as usize > buf.len() {
-                                        break;
+                                for &(off, name) in &layout.refs {
+                                    if let Some(to) = node(id_at(&buf, off as usize, ids as usize)) {
+                                        o.emit(from, to, Via::Field(name))?;
                                     }
-                                    let target = if ids == 4 {
-                                        u64::from(u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]))
-                                    } else {
-                                        u64::from_be_bytes(buf[off..off + 8].try_into().unwrap_or([0; 8]))
-                                    };
-                                    if let Some(to) = node(target) {
-                                        e.push(from, to)?;
+                                }
+                                if let Out::Edges(_, facts) = o {
+                                    for &(off, ty, probe) in &layout.probes {
+                                        let value = if ty == 2 {
+                                            let target = id_at(&buf, off as usize, ids as usize);
+                                            leaks::Value::Ref(target, node(target))
+                                        } else {
+                                            match buf.get(off as usize) {
+                                                Some(b) => leaks::Value::Bool(*b != 0),
+                                                None => continue,
+                                            }
+                                        };
+                                        facts.record(from, probe, value);
                                     }
                                 }
                             } else {
@@ -783,17 +991,14 @@ fn walk<R: Read>(
                                 let dense = idx.dense(class);
                                 let size = u32::try_from(n * ids).unwrap_or(u32::MAX);
                                 idx.objs.push(Obj { id, size, class: dense, heap: heap as u8, kind: Kind::Array });
-                            } else if let (Some(e), Some(from)) = (edges.as_deref_mut(), node(id)) {
+                            } else if let Some(o) = out.as_deref_mut().filter(|o| o.wants(id))
+                                && let Some(from) = node(id)
+                            {
                                 buf.resize((n * ids) as usize, 0);
                                 r.read_into(&mut buf)?;
-                                for chunk in buf.chunks_exact(ids as usize) {
-                                    let target = if ids == 4 {
-                                        u64::from(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-                                    } else {
-                                        u64::from_be_bytes(chunk.try_into().unwrap_or([0; 8]))
-                                    };
-                                    if let Some(to) = node(target) {
-                                        e.push(from, to)?;
+                                for (i, chunk) in buf.chunks_exact(ids as usize).enumerate() {
+                                    if let Some(to) = node(id_at(chunk, 0, ids as usize)) {
+                                        o.emit(from, to, Via::Element(u32::try_from(i).unwrap_or(u32::MAX)))?;
                                     }
                                 }
                             } else {
