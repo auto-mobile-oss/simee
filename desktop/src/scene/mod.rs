@@ -128,25 +128,60 @@ pub fn supported() -> bool {
     SUPPORTED.load(Ordering::Relaxed)
 }
 
-/// [`detail`] for a window with no detail asked of it (a pop-out's panes, #1459).
+/// [`detail`] for a window with no detail of its own (a pop-out's panes, #1459): the process's.
 pub fn default_detail(body: &Body) -> Detail {
-    detail_for(None, SOFTWARE.load(Ordering::Relaxed), body)
+    detail_for(asked().detail, SOFTWARE.load(Ordering::Relaxed), body)
+}
+
+/// What the process asked of every scene it draws: `SIMEE_SCENE_DETAIL` and `SIMEE_SCENE_QUALITY`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Asked {
+    pub detail: Option<Detail>,
+    pub quality: Option<Quality>,
+}
+
+impl Asked {
+    /// From the two variables' values; anything unreadable leaves that choice to the renderer.
+    pub fn from_vars(detail: Option<&str>, quality: Option<&str>) -> Asked {
+        Asked { detail: parse_detail(detail), quality: parse_quality(quality) }
+    }
+
+    /// A window's own choices ([`Toggle::detail`], [`Toggle::quality`]: a scene's), else these.
+    fn under(self, t: &Toggle) -> Asked {
+        Asked { detail: t.detail.or(self.detail), quality: t.quality.or(self.quality) }
+    }
+}
+
+/// The process's [`Asked`], read once. Kept out of [`State`] so a headless scene that sets its
+/// own [`Toggle`] still draws at what the process asked (#1551).
+fn asked() -> Asked {
+    static ASKED: LazyLock<Asked> = LazyLock::new(|| {
+        let var = |k| std::env::var(k).ok();
+        Asked::from_vars(var("SIMEE_SCENE_DETAIL").as_deref(), var("SIMEE_SCENE_QUALITY").as_deref())
+    });
+    *ASKED
 }
 
 /// Whether the compositor found it is drawing in software (a CPU adapter: Mesa's lavapipe, WARP),
-/// set when the GPU side starts. Software gets [`Detail::Low`] unless asked otherwise.
+/// set before a frame on a new device builds its jobs, so its first frame is meshed and shaded
+/// as every later one (#1551). Software gets [`Detail::Low`] unless asked otherwise.
 static SOFTWARE: AtomicBool = AtomicBool::new(false);
 
 pub fn set_software(on: bool) {
     SOFTWARE.store(on, Ordering::Relaxed);
 }
 
-/// How finely the scene meshes its bodies: what was asked for (`SIMEE_SCENE_DETAIL=low|high`, or a
-/// scene's own), else [`Detail::Low`] for a body with small parts (a car interior: a hundred
+/// How finely the scene meshes its bodies: what was asked for (a scene's own, else
+/// `SIMEE_SCENE_DETAIL=low|high`), else [`Detail::Low`] for a body with small parts (a car interior: a hundred
 /// parts) when drawing in software, and [`Detail::High`] otherwise: a GPU draws them at 60 fps, a
 /// CPU does not, but a phone's corners cost a CPU nothing worth the change.
 pub fn detail(s: &State, body: &Body) -> Detail {
-    detail_for(s.view3d.detail, SOFTWARE.load(Ordering::Relaxed), body)
+    detail_with(s, asked(), SOFTWARE.load(Ordering::Relaxed), body)
+}
+
+/// [`detail`] with the process's choices and the renderer's kind as inputs.
+fn detail_with(s: &State, process: Asked, software: bool, body: &Body) -> Detail {
+    detail_for(process.under(&s.view3d).detail, software, body)
 }
 
 /// [`detail`] with its inputs: what was asked for, and whether the renderer is a CPU.
@@ -155,17 +190,22 @@ fn detail_for(asked: Option<Detail>, software: bool, body: &Body) -> Detail {
 }
 
 /// The quality a body's materials draw at when it isn't the environment's (the shader's
-/// `quality`; `None` follows the environment, high without one): what was asked for
-/// (`SIMEE_SCENE_QUALITY`), else low with the low mesh, or on a CPU adapter for a body with small
+/// `quality`; `None` follows the environment, high without one): what was asked for (a scene's
+/// own, else `SIMEE_SCENE_QUALITY`), else low with the low mesh, or on a CPU adapter for a body with small
 /// parts even when the High mesh was asked for (`SIMEE_SCENE_DETAIL=high` asks for the mesh, not
 /// for the leather's grain and the cabin's glow at a CPU's frame rate, #1532).
 pub fn quality(s: &State, body: &Body, detail: Detail) -> Option<Quality> {
-    quality_for(s.view3d.quality, detail, SOFTWARE.load(Ordering::Relaxed), body)
+    quality_with(s, asked(), detail, SOFTWARE.load(Ordering::Relaxed), body)
 }
 
-/// [`quality`] for a window with no quality asked of it (a pop-out's panes).
+/// [`quality`] with the process's choices and the renderer's kind as inputs.
+fn quality_with(s: &State, process: Asked, detail: Detail, software: bool, body: &Body) -> Option<Quality> {
+    quality_for(process.under(&s.view3d).quality, detail, software, body)
+}
+
+/// [`quality`] for a window with no quality of its own (a pop-out's panes): the process's.
 pub fn default_quality(body: &Body, detail: Detail) -> Option<Quality> {
-    quality_for(None, detail, SOFTWARE.load(Ordering::Relaxed), body)
+    quality_for(asked().quality, detail, SOFTWARE.load(Ordering::Relaxed), body)
 }
 
 /// [`quality`] with its inputs: what was asked for, the mesh's detail and whether the renderer is a CPU.
@@ -198,9 +238,11 @@ pub struct Toggle {
     pub preset: Preset,
     /// The camera and the device's turn, kept while the view is off.
     pub view: View,
-    /// How finely bodies are meshed, when asked for (`SIMEE_SCENE_DETAIL`); else [`detail`] chooses.
+    /// How finely this window's bodies are meshed, when a scene asks; else the process's
+    /// `SIMEE_SCENE_DETAIL` ([`Asked`]), else [`detail`] chooses.
     pub detail: Option<Detail>,
-    /// The quality bodies' materials draw at, when asked for (`SIMEE_SCENE_QUALITY`); else [`quality`] chooses.
+    /// The quality this window's bodies' materials draw at, when a scene asks; else the
+    /// process's `SIMEE_SCENE_QUALITY` ([`Asked`]), else [`quality`] chooses.
     pub quality: Option<Quality>,
     /// ⌘3 asked for the 3D view while a headset (a Vision Pro, Android XR) was on screen. Until
     /// then a headset shows flat even with the view on: its screen is what matters, and ⌘ with the
@@ -217,13 +259,10 @@ impl Toggle {
         (t, (asked && !supported).then(|| UNAVAILABLE.to_string()))
     }
 
-    /// The process's own settings.
+    /// The process's own settings (its detail and quality are [`Asked`]'s, read where they're used).
     pub fn from_process() -> (Toggle, Option<String>) {
         let var = |k| std::env::var(k).ok();
-        let (toggle, status) =
-            Toggle::from_env(var("SIMEE_VIEW").as_deref(), var("SIMEE_SCENE_CAMERA").as_deref(), SUPPORTED.load(Ordering::Relaxed));
-        let detail = parse_detail(var("SIMEE_SCENE_DETAIL").as_deref());
-        (Toggle { detail, quality: parse_quality(var("SIMEE_SCENE_QUALITY").as_deref()), ..toggle }, status)
+        Toggle::from_env(var("SIMEE_VIEW").as_deref(), var("SIMEE_SCENE_CAMERA").as_deref(), SUPPORTED.load(Ordering::Relaxed))
     }
 
     /// ⌘3: turns it on or off, or says why it can't.
@@ -1463,6 +1502,26 @@ mod tests {
         assert_eq!(detail_for(Some(Detail::High), true, &unit), Detail::High);
         let corner = |d| body::cached_mesh_at(&phone, d).positions.len();
         assert_eq!(corner(detail_for(None, true, &phone)), corner(Detail::High), "the phone's mesh is the GPU's");
+    }
+
+    /// A headless scene sets its own [`Toggle`], and still draws at the detail and quality the
+    /// process asked for (#1551); a scene's own choice (`carplay-3d-low`) wins over the process's.
+    #[test]
+    fn scenes_keep_the_process_detail_and_quality() {
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        let high = Asked::from_vars(Some("high"), Some("low"));
+        assert_eq!(high, Asked { detail: Some(Detail::High), quality: Some(Quality::Low) });
+        assert_eq!(Asked::from_vars(Some("ultra"), None), Asked::default(), "unreadable leaves it to the renderer");
+        let mut s = crate::init();
+        crate::carplay_3d_scene(&mut s);
+        assert!(s.view3d.on);
+        assert_eq!(detail_with(&s, high, true, &unit), Detail::High, "SIMEE_SCENE_DETAIL=high on lavapipe");
+        assert_eq!(quality_with(&s, high, Detail::High, false, &unit), Some(Quality::Low), "SIMEE_SCENE_QUALITY=low on a GPU");
+        assert_eq!(detail_with(&s, Asked::default(), true, &unit), Detail::Low, "nothing asked: software's choice");
+        assert_eq!(quality_with(&s, Asked::default(), Detail::High, false, &unit), None);
+        crate::carplay_3d_low_scene(&mut s);
+        assert_eq!(detail_with(&s, high, false, &unit), Detail::Low, "the scene's own detail");
+        assert_eq!(quality_with(&s, high, Detail::Low, false, &unit), Some(Quality::Low));
     }
 
     /// A CPU adapter draws a body with small parts' materials at low quality even with the High
