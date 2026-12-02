@@ -2062,7 +2062,7 @@ mod log_tap {
     fn fake_sources(rig: &Rig) -> (Arc<AtomicUsize>, Arc<Mutex<Option<Fake>>>) {
         let (started, last) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
         let (count, slot) = (started.clone(), last.clone());
-        rig.rec.set_log_sources(Arc::new(move |_| {
+        rig.rec.set_log_sources(Arc::new(move |_, _| {
             count.fetch_add(1, Ordering::SeqCst);
             let (reader, writer) = std::io::pipe().unwrap();
             let writer = Arc::new(Mutex::new(Some(writer)));
@@ -2152,7 +2152,7 @@ mod log_tap {
     #[test]
     fn a_source_that_cannot_start_is_a_warning_not_a_failed_take() {
         let rig = Rig::new();
-        rig.rec.set_log_sources(Arc::new(|_| Err("adb: not found".into())));
+        rig.rec.set_log_sources(Arc::new(|_, _| Err("adb: not found".into())));
         let id = id_of(&rig.start(json!({})));
         let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
         assert!(stopped["warnings"].as_array().unwrap().iter().any(|w| w == "error: logs: adb: not found"), "{stopped}");

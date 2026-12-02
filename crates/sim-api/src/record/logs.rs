@@ -19,11 +19,11 @@ use sim_core::logline::{self, Clocks, Joiner, LogLine, LogcatFormat, STAGING_BYT
 use sim_core::recording::LogTrack;
 use sim_core::recording::track::TrackSink;
 
-use crate::stream::Target;
+use sim_core::platform::Platform;
 
 /// How a source prints its lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Format {
+pub enum Format {
     /// `adb logcat -v threadtime,monotonic,usec` (or `epoch`).
     Logcat(LogcatFormat),
     /// `log stream --style ndjson`.
@@ -34,7 +34,7 @@ pub(crate) enum Format {
 }
 
 /// One running log source of a device.
-pub(crate) struct LogSource {
+pub struct LogSource {
     /// The file's name: `logs/<name>.jsonl` (`logcat`, `unified-log`).
     pub name: String,
     /// The clock its own stamps are on, as the manifest names it (`guest-monotonic`, `host-wall`,
@@ -49,11 +49,11 @@ pub(crate) struct LogSource {
     pub stop: Box<dyn FnOnce() + Send>,
 }
 
-/// What starts a device's log sources when a recording wants its logs.
-pub(crate) type LogSources = dyn Fn(&Target) -> Result<Vec<LogSource>, String> + Send + Sync;
+/// What starts a device's log sources (by its id and platform) when a recording wants its logs.
+pub type LogSources = dyn Fn(&str, Platform) -> Result<Vec<LogSource>, String> + Send + Sync;
 
 /// No live source yet (#1043): a recording's logs track stays empty.
-pub(crate) fn no_sources(_: &Target) -> Result<Vec<LogSource>, String> {
+pub(crate) fn no_sources(_: &str, _: Platform) -> Result<Vec<LogSource>, String> {
     Ok(Vec::new())
 }
 

@@ -124,6 +124,7 @@ pub(crate) fn stop_all() {
 
 pub(crate) use attach::auto_attach;
 pub use events::{as_source, note_input};
+pub use logs::{Format as LogFormat, LogSource, LogSources};
 pub(crate) use worker::{run_foreground as run_transcode_worker, spawn_detached as spawn_transcode_worker, startup_scan};
 
 /// Hands a line this process saw (an event, a flow) to whoever records `device`: this process's
@@ -224,6 +225,15 @@ fn global() -> Result<&'static Arc<Recorders>, String> {
         });
         recorders
     }))
+}
+
+/// Gives this process's recorders what starts a device's log sources for a recording that wants
+/// its logs (`record_start {logs}`, the default): a host process that reads a device's logs itself
+/// hands them over this way. Until simee starts the live sources (#1043) a recording has no log
+/// lines without it.
+pub fn set_log_sources(sources: Arc<LogSources>) -> Result<(), String> {
+    global()?.set_log_sources(sources);
+    Ok(())
 }
 
 /// What `record_start` asks for.
@@ -427,7 +437,6 @@ impl Recorders {
     }
 
     /// Starts a device's log sources from now on (tests: fakes).
-    #[cfg(test)]
     pub(crate) fn set_log_sources(&self, sources: Arc<logs::LogSources>) {
         *self.log_sources.write().unwrap_or_else(|p| p.into_inner()) = sources;
     }
@@ -708,7 +717,7 @@ impl Recorders {
         self.watch_rotations(&target);
         if options.logs {
             let sources = self.log_sources.read().unwrap_or_else(|p| p.into_inner()).clone();
-            match sources(&target) {
+            match sources(&target.udid, target.platform) {
                 Ok(sources) => take.start_logs(sources),
                 Err(e) => take.warn(format!("error: logs: {e}")),
             }

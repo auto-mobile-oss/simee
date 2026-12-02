@@ -433,7 +433,7 @@ impl Take {
     /// Writes the log lines staged since the last drain, and the warnings they raised.
     fn drain_logs(&self) {
         let map = self.clock.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        let guest = self.guest.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let guest = *self.guest.lock().unwrap_or_else(|p| p.into_inner());
         let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
         for (tap, sink) in taps.iter_mut() {
             let drained = tap.drain(sink, self.origin_mono_ns, &map, &guest);
