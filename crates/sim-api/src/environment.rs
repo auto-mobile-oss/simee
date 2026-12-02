@@ -184,7 +184,11 @@ pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, Strin
         out["sun_elevation_deg"] = json!(r.sun_elevation);
         out["sun_lux"] = json!(r.sun_lux);
         out["screen_nits"] = json!(r.screen_nits);
-        out["contrast_ratio"] = json!(r.contrast_at(r.motion.pose(0.0)));
+        out["contrast_ratio"] = json!(r.contrast_at_time(0.0));
+        // The night city (#1380): the screen's white against the street it is read in.
+        if let Some(c) = &r.city {
+            out["surround_ratio"] = json!(sim_core::environment::city::surround_ratio(&r, c));
+        }
         // Under a canopy (#1381) the screen is read in the leaves' shade and in a sunfleck at once.
         if let Some((shade, fleck)) = r.dapple_contrast(r.motion.rest) {
             out["shade_contrast_ratio"] = json!(shade);
@@ -220,6 +224,35 @@ mod tests {
         for bad in [json!({"cloud_cover": 2.0}), json!({"tilt": 200.0}), json!({"roll": 300.0}), json!({"polarized": "yes"})] {
             assert!(run(&st, "A1", &bad).is_err(), "{bad}");
         }
+    }
+
+    /// #1382: the highway is a place to name; after dusk its screen drops to night brightness.
+    #[test]
+    fn the_highway_dims_the_screen_at_night_and_reports_its_contrast() {
+        let st = temp("highway");
+        let day = run(&st, "A1", &json!({"name": "highway"})).expect("set");
+        assert_eq!(day["environment"], "highway");
+        assert!(day["environments"].as_array().expect("list").iter().any(|e| e["name"] == "highway"));
+        let night = run(&st, "A1", &json!({"time_of_day": 22.0})).expect("night");
+        assert!(night["screen_nits"].as_f64().expect("n") < 0.1 * day["screen_nits"].as_f64().expect("n"));
+        assert!(night["contrast_ratio"].as_f64().expect("c") > 1.0);
+        let rain = run(&st, "A1", &json!({"weather": "rain"})).expect("rain");
+        assert_eq!(rain["settings"]["weather"], "rain");
+    }
+
+    #[test]
+    fn night_city_dims_the_screen_and_reports_it_against_the_street() {
+        let st = temp("night");
+        let r = run(&st, "A1", &json!({"name": "night_city"})).expect("set");
+        assert!(r["summary"].as_str().expect("summary").contains("lights on"), "{r}");
+        let glaring = r["surround_ratio"].as_f64().expect("ratio");
+        assert!(glaring > 10.0 && r["screen_nits"].as_f64().expect("nits") < 60.0, "{r}");
+        let dim = run(&st, "A1", &json!({"brightness": 0.0})).expect("dim");
+        assert!(dim["surround_ratio"].as_f64().expect("ratio") < 3.0, "{dim}");
+        assert!(run(&st, "A1", &json!({"name": "daylight"})).expect("day").get("surround_ratio").is_none());
+        // With nothing set, the error names every environment.
+        let err = run(&temp("none"), "B2", &json!({"time_of_day": 3.0})).expect_err("no name");
+        assert!(err.contains("night_city") && err.contains("sunlight"), "{err}");
     }
 
     #[test]

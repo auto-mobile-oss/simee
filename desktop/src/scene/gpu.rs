@@ -7,18 +7,21 @@
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
 //! (a device frame, input, a resize), so a still scene costs nothing.
 
-/// The scene shader: scene.wgsl with environment.wgsl appended (#1378). One module, so the two
-/// files share one namespace: a test checks no name is defined twice.
-pub(crate) const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl"));
+/// The scene shader: scene.wgsl with environment.wgsl (#1378) and environment_city.wgsl (#1380)
+/// appended. One module, so the files share one namespace: a test checks no name is defined twice.
+pub(crate) const SCENE_WGSL: &str =
+    concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl"), "\n", include_str!("environment_city.wgsl"));
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
-use sim_core::body::{self, Body, Bounds, Detail, Display, Face, HingeAxis, Mesh, Role};
+#[cfg(test)]
+use sim_core::body::Face;
+use sim_core::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};
 use sim_core::environment::Quality;
-use sim_core::hinge::{face_source, rigid_inverse};
+use sim_core::hinge::face_source;
 use sim_core::screen_hold::{Hold, Show};
 
 use super::camera::{self, Camera, Framing, Mat4, Turn};
@@ -146,19 +149,13 @@ impl Item<'_> {
     /// The body's roll about z: clockwise as its screen is seen (from the back for a back-face
     /// screen).
     fn root(&self) -> Mat4 {
-        let quarter = -std::f32::consts::FRAC_PI_2 * self.placement.quarters as f32;
-        camera::rot_z(if self.back { -quarter } else { quarter })
+        sim_core::scene::frame::root(&self.placement, self.back)
     }
 
     /// Each panel's transform: the one the body's motion profile holds still stays put, and the
     /// other turns about the hinge (panel 1 by the hinge's transform, panel 0 by its inverse).
     fn panel(&self, root: &Mat4, panel: usize) -> Mat4 {
-        let Some(f) = &self.body.fold else { return *root };
-        match (panel, super::fixed_panel(self.body)) {
-            (1, 0) => camera::mul(root, &f.hinge.transform(self.placement.hinge)),
-            (0, 1) => camera::mul(root, &rigid_inverse(&f.hinge.transform(self.placement.hinge))),
-            _ => *root,
-        }
+        sim_core::scene::frame::panel_model(self.body, root, self.placement.hinge, panel)
     }
 
     /// The box the drawn body fills (every vertex under its panel's transform): what the camera
@@ -498,19 +495,7 @@ pub fn drawn(s: &State) -> Option<(*const Body, *const Mesh, Placement, f32, boo
     Some((Arc::as_ptr(&j.body), Arc::as_ptr(&j.mesh), j.placement, j.hinge, j.back))
 }
 
-/// Whether the screen `placement` shows faces -z with the hinge where it puts it: its face's
-/// normal turned by its panel's transform (the panel that swings, `super::fixed_panel`).
-pub fn facing_back(body: &Body, placement: &Placement) -> bool {
-    let Some(screen) = body.screen(placement.display) else { return false };
-    let z = if screen.face == Face::Front { 1.0 } else { -1.0 };
-    let m = match &body.fold {
-        Some(f) if body.panel_at(screen.center) != super::fixed_panel(body) => f.hinge.transform(placement.hinge),
-        _ => return z < 0.0,
-    };
-    // The normal's z after the panel's turn: the third column's z, the same for the inverse turn
-    // (a rotation's transpose keeps its diagonal).
-    m[2][2] * z < 0.0
-}
+pub use sim_core::scene::frame::facing_back;
 
 /// The floor under a body and the footprint it casts there.
 struct Floor {

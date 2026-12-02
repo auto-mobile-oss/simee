@@ -42,6 +42,13 @@ screenshots are byte-identical to the build without it on both backends.
 The [demos page](https://simee.dev/demos/) shows every body in the 3D view, open, half-open
 and folded for the foldables; `scripts/media/demos.sh` renders those figures from headless scenes.
 
+The scene the view draws belongs to the API (#156): `scene_get` and `scene_set` read and move the
+camera and each device's turn, and the window follows them. The camera, the body's placement and
+the stage layout are `sim_core::scene` (`camera`, `frame`), so `scene_describe` reports the same
+projection with no window open, and `scene_render` (`simee scene render <device> out.png`) draws a
+software preview of the scene with no window and no GPU. That preview has no environment effects
+and is not the window's GPU pixels. See [api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render).
+
 ### What a body looks like
 
 A body is drawn as the hardware is built (#590). Each row of the body table carries the maker's
@@ -427,8 +434,10 @@ head instead (#1135): a drag turns it, the world following the pointer at 90° p
 and sink, and the arrows turn 5° (a held key repeats); Esc or the button again stops, and other
 keys still type. Look left and right turn 15°, Recenter puts the head back where it booted. Each
 step is the API's `vision look` or `vision move`, on the same line as the pinches; steps made while
-the device is busy fold into one (`sim_core::headnav`). A pop-out window pinches and gazes but has
-no Look around yet.
+the device is busy fold into one (`sim_core::headnav`). A pop-out window does all of this for the
+device it shows (#1536): its toolbar has Look around, the turns and Recenter, a click pinches and
+the pointer gazes, and its calls go out on a line of its own, so nothing one window sends reaches
+another window's device.
 
 On any headset (a Vision Pro, an Android XR headset or glasses), **hold ⌘ and move the mouse** over
 the flat screen to turn the head, no click needed: moving right turns right and moving up looks up,
@@ -436,9 +445,11 @@ at 90° per screen width. Letting go of ⌘ stops it, and pressing it again star
 pointer is, so the view never jumps. The status line says so when the pointer first comes over a
 headset's screen. A Vision Pro gets `vision look`, Android XR the console's `xr rotate` (radians,
 relative), one call in flight at a time with the moves made meanwhile folded into the next. In
-split view the pane under the pointer gets the head: a ⌘ move over a headset's pane that isn't
+split view, in the main window or a pop-out, the pane under the pointer gets the head: a ⌘ move over a headset's pane that isn't
 focused focuses it, as a touch does, and turns that device's head; plain hover and the gaze never
-move focus, and only the focused pane's Vision Pro gazes. A
+move focus, and only the focused pane's Vision Pro gazes. Head steps, a gaze or a Look around drag
+still waiting when a window's focus moves to another device are dropped, never sent to the next
+device (another headset included). A
 headset shows flat even with the 3D view on, since its screen is what matters; ⌘3 with it on screen
 shows its body, and ⌘3 again goes back to flat.
 
@@ -505,6 +516,34 @@ tilt in the window isn't built; set it through the API. Scenes: `sunlight-noon` 
 two more uniform values, so it adds no per-frame allocation, upload or recompile; a held pose also
 means nothing redraws while it is still.
 
+**Night city lights** (#1380) is the `night_city` environment: a phone held in the hand on a city
+street at 22:00, the glass mirroring the street's lights. Every light it mirrors is far from the
+screen the eyes are focused on, so it is out of focus: a disc whose angle is the pupil's diameter
+times the defocus in diopters (Thibos et al.; Sprague et al., "The natural statistics of blur", JOV
+2016). A dark-adapted 6 mm pupil focused at 35 cm blurs anything past a few meters to nearly one size
+(0.0166 rad across at 12 m, 0.0170 at 200 m), which is why a phone's reflections at night are rows
+of equal discs. The lights: two streetlights overhead (a 4000 K LED head at 12 m and a 2100 K sodium
+one at 20 m, about 1e5 cd/m² at the lens, defocused with their light kept); a field of distant
+lights up the facades (warm windows, white LED streetlights, pink and cyan neon signs; a median of
+300 cd/m², the ILP's PLG05 night limit for a sign in a city center, over three decades, so most are
+faint and a few blaze); and cars passing on the street below the eye, headlights in the near lane
+and taillights in the far one. The sky is the city's glow (0.02 cd/m² overhead, 0.15 at the
+horizon's light dome, 3000 K), the ground the lit road (1 cd/m², EN 13201's M3 class), and the
+lights come on through dusk (off with the sun up, fully on at the end of civil twilight). The stage is
+exposed for an eye adapted to the street, so it reads dark and warm. With no `brightness`, the
+screen is dimmed for the night (0.15, about 35 cd/m² at white). The HUD's third line and the API's
+`surround_ratio` are the screen's white against the street it is read in, rated by IES RP-1's
+luminance ratios: `balanced` within 3:1, `comfortable` within 10:1, `glaring` past it. That is where
+dark mode, Night Shift and Extra Dim matter: set them on the device and lower `brightness` to match.
+Quality low draws the field's discs flat; medium adds the streetlights, the cars and a few blinking
+signs; high adds each disc's brighter rim (the eye's spherical aberration) and its colored fringe
+(the eye's chromatic aberration: red's disc smaller, blue's larger). Each disc is one cell's lookup
+(a light's center keeps inside its cell), so the cost doesn't grow with the number of lights. The
+lights are fixed data in `sim_core::environment::city` and the shader is `scene/environment_city.wgsl`.
+The street behind the device isn't drawn: the stage stays one color, as for the other environments,
+and the bokeh is in the glass. Scenes: `night-city` (the reading angle at 3/4), `night-city-street`
+(held upright, face on: the street and its cars), `night-city-low` and `night-city-dim` (the screen at
+its floor).
 **Forest hike** (#1381) is the `forest` environment: a trail at 13:00 under a broadleaf canopy
 (`sim_core::environment::FOREST_CANOPY`), read while walking. The leaves hide 88% of the sky (a
 closed canopy's sky view, as hemispherical photographs measure it, is 5-20%), so the glass mirrors
@@ -529,6 +568,38 @@ background (the stage is the forest's light as one color, the extreme of a camer
 pattern's size on a screen other than a phone's (it assumes a 7 x 15 cm screen). Scenes: `forest`
 (a fleck across the screen's lower half, its top in shade), `forest-low`, `forest-overcast` and
 `forest-walking`.
+
+**Highway drive** (#1382) is the `highway` environment: inside a car, for a CarPlay or Android Auto
+head unit in its dash or a phone in a mount (scenes `highway-day`, `highway-night`, `highway-rain`
+and `highway-mount`). The device is mounted leaning back 12° and jitters by a fraction of a degree at
+the two peaks measured in cars, the body's bounce near 1.2 Hz and the wheels' hop near 12 Hz. Like a
+hand's sway, the jitter moves the light over the glass, never the drawn body, so taps and overlays
+stay exact. The road (`Drive`: 30 m/s along curves of a few hundred meters' radius at the tightest)
+turns the car, and that turn carries the sun round the sky: with the default heading the afternoon
+sun is over the driver's shoulder, and the curves sweep its glint on and off the glass. The HUD's
+contrast line follows it. Inside the cabin the glass mirrors the world only through the windows (the
+band between the belt line and the roof, `cabin_open`), through tinted glass that passes about half the light (a windshield passes 70-80%, rear privacy glass 20-35%). Elsewhere it mirrors the dark cabin at a
+twentieth of the sky's light, so a noon sun over the roof casts no glint. After dusk
+(`Resolved::night`, from the sun's elevation through civil twilight) the screen drops to a head
+unit's night brightness (0.12 of the slider, about 24 nits) unless `brightness` is set, and the
+cabin's ambient strip comes on. `weather: rain` darkens and cools the light as it does elsewhere,
+but the rain falls on the windshield: the device's glass stays dry.
+
+The windshield shows the road as a pseudo-3D background, not a 3D world: each row below the
+horizon is a distance (z = eye height × focal length / rows below the horizon, the classic
+racing-game road), so 12 ft lanes with 10 ft dashes in a 40 ft cycle (MUTCD 3A) stream past. The
+curve is a lateral offset growing with z², and the tree line and the median's light poles are tested
+per pixel on a line at a fixed lateral distance. At night, oncoming headlights grow and flare over
+the median, taillights glow ahead, the poles' lamps light, and passing headlights sweep light
+through the cabin. In the rain, wipers sweep about 43 times a minute and water builds up as drops
+between their passes; each drop shows the lights spread wide. By day the windshield reflects the
+dash, and at night the head unit's glow. Low draws the sky, hills, road, one oncoming car, the
+wipers and the rain's haze. Medium adds the tree line, the poles, the car ahead, a second oncoming
+car, drops and the light flickering through the side windows. High adds a second octave of hills,
+a third car, headlight flares and drops blown up the glass. The windshield is the cabin's own pane
+(`windshield_view` in `environment.wgsl`; with any other environment it shows the cabin's soft sky as
+before). A phone in a mount gets the drive on its glass but no road behind it: the stage stays a
+color, as with every environment.
 
 **The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
@@ -1343,7 +1414,8 @@ and HID session (the zero-copy surface keeps its latest frame and wakes the wind
 it), an Android device's display stream and console worker. The pop-out's first frame is the one
 the main window last showed, and it keeps drawing while the main window is hidden. Each window
 owns the device it shows, so its touches and keys can only reach that device. A pop-out has the
-device's toolbar (the form factor's controls, without the tablet stylus) and ⌘S; its console
+device's toolbar (the form factor's controls, without the tablet stylus; a Vision Pro's Look
+around, turns and Recenter included) and ⌘S; its console
 results and errors show on its own status line. It has a [right sidebar](#the-right-sidebar) of
 its own (its toolbar's sidebar toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N, ⌘⌥1 to ⌘⌥9), closed until you open it and
 440 points wider while open, with the same tab bar: Logs, Network, Storage and Processes load for

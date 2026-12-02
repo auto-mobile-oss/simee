@@ -54,7 +54,7 @@ use rune::{
     Color, Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Mods, Phase, PointerEvent, RotateEvent, Tx, WheelEvent, col, el,
     row, text,
 };
-use sim_core::body::{self, Body, Detail, Display, Face};
+use sim_core::body::{self, Body, Detail, Display};
 use sim_core::environment::Quality;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
@@ -68,6 +68,11 @@ pub use gpu::project;
 pub use motion::{DURATION, Motion};
 pub use pick::Target;
 use pick::{Pick, Surface};
+// The body's placement, the stage's margins and the screen's roll are the API's too (#156): one
+// rule for the window and for `scene_describe`/`scene_render`.
+#[cfg(test)]
+pub use sim_core::scene::frame::fixed_panel;
+pub use sim_core::scene::frame::{Placement, fit, frame_uv, margin, place};
 
 use crate::{Input, State};
 
@@ -208,7 +213,7 @@ impl Toggle {
     /// From `SIMEE_VIEW` and `SIMEE_SCENE_CAMERA`; a status line when 3D was asked for and can't be drawn.
     pub fn from_env(view: Option<&str>, camera: Option<&str>, supported: bool) -> (Toggle, Option<String>) {
         let asked = view.is_some_and(|v| v.trim().eq_ignore_ascii_case("3d"));
-        let preset = Preset::parse(camera);
+        let preset = camera::preset_from_env(camera);
         let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None, quality: None, headsets: false };
         (t, (asked && !supported).then(|| UNAVAILABLE.to_string()))
     }
@@ -800,24 +805,6 @@ pub fn inner_right(right: f32) -> f32 {
     right / (1.0 + right)
 }
 
-/// The largest rect of `aspect` (width over height, the area's own when it isn't a ratio) inside
-/// `area` (`[x, y, w, h]`), centered.
-fn fit([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
-    let (w, h) = (w.max(1.0), h.max(1.0));
-    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { w / h };
-    let (sw, sh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
-    [x + (w - sw) / 2.0, y + (h - sh) / 2.0, sw, sh]
-}
-
-/// The share of the stage's width (or height) each side's margin takes so that a screen filling
-/// the rest has `bleed` of its own width (height) of room beyond it: `bleed / (1 + 2 bleed)`.
-/// Proportional, so it holds at any window size; the view lays it out as a spacer of that
-/// fraction with the stage's padding as its minimum.
-pub fn margin(bleed: f32) -> f32 {
-    let bleed = if bleed.is_finite() { bleed.max(0.0) } else { 0.0 };
-    bleed / (1.0 + 2.0 * bleed)
-}
-
 /// The share of the stage's width each side's margin takes, and of its height the margin down,
 /// from the bleed `[left, right, up]`: a screen filling the rest has `left` of its own width of
 /// room at its left and `right` at its right, so the margins are `left / (1 + left + right)` and
@@ -874,62 +861,8 @@ pub fn background() -> Color {
     rune::tok::theme(true).bg
 }
 
-/// Which screen of the body shows the frame, and how the body lies so it reads upright.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Placement {
-    pub display: Display,
-    pub face: Face,
-    /// Quarter turns clockwise, as the screen is seen, that the body is rolled by: the frame's
-    /// rows run along the screen's rows after this turn.
-    pub quarters: u32,
-    /// The hinge's angle, degrees (180 flat).
-    pub hinge: f32,
-}
-
-/// How far apart two aspect ratios can be and still be one screen (Android streams frames
-/// scaled to a width, and rounds).
-const ASPECT_SLACK: f32 = 0.04;
-
 fn aspect((w, h): (u32, u32)) -> f32 {
     w as f32 / h.max(1) as f32
-}
-
-fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
-    (aspect(a) / aspect(b) - 1.0).abs() < ASPECT_SLACK
-}
-
-/// Places a frame shown upright at `shown` pixels, whose panel lies turned `turn` (clockwise,
-/// as the flat view turns it to show it upright), on `body`: on the screen of that shape (the
-/// outer screen of a folded foldable, its inner one unfolded), the body rolled with the panel.
-/// A screen stored the other way round from its frame (the iPhone Duo's inner screen) takes the
-/// frame a quarter turn clockwise, as `sim_core::body::Screen` documents: the body rolls a quarter
-/// counter-clockwise so the frame reads upright. A frame no screen matches goes on the first front screen.
-/// The hinge is closed when the frame is a foldable's outer screen (emu streams only that one
-/// folded) and flat otherwise: where a new hinge track rests ([`poll_hinge`]); the drawn angle
-/// is the track's ([`hinge_angle`]).
-pub fn place(body: &Body, shown: (u32, u32), turn: Rotation) -> Option<Placement> {
-    let panel = if turn.is_sideways() { (shown.1, shown.0) } else { shown };
-    let hinge = |d: Display| match (d, &body.fold) {
-        (Display::Outer, Some(f)) => f.hinge.range.0,
-        _ => body::HingeAxis::FLAT,
-    };
-    let at = |s: &body::Screen, extra: u32| Placement {
-        display: s.display,
-        face: s.face,
-        quarters: (turn.quarters() + extra) % 4,
-        hinge: hinge(s.display),
-    };
-    let front_first = || body.screens.iter().filter(|s| s.face == Face::Front).chain(body.screens.iter().filter(|s| s.face == Face::Back));
-    // The screen of exactly that size first (two screens can be close in shape: the iPhone Duo's),
-    // then one of that shape (a stream scaled to a width).
-    let fits = |px: (u32, u32), exact: bool| if exact { px == panel } else { same_shape(px, panel) };
-    for (exact, extra) in [(true, 0), (true, 3), (false, 0), (false, 3)] {
-        let turned = |s: &&body::Screen| if extra == 0 { s.px } else { (s.px.1, s.px.0) };
-        if let Some(s) = front_first().find(|s| fits(turned(s), exact)) {
-            return Some(at(s, extra));
-        }
-    }
-    body.screens.iter().find(|s| s.face == Face::Front).map(|s| at(s, 0))
 }
 
 /// The 3D view's hinge for the selected foldable ([`hinge`]): its drawn track and the angles on
@@ -1024,16 +957,6 @@ fn track(s: &State) -> Option<&hinge::Track> {
 /// The drawn angle of the hinge [`active`]'s body has, at the view's clock, while the view tracks it.
 pub fn hinge_angle(s: &State) -> Option<f32> {
     track(s).map(|k| k.at(s.view3d.view.clock))
-}
-
-/// The panel that holds still while the hinge turns: the one without the cover screen, so the
-/// cover swings over it and faces the camera shut, with no flip of the view at any angle (the
-/// iPhone Duo's camera half, a Pixel Fold's right half, a flip's lid); panel 0 with no cover.
-pub fn fixed_panel(b: &Body) -> usize {
-    match (&b.fold, b.screen(Display::Outer)) {
-        (Some(_), Some(cover)) => 1 - b.panel_at(cover.center).min(1),
-        _ => 0,
-    }
 }
 
 #[cfg(test)]
@@ -1485,21 +1408,10 @@ pub fn hinge_controls(s: &State) -> Option<El> {
     )
 }
 
-/// Where the body UV `uv` of the screen face falls in the upright frame, with the body rolled
-/// `quarters` clockwise: what the shader's `turned` does; the pointer takes its inverse
-/// ([`pick`](mod@pick)) to the frame's pixel.
-pub fn frame_uv([u, v]: [f32; 2], quarters: u32) -> [f32; 2] {
-    match quarters % 4 {
-        0 => [u, v],
-        1 => [1.0 - v, u],
-        2 => [1.0 - u, 1.0 - v],
-        _ => [v, 1.0 - u],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sim_core::body::Face;
 
     /// Software rendering drops only a body with small parts to low detail (#1441): a phone keeps
     /// its 16 points per corner, a head unit's cabin goes low, and what was asked for wins.

@@ -312,6 +312,29 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          desktop follows the scene, and its own drags and keys write back to it",
     ),
     (
+        "scene_describe",
+        "device, width?(1280), height?(800), hinge?; iOS: set?",
+        "One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene \
+         `scene_set` keeps: `body` (the type's `id`, `name`, `source` published or generic with its `note`, `size_mm`, \
+         `foldable`, `hinge_range`), `finish` (`choice` as `device_finish` saved it, surfaces and colors), `environment` (as \
+         `environment` reads it), `camera` and `turn` (as `scene_get`), `placement` (the screen the frame shows on, its face, \
+         the body's roll in quarter turns and the hinge angle), `screens` (each screen's pixels, ppi, size and `rect_mm` on the \
+         body: left, right, bottom, top, mm from its center, y up) and `projection`: `view_proj` (16 numbers, column-major, world mm \
+         to clip space with depth 0 to 1), `eye_mm`, `fovy_deg`, `flat_screen` (where the flat view draws the screen: x, y, w, h) \
+         and `screen_corners` (the live screen's corners in the slot, null when it faces away). `hinge` (degrees, within the \
+         body's range) draws a foldable's hinge at that angle. A running device's screen size picks the screen (a folded \
+         foldable's cover) and the roll (landscape)",
+    ),
+    (
+        "scene_render",
+        "device, width?(1280), height?(800), hinge?, transparent?, frame?(true), path?; iOS: set?",
+        "A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera \
+         and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark \
+         glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as \
+         `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. Studio light \
+         only: none of `environment`'s glare or weather, and not the desktop's GPU pixels. Needs no window or GPU",
+    ),
+    (
         "farm_status",
         "iOS: set?",
         "The farm on this host, shared by every simee process: `ceiling` (null: none), `running` and `devices` (every simulator and \
@@ -1186,7 +1209,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "environment",
-        "device?, name?(daylight|sunlight|forest|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
+        "device?, name?(daylight|sunlight|forest|highway|night_city|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
          coating?(glossy|anti_reflective|matte), brightness?(0-1), heading?(-180-180), cloud_cover?(0-1), tilt?(-90-90), roll?(-180-180), polarized?, \
          render_quality?(low|medium|high|auto)",
         "The environment the desktop's 3D view lights the device with, saved per device (#1378): glare, reflections and motion over \
@@ -1197,7 +1220,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (`auto` follows the frame time). `sunlight` (#1379) is direct sun on the glass: `cloud_cover` (0 clear to 1 overcast) thins the sun, `tilt` leans the \
          device back (degrees; the glint lands when tilt is about half the sun's elevation), `roll` turns it about its axis and `polarized` puts polarized sunglasses \
          between the user and the glass. `forest` (#1381) is a hike under a leaf canopy: green light, the sun only through gaps in the leaves as \
-         sunflecks drifting over the screen, and a walking hand's sway. Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
+         sunflecks drifting over the screen, and a walking hand's sway. `night_city` (#1380) is a street at night: streetlights, lit windows, neon signs and \
+         passing cars mirrored in the glass as out-of-focus discs (the eye focused on the screen blurs every distant light to one size), the screen dimmed for \
+         the dark unless `brightness` says otherwise, and `surround_ratio`: the screen's white to the street's luminance (IES RP-1 sets 3:1 near, 10:1 remote). \
+         `highway` (#1382) rides in a car, for a head unit or a phone in a mount: the road's curves sweep the sun \
+         across the glass and its vibration jitters the light, `time_of_day` after dusk dims the screen to night brightness and lights the cabin, \
+         and `weather: rain` puts rain and wipers on the windshield, not on the device's glass. Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
          `screen_nits`, `contrast_ratio`: the screen's white to black under the glare; under a canopy `shade_contrast_ratio` and \
          `sunfleck_contrast_ratio`) and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
          and recordings stay the device's own, and taps and overlays work through the glass",
@@ -1462,6 +1490,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "farm_ceiling",
     "scene_get",
     "scene_set",
+    // One device's 3D scene described and rendered with no window (`scene_view.rs`, #156).
+    "scene_describe",
+    "scene_render",
     "clone",
     "rename",
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
@@ -2846,6 +2877,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::finish::is_method(m) => crate::finish::call(s, m, p),
         // The device's own id keys its saved environment: resolved there.
         m if crate::environment::is_method(m) => crate::environment::call(s, m, p),
+        // The device's body, finish and turn: resolved there.
+        m if crate::scene_view::is_method(m) => crate::scene_view::call(s, m, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
@@ -3354,6 +3387,49 @@ pub(crate) mod tests {
         assert!(set["devices"].get("booted").is_none());
         let set = call(&mut s, "scene_set", &json!({"device": "b", "platform": "android", "flip": true})).expect("by name");
         assert_eq!(set["devices"]["b"]["flip"], true);
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #156: a device's scene is described and rendered from the scene `scene_set` keeps, with no
+    /// window and no running device.
+    #[test]
+    fn scene_describe_and_render_follow_the_scene_with_no_window() {
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, root) = short_android_session("scene-view");
+        let mobile = "system-images;android-36;google_apis;arm64-v8a";
+        call(&mut s, "create", &json!({"platform": "android", "name": "p", "system_image": mobile})).expect("create");
+        call(&mut s, "scene_set", &json!({"reset": true, "view": "front"})).expect("front");
+        let ask = json!({"device": "p", "platform": "android", "width": 320, "height": 200});
+        let d = call(&mut s, "scene_describe", &ask).expect("describe");
+        assert_eq!((d["device"].as_str(), d["platform"].as_str()), (Some("p"), Some("android")));
+        assert_eq!(d["slot"], json!({"width": 320, "height": 200}));
+        assert_eq!(d["camera"]["yaw"], 0.0);
+        assert_eq!(d["finish"]["choice"], "default");
+        assert_eq!(d["projection"]["view_proj"].as_array().map(Vec::len), Some(16));
+        let corners = d["projection"]["screen_corners"].as_array().expect("the front view sees the screen");
+        assert!(corners.iter().flat_map(|c| c.as_array().expect("x, y")).all(|v| v.as_f64().is_some()));
+        // Turned over, the screen faces away.
+        call(&mut s, "scene_set", &json!({"device": "p", "platform": "android", "flip": true})).expect("flip");
+        let d = call(&mut s, "scene_describe", &ask).expect("describe");
+        assert_eq!(d["turn"], json!({"flip": true, "spin": 0}));
+        assert!(d["projection"]["screen_corners"].is_null());
+        // A render: the slot's size, transparent round the body, dark glass with no running device.
+        let mut render = ask.clone();
+        render["transparent"] = json!(true);
+        let r = call(&mut s, "scene_render", &render).expect("render");
+        assert_eq!((r["width"].as_u64(), r["height"].as_u64(), r["frame"].as_bool()), (Some(320), Some(200), Some(false)));
+        assert!(r["frame_error"].as_str().is_some_and(|e| !e.is_empty()), "{r}");
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD.decode(r["png"].as_str().expect("png")).expect("base64");
+        let f = sim_core::frame::decode_png(&png).expect("a PNG");
+        assert_eq!((f.width, f.height, f.rgba[3]), (320, 200, 0), "a clear corner");
+        assert!(f.rgba.as_chunks::<4>().0.iter().any(|p| p[3] == 255), "the body covers some of it");
+        // A phone has no hinge to draw, and a size past the limits is refused.
+        let e = call(&mut s, "scene_describe", &json!({"device": "p", "platform": "android", "hinge": 90})).expect_err("no hinge");
+        assert!(e.contains("doesn't fold"), "{e}");
+        let e = call(&mut s, "scene_render", &json!({"device": "p", "platform": "android", "width": 1})).expect_err("too small");
+        assert!(e.contains("`width`"), "{e}");
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
     }

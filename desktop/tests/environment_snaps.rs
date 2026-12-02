@@ -154,6 +154,40 @@ fn each_environment_scene_draws_what_it_is_about() {
     // the picture is there.
     let (_, c, moving_stage) = m("environment-moving");
     assert!(c > 0.9 && (moving_stage - glare_stage).abs() < 0.05, "moving: clean {c}, stage {moving_stage}");
+    night_city_draws_its_lights(get("environment-glare"));
+}
+
+/// The night city's scenes (#1380), against the afternoon's `glare` shot.
+const NIGHT_SCENES: [&str; 4] = ["night-city", "night-city-street", "night-city-low", "night-city-dim"];
+/// A patch of bare stage, clear of the device and the HUD.
+const CORNER: [f32; 4] = [0.2, 0.06, 0.28, 0.12];
+/// Where the street scene's passing car's headlight lies on the glass, and the 3/4 shots' glass.
+const HEADLIGHT: [f32; 4] = [0.355, 0.53, 0.385, 0.57];
+const GLASS: [f32; 4] = [0.33, 0.2, 0.5, 0.85];
+
+fn night_city_draws_its_lights(glare: &Shot) {
+    let Some(shots) = NIGHT_SCENES.iter().map(|s| snap(s).map(|p| (*s, p))).collect::<Option<Vec<_>>>() else { return };
+    let get = |name: &str| &shots.iter().find(|(s, _)| *s == name).expect("scene").1;
+    // The stage is exposed for a dark-adapted eye: far darker than the afternoon's (0.12 against
+    // 0.61 on lavapipe), and warm under the city's sodium and LED glow.
+    let (night, day) = (get("night-city").mean(CORNER), glare.mean(CORNER));
+    assert!(night.luma < day.luma - 0.3, "night stage {night:?} against the day's {day:?}");
+    for name in NIGHT_SCENES {
+        let m = get(name).mean(CORNER);
+        assert!(m.rgb[0] > m.rgb[2] + 0.04, "{name}: stage {m:?} should tint warm");
+    }
+    // A passing car's headlight, mirrored by the glass held upright, blows out to white (0.97).
+    let head = get("night-city-street").mean(HEADLIGHT).luma;
+    assert!(head > 0.9, "street: headlight {head}");
+    // The same lights over a screen at its floor stand out more than over one at 35 cd/m².
+    let (lit, dim) = (get("night-city").mean(GLASS).luma, get("night-city-dim").mean(GLASS).luma);
+    assert!(dim > lit, "dim screen: glass {dim} against {lit}");
+    let d = get("night-city").distance(get("night-city-dim"));
+    assert!(d > 0.001, "the dim screen changes the shot (distance {d})");
+    // High's rims and fringes differ from low's flat discs, though the stage is the same.
+    let d = get("night-city").distance(get("night-city-low"));
+    eprintln!("night city low vs high distance {d}");
+    assert!(d > 0.0001, "low and high draw the same night (distance {d})");
 }
 
 /// #1381: the forest's scenes. At the pattern's time 0 a sunfleck lies across the phone's lower
@@ -187,4 +221,27 @@ fn the_forest_scenes_draw_green_light_and_a_sunfleck_on_the_screen() {
     let d = get("forest-low").distance(get("forest"));
     eprintln!("forest low vs high distance {d}");
     assert!(d > 0.0005, "low and high draw the same canopy (distance {d})");
+}
+
+/// The highway (#1382) from a CarPlay head unit in its cabin, straight on: the windshield's strip
+/// and the screen.
+const WINDSHIELD: [f32; 4] = [0.27, 0.355, 0.58, 0.385];
+const HEAD_UNIT: [f32; 4] = [0.37, 0.48, 0.48, 0.58];
+
+#[test]
+fn the_highway_scenes_show_the_road_by_day_at_night_and_in_the_rain() {
+    let scenes = ["highway-day", "highway-night", "highway-rain", "highway-mount"];
+    let Some(shots) = scenes.iter().map(|s| snap(s)).collect::<Option<Vec<_>>>() else { return };
+    let [day, night, rain, _mount] = [&shots[0], &shots[1], &shots[2], &shots[3]];
+    let (dw, nw, rw) = (day.mean(WINDSHIELD), night.mean(WINDSHIELD), rain.mean(WINDSHIELD));
+    eprintln!("windshield day {dw:?} night {nw:?} rain {rw:?}");
+    // The road beyond the windshield: a bright afternoon, a dark night, a gray rain.
+    assert!(dw.luma > nw.luma + 0.25, "day {dw:?} against night {nw:?}");
+    assert!(rw.luma < dw.luma - 0.05 && rw.luma > nw.luma, "rain {rw:?} between day {dw:?} and night {nw:?}");
+    let spread = |m: Mean| m.rgb.iter().copied().fold(0.0, f32::max) - m.rgb.iter().copied().fold(1.0, f32::min);
+    assert!(spread(rw) < spread(dw), "the rain grays the scene: {rw:?} against {dw:?}");
+    // The afternoon sun and sky through the windows lift the screen's blacks; at night nothing does.
+    let (ds, ns) = (day.mean(HEAD_UNIT), night.mean(HEAD_UNIT));
+    eprintln!("screen day {ds:?} night {ns:?}");
+    assert!(ds.luma > ns.luma + 0.05, "day screen {ds:?} against night {ns:?}");
 }

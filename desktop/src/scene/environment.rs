@@ -16,12 +16,29 @@ use std::time::{Duration, Instant, SystemTime};
 use rune::tok::{radius, type_};
 use rune::{Color, El, Tx, col, text};
 use sim_api::EnvironmentStore as Store;
-use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings};
+use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings, Weather};
 
 use crate::State;
 
-/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl).
-pub const VEC4: usize = 15;
+pub mod city;
+
+/// Where each environment's block starts in the frame uniform's `env` (vec4s): the glass's own
+/// slots run from 0 to [`FOREST_AT`], then one block per environment that needs one, in this
+/// order and never overlapping (`every_environments_uniform_slots_are_its_own` checks it).
+/// The canopy overhead (#1381): one vec4 (environment.wgsl reads `fr.env[14]`). The night city
+/// follows it at [`city::BASE`].
+pub const FOREST_AT: usize = 14;
+/// Jogging (#1383) holds its two vec4s reserved after the night city's block until it lands.
+pub const JOGGING_AT: usize = city::BASE + city::VEC4;
+pub const JOGGING_VEC4: usize = 2;
+/// The highway drive (#1382): on, night, the windshield's rain and the road's curvature, then the
+/// car's heading, speed and distance (environment.wgsl reads `fr.env[24]` and `fr.env[25]`).
+pub const HIGHWAY_AT: usize = JOGGING_AT + JOGGING_VEC4;
+pub const HIGHWAY_VEC4: usize = 2;
+
+/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, the
+/// forest's canopy, the night city's block, jogging's reserved pair, then the highway's.
+pub const VEC4: usize = HIGHWAY_AT + HIGHWAY_VEC4;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -55,6 +72,8 @@ pub struct Live {
     hud_at: f64,
     /// Seconds the pose motion has been running.
     pub started: Option<Instant>,
+    /// A headless scene's moment of the motion, drawn instead of the running clock's.
+    pinned_at: Option<f32>,
 }
 
 impl Live {
@@ -72,6 +91,7 @@ impl Live {
     pub fn fix(&mut self, settings: &Settings) {
         self.resolved = settings.resolve().ok().flatten();
         self.fixed = true;
+        self.pinned_at = None;
     }
 }
 
@@ -154,7 +174,11 @@ pub fn gpu_sample(ms: f32, epoch: u32) {
 /// A frame of the scene is about to be recorded: the time since the last one (when it was a
 /// continuous run) is its frame time. Returns when it began, for [`frame_end`].
 pub fn frame_begin() -> Instant {
-    let now = Instant::now();
+    frame_begin_at(Instant::now())
+}
+
+/// [`frame_begin`] at `now`: the clock is the caller's, so a test runs frames on a clock it steps.
+fn frame_begin_at(now: Instant) -> Instant {
     meter(|m| {
         m.interval = m.last.replace(now).filter(|l| now.duration_since(*l) < IDLE_GAP).map(|l| {
             let ms = now.duration_since(l).as_secs_f32() * 1000.0;
@@ -168,7 +192,12 @@ pub fn frame_begin() -> Instant {
 /// The frame's CPU time: encoding the scene, apart from what the GPU then spends. It and the
 /// interval go to the governor as one sample ([`render_sample`]).
 pub fn frame_end(began: Instant) {
-    let cpu = began.elapsed().as_secs_f32() * 1000.0;
+    frame_end_at(began, Instant::now());
+}
+
+/// [`frame_end`] at `now`, on the caller's clock like [`frame_begin_at`].
+fn frame_end_at(began: Instant, now: Instant) {
+    let cpu = now.saturating_duration_since(began).as_secs_f32() * 1000.0;
     meter(|m| {
         m.cpu.push(cpu);
         if let Some(gpu) = m.gpu_pending.take() {
@@ -193,14 +222,19 @@ pub fn quality(r: &Resolved) -> Quality {
     r.quality.unwrap_or_else(|| meter(|m| m.governor.quality()))
 }
 
-/// The readability line for an environment that has one: the screen's contrast ratio under the
-/// glare at the pose it holds `seconds` in, against WCAG's 4.5:1 for body text and 3:1 for large.
+/// The readability line for an environment that has one: the night city's screen against its
+/// street (#1380), or sunlight's contrast ratio under the glare at the pose it holds `seconds` in,
+/// against WCAG's 4.5:1 for body text and 3:1 for large.
 fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
+    if let Some(c) = &r.city {
+        return Some(city::readout(r, c));
+    }
     if r.canopy.is_some() {
         return forest_text(r, seconds);
     }
-    (r.name == "sunlight").then(|| {
-        let c = r.contrast_at(r.motion.pose(seconds));
+    // A drive's curves sweep the sun on and off the glass, so it reads out too (#1382).
+    (r.name == "sunlight" || r.drive.is_some()).then(|| {
+        let c = r.contrast_at_time(seconds);
         let verdict = if c >= 4.5 {
             "readable"
         } else if c >= 3.0 {
@@ -314,7 +348,7 @@ pub struct Draw {
 /// The environment the state draws now (`seconds` of pose motion into it).
 pub fn draw_of(s: &State) -> Option<Draw> {
     let r = s.envfx.resolved.as_ref()?;
-    let t = s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32());
+    let t = s.envfx.pinned_at.unwrap_or_else(|| s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32()));
     Some(pack(r, quality(r), t))
 }
 
@@ -324,7 +358,9 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     let mut put = |i: usize, v: [f32; 4]| u[i * 4..i * 4 + 4].copy_from_slice(&v);
     let rgb = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
     put(0, [1.0, 0.0, quality.code(), seconds]);
-    put(1, [r.sun_dir[0], r.sun_dir[1], r.sun_dir[2], r.sun_lux]);
+    // A car's turns carry the sun round the sky (#1382); elsewhere it stays put.
+    let sun = r.sun_dir_at(seconds);
+    put(1, [sun[0], sun[1], sun[2], r.sun_lux]);
     put(2, rgb(r.sun_color, r.rain));
     put(3, rgb(r.zenith, r.f0));
     put(4, rgb(r.horizon, r.roughness));
@@ -341,13 +377,21 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
-    put(14, forest_canopy(r));
+    put(FOREST_AT, forest_canopy(r));
+    if let Some(d) = &r.drive {
+        put(HIGHWAY_AT, [1.0, r.night(), d.rain, d.curvature_at(seconds)]);
+        put(HIGHWAY_AT + 1, [d.heading_at(seconds).to_radians(), d.speed, d.speed * seconds, 0.0]);
+    }
+    city::pack(r, &mut u);
     Draw { uniform: u, stage: stage(r) }
 }
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
 /// from blowing the window out (a quarter of the way from the window's dark to the sky).
 pub fn stage(r: &Resolved) -> [f32; 3] {
+    if let Some(c) = &r.city {
+        return city::stage(r, c);
+    }
     let expose = |nits: f32| 1.0 - (-nits / 4000.0).exp();
     let sky = [0, 1, 2].map(|i| expose(0.5 * (r.horizon[i] + r.zenith[i])));
     let base = super::background();
@@ -554,6 +598,62 @@ fn forest(f: impl FnOnce(&mut Settings)) -> Settings {
     v
 }
 
+/// The highway (#1382) at `hours` under `weather`, from a CarPlay head unit in its cabin, straight
+/// on so the windshield is in view.
+fn highway(hours: f32, weather: Weather) -> Settings {
+    Settings {
+        name: "highway".into(),
+        time_of_day: Some(hours),
+        weather: Some(weather),
+        quality: Some(Quality::High),
+        ..Settings::default()
+    }
+}
+
+/// The seconds of motion a highway scene is pinned at: an oncoming car near, the wipers mid-sweep,
+/// the road starting a bend.
+const DRIVE_AT: f32 = 5.6;
+
+fn drive_scene(s: &mut State, settings: Settings) {
+    crate::carplay_scene(s);
+    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
+    s.view3d.view = super::View::new(super::Preset::Front);
+    pin_drive(s, &settings);
+}
+
+fn pin_drive(s: &mut State, settings: &Settings) {
+    s.envfx.fix(settings);
+    s.envfx.set_hud("still · snapshot");
+    s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, DRIVE_AT));
+    s.envfx.started = None;
+    s.envfx.pinned_at = Some(DRIVE_AT);
+}
+
+/// `--scene highway-day`: the afternoon sun over the driver's shoulder, the road curving.
+pub fn highway_day_scene(s: &mut State) {
+    drive_scene(s, highway(16.5, Weather::Clear));
+}
+
+/// `--scene highway-night`: the head unit at night brightness, the cabin's ambient light, oncoming
+/// headlights over the median.
+pub fn highway_night_scene(s: &mut State) {
+    drive_scene(s, highway(22.0, Weather::Clear));
+}
+
+/// `--scene highway-rain`: a gray afternoon, the wipers and the water between their passes.
+pub fn highway_rain_scene(s: &mut State) {
+    drive_scene(s, highway(16.5, Weather::Rain));
+}
+
+/// `--scene highway-mount`: a phone in a dash mount on the same drive, the glass mirroring the
+/// cabin and the sun through its windows.
+pub fn highway_mount_scene(s: &mut State) {
+    crate::demo(s);
+    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
+    s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
+    pin_drive(s, &highway(16.5, Weather::Clear));
+}
+
 fn scene_with(s: &mut State, settings: Settings) {
     crate::demo(s);
     s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
@@ -571,6 +671,53 @@ mod tests {
 
     fn resolved(s: Settings) -> Resolved {
         s.resolve().expect("ok").expect("on")
+    }
+
+    /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
+    /// [`FOREST_AT`]. A new environment that packs its own slots adds its row here.
+    /// Jogging (#1383) holds its block reserved until it lands: no preset packs it.
+    const BLOCKS: &[(&str, std::ops::Range<usize>)] = &[
+        ("forest", FOREST_AT..FOREST_AT + 1),
+        ("night_city", city::BASE..city::BASE + city::VEC4),
+        ("jogging", JOGGING_AT..JOGGING_AT + JOGGING_VEC4),
+        ("highway", HIGHWAY_AT..HIGHWAY_AT + HIGHWAY_VEC4),
+    ];
+
+    /// Two environments sharing a slot switch each other's effect on in the shader, and nothing
+    /// else notices (#1380 and #1381 both took slot 14): the blocks are disjoint, follow each other
+    /// from the glass's slots to [`VEC4`], each environment writes only its own and the shader
+    /// reads each where it is packed.
+    #[test]
+    fn every_environments_uniform_slots_are_its_own() {
+        let mut end = FOREST_AT;
+        for (name, block) in BLOCKS {
+            assert_eq!(block.start, end, "{name}'s block starts where the one before ends");
+            end = block.end;
+        }
+        assert_eq!(end, VEC4, "the blocks fill the uniform");
+        for p in sim_core::environment::PRESETS {
+            let own = BLOCKS.iter().find(|(n, _)| *n == p.name).map(|(_, b)| b.clone());
+            // Before dawn, by day and at night: the city's lights are on only at night, the highway's
+            // block and the forest's canopy at any hour.
+            for hours in [3.0, 16.5, 22.0] {
+                let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
+                let d = pack(&r, Quality::High, 3.0);
+                if let (Some(b), 22.0) = (&own, hours) {
+                    assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
+                }
+                for slot in FOREST_AT..VEC4 {
+                    let v = &d.uniform[slot * 4..slot * 4 + 4];
+                    if own.as_ref().is_none_or(|b| !b.contains(&slot)) {
+                        assert_eq!(v, [0.0; 4], "{} at {hours} writes slot {slot}, which isn't its own", p.name);
+                    }
+                }
+            }
+        }
+        let wgsl = crate::scene::gpu::SCENE_WGSL;
+        assert!(wgsl.contains(&format!("fr.env[{FOREST_AT}].x > 0.0")), "environment.wgsl reads the canopy at FOREST_AT");
+        assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
+        assert!(wgsl.contains(&format!("fr.env[{HIGHWAY_AT}].x > 0.5")), "environment.wgsl reads the highway at HIGHWAY_AT");
+        assert!(wgsl.contains(&format!("env: array<vec4f, {VEC4}>,")), "scene.wgsl's env array is VEC4 long");
     }
 
     #[test]
@@ -714,6 +861,22 @@ mod tests {
         assert!(hud_sample(&r).1, "a 60 Hz display's 16.7 ms is inside it with the slack");
     }
 
+    /// A clock the tests step: frames begin and end at the times it reads, however loaded the host.
+    struct Clock(Instant);
+
+    impl Clock {
+        fn new() -> Self {
+            Clock(Instant::now())
+        }
+
+        fn advance(&mut self, ms: u64) -> Instant {
+            self.0 += Duration::from_millis(ms);
+            self.0
+        }
+    }
+
+    /// #1512: on a stepped clock, a 16 ms frame after a 5 ms one is counted, and a frame after a
+    /// 5 s gap is a still scene waking, not a frame time.
     #[test]
     fn the_meter_counts_continuous_frames_and_ignores_a_still_scene_waking() {
         let _turn = serial();
@@ -721,22 +884,31 @@ mod tests {
         // resets the shared meter (`reset_meter` bumps the epoch, as a quality step does): a run
         // that saw the epoch move measured a meter that changed under it, so it starts over.
         for _ in 0..50 {
+            reset_meter();
             let epoch = super::epoch();
-            let began = frame_begin();
-            std::thread::sleep(Duration::from_millis(5));
-            frame_end(began);
-            let first = meter(|m| m.frames.report().map(|r| r.max_ms));
-            let _ = frame_begin();
-            let second = meter(|m| m.frames.report().map(|r| r.max_ms));
-            meter(|m| m.last = Instant::now().checked_sub(Duration::from_secs(5)));
+            let mut clock = Clock::new();
+            let began = frame_begin_at(clock.0);
+            frame_end_at(began, clock.advance(5));
+            let opening = meter(|m| m.frames.report());
+            let cpu = meter(|m| m.cpu.report().map(|r| r.max_ms.round()));
+            let _ = frame_begin_at(clock.advance(11));
+            let first = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
+            let _ = frame_begin_at(clock.advance(20));
+            let second = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
             let before = meter(|m| m.frames.report().map(|r| r.avg_ms));
-            let _ = frame_begin();
+            let _ = frame_begin_at(clock.advance(5000));
             let after = meter(|m| m.frames.report().map(|r| r.avg_ms));
+            let _ = frame_begin_at(clock.advance(30));
+            let resumed = meter(|m| m.frames.report().map(|r| r.max_ms.round()));
             if super::epoch() != epoch {
                 continue;
             }
-            assert!(second.is_some() && second >= first, "{first:?} {second:?}");
+            assert_eq!(opening, None, "the first frame of a run has no interval");
+            assert_eq!(cpu, Some(5.0), "its CPU time is counted");
+            assert_eq!(first, Some(16.0), "16 ms since the last frame began");
+            assert_eq!(second, Some(20.0));
             assert_eq!(after, before, "a 5 s gap is not a frame time");
+            assert_eq!(resumed, Some(30.0), "the next frame starts a run again");
             return;
         }
         panic!("the meter was reset during every attempt");
@@ -805,12 +977,13 @@ mod tests {
 
     /// One frame of a metered run: its CPU time elapses, the samples whose readback arrives now
     /// (each with the generation it was recorded under) are delivered, and the frame ends.
-    fn metered_frame(arrivals: &[(f32, u32)]) {
-        let began = frame_begin();
+    /// The frames are 16 ms apart with 3 ms of CPU time, on the test's clock.
+    fn metered_frame(clock: &mut Clock, arrivals: &[(f32, u32)]) {
+        let began = frame_begin_at(clock.advance(13));
         for &(ms, epoch) in arrivals {
             gpu_sample(ms, epoch);
         }
-        frame_end(began);
+        frame_end_at(began, clock.advance(3));
     }
 
     /// #1493: a readback comes 1-3 frames late, so after a step down the next frames' samples
@@ -823,12 +996,13 @@ mod tests {
         let mut in_flight: std::collections::VecDeque<(f32, u32)> = Default::default();
         let mut lowest = Quality::High;
         let mut stepped = false;
+        let mut clock = Clock::new();
         for _ in 0..600 {
             // The frame recorded now, at the quality it draws at, delivers 3 frames from now.
             let q = meter(|m| m.governor.quality());
             in_flight.push_back((if q == Quality::High { 22.0 } else { 6.0 }, epoch()));
             let arrived = if in_flight.len() > 3 { in_flight.pop_front().into_iter().collect() } else { vec![] };
-            metered_frame(&arrived);
+            metered_frame(&mut clock, &arrived);
             let now = meter(|m| m.governor.quality());
             stepped |= now < Quality::High;
             lowest = lowest.min(now);
@@ -843,15 +1017,16 @@ mod tests {
         let _turn = serial();
         reset_meter();
         let e = epoch();
-        let _ = frame_begin();
-        let began = frame_begin();
+        let mut clock = Clock::new();
+        let _ = frame_begin_at(clock.0);
+        let began = frame_begin_at(clock.advance(16));
         gpu_sample(5.0, e);
         gpu_sample(7.0, e);
         gpu_sample(9.0, e.wrapping_add(1));
-        frame_end(began);
+        frame_end_at(began, clock.advance(3));
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "two panes, 5 + 7 ms, and the stale one dropped");
-        let began = frame_begin();
-        frame_end(began);
+        let began = frame_begin_at(clock.advance(13));
+        frame_end_at(began, clock.advance(3));
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "a frame with no fresh sample keeps the last sum");
     }
 
@@ -889,5 +1064,51 @@ mod tests {
         assert!(s.envfx.readout.as_deref().is_some_and(|l| l.ends_with("no sun through the leaves")), "{:?}", s.envfx.readout);
         forest_walking_scene(&mut s);
         assert!(s.envfx.started.is_some() && s.envfx.resolved().is_some_and(|r| r.quality.is_none()));
+    }
+
+    /// #1382: the drive's slots carry the night, the windshield's rain, the curve and how far the car
+    /// has gone, and the sun turns with the road; every other environment leaves them zero.
+    #[test]
+    fn the_highway_reaches_the_uniform_and_turns_the_sun_with_the_road() {
+        let day = resolved(highway(16.5, Weather::Clear));
+        let d = pack(&day, Quality::High, 3.0);
+        assert_eq!((d.uniform[96], d.uniform[97], d.uniform[98]), (1.0, 0.0, 0.0), "on, day, a dry windshield");
+        let drive = day.drive.expect("drive");
+        assert_eq!(d.uniform[99], drive.curvature_at(3.0));
+        assert_eq!((d.uniform[101], d.uniform[102]), (30.0, 90.0), "30 m/s for 3 s");
+        assert_ne!(pack(&day, Quality::High, 9.0).uniform[4..7], d.uniform[4..7], "the sun moves as the road turns");
+        let wet_night = resolved(Settings { time_of_day: Some(22.0), weather: Some(Weather::Rain), ..highway(0.0, Weather::Clear) });
+        let n = pack(&wet_night, Quality::Low, 0.0);
+        assert_eq!((n.uniform[97], n.uniform[98]), (1.0, 1.0), "night, rain on the windshield");
+        assert_eq!(n.uniform[11], 0.0, "and none on the device's glass");
+        assert!(n.uniform[40] > 1.0 && n.uniform[43] == 1.0, "the cabin's ambient strip is on: {:?}", &n.uniform[36..44]);
+        assert_eq!(d.uniform[40], 0.0, "and out by day");
+        let elsewhere = pack(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), Quality::High, 3.0);
+        assert!(elsewhere.uniform[96..104].iter().all(|v| *v == 0.0));
+    }
+
+    /// The `--snap` scenes: a head unit by day, at night and in the rain, a phone in a mount, each
+    /// drawn at the pinned moment with the contrast line.
+    #[test]
+    fn the_highway_scenes_pin_a_moment_of_the_drive() {
+        for (scene, night, rain) in [
+            (highway_day_scene as fn(&mut State), false, false),
+            (highway_night_scene, true, false),
+            (highway_rain_scene, false, true),
+            (highway_mount_scene, false, false),
+        ] {
+            let mut s = crate::init();
+            scene(&mut s);
+            let r = s.envfx.resolved().expect("on").clone();
+            assert_eq!(r.name, "highway");
+            assert_eq!(r.night() > 0.5, night);
+            assert_eq!(r.drive.expect("drive").rain > 0.0, rain);
+            assert!(s.envfx.readout.is_some(), "the contrast line");
+            let a = draw_of(&s).expect("drawn");
+            std::thread::sleep(Duration::from_millis(5));
+            assert_eq!(draw_of(&s), Some(a.clone()), "a pinned moment, not the clock's");
+            assert_eq!(a.uniform[102], 30.0 * DRIVE_AT);
+        }
+        assert!(Live::default().pinned_at.is_none());
     }
 }
