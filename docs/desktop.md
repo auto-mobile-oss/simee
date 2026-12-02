@@ -217,7 +217,10 @@ the screen 12° up; the app's own presets are unchanged.
   quality the hologram's colors split a hair apart (chromatic aberration). Those, the grain and rib
   bumps and the brushed metal's stretched reflection (3 samples at medium, 5 at high) are off at
   low quality, which the low mesh always gets (the paint is its flat color there); patterns finer
-  than a pixel fade to their average.
+  than a pixel fade to their average. Only the patterned materials (carbon, the leathers, grilles,
+  worn paint) take the pixel's derivatives and pick a pattern plane, and only a cabin turns the
+  normal into the body's frame, so a phone's fragments pay for neither (#1532): `dr` is a uniform,
+  so the branch keeps the derivatives in uniform control flow.
 
 - **The opening is the display.** The housing's glass opening is the screen's rect exactly (a test
   holds the screen part of the mesh to it for each CarPlay size, each Android unit and the
@@ -234,11 +237,15 @@ the screen 12° up; the app's own presets are unchanged.
 - **Detail levels.** `body::Detail::High` is every part with smooth corners (about 140k triangles
   for the CarPlay row and its cabin of some 1,100 sculpts, 181k for the ultrawide unit, between
   100k and 500k triangles held by a test; built once and cached); `Detail::Low` has coarser corners
-  and edges, torus parts of fewer segments, knurled rings without their ridges, lofts with every
-  other section and point, and none of the `Role::Detail` blocks, minor rings or minor sculpts
+  and edges, knurled rings without their ridges, lofts with every other section and point, and
+  none of the `Role::Detail` blocks or minor sculpts
   (stitches, dark keys and readout cells, bolts, switches), under a quarter of the triangles (about
   33k). The scene uses Low for a body with small parts (a head unit's cabin) when the compositor is on a CPU adapter
-  (lavapipe, WARP), and High for every other body and on a GPU (#1441); `SIMEE_SCENE_DETAIL=low|high` overrides it. Every sculpt of a role is one
+  (lavapipe, WARP), and High for every other body and on a GPU (#1441); `SIMEE_SCENE_DETAIL=low|high` overrides it.
+  The low mesh draws its materials at low quality (no leather grain, rim light, spill or clear coat),
+  and so does a body with small parts on a CPU adapter even when `SIMEE_SCENE_DETAIL=high` asks for
+  the High mesh (#1532): the mesh is what was asked for, the effects are not. `SIMEE_SCENE_QUALITY=low|medium|high`
+  forces the materials' quality on any adapter. Every sculpt of a role is one
   part, so the cabin is 30 draws at High (28 at Low), fewer than the first pass's 67. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
   build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
   `docs/benchmarks.md` lists them under "Not yet measured".
