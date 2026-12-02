@@ -297,3 +297,34 @@ fn a_timeline_opened_on_a_thread_takes_its_data_at_the_next_poll() {
     }
     assert_eq!(bad.status.as_deref(), Some("Can't read the recording's tracks: no such recording"));
 }
+
+/// The main window: the `timeline` scene's lanes move the playing recording's session cursor.
+#[test]
+fn in_the_window_the_lanes_move_the_playback_sessions_cursor() {
+    use crate::registry::testing::{info, settle, window};
+    let mut rt = window(super::scene);
+    let [x, y, ..] = info(&rt, LANES_KEY).expect("the timeline is under the transport").rect;
+    let p = rt.state.player.shown().unwrap();
+    assert_eq!(p.cursor.t_ns, 47 * S);
+    let (tl, cursor_range) = (p.timeline.as_ref().unwrap(), p.cursor.range);
+    let lane = lanes::layout(&[], GAP).into_iter().find(|l| l.track == Track::Logs).unwrap();
+    let (cx, cy) = (x + tl.view.x_of(10 * S), y + RULER_H + lane.y + lane.h / 2.0);
+    assert!(cursor_range.is_some());
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    settle(&mut rt);
+    let t = rt.state.player.shown().unwrap().cursor.t_ns;
+    assert!(t.abs_diff(10 * S) < 200_000_000, "{t}");
+    assert_eq!(
+        info(&rt, "playback-time").and_then(|e| e.text).as_deref().map(|s| s.starts_with("0:10")),
+        Some(true),
+        "the transport reads the same cursor"
+    );
+    // Hiding a lane keeps it in the settings.
+    let (hx, hy) = rt.find(&label_key(Track::Video)).unwrap();
+    rt.pointer_down(hx, hy);
+    rt.pointer_up(hx, hy);
+    settle(&mut rt);
+    assert_eq!(rt.state.prefs.current.tool_layout.hidden_lanes(), [Track::Video]);
+    assert!(rt.find(&hidden_key(Track::Video)).is_some());
+}

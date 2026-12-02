@@ -1,5 +1,5 @@
 //! The timeline of an open recording (#1066; docs/design/record-playback.md section 7,
-//! "Timeline"): one lane per track under the playback screen, drawn from
+//! "Timeline"): one lane per track under the playback screen's transport, drawn from
 //! `sim_core::timeline::lanes`.
 //!
 //! - **Lanes**, top to bottom: the video (a filmstrip's place until the player supplies
@@ -17,9 +17,10 @@
 //!   anchor (`Cursor::seek`). The wheel zooms about the pointer and pans sideways; Fit shows the
 //!   whole recording again. A double-click on an attachment with a perf record opens it with
 //!   `perf_record_open`.
-//! - **The host.** The timeline doesn't own the cursor: the one `Cursor` of the recording's
-//!   playback session does. A host gives [`Hooks`]: where its timeline and that cursor are, how
-//!   to keep a lane hidden, and how to open an attachment.
+//! - **The host.** The timeline doesn't own the cursor: the recording's
+//!   [`crate::player::PlaybackSession`] does, and holds the timeline beside it. A host gives
+//!   [`Hooks`]: where its timeline and that cursor are, how to keep a lane hidden, and how to open
+//!   an attachment ([`WINDOW`] in the main window, a small host in the tests).
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -557,16 +558,10 @@ pub fn view<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: The
 
 // ----- in the window -----------------------------------------------------------------------------
 
-/// The recording open in the window: its timeline and its one cursor. Opening another replaces
-/// it. The cursor is the recording's only playback time; the player's session (#1054) takes it
-/// over by answering [`WINDOW`]'s `at`.
-pub struct Open {
-    pub timeline: Timeline,
-    pub cursor: Cursor,
-}
-
+/// The shown recording's timeline and its playback session's cursor: the one playback time.
 fn window_at(s: &mut State) -> Option<(&mut Timeline, &mut Cursor)> {
-    s.recording.as_mut().map(|o| (&mut o.timeline, &mut o.cursor))
+    let p = s.player.shown_mut()?;
+    Some((p.timeline.as_mut()?, &mut p.cursor))
 }
 
 /// `perf_record_open` on a thread; its outcome comes back as the status line.
@@ -585,54 +580,41 @@ fn window_open(s: &mut State, record: &str) {
     }
 }
 
-/// The main window's hooks.
+/// The main window's hooks: the shown [`crate::player::PlaybackSession`]'s timeline and cursor.
 pub const WINDOW: Hooks<State> = Hooks { at: window_at, hide: crate::registry::hide_lane, open: window_open };
 
-/// Opens recording `id`'s timeline (the Recordings page's Open), its cursor at the start.
-pub fn open_recording(s: &mut State, id: &str) {
-    if s.recording.as_ref().is_some_and(|o| o.timeline.id == id) {
-        return;
-    }
-    let duration = s.debug.recordings.rows.iter().find(|r| r.id == id).map_or(0, |r| r.length_ns());
-    let timeline = Timeline::open(id, duration, s.api, s.waker.clone());
-    let cursor = Cursor::new(timeline.view.duration_ns());
-    s.recording = Some(Open { timeline, cursor });
-}
-
-/// Takes finished reads: the cursor spans the recording as read.
+/// Takes the shown recording's finished reads.
 pub fn poll(s: &mut State) -> bool {
-    let Some(o) = s.recording.as_mut() else { return false };
-    if !o.timeline.poll() {
-        return false;
-    }
-    let duration = o.timeline.view.duration_ns();
-    if o.cursor.duration_ns() != duration {
-        let t = o.cursor.t_ns;
-        o.cursor = Cursor::new(duration);
-        o.cursor.seek(t);
-    }
-    true
+    s.player.shown_mut().and_then(|p| p.timeline.as_mut()).is_some_and(Timeline::poll)
 }
 
-/// The open recording's timeline, when `id`'s is open.
-pub fn for_recording(s: &State, id: &str, t: Theme) -> Option<El> {
-    let o = s.recording.as_ref().filter(|o| o.timeline.id == id)?;
-    Some(view(&o.timeline, &o.cursor, &s.prefs.current.tool_layout.hidden_lanes(), t, s.dark, WINDOW))
-}
-
-/// `timeline`: the Recordings page with a minute of a recorded checkout open, the cursor at the
-/// crash, a range around it selected and the pointer on the crash.
+/// `timeline`: a minute of a recorded checkout playing on the stage, its timeline under the
+/// transport, the cursor at the crash, a range around it selected and the pointer on the crash.
 pub fn scene(s: &mut State) {
-    crate::sidebar::scene(s, crate::sidebar::PaneId::Recordings, false, true);
-    let id = "20261201-110000";
+    use sim_core::playback::{FrameIndex, FrameRef, Loc};
+    crate::android_scene(s);
     let (duration, data) = fixture();
-    let mut timeline = Timeline::new(id, duration, data, 760.0);
-    let mut cursor = Cursor::new(duration);
-    cursor.seek(47_000_000_000);
-    cursor.select_range(42_000_000_000, 50_000_000_000);
+    let (w, h) = s.offline_size;
+    let frames = (0..duration / 100_000_000)
+        .map(|n| FrameRef { t_ns: n * 100_000_000, keyframe: n % 20 == 0, loc: Loc::Webm { pts_ns: n * 100_000_000 } })
+        .collect();
+    let opened = crate::player::Opened {
+        title: "Checkout crash".into(),
+        kind: s.selected_info().and_then(|d| d.kind()),
+        duration_ns: duration,
+        index: FrameIndex::new(frames),
+        events: data.input.items.iter().map(|i| i.t).collect(),
+        markers: data.markers.items.iter().map(|i| i.t).collect(),
+    };
+    let crash = 47_000_000_000;
+    let mut session = crate::player::PlaybackSession::fixed("20261201-110000", opened, &crate::player::counter_frame(w, h, 47), crash);
+    session.cursor.select_range(42_000_000_000, 50_000_000_000);
+    let mut timeline = Timeline::new(&session.id, duration, data, 760.0);
     let layout = lanes::layout(&[], GAP);
-    timeline.hover = hover_at(&timeline, &layout, timeline.view.x_of(47_000_000_000), RULER_H + layout[3].y + 6.0);
-    s.recording = Some(Open { timeline, cursor });
+    let app = layout.iter().find(|l| l.track == Track::App).map_or(0.0, |l| l.y + l.h / 2.0);
+    timeline.hover = hover_at(&timeline, &layout, timeline.view.x_of(crash), RULER_H + app);
+    session.timeline = Some(timeline);
+    s.player.show(session);
 }
 
 // ----- the fixture the scene and the tests draw -------------------------------------------------

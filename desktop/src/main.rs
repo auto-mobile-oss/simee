@@ -370,8 +370,6 @@ pub struct State {
     pub tooling: tooling_pane::Tooling,
     /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
     pub perf: perf_pane::Perf,
-    /// The recording open in the window and its timeline ([`timeline`], #1066).
-    pub recording: Option<timeline::Open>,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
     /// The Settings window (⌘,, [`settings_window`], #1370): its native window, or its page drawn
@@ -882,7 +880,6 @@ fn init() -> State {
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
         perf: perf_pane::Perf::default(),
-        recording: None,
         popouts: popout::Popouts::default(),
         settings_ui: settings_window::Main::default(),
         admission: admission::Gate::default(),

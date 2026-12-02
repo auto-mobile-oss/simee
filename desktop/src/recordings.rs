@@ -13,9 +13,8 @@
 //! - **Delete asks first** ([`crate::palette::confirm`]), like every destructive tool; the API
 //!   refuses a recording still being written, and the button says so instead.
 //! - **Open** selects the row and emits [`crate::Action::OpenRecording`] (a double-click on the
-//!   row, or its Open button). Opening shows the recording's timeline under its row
-//!   ([`crate::timeline`], #1066) while its row is selected; the player (#1054) is to handle the
-//!   action too.
+//!   row, or its Open button). The player ([`#1031`]) handles that action; until it exists, opening
+//!   only selects.
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Drag, El, Key, KeyEvent, Phase, TextEdit, Tx, col, row, text};
@@ -664,10 +663,6 @@ pub fn body(s: &State, t: Theme) -> El {
     for r in shown {
         let selected = m.selected.as_deref() == Some(r.id.as_str());
         c = c.child(row_el(r, selected, m.editing.as_deref() == Some(r.id.as_str()), m.now_ms, m, s.dark, t));
-        // The open recording's timeline, under its row while the row is selected.
-        if let Some(timeline) = selected.then(|| crate::timeline::for_recording(s, &r.id, t)).flatten() {
-            c = c.child(timeline);
-        }
     }
     c
 }
