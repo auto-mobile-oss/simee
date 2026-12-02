@@ -786,7 +786,10 @@ impl IosHost {
     /// `app`'s containers: its data container (`data`) and each group's it is entitled to, as
     /// (name, path relative to the data directory).
     fn containers(&self, app: &str) -> Result<Vec<(String, String)>, String> {
-        let rel = |p: &Path| p.strip_prefix(&self.data).ok().map(|r| r.to_string_lossy().into_owned());
+        // Named as the file methods name paths, `/` between parts on every host.
+        let rel = |p: &Path| {
+            p.strip_prefix(&self.data).ok().map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
+        };
         let dir = find_container(&self.data.join("Containers/Data/Application"), app)
             .ok_or_else(|| format!("`{app}` has no data container on this device: is it installed?"))?;
         let mut out = vec![("data".to_owned(), rel(&dir).ok_or("container outside the data directory")?)];
