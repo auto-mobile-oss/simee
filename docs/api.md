@@ -323,6 +323,10 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `prefs_delete` | Android, iOS | device, bundle_id, store, key; iOS: set? | Remove one key; visible and app as prefs_write's |
 | `prefs_batch` | Android, iOS | device, bundle_id, store, ops([{key, type, value} \| {key, delete: true}]); iOS: set? | Set and remove several keys of one store, all or nothing: every op is checked first (each key once), then the store is written once or not at all |
 | `prefs_watch` | Android, iOS | device, bundle_id, store?, cursor?, wait_ms?, stop?; iOS: set? | Changes to an app's preference stores (or one), as `logs` stream does: the first call starts a feed in this process and returns a cursor; a call with it returns the changes since, {store, key, old, new, at}, oldest first, waiting up to wait_ms (at most 60000) for one, and the next cursor (reset: the feed restarted, re-read; missed: changes dropped unread past its 16 MiB; ended: the device stopped or nobody read it for 5 minutes, and a call without a cursor starts anew; stop: true with a cursor ends its feed now) |
+| `db_list` | Android, iOS | device, bundle_id; iOS: set? | An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file methods take it. iOS: the app's data container and its app groups', on the host; Android: its data directory, through run-as (a debuggable build) |
+| `db_tables` | Android, iOS | device, bundle_id, path, snapshot?; iOS: set? | A database's tables and views with their columns, {name, type, sql, columns: [{name, type, not_null, default, pk}]}, read as db_query reads |
+| `db_query` | Android, iOS | device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?; iOS: set? | Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most limit rows (500 unless asked), {columns, rows, row_count, truncated}. params binds ?1 or :name ({"1": v}, {"name": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true reads a consistent copy of the database and its WAL instead |
+| `db_exec` | Android, iOS | device, bundle_id, path, sql, params?, limit?(1-10000); iOS: set?; Android: stop_app? | Write with `sqlite3`: {changes, columns, rows (what RETURNING gave), app, running, through, note}. It goes through SQLite's own locking beside the running app, which reads the rows on its next query but whose caches (Room observers, Core Data objects) don't see it; Android stop_app: true runs am force-stop first |
 | `crash_reports` | iOS | device, set? | Host crash reports for this device |
 | `info` | Android, iOS | device; iOS: set? | Paths and identity, with the device's links |
 | `network_shape` | Android, iOS | device, preset?(offline\|3g\|edge\|lte\|lossy\|very-bad\|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false\|true\|"launchd"\|"boot"), set? | Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; "boot" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android |
@@ -1433,6 +1437,69 @@ with that cursor returns the changes since, oldest first, and the next cursor:
   `{cursor, events: [], ended: true}`; it never starts a feed. Only the cursor's own feed stops (a
   cursor from an older one stops nothing), and anyone else reading it gets `ended` and starts anew.
   The desktop's Preferences pane does this when it hides, its app changes or its device does.
+
+## App databases (`db_*`)
+
+An app's SQLite databases (Room, Core Data stores, GRDB, raw SQLite) through the platform's own
+`sqlite3 -json`, with no SDK in the app (`crates/sim-api/src/db.rs`, #185). On iOS the host's
+`sqlite3` reads the app's containers in the device's data directory; on Android the guest's runs
+as the app's own uid through `run-as`, so the app must be a debuggable build. `sqlite3` needs
+`-json` (SQLite 3.33) and `-safe` (3.37): macOS's has both, and Android system images have them
+from API 34; an older one is named in the error.
+
+**Listing.** `db_list {device, bundle_id}` answers `[{path, name, container, bytes, wal_bytes}]`:
+every regular file whose header is SQLite's (symlinks aren't followed; `-wal`, `-shm` and
+`-journal` files go with their database). `path` is what the file methods (`ls`, `read`) take:
+relative to the device's data directory on iOS, in the app's data container or an app group's
+container the app is entitled to (`container` is `data` or the group's id); relative to the
+device's `/` on Android, in `data/user/0/<package>`. `wal_bytes` is the database's `-wal` size
+when it has one. The other methods take one of these paths; a path outside the app's containers,
+with `..`, or that a symlink takes out of the container is refused.
+
+**Tables.** `db_tables {device, bundle_id, path}` answers each table and view (not SQLite's own)
+as `{name, type, sql, columns: [{name, type, not_null, default, pk}]}`.
+
+**Reads.** `db_query {device, bundle_id, path, sql, params?, limit?}` answers
+`{columns, rows, row_count, truncated}`: `columns` in the result's order (a duplicate name kept),
+each row an array in that order, at most `limit` rows (500 unless asked, at most 10000;
+`truncated` says there were more). `sqlite3`'s output goes through `head`, so a query over a large
+table stops once the limit is passed. A query that returns no rows has no `columns` (sqlite3
+prints nothing for it). With several statements, the first one's result is answered, with
+`other_sets` counting the rest. Values are JSON as `sqlite3` prints them: integers, reals (an
+infinite one as the string `"Infinity"`), text and null; a blob comes back as `sqlite3`'s text of
+its bytes, so select `hex(column)` for its exact bytes.
+
+- **Read-only.** The database is opened with `-readonly` and `PRAGMA query_only`; a write is
+  `sqlite3`'s "attempt to write a readonly database".
+- **Live and consistent.** A read opens the live database, so SQLite's own locking, which the
+  app's process shares (the host's file locks on iOS, the guest's kernel on Android), makes it
+  consistent with what the running app has committed, rows still in the WAL included.
+  `snapshot: true` reads a copy instead and holds no lock on the app's files while the query runs:
+  the database, then its `-wal`, are copied (into a temporary directory on the host on iOS, the
+  app's `cache/` on Android) until the main file's size and modification time and the WAL's header
+  are the same after the copy as before (a checkpoint or a WAL restart in between starts it over,
+  up to 5 times); the `-shm` is never copied, SQLite rebuilds it from the WAL. The copy is removed
+  when the read ends.
+- **Safety.** `sqlite3` runs with `-safe` (no `ATTACH`, no `.shell`, no file functions) and
+  `-bail`; SQL that starts with `.` (a dot-command) is refused. A statement waits up to 5 s for
+  another connection's lock.
+- **Parameters.** `params` binds `?1`, `:name`, `@name` or `$name` with `.parameter set`, never by
+  pasting into the SQL: `{"1": 5}` is `?1`, `{"name": "x"}` is `:name`, and a key may carry its
+  own prefix. A value is null, a boolean (1 or 0), a number, a string, or `{"base64": …}` for a
+  blob.
+
+**Writes.** `db_exec {device, bundle_id, path, sql, params?}` runs the SQL against the live
+database and answers `{changes, columns, rows, truncated, app, running, through, note}`:
+`changes` is how many rows its statements changed (SQLite's `total_changes()`, triggers
+included), `rows` what a `RETURNING` clause gave (at most `limit`). `last_insert_rowid` isn't
+answered, since binding a parameter inserts a row of its own; use `RETURNING`. The write goes
+through SQLite's own locking (`through: "sqlite_locking"`) beside the running app, which reads
+the new rows on its next query, but whose caches don't see a write from another process: Room's
+observers (Flow, LiveData) don't fire, and Core Data keeps the objects it already fetched until it
+refreshes them. On Android, `stop_app: true` runs `am force-stop` first (`app: "stopped"`);
+otherwise `app` is `untouched` and `running` says whether the app ran. On iOS, `terminate` the
+app first to have it start from the new rows; `stop_app` is refused there. The MCP server marks
+`db_exec` destructive.
 
 ## Streams (`stream_*`)
 
