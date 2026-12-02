@@ -584,6 +584,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "{cursor: string, events: [{store: string, key: string, old: object|null, new: object|null, at: string}], ended?: boolean,
             reset?: boolean, missed?: number}",
     ),
+    ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
+    (
+        "db_tables",
+        "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number}]}]",
+    ),
+    ("db_query", "{columns: [string], rows: [[any]], row_count: number, truncated: boolean, other_sets?: number, note?: string}"),
+    (
+        "db_exec",
+        r#"{changes: number|null, columns: [string], rows: [[any]], truncated: boolean, app: "untouched"|"stopped", running: boolean|null,
+            through: "sqlite_locking", note: string}"#,
+    ),
     ("crash_reports", "[string]"),
     (
         "info",
