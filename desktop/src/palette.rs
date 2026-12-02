@@ -57,6 +57,8 @@ pub enum Pick {
     Pane(PaneId),
     /// A device by UDID or AVD name: selects it, and boots it when it's shut down.
     Device(String),
+    /// A recording by id: opens it (the Recordings pane lists them, #1065).
+    Recording(String),
 }
 
 /// One row.
@@ -137,11 +139,22 @@ pub fn candidates(s: &State) -> Vec<Item> {
         icon: if d.platform == Platform::Ios { &icons::ISLAND } else { &icons::CAR },
         pinned: false,
     });
+    let now = s.debug.recordings.now_ms;
+    let recordings = s.debug.recordings.rows.iter().map(|r| Item {
+        target: Pick::Recording(r.id.clone()),
+        key: format!("palette-recording:{}", r.id),
+        label: r.title().to_owned(),
+        detail: format!("{} · {} · {} · {}", r.device_label(), r.length_label(), r.size_label(), r.started_label(now)),
+        hint: "Recording".into(),
+        icon: &icons::RECORDINGS,
+        pinned: false,
+    });
     let mut out = pinned;
     out.extend(panes);
     out.extend(sections);
     out.extend(tool_rows);
     out.extend(devices);
+    out.extend(recordings);
     out
 }
 
@@ -152,12 +165,14 @@ fn score(item: &Item, terms: &[String]) -> Option<u32> {
         Pick::Section(id) => id,
         Pick::Pane(pane) => pane.id(),
         Pick::Device(udid) => udid,
+        Pick::Recording(id) => id,
     };
     let kind = match item.target {
         Pick::Tool(_) => "tool",
         Pick::Section(_) => "section",
         Pick::Pane(_) => "pane",
         Pick::Device(_) => "device",
+        Pick::Recording(_) => "recording",
     };
     let fields = [Field::words(&item.label), Field::words(&item.detail), Field::id(id), Field::words(&item.hint), Field::words(kind)];
     fuzzy::score(terms, &fields)
@@ -191,6 +206,8 @@ pub fn open(s: &mut State) {
         return;
     }
     s.palette.open = true;
+    // The recordings are the host's: read them so they can be found by name before the pane was opened.
+    s.debug.refresh_recordings();
     s.palette.query = TextEdit::default();
     s.palette.highlight = 0;
 }
@@ -249,6 +266,11 @@ pub fn run(s: &mut State, item: &Item, alt: bool) {
         }
         Pick::Pane(pane) => crate::sidebar::select(s, *pane, Cause::Key),
         Pick::Device(udid) => crate::list::activate(s, udid, alt),
+        Pick::Recording(id) => {
+            crate::sidebar::select(s, PaneId::Recordings, Cause::Key);
+            s.debug.recordings.select(id);
+            s.actions.push(crate::Action::OpenRecording(id.clone()));
+        }
     }
 }
 

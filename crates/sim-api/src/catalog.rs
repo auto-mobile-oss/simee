@@ -206,8 +206,8 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_pin" && !crate::tooling::pin_sets(params) {
         return Some(Effect::Read);
     }
-    // `recording` reads a manifest; with `keep` it pins or unpins the recording.
-    if method == "recording" && params.get("keep").is_some_and(|v| !v.is_null()) {
+    // `recording` reads a manifest; with `keep` it pins or unpins the recording, with `label` it names it.
+    if method == "recording" && ["keep", "label"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) {
         return Some(Effect::Set);
     }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.

@@ -74,6 +74,7 @@ mod panes;
 mod placement;
 mod popout;
 mod record;
+mod recordings;
 mod registry;
 mod requests;
 mod resources;
@@ -163,6 +164,9 @@ pub enum Action {
     Overlay(overlays::Command),
     /// A Tooling pane change the confirmation sheet said yes to ([`tooling_pane`], #868).
     Tooling(tooling_pane::Op),
+    /// A recording opened in the Recordings pane (a double-click or Open, [`recordings`], #1065).
+    /// The player (#1031) handles it; until then opening only selects the row.
+    OpenRecording(String),
 }
 
 /// Device input, in device pixels.
@@ -1789,6 +1793,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::ToggleStylus => toggle_stylus(s),
             Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
+            Action::OpenRecording(id) => s.debug.recordings.select(&id),
+            // The recordings are the host's: no device is needed to change them.
+            Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
             Action::Debug(a) => {
                 if let Some((udid, android)) = s.debug_target() {
                     s.debug.aim(&udid, android);
@@ -1799,6 +1806,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     // Loaded once a device is on the stage.
                     if let debug::DebugAction::Showing(pane) = a {
                         s.debug.set_pane(pane);
+                        s.debug.load_host();
+                    } else if matches!(a, debug::DebugAction::Reload) {
+                        s.debug.load_host();
                     }
                 }
             }
@@ -1853,6 +1863,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         if let Some(secs) = s.debug.due(&udid, t) {
             tx.wake_after(Duration::from_secs_f64(secs.max(0.05)));
         }
+    }
+    // The Recordings pane lists again while a recording is being written or transcoded.
+    if s.visible
+        && let Some(secs) = s.debug.due_host(t)
+    {
+        tx.wake_after(Duration::from_secs_f64(secs.max(0.05)));
     }
     // The Tools pane's section a pin, the palette or a Customize press asked for: scrolled into
     // view once the pane is the one shown.
@@ -2538,6 +2554,11 @@ static SCENES: &[Scene] = &[
     ("camera-blocked", camera_tool::blocked_scene),
     ("tooling-running", tooling_pane::running_scene),
     ("tooling-confirm", tooling_pane::confirm_scene),
+    ("recordings-delete", recordings::delete_scene),
+    ("recordings-rename", recordings::rename_scene),
+    ("pane-recordings-empty", recordings::empty_scene),
+    ("recordings-export", recordings::export_scene),
+    ("recordings-attach", recordings::attach_scene),
     ("sidebar-narrow", sidebar::narrow_scene),
     ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
     ("sidebar-wide", sidebar::wide_scene),

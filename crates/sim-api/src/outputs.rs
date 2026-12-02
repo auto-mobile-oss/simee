@@ -141,7 +141,7 @@ const DEFS: &[(&str, &str)] = &[
     ),
     (
         "recording_summary",
-        r#"{id: string, device: string, name: string, platform: "ios"|"android"|null, state: string, origin: object, keep: boolean,
+        r#"{id: string, device: string, name: string, platform: "ios"|"android"|null, state: string, origin: object, keep: boolean, label: string|null,
             started_unix_ms: number, span: {t0_ns: number, t1_ns: number}, video: object|null, markers: number, warnings: [string]}"#,
     ),
     (

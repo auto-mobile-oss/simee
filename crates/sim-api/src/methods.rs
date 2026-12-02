@@ -571,13 +571,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "recordings",
         "device?, limit?, cursor?",
-        "The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, span, video and markers each. \
+        "The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, label, span, video and markers each. \
          device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page",
     ),
     (
         "recording",
-        "id, keep?",
-        "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false)",
+        "id, keep?, label?",
+        "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
     ),
     (
         "recording_events",
