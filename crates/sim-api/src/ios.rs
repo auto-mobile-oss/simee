@@ -1194,13 +1194,29 @@ impl Input {
         match dtuhidd::decide(udid, active, self.affected, self.repair) {
             Decision::Send => Ok(()),
             Decision::Refuse(why) => Err(why),
-            Decision::Repair => self.repair_input(udid).map(drop),
+            // Repaired, but switched again at once (Device Hub may re-post it): refuse rather than
+            // send into the path that drops input.
+            Decision::Repair => match self.repair(udid)? {
+                (_, Some(true), _) => Err(dtuhidd::blocked(udid)),
+                _ => Ok(()),
+            },
         }
     }
 
     /// Brings the legacy HID path back ([`repair_input`]) and reports the flag before and after.
     /// The HID client is made again on the next input: the one kept was `backboardd`'s old one.
     fn repair_input(&mut self, udid: &str) -> Result<Value, String> {
+        use sim_core::dtuhidd;
+        let (before, after, elapsed) = self.repair(udid)?;
+        Ok(json!({
+            "before": dtuhidd::status(udid, before),
+            "after": dtuhidd::status(udid, after),
+            "elapsed_ms": elapsed.as_millis() as u64,
+        }))
+    }
+
+    /// [`repair_input`]'s work: the flag before and after, and how long it took.
+    fn repair(&mut self, udid: &str) -> Result<(Option<bool>, Option<bool>, Duration), String> {
         use sim_core::dtuhidd;
         let started = Instant::now();
         let Self { set, open, ctx, device, changes, watch, .. } = self;
@@ -1212,11 +1228,7 @@ impl Input {
         self.hid.clear();
         self.dtuhidd.forget();
         result?;
-        Ok(json!({
-            "before": dtuhidd::status(udid, before),
-            "after": dtuhidd::status(udid, after),
-            "elapsed_ms": started.elapsed().as_millis() as u64,
-        }))
+        Ok((before, after, started.elapsed()))
     }
 
     /// Moves an iPhone Duo's hinge to `angle` through its relay ([`crate::duo::relay`]), started
@@ -1321,7 +1333,16 @@ impl Input {
 /// to say it has started, so the next touch isn't lost.
 fn repair_input(device: &Device) -> Result<(), String> {
     use sim_core::dtuhidd::{self, Step};
-    let mut started: Option<(i32, std::sync::mpsc::Receiver<()>)> = None;
+    /// The in-device `notifyutil` watching for SpringBoard: killed if the repair stops early.
+    struct Watcher(Option<(i32, std::sync::mpsc::Receiver<()>)>);
+    impl Drop for Watcher {
+        fn drop(&mut self) {
+            if let Some((pid, _)) = self.0.take() {
+                sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
+            }
+        }
+    }
+    let mut started = Watcher(None);
     for step in dtuhidd::REPAIR {
         match step {
             Step::Clear => device.set_notification_state(dtuhidd::ACTIVE, 0).map_err(err)?,
@@ -1334,7 +1355,7 @@ fn repair_input(device: &Device) -> Result<(), String> {
                     let _ = std::io::copy(&mut reader, &mut std::io::sink());
                     let _ = tx.send(());
                 });
-                started = Some((pid, rx));
+                started.0 = Some((pid, rx));
                 // notifyutil registers for the notification as it starts; give it that moment.
                 sleep(Duration::from_millis(300));
             }
@@ -1342,7 +1363,7 @@ fn repair_input(device: &Device) -> Result<(), String> {
                 device.exec_within("launchctl", &dtuhidd::restart_args(), &[], Duration::from_secs(10)).map_err(err)?;
             }
             Step::Settle => {
-                if let Some((pid, rx)) = started.take()
+                if let Some((pid, rx)) = started.0.take()
                     && rx.recv_timeout(dtuhidd::REPAIR_TIMEOUT).is_err()
                 {
                     sim_coresim::procs::signal(pid, 9).ok(); // SIGKILL
