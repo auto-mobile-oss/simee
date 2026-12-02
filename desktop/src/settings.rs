@@ -6,7 +6,7 @@
 //! hidden devices and tools, order, favorites), the last selected device, the window's frame,
 //! each popped-out device window's frame ([`crate::popout`]), the sidebar's pane in the main window
 //! and in each pop-out ([`crate::sidebar`]), the Tools pane's section order, collapsed and hidden
-//! sections and pinned tools ([`crate::registry`]) and the screenshot folder. It is read once at start; changes are written a
+//! sections and pinned tools ([`crate::registry`]), the layout and the tabs layout's groups ([`crate::tabs`]) and the screenshot folder. It is read once at start; changes are written a
 //! moment after they stop ([`DEBOUNCE`]), and once more as the window closes. Every write goes
 //! to a temporary file beside it that is then renamed over it, so a crash never leaves half a
 //! file.
@@ -140,9 +140,22 @@ pub struct Settings {
     /// they reopen at launch with their trees from [`Settings::stage_splits`]. A pop-out its user
     /// closes leaves this and its tree.
     pub popout_windows: BTreeMap<String, Option<WindowFrame>>,
+<<<<<<< HEAD
     /// The budget the Performance pane holds the device to (#670, [`crate::perf_pane`]): a `.toml`
     /// or `.json` file in `perf_check`'s budget format. Unset: [`crate::perf_pane::DEFAULT_BUDGET`].
     pub perf_budget: Option<PathBuf>,
+=======
+    /// The window's layout (#1352, [`crate::layouts::Layout::saved`]): `tabs`, else the rail.
+    /// `SIMEE_LAYOUT` wins over it for a run.
+    pub layout: String,
+    /// The tabs layout's own groups (a farm, a project, a test run) and their devices, by UDID
+    /// or AVD name ([`sim_core::device_groups`], [`crate::tabs`]).
+    pub device_groups: Vec<sim_core::device_groups::Group>,
+    /// The tabs layout's Booted filter: each tab shows only its devices that are up.
+    pub tabs_booted: bool,
+    /// The tabs layout's open tab, by id (`group:1`, `runtime:<runtime id>`).
+    pub open_tab: Option<String>,
+>>>>>>> origin/main
 }
 
 impl Default for Settings {
@@ -179,7 +192,14 @@ impl Default for Settings {
             tool_layout: crate::registry::Prefs::default(),
             stage_splits: BTreeMap::new(),
             popout_windows: BTreeMap::new(),
+<<<<<<< HEAD
             perf_budget: None,
+=======
+            layout: String::new(),
+            device_groups: Vec::new(),
+            tabs_booted: false,
+            open_tab: None,
+>>>>>>> origin/main
         }
     }
 }
@@ -194,8 +214,10 @@ impl Settings {
         Ok(())
     }
 
-    /// Forgets the pop-out frames and sidebars of devices `exists` says are gone.
+    /// Forgets the pop-out frames and sidebars, and the group memberships, of devices `exists`
+    /// says are gone.
     pub fn prune_popouts(&mut self, exists: impl Fn(&str) -> bool) {
+        sim_core::device_groups::prune(&mut self.device_groups, &exists);
         self.popouts.retain(|u, _| exists(u));
         self.popout_panes.retain(|u, _| exists(u));
         self.popout_frame_rate.retain(|u, _| exists(u));
@@ -515,6 +537,33 @@ mod tests {
         let mut s = sample();
         s.prune_popouts(|u| u == "B");
         assert_eq!(s.popout_frame_rate.keys().collect::<Vec<_>>(), ["B"]);
+    }
+
+    /// #1352: the layout, the groups, the filter and the open tab are kept; a file from before
+    /// them has the rail and no groups; a gone device leaves its group, and the group stays.
+    #[test]
+    fn the_tabs_layout_and_its_groups_are_kept() {
+        let dir = TempDir::new();
+        let s = Settings {
+            layout: "tabs".into(),
+            device_groups: vec![sim_core::device_groups::Group {
+                id: "group:1".into(),
+                name: "Farm".into(),
+                devices: vec!["A".into(), "B".into()],
+            }],
+            tabs_booted: true,
+            open_tab: Some("group:1".into()),
+            ..sample()
+        };
+        write(&dir.file(), &s).unwrap();
+        assert_eq!(Store::open(dir.file()).current, s);
+        let old = parse(r#"{"version": 1, "last_device": "A"}"#).unwrap();
+        assert!(old.layout.is_empty() && old.device_groups.is_empty() && !old.tabs_booted && old.open_tab.is_none());
+        let mut gone = s.clone();
+        gone.prune_popouts(|u| u == "B");
+        assert_eq!(gone.device_groups[0].devices, ["B"]);
+        gone.prune_popouts(|_| false);
+        assert_eq!(gone.device_groups.len(), 1);
     }
 
     #[test]

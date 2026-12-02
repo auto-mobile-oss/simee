@@ -91,9 +91,11 @@ mod split_view;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
+mod tabs;
 mod tooling_pane;
 mod tools;
 mod view;
+mod vision_nav;
 mod windows;
 mod work;
 
@@ -141,6 +143,13 @@ pub enum Action {
     Xr(sim_core::xr::XrCommand),
     /// Android tablets: the pointer becomes a stylus, or a finger again.
     ToggleStylus,
+    /// Vision Pro: the pointer and keys move the head instead of pinching and typing, or pinch
+    /// and type again ([`vision_nav`]).
+    ToggleLookAround,
+    /// Vision Pro: turn or move the head ([`vision_nav::step`]).
+    Head(sim_core::headnav::Step),
+    /// Vision Pro: put the head back where it booted.
+    Recenter,
     /// iPhones on iOS 26 or earlier: the CarPlay display on (the API's `carplay`, then the view
     /// shows it in the iPhone's place) or off (the iPhone's screen again).
     ToggleCarPlay,
@@ -294,6 +303,18 @@ pub struct State {
     focused: bool,
     /// Android tablets: the pointer is a stylus (drags draw, moving over the screen hovers).
     pub stylus: bool,
+    /// Vision Pro: Look around is on ([`vision_nav`]).
+    pub look_around: bool,
+    /// Vision Pro: the head's steps waiting for the line to the device.
+    pub head: sim_core::headnav::Pending,
+    /// Vision Pro: the last point of a Look around drag.
+    pub look_drag: Option<(f32, f32)>,
+    /// Vision Pro: where the pointer last rested, waiting to be gazed at.
+    pub gaze: Option<(f32, f32)>,
+    /// Vision Pro and Android XR: the pointer's last place while ⌘ was held ([`vision_nav`]).
+    pub mouse_look: sim_core::headnav::MouseLook,
+    /// Android XR: an `xr rotate` is on the console, so the next waits ([`vision_nav`]).
+    pub xr_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The stylus's own line to the device while it's on (one console session, samples
     /// coalesced; see [`stylus::Pen`]).
     pen: Option<stylus::Pen>,
@@ -360,6 +381,8 @@ pub struct State {
     pub layout: layouts::Layout,
     /// What the prototype layouts keep.
     pub layouts: layouts::Ui,
+    /// The tabs layout's strip, menus and group rename ([`tabs`], #1352).
+    pub tabs: tabs::Ui,
     /// The stage's panes ([`split_view`], #1457).
     pub split: split_view::SplitView,
 }
@@ -782,6 +805,12 @@ fn init() -> State {
         visible: true,
         focused: true,
         stylus: false,
+        look_around: false,
+        head: sim_core::headnav::Pending::default(),
+        look_drag: None,
+        gaze: None,
+        mouse_look: sim_core::headnav::MouseLook::default(),
+        xr_busy: std::sync::Arc::default(),
         pen: None,
         screen_points: (0.0, 0.0),
         bezel: bezel::Bezel::default(),
@@ -808,6 +837,7 @@ fn init() -> State {
         tool_ui: registry::Ui::default(),
         layout: layouts::Layout::default(),
         layouts: layouts::Ui::default(),
+        tabs: tabs::Ui::default(),
         split: split_view::SplitView::default(),
     }
 }
@@ -866,16 +896,19 @@ impl State {
 /// read `SIMEE_LAYOUT`, so tests don't see the host's.
 fn init_startup() -> State {
     let mut s = init();
-    s.layout = layouts::Layout::from_env();
+    if let Some(layout) = layouts::Layout::from_env() {
+        s.layout = layout;
+    }
     s
 }
 
-/// The window's state from its saved settings.
+/// The window's state from its saved settings, in `layout` (`SIMEE_LAYOUT`'s) or else the saved one.
 #[cfg_attr(feature = "hot", allow(dead_code))]
-fn init_with(store: settings::Store, layout: layouts::Layout) -> State {
+fn init_with(store: settings::Store, layout: Option<layouts::Layout>) -> State {
     let mut s = init();
-    s.layout = layout;
     panes::restore(&mut s, store);
+    s.layout = layout.unwrap_or_else(|| layouts::Layout::saved(&s.prefs.current.layout));
+    sim_core::device_groups::tidy(&mut s.prefs.current.device_groups);
     split_view::restore(&mut s);
     s.prefs.current.tool_layout.tidy();
     s
@@ -1828,6 +1861,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
             Action::ToggleStylus => toggle_stylus(s),
+            Action::ToggleLookAround => vision_nav::toggle(s),
+            Action::Head(step) => vision_nav::step(s, step),
+            Action::Recenter => vision_nav::recenter(s),
             Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
             Action::OpenRecording(id) => s.debug.recordings.select(&id),
@@ -1873,8 +1909,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 }
             }
             input if s.stylus && s.screen.is_some() => stylus_input(s, input),
+            input if vision_nav::input(s, &input) => {}
             input => apply(s, input),
         }
+    }
+    if vision_nav::flush(s) {
+        tx.request_poll();
     }
     let (debug_changed, debug_status) = s.debug.drain();
     if let Some(note) = debug_status {
@@ -2105,7 +2145,14 @@ fn live_booter(android: Option<sim_android::Android>) -> jobs::Booter {
 /// ⌘3: the 3D view on or off, or the reason it can't be (a backend without depth buffers, a
 /// device with no body).
 fn toggle_view3d(s: &mut State) {
-    s.status = s.view3d.flip();
+    // A headset shows flat until ⌘3 is pressed with it on screen (`scene::Toggle::headsets`).
+    if scene::headset(s) && s.view3d.supported {
+        let shown = s.view3d.on && s.view3d.headsets;
+        (s.view3d.on, s.view3d.headsets) = (!shown, !shown);
+        s.status = None;
+    } else {
+        s.status = s.view3d.flip();
+    }
     if s.view3d.on && s.showing_screen() && scene::body_for(s).is_none() {
         s.status = Some(scene::NO_BODY.clone());
     } else if s.view3d.on {
@@ -2539,6 +2586,11 @@ static SCENES: &[Scene] = &[
     ("sunlight-noon", scene::environment::sunlight_noon_scene),
     ("sunlight-golden", scene::environment::sunlight_golden_scene),
     ("sunlight-overcast", scene::environment::sunlight_overcast_scene),
+    // A forest hike (#1381): a sunfleck across the screen, quality low, full cloud and the walk running.
+    ("forest", scene::environment::forest_scene),
+    ("forest-low", scene::environment::forest_low_scene),
+    ("forest-overcast", scene::environment::forest_overcast_scene),
+    ("forest-walking", scene::environment::forest_walking_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),
@@ -2630,6 +2682,7 @@ fn main() {
                 record::SCENES,
                 &sidebar::SCENES[..],
                 &layouts::SCENES[..],
+                &tabs::SCENES[..],
                 &placement::SCENES[..],
                 &split_view::SCENES[..],
                 &look::SCENES[..],
@@ -2857,6 +2910,148 @@ mod tests {
     fn recording_vision_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
         VISION_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
         Ok(serde_json::Value::Null)
+    }
+
+    static NAV_CALLS: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
+    fn recording_nav_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        assert_eq!(method, "vision");
+        NAV_CALLS.lock().map_err(|e| e.to_string())?.push(params.clone());
+        Ok(serde_json::Value::Null)
+    }
+
+    /// The calls made so far, once `n` have gone out and the line is idle.
+    fn nav_calls(rt: &Runtime<State>, n: usize) -> Vec<serde_json::Value> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while (NAV_CALLS.lock().expect("calls").len() < n || rt.state.bezel.busy()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        NAV_CALLS.lock().expect("calls").clone()
+    }
+
+    /// Look around (#1135): a drag turns the head and keys walk it, folded into one look and one
+    /// move while the line is busy; Esc stops it, the pointer then gazes, and Recenter recenters.
+    #[test]
+    fn a_vision_pro_looks_around_walks_gazes_and_recenters() {
+        use sim_core::headnav::MOVE_STEP;
+        let mut rt = polled_runtime(vision_pro_scene);
+        rt.state.bezel = bezel::Bezel::with_call(recording_nav_call);
+        let s = &mut rt.state;
+        assert!(vision_nav::input(s, &Input::Hover(1.0, 1.0)), "outside Look around the pointer gazes");
+        s.gaze = None;
+        vision_nav::toggle(s);
+        assert!(s.look_around && s.status.as_deref() == Some(vision_nav::LOOK_HELP));
+        // A click doesn't pinch, and a drag 1/10 of the 1366-pixel screen right turns 9° left.
+        assert!(vision_nav::input(s, &Input::Down(100.0, 100.0)));
+        assert!(vision_nav::input(s, &Input::Move(236.6, 100.0)));
+        assert!(vision_nav::input(s, &Input::Up(236.6, 100.0)));
+        assert!(!vision_nav::input(s, &Input::Hover(5.0, 5.0)), "no gaze in Look around");
+        for _ in 0..2 {
+            assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("w".into()))));
+        }
+        assert!(!vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("x".into()))), "other keys type");
+        assert!(!vision_nav::flush(s));
+        let calls = nav_calls(&rt, 2);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!((calls[0]["action"].as_str(), calls[0]["device"].as_str()), (Some("look"), Some("G7")));
+        assert!((calls[0]["yaw"].as_f64().unwrap_or(0.0) - 9.0).abs() < 1e-3, "{calls:?}");
+        assert_eq!(calls[1]["action"], "move");
+        assert!((calls[1]["dz"].as_f64().unwrap_or(0.0) + 2.0 * f64::from(MOVE_STEP)).abs() < 1e-6, "{calls:?}");
+
+        let s = &mut rt.state;
+        assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Escape)));
+        assert!(!s.look_around);
+        assert!(vision_nav::input(s, &Input::Hover(10.0, 20.0)));
+        assert!(vision_nav::input(s, &Input::Hover(5000.0, 30.0)), "only the latest place is gazed at");
+        assert!(!vision_nav::input(s, &Input::Down(10.0, 20.0)), "a click pinches");
+        vision_nav::flush(s);
+        let calls = nav_calls(&rt, 3);
+        assert_eq!((calls[2]["action"].as_str(), calls[2]["x"].as_f64(), calls[2]["y"].as_f64()), (Some("gaze"), Some(1365.0), Some(30.0)));
+
+        let s = &mut rt.state;
+        s.head.add(sim_core::headnav::NavKey::Forward.step());
+        vision_nav::recenter(s);
+        assert!(s.head.is_empty(), "a recenter drops the steps waiting");
+        assert_eq!(nav_calls(&rt, 4)[3]["action"], "recenter");
+
+        // W then a drag, made while the line was busy: the walk goes out before the turn.
+        let s = &mut rt.state;
+        vision_nav::toggle(s);
+        assert!(vision_nav::key(s, &rune::KeyEvent::from(rune::Key::Text("w".into()))));
+        assert!(vision_nav::input(s, &Input::Down(0.0, 0.0)));
+        assert!(vision_nav::input(s, &Input::Up(683.0, 0.0)));
+        vision_nav::flush(s);
+        let calls = nav_calls(&rt, 6);
+        assert_eq!((calls[4]["action"].as_str(), calls[5]["action"].as_str()), (Some("move"), Some("look")), "{calls:?}");
+
+        // Off a running Vision Pro, Look around says why it doesn't start.
+        let mut phone = polled_runtime(demo);
+        vision_nav::toggle(&mut phone.state);
+        assert!(!phone.state.look_around);
+        assert!(phone.state.status.as_deref().is_some_and(|m| m.contains("needs the Vision Pro running")), "{:?}", phone.state.status);
+    }
+
+    static CMD_CALLS: std::sync::Mutex<Vec<serde_json::Value>> = std::sync::Mutex::new(Vec::new());
+
+    fn recording_cmd_call(_: &mut sim_api::Session, _: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        // Slow, like a device: the moves made meanwhile must fold, not queue.
+        std::thread::sleep(Duration::from_millis(50));
+        CMD_CALLS.lock().map_err(|e| e.to_string())?.push(params.clone());
+        Ok(serde_json::Value::Null)
+    }
+
+    /// ⌘ held and the mouse moving turns a Vision Pro's head, no click: many moves are a few
+    /// calls, letting go stops it, and without ⌘ the mouse gazes again.
+    #[test]
+    fn command_and_the_mouse_turn_a_vision_pros_head() {
+        let mut rt = polled_runtime(vision_pro_scene);
+        rt.state.bezel = bezel::Bezel::with_call(recording_cmd_call);
+        let s = &mut rt.state;
+        assert!(vision_nav::head_tracked(s));
+        s.status = None;
+        vision_nav::entered(s);
+        assert_eq!(s.status.as_deref(), Some(vision_nav::MOUSE_LOOK_HINT));
+        assert!(vision_nav::command_move(s, (0.0, 500.0), true), "the anchor");
+        // 100 moves of 1.366 px right: 9° right in all, in far fewer calls than moves.
+        for i in 1..=100 {
+            assert!(vision_nav::command_move(s, (i as f32 * 1.366, 500.0), true));
+            vision_nav::flush(s);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while (rt.state.bezel.busy() || !rt.state.head.is_empty()) && std::time::Instant::now() < deadline {
+            vision_nav::flush(&mut rt.state);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let calls = CMD_CALLS.lock().expect("calls").clone();
+        assert!(!calls.is_empty() && calls.len() < 20, "{} calls", calls.len());
+        assert!(calls.iter().all(|c| c["action"] == "look" && c["device"] == "G7"), "{calls:?}");
+        let yaw: f64 = calls.iter().map(|c| c["yaw"].as_f64().unwrap_or(0.0)).sum();
+        assert!((yaw + 9.0).abs() < 1e-2, "turned {yaw}°");
+        // Let go of ⌘: the move is a gaze again, not a turn.
+        let s = &mut rt.state;
+        assert!(!vision_nav::command_move(s, (900.0, 500.0), false));
+        assert!(vision_nav::input(s, &Input::Hover(900.0, 500.0)));
+        assert!(s.head.is_empty());
+        // A phone's mouse never turns anything.
+        let mut phone = polled_runtime(demo);
+        assert!(!vision_nav::command_move(&mut phone.state, (1.0, 1.0), true));
+    }
+
+    /// A headset shows flat with the 3D view on, until ⌘3 is pressed with it on screen.
+    #[test]
+    fn a_headset_shows_flat_until_command_3_asks_for_its_body() {
+        let mut rt = polled_runtime(vision_pro_scene);
+        rt.state.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        assert!(scene::body_for(&rt.state).is_some(), "a Vision Pro has a body");
+        assert!(scene::active(&rt.state).is_none(), "but shows flat");
+        toggle_view3d(&mut rt.state);
+        assert!(scene::active(&rt.state).is_some(), "⌘3 shows its body");
+        toggle_view3d(&mut rt.state);
+        assert!(scene::active(&rt.state).is_none() && !rt.state.view3d.on);
+        let mut phone = polled_runtime(demo);
+        phone.state.view3d = scene::Toggle { on: true, supported: true, ..scene::Toggle::default() };
+        assert!(scene::active(&phone.state).is_some(), "a phone's 3D view is as it was");
     }
 
     #[test]

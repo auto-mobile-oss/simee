@@ -60,10 +60,11 @@ pub fn pages() -> Vec<PaneId> {
     PaneId::ALL.into_iter().filter(|p| scope(*p) != Scope::Device).collect()
 }
 
-/// The panes the inspector offers in this window: all of them, unless the layout is `placed`,
-/// less those that aren't for the selected device's kind (#1350: no Camera for a watch).
+/// The panes the inspector offers in this window: all of them, unless the layout puts the host's
+/// panes in the left pane (`placed`, and the tabs layout: [`Layout::places_host_panes`]), less
+/// those that aren't for the selected device's kind (#1350: no Camera for a watch).
 pub fn offered(s: &State) -> Vec<PaneId> {
-    let panes = if s.layout == Layout::Placed { inspector_panes() } else { PaneId::ALL.to_vec() };
+    let panes = if s.layout.places_host_panes() { inspector_panes() } else { PaneId::ALL.to_vec() };
     let ctx = crate::registry::Context::of_state(s);
     panes.into_iter().filter(|p| ctx.as_ref().and_then(|c| c.pane_not_for(*p)).is_none()).collect()
 }

@@ -76,7 +76,10 @@ fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, Strin
         // A new name starts over: its own time and weather.
         (Some(name), _) => Settings { name: name.to_owned(), ..Settings::default() },
         (None, Some(cur)) if !cur.is_off() => cur,
-        (None, _) => return Err("no environment is set on this device: give a `name` (one of daylight, sunlight, off)".into()),
+        (None, _) => {
+            let names: Vec<&str> = PRESETS.iter().map(|e| e.name).chain([OFF]).collect();
+            return Err(format!("no environment is set on this device: give a `name` (one of {})", names.join(", ")));
+        }
     };
     s.time_of_day = time_of_day.or(s.time_of_day);
     s.intensity = intensity.or(s.intensity);
@@ -182,6 +185,11 @@ pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, Strin
         out["sun_lux"] = json!(r.sun_lux);
         out["screen_nits"] = json!(r.screen_nits);
         out["contrast_ratio"] = json!(r.contrast_at(r.motion.pose(0.0)));
+        // Under a canopy (#1381) the screen is read in the leaves' shade and in a sunfleck at once.
+        if let Some((shade, fleck)) = r.dapple_contrast(r.motion.rest) {
+            out["shade_contrast_ratio"] = json!(shade);
+            out["sunfleck_contrast_ratio"] = json!(fleck);
+        }
     }
     Ok(out)
 }
@@ -310,5 +318,25 @@ mod tests {
         let mut q: Vec<_> = Quality::ALL.map(|q| json!(q.as_str())).to_vec();
         q.push(json!("auto"));
         assert_eq!(choices("render_quality"), q);
+    }
+
+    #[test]
+    fn forest_reports_the_contrast_in_shade_and_in_a_sunfleck() {
+        let st = temp("forest");
+        let r = run(&st, "A1", &json!({"name": "forest"})).expect("set");
+        assert_eq!(r["environment"], "forest");
+        let (shade, fleck) = (r["shade_contrast_ratio"].as_f64().expect("shade"), r["sunfleck_contrast_ratio"].as_f64().expect("fleck"));
+        assert!(shade > 2.0 * fleck, "{shade} vs {fleck}");
+        assert!(r["summary"].as_str().is_some_and(|s| s.contains("leaf cover")), "{r}");
+        assert!(r["environments"].as_array().is_some_and(|a| a.iter().any(|e| e["name"] == "forest")));
+        // Cloud cover still applies: under full cloud there are no flecks to wash the screen out.
+        let gray = run(&st, "A1", &json!({"cloud_cover": 1.0})).expect("override");
+        assert!(gray["sunfleck_contrast_ratio"].as_f64().expect("fleck") > 2.0 * fleck);
+        // Another place has neither.
+        let day = run(&st, "A1", &json!({"name": "daylight"})).expect("set");
+        assert!(day.get("shade_contrast_ratio").is_none() && day.get("sunfleck_contrast_ratio").is_none());
+        let none = run(&temp("forest-none"), "B1", &json!({"time_of_day": 12.0})).expect_err("no name");
+        assert!(none.contains("forest"), "{none}");
+        let _ = std::fs::remove_dir_all(st.dir());
     }
 }

@@ -24,8 +24,9 @@
 //!
 //! Every pane takes the pointer: the first press in a pane that isn't focused focuses it and does
 //! its job in the same gesture (a tap, swipe or drag on its screen goes to its device; in 3D, a
-//! drag beside the device orbits), so the toolbar, inspector and keys follow at once. Hover, the
-//! stylus and gaze never move focus.
+//! drag beside the device orbits), so the toolbar, inspector and keys follow at once. A ⌘ move of
+//! the mouse over a headset's pane does the same: that pane takes focus and its head turns
+//! ([`look`], `vision_nav`). Plain hover, the stylus and gaze never move focus.
 //!
 //! 3D: each pane keeps its own 2D/3D choice and its own camera ([`SplitView::views`]: orbit, zoom
 //! and pan), and every 3D pane draws at once, each its own scene and GPU job in the compositor
@@ -38,7 +39,10 @@
 use std::sync::{Arc, Mutex};
 
 use rune::tok::{self, Theme, radius, type_};
-use rune::{Align, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, Side, SurfaceFit, Tx, col, el, row, text};
+use rune::{
+    Align, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerEvent, Side, SurfaceFit, Tx, col, el, row,
+    text,
+};
 use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::Shape;
 use sim_core::hid::Direction;
@@ -327,6 +331,47 @@ fn touch(s: &mut State, id: PaneId, d: &Drag, tx: &mut Tx) {
     tx.request_poll();
 }
 
+/// The headset pane `id` shows, if it shows one (`vision_nav::is_headset`).
+fn pane_headset(s: &State, id: PaneId) -> bool {
+    let Some(udid) = s.split.tree.pane(id).and_then(|p| p.device.as_deref()) else { return false };
+    s.devices.iter().find(|d| d.udid == udid).is_some_and(crate::vision_nav::is_headset)
+}
+
+/// The pointer moving over pane `id`'s flat screen while the pane isn't the window's stage: with
+/// ⌘ held over a headset, the pane takes focus, as a touch's press does, and the move turns that
+/// device's head (`vision_nav::command_move`; from then on the pane is the stage's own screen,
+/// which takes the moves that follow). Without ⌘ nothing happens here: hover and gaze never move
+/// focus, and a gaze goes only to the focused pane's Vision Pro.
+fn look(s: &mut State, id: PaneId, p: &PointerEvent, tx: &mut Tx) {
+    if p.pressing || !look_at(s, id, (p.x / p.w.max(1.0), p.y / p.h.max(1.0)), tx.mods().cmd) {
+        return;
+    }
+    // The pane is the window's stage now: keys go to its screen.
+    tx.focus_when_shown("device-screen", false);
+    tx.request_poll();
+}
+
+/// [`look`]'s decision, the pointer at `frac` of pane `id`'s screen across and down: true when
+/// the pane took focus for a ⌘ move over its headset and the move went to that head.
+fn look_at(s: &mut State, id: PaneId, (fx, fy): (f32, f32), command: bool) -> bool {
+    if !command || !pane_headset(s, id) || !focus_now(s, id) {
+        return false;
+    }
+    let (w, h) = s.screen_size();
+    crate::vision_nav::command_move(s, (fx * w as f32, fy * h as f32), true);
+    true
+}
+
+/// The pointer coming over or leaving pane `id`'s flat screen while it isn't the stage: over a
+/// headset the status line says how to look around; leaving ends a ⌘ look.
+fn hovered(s: &mut State, id: PaneId, inside: bool) {
+    if !inside {
+        crate::vision_nav::left(s);
+    } else if pane_headset(s, id) && s.status.is_none() {
+        s.status = Some(crate::vision_nav::MOUSE_LOOK_HINT.into());
+    }
+}
+
 /// A drag on pane `id`'s 3D slot: its press focuses the pane, then it is the 3D view's drag (a
 /// touch on the drawn screen, else the camera's orbit or pan).
 fn orbit(s: &mut State, id: PaneId, d: &Drag, tx: &mut Tx) {
@@ -411,6 +456,13 @@ pub fn before_select(s: &mut State, new: &str) {
     if old.as_deref() == Some(new) {
         return;
     }
+    // Head steps, a gaze point or a look drag still waiting were meant for the device being left:
+    // they never go to the next one, even when it is a headset too.
+    s.head.clear();
+    s.gaze = None;
+    s.look_drag = None;
+    s.mouse_look.reset();
+    s.look_around = false;
     if let Some(old) = old
         && !s.split.tree.panes_of(&old).is_empty()
         && !s.popouts.is_open(&old)
@@ -890,6 +942,11 @@ pub trait Host: Sized + 'static {
     fn drop_on(&mut self, source: Source, pane: PaneId, zone: Zone);
     /// A drag let go outside this window, at a desktop point (#1459).
     fn drop_outside(&mut self, source: Source, at: (i32, i32));
+    /// A drag let go at `at` (window points) over one of the window's device-group tabs (#1352):
+    /// whether a tab took it. Only the main window has tabs.
+    fn drop_on_tab(&mut self, _source: &Source, _at: [f32; 2]) -> bool {
+        false
+    }
     /// The other windows a pane can move to, by key, with their names (the pane menu's Move to).
     fn other_windows(&self) -> Vec<(String, String)>;
     /// Moves pane `id` to the window `key` names, or a new one (#1459).
@@ -955,6 +1012,13 @@ impl Host for State {
         crate::popout::drop_outside_main(self, source, at);
     }
 
+    fn drop_on_tab(&mut self, source: &Source, at: [f32; 2]) -> bool {
+        match source {
+            Source::Device(udid) => crate::tabs::drop(self, udid, at),
+            Source::Pane(_) => false,
+        }
+    }
+
     fn other_windows(&self) -> Vec<(String, String)> {
         self.popouts.hub.borrow().windows_for(crate::windows::MAIN)
     }
@@ -1016,6 +1080,10 @@ pub fn drag<S: Host>(s: &mut S, source: Source, d: &Drag) {
         Phase::Up => {
             let Some(g) = s.sv_mut().drag.take() else { return };
             if d.cancelled() {
+                return;
+            }
+            // Onto a group's tab, the device moves into that group (#1352).
+            if s.drop_on_tab(&g.source, d.window_point()) {
                 return;
             }
             match target_at(s, d.window_point()).or(g.target) {
@@ -1330,7 +1398,9 @@ fn mirror(s: &State, p: &Pane, t: Theme) -> El {
             None => flat
                 .focusable(true)
                 .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| pane_key(s, id, k, tx))
-                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| touch(s, id, d, tx)),
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| touch(s, id, d, tx))
+                .on_pointer_move_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| look(s, id, &p, tx))
+                .on_hover_change(move |s: &mut State, inside: bool, _: &mut Tx| hovered(s, id, inside)),
         };
     }
     why_not(s, id, udid, t)
@@ -1772,6 +1842,53 @@ mod tests {
         key(&mut rt, Key::Command('w'), false, true);
         assert_eq!(rt.state.split.tree.len(), 1);
         assert!(!rt.state.prefs.current.stage_splits.contains_key(MAIN), "one pane is the default, not saved");
+    }
+
+    /// A ⌘ move over a headset's pane that isn't focused focuses it, as a touch's press does, and
+    /// its head takes the moves; a plain move, or ⌘ over a phone's pane, moves no focus.
+    #[test]
+    fn a_command_move_over_a_headsets_pane_focuses_it_and_turns_its_head() {
+        let mut rt = runtime(|s| {
+            split_2_scene(s);
+            if let Some(d) = s.devices.iter_mut().find(|d| d.udid == "G7") {
+                d.state = DeviceState::Booted;
+            }
+            s.split.tree.split(2, Edge::Bottom, Some("G7".into()), false);
+            add_side(s, "G7", (1366, 1024), [60, 60, 120]);
+        });
+        let s = &mut rt.state;
+        assert_eq!(s.split.tree.focus, 1);
+        assert!(!look_at(s, 3, (0.5, 0.5), false), "hover alone never moves focus");
+        assert!(!look_at(s, 2, (0.5, 0.5), true), "a phone's pane has no head");
+        assert_eq!((s.split.tree.focus, s.selected.as_deref()), (1, Some("A1")));
+        assert!(look_at(s, 3, (0.0, 0.5), true), "the anchor, in the headset's pane");
+        assert_eq!((s.split.tree.focus, s.selected.as_deref()), (3, Some("G7")), "the pane and its device take focus");
+        assert!(crate::vision_nav::head_tracked(s));
+        // From here the pane is the stage's own screen, whose moves go to `command_move`.
+        assert!(crate::vision_nav::command_move(s, (136.6, 512.0), true));
+        assert!(!s.head.is_empty(), "the move turned the headset's head");
+    }
+
+    /// Head steps still waiting when the selection moves on were for the device being left: they
+    /// are dropped at once, so they can't go to the next device (another headset included).
+    #[test]
+    fn waiting_head_steps_do_not_follow_the_selection_to_another_device() {
+        let mut rt = runtime(|s| {
+            split_2_scene(s);
+            if let Some(d) = s.devices.iter_mut().find(|d| d.udid == "G7") {
+                d.state = DeviceState::Booted;
+            }
+            s.split.tree.split(2, Edge::Bottom, Some("G7".into()), false);
+            add_side(s, "G7", (1366, 1024), [60, 60, 120]);
+        });
+        let s = &mut rt.state;
+        assert!(look_at(s, 3, (0.0, 0.5), true));
+        assert!(crate::vision_nav::command_move(s, (136.6, 512.0), true));
+        s.gaze = Some((0.5, 0.5));
+        assert!(!s.head.is_empty());
+        before_select(s, "A1");
+        assert!(s.head.is_empty() && s.gaze.is_none() && s.look_drag.is_none(), "nothing waits for the device left behind");
+        assert!(!s.mouse_look.active() && !s.look_around);
     }
 
     #[test]
