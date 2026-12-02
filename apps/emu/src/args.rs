@@ -150,8 +150,6 @@ const IGNORED_WITH_VALUE: &[&str] = &[
     "id",
     "selinux",
     "screen",
-    "grpc-use-token",
-    "grpc-use-jwt",
     "metrics-collection",
     "metrics-to-file",
     "idle-grpc-timeout",
@@ -679,6 +677,14 @@ mod tests {
         let links = p("-avd pixel -camera-back webcam0").camera_links(cfg("webcam1"));
         assert_eq!(links[0].1, Some(SourceSpec::Webcam("webcam0".into())));
         assert_eq!(links[1].1, card, "the front camera's config.ini value stays the test card");
+    }
+
+    #[test]
+    fn grpc_token_flags_take_no_value_as_in_stock() {
+        // Android Studio's launch line: `-grpc-use-token` is a switch, so 300 is the timeout's.
+        let o = p("-avd pixel -netdelay none -netspeed full -qt-hide-window -grpc-use-token -idle-grpc-timeout 300 -grpc-use-jwt");
+        assert_eq!(o.avd.as_deref(), Some("pixel"));
+        assert_eq!(o.ignored, ["-qt-hide-window", "-grpc-use-token", "-idle-grpc-timeout 300", "-grpc-use-jwt"]);
     }
 
     #[test]
