@@ -1533,6 +1533,10 @@ Claims that would belong in the README once someone runs them:
   benchmark exists (`scripts/bench/environment.sh`, "The environment benchmark" above) and has not
   been run on a Mac; only the Linux lavapipe smoke runs above exist, and they can't show a
   shader's cost (see their notes). 4 and 9 devices (`--devices "4 9"`) are unmeasured too.
+- Jogging at 60 fps or more (#1383): the `jogging-moving` scene (the trail backdrop, 1, 4 or 8
+  samples by quality, and the glass) on an Apple M1 at the default window, frame time and GPU time
+  p50 and p95 at each quality level, under the quiet-host protocol (`scripts/bench/environment.sh
+  --environments jogging`). Not run on a Mac yet.
 - Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
   scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
   a Mac yet.

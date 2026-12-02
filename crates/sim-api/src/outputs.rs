@@ -669,7 +669,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "environment",
         r#"{device: string, environment: string, on: boolean, settings: object, environments: [{name: string, label: string, summary: string}],
             summary?: string, sun_elevation_deg?: number, sun_lux?: number, screen_nits?: number, contrast_ratio?: number,
-            shade_contrast_ratio?: number, sunfleck_contrast_ratio?: number, surround_ratio?: number}"#,
+            shade_contrast_ratio?: number, sunfleck_contrast_ratio?: number, surround_ratio?: number,
+            gait?: {cadence: number, hold: string, step_hz: number, stride_hz: number, speed_m_s: number}, paused_at?: number}"#,
     ),
     (
         "device_finish",

@@ -7,6 +7,7 @@
 //! window's governor is fed its whole frame's cost, every pane's pass summed (#1493,
 //! `gpu::Scene::render`), so four lit panes step it down where one would not.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use rune::Tx;
@@ -27,6 +28,10 @@ pub struct PaneEnvs {
     checked: f64,
     /// A headless scene's or a test's environments: no file is read and none is let go.
     fixed: bool,
+    /// The window's reduced-motion setting as its view last read it (#1383).
+    reduced: AtomicBool,
+    /// Since when reduced motion has held every pane's motion still.
+    held_at: Option<Instant>,
 }
 
 /// One device's environment as last read.
@@ -75,22 +80,46 @@ impl PaneEnvs {
     pub fn poll(&mut self, tree: &Tree, lit: impl Fn(&Pane) -> bool, t: f64, tx: &mut Tx) -> bool {
         let store = || sim_api::state_dir().map(|d| Store::at(d.join("environment")));
         let changed = self.poll_with(tree, lit, t, store, environment::reset_meter);
+        self.hold_for_reduced_motion();
         if self.moves() {
             tx.wake_after(Duration::ZERO);
         }
         changed
     }
 
-    /// Whether a lit pane's pose moves (the window must keep drawing).
+    /// Whether a lit pane's pose moves and reduced motion doesn't hold it (the window must keep
+    /// drawing).
     fn moves(&self) -> bool {
-        self.devices.iter().any(|l| l.resolved.as_ref().is_some_and(|r| r.motion.moves()))
+        self.held_at.is_none() && self.devices.iter().any(|l| l.resolved.as_ref().is_some_and(|r| r.motion.moves()))
+    }
+
+    /// The view tells the panes whether the window asks for reduced motion.
+    pub fn note_reduced_motion(&self, on: bool) {
+        self.reduced.store(on, Ordering::Relaxed);
+    }
+
+    /// Reduced motion holds every pane's motion still where it is, as the window's own
+    /// (`environment::note_reduced_motion`), and lets it carry on from there when it goes off.
+    fn hold_for_reduced_motion(&mut self) {
+        match (self.reduced.load(Ordering::Relaxed), self.held_at) {
+            (true, None) => self.held_at = Some(Instant::now()),
+            (false, Some(at)) => {
+                let held = at.elapsed();
+                for l in &mut self.devices {
+                    l.started = l.started.map(|s| s + held);
+                }
+                self.held_at = None;
+            }
+            _ => {}
+        }
     }
 
     /// What `device`'s pane draws this frame, at the quality the governor holds (or its own pin).
     pub fn draw(&self, device: &str) -> Option<Draw> {
         let l = self.devices.iter().find(|l| l.device == device)?;
         let r = l.resolved.as_ref()?;
-        let seconds = l.started.map_or(0.0, |at| at.elapsed().as_secs_f32());
+        let now = self.held_at.unwrap_or_else(Instant::now);
+        let seconds = l.started.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32());
         Some(environment::pack(r, environment::quality(r), seconds))
     }
 
@@ -207,6 +236,25 @@ mod tests {
         let pixel = s.split.tree.split(1, Edge::Right, Some("pixel_9".into()), true).unwrap();
         assert_eq!(pixel, 2);
         s
+    }
+
+    /// Reduced motion holds a pane's run still and lets it carry on from there (#1383).
+    #[test]
+    fn reduced_motion_holds_a_panes_motion_still() {
+        let mut s = split();
+        fix(&mut s, "pixel_9", &Settings { name: "jogging".into(), ..Settings::default() });
+        s.split.envs.devices[0].started = Instant::now().checked_sub(Duration::from_secs(2));
+        let tree = s.split.tree.clone();
+        let mut tx = Tx::default();
+        s.split.envs.note_reduced_motion(true);
+        let _ = s.split.envs.poll(&tree, |_| true, 1.0, &mut tx);
+        let first = s.split.envs.draw("pixel_9").expect("lit");
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(s.split.envs.draw("pixel_9").expect("lit"), first, "held");
+        s.split.envs.note_reduced_motion(false);
+        let _ = s.split.envs.poll(&tree, |_| true, 1.1, &mut tx);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_ne!(s.split.envs.draw("pixel_9").expect("lit"), first, "running again");
     }
 
     /// The main window's poll against a test's store.
