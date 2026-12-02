@@ -154,7 +154,17 @@ pub fn pending(store: &RecordingStore) -> io::Result<Vec<Pending>> {
 /// The host's transcode lock, held while a worker's queue is non-empty; released on drop, or by
 /// the OS when its holder dies.
 #[derive(Debug)]
-pub struct TranscodeLock(#[allow(dead_code)] File);
+pub struct TranscodeLock(File);
+
+impl Drop for TranscodeLock {
+    fn drop(&mut self) {
+        // The lock belongs to the open file, not to this descriptor: a child that another thread
+        // forked holds a copy until it execs, so closing ours alone would leave the lock taken for
+        // that long, and a worker looking right after would go away (#1596). Unlocking releases it
+        // for every copy.
+        let _ = self.0.unlock();
+    }
+}
 
 /// Takes `recordings/transcode.lock` if no process holds it.
 pub fn try_transcode_lock(store: &RecordingStore) -> io::Result<Option<TranscodeLock>> {
@@ -224,6 +234,20 @@ mod tests {
         let _live = make(&store, State::Recording, VideoState::Segments, false, 1_795_000_050);
         let found: Vec<String> = pending(&store).unwrap().into_iter().map(|p| p.id).collect();
         assert_eq!(found, [segments, crashed], "oldest first; webm, failed, transcode_off and a take still being written aren't queued");
+    }
+
+    /// #1596: dropping the lock frees it even while a copy of its descriptor lives on, as one
+    /// does in a child another thread forked, until that child execs.
+    #[test]
+    fn dropping_the_lock_frees_it_while_a_forked_copy_of_its_descriptor_lives() {
+        let tmp = Tmp::new();
+        let store = RecordingStore::new(&tmp.0);
+        let lock = try_transcode_lock(&store).unwrap().expect("free");
+        let forked = lock.0.try_clone().unwrap();
+        assert!(try_transcode_lock(&store).unwrap().is_none(), "held");
+        drop(lock);
+        assert!(try_transcode_lock(&store).unwrap().is_some(), "still taken through the forked copy");
+        drop(forked);
     }
 
     #[test]

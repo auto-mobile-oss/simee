@@ -1304,14 +1304,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "device_finish",
-        "device?, finish?, body?; iOS: set?",
+        "device?, finish?, body?, bodies?, platform?(ios|android), form_factor?; iOS: set?",
         "The case color the desktop's 3D view draws the device in, saved per device (#1471). With no parameters, reads it: `finish` is \
          `default` (the body's own), a color's name from the body's list (`deep-blue`, `peony`: an iPhone's, a Pixel's, a watch case's \
          or an iPad's real colors) or a custom `#rrggbb`. `finish` sets it (`default` clears it). The device's own 3D body decides which colors it may be set to (a color it isn't sold in is refused, listing the ones it is) and its `swatches` (id, label, frame and back colors) come back. That body is the one the desktop draws (#1515): an Android device's hardware row unless it runs, then the body \
          its AVD's own screen and hinge make. A color is refused, and nothing saved, when it can't be checked: the device (a running \
          AVD's config) can't be read or has no 3D body; `default` always clears. `body` (a device type such as `iPhone-17-Pro` or \
-         `pixel_9`) lists that body's swatches instead; a finish set with it is still checked against the device's own body, and \
-         refused when `body` names another. A deleted device's saved look (finish and environment) is removed with it. It changes how the device is drawn, never its frames: `screenshot`, streams and recordings stay the \
+         `pixel_9`) lists that body's swatches instead, with no `device` needed (then the result is the body's `body`, `name` and \
+         `swatches`); a finish set with it is still checked against the device's own body, and refused when `body` names another. \
+         An unknown `body` is refused naming the nearest ids. `bodies: true` lists every id `body` accepts (`id`, `name`, \
+         `platform`, `form_factor`; `platform` and `form_factor` narrow it), no device needed; with a `device`, `platform` picks the platform it is looked up on, as on every device method. A deleted device's saved look (finish and environment) is removed with it. It changes how the device is drawn, never its frames: `screenshot`, streams and recordings stay the \
          device's own",
     ),
     (

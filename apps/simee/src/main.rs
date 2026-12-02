@@ -509,12 +509,25 @@ enum Cmd {
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
     /// Show or choose the case color the desktop's 3D view draws a device in: `default`, a color's
-    /// name (`deep-blue`) or `#rrggbb`. `--body` (a device type) lists that body's colors.
+    /// name (`deep-blue`) or `#rrggbb`. `--body` (a device type) lists that body's colors, no
+    /// device needed; `--bodies` lists the device types `--body` accepts.
     Finish {
-        device: String,
+        /// The device; leave it out with `--body` or `--bodies`.
+        #[arg(required_unless_present_any = ["body", "bodies"])]
+        device: Option<String>,
         finish: Option<String>,
+        /// A device type (`iPhone-17-Pro`, `pixel_9`): list its colors.
         #[arg(long)]
         body: Option<String>,
+        /// List every device type with a 3D body (`--platform`, `--form-factor` narrow it).
+        #[arg(long, conflicts_with_all = ["device", "body"])]
+        bodies: bool,
+        /// `--bodies`: only this platform's (`ios`, `android`).
+        #[arg(long, requires = "bodies")]
+        platform: Option<String>,
+        /// `--bodies`: only this form factor's (`phone`, `watch`, ...).
+        #[arg(long, requires = "bodies")]
+        form_factor: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -1790,20 +1803,23 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             lines(out, &call("apps", params)?)?
         }
-        Cmd::Finish { device, finish, body, json } => {
-            let mut params = json!({"device": device});
-            if let Some(f) = finish {
-                params["finish"] = f.into();
-            }
-            if let Some(b) = body {
-                params["body"] = b.into();
-            }
-            let r = call("device_finish", params)?;
+        Cmd::Finish { device, finish, body, bodies, platform, form_factor, json } => {
+            let r = call("device_finish", finish_params(device, finish, body, bodies, platform, form_factor))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
                 return Ok(());
             }
-            writeln!(out, "{}: {}", text(&r["device"]), text(&r["finish"]))?;
+            if let Some(rows) = r["bodies"].as_array() {
+                for b in rows {
+                    writeln!(out, "{}\t{}\t{}\t{}", text(&b["id"]), text(&b["platform"]), text(&b["form_factor"]), text(&b["name"]))?;
+                }
+                return Ok(());
+            }
+            if r.get("device").is_some() {
+                writeln!(out, "{}: {}", text(&r["device"]), text(&r["finish"]))?;
+            } else {
+                writeln!(out, "{} ({})", text(&r["body"]), text(&r["name"]))?;
+            }
             for sw in items(&r["swatches"]) {
                 writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
             }
@@ -2422,6 +2438,27 @@ fn lines(out: &mut dyn Write, v: &Value) -> Result<()> {
     Ok(())
 }
 
+/// `simee finish`'s parameters: a device's finish, a body's colors (no device) or every body.
+fn finish_params(
+    device: Option<String>,
+    finish: Option<String>,
+    body: Option<String>,
+    bodies: bool,
+    platform: Option<String>,
+    form_factor: Option<String>,
+) -> Value {
+    let mut params = json!({});
+    for (key, value) in [("device", device), ("finish", finish), ("body", body), ("platform", platform), ("form_factor", form_factor)] {
+        if let Some(v) = value {
+            params[key] = v.into();
+        }
+    }
+    if bodies {
+        params["bodies"] = true.into();
+    }
+    params
+}
+
 /// The elements of a JSON array (none for anything else).
 fn items(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
@@ -3034,6 +3071,40 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let result = run(cli.command, transport, &mut out, &mut err);
         (String::from_utf8(out).expect("utf-8"), String::from_utf8(err).expect("utf-8"), result.err().map(|e| e.to_string()))
+    }
+
+    /// #1567: `finish --body` lists a body's colors with no device, `--bodies` the types it takes,
+    /// and an unknown type says where to find them; a finish still needs a device.
+    #[test]
+    fn finish_lists_a_body_and_the_bodies_without_a_device() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(parse(&["finish"]).is_err(), "a device, a body or the bodies");
+        assert!(matches!(parse(&["finish", "--body", "pixel_9"]), Ok(Cmd::Finish { device: None, .. })));
+        assert!(matches!(parse(&["finish", "Pixel", "peony"]), Ok(Cmd::Finish { device: Some(_), finish: Some(_), .. })));
+        assert!(parse(&["finish", "Pixel", "--bodies"]).is_err(), "--bodies names no device");
+        assert!(parse(&["finish", "--platform", "ios"]).is_err(), "--platform narrows --bodies");
+        assert_eq!(
+            finish_params(None, None, None, true, Some("ios".into()), Some("watch".into())),
+            json!({"bodies": true, "platform": "ios", "form_factor": "watch"})
+        );
+        assert_eq!(
+            finish_params(Some("P".into()), Some("peony".into()), None, false, None, None),
+            json!({"device": "P", "finish": "peony"})
+        );
+
+        let root = android_root("finish");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let (out, _, e) = outputs(&mut local, &["finish", "--body", "iPhone-17-Pro"]);
+        assert_eq!(e, None);
+        assert!(out.starts_with("iPhone-17-Pro (") && out.contains("\n  cosmic-orange (Cosmic Orange) #"), "{out}");
+        let (out, _, e) = outputs(&mut local, &["finish", "--bodies", "--platform", "android", "--form-factor", "phone"]);
+        assert_eq!(e, None);
+        assert!(out.lines().any(|l| l.starts_with("pixel_9\tandroid\tphone\t")), "{out}");
+        assert!(out.lines().all(|l| l.contains("\tandroid\tphone\t")), "{out}");
+        let (_, _, e) = outputs(&mut local, &["finish", "--body", "iphone-17-pro"]);
+        let e = e.expect("unknown");
+        assert!(e.contains("nearest: `iPhone-17-Pro`") && e.contains("simee finish --bodies"), "{e}");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// `create --created-by` tags the device for `reclaim --created-by` (#1495); a bad tag
