@@ -440,9 +440,16 @@ const BLEED_SLACK: f32 = 0.001;
 /// as the box both fill does there, so the pair's margins fit it. The box's face nearest the eye
 /// can stand in front of the screen's plane, and perspective draws it larger: by as much as it
 /// can at 1:1, where the eye is nearest (the screen filling the slot's height), so the margin
-/// made from this always holds the body.
-pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32; 3] {
-    let mesh = sim_core::body::cached_mesh(&body);
+/// made from this always holds the body. `body` is measured meshed at `detail`, the level it is
+/// drawn at: on a CPU adapter a head unit is drawn Low, and measuring its High mesh would build
+/// and keep 100k to 600k indices nothing draws (#1441).
+pub fn bleed(body: Arc<Body>, placement: Placement, detail: Detail, mate: Option<Mate>) -> [f32; 3] {
+    bleed_job(body, placement, detail, mate).bleed()
+}
+
+/// The job [`bleed`] measures: `body` alone at rest, face on, meshed at `detail`.
+fn bleed_job(body: Arc<Body>, placement: Placement, detail: Detail, mate: Option<Mate>) -> Job {
+    let mesh = sim_core::body::cached_mesh_at(&body, detail);
     let (back, rest) = (facing_back(&body, &placement), placement.hinge);
     let placement = Placement { hinge: HingeAxis::FLAT, ..placement };
     let device = String::new();
@@ -460,7 +467,6 @@ pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32;
         hold: Hold::default(),
         quality: None,
     }
-    .bleed()
 }
 
 impl Job {
@@ -1707,7 +1713,7 @@ mod tests {
     /// (center offset and height, device pixels at 2x): its margin the band or, with `margin`
     /// (the 3D view's stage), the body's bleed where that is wider.
     fn laid_out(job: &Job, shown: (u32, u32), slot: (u32, u32), margin: bool) -> [f32; 3] {
-        let [kx, _, ky] = if margin { bleed(job.body.clone(), job.placement, None) } else { [0.0; 3] };
+        let [kx, _, ky] = if margin { bleed(job.body.clone(), job.placement, Detail::High, None) } else { [0.0; 3] };
         let aspect = shown.0 as f32 / shown.1 as f32;
         let [x, y, w, h] = super::super::screen_rect([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, [crate::bezel::BAND, aspect, kx, ky]);
         [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h]
@@ -1979,7 +1985,7 @@ mod tests {
         let mate = Mate::new(head_unit, placement, px.0 as f32 / px.1 as f32, Detail::High);
         let (mut job, _) = shown("iPhone-17", (402, 874), Rotation::Deg0, slot);
         job.mate = Some(mate.clone());
-        let [kl, kr, ky] = bleed(job.body.clone(), job.placement, Some(mate));
+        let [kl, kr, ky] = bleed(job.body.clone(), job.placement, Detail::High, Some(mate));
         let data = [crate::bezel::BAND, 402.0 / 874.0, kl, ky];
         let [x, y, w, h] = super::super::screen_rect_sides([0.0, 0.0, slot.0 as f32, slot.1 as f32], 2.0, data, kr);
         (job, [x + w / 2.0 - slot.0 as f32 / 2.0, y + h / 2.0 - slot.1 as f32 / 2.0, h])
@@ -2075,17 +2081,37 @@ mod tests {
     fn a_single_body_is_what_it_was_with_no_mate() {
         // The pair's changes leave one body's layout alone: one margin each side, its own.
         let (mut job, _) = shown("iPhone-17", (402, 874), sim_core::rotation::Rotation::Deg0, DEFAULT_SLOT);
-        let alone = bleed(job.body.clone(), job.placement, None);
+        let alone = bleed(job.body.clone(), job.placement, Detail::High, None);
         assert_eq!(alone[0], alone[1], "the same each side");
         assert_eq!(job.shift(), [0.0; 3]);
         assert_eq!(super::super::shares(alone), alone.map(super::super::margin), "the margin of one size each side");
         job.mate = pair(DEFAULT_SLOT).0.mate;
-        let both = bleed(job.body.clone(), job.placement, job.mate.clone());
+        let both = bleed(job.body.clone(), job.placement, Detail::High, job.mate.clone());
         // The head unit is on the right: the phone's left reaches no farther than its own body,
         // the right makes room for the head unit, and it is as tall as the dash needs.
         assert!(both[0] <= alone[0] + 1e-4, "{both:?} against {alone:?}: the left side is the phone's own");
         assert!(both[1] > 4.0 * alone[1], "{both:?} against {alone:?}: the right makes room for the head unit");
         assert!(both[2] >= alone[2], "never shorter than the phone's own");
+    }
+
+    /// The margin is measured on the mesh the body is drawn with (#1441): a head unit drawn Low
+    /// on a CPU adapter is measured Low, so its High mesh is never built for the margin alone, and
+    /// that margin still holds every vertex of what is drawn.
+    #[test]
+    fn the_margin_measures_the_mesh_at_the_drawn_detail() {
+        let unit = sim_core::body::get("CarPlay-800x480").expect("a head unit");
+        let px = (sim_core::carplay::WIDTH, sim_core::carplay::HEIGHT);
+        let placement = super::super::place(&unit, px, sim_core::rotation::Rotation::Deg0).expect("placed");
+        for detail in [Detail::Low, Detail::High] {
+            let job = bleed_job(unit.clone(), placement, detail, None);
+            assert!(Arc::ptr_eq(&job.mesh, &body::cached_mesh_at(&unit, detail)), "{detail:?}: measured on the drawn mesh");
+            assert_eq!(job.bleed(), bleed(unit.clone(), placement, detail, None));
+        }
+        // The low mesh's box is the high one's to within its coarser corners: the margin barely moves.
+        let [low, high] = [Detail::Low, Detail::High].map(|d| bleed(unit.clone(), placement, d, None));
+        for k in 0..3 {
+            assert!((low[k] - high[k]).abs() < 0.01, "{low:?} against {high:?}");
+        }
     }
 
     #[test]

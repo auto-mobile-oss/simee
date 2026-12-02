@@ -247,7 +247,9 @@ the screen 12° up; the app's own presets are unchanged.
   the High mesh (#1532): the mesh is what was asked for, the effects are not. `SIMEE_SCENE_QUALITY=low|medium|high`
   forces the materials' quality on any adapter. Every sculpt of a role is one
   part, so the cabin is 30 draws at High (28 at Low), fewer than the first pass's 67. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
-  build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
+  build does not pass over the High mesh again. The stage's margin (`gpu::bleed`) is measured on the
+  mesh at the detail the body is drawn at, so a head unit drawn Low on a CPU adapter never builds
+  its High mesh just to be measured (#1441). Frame times on an M1 are not measured yet;
   `docs/benchmarks.md` lists them under "Not yet measured".
 - **The flat view has the bezel too** (#1441): a head unit's 2D screen is set in the same even
   glass border (`Body::head_unit_bezel`, a share of the display), scenes `auto` and `carplay`.

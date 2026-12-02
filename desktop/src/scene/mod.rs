@@ -828,13 +828,15 @@ pub fn shares([left, right, up]: [f32; 3]) -> [f32; 3] {
 pub fn reach(s: &State) -> [f32; 3] {
     let Some(body) = active(s) else { return [0.0; 3] };
     let Some(placement) = place(&body, s.screen_size(), s.screen_rotation()) else { return [0.0; 3] };
-    gpu::bleed(body, placement, mate(s))
+    let level = detail(s, &body);
+    gpu::bleed(body, placement, level, mate(s))
 }
 
 /// [`reach`] for a body at `placement` in a split view's other 3D panes (#1457): with a
 /// `companion` standing beside it, the box both fill (#1460).
 pub fn reach_of(body: Arc<Body>, placement: Placement, companion: Option<&Companion>) -> [f32; 3] {
-    gpu::bleed(body, placement, companion.and_then(|c| mate_of(c, default_detail)))
+    let level = default_detail(&body);
+    gpu::bleed(body, placement, level, companion.and_then(|c| mate_of(c, default_detail)))
 }
 
 /// [`reach`] as `[across, up]` with the left side across: the one bleed of a body alone (what
