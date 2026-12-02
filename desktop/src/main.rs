@@ -530,18 +530,26 @@ impl State {
             self.window_busy = None;
             // A query that matches nothing (a device outside the scope, say) selects nothing.
             if let Some(q) = self.selected.clone() {
-                self.selected = scope::resolve_selection(&self.devices, &scan.running, &q);
-                if self.selected.is_none() && q != "booted" {
-                    self.status = Some(scope::not_found(&scan.running, &q));
-                    self.pending_device = Some(q);
-                } else {
-                    self.pending_device = None;
+                match scope::resolve_selection(&self.devices, &scan.running, &q) {
+                    Ok(udid) => {
+                        self.selected = Some(udid);
+                        self.pending_device = None;
+                    }
+                    Err(_) if q == "booted" => {
+                        self.selected = None;
+                        self.pending_device = None;
+                    }
+                    Err(why) => {
+                        self.selected = None;
+                        self.status = Some(scope::not_found(&q, &why));
+                        self.pending_device = Some(q);
+                    }
                 }
             }
             changed = true;
         } else if self.selected.is_none()
             && let Some(q) = self.pending_device.clone()
-            && let Some(udid) = scope::resolve_selection(&self.devices, &scan.running, &q)
+            && let Ok(udid) = scope::resolve_selection(&self.devices, &scan.running, &q)
         {
             self.pending_device = None;
             // The "waiting for it" status ([`scope::not_found`]) is answered.
@@ -5410,6 +5418,34 @@ mod tests {
         assert!(status.contains("emulator-5999") && status.contains("emulator-5780 (pixel_9)"), "{status}");
     }
 
+    /// #1465: `SIMEE_DEVICE` takes any identifier a device has (UDID in any case, display name,
+    /// AVD name, adb serial), and a name that matches nothing is said plainly in the window.
+    #[test]
+    fn simee_device_takes_every_identifier_and_says_when_none_matches() {
+        let mut s = init();
+        demo(&mut s);
+        s.offline = false;
+        let devices = s.devices.clone();
+        let running = vec![("pixel_9".to_owned(), "emulator-5780".to_owned())];
+        for (query, expected) in [("a1", "A1"), ("iPhone 17", "A1"), ("pixel_9", "pixel_9"), ("emulator-5780", "pixel_9")] {
+            s.selected = Some(query.into());
+            s.resolve_pending = true;
+            s.apply_scan(scan::Scan { devices: devices.clone(), running: running.clone(), ..scan::Scan::default() });
+            assert_eq!(s.selected.as_deref(), Some(expected), "{query}");
+        }
+        let mut rt = runtime(|s| {
+            demo(s);
+            s.offline = false;
+            s.selected = Some("Pixel_Nope".into());
+            s.resolve_pending = true;
+        });
+        rt.state.apply_scan(scan::Scan { devices, running, ..scan::Scan::default() });
+        rt.frame(0.0);
+        let line = element(&rt, "status").text.unwrap_or_default();
+        assert!(line.starts_with("SIMEE_DEVICE: waiting for `Pixel_Nope`: nothing listed has"), "{line}");
+        assert!(line.contains("UDID, AVD name or name"), "{line}");
+    }
+
     /// A listed name or UDID resolves, and one that isn't listed selects nothing (#554).
     #[test]
     fn an_unknown_device_selects_nothing() {
@@ -5694,6 +5730,21 @@ mod tests {
             let (beside, above) = (hud[0] + hud[2] <= bar[0], hud[1] + hud[3] <= bar[1]);
             assert!(beside || above, "the caption {hud:?} clears the record bar {bar:?} at {size:?}");
             assert!(hud[0] >= 0.0 && hud[0] + hud[2] <= size.0, "the caption {hud:?} stays on the stage at {size:?}");
+        }
+    }
+
+    /// #1465: the HUD's sky word follows cloud cover on a clear day, as drawn.
+    #[test]
+    fn the_environment_hud_names_the_cloud_cover() {
+        for (cover, word) in [(0.0, ", clear,"), (0.5, ", partly cloudy,"), (0.9, ", overcast,")] {
+            let mut s = init();
+            iphone_3d(&mut s);
+            s.envfx.fix(&sim_core::environment::Settings { name: "sunlight".into(), cloud_cover: Some(cover), ..Default::default() });
+            s.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
+            let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            let said = hinge_el(&rt, "env-hud-scene").text.unwrap_or_default();
+            assert!(said.contains(word), "cloud cover {cover}: {said}");
         }
     }
 
