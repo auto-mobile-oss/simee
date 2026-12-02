@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use sim_core::clock::{ClockMap, SNAPSHOT_EVERY_NS, Snapshot};
+use sim_core::clock::{ClockMap, GuestClock, SNAPSHOT_EVERY_NS, Snapshot};
 use sim_core::recording::events::Event;
 use sim_core::recording::feed::gap_warning;
 use sim_core::recording::track::{DiskSink, TrackSink, append_row};
@@ -20,6 +20,7 @@ use sim_core::recording::{EventsTrack, NetworkTrack, PerfTrack, RecordingStore, 
 use sim_encode::hub::{RecvError, Subscription};
 use sim_encode::stream::AccessUnit;
 
+use super::logs::{self, LogSource, Tap};
 use super::segments::Segmenter;
 use crate::transcode::Preset;
 
@@ -114,6 +115,10 @@ pub(super) struct Take {
     network: Mutex<Option<(DiskSink, bool)>>,
     /// `perf/samples.jsonl` (#1045), opened by the first sample fed, with the metrics seen.
     perf: Mutex<Option<(DiskSink, Vec<String>)>>,
+    /// The log tap's sources (#1042), each with its `logs/<source>.jsonl`.
+    logs: Mutex<Vec<(Tap, DiskSink)>>,
+    /// What maps an Android guest's monotonic stamps (the adb pair, #1043; none yet).
+    guest: Mutex<GuestClock>,
     /// Set under the track locks when [`Take::finish`] closes the files: a line fed after it is dropped.
     finished: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -184,6 +189,8 @@ impl Take {
             events: Mutex::new(setup.events),
             network: Mutex::default(),
             perf: Mutex::default(),
+            logs: Mutex::default(),
+            guest: Mutex::default(),
             finished: AtomicBool::new(false),
             worker: Mutex::default(),
         }
@@ -400,6 +407,45 @@ impl Take {
         }
     }
 
+    /// Starts reading the device's log sources into `logs/<source>.jsonl`; the manifest names each
+    /// track now, and its count when the take ends. A source that can't be read is a warning.
+    pub fn start_logs(&self, sources: Vec<LogSource>) {
+        let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        for source in sources {
+            let name = source.name.clone();
+            let opened = DiskSink::open(&self.dir.join(logs::file(&name))).map_err(|e| format!("{}: {e}", logs::file(&name)));
+            match opened.and_then(|sink| Tap::start(source, self.mono).map(|tap| (tap, sink))) {
+                Ok((tap, sink)) => {
+                    let track = tap.track(0);
+                    taps.push((tap, sink));
+                    if let Err(e) = self.update(|m| {
+                        m.tracks.logs.retain(|l| l.source != track.source);
+                        m.tracks.logs.push(track);
+                    }) {
+                        self.warn(format!("error: {e}"));
+                    }
+                }
+                Err(e) => self.warn(format!("error: logs: {e}")),
+            }
+        }
+    }
+
+    /// Writes the log lines staged since the last drain, and the warnings they raised.
+    fn drain_logs(&self) {
+        let map = self.clock.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let guest = self.guest.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        for (tap, sink) in taps.iter_mut() {
+            let drained = tap.drain(sink, self.origin_mono_ns, &map, &guest);
+            for w in drained.warnings {
+                self.warn(w);
+            }
+            if let Some(e) = sink.error() {
+                self.warn(format!("error: {}: {e}", logs::file(&tap.name)));
+            }
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut sim_core::recording::Manifest)) -> Result<(), String> {
         self.store.update(&self.device, &self.id, change).map_err(|e| format!("manifest: {e}"))
     }
@@ -571,6 +617,10 @@ impl Take {
         if let Some((sink, _)) = self.network.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
             sink.tick(now);
         }
+        self.drain_logs();
+        for (_, sink) in self.logs.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
+            sink.tick(now);
+        }
         let (mono, unix) = ((self.mono)(), (self.wall)());
         let changed = {
             let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
@@ -631,6 +681,20 @@ impl Take {
         if let Some(why) = flows.as_ref().and_then(|f| f.1.clone()) {
             self.warn(format!("error: network/flows.jsonl: {why}"));
         }
+        // The sources end first, so the lines they printed last are in the files.
+        for (tap, _) in self.logs.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
+            tap.stop(logs::STOP_WAIT);
+        }
+        self.drain_logs();
+        let log_tracks: Vec<_> = {
+            let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+            taps.iter_mut()
+                .map(|(tap, sink)| {
+                    sink.flush();
+                    tap.track(sink.lines())
+                })
+                .collect()
+        };
         // The sink is closed before the window is read back and filled.
         let closing = self.perf.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some((mut sink, _)) = closing {
@@ -668,6 +732,10 @@ impl Take {
                 let track =
                     m.tracks.network.get_or_insert_with(|| NetworkTrack { file: "network/flows.jsonl".into(), ..NetworkTrack::default() });
                 track.dropped = flows_dropped;
+            }
+            for track in log_tracks {
+                m.tracks.logs.retain(|l| l.source != track.source);
+                m.tracks.logs.push(track);
             }
             m.clock.snapshots = snapshots;
             if let Some(track) = perf {

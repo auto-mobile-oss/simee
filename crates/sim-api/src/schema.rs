@@ -125,7 +125,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // record_ring and record_save (#1049): the window in seconds, the ring's byte budget.
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
         "bytes" if method == "record_ring" => Int,
-        "logs" if method == "record_ring" => Bool,
+        "logs" if matches!(method, "record_ring" | "record_start") => Bool,
         // recording_events and recording_frame (#1050): a time is nanoseconds on the recording clock.
         "from_ns" | "to_ns" | "t_ns" => Int,
         "q" | "track" => Str,
