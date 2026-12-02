@@ -403,7 +403,7 @@ impl RecordingDecoder {
     }
 
     /// Decodes frames `from..=to` of `index` (`fresh`: `from` is a keyframe and nothing carries
-    /// on), handing `out` the pictures of `to` and of the [`SHOWN_BEFORE`] frames before it (not
+    /// on), handing `out` the pictures of `to` and of the `SHOWN_BEFORE` (8) frames before it (not
     /// before `from`), in order; the earlier ones are decoded and dropped. A codec that can't carry
     /// on from `from` (nothing decoded yet, or a failure since) starts at the keyframe of `to`'s
     /// GOP instead. Every unit is sent before the first picture is read, so the codec never waits.
