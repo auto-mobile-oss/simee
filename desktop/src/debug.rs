@@ -930,7 +930,9 @@ impl Debug {
         // of the same tag has already replaced.
         done.sort_by_key(|&(_, seq, ..)| seq);
         let mut status = None;
-        let changed = !done.is_empty();
+        let mut changed = !done.is_empty();
+        // Results that changed nothing on screen (a log read that found the same lines).
+        let (total, mut unchanged) = (done.len(), 0);
         for (tag, seq, device, app, result) in done {
             if tag == Tag::Tail {
                 self.tail_pending = self.tail_pending.saturating_sub(1);
@@ -1100,7 +1102,14 @@ impl Debug {
                 Tag::Containers => self.containers = parse(value),
                 Tag::Logs | Tag::Tail => {
                     let lines: Vec<String> = parse(value);
-                    self.logs = lines.into_iter().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+                    let skip = lines.len().saturating_sub(300);
+                    let lines: Vec<String> = lines.into_iter().skip(skip).collect();
+                    // The same lines again (a quiet device): no new rows and no redraw.
+                    if lines == self.logs {
+                        unchanged += 1;
+                    } else {
+                        self.logs = lines;
+                    }
                 }
                 Tag::NetState => self.net_state = value,
                 Tag::RecordStarted => {
@@ -1178,6 +1187,7 @@ impl Debug {
                 }
             }
         }
+        changed &= unchanged < total || status.is_some();
         (changed, status)
     }
 }
@@ -2574,6 +2584,26 @@ mod tests {
         d.aim(device, android);
         d.pane = pane;
         d
+    }
+
+    /// #1618: a log read that finds the same lines is no change: the window isn't redrawn for it.
+    #[test]
+    fn a_log_read_of_the_same_lines_changes_nothing() {
+        let mut d = logging("log-same", true, Some(PaneId::Logs));
+        d.due("log-same", 0.0);
+        let mut seen = false;
+        let start = std::time::Instant::now();
+        while !seen {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the read");
+            seen = d.drain().0;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(d.logs, ["log-same line"]);
+        d.due("log-same", 100.0);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (changed, _) = d.drain();
+        assert!(!changed, "the same lines redrew the window");
+        assert_eq!(d.logs, ["log-same line"]);
     }
 
     /// #656: two windows, each with its own Debug and API lanes, read the guest log of the device
