@@ -131,6 +131,67 @@ fn options_need_a_rule_default_to_a_dry_run_and_check_types() {
 }
 
 #[test]
+fn reclaim_refuses_a_key_it_doesnt_know() {
+    // A misspelled rule key ignored would widen the rule: `kind` dropped selects every kind.
+    let e = reclaim_options(&json!({"unused_days": 14, "kind": ["device"]})).expect_err("unknown key");
+    assert!(e.contains("`kind`") && e.contains("`kinds`"), "{e}");
+    let e = reclaim_options(&json!({"broken": true, "orphan": true})).expect_err("unknown key");
+    assert!(e.contains("`orphan`"), "{e}");
+    assert!(reclaim_options(&json!({"broken": true, "kind": null})).is_err(), "a null unknown key is still unknown");
+    assert!(reclaim_options(&json!(["broken"])).is_err(), "parameters are an object");
+    // Every key the method documents is known, nulls included (the CLI sends them).
+    let all = json!({"items": null, "unused_days": 3, "orphaned": null, "broken": true, "created_by": null, "kinds": null,
+        "platform": null, "dry_run": true, "plan_token": null, "confirm": false});
+    assert!(reclaim_options(&all).is_ok());
+}
+
+/// Items for which every suggestion selects something, and each would select more without its
+/// `kinds`: old images and runtimes, a recording, a device whose image is gone.
+fn suggested_world() -> Vec<Item> {
+    let mut gone = item("avd", "gone-image", 900);
+    gone.depends_on_installed = Some(false);
+    let mut world = world();
+    world.push(gone);
+    world
+}
+
+#[test]
+fn every_suggestion_fed_back_to_reclaim_selects_exactly_what_it_named() {
+    let items = suggested_world();
+    let suggestions = model::suggestions(&items, NOW);
+    assert_eq!(suggestions.len(), 4, "{suggestions:?}");
+    for s in &suggestions {
+        // Through JSON, as the `storage` answer carries it to the CLI and to an MCP client.
+        let rule = serde_json::to_value(s).expect("json")["rule"].clone();
+        let plan = reclaim(&items, &[], &opts(rule.clone()), NOW, &mut Fake::default());
+        let selected: Vec<&str> = plan["selected"].as_array().expect("selected").iter().filter_map(|i| i["id"].as_str()).collect();
+        assert_eq!(
+            (plan["count"].as_u64(), plan["reclaimable_bytes"].as_u64()),
+            (Some(s.count as u64), Some(s.bytes)),
+            "{s:?}: {selected:?}"
+        );
+        assert_eq!(plan["rule"], rule, "the plan names the rule it was given");
+        assert!(s.title.starts_with(&format!("Remove {} ", s.count)), "{s:?}");
+    }
+    // Each selects only its kinds: without them the old images, runtime and recording would be
+    // "unused", and gone-image "orphaned" beside the images.
+    let picks = |title: &str| {
+        let s = suggestions.iter().find(|s| s.title.contains(title)).expect(title);
+        let mut ids: Vec<String> = model::select(&items, &opts(serde_json::to_value(&s.rule).expect("json")).rule, NOW)
+            .selected
+            .iter()
+            .map(|&i| items[i].id.clone())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(picks("not used in 2 weeks"), ["UDID-1", "gone-image", "lane-1", "pixel"]);
+    assert_eq!(picks("no device uses"), ["iOS-26", "img35", "pinned"]);
+    assert_eq!(picks("is gone"), ["gone-image"]);
+    assert_eq!(picks("broken"), ["stub.avd"]);
+}
+
+#[test]
 fn a_dry_run_lists_what_goes_and_what_is_kept_and_deletes_nothing() {
     let items = world();
     let mut host = Fake::default();

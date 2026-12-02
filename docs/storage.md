@@ -67,6 +67,12 @@ the fresh plan doesn't match deletes nothing and asks nothing. A rule's run carr
 the rule selects changed since the plan (a device was booted, another was created), nothing is
 deleted and the new plan is shown instead.
 
+A `reclaim` call with a parameter it doesn't take (`kind` for `kinds`, `orphan` for `orphaned`)
+is refused and selects nothing: an ignored key would silently drop the narrowing it meant. Each of
+`storage`'s suggestions carries its `rule` in exactly `reclaim`'s keys, and the command `simee
+storage` prints for it is that rule as flags, so running a suggestion selects the items and bytes
+its title names.
+
 `--orphaned` selects a device only when its image or runtime is known to be missing: an AVD says
 whether its image is installed the way it boots (an absolute `image.sysdir` outside the scanned SDK
 counts), and one that can't say (no SDK found, a config that can't be read, an image path on a

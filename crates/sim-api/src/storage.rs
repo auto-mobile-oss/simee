@@ -73,7 +73,34 @@ fn kinds(p: &Value) -> Result<Vec<Kind>, String> {
         .collect()
 }
 
+/// `reclaim`'s parameters besides the rule's ([`Rule::KEYS`]).
+const RUN_KEYS: [&str; 3] = ["dry_run", "plan_token", "confirm"];
+
+/// Refuses a parameter `reclaim` doesn't take: one ignored would drop a rule's narrowing (`kind`
+/// for `kinds` selects every kind), and a reclaim deletes what it selects.
+fn known_keys(p: &Value) -> Result<(), String> {
+    let Some(fields) = p.as_object() else {
+        return Err("`reclaim`'s parameters are an object: a rule (`items`, `unused_days`, `orphaned`, ...) and `dry_run`".into());
+    };
+    let known = |k: &str| Rule::KEYS.contains(&k) || RUN_KEYS.contains(&k);
+    let unknown: Vec<&str> = fields.keys().map(String::as_str).filter(|k| !known(k)).collect();
+    let Some(first) = unknown.first() else { return Ok(()) };
+    let hint = Rule::KEYS
+        .iter()
+        .chain(&RUN_KEYS)
+        .filter(|_| !first.is_empty())
+        .find(|k| k.trim_end_matches('s') == first.trim_end_matches('s') || k.starts_with(first) || first.starts_with(*k))
+        .map_or(String::new(), |k| format!(" (did you mean `{k}`?)"));
+    let names = unknown.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+    Err(format!(
+        "unknown parameter {names}{hint}: `reclaim` takes {} and {}; nothing was selected",
+        Rule::KEYS.join(", "),
+        RUN_KEYS.join(", ")
+    ))
+}
+
 pub(crate) fn reclaim_options(p: &Value) -> Result<Options, String> {
+    known_keys(p)?;
     if p.get("items").is_some_and(|v| !v.is_null() && !v.is_array()) {
         return Err("`items` is a list of ids or paths".into());
     }
@@ -539,18 +566,6 @@ impl Host for Live<'_> {
     }
 }
 
-fn rule_json(rule: &Rule) -> Value {
-    json!({
-        "items": (!rule.items.is_empty()).then_some(&rule.items),
-        "unused_days": rule.unused_days,
-        "orphaned": rule.orphaned.then_some(true),
-        "broken": rule.broken.then_some(true),
-        "created_by": rule.created_by,
-        "kinds": (!rule.kinds.is_empty()).then(|| rule.kinds.iter().map(|k| k.name()).collect::<Vec<_>>()),
-        "platform": rule.platform.map(Platform::as_str),
-    })
-}
-
 /// A reclaim over `items`: the plan, or with `dry_run: false`, `confirm` and the plan's token its run.
 pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u64, host: &mut dyn Host) -> Value {
     let Selection { selected, kept } = model::select(items, &o.rule, now_unix);
@@ -559,7 +574,7 @@ pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u
     let reclaimable: u64 = chosen.iter().map(|i| i.bytes.unwrap_or(0)).sum();
     let mut plan = json!({
         "dry_run": o.dry_run,
-        "rule": rule_json(&o.rule),
+        "rule": o.rule,
         "plan_token": token,
         "selected": chosen.iter().map(|i| {
             let mut v = serde_json::to_value(i).unwrap_or(Value::Null);
