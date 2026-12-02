@@ -404,6 +404,15 @@ EMU_QEMU=/path/to/qemu-system-x86_64 emu -avd phone   # QEMU 11.1 or newer; with
 emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM or fail)
 ```
 
+A QEMU with simee's patches (the PCID soft TLB and the lazily flushed jump cache, what each does
+and how it measured: [research/tcg-jump-cache.md](research/tcg-jump-cache.md)) comes from one
+script: it downloads the pinned release (SHA-256 checked), applies `scripts/qemu/patches/*.patch`
+and builds `qemu-system-x86_64` for software mode, under `~/.cache/simee/qemu`:
+
+```bash
+export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --no-patches for the stock release
+```
+
 - **KVM when the host has it.** emu probes KVM the way QEMU will use it: `/dev/kvm` opens with
   what QEMU needs (`emu_kvm::open`, whose error says how to fix a missing or denied device), it
   creates a VM (which fails with EBUSY on kernels before 6.12 while VirtualBox or VMware holds
