@@ -17,7 +17,9 @@ SIMEE_VIEW=3d cargo run -- --snap shot.png --scene foldable-half   # a scene in 
 the Dock and Finder show the mark. It also builds the iOS camera shim (`shims/ios-camera/build.sh`,
 which needs Xcode's iOS simulator SDK) into `Contents/MacOS/ios-camera/`, beside the executable,
 where the Camera pane finds it as the CLI does (`SIMEE_CAMERA_SHIM` still overrides), and signs the
-bundle ad hoc with it inside; a shim that doesn't build fails the bundle. The mark in the window ([brand.md](design/brand.md)) is the
+bundle ad hoc with it inside; a shim that doesn't build fails the bundle. It builds in its own
+target directory (`desktop/target/app`, the bundle at `desktop/target/app/release/simee.app`), so
+a `--features tooling` build in `desktop/target/release` survives it. The mark in the window ([brand.md](design/brand.md)) is the
 activity indicator: it turns beside a running job and on the empty stage while a device boots, and
 each device in the list shows its state with it.
 
@@ -413,6 +415,18 @@ Rune's headless flags (`--snap`, `--tree`, `--script`, `--video`) are always in 
 release build has them only with the `tooling` feature. The shipped release build leaves it off:
 it adds 1,338,496 B to the stripped binary (32,950,904 → 34,289,400 B, Linux x86_64, 2026-11-26)
 and no measurable startup time.
+
+**Headless runs keep their own state (#1566).** A headless run (`--snap`, `--tree`, `--script`,
+`--video`, `--list-scenes`) reads and writes a new private folder (`simee-state-desktop-headless-*`
+under the temp directory, 0700) instead of simee's state directory, unless `SIMEE_STATE_DIR`
+names one: the host's saved finishes and environments don't change a render, and a scripted
+click in the Look menu doesn't change them. It names the folder on stderr
+(`simee-desktop: state: <path>`). The folder goes when the run ends; one a run left behind (Rune
+can end the process before `main` returns) is removed by the next run that makes one, once its
+process is gone. The desktop's tests never resolve the user's state directory either: each test
+process gives sim-api a private folder (`desktop/src/state_dir.rs`, #1565). Only a headless run
+or a test is ever made private; a desktop binary built by `cargo test` still uses the user's
+state directory when launched as a window.
 
 **Scripting shortcuts headless (#1547).** A `--script` or `--window-script` key step names the key
 and holds modifiers with booleans: `{"type": "key", "name": "d", "cmd": true}` is ⌘D, and

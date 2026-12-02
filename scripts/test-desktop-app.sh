@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for scripts/desktop-app.sh with stub cargo, codesign and shim build (any host): the bundle
 # carries the iOS camera shim beside its executable, where sim-api's find_shim looks, is signed
-# after the shim is in, and a shim that doesn't build fails the bundle with a clear message.
+# after the shim is in, a shim that doesn't build fails the bundle with a clear message, and the
+# bundle's build has its own target directory, leaving desktop/target/release's binary alone.
 #
 #   scripts/test-desktop-app.sh
 set -uo pipefail
@@ -33,10 +34,17 @@ echo shim >"$1/libsimee-camera.dylib"
 echo hooks >"$1/libsimee-camera-hooks.dylib"
 echo "$1"
 STUB
+# cargo writes where --target-dir says (target/ without one), as the real one does.
 cat >"$work/bin/cargo" <<STUB
 #!/usr/bin/env bash
-mkdir -p "$fake/desktop/target/release"
-echo exe >"$fake/desktop/target/release/simee-desktop"
+echo "\$*" >>"$work/cargo.log"
+dir=$fake/desktop/target
+while [ \$# -gt 0 ]; do
+  [ "\$1" = --target-dir ] && dir=\$2
+  shift
+done
+mkdir -p "\$dir/release"
+echo app-exe >"\$dir/release/simee-desktop"
 STUB
 # codesign records what it signed and whether the shim was in the bundle by then.
 cat >"$work/bin/codesign" <<STUB
@@ -47,11 +55,16 @@ echo "\$*" >>"$work/codesign.log"
 STUB
 chmod +x "$fake/shims/ios-camera/build.sh" "$work/bin/cargo" "$work/bin/codesign"
 
-app=$fake/desktop/target/release/simee.app
+# A `--features tooling` build already in desktop/target/release.
+mkdir -p "$fake/desktop/target/release"
+echo tooling-exe >"$fake/desktop/target/release/simee-desktop"
+app=$fake/desktop/target/app/release/simee.app
 out=$(PATH="$work/bin:$PATH" bash "$fake/scripts/desktop-app.sh" 2>"$work/err")
 status=$?
 check "builds and prints the bundle" "$(is [ "$status:$out" = "0:$app" ])"
-check "the executable is in Contents/MacOS" "$(is [ -f "$app/Contents/MacOS/simee-desktop" ])"
+check "the executable is in Contents/MacOS" "$(is [ "$(cat "$app/Contents/MacOS/simee-desktop" 2>/dev/null)" = app-exe ])"
+check "it is built in its own target directory" "$(is grep -q -- "--target-dir $fake/desktop/target/app" "$work/cargo.log")"
+check "the tooling build in target/release survives" "$(is [ "$(cat "$fake/desktop/target/release/simee-desktop")" = tooling-exe ])"
 # sim-api's find_shim looks in ios-camera/ beside the executable: Contents/MacOS/ios-camera.
 check "the shim is beside the executable" "$(is [ "$(cat "$app/Contents/MacOS/ios-camera/libsimee-camera.dylib" 2>/dev/null)" = shim ])"
 check "its hooks are beside it" "$(is [ "$(cat "$app/Contents/MacOS/ios-camera/libsimee-camera-hooks.dylib" 2>/dev/null)" = hooks ])"
