@@ -1281,6 +1281,13 @@ change, the stage follows the curve of the pane that was asked for; a toggle pre
 mid-slide turns the pane back from where it is. Under Reduce Motion a pane lands at once, with no
 slide and no fade; dragging a pane's edge follows the pointer.
 
+A sheet (New device, a tool's or a device action's confirmation, the palette, the admission
+sheet, the Settings window's drawn pages, a pop-out's confirmation) covers the whole window, the
+inspector included, and its scrim dims everything beneath it by the scrim's alpha (0.45; 0.35 for
+the palette). In a dark snapshot the dimmed panes' white text still reads as light grey, so judge
+a sheet against the `demo` scene's pixels, not by eye (#1541). `view::sheet_pixels` checks every
+sheet on Rune's CPU painter, and `tests/sheet_snaps.rs` checks them through `--snap` on the GPU.
+
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as
 they are; with no device on screen the panel stays and says so. A pop-out window has no panes of
