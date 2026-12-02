@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use sim_core::environment::{Coating, OFF, PRESETS, Quality, Settings, Weather};
+use sim_core::environment::{Coating, Hold, OFF, PRESETS, Quality, Settings, Weather};
 
 use crate::methods::Session;
 use crate::params::str_param;
@@ -47,10 +47,13 @@ fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, Strin
     let (time_of_day, intensity, brightness) = (number(p, "time_of_day")?, number(p, "intensity")?, number(p, "brightness")?);
     let heading = number(p, "heading")?;
     let (cloud_cover, tilt, roll) = (number(p, "cloud_cover")?, number(p, "tilt")?, number(p, "roll")?);
-    let polarized = match p.get("polarized") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_bool().ok_or("`polarized` is true or false")?),
+    let flag = |key: &str| match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or(format!("`{key}` is true or false")),
     };
+    let (polarized, paused) = (flag("polarized")?, flag("paused")?);
+    let (cadence, motion_time) = (number(p, "cadence")?, number(p, "motion_time")?);
+    let hold = str_param(p, "hold").map(Hold::parse).transpose()?;
     let weather = str_param(p, "weather").map(Weather::parse).transpose()?;
     let coating = str_param(p, "coating").map(Coating::parse).transpose()?;
     let quality = match str_param(p, "render_quality") {
@@ -66,6 +69,10 @@ fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, Strin
         || tilt.is_some()
         || roll.is_some()
         || polarized.is_some()
+        || cadence.is_some()
+        || hold.is_some()
+        || paused.is_some()
+        || motion_time.is_some()
         || weather.is_some()
         || coating.is_some()
         || quality.is_some();
@@ -89,6 +96,14 @@ fn asked(p: &Value, current: Option<Settings>) -> Result<Option<Settings>, Strin
     s.tilt = tilt.or(s.tilt);
     s.roll = roll.or(s.roll);
     s.polarized = polarized.or(s.polarized);
+    s.cadence = cadence.or(s.cadence);
+    s.hold = hold.or(s.hold);
+    // Resuming forgets the moment it was paused at; a moment given with it is where it pauses.
+    if paused == Some(false) {
+        s.motion_time = None;
+    }
+    s.paused = paused.or(s.paused);
+    s.motion_time = motion_time.or(s.motion_time);
     s.weather = weather.or(s.weather);
     s.coating = coating.or(s.coating);
     if let Some(q) = quality {
@@ -194,6 +209,13 @@ pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, Strin
             out["shade_contrast_ratio"] = json!(shade);
             out["sunfleck_contrast_ratio"] = json!(fleck);
         }
+        if let Some(g) = r.motion.gait {
+            out["gait"] = json!({"cadence": g.cadence, "hold": g.hold.as_str(), "step_hz": g.step_hz(), "stride_hz": g.stride_hz(),
+                "speed_m_s": g.speed()});
+        }
+        if let Some(t) = r.motion.frozen.filter(|_| r.motion.animates()) {
+            out["paused_at"] = json!(t);
+        }
     }
     Ok(out)
 }
@@ -253,6 +275,26 @@ mod tests {
         // With nothing set, the error names every environment.
         let err = run(&temp("none"), "B2", &json!({"time_of_day": 3.0})).expect_err("no name");
         assert!(err.contains("night_city") && err.contains("sunlight"), "{err}");
+    }
+
+    #[test]
+    fn jogging_takes_a_cadence_a_hold_and_pauses_at_a_moment() {
+        let st = temp("jogging");
+        let r = run(&st, "W1", &json!({"name": "jogging", "cadence": 180.0, "hold": "wrist"})).expect("set");
+        assert_eq!((r["gait"]["cadence"].clone(), r["gait"]["hold"].clone()), (json!(180.0), json!("wrist")));
+        assert!((r["gait"]["step_hz"].as_f64().expect("hz") - 3.0).abs() < 1e-6);
+        assert!(r["paused_at"].is_null() && r["summary"].as_str().expect("s").contains("watch on wrist"));
+        let paused = run(&st, "W1", &json!({"paused": true, "motion_time": 1.5})).expect("pause");
+        assert_eq!((paused["paused_at"].clone(), paused["settings"]["cadence"].clone()), (json!(1.5), json!(180.0)));
+        // Resuming forgets the moment.
+        let running = run(&st, "W1", &json!({"paused": false})).expect("resume");
+        assert!(running["paused_at"].is_null() && running["settings"]["motion_time"].is_null());
+        for bad in [json!({"cadence": 90.0}), json!({"hold": "pocket"}), json!({"paused": "yes"}), json!({"motion_time": -2.0})] {
+            assert!(run(&st, "W1", &bad).is_err(), "{bad}");
+        }
+        // A phone's run has no glance; daylight has no gait.
+        assert_eq!(run(&st, "P1", &json!({"name": "jogging"})).expect("phone")["gait"]["hold"], "hand");
+        assert!(run(&st, "P1", &json!({"name": "daylight"})).expect("day")["gait"].is_null());
     }
 
     #[test]

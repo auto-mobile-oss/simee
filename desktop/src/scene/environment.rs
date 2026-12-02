@@ -6,18 +6,20 @@
 //! the glass.
 //!
 //! The pose motion (a hand's sway) moves the light over the glass, never the drawn body, so taps
-//! (`pick`) and the dev overlays (Rune layers above the slot) stay exact through it. With no
-//! environment, nothing here runs and the glass is what it was.
+//! (`pick`) and the dev overlays (Rune layers above the slot) stay exact through it. A runner's
+//! bob and sway (`jogging`, #1383) move the world drawn behind the device instead, as the eye held
+//! on the screen sees it, and blur only that. With no environment, nothing here runs and the glass
+//! is what it was.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use rune::tok::{radius, type_};
 use rune::{Color, El, Tx, col, text};
 use sim_api::EnvironmentStore as Store;
-use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings, Weather};
+use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Hold, Quality, Resolved, Settings, Weather};
 
 use crate::State;
 
@@ -29,7 +31,8 @@ pub mod city;
 /// The canopy overhead (#1381): one vec4 (environment.wgsl reads `fr.env[14]`). The night city
 /// follows it at [`city::BASE`].
 pub const FOREST_AT: usize = 14;
-/// Jogging (#1383) holds its two vec4s reserved after the night city's block until it lands.
+/// Jogging (#1383): the trail's switch, shade, roll and distance, then the world's shift and streak
+/// (environment.wgsl's `JOG_AT`).
 pub const JOGGING_AT: usize = city::BASE + city::VEC4;
 pub const JOGGING_VEC4: usize = 2;
 /// The highway drive (#1382): on, night, the windshield's rain and the road's curvature, then the
@@ -40,6 +43,9 @@ pub const HIGHWAY_VEC4: usize = 2;
 /// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, the
 /// forest's canopy, the night city's block, jogging's reserved pair, then the highway's.
 pub const VEC4: usize = HIGHWAY_AT + HIGHWAY_VEC4;
+/// Meters run wrap at this in the uniform, so the trail's texture keeps its precision (a multiple
+/// of the shade's 7 m spacing).
+const RUN_WRAP: f32 = 3500.0;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -75,6 +81,11 @@ pub struct Live {
     pub started: Option<Instant>,
     /// A headless scene's moment of the motion, drawn instead of the running clock's.
     pinned_at: Option<f32>,
+    /// The window's reduced-motion setting as the view last read it (`Cx::is_reduced_motion`;
+    /// the view holds only `&State`, so it is an atomic it can set).
+    reduced: AtomicBool,
+    /// While reduced motion is on, the moment the motion stands still at, as a pause holds one.
+    still_at: Option<f32>,
 }
 
 impl Live {
@@ -384,18 +395,36 @@ fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
     if r.canopy.is_some() {
         return forest_text(r, seconds);
     }
-    // A drive's curves sweep the sun on and off the glass, so it reads out too (#1382).
-    (r.name == "sunlight" || r.drive.is_some()).then(|| {
-        let c = r.contrast_at_time(seconds);
-        let verdict = if c >= 4.5 {
+    let verdict = |c: f32| {
+        if c >= 4.5 {
             "readable"
         } else if c >= 3.0 {
             "large text only"
         } else {
             "washed out"
-        };
-        format!("contrast {c:.1}:1 · {verdict}")
-    })
+        }
+    };
+    match (r.name, r.motion.gait) {
+        // A drive's curves sweep the sun on and off the glass, so it reads out too (#1382).
+        (name, None) if name == "sunlight" || r.drive.is_some() => {
+            let c = r.contrast_at_time(seconds);
+            Some(format!("contrast {c:.1}:1 · {}", verdict(c)))
+        }
+        // A runner's line says what the moment is: in sun or shade, and for a watch whether it is
+        // raised for a glance, as well as the contrast the screen keeps then.
+        (_, Some(g)) => {
+            let t = r.motion.time(seconds);
+            let c = r.contrast_at_time(seconds);
+            let light = if r.sun_share(seconds) >= 0.5 { "sun" } else { "shade" };
+            let glance = match g.hold {
+                Hold::Wrist if g.glance(t) >= 0.5 => " · glancing",
+                Hold::Wrist => " · arm swinging",
+                Hold::Hand => "",
+            };
+            Some(format!("{light}{glance} · contrast {c:.1}:1 · {}", verdict(c)))
+        }
+        _ => None,
+    }
 }
 
 /// The HUD's words: the frame time, its tail, the rate and the quality, then the CPU time; and
@@ -427,7 +456,9 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         let stamp = device.as_deref().zip(store.as_ref()).and_then(|(d, st)| st.modified(d));
         if device != s.envfx.device || stamp != s.envfx.stamp {
             let settings = device.as_deref().zip(store.as_ref()).and_then(|(d, st)| st.read(d).ok().flatten());
-            let resolved = settings.and_then(|v| v.resolve().ok().flatten());
+            // A runner's hold follows the device when the settings don't name one: a watch on the wrist.
+            let form = crate::scene::body_for(s).map_or(sim_core::form_factor::FormFactor::Phone, |b| b.form_factor);
+            let resolved = settings.and_then(|v| v.resolve_as(form).ok().flatten());
             // Looking at another device, or a file that holds the same thing, changes nothing drawn.
             changed = resolved != s.envfx.resolved;
             // A new environment, one on or off, or another device starts the governor over.
@@ -436,23 +467,36 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                 s.envfx.hud_at = f64::NEG_INFINITY;
             }
             if changed {
-                s.envfx.started = resolved.is_some().then(Instant::now);
+                s.envfx.started = resolved.as_ref().map(|r| resumed_from(s.envfx.resolved.as_ref(), r));
+                s.envfx.still_at = s.envfx.still_at.map(|_| clock(s));
             }
             s.envfx.readout = resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
             s.envfx.resolved = resolved;
             (s.envfx.device, s.envfx.stamp) = (device, stamp);
         }
     }
+    hold_for_reduced_motion(s);
     changed |= sample(s, t);
     if showing(s) {
         // The sway moves the light over the glass, not the UI: a timer frame redraws the scene
         // (the compositor always draws) and the tree is not rebuilt, so `changed` stays as it was.
-        if s.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves()) {
+        if running(s) {
             tx.wake_after(Duration::ZERO);
         }
         tx.wake_after(Duration::from_secs_f64(HUD_EVERY));
     }
     changed
+}
+
+/// When the motion of `new` began: now, or for a paused motion that runs again, as long ago as
+/// the moment it was paused at, so it carries on from there rather than starting over.
+fn resumed_from(old: Option<&Resolved>, new: &Resolved) -> Instant {
+    let now = Instant::now();
+    let paused = old.and_then(|o| o.motion.frozen.filter(|_| o.name == new.name));
+    match paused {
+        Some(t) if new.motion.moves() => now.checked_sub(Duration::from_secs_f32(t)).unwrap_or(now),
+        _ => now,
+    }
 }
 
 fn showing(s: &State) -> bool {
@@ -470,14 +514,14 @@ fn sample(s: &mut State, t: f64) -> bool {
                 Some((text, ok)) => (Some(text), ok),
                 None => (None, true),
             };
-            let seconds = s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32());
+            let seconds = elapsed(s);
             changed |= text != s.envfx.hud || ok != s.envfx.hud_ok;
             s.envfx.hud = text;
             s.envfx.hud_ok = ok;
             // A held pose never changes the readout: it is built when the settings change (in
             // `poll`) and kept across the view being off, and only a moving pose rebuilds it, so
             // the steady case allocates nothing here.
-            if s.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves()) {
+            if running(s) {
                 let readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, seconds));
                 changed |= readout != s.envfx.readout;
                 s.envfx.readout = readout;
@@ -497,11 +541,54 @@ pub struct Draw {
     pub stage: [f32; 3],
 }
 
+impl Draw {
+    /// Whether the environment draws its surroundings behind the device (a runner's trail), in
+    /// place of the stage's color and the floor: a device carried in the hand stands on nothing.
+    pub fn backdrop(&self) -> bool {
+        self.uniform[JOGGING_AT * 4] > 0.5
+    }
+}
+
+/// Seconds the pose motion has run, as the state's clock says: a headless scene's pinned moment, or
+/// under reduced motion the moment it stands still at.
+pub fn elapsed(s: &State) -> f32 {
+    s.envfx.pinned_at.or(s.envfx.still_at).unwrap_or_else(|| clock(s))
+}
+
+/// Seconds since the motion started, whatever holds it.
+fn clock(s: &State) -> f32 {
+    s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32())
+}
+
+/// The view tells the environment whether the window asks for reduced motion.
+pub fn note_reduced_motion(s: &State, on: bool) {
+    s.envfx.reduced.store(on, Ordering::Relaxed);
+    s.split.envs.note_reduced_motion(on);
+}
+
+/// Reduced motion holds every environment's motion (a hand's sway, a walk, a run) still where it
+/// is, as a pause does, and lets it carry on from there when it is turned off.
+fn hold_for_reduced_motion(s: &mut State) {
+    match (s.envfx.reduced.load(Ordering::Relaxed), s.envfx.still_at) {
+        (true, None) => s.envfx.still_at = Some(clock(s)),
+        (false, Some(t)) => {
+            let now = Instant::now();
+            s.envfx.started = Some(now.checked_sub(Duration::from_secs_f32(t)).unwrap_or(now));
+            s.envfx.still_at = None;
+        }
+        _ => {}
+    }
+}
+
+/// Whether the motion is running: it moves, and neither a pause nor reduced motion holds it.
+fn running(s: &State) -> bool {
+    s.envfx.still_at.is_none() && s.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves())
+}
+
 /// The environment the state draws now (`seconds` of pose motion into it).
 pub fn draw_of(s: &State) -> Option<Draw> {
     let r = s.envfx.resolved.as_ref()?;
-    let t = s.envfx.pinned_at.unwrap_or_else(|| s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32()));
-    Some(pack(r, quality(r), t))
+    Some(pack(r, quality(r), elapsed(s)))
 }
 
 /// The uniform for `r` at `seconds`, drawn at `quality` (see environment.wgsl for the layout).
@@ -509,9 +596,12 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     let mut u = [0.0f32; VEC4 * 4];
     let mut put = |i: usize, v: [f32; 4]| u[i * 4..i * 4 + 4].copy_from_slice(&v);
     let rgb = |c: [f32; 3], w: f32| [c[0], c[1], c[2], w];
-    put(0, [1.0, 0.0, quality.code(), seconds]);
+    // A paused motion's time stands still too: the drops on the glass and a car's road hold where
+    // they are.
+    let t = r.motion.time(seconds);
+    put(0, [1.0, 0.0, quality.code(), t]);
     // A car's turns carry the sun round the sky (#1382); elsewhere it stays put.
-    let sun = r.sun_dir_at(seconds);
+    let sun = r.sun_dir_at(t);
     put(1, [sun[0], sun[1], sun[2], r.sun_lux]);
     put(2, rgb(r.sun_color, r.rain));
     put(3, rgb(r.zenith, r.f0));
@@ -531,8 +621,15 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
     put(FOREST_AT, forest_canopy(r));
     if let Some(d) = &r.drive {
-        put(HIGHWAY_AT, [1.0, r.night(), d.rain, d.curvature_at(seconds)]);
-        put(HIGHWAY_AT + 1, [d.heading_at(seconds).to_radians(), d.speed, d.speed * seconds, 0.0]);
+        put(HIGHWAY_AT, [1.0, r.night(), d.rain, d.curvature_at(t)]);
+        put(HIGHWAY_AT + 1, [d.heading_at(t).to_radians(), d.speed, d.speed * t, 0.0]);
+    }
+    if let Some(g) = r.motion.gait {
+        // A paused moment keeps its streak: the snapshot shows how the trail smears at that phase,
+        // and the screen, never blurred, is what there is to inspect.
+        let (shift, blur) = (g.world_shift(t), g.blur(t));
+        put(JOGGING_AT, [1.0, r.sun_share(seconds), -g.wobble(t).to_radians(), g.distance(t).rem_euclid(RUN_WRAP)]);
+        put(JOGGING_AT + 1, [shift[0], shift[1], blur[0], blur[1]]);
     }
     city::pack(r, &mut u);
     Draw { uniform: u, stage: stage(r) }
@@ -762,6 +859,51 @@ fn highway(hours: f32, weather: Weather) -> Settings {
     }
 }
 
+/// Jogging on the trail with a phone in the hand, paused mid-run in the sun (the trail's streak
+/// at that phase behind a sharp screen).
+pub fn jogging_scene(s: &mut State) {
+    scene_with(s, jogging(Hold::Hand, 5.0, Quality::High));
+}
+
+/// The same run a few seconds earlier, under the trees: the glass in shade.
+pub fn jogging_shade_scene(s: &mut State) {
+    scene_with(s, jogging(Hold::Hand, 1.5, Quality::High));
+}
+
+/// The same run at quality low, for the cost's comparison: one sharp sample of the trail.
+pub fn jogging_low_scene(s: &mut State) {
+    scene_with(s, jogging(Hold::Hand, 5.0, Quality::Low));
+}
+
+/// An Apple Watch raised for a glance, in the sun.
+pub fn jogging_watch_scene(s: &mut State) {
+    scene_on(s, crate::apple_watch_scene, jogging(Hold::Wrist, 9.0, Quality::High));
+}
+
+/// The watch between glances: the arm swinging, the wrist turned away and the trail smeared.
+pub fn jogging_watch_swing_scene(s: &mut State) {
+    scene_on(s, crate::apple_watch_scene, jogging(Hold::Wrist, 6.0, Quality::High));
+}
+
+/// The run going, at the quality the governor holds: what the frame-time numbers are measured on
+/// (`--frames`).
+pub fn jogging_moving_scene(s: &mut State) {
+    scene_with(s, Settings { name: "jogging".into(), hold: Some(Hold::Hand), ..Settings::default() });
+    s.envfx.started = Some(Instant::now());
+}
+
+/// `jogging` paused `at` seconds into the run.
+fn jogging(hold: Hold, at: f32, quality: Quality) -> Settings {
+    Settings {
+        name: "jogging".into(),
+        hold: Some(hold),
+        paused: Some(true),
+        motion_time: Some(at),
+        quality: Some(quality),
+        ..Settings::default()
+    }
+}
+
 /// The seconds of motion a highway scene is pinned at: an oncoming car near, the wipers mid-sweep,
 /// the road starting a bend.
 const DRIVE_AT: f32 = 5.6;
@@ -867,7 +1009,11 @@ fn bench_devices(text: &str) -> Result<usize, String> {
 }
 
 fn scene_with(s: &mut State, settings: Settings) {
-    crate::demo(s);
+    scene_on(s, crate::demo, settings);
+}
+
+fn scene_on(s: &mut State, select: fn(&mut State), settings: Settings) {
+    select(s);
     s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
     s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
     s.envfx.fix(&settings);
@@ -887,7 +1033,6 @@ mod tests {
 
     /// Each environment's own block of the frame uniform, in vec4s; the glass's slots are below
     /// [`FOREST_AT`]. A new environment that packs its own slots adds its row here.
-    /// Jogging (#1383) holds its block reserved until it lands: no preset packs it.
     const BLOCKS: &[(&str, std::ops::Range<usize>)] = &[
         ("forest", FOREST_AT..FOREST_AT + 1),
         ("night_city", city::BASE..city::BASE + city::VEC4),
@@ -914,6 +1059,7 @@ mod tests {
             for hours in [3.0, 16.5, 22.0] {
                 let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
                 let d = pack(&r, Quality::High, 3.0);
+                assert_eq!(d.backdrop(), p.name == "jogging", "{}: only a runner draws the trail", p.name);
                 if let (Some(b), 22.0) = (&own, hours) {
                     assert!(d.uniform[b.start * 4..b.end * 4].iter().any(|v| *v != 0.0), "{} packs its block {b:?}", p.name);
                 }
@@ -930,6 +1076,7 @@ mod tests {
         assert!(wgsl.contains(&format!("const CITY_AT: u32 = {}u;", city::BASE)), "environment_city.wgsl reads the city at its BASE");
         assert!(wgsl.contains(&format!("fr.env[{HIGHWAY_AT}].x > 0.5")), "environment.wgsl reads the highway at HIGHWAY_AT");
         assert!(wgsl.contains(&format!("env: array<vec4f, {VEC4}>,")), "scene.wgsl's env array is VEC4 long");
+        assert!(wgsl.contains(&format!("const JOG_AT: u32 = {JOGGING_AT}u;")), "environment.wgsl reads the run at JOGGING_AT");
     }
 
     /// #1384: the bench takes the saved settings' JSON or `off`, and refuses what it can't measure
@@ -1297,6 +1444,120 @@ mod tests {
         s.view3d.on = true;
         let _ = sample(&mut s, 14.0);
         assert!(has(&s));
+    }
+
+    #[test]
+    fn a_runner_draws_the_trail_moved_against_the_device_and_shades_the_glass() {
+        let r = resolved(jogging(Hold::Hand, 5.0, Quality::High));
+        let d = pack(&r, Quality::High, 0.0);
+        assert!(d.backdrop(), "a runner draws the trail behind the device");
+        let g = r.motion.gait.expect("a gait");
+        let u = &d.uniform[JOGGING_AT * 4..JOGGING_AT * 4 + 8];
+        assert_eq!(u[0], 1.0);
+        assert_eq!(u[1], r.sun_share(0.0), "the sun the glass gets: the device's");
+        assert!((u[3] - g.distance(5.0)).abs() < 1e-3, "the paused moment's distance, {}", u[3]);
+        assert_eq!([u[4], u[5]], g.world_shift(5.0), "the world against the device");
+        assert_eq!([u[6], u[7]], g.blur(5.0), "and its streak at that phase");
+        // Paused, every frame is the same picture; running, the world moves.
+        assert_eq!(pack(&r, Quality::High, 3.0), d);
+        let running = resolved(Settings { name: "jogging".into(), ..Settings::default() });
+        assert_ne!(
+            pack(&running, Quality::High, 0.1).uniform[JOGGING_AT * 4..JOGGING_AT * 4 + 8],
+            pack(&running, Quality::High, 0.2).uniform[JOGGING_AT * 4..JOGGING_AT * 4 + 8]
+        );
+        // The distance wraps, so the trail's texture keeps its precision over a long run.
+        assert!(pack(&running, Quality::High, 2.0 * 3600.0).uniform[JOGGING_AT * 4 + 3] < RUN_WRAP);
+        // Nothing else draws a backdrop.
+        let day = resolved(Settings { name: "daylight".into(), ..Settings::default() });
+        assert!(!pack(&day, Quality::High, 1.0).backdrop());
+        assert_eq!(pack(&day, Quality::High, 1.0).uniform[JOGGING_AT * 4..JOGGING_AT * 4 + 8], [0.0; 8]);
+    }
+
+    #[test]
+    fn the_jogging_scenes_hold_the_moments_they_name() {
+        let line = |settings: Settings| contrast_text(&resolved(settings), 0.0).expect("a runner's line");
+        assert!(line(jogging(Hold::Hand, 5.0, Quality::High)).starts_with("sun · contrast"));
+        assert!(line(jogging(Hold::Hand, 1.5, Quality::High)).starts_with("shade · contrast"));
+        assert!(line(jogging(Hold::Wrist, 9.0, Quality::High)).starts_with("sun · glancing"));
+        assert!(line(jogging(Hold::Wrist, 6.0, Quality::High)).starts_with("sun · arm swinging"));
+        // A swinging arm streaks the trail more than a raised watch does.
+        let streak = |at: f32| {
+            let d = pack(&resolved(jogging(Hold::Wrist, at, Quality::High)), Quality::High, 0.0);
+            d.uniform[JOGGING_AT * 4 + 6].hypot(d.uniform[JOGGING_AT * 4 + 7])
+        };
+        assert!(streak(6.0) > streak(9.0), "{} vs {}", streak(6.0), streak(9.0));
+    }
+
+    /// #1466: the run moves the trail, not the UI: two seconds of it rebuild the tree only as often
+    /// as the HUD's words change (once a second), however many frames it draws.
+    #[test]
+    fn a_run_does_not_ask_for_a_rebuild_every_poll() {
+        let _turn = serial();
+        reset_meter();
+        let mut s = crate::init();
+        s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+        s.envfx.fix(&Settings { name: "jogging".into(), ..Settings::default() });
+        s.envfx.started = Some(Instant::now());
+        assert!(s.envfx.resolved().is_some_and(|r| r.motion.moves()), "the run moves");
+        let mut tx = Tx::default();
+        let _ = poll(&mut s, 10.0, &mut tx);
+        let mut rebuilds = 0;
+        for i in 1..=120 {
+            rebuilds += usize::from(poll(&mut s, 10.0 + f64::from(i) / 60.0, &mut tx));
+        }
+        assert!(rebuilds <= 2, "two seconds of running, {rebuilds} rebuilds");
+    }
+
+    /// Reduced motion holds the run, the forest's walk and the hand's sway still, asks for no
+    /// frames, and lets the motion carry on from where it stood when it is turned off.
+    #[test]
+    fn reduced_motion_holds_every_motion_still() {
+        let _turn = serial();
+        for name in ["jogging", "forest", "daylight"] {
+            let mut s = crate::init();
+            s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+            s.envfx.fix(&Settings { name: name.into(), quality: Some(Quality::High), ..Settings::default() });
+            s.envfx.started = Instant::now().checked_sub(Duration::from_secs(2));
+            let mut tx = Tx::default();
+            note_reduced_motion(&s, true);
+            let _ = poll(&mut s, 10.0, &mut tx);
+            assert!(!running(&s), "{name}: held");
+            let first = draw_of(&s).expect("drawn");
+            std::thread::sleep(Duration::from_millis(40));
+            let _ = poll(&mut s, 10.05, &mut tx);
+            assert_eq!(draw_of(&s).expect("drawn"), first, "{name}: the same picture while held");
+            let held = elapsed(&s);
+            assert!((held - 2.0).abs() < 0.5, "{name}: held where it was, {held}");
+            note_reduced_motion(&s, false);
+            let _ = poll(&mut s, 10.1, &mut tx);
+            assert!(running(&s), "{name}: runs again");
+            assert!((elapsed(&s) - held).abs() < 0.1, "{name}: from where it stood");
+        }
+    }
+
+    /// The view passes the window's reduced-motion setting on.
+    #[test]
+    fn the_view_reads_reduced_motion() {
+        let mut s = crate::init();
+        jogging_moving_scene(&mut s);
+        let mut rt = rune::Runtime::new(s, crate::view::view, (1340.0, 870.0), rune::Env::new(true, 2.0));
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.envfx.reduced.load(Ordering::Relaxed));
+        rt.set_system_reduced_motion(true);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.envfx.reduced.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_paused_run_carries_on_from_its_moment() {
+        let paused = resolved(jogging(Hold::Hand, 4.0, Quality::High));
+        let running =
+            resolved(Settings { name: "jogging".into(), hold: Some(Hold::Hand), quality: Some(Quality::High), ..Settings::default() });
+        let began = resumed_from(Some(&paused), &running);
+        assert!((began.elapsed().as_secs_f32() - 4.0).abs() < 0.5, "{:?}", began.elapsed());
+        assert!(resumed_from(None, &running).elapsed() < Duration::from_millis(500), "a fresh run starts now");
+        let day = resolved(Settings { name: "daylight".into(), ..Settings::default() });
+        assert!(resumed_from(Some(&paused), &day).elapsed() < Duration::from_millis(500), "another place starts over");
     }
 
     /// One frame of a metered run: its CPU time elapses, the samples whose readback arrives now
