@@ -78,6 +78,28 @@ beside the stage holds only the open tab's devices.
   many runtimes needs an overflow menu.
 - A device is in two tabs when booted (Booted and its runtime).
 
+### (c) as shipped (#1352)
+
+Tabs became a supported layout beside the rail (`desktop/src/tabs.rs`; the grouping, order,
+filter and overflow are `sim_core::device_groups`). What changed from the prototype above:
+
+- The user's own groups come first, saved in the settings; a device is dragged onto a group's tab
+  to join it. Runtime tabs hold the devices in no group.
+- Booted is a filter at the strip's end, not a tab: a booted device is listed once, in its group.
+- Tabs that don't fit go into a More menu, the open tab always kept in the strip (the priority+
+  pattern: the Chrome modern-web-guidance tabs guide and Salesforce's Lightning tabs keep the
+  selected tab out of the overflow and hide the tabs before it instead).
+- Tooling is a page from the list's bottom group, as #1348 places it, not an inspector tab.
+- The View menu's Tabs Layout (⌘⌥T) and a switch in the window choose the layout; the settings
+  keep it, and `SIMEE_LAYOUT` overrides it for a run.
+
+| 30 devices, two groups | 100 devices, the open group kept past More | More open | Light |
+|---|---|---|---|
+| ![](desktop-layouts/tabs-groups-30.png) | ![](desktop-layouts/tabs-groups-overflow.png) | ![](desktop-layouts/tabs-groups-more.png) | ![](desktop-layouts/tabs-groups-light.png) |
+
+Scenes: `tabs-5`, `tabs-30`, `tabs-100`, `tabs-overflow`, `tabs-more`, `tabs-booted`, `tabs-menu`,
+`tabs-light`, `tabs-tooling` (`cd desktop && cargo test tabs` renders them and drives the strip).
+
 ## Comparison
 
 | | Today | (a) Rail | (b) Grid | (c) Tabs |
@@ -98,7 +120,8 @@ devices' state together, which is what #701's resource mode and #277 want, and i
 device into the three-pane window.
 
 Decision (owner, #281): (a) is the default window. Build toward (c), and keep (b) as a fleet
-overview. The stage toolbar gap noted under (a) remains.
+overview. The stage toolbar gap noted under (a) remains. Updated (owner, 2026-12-01): (a) and (c)
+are the supported layouts; (c) shipped in #1352 (above).
 
 # Where each pane and tool lives, by scope (#1348)
 
@@ -252,10 +275,15 @@ Take option 2 for Tooling now, #1349, and keep the rest of the design as a direc
 3. Configuration that is set once goes to a Settings window, not a pane.
 4. The grid (layout b) stays the fleet overview, as decided on #281.
 
-Prototype gaps: the palette still lists Tooling and `⌘⌥` still numbers it, but under `placed` both
-open its page (#1412), as does a saved Tooling pane; the page replaces the stage instead of sharing
-it; its title names the platform sections it holds ("Tooling · Android SDK and Xcode", #1371).
-The scenes are dark only.
+Done in #1349: Tooling is a page of the left pane's bottom group in every layout with a left
+pane (rail, the default; panes; tabs, whose group list gains the entry), not only under `placed`.
+The inspector never offers a Tooling tab; the palette, a saved Tooling pane and the Tools pane's
+`tooling_*` tools open the page. The grid has no left pane, so its inspector card keeps the tab
+until the grid's future is settled (#1351). Recordings moves only under `placed` until it gets its
+host page (#1372).
+
+Remaining gaps: the page replaces the stage instead of sharing it; its title names the platform
+sections it holds ("Tooling · Android SDK and Xcode", #1371). The scenes are dark only.
 
 ## Implementation issues
 

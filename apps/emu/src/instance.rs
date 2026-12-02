@@ -412,6 +412,7 @@ impl Instance {
             virtual_queue: virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd)),
             // Their GLES encoder's transport (see `pipe_gles`).
             pipe_gles: pipe_gles(&self.avd),
+            image_features: image_renderer_features(&self.avd),
             metal_present: opts.metal_present,
         })
     }
@@ -1386,8 +1387,16 @@ fn guest_egl(avd: &Avd) -> String {
 ///   `uvec2` shader input, so on MoltenVK every such pipeline fails to compile, and on
 ///   KosmicKrisp and lavapipe, which compile it, the input reads garbage: the screen stays
 ///   black, launcher and SurfaceFlinger's own screenshots included (#1290, #412, #495). On the
-///   encoder the phone draws its launcher (boot 15.8 s against 9 to 10 s on ANGLE, no ANR).
+///   encoder the phone draws its launcher (boot 15.8 s against 9 to 10 s on ANGLE, no ANR);
+/// - display glasses (`ai-glasses`): they show the paired phone's stream, which their projection
+///   client decodes into YUV buffers and draws with GL. On ANGLE binding a decoded frame fails
+///   (`bindTextureImage: clearing GL error: 0x506`, then `EGL_BAD_SURFACE` on every swap) and the
+///   display stays black; on the encoder, as stock runs them (the image doesn't ask for
+///   `GuestAngle`), the phone's projected clock shows (#1519).
 fn default_egl(api: Option<u32>, image: AngleImage) -> &'static str {
+    if image.glasses {
+        return "emulation";
+    }
     match api {
         Some(..34) => "emulation",
         Some(34) if !image.guest_angle => "emulation",
@@ -1404,6 +1413,9 @@ struct AngleImage {
     virtual_queue: bool,
     /// `GuestAngle` (google-xr 34): the image asks for ANGLE itself.
     guest_angle: bool,
+    /// Display glasses (the `ai-glasses` tag): what they show is the phone's stream, decoded
+    /// into YUV buffers and drawn with GL, which their ANGLE can't sample (see [`default_egl`]).
+    glasses: bool,
 }
 
 impl AngleImage {
@@ -1411,6 +1423,7 @@ impl AngleImage {
         AngleImage {
             virtual_queue: avd.image_feature("VulkanVirtualQueue") == Some(true),
             guest_angle: avd.image_feature("GuestAngle") == Some(true),
+            glasses: avd.image_tags().split(',').any(|t| t.trim() == "ai-glasses"),
         }
     }
 }
@@ -1476,6 +1489,15 @@ fn virtual_queue(egl: &str, image: AngleImage) -> bool {
     egl == "angle" && image.virtual_queue
 }
 
+/// The renderer features `avd`'s image asks for in its `advancedFeatures.ini`, turned on as
+/// stock turns them on (`sim_core::image_features::FROM_IMAGE`): the YUV cache for images that
+/// list `YUVCache`, whose mapper aborts reading YUV buffers back without it (#1519), except
+/// google-xr images (`sim_core::image_features::NO_YUV_CACHE_TAG`).
+#[cfg_attr(not(hv), allow(dead_code))]
+fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
+    sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
+}
+
 /// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
 /// replaces an earlier entry of the same name in place, so the guest sees each name once.
 fn boot_props(avd: &Avd, extra: &[(String, String)]) -> Vec<(String, String)> {
@@ -1521,8 +1543,8 @@ mod tests {
             ("android-36/android-wear-signed/arm64-v8a", "", "VirtioSndCard = on\n"),
             ("android-34/android-tv/arm64-v8a", "", "VirtioSndCard = on\n"),
             ("android-34-ext9/android-automotive/arm64-v8a", "ro.product.name=sdk_car_arm64\n", "VirtioSndCard = on\n"),
-            ("android-34/google-xr/arm64-v8a", "", "GuestAngle = on\nVirtioDualModeMouse = on\n"),
-            ("android-36/ai-glasses/arm64-v8a", "", "VirtioSndCard = on\nXrStatusLed = on\nVulkanVirtualQueue = on\n"),
+            ("android-34/google-xr/arm64-v8a", "", "GuestAngle = on\nVirtioDualModeMouse = on\nYUVCache = on\n"),
+            ("android-36/ai-glasses/arm64-v8a", "", "VirtioSndCard = on\nXrStatusLed = on\nVulkanVirtualQueue = on\nYUVCache = on\n"),
             ("android-36/default/x86_64", "ro.product.name=sdk_phone64_x86_64\n", "VirtioSndCard = on\nVulkanVirtualQueue = on\n"),
         ];
         for (dir, build_prop, features) in images {
@@ -1564,6 +1586,27 @@ mod tests {
         std::fs::write(d.join("source.properties"), format!("AndroidVersion.ApiLevel={api}\n")).expect("source.properties");
         std::fs::write(d.join("advancedFeatures.ini"), features).expect("features");
         s.env.create_avd(&NewAvd::for_image(name, &rel)).expect("create");
+    }
+
+    #[test]
+    fn the_renderer_offers_the_yuv_features_an_image_lists() {
+        let s = sdk("yuv");
+        // ai-glasses 36 and the canary phones list YUVCache but not YUV420888toNV21 (#1519).
+        add_image(&s, "yuv-cache", 36, "HostComposition = on\nYUVCache = on\nVulkanVirtualQueue = on\n");
+        add_image(&s, "both", 35, "YUVCache = on\nYUV420888toNV21 = on\n");
+        add_image(&s, "neither", 34, "YUVCache = off\nGLDirectMem = on\n");
+        let of = |name: &str| image_renderer_features(&s.env.load(name).expect("load"));
+        assert_eq!(of("yuv-cache"), ["YuvCache"]);
+        assert_eq!(of("both"), ["YuvCache", "Yuv420888ToNv21"]);
+        assert!(of("neither").is_empty());
+    }
+
+    #[test]
+    fn google_xr_images_keep_the_yuv_cache_off() {
+        let s = sdk("yuvxr");
+        let of = |name: &str| image_renderer_features(&s.env.load(name).expect("load"));
+        assert_eq!(of("glasses"), ["YuvCache"]);
+        assert!(of("headset").is_empty(), "google-xr lists YUVCache but stays off");
     }
 
     #[test]
@@ -1621,7 +1664,7 @@ mod tests {
             .set("androidboot.hardwareegl", "angle")
             .set("androidboot.qemu.adb.pubkey", "QAAAAB== user@host")
             .set("androidboot.vbmeta.size", "4352");
-        for (k, v) in guest_graphics("angle", AngleImage { virtual_queue: true, guest_angle: true }) {
+        for (k, v) in guest_graphics("angle", AngleImage { virtual_queue: true, guest_angle: true, glasses: false }) {
             bc.set(k, v);
         }
         let line = legacy_cmdline(&bc, true);
@@ -1632,8 +1675,8 @@ mod tests {
 
     #[test]
     fn guest_angle_draws_the_ui_with_vulkan_where_the_image_maps_it_as_stock_does() {
-        let vvq = AngleImage { virtual_queue: true, guest_angle: false };
-        let xr = AngleImage { virtual_queue: false, guest_angle: true };
+        let vvq = AngleImage { virtual_queue: true, ..AngleImage::default() };
+        let xr = AngleImage { guest_angle: true, ..AngleImage::default() };
         let get = |egl: &str, image: AngleImage, k: &str| guest_graphics(egl, image).into_iter().find(|(key, _)| *key == k).map(|(_, v)| v);
         // An API 36 image (VulkanVirtualQueue): stock's GuestAngle bootconfig on the same image.
         assert_eq!(get("angle", vvq, "androidboot.hardwareegl").as_deref(), Some("angle"));
@@ -1781,6 +1824,20 @@ mod tests {
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
         let u = s.env.load("u").expect("load");
         assert_eq!(default_egl(u.api_level(), AngleImage::of(&u)), "emulation", "the API 34 phone");
+    }
+
+    #[test]
+    fn display_glasses_get_the_gles_encoder_as_on_stock() {
+        // Their projection client can't draw the phone's decoded stream on ANGLE (#1519).
+        let s = sdk("eglglasses");
+        let glasses = s.env.load("glasses").expect("load");
+        let image = AngleImage::of(&glasses);
+        assert!(image.glasses && image.virtual_queue, "{image:?}");
+        assert_eq!(default_egl(glasses.api_level(), image), "emulation");
+        assert!(!virtual_queue(default_egl(glasses.api_level(), image), image), "one queue on the encoder");
+        let phone = s.env.load("phone").expect("load");
+        assert!(!AngleImage::of(&phone).glasses);
+        assert_eq!(default_egl(phone.api_level(), AngleImage::of(&phone)), "angle");
     }
 
     #[test]

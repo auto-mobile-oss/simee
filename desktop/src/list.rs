@@ -556,6 +556,15 @@ pub fn order(s: &State) -> Vec<usize> {
     order_in(&rows(s))
 }
 
+/// Every device the list doesn't hide, in the sort's order with no sections: the tabs layout's
+/// order (#1352, [`crate::tabs`]), where Booted is a filter, not a section.
+pub fn sorted(s: &State) -> Vec<usize> {
+    let org = Org::of(s);
+    let mut out: Vec<usize> = (0..s.devices.len()).filter(|&i| !org.hidden(s, &s.devices[i])).collect();
+    sort_devices(s, sort(s), &mut out);
+    out
+}
+
 /// [`order`] of rows already worked out.
 fn order_in(rows: &[Row]) -> Vec<usize> {
     rows.iter().filter_map(|r| if let Row::Device(i) = r { Some(*i) } else { None }).collect()
