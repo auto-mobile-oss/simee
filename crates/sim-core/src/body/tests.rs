@@ -688,10 +688,10 @@ fn the_iphone_duo_inner_screen_lies_on_its_side() {
     assert!(close(2007.0 / 2853.0, h / w, EXACT));
 }
 
-/// FNV-1a over a body's every field (its `Debug`, whose f32s print exactly; a body with no
-/// extras prints as it did before `extras` existed) and its mesh's bits: equal fingerprints are
-/// the same body and the same triangles.
-#[cfg(target_os = "macos")]
+/// FNV-1a over a body's every field (its `Debug`; a body with no extras prints as it did before
+/// `extras` existed) and its mesh: equal fingerprints are the same body and the same triangles.
+/// Every float is first put on a grid ([`on_grid`]: positions to 1/64 mm, everything else to
+/// 1/1024), so values a rounding apart hash the same.
 pub(super) fn fingerprint(b: &Body) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
@@ -699,20 +699,74 @@ pub(super) fn fingerprint(b: &Body) -> u64 {
             h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3);
         }
     };
-    eat(format!("{b:?}").replace(", rings: []", "").replace(", sculpts: []", "").replace(", extras: []", "").as_bytes());
+    let fields = format!("{b:?}").replace(", rings: []", "").replace(", sculpts: []", "").replace(", extras: []", "");
+    eat(floats_on_grid(&fields, FINE).as_bytes());
     let m = mesh(b);
-    for v in m.positions.iter().chain(&m.normals) {
-        v.iter().for_each(|c| eat(&c.to_bits().to_le_bytes()));
-    }
-    m.uvs.iter().for_each(|v| v.iter().for_each(|c| eat(&c.to_bits().to_le_bytes())));
+    m.positions.iter().for_each(|v| v.iter().for_each(|&c| eat(&on_grid(c, MM).to_le_bytes())));
+    m.normals.iter().for_each(|v| v.iter().for_each(|&c| eat(&on_grid(c, FINE).to_le_bytes())));
+    m.uvs.iter().for_each(|v| v.iter().for_each(|&c| eat(&on_grid(c, FINE).to_le_bytes())));
     m.indices.iter().for_each(|i| eat(&i.to_le_bytes()));
-    m.parts.iter().for_each(|p| eat(format!("{p:?}").as_bytes()));
+    m.parts.iter().for_each(|p| eat(floats_on_grid(&format!("{p:?}"), FINE).as_bytes()));
     h
 }
 
-// The fingerprints are raw f32 mesh bits, which libm differs on by platform (sin/cos): pinned on
-// macOS, where they were taken.
-#[cfg(target_os = "macos")]
+/// The grid a fingerprint puts positions on: 1/64 mm, far under anything drawn.
+const MM: f32 = 64.0;
+/// The grid for normals, UVs and a body's fields.
+const FINE: f32 = 1024.0;
+
+/// `x` as a whole number of `1/scale` steps. `scale` is a power of two, so the multiply is exact
+/// and only the rounding decides. A pin hashes these rather than raw bits: `sin` and `cos` can
+/// come out an ulp apart between a debug and a release build (LLVM folds calls on constants at
+/// compile time, where the platform's libm runs them at run time, #1532), and an ulp almost never
+/// crosses a step.
+fn on_grid(x: f32, scale: f32) -> i64 {
+    (x * scale).round() as i64
+}
+
+/// `text` (a `Debug`) with each float in it (a number with a `.` or an exponent) replaced by its
+/// [`on_grid`] step; names, integers and everything else as they were.
+fn floats_on_grid(text: &str, scale: f32) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let starts = c.is_ascii_digit() || (c == '-' && rest[1..].starts_with(|d: char| d.is_ascii_digit()));
+        let after_word = out.chars().next_back().is_some_and(|p| p.is_alphanumeric() || p == '_');
+        if !starts || after_word {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let len = rest[1..].find(|d: char| !(d.is_ascii_digit() || matches!(d, '.' | 'e' | 'E' | '-' | '+'))).map_or(rest.len(), |i| i + 1);
+        let token = &rest[..len];
+        match token.parse::<f32>() {
+            Ok(x) if token.contains(['.', 'e', 'E']) => out.push_str(&on_grid(x, scale).to_string()),
+            _ => out.push_str(token),
+        }
+        rest = &rest[len..];
+    }
+    out
+}
+
+/// A fingerprint's floats: an ulp's difference lands on the same step, a visible one does not;
+/// names with digits in them are left alone.
+#[test]
+fn fingerprints_put_floats_on_a_grid() {
+    let x = 12.345_f32;
+    let ulp = f32::from_bits(x.to_bits() + 1);
+    assert_eq!(on_grid(x, MM), on_grid(ulp, MM));
+    assert_ne!(on_grid(x, MM), on_grid(x + 0.05, MM), "a twentieth of a mm shows");
+    assert_eq!(on_grid(-0.5, FINE), -512);
+    assert_eq!(
+        floats_on_grid("Screen { ppi: 460.0, px: (1206, 2622), r: -0.25, t: 1e-3 }", 4.0),
+        "Screen { ppi: 1840, px: (1206, 2622), r: -1, t: 0 }"
+    );
+    assert_eq!(floats_on_grid("iPhone-17-Pro pixel_9e Some(2.5)", 2.0), "iPhone-17-Pro pixel_9e Some(5)");
+    let (a, b) = (format!("{:?}", [x]), format!("{:?}", [ulp]));
+    assert_ne!(a, b);
+    assert_eq!(floats_on_grid(&a, FINE), floats_on_grid(&b, FINE));
+}
+
 #[test]
 fn phone_tablet_and_foldable_bodies_are_pinned() {
     // Every phone, tablet and foldable body and its mesh; the watches' own pin is in watch.rs.
@@ -734,42 +788,41 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
     }
 }
 
-#[cfg(target_os = "macos")]
 const PINS: [(&str, u64); 34] = [
-    ("iPhone-17-Pro", 0x245c282e9d0bb6db),
-    ("iPhone-18-Pro", 0xfed94cdcf2ad7797),
-    ("iPhone-17-Pro-Max", 0x951235818041c068),
-    ("iPhone-17", 0x19f08eef32982fa4),
-    ("iPhone-Air", 0x8affc6bc1d97b9c),
-    ("iPhone-16e", 0x12681527c7db25d6),
-    ("iPhone-16", 0xfd540e7a95ada94c),
-    ("iPhone-16-Plus", 0xbdaa9add1617b58),
-    ("iPhone-16-Pro", 0xace4438f358366a),
-    ("iPhone-16-Pro-Max", 0x48334c46f91071e9),
-    ("iPhone-SE-3rd-generation", 0xe38a1e15b3a700c),
-    ("pixel_9", 0x324aa815ec80bfc2),
-    ("pixel_9_pro", 0x513fe76640883b31),
-    ("pixel_9_pro_xl", 0x9532b80ca3b5320c),
-    ("pixel_8", 0x4fcd605d8a31cd60),
-    ("pixel_8_pro", 0xf17b290d8d8a7694),
-    ("iPad-Pro-11-inch-M4", 0x51cab305242ef195),
-    ("iPad-Pro-13-inch-M4", 0xa6a0b35719ecef49),
-    ("iPad-Air-11-inch-M3", 0x990a5f893eb6ae0e),
-    ("iPad-Air-13-inch-M3", 0xb8ec8ed8f6b7e409),
-    ("iPad-mini-A17-Pro", 0xda3183231093a469),
-    ("iPad-A16", 0x7c4cbd8167aa47af),
-    ("pixel_tablet", 0xefab2d7ffa39559c),
-    ("pixel_fold", 0x513d166ee40566dd),
-    ("pixel_9_pro_fold", 0xba825dc287baa3ff),
-    ("surface_duo", 0x68c48349d0e94d4c),
-    ("iPhone-Duo", 0x3f8bf9031dd5cf46),
-    ("android-phone-720x1280-320dpi-rounded", 0xc5aa4a6b57cfe7cb),
-    ("android-tablet-2560x1600-320dpi-rounded", 0x2df1b79e4813e424),
-    ("android-foldable-2208x1840-420dpi-rectangle-folded-1080x2092", 0x795b5a2a69f93af5),
-    ("ios-phone-1206x2622-3x-rounded", 0x58db1bdc0790d36),
-    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-horizontal-hinge-0-180-gap0", 0x362f1278b2ebbb1b),
-    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-vertical-hinge-0-120-gap0", 0xbba097125b80bf8),
-    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-vertical-hinge-0-360-gap84", 0xf00bceb2ff7fb87b),
+    ("iPhone-17-Pro", 0x9348f02ad3731f47),
+    ("iPhone-18-Pro", 0x94158d20eb6a5c1),
+    ("iPhone-17-Pro-Max", 0xb238b14dc9140461),
+    ("iPhone-17", 0x8f0e9e0aee46cc03),
+    ("iPhone-Air", 0x9265631e778ab143),
+    ("iPhone-16e", 0x72f08d7c5f39d4c2),
+    ("iPhone-16", 0x97fb39bfca9d79b),
+    ("iPhone-16-Plus", 0x18f02f3e627901fb),
+    ("iPhone-16-Pro", 0xa08cf8a0ff99aea),
+    ("iPhone-16-Pro-Max", 0x6a9a7127b1a107a7),
+    ("iPhone-SE-3rd-generation", 0x140fc33fa4ebd80f),
+    ("pixel_9", 0xa5e357ab0672d7ec),
+    ("pixel_9_pro", 0x9a400b4976d18f0d),
+    ("pixel_9_pro_xl", 0x7002769ab4a8f181),
+    ("pixel_8", 0x334c530e210ad692),
+    ("pixel_8_pro", 0x989e10eb789e2595),
+    ("iPad-Pro-11-inch-M4", 0x9e97a2174b6bafc5),
+    ("iPad-Pro-13-inch-M4", 0x2e6c06e420c7f6b5),
+    ("iPad-Air-11-inch-M3", 0xe44e1799a4174173),
+    ("iPad-Air-13-inch-M3", 0xacd510c977d92eba),
+    ("iPad-mini-A17-Pro", 0xf37ed9f99ab07725),
+    ("iPad-A16", 0x569908c05ed1dea7),
+    ("pixel_tablet", 0xe489d8f548605b46),
+    ("pixel_fold", 0xa2ddee8b0f881a58),
+    ("pixel_9_pro_fold", 0xddac3e75478e6686),
+    ("surface_duo", 0x57a7908e831e174a),
+    ("iPhone-Duo", 0x44de6184cd62f655),
+    ("android-phone-720x1280-320dpi-rounded", 0xd08d8ff0f29d80ad),
+    ("android-tablet-2560x1600-320dpi-rounded", 0x61a95ec5282d256b),
+    ("android-foldable-2208x1840-420dpi-rectangle-folded-1080x2092", 0xb9962b2a63e6073c),
+    ("ios-phone-1206x2622-3x-rounded", 0x80036079b9726435),
+    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-horizontal-hinge-0-180-gap0", 0x77c708994a904b9e),
+    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-vertical-hinge-0-120-gap0", 0x8d41682d75528a71),
+    ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-vertical-hinge-0-360-gap84", 0x7d2856abca80988c),
 ];
 
 /// A module that sizes its generic body another way (`SIZES_BY_DPI` false: a TV by its diagonal, a

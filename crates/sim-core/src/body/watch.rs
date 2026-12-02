@@ -615,11 +615,10 @@ mod tests {
     use super::checks::watch_bodies;
     use super::*;
 
-    /// FNV-1a over a body's every field (its `Debug`, which prints f32s exactly). Not the mesh's
-    /// bits, as `super::super::tests::fingerprint` also takes: those come out of libm's sin and
-    /// cos and differ between hosts (the shared phone pin fails on Linux), where these fields
-    /// come from IEEE arithmetic and `sqrt` and are the same everywhere. The shared mesh tests
-    /// cover the triangles.
+    /// FNV-1a over a body's every field (its `Debug`, which prints f32s exactly). Not the mesh,
+    /// as `super::super::tests::fingerprint` also takes (on a grid, #1532): its floats come out of
+    /// libm's sin and cos, where these fields come from IEEE arithmetic and `sqrt` and are the
+    /// same everywhere. The shared mesh tests cover the triangles.
     fn fingerprint(b: &Body) -> u64 {
         format!("{b:?}")
             .replace(", rings: []", "")
