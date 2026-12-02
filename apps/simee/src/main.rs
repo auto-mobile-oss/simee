@@ -469,6 +469,16 @@ enum Cmd {
     },
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
+    /// Show or choose the case color the desktop's 3D view draws a device in: `default`, a color's
+    /// name (`deep-blue`) or `#rrggbb`. `--body` (a device type) lists that body's colors.
+    Finish {
+        device: String,
+        finish: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
     Location { device: String, latitude: f64, longitude: f64 },
@@ -1658,6 +1668,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             lines(out, &call("apps", params)?)?
+        }
+        Cmd::Finish { device, finish, body, json } => {
+            let mut params = json!({"device": device});
+            if let Some(f) = finish {
+                params["finish"] = f.into();
+            }
+            if let Some(b) = body {
+                params["body"] = b.into();
+            }
+            let r = call("device_finish", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            }
+            writeln!(out, "{}: {}", text(&r["device"]), text(&r["finish"]))?;
+            for sw in items(&r["swatches"]) {
+                writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
+            }
         }
         Cmd::Appearance { device, mode } => drop(call("appearance", json!({"device": device, "mode": mode}))?),
         Cmd::Location { device, latitude, longitude } => {

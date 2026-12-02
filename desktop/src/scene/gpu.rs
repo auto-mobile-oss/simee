@@ -191,7 +191,7 @@ impl Item<'_> {
 
 impl Job {
     fn from_state(s: &State) -> Option<Job> {
-        let body = super::active(s)?;
+        let body = crate::look::styled(s, super::active(s)?);
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
         let mesh = sim_core::body::cached_mesh_at(&body, super::detail(s, &body));
         let back = facing_back(&body, &raw);

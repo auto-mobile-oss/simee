@@ -32,6 +32,7 @@ pub mod entropy;
 pub mod environment;
 pub mod exe;
 pub mod ffmpeg;
+pub mod finish;
 pub mod fmp4;
 pub mod fmp4_read;
 pub mod fold;
