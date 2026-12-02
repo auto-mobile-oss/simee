@@ -495,8 +495,11 @@ CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors)
 panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
 frames. **Environment** picks off or one of the environments (a chip each) and steps its time of day, sun angle
 (`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
-device, so every window showing a device agrees, and every split pane (#1460): each 3D pane is lit by
-its own device's environment ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)).
+device, so every window showing a device agrees: every split pane (#1460) is lit by its own device's
+environment ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)), and a split view's
+panes and pop-out windows' 3D panes each draw their own device's case color (#1457, #1515). The body a
+color is checked against is the one drawn: `sim_core::body::for_listed` decides it for the window and
+the API alike, from the device as listed (an Android device's own AVD screen only while it runs).
 Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and `look-environment`.
 
 **Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
