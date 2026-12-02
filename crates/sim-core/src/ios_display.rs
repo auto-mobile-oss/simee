@@ -21,7 +21,14 @@ use crate::overlay::{Insets, Rect};
 use crate::rotation::Rotation;
 
 /// The source of every row.
-pub const SOURCE: &str = "measured on booted simulators (Xcode 27.2; iOS 26.5, the iPhone 17 also and the iPhone 18 Pro only on iOS 27.2; 2026-12-02, scripts/ios-safe-areas.sh): UIScreen._exclusionArea.rect and a full-screen root view's safeAreaInsets, portrait, landscape-left and landscape-right, on every iPhone and iPad in the table";
+pub const SOURCE: &str = concat!(
+    "measured on booted simulators on an Apple silicon Mac (Xcode 27.2 (27B52); iOS 26.5 (23F77), ",
+    "the iPhone 17 also and the iPhone 18 Pro only on iOS 27.2 (24B8117); 2026-12-02, ",
+    "scripts/ios-safe-areas.sh): UIScreen._exclusionArea.rect and a full-screen root view's ",
+    "safeAreaInsets, portrait, landscape-left and landscape-right, on every iPhone and iPad in the ",
+    "table but the aliases iPad-Pro-11-inch-M4-16GB and iPad-Pro-13-inch-M4-16GB, which were not ",
+    "booted and share their 8 GB types' rows",
+);
 
 /// One device type's display as iOS reports it. Lengths are points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -347,13 +354,14 @@ mod tests {
         assert_eq!(ipad.safe_area_pt(Rotation::Deg90), ipad.safe_area_pt(Rotation::Deg0));
     }
 
-    /// What iOS reported on 2026-12-02 (Xcode 27.2; iOS 26.5, the iPhone 18 Pro on iOS 27.2, the
-    /// iPhone 17 on both), read by `scripts/ios-safe-areas.sh` after simee's `rotate` turned each
-    /// device: the cutout, then the insets (top, left, bottom, right) portrait, landscape-left and
-    /// landscape-right. The iPads were measured on their 8 GB / base variants.
     /// A device type, its cutout, and its insets portrait, landscape-left and landscape-right.
     type Reading = (&'static str, Option<[f32; 4]>, [f32; 4], [f32; 4], [f32; 4]);
 
+    /// What iOS reported on 2026-12-02 (Xcode 27.2; iOS 26.5, the iPhone 18 Pro on iOS 27.2, the
+    /// iPhone 17 on both), read by `scripts/ios-safe-areas.sh` after simee's `rotate` turned each
+    /// device: the cutout, then the insets (top, left, bottom, right) portrait, landscape-left and
+    /// landscape-right. The iPads were measured on their 8 GB / base variants; the iPad Pro M4
+    /// `-16GB` aliases were not booted.
     #[rustfmt::skip]
     const MEASURED: &[Reading] = &[
         ("iPhone-17", Some([138.333, 14.0, 125.0, 36.667]), [62.0, 0.0, 34.0, 0.0], [0.0, 62.0, 20.0, 62.0], [0.0, 62.0, 20.0, 62.0]),
@@ -391,6 +399,16 @@ mod tests {
         for d in TABLE {
             assert!(MEASURED.iter().any(|m| get(m.0).map(|r| r.id) == Some(d.id)), "{}: not measured", d.id);
         }
+    }
+
+    #[test]
+    fn source_names_the_aliases_that_were_not_booted() {
+        // An alias shares its row's display without having been booted itself: SOURCE says so.
+        let booted = |a: &str| MEASURED.iter().any(|m| m.0 == a);
+        for a in TABLE.iter().flat_map(|d| d.aliases).filter(|a| !booted(a)) {
+            assert!(SOURCE.contains(a), "SOURCE doesn't name {a}, which wasn't booted");
+        }
+        assert!(SOURCE.contains("Apple silicon"), "SOURCE names the machine");
     }
 
     #[test]
