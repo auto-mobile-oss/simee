@@ -124,9 +124,16 @@ impl ElfSymbols {
                 }
             }
         }
-        // Stable: the first table's entry stays first among those at one address.
+        // Stable: the first table's entry stays first among those at one address, and keeps its
+        // name; an unsized one takes the size of a sized alias there.
         funcs.sort_by_key(|f| f.addr);
-        funcs.dedup_by_key(|f| f.addr);
+        funcs.dedup_by(|later, kept| {
+            let same = later.addr == kept.addr;
+            if same && kept.size == 0 {
+                kept.size = later.size;
+            }
+            same
+        });
         Ok(ElfSymbols { funcs, loads })
     }
 
@@ -257,6 +264,15 @@ mod tests {
         assert_eq!(name(&e, 0x11fc), Some("local_helper".into()));
         assert_eq!(e.lookup(0x1250).map(|(n, start)| (n.to_string(), start)), Some(("Java_App_work".into(), 0x1200)));
         assert_eq!(name(&e, 0x3010), None);
+    }
+
+    #[test]
+    fn an_unsized_symtab_name_takes_the_size_of_a_sized_alias() {
+        let file =
+            elf(&[("local_name", 0x1000, 0, FUNC)], &[("exported", 0x1000, 0x40, FUNC), ("next", 0x2000, 4, FUNC)], &[(0, 0, 0x3000)]);
+        let e = ElfSymbols::parse(&file).expect("parse");
+        assert_eq!(name(&e, 0x1010), Some("local_name".into()), "the .symtab name stays");
+        assert_eq!(name(&e, 0x1040), None, "and it ends where the sized alias does, not at the next function");
     }
 
     #[test]

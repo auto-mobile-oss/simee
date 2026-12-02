@@ -103,8 +103,9 @@ impl Schedule {
     pub fn ran(&mut self, now_ns: u64) {
         self.rounds += 1;
         let next = self.next_ns.saturating_add(self.period_ns);
-        if now_ns >= next {
-            let late = (now_ns - next) / self.period_ns + 1;
+        // A round ending just as the next is due hasn't missed it.
+        if now_ns > next {
+            let late = (now_ns - next).div_ceil(self.period_ns);
             self.missed += late;
             self.next_ns = next.saturating_add(late * self.period_ns);
         } else {
@@ -286,6 +287,15 @@ mod tests {
         assert_eq!((s.due(), s.missed()), (Some(4 * MS), 3));
         s.ran(4 * MS + 1);
         assert_eq!((s.due(), s.missed()), (Some(5 * MS), 3));
+    }
+
+    #[test]
+    fn a_round_ending_just_as_the_next_is_due_misses_nothing() {
+        let mut s = Schedule::new(1000, 100 * MS, 0).expect("schedule");
+        s.ran(MS);
+        assert_eq!((s.due(), s.missed()), (Some(MS), 0), "due now, not skipped");
+        s.ran(2 * MS + 1);
+        assert_eq!((s.due(), s.missed()), (Some(3 * MS), 1));
     }
 
     #[test]

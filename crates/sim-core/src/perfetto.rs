@@ -257,8 +257,9 @@ struct Sequence {
 struct ProfileInterned {
     function_names: HashMap<u64, Arc<str>>,
     mapping_paths: HashMap<u64, Arc<str>>,
-    /// A mapping's path, its components joined.
-    mappings: HashMap<u64, Arc<str>>,
+    /// A mapping's path component ids, resolved when a sample names it: the components may be
+    /// interned after the mapping.
+    mappings: HashMap<u64, Vec<u64>>,
     /// A frame's function name and mapping ids.
     frames: HashMap<u64, (u64, u64)>,
     /// A callstack's frame ids, root first.
@@ -448,11 +449,7 @@ fn read_profile_interned(number: u32, entry: &[u8], profile: &mut ProfileInterne
     match number {
         5 => drop(profile.function_names.insert(iid, Arc::from(text.unwrap_or_default()))),
         17 => drop(profile.mapping_paths.insert(iid, Arc::from(text.unwrap_or_default()))),
-        // `trace_processor` joins a mapping's path components each after a `/`.
-        19 => {
-            let path: String = list.iter().map(|id| format!("/{}", profile.mapping_paths.get(id).map_or("", |s| s))).collect();
-            profile.mappings.insert(iid, Arc::from(path));
-        }
+        19 => drop(profile.mappings.insert(iid, list)),
         6 => drop(profile.frames.insert(iid, (a, b))),
         7 => drop(profile.callstacks.insert(iid, list)),
         _ => {}
@@ -484,7 +481,11 @@ fn read_perf_sample(body: &[u8], ts: u64, sequence: &Sequence) -> PerfSample {
                 for frame in profile.callstacks.get(&v).into_iter().flatten() {
                     let (name, mapping) = profile.frames.get(frame).copied().unwrap_or_default();
                     sample.frames.push(profile.function_names.get(&name).cloned().unwrap_or_else(|| Arc::clone(&sequence.empty)));
-                    sample.mappings.push(profile.mappings.get(&mapping).cloned().unwrap_or_else(|| Arc::clone(&sequence.empty)));
+                    // `trace_processor` joins a mapping's path components each after a `/`.
+                    let path = profile.mappings.get(&mapping).map(|ids| {
+                        ids.iter().map(|id| format!("/{}", profile.mapping_paths.get(id).map_or("", |s| s))).collect::<String>()
+                    });
+                    sample.mappings.push(path.map_or_else(|| Arc::clone(&sequence.empty), Arc::from));
                 }
             }
             _ => {}
@@ -769,6 +770,21 @@ mod tests {
         assert_eq!(s[1].frames.iter().map(|f| f.to_string()).collect::<Vec<_>>(), ["root", "leaf"]);
         assert_eq!(&*s[1].mappings[1], "/system/libc.so");
         assert!(s[2].frames.is_empty());
+    }
+
+    #[test]
+    fn a_mapping_interned_before_its_path_components_still_names_them() {
+        let name = |iid: u64, s: &str| message(&[(1, iid)], &[(2, s.as_bytes())]);
+        let mut interned = Vec::new();
+        bytes(&mut interned, 19, &message(&[(1, 1), (7, 1), (7, 2)], &[]));
+        bytes(&mut interned, 17, &name(1, "system"));
+        bytes(&mut interned, 17, &name(2, "libc.so"));
+        bytes(&mut interned, 5, &name(1, "f"));
+        bytes(&mut interned, 6, &message(&[(1, 1), (2, 1), (3, 1)], &[]));
+        bytes(&mut interned, 7, &message(&[(1, 1), (2, 1)], &[]));
+        let sample = message(&[(4, 1)], &[]);
+        let t = read(&trace(&[message(&[(8, 5), (10, 1), (13, 3)], &[(12, &interned), (66, &sample)])])).expect("trace");
+        assert_eq!(&*t.perf_samples[0].mappings[0], "/system/libc.so");
     }
 
     #[test]
