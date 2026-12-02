@@ -232,6 +232,15 @@ const WITHHELD: &[(&str, &str, &str)] = &[
          device is running, and never boots or wakes one: on a device that is off it answers with the kept frame and refresh_error",
     ),
     (
+        "scene_render",
+        "path",
+        "A software render of the device's 3D scene as the desktop's 3D view frames it (scene_describe's numbers), as a PNG image in \
+         the result: the device's body in its finish under the scene's camera and turn (scene_get, scene_set) in a slot of width x \
+         height pixels (1280 x 800), with the device's screenshot on its screen while it runs (frame false, or a device that isn't \
+         running: dark glass, and frame_error says why), on the stage's color or transparent. hinge draws a foldable's hinge at \
+         that angle. Studio light only: none of environment's glare or weather, and not the desktop's GPU pixels",
+    ),
+    (
         "contrast_check",
         "path",
         "Text and controls below WCAG contrast in a screenshot, from pixels alone: finds text-like regions, estimates each one's foreground and \
@@ -432,10 +441,10 @@ fn output(tool: &str) -> Value {
             properties.insert("image_of".into(), json!({"type": "string"}));
         }
     }
-    if matches!(tool, "wait_idle" | "thumbnail")
+    if matches!(tool, "wait_idle" | "thumbnail" | "scene_render")
         && let Some(properties) = schema["properties"].as_object_mut()
     {
-        // The still screen (the thumbnail) is an image block, and `path` isn't offered.
+        // The still screen (the thumbnail, the scene's picture) is an image block, and `path` isn't offered.
         properties.remove("png");
         properties.remove("path");
     }
@@ -779,8 +788,9 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
     if name == "contrast_check" {
         return contrast_result(value);
     }
-    // `wait_idle`'s still screen, when asked for, and a thumbnail are image blocks too; the rest stays structure.
-    if let (Some(png), true) = (value.get("png").and_then(Value::as_str), matches!(name, "wait_idle" | "thumbnail")) {
+    // `wait_idle`'s still screen, when asked for, a thumbnail and `scene_render`'s picture are image
+    // blocks too; the rest stays structure.
+    if let (Some(png), true) = (value.get("png").and_then(Value::as_str), matches!(name, "wait_idle" | "thumbnail" | "scene_render")) {
         let mut meta = value.clone();
         meta.as_object_mut().map(|o| o.remove("png"));
         return json!({"content": [{"type": "image", "data": png, "mimeType": "image/png"},

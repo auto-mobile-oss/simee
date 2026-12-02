@@ -628,6 +628,11 @@ pub struct Window {
     /// Its record button and ring dot (#1053), and the device's "Keep the last 60 s" as this window knows it.
     pub rec: crate::record::Rec,
     keep_ring: bool,
+    /// Its focused device's head (#1536): Look around, the steps and gaze waiting, a ⌘ look
+    /// ([`crate::vision_nav`]), dropped when the window's device changes.
+    pub nav: crate::vision_nav::Nav,
+    /// Its own line to the API, which its Vision Pro's `vision` calls go out on.
+    pub line: crate::bezel::Bezel,
     /// Its app, to check or uncheck View > Frame Rate (macOS's menu bar).
     #[cfg(target_os = "macos")]
     app: Option<rune::AppHandle<Window>>,
@@ -790,6 +795,8 @@ impl Window {
             if let (Some((button, _)), Some(live)) = (self.held.take(), self.device.as_ref().and_then(|d| d.live.as_ref())) {
                 live.button(button, Direction::Up);
             }
+            self.nav.forget();
+            self.inputs.retain(|i| !i.on_screen());
             return self.device.take();
         }
         let i = self.split.side.iter().position(|p| p.info.udid == udid)?;
@@ -820,6 +827,10 @@ impl Window {
 
     /// The focused device changed: the title, the fit, and the sidebar follow it.
     fn device_changed(&mut self) {
+        // What its head had waiting was for the device it showed before, and so were the pointer
+        // samples queued over that device's screen (a gaze's hover among them).
+        self.nav.forget();
+        self.inputs.retain(|i| !i.on_screen());
         self.titled = false;
         self.sized_for = None;
         let Some(d) = &self.device else { return };
@@ -898,6 +909,38 @@ impl Window {
             })
             .map(|d| d.udid.clone())
             .or(fallback)
+    }
+}
+
+/// A pop-out moves its focused device's head on its own line (#1536): nothing it sends can reach
+/// another window's device.
+impl crate::vision_nav::Host for Window {
+    fn nav(&self) -> &crate::vision_nav::Nav {
+        &self.nav
+    }
+
+    fn nav_mut(&mut self) -> &mut crate::vision_nav::Nav {
+        &mut self.nav
+    }
+
+    fn head_device(&self) -> Option<&DeviceInfo> {
+        self.device.as_ref().map(|d| &d.info)
+    }
+
+    fn head_screen_size(&self) -> (u32, u32) {
+        self.device.as_ref().map(Popped::screen_size).unwrap_or_default()
+    }
+
+    fn head_screen(&self) -> Option<&android::Screen> {
+        self.device.as_ref().and_then(|d| d.screen.as_ref())
+    }
+
+    fn head_line(&self) -> &crate::bezel::Bezel {
+        &self.line
+    }
+
+    fn status_mut(&mut self) -> &mut Option<String> {
+        &mut self.status
     }
 }
 
@@ -1018,11 +1061,35 @@ impl Host for Window {
         if crate::split_view::on_key(self, k, tx) {
             return true;
         }
+        // The focused pane's Vision Pro in Look around walks and turns with the keys, Esc included.
+        if id == self.split.tree.focus && crate::vision_nav::key(self, k) {
+            tx.request_poll();
+            return true;
+        }
         if crate::keys::map(k) == KeyAction::Ignore {
             return false;
         }
         self.focus_pane_now(id);
         device_key(self, k, tx)
+    }
+
+    fn touch(&mut self, id: PaneId, d: &Drag, tx: &mut Tx) {
+        touch(self, id, d, tx);
+    }
+
+    fn focus_now(&mut self, id: PaneId) -> bool {
+        let Some(udid) = self.split.tree.pane(id).and_then(|p| p.device.clone()) else { return false };
+        self.focus_pane_now(id);
+        self.udid() == Some(udid.as_str())
+    }
+
+    /// Several panes: the pane's own screen; one: the window's.
+    fn screen_key(&self, id: PaneId) -> String {
+        if self.split_mode() { format!("pane-screen-{id}") } else { "popout-screen".into() }
+    }
+
+    fn push_input(&mut self, input: Input) {
+        self.inputs.push(input);
     }
 }
 
@@ -1883,6 +1950,8 @@ pub fn on_main_close(s: &mut State, tx: &mut Tx) {
             tx.quit();
         }
     }
+    // The Settings window goes with the main window (#1370).
+    crate::settings_window::close(s);
     // The camera feeds this window serves end with it: remove their sockets (#870).
     sim_api::stop_feeds();
     crate::panes::on_close(s, tx);
@@ -1951,6 +2020,18 @@ pub fn split_3_scene(w: &mut Window) {
     w.split.side.extend(crate::split_view::side_device(&s, "D4", (834, 1194), Shape::Rounded, [120, 60, 40]));
 }
 
+/// `popout-vision` (#1536): a Vision Pro popped out alone, its toolbar with Look around, the
+/// turns and Recenter.
+pub fn vision_scene(w: &mut Window) {
+    let mut s = crate::init();
+    crate::vision_pro_scene(&mut s);
+    w.devices = s.devices.clone();
+    w.key = windows::popout_key(1);
+    w.split.listed = true;
+    w.split.tree = Tree::new(Some("G7".into()));
+    w.device = crate::split_view::side_device(&s, "G7", (1366, 1024), Shape::Rectangle, [60, 60, 120]);
+}
+
 /// `popout-split-drop`: a pane of the pop-out dragged over its other pane's left edge.
 pub fn split_drop_scene(w: &mut Window) {
     split_window(w);
@@ -1962,8 +2043,12 @@ pub fn split_drop_scene(w: &mut Window) {
 /// A pop-out scene: its name and what it sets up.
 type PopScene = (&'static str, fn(&mut Window));
 
-pub static SCENES: [PopScene; 3] =
-    [("popout-split", split_scene), ("popout-split-3", split_3_scene), ("popout-split-drop", split_drop_scene)];
+pub static SCENES: [PopScene; 4] = [
+    ("popout-split", split_scene),
+    ("popout-split-3", split_3_scene),
+    ("popout-split-drop", split_drop_scene),
+    ("popout-vision", vision_scene),
+];
 
 /// Whether `args` name one of [`SCENES`].
 pub fn names_scene(args: &[String]) -> bool {
@@ -2017,6 +2102,7 @@ pub fn placeholder(udid: &str, t: Theme) -> El {
 
 fn setup(w: &mut Window, waker: Waker) {
     w.outbox = work::Outbox::new(Some(waker.clone()));
+    w.line.set_outbox(w.outbox.clone());
     w.waker = Some(waker.clone());
     // The sidebar's data, on API lanes of the window's own: for a live device only (a test's or a
     // headless scene's has nothing to list).
@@ -2106,23 +2192,13 @@ fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// The toolbar controls a pop-out performs: the device's own, without the stylus, CarPlay or a
-/// Vision Pro's Look around and head (main-window modes) or the 3D view's.
+/// The toolbar controls a pop-out performs: the device's own (a Vision Pro's Look around, head
+/// turns and Recenter included, #1536), without the stylus or CarPlay (main-window modes) or the
+/// 3D view's.
 pub fn controls(d: &DeviceInfo) -> Vec<crate::controls::Control> {
     crate::controls::for_device(d)
         .into_iter()
-        .filter(|c| {
-            !matches!(
-                c.action,
-                Action::ToggleStylus
-                    | Action::ToggleCarPlay
-                    | Action::ToggleView3d
-                    | Action::View3d(_)
-                    | Action::ToggleLookAround
-                    | Action::Head(_)
-                    | Action::Recenter
-            )
-        })
+        .filter(|c| !matches!(c.action, Action::ToggleStylus | Action::ToggleCarPlay | Action::ToggleView3d | Action::View3d(_)))
         .collect()
 }
 
@@ -2404,10 +2480,7 @@ fn pane(w: &Window, p: &Pane, t: Theme) -> El {
                 let flat = crate::split_view::screen(key, size, turn, c.shape, (&c.live, &c.screen), &c.native, &c.pixels, three.is_some());
                 match three {
                     Some((body, size, turn)) => crate::split_view::scene_stage(w, p, flat, body, size, turn),
-                    None => flat
-                        .focusable(true)
-                        .on_key(move |w: &mut Window, k: &KeyEvent, tx: &mut Tx| w.pane_key(id, k, tx))
-                        .on_drag(move |w: &mut Window, d: &mut Drag, tx: &mut Tx| touch(w, id, d, tx)),
+                    None => crate::split_view::flat_pane::<Window>(flat, id),
                 }
             }
             None => crate::split_view::why_not(w, id, udid, t),
@@ -2563,8 +2636,13 @@ pub fn processes_body(w: &Window, t: Theme) -> El {
         .child(crate::debug::processes_view::<Window>(&w.debug, t))
 }
 
-/// Keys on the focused screen go to the device; what maps to nothing is left to the window.
-fn device_key(w: &mut Window, k: &KeyEvent, _: &mut Tx) -> bool {
+/// Keys on the focused screen go to the device (a Vision Pro in Look around walks and turns with
+/// them instead, [`crate::vision_nav::key`]); what maps to nothing is left to the window.
+fn device_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::vision_nav::key(w, k) {
+        tx.request_poll();
+        return true;
+    }
     let action = crate::keys::map(k);
     let handled = action != KeyAction::Ignore;
     if handled {
@@ -2601,7 +2679,17 @@ fn screen(d: &Popped) -> El {
                 Phase::Up => Input::Up(x, y),
             });
         })
-        .on_key(device_key);
+        .on_key(device_key)
+        // A headset's head turns with ⌘ and the mouse, and a Vision Pro's gaze follows the
+        // pointer, as on the main window's stage (#1536).
+        .on_pointer_move_local(|w: &mut Window, p: rune::PointerEvent, tx: &mut Tx| {
+            let id = w.split.tree.focus;
+            crate::split_view::look(w, id, &p, tx);
+        })
+        .on_hover_change(|w: &mut Window, inside: bool, _: &mut Tx| {
+            let id = w.split.tree.focus;
+            crate::split_view::hovered(w, id, inside);
+        });
     col().w_full().grow(1.0).min_h(0.0).center().child(device)
 }
 
@@ -2810,6 +2898,10 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
                 }
             }
             Action::Record(op) => record_op(w, op),
+            // Its Vision Pro's head (#1536), on this window's own line.
+            Action::ToggleLookAround => crate::vision_nav::toggle(w),
+            Action::Head(step) => crate::vision_nav::step(w, step),
+            Action::Recenter => crate::vision_nav::recenter(w),
             action => perform_action(w, action, t, tx),
         }
     }
@@ -2854,7 +2946,13 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         }
     }
     for input in crate::coalesce_moves(std::mem::take(&mut w.inputs)) {
-        perform_input(w, input, t, tx);
+        // A Vision Pro's gaze, and its Look around drags, turn its head instead of touching.
+        if !crate::vision_nav::input(w, &input) {
+            perform_input(w, input, t, tx);
+        }
+    }
+    if crate::vision_nav::flush(w) {
+        tx.request_poll();
     }
     for line in w.outbox.take() {
         w.status = Some(line);
@@ -3006,6 +3104,18 @@ fn perform_input(w: &mut Window, input: Input, t: f64, tx: &mut Tx) {
     let Some(d) = &w.device else { return };
     if d.stopped() {
         return;
+    }
+    // A Vision Pro takes no touch: a press is a pinch, on the window's line after its gaze and
+    // head steps; an Android XR headset's is a hand ray (#1536).
+    if let Input::Down(x, y) | Input::Move(x, y) | Input::Up(x, y) = input {
+        let phase = match input {
+            Input::Down(..) => sim_core::gesture::Phase::Down,
+            Input::Move(..) => sim_core::gesture::Phase::Move,
+            _ => sim_core::gesture::Phase::Up,
+        };
+        if crate::vision_nav::press(w, Some(d.info.udid.as_str()), phase, x, y) {
+            return;
+        }
     }
     if d.offline() {
         w.sent.push(input);
@@ -4673,5 +4783,186 @@ mod tests {
         win.update(|w, _| w.toggle_pane_3d(w.split.tree.focus));
         win.frame(1.0 / 60.0);
         assert!(win.state.split_mode() && win.find("pane-title-1").is_some(), "a 3D pane draws as a pane, with its title");
+    }
+
+    // ----- a Vision Pro's head in a pop-out (#1536) ------------------------------------------------
+
+    static POP_NAV: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
+
+    fn pop_nav_call(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        assert_eq!(method, "vision");
+        POP_NAV.lock().map_err(|e| e.to_string())?.push(params.clone());
+        Ok(serde_json::Value::Null)
+    }
+
+    /// Frames of `win` until `rec` holds `n` calls and the window's line is idle; the calls.
+    fn nav_calls(win: &mut Runtime<Window>, rec: &'static Mutex<Vec<serde_json::Value>>, n: usize) -> Vec<serde_json::Value> {
+        until(win, &format!("{n} calls"), |w| rec.lock().expect("calls").len() >= n && !w.state.line.busy());
+        rec.lock().expect("calls").clone()
+    }
+
+    /// A popped-out Vision Pro moves its head as the main window's does (#1536): its toolbar has
+    /// Look around, the turns and Recenter, the pointer gazes, ⌘ and the mouse turn the head, a
+    /// Look around drag turns it and W walks, Esc stops, and a click is a pinch again; every call
+    /// on the pop-out's own line, for its device.
+    #[test]
+    fn a_popped_out_vision_pro_looks_around() {
+        use sim_core::headnav::{BUTTON_TURN, MOVE_STEP};
+        let mut main = main_window(crate::vision_pro_scene);
+        act(&mut main, Action::PopOut("G7".into()));
+        let mut win = take_window(&mut main, "G7");
+        win.state.line = crate::bezel::Bezel::with_call(pop_nav_call);
+        for key in ["look-around", "look-left", "recenter", "look-right"] {
+            assert!(win.find(key).is_some(), "the pop-out's toolbar has {key}");
+        }
+        press_in(&mut win, "look-left");
+        let calls = nav_calls(&mut win, &POP_NAV, 1);
+        assert_eq!((calls[0]["action"].as_str(), calls[0]["device"].as_str()), (Some("look"), Some("G7")), "{calls:?}");
+        assert!((calls[0]["yaw"].as_f64().unwrap_or(0.0) - f64::from(BUTTON_TURN)).abs() < 1e-3, "{calls:?}");
+        // A plain move over the screen is a gaze.
+        let screen = win.elements().into_iter().find(|e| e.key.as_deref() == Some("popout-screen")).expect("the screen").rect;
+        let (x, y) = (screen[0] + screen[2] / 2.0, screen[1] + screen[3] / 2.0);
+        win.pointer_move(x, y);
+        win.frame(1.0 / 60.0);
+        assert_eq!(nav_calls(&mut win, &POP_NAV, 2)[1]["action"], "gaze");
+        // ⌘ and the mouse: 1/10 of the screen right turns 9° right.
+        win.update(|w, _| {
+            let id = w.split.tree.focus;
+            assert!(crate::split_view::look_at(w, id, (0.0, 0.5), true), "the anchor");
+            assert!(crate::split_view::look_at(w, id, (0.1, 0.5), true));
+        });
+        let calls = nav_calls(&mut win, &POP_NAV, 3);
+        assert_eq!((calls[2]["action"].as_str(), calls[2]["device"].as_str()), (Some("look"), Some("G7")), "{calls:?}");
+        assert!((calls[2]["yaw"].as_f64().unwrap_or(0.0) + 9.0).abs() < 1e-2, "{calls:?}");
+        // Look around: a drag 1/10 of the screen right turns 9° left, W walks, Esc stops.
+        win.update(|w, _| crate::vision_nav::left(w));
+        press_in(&mut win, "look-around");
+        assert!(win.state.nav.look_around, "Look around is on");
+        assert_eq!(win.state.status.as_deref(), Some(crate::vision_nav::LOOK_HELP));
+        win.pointer_down(x, y);
+        win.frame(1.0 / 60.0);
+        win.pointer_move(x + screen[2] / 10.0, y);
+        win.frame(1.0 / 60.0);
+        win.pointer_up(x + screen[2] / 10.0, y);
+        win.frame(1.0 / 60.0);
+        let calls = nav_calls(&mut win, &POP_NAV, 4);
+        assert_eq!(calls[3]["action"], "look", "{calls:?}");
+        let yaw: f64 = calls[3..].iter().map(|c| c["yaw"].as_f64().unwrap_or(0.0)).sum();
+        assert!((yaw - 9.0).abs() < 0.1, "turned {yaw}°: {calls:?}");
+        let n = calls.len();
+        win.key(KeyEvent::from(Key::Text("w".into())));
+        let calls = nav_calls(&mut win, &POP_NAV, n + 1);
+        assert_eq!(calls[n]["action"], "move", "{calls:?}");
+        assert!((calls[n]["dz"].as_f64().unwrap_or(0.0) + f64::from(MOVE_STEP)).abs() < 1e-6, "{calls:?}");
+        win.key(KeyEvent::from(Key::Escape));
+        win.frame(1.0 / 60.0);
+        assert!(!win.state.nav.look_around, "Esc stops it");
+        // Look around off, a click is a pinch, after the gaze.
+        win.pointer_down(x, y);
+        win.frame(1.0 / 60.0);
+        win.pointer_up(x, y);
+        win.frame(1.0 / 60.0);
+        let calls = nav_calls(&mut win, &POP_NAV, n + 3);
+        let pinches: Vec<&str> = calls[n + 1..].iter().filter(|c| c["action"] == "pinch").filter_map(|c| c["phase"].as_str()).collect();
+        assert_eq!(pinches, ["down", "up"], "{calls:?}");
+        assert!(calls.iter().all(|c| c["device"] == "G7"), "{calls:?}");
+        press_in(&mut win, "recenter");
+        let calls = nav_calls(&mut win, &POP_NAV, calls.len() + 1);
+        assert_eq!(calls.last().map(|c| c["action"].clone()), Some("recenter".into()));
+        assert!(main.state.nav.head.is_empty(), "nothing went to the main window");
+    }
+
+    static WIN_NAV: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
+    static MAIN_NAV: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
+
+    fn win_nav_call(_: &mut sim_api::Session, _: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        WIN_NAV.lock().map_err(|e| e.to_string())?.push(params.clone());
+        Ok(serde_json::Value::Null)
+    }
+
+    fn main_nav_call(_: &mut sim_api::Session, _: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        MAIN_NAV.lock().map_err(|e| e.to_string())?.push(params.clone());
+        Ok(serde_json::Value::Null)
+    }
+
+    /// Two Vision Pros running, the first selected.
+    fn two_headsets(s: &mut State) {
+        crate::vision_pro_scene(s);
+        let mut second = s.devices.iter().find(|d| d.udid == "G7").cloned().expect("the demo's Vision Pro");
+        (second.udid, second.name) = ("G8".into(), "Apple Vision Pro (2)".into());
+        s.devices.push(second);
+    }
+
+    /// Two headsets in two windows (#1536): each window's ⌘ moves turn only its own device's head,
+    /// on its own line. With both in one pop-out, a ⌘ move over the other pane focuses it and turns
+    /// that head, and what waited for one device is dropped when focus moves to the other, so it
+    /// never reaches the wrong head.
+    #[test]
+    fn two_headsets_in_two_windows_never_turn_each_other() {
+        let mut main = main_window(two_headsets);
+        act(&mut main, Action::PopOut("G7".into()));
+        let mut win = take_window(&mut main, "G7");
+        settle(&mut main);
+        assert_eq!(main.state.selected.as_deref(), Some("G8"), "the main window moves on to the other headset");
+        win.state.line = crate::bezel::Bezel::with_call(win_nav_call);
+        main.state.bezel = crate::bezel::Bezel::with_call(main_nav_call);
+        win.update(|w, _| {
+            let id = w.split.tree.focus;
+            assert!(crate::split_view::look_at(w, id, (0.5, 0.5), true) && crate::split_view::look_at(w, id, (0.6, 0.5), true));
+        });
+        main.update(|s, _| {
+            let id = s.split.tree.focus;
+            assert!(crate::split_view::look_at(s, id, (0.5, 0.5), true) && crate::split_view::look_at(s, id, (0.3, 0.5), true));
+        });
+        both(&mut main, &mut win);
+        let win_calls = nav_calls(&mut win, &WIN_NAV, 1);
+        until(&mut main, "the main window's call", |m| !MAIN_NAV.lock().expect("calls").is_empty() && !m.state.bezel.busy());
+        let main_calls = MAIN_NAV.lock().expect("calls").clone();
+        assert!(win_calls.iter().all(|c| c["action"] == "look" && c["device"] == "G7"), "the pop-out turns its own: {win_calls:?}");
+        assert!(main_calls.iter().all(|c| c["action"] == "look" && c["device"] == "G8"), "the main window its own: {main_calls:?}");
+        assert!(win_calls[0]["yaw"].as_f64().unwrap_or(0.0) < 0.0 && main_calls[0]["yaw"].as_f64().unwrap_or(0.0) > 0.0);
+        // The main window's headset joins the pop-out, focused.
+        main.update(|s, _| {
+            let focus = s.split.tree.focus;
+            Host::move_to_window(s, focus, Some("popout-1".into()));
+        });
+        both(&mut main, &mut win);
+        assert_eq!(win.state.udid(), Some("G8"));
+        let first = win.state.split.tree.panes_of("G7")[0];
+        let second = win.state.split.tree.panes_of("G8")[0];
+        // A ⌘ move over the other headset's pane focuses it and turns that head.
+        let before = WIN_NAV.lock().expect("calls").len();
+        win.update(|w, _| {
+            assert!(crate::split_view::look_at(w, first, (0.5, 0.5), true), "the anchor focuses the pane");
+            assert_eq!(w.udid(), Some("G7"));
+            assert!(crate::split_view::look_at(w, first, (0.7, 0.5), true));
+        });
+        let calls = nav_calls(&mut win, &WIN_NAV, before + 1);
+        assert!(calls[before..].iter().all(|c| c["device"] == "G7"), "{calls:?}");
+        // Steps and a gaze waiting for G7 when focus moves to G8's pane are dropped, not sent to G8.
+        let before = calls.len();
+        win.update(|w, _| {
+            assert!(crate::split_view::look_at(w, first, (0.2, 0.5), true));
+            w.nav.gaze = Some((10.0, 10.0));
+            assert!(!w.nav.head.is_empty(), "a step waits");
+            w.focus_pane_now(second);
+            assert!(w.nav.head.is_empty() && w.nav.gaze.is_none() && w.nav.look_drag.is_none() && !w.nav.mouse_look.active());
+        });
+        both(&mut main, &mut win);
+        assert_eq!(win.state.udid(), Some("G8"));
+        assert_eq!(WIN_NAV.lock().expect("calls").len(), before, "nothing went, to either headset");
+        // A plain move over G8's pane queues its gaze; focus moving to G7 in the same frame drops
+        // it, so G7 never gazes at G8's point.
+        win.update(|w, _| {
+            assert!(crate::split_view::look_at(w, second, (0.25, 0.25), false), "a gaze, queued");
+            assert!(w.inputs.iter().any(|i| matches!(i, Input::Hover(..))));
+            w.focus_pane_now(first);
+            assert!(!w.inputs.iter().any(|i| matches!(i, Input::Hover(..))), "the hover over G8 is dropped");
+        });
+        both(&mut main, &mut win);
+        assert_eq!(win.state.udid(), Some("G7"));
+        assert_eq!(WIN_NAV.lock().expect("calls").len(), before, "G7 got no gaze meant for G8");
+        assert!(main.state.nav.head.is_empty() && main.state.nav.gaze.is_none());
+        assert!(MAIN_NAV.lock().expect("calls").iter().all(|c| c["device"] == "G8"));
     }
 }

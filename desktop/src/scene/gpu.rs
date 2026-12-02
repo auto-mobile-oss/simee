@@ -17,8 +17,11 @@ use std::sync::Arc;
 
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectPhase, EffectSite};
-use sim_core::body::{self, Body, Bounds, Detail, Display, Face, HingeAxis, Mesh, Role};
-use sim_core::hinge::{face_source, rigid_inverse};
+#[cfg(test)]
+use sim_core::body::Face;
+use sim_core::body::{self, Body, Bounds, Detail, Display, HingeAxis, Mesh, Role};
+use sim_core::environment::Quality;
+use sim_core::hinge::face_source;
 use sim_core::screen_hold::{Hold, Show};
 
 use super::camera::{self, Camera, Framing, Mat4, Turn};
@@ -65,8 +68,9 @@ struct Job {
     /// Which frames of each display to stage and keep, and whether the live face shows its
     /// display's kept frame (a blank frame mid-posture-change, #896): `super::Hinge::hold`.
     hold: Hold<Display>,
-    /// Whether the mesh is the low level of detail: the shader's costly effects stay off with it.
-    low: bool,
+    /// The quality its materials draw at when it isn't the environment's ([`super::quality`]): low
+    /// with the low mesh or a CPU drawing a cabin, so the shader's costly effects stay off.
+    quality: Option<Quality>,
 }
 
 /// The second body of a pair: it stands beside the first ([`body::beside`]) and shows its own
@@ -145,19 +149,13 @@ impl Item<'_> {
     /// The body's roll about z: clockwise as its screen is seen (from the back for a back-face
     /// screen).
     fn root(&self) -> Mat4 {
-        let quarter = -std::f32::consts::FRAC_PI_2 * self.placement.quarters as f32;
-        camera::rot_z(if self.back { -quarter } else { quarter })
+        sim_core::scene::frame::root(&self.placement, self.back)
     }
 
     /// Each panel's transform: the one the body's motion profile holds still stays put, and the
     /// other turns about the hinge (panel 1 by the hinge's transform, panel 0 by its inverse).
     fn panel(&self, root: &Mat4, panel: usize) -> Mat4 {
-        let Some(f) = &self.body.fold else { return *root };
-        match (panel, super::fixed_panel(self.body)) {
-            (1, 0) => camera::mul(root, &f.hinge.transform(self.placement.hinge)),
-            (0, 1) => camera::mul(root, &rigid_inverse(&f.hinge.transform(self.placement.hinge))),
-            _ => *root,
-        }
+        sim_core::scene::frame::panel_model(self.body, root, self.placement.hinge, panel)
     }
 
     /// The box the drawn body fills (every vertex under its panel's transform): what the camera
@@ -198,6 +196,7 @@ impl Job {
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
         let detail = super::detail(s, &body);
         let mesh = sim_core::body::cached_mesh_at(&body, detail);
+        let quality = super::quality(s, &body, detail);
         let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
@@ -215,7 +214,7 @@ impl Job {
             back,
             mate: super::mate(s),
             hold: s.hinge.hold.clone(),
-            low: detail == Detail::Low,
+            quality,
         })
     }
 
@@ -227,7 +226,8 @@ impl Job {
         }
         // Its own device's case color, not the focused device's.
         let body = crate::look::styled_for(s, &p.device, p.body.clone());
-        let job = Job::for_scene(p, super::detail(s, &p.body), body)?;
+        let detail = super::detail(s, &p.body);
+        let job = Job::for_scene(p, detail, super::quality(s, &p.body, detail), body)?;
         // The device's pair stands beside it here as in the window's scene (#1460).
         Some(Job { mate: super::mate_for(s, &p.device), ..job })
     }
@@ -237,6 +237,7 @@ impl Job {
     fn for_scene(
         p: &crate::split_view::PaneScene,
         detail: sim_core::body::Detail,
+        quality: Option<Quality>,
         body: std::sync::Arc<sim_core::body::Body>,
     ) -> Option<Job> {
         let raw = super::place(&p.body, p.size, p.turn)?;
@@ -254,7 +255,7 @@ impl Job {
             back,
             mate: None,
             hold: Hold::default(),
-            low: detail == Detail::Low,
+            quality,
         })
     }
 
@@ -457,7 +458,7 @@ pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32;
         turn: Turn::default(),
         mate,
         hold: Hold::default(),
-        low: false,
+        quality: None,
     }
     .bleed()
 }
@@ -494,19 +495,7 @@ pub fn drawn(s: &State) -> Option<(*const Body, *const Mesh, Placement, f32, boo
     Some((Arc::as_ptr(&j.body), Arc::as_ptr(&j.mesh), j.placement, j.hinge, j.back))
 }
 
-/// Whether the screen `placement` shows faces -z with the hinge where it puts it: its face's
-/// normal turned by its panel's transform (the panel that swings, `super::fixed_panel`).
-pub fn facing_back(body: &Body, placement: &Placement) -> bool {
-    let Some(screen) = body.screen(placement.display) else { return false };
-    let z = if screen.face == Face::Front { 1.0 } else { -1.0 };
-    let m = match &body.fold {
-        Some(f) if body.panel_at(screen.center) != super::fixed_panel(body) => f.hinge.transform(placement.hinge),
-        _ => return z < 0.0,
-    };
-    // The normal's z after the panel's turn: the third column's z, the same for the inverse turn
-    // (a rotation's transpose keeps its diagonal).
-    m[2][2] * z < 0.0
-}
+pub use sim_core::scene::frame::facing_back;
 
 /// The floor under a body and the footprint it casts there.
 struct Floor {
@@ -582,7 +571,9 @@ impl Compositor<crate::popout::Window> for Scene {
         let panes: Vec<Lit> = crate::popout::scenes(w)
             .iter()
             .filter_map(|p| {
-                Job::for_scene(p, super::default_detail(&p.body), p.body.clone()).map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
+                let detail = super::default_detail(&p.body);
+                Job::for_scene(p, detail, super::default_quality(&p.body, detail), p.body.clone())
+                    .map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
             })
             .collect();
         let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));
@@ -1094,10 +1085,9 @@ impl Gpu {
         let (x, y) = (x - site.origin[0], y - site.origin[1]);
         // A body's frame uniform: the scene's, and where its screen is in the backdrop.
         // A car cabin (#1450): where its pad overhangs the fascia (the shader's shadow under it),
-        // and the quality its materials are drawn at (low with the low mesh, else the
-        // environment's, else high).
+        // and the quality its materials are drawn at (the job's, else the environment's, else high).
         let overhang = job.body.cabin_overhang();
-        let quality = if job.low { 0.0 } else { env.map_or(2.0, |e| e.uniform[2]) };
+        let quality = job.quality.map_or_else(|| env.map_or(2.0, |e| e.uniform[2]), Quality::code);
         let frame = |uv: [f32; 4], quarters: u32, cabin: Option<[f32; 3]>| {
             let mut frame: Vec<f32> = flat(&view_proj).collect();
             frame.extend([eye[0], eye[1], eye[2], sheen]);
@@ -1708,7 +1698,7 @@ mod tests {
             turn,
             mate: None,
             hold: Hold::default(),
-            low: false,
+            quality: None,
         }
     }
 
@@ -1831,7 +1821,7 @@ mod tests {
             turn: Turn::default(),
             mate: None,
             hold: Hold::default(),
-            low: false,
+            quality: None,
         };
         let flat = laid_out(&job, shown, slot, true);
         (job, flat)

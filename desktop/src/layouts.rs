@@ -57,11 +57,27 @@ impl Layout {
         }
     }
 
-    /// The layout `SIMEE_LAYOUT` names, if it is set. Only the binary's startup calls this:
-    /// `init()` doesn't read `SIMEE_LAYOUT`, and `init_with` takes the layout, so no test sees the
-    /// host's.
+    /// Its name, as `SIMEE_LAYOUT` and the settings' `layout` take it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Layout::Panes => "panes",
+            Layout::Rail => "rail",
+            Layout::Grid => "grid",
+            Layout::Tabs => "tabs",
+            Layout::Placed => "placed",
+        }
+    }
+
+    /// `SIMEE_LAYOUT`, when it is set and not empty: it chooses the layout over the settings. Only
+    /// the binary's startup calls this: `init()` doesn't read `SIMEE_LAYOUT`, and `init_with` takes
+    /// the layout, so no test sees the host's.
+    pub fn env() -> Option<String> {
+        std::env::var("SIMEE_LAYOUT").ok().filter(|v| !v.trim().is_empty())
+    }
+
+    /// The layout `SIMEE_LAYOUT` names, if it is set ([`Layout::env`]; startup only, likewise).
     pub fn from_env() -> Option<Layout> {
-        std::env::var("SIMEE_LAYOUT").ok().map(|v| Layout::named(&v))
+        Layout::env().map(|v| Layout::named(&v))
     }
 
     /// The layout the settings keep (`Settings::layout`): only the supported ones, Rail and Tabs;

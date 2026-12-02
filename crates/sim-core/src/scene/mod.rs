@@ -4,6 +4,16 @@
 //!
 //! Angles in the pose are degrees and spins are whole quarter turns, so a client never meets
 //! radians. The limits are the camera's own: an edit past one lands on it.
+//!
+//! What a renderer does with the state is here too, so the API and the desktop solve one camera:
+//! [`camera`] (the pose as matrices for a slot), [`frame`] (a device's body placed and framed,
+//! where its screen lands), [`raster`] (a software render of it) and [`describe`] (what
+//! `scene_describe` answers and `scene_render` draws for one device).
+
+pub mod camera;
+pub mod describe;
+pub mod frame;
+pub mod raster;
 
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};

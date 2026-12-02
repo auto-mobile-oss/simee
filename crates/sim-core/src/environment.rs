@@ -209,6 +209,9 @@ pub enum MotionKind {
     Held,
     /// Read while walking (#1381): the hand's sway with each step's bob and the stride's roll.
     Walk,
+    /// Mounted in a moving car (#1382): a head unit in the dash or a phone in a mount, steady but for
+    /// the road's vibration, a fine jitter of the pose. The car's own turns are [`Drive`]'s.
+    Vehicle,
 }
 
 /// Every environment the system knows. The starter is `daylight`; #1379-#1383 add the others
@@ -244,8 +247,22 @@ pub const PRESETS: &[Preset] = &[
         lamps: &[],
         motion: MotionKind::Walk,
     },
+    Preset {
+        name: "highway",
+        label: "Highway drive",
+        summary: "Inside a car on a highway, for a head unit or a phone in a mount: the sun through the windshield sweeping across the glass as the road curves, the road's vibration, the dash's ambient light and oncoming headlights at night, rain and wipers on the windshield.",
+        time_of_day: 16.5,
+        weather: Weather::Clear,
+        coating: Coating::Glossy,
+        lamps: &[CABIN_AMBIENT],
+        motion: MotionKind::Vehicle,
+    },
     city::PRESET,
 ];
+
+/// A car's ambient light strip, up and behind the driver (the headliner's and doors' lighting): what
+/// the glass of a head unit mirrors at night. Scaled by [`Resolved::night`], so it is out by day.
+pub const CABIN_AMBIENT: Lamp = Lamp { direction: [0.0, 0.62, 0.78], kelvin: 4_200.0, nits: 12.0, radius: 0.3 };
 
 pub fn preset(name: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.name.eq_ignore_ascii_case(name.trim()))
@@ -351,16 +368,25 @@ impl Settings {
         let Some(p) = (!self.is_off()).then(|| preset(&self.name)).flatten() else { return Ok(None) };
         let weather = self.weather.unwrap_or(p.weather);
         let mut r = Resolved::at(self.time_of_day.unwrap_or(p.time_of_day), weather, self.intensity.unwrap_or(1.0));
-        r.face(self.heading.unwrap_or(0.0));
+        let vehicle = p.motion == MotionKind::Vehicle;
+        r.face(self.heading.unwrap_or(if vehicle { HIGHWAY_HEADING } else { 0.0 }));
         r.clouds(self.cloud_cover.unwrap_or(0.0));
         r.polarized = self.polarized.unwrap_or(false);
         r.name = p.name;
         let (f0, rough) = self.coating.unwrap_or(p.coating).surface();
-        // Water on the glass fills its micro-roughness.
-        (r.f0, r.roughness) = (f0, if weather == Weather::Rain { rough * 0.5 } else { rough });
+        // Water on the glass fills its micro-roughness; inside a car the rain is on the windshield,
+        // and the device's glass stays dry.
+        if vehicle {
+            r.drive = Some(Drive { rain: r.rain, ..Drive::HIGHWAY });
+            r.rain = 0.0;
+        }
+        (r.f0, r.roughness) = (f0, if r.rain > 0.0 { rough * 0.5 } else { rough });
         r.coating = self.coating.unwrap_or(p.coating);
-        r.lamps = p.lamps.iter().map(|l| l.scaled(r.intensity)).collect();
-        r.screen_nits = screen_nits(self.brightness.unwrap_or(DEFAULT_BRIGHTNESS));
+        // A car's ambient lighting shows only once it is dark.
+        let lamp_k = r.intensity * if vehicle { r.night() } else { 1.0 };
+        r.lamps = p.lamps.iter().map(|l| l.scaled(lamp_k)).collect();
+        let brightness = if vehicle { head_unit_brightness(r.night()) } else { DEFAULT_BRIGHTNESS };
+        r.screen_nits = screen_nits(self.brightness.unwrap_or(brightness));
         r.motion = PoseMotion::of(p.motion);
         if let Some(t) = self.tilt {
             r.motion.rest.pitch = t;
@@ -423,6 +449,8 @@ pub struct Resolved {
     pub polarized: bool,
     /// Leaves overhead (#1381): the sky is mostly them, and the sun lands only in their gaps.
     pub canopy: Option<Canopy>,
+    /// The road, when the device rides in a car (#1382).
+    pub drive: Option<Drive>,
     /// The night city's lights (#1380), for that environment.
     pub city: Option<city::City>,
 }
@@ -540,6 +568,7 @@ impl Resolved {
             cloud_cover: 0.0,
             polarized: false,
             canopy: None,
+            drive: None,
             city: None,
         }
     }
@@ -594,9 +623,15 @@ impl Resolved {
         let nv = n[2].max(0.0);
         let d = reflect(e, n);
         let fres = fresnel(self.f0, nv);
-        let sky = luma(self.sky(d));
+        let mut sky = luma(self.sky(d));
         let angle = dot(d, self.sun_dir).clamp(-1.0, 1.0).acos();
-        let sun = sun_glare_nits(self.sun_lux, 1.0, angle, self.roughness) * luma(self.sun_color);
+        let mut sun = sun_glare_nits(self.sun_lux, 1.0, angle, self.roughness) * luma(self.sun_color);
+        if self.drive.is_some() {
+            // Inside a car the glass mirrors the cabin, and the world only through its windows.
+            let open = cabin_open(d);
+            sky = open * sky + (1.0 - open) * luma(self.cabin_interior());
+            sun *= open;
+        }
         // The lamps' lobes, blurred by the glass as the shader's `lobe` does.
         let lamps: f32 = self
             .lamps
@@ -634,6 +669,32 @@ impl Resolved {
     pub fn contrast_at(&self, pose: Pose) -> f32 {
         let white = self.screen_nits * self.screen_scale(pose.roll);
         contrast_ratio(white, white / NATIVE_CONTRAST, self.reflected_nits(pose))
+    }
+
+    /// How dark it is, 0 (day) to 1 (night): from the sun's elevation, through civil twilight.
+    pub fn night(&self) -> f32 {
+        1.0 - smoothstep(-6.0, 4.0, self.sun_elevation)
+    }
+
+    /// The sun's direction `seconds` into the motion: a car's turns carry it round the sky.
+    pub fn sun_dir_at(&self, seconds: f32) -> [f32; 3] {
+        match &self.drive {
+            Some(d) => direction(self.sun_elevation, self.sun_azimuth + d.heading_at(seconds)),
+            None => self.sun_dir,
+        }
+    }
+
+    /// This environment as it stands `seconds` into its motion: the pose's and the road's.
+    pub fn contrast_at_time(&self, seconds: f32) -> f32 {
+        let mut now = self.clone();
+        now.sun_dir = self.sun_dir_at(seconds);
+        now.contrast_at(self.motion.pose(seconds))
+    }
+
+    /// A car's cabin as the glass mirrors it, cd/m²: its dark trim, lit by what comes in through the
+    /// windows (a twentieth of the sky's light; the shader's `highway_cabin`).
+    pub fn cabin_interior(&self) -> [f32; 3] {
+        [0, 1, 2].map(|i| CABIN_FILL * 0.5 * (self.zenith[i] + self.horizon[i]))
     }
 
     /// Turns the user to face `heading` degrees: the sun's azimuth moves by it.
@@ -806,6 +867,66 @@ impl Resolved {
     }
 }
 
+/// The heading a car on the highway drives at by default, degrees: an afternoon sun over the
+/// driver's shoulder, where the glass mirrors it as the road curves.
+pub const HIGHWAY_HEADING: f32 = 60.0;
+/// The share of the sky's light a car's cabin returns (dark trim, lit through its windows).
+pub const CABIN_FILL: f32 = 0.05;
+
+/// The share of the light outside a car's windows that comes through them: the windshield passes
+/// 70-80% and rear privacy glass 20-35%, so the windows the glass of a mounted device mirrors (the
+/// side and rear ones) pass about half.
+pub const WINDOW_TRANSMISSION: f32 = 0.5;
+
+/// The share of the world the glass of a device mounted in a car mirrors through the windows, in
+/// world direction `d`: the band between the belt line and the roof, through tinted glass (the
+/// rest is the cabin). The shader's `hw_cabin_open` is the same function.
+pub fn cabin_open(d: [f32; 3]) -> f32 {
+    WINDOW_TRANSMISSION * smoothstep(-0.10, -0.02, d[1]) * (1.0 - smoothstep(0.42, 0.52, d[1]))
+}
+
+/// A head unit's brightness by how dark it is: day mode, and the dim night mode cars switch to
+/// with the headlights (#1382: "the display at night brightness").
+pub fn head_unit_brightness(night: f32) -> f32 {
+    let (day, dark) = (0.55, 0.12);
+    day + (dark - day) * night.clamp(0.0, 1.0)
+}
+
+/// The road a car drives (#1382): its speed, how it curves and the rain on its windshield. Its
+/// curves are sinusoids of the heading, so a snapshot at a time is reproducible, and they turn the
+/// sun across the glass (`Resolved::sun_dir_at`) as the road bends in the windshield.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drive {
+    /// m/s.
+    pub speed: f32,
+    /// The heading's swings: (degrees, Hz, phase).
+    pub bends: [(f32, f32, f32); 2],
+    /// 0..1: rain on the windshield (the wipers run while there is some).
+    pub rain: f32,
+}
+
+impl Drive {
+    /// 30 m/s (108 km/h, 67 mph) along long sweeping curves: a few hundred meters of radius at the
+    /// tightest, as an interstate's design speed allows.
+    pub const HIGHWAY: Drive = Drive { speed: 30.0, bends: [(14.0, 0.035, 0.0), (5.0, 0.083, 1.9)], rain: 0.0 };
+
+    /// The car's heading `seconds` in, degrees from where it started.
+    pub fn heading_at(&self, seconds: f32) -> f32 {
+        self.bends.iter().map(|(deg, hz, ph)| deg * (std::f32::consts::TAU * hz * seconds + ph).sin()).sum()
+    }
+
+    /// The road's curvature under the car `seconds` in, 1/m (positive bends right): the heading's
+    /// rate over the speed.
+    pub fn curvature_at(&self, seconds: f32) -> f32 {
+        let rate: f32 = self
+            .bends
+            .iter()
+            .map(|(deg, hz, ph)| deg.to_radians() * std::f32::consts::TAU * hz * (std::f32::consts::TAU * hz * seconds + ph).cos())
+            .sum();
+        rate / self.speed.max(1.0)
+    }
+}
+
 /// A device's pose: small rotations about its axes, degrees.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
@@ -863,6 +984,8 @@ fn mul3(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
 
 /// How far back a phone read in the hand leans, degrees.
 pub const HELD_PITCH: f32 = 25.0;
+/// How far back a head unit set in a dash, or a phone in a mount, leans, degrees.
+pub const MOUNT_PITCH: f32 = 12.0;
 
 /// A sinusoid of the pose: motion a hand makes, a walking bob or a vehicle's vibration is a few
 /// of these at unrelated frequencies.
@@ -918,6 +1041,18 @@ impl PoseMotion {
                     s(Axis::Pitch, 1.1, STEP_HZ, 0.4),
                     s(Axis::Roll, 1.6, STEP_HZ / 2.0, 2.1),
                     s(Axis::Yaw, 0.9, STEP_HZ / 2.0, 0.9),
+                ],
+            },
+            // A car's seat and dash measure two peaks: the body's bounce on its springs near 1.2 Hz
+            // and the wheels' hop near 12 Hz. Mounted, they are a fraction of a degree.
+            MotionKind::Vehicle => PoseMotion {
+                rest: Pose { pitch: MOUNT_PITCH, ..Pose::default() },
+                sways: vec![
+                    s(Axis::Pitch, 0.35, 1.2, 0.0),
+                    s(Axis::Roll, 0.25, 1.45, 0.9),
+                    s(Axis::Pitch, 0.12, 11.7, 2.3),
+                    s(Axis::Roll, 0.08, 12.9, 4.1),
+                    s(Axis::Yaw, 0.06, 13.3, 1.2),
                 ],
             },
         }
@@ -1590,6 +1725,12 @@ mod tests {
         s.resolve().expect("ok").expect("on")
     }
 
+    fn highway(f: impl FnOnce(&mut Settings)) -> Resolved {
+        let mut s = Settings { name: "highway".into(), ..Settings::default() };
+        f(&mut s);
+        s.resolve().expect("ok").expect("on")
+    }
+
     #[test]
     fn a_forest_is_green_dim_light_under_leaves_with_the_sun_kept_for_the_gaps() {
         let r = forest(|_| {});
@@ -1639,5 +1780,93 @@ mod tests {
         assert_eq!((open.dapple_contrast(pose), open.fleck_nits(pose)), (None, 0.0));
         // At night there is no sun to let through.
         assert_eq!(forest(|s| s.time_of_day = Some(0.5)).fleck_nits(pose), 0.0);
+    }
+
+    #[test]
+    fn the_highway_rides_in_a_mount_with_the_roads_vibration() {
+        let r = highway(|_| {});
+        assert_eq!((r.name, r.weather), ("highway", Weather::Clear));
+        assert!(r.motion.moves(), "the road's vibration keeps the view drawing");
+        // A fraction of a degree round the mount's lean, never a hand's sway.
+        let poses = (0..600).map(|i| r.motion.pose(i as f32 / 60.0));
+        let (lo, hi) = poses.fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.pitch), hi.max(p.pitch)));
+        assert!(lo > MOUNT_PITCH - 1.0 && hi < MOUNT_PITCH + 1.0 && hi - lo > 0.2, "{lo}..{hi}");
+        // Its fastest part is the wheels' hop, near 12 Hz: under the 30 Hz a 60 fps view can show.
+        let fastest = r.motion.sways.iter().map(|w| w.hz).fold(0.0, f32::max);
+        assert!((10.0..30.0).contains(&fastest), "{fastest}");
+        assert!(r.drive.is_some() && highway(|_| {}).drive == r.drive);
+        assert!(Resolved::at(12.0, Weather::Clear, 1.0).drive.is_none(), "only a car drives");
+    }
+
+    #[test]
+    fn the_roads_curves_carry_the_sun_across_the_glass_and_bend_the_road() {
+        let r = highway(|_| {});
+        let d = r.drive.expect("drive");
+        assert_eq!(r.sun_dir_at(0.0), direction(r.sun_elevation, r.sun_azimuth + d.heading_at(0.0)));
+        // The heading swings by tens of degrees over half a minute; the sun stays at its height.
+        let headings: Vec<f32> = (0..60).map(|i| d.heading_at(i as f32)).collect();
+        let swing = headings.iter().copied().fold(f32::MIN, f32::max) - headings.iter().copied().fold(f32::MAX, f32::min);
+        assert!(swing > 20.0, "{swing}");
+        near(r.sun_dir_at(13.0)[1], r.sun_dir[1], 1e-5);
+        // The curvature is the heading's rate over the speed: a numeric derivative agrees.
+        let t = 7.0;
+        let rate = (d.heading_at(t + 0.01) - d.heading_at(t - 0.01)).to_radians() / 0.02;
+        near(d.curvature_at(t), rate / d.speed, 1e-5);
+        // Highway curves: no tighter than a few hundred meters of radius.
+        let tightest = (0..600).map(|i| d.curvature_at(i as f32 * 0.1).abs()).fold(0.0, f32::max);
+        assert!(tightest > 0.0 && 1.0 / tightest > 250.0, "radius {}", 1.0 / tightest);
+        // With the glint in reach, the curves sweep it on and off the glass: contrast swings.
+        let c: Vec<f32> = (0..300).map(|i| r.contrast_at_time(i as f32 * 0.1)).collect();
+        let (lo, hi) = (c.iter().copied().fold(f32::MAX, f32::min), c.iter().copied().fold(0.0, f32::max));
+        assert!(hi > 2.0 * lo, "the sun sweeps across: {lo}..{hi}");
+    }
+
+    #[test]
+    fn at_night_the_head_unit_dims_and_the_cabins_ambient_light_comes_on() {
+        let day = highway(|_| {});
+        let night = highway(|s| s.time_of_day = Some(22.0));
+        assert_eq!((day.night(), night.night()), (0.0, 1.0));
+        assert!(night.screen_nits < 0.1 * day.screen_nits, "{} vs {}", night.screen_nits, day.screen_nits);
+        assert!(night.screen_nits > 10.0, "dim, not dark: {}", night.screen_nits);
+        assert!(day.lamps[0].nits < 1e-3 && night.lamps[0].nits > 5.0, "{:?}", night.lamps);
+        // A brightness the settings name wins.
+        let pinned = highway(|s| (s.time_of_day, s.brightness) = (Some(22.0), Some(1.0)));
+        assert_eq!(pinned.screen_nits, screen_nits(1.0));
+        // At dusk it is part way.
+        let dusk = highway(|s| s.time_of_day = Some(18.2));
+        assert!(dusk.night() > 0.0 && dusk.night() < 1.0, "{}", dusk.night());
+    }
+
+    #[test]
+    fn rain_falls_on_the_windshield_not_the_device_inside_and_the_light_is_darker_and_cooler() {
+        let dry = highway(|_| {});
+        let wet = highway(|s| s.weather = Some(Weather::Rain));
+        assert_eq!((wet.rain, wet.drive.expect("drive").rain), (0.0, 1.0), "drops on the windshield only");
+        assert_eq!(wet.roughness, dry.roughness, "the device's glass stays dry");
+        assert!(luma(wet.zenith) < 0.5 * luma(dry.zenith));
+        let cool = |c: [f32; 3]| c[2] / c[0];
+        assert!(cool(wet.sun_color) >= cool(dry.sun_color), "a rainy day's light is no warmer than the afternoon sun");
+        // Elsewhere, rain is still on the glass.
+        assert_eq!(
+            Settings { name: "daylight".into(), weather: Some(Weather::Rain), ..Settings::default() }
+                .resolve()
+                .expect("ok")
+                .expect("on")
+                .rain,
+            1.0
+        );
+    }
+
+    #[test]
+    fn inside_the_cabin_the_glass_mirrors_the_world_only_through_the_windows() {
+        assert_eq!(cabin_open([0.0, 0.9, 0.4]), 0.0, "the roof");
+        assert_eq!(cabin_open([0.0, -0.5, 0.8]), 0.0, "the seats and doors");
+        assert_eq!(cabin_open([0.0, 0.2, 0.98]), WINDOW_TRANSMISSION, "the rear window, through its tint");
+        // The noon sun is over the roof: the glass held to mirror it shows the headliner instead.
+        let tipped = |name: &str| {
+            let s = Settings { name: name.into(), time_of_day: Some(12.0), heading: Some(0.0), tilt: Some(35.0), ..Settings::default() };
+            s.resolve().expect("ok").expect("on").reflected_nits(Pose { pitch: 35.0, ..Pose::default() })
+        };
+        assert!(tipped("highway") < 0.01 * tipped("sunlight"), "{} vs {}", tipped("highway"), tipped("sunlight"));
     }
 }

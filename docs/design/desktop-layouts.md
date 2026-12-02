@@ -227,7 +227,7 @@ D-pad on TVs): that filter is #1350.
 | New device sheet | fleet | both |
 | Pop-out window and its sidebar | device | both |
 
-There is no window for simee's own settings: `settings.rs` is a store (#280) with no UI.
+simee's own settings are a store (`settings.rs`, #280) that the Settings window edits (⌘,, #1370, docs/desktop.md "Settings window").
 
 ## Placement by scope
 
@@ -300,7 +300,8 @@ sections it holds ("Tooling · Android SDK and Xcode", #1371). The scenes are da
 
 - #1349: move Tooling to the left pane's bottom group (this design's option 2).
 - #1350: filter the inspector, the Tools sections and the toolbar by platform and form factor.
-- #1370: a Settings window for host- and fleet-wide configuration.
+- #1370: a Settings window for host- and fleet-wide configuration (built: General, Layout,
+  Android, Tooling policy and pins, API & MCP; `settings-*` scenes).
 - #1371: an Xcode runtimes section on the Tooling page, after #864 (done: the pane's "Xcode and
   simulator runtimes" section over `tooling_inventory` and `tooling_cleanup` with `platform: ios`).
 - #1372: split the mixed panes (Camera catalog, inspection CA) and add host pages for them and for

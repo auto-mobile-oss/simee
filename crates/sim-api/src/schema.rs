@@ -103,6 +103,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "zoom" | "pan_x" | "pan_y" | "one_to_one" => Num,
         "flip" | "reset" => Bool,
         "spin" => Int,
+        // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.
+        "width" | "height" if method.starts_with("scene_") => Int,
+        "hinge" => Num,
+        "transparent" => Bool,
+        "frame" if method == "scene_render" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
         // every iOS method's device set (#409)
@@ -766,6 +771,7 @@ mod tests {
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),
+            (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
