@@ -341,11 +341,14 @@ pub fn sqlite_args(plan: &Plan, file: &str) -> Vec<String> {
     for (name, literal) in &plan.params {
         args.extend(["-cmd".into(), parameter_command(name, literal)]);
     }
-    // After the parameters: `.parameter set` writes them to a temp table.
-    if !plan.write {
-        args.extend(["-cmd".into(), "PRAGMA query_only=1".into()]);
-    }
     args.push(file.into());
+    // A read's first statement, after the parameters (`.parameter set` writes them to a temp
+    // table). Not a `-cmd`: from SQLite 3.54 `-bail` with an SQL `-cmd` runs none of the SQL
+    // arguments and exits 0 (macOS 26's sqlite3), so every read would answer nothing. It prints no
+    // rows, so the result sets are the plan's.
+    if !plan.write {
+        args.push("PRAGMA query_only=1".into());
+    }
     args.extend(plan.sql.iter().cloned());
     args
 }
@@ -656,10 +659,13 @@ pub fn parse_android_list(out: &str, container: &str) -> Vec<DbFile> {
 
 /// `db_list` on Android: every regular file in the data directory (symlinks not followed) whose
 /// first bytes are SQLite's, with its size and its WAL's.
-pub const ANDROID_LIST: &str = r#"find . -type f ! -name '*-wal' ! -name '*-shm' ! -name '*-journal' 2>/dev/null | while IFS= read -r f; do
+/// Sizes come from toybox's `stat -c` on the device, GNU's on a Linux host and BSD's `stat -f` on
+/// a Mac, where the tests run it.
+pub const ANDROID_LIST: &str = r#"sz() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
+find . -type f ! -name '*-wal' ! -name '*-shm' ! -name '*-journal' 2>/dev/null | while IFS= read -r f; do
   [ "$(head -c 15 "$f" 2>/dev/null)" = "SQLite format 3" ] || continue
-  w=-; [ -f "$f-wal" ] && w=$(stat -c %s "$f-wal")
-  echo "$(stat -c %s "$f")|$w|$f"
+  w=-; [ -f "$f-wal" ] && w=$(sz "$f-wal")
+  echo "$(sz "$f")|$w|$f"
 done; true"#;
 
 /// The Android backend: `sqlite3` in the guest as the app (`run-as`), over adb.
