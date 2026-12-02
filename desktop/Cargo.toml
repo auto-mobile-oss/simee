@@ -44,9 +44,6 @@ sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["insp
 
 # Reads the environment scenes' snapshots back (`tests/environment_snaps.rs`); Rune builds it already.
 [dev-dependencies]
-# Tests never resolve the user's state directory, in the window's reads or the API calls it serves
-# in-process (`src/state_dir.rs`, #1565).
-sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["isolated-state"] }
 png = { version = "0.17", default-features = false }
 
 [features]

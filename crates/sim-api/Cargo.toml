@@ -23,10 +23,6 @@ openh264 = ["sim-encode/openh264", "sim-camera/openh264"]
 # HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect` (aws-lc's C). `simee` and the
 # desktop turn it on (#714); the cross-target clippy from macOS builds without.
 inspect = ["sim-netshape/inspect"]
-# `state_dir()` never resolves the user's state directory, only a private folder of the process's
-# own: for test builds of a crate that serves the API in-process (the desktop's dev-dependency,
-# #1565), so no test reads or writes the developer's saved state.
-isolated-state = []
 
 [dependencies]
 base64.workspace = true

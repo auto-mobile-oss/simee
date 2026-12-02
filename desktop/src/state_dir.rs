@@ -6,11 +6,14 @@
 //! - A headless run (`--snap`, `--tree`, `--script`, `--video`, `--list-scenes`) gets a private,
 //!   empty folder of its own unless `SIMEE_STATE_DIR` names one ([`isolate_headless`]), so a scene
 //!   renders the same on every host and a scripted click never changes the user's saved looks.
-//! - A test build turns on sim-api's `isolated-state` (the dev-dependency), so nothing the process
-//!   calls resolves the user's directory; the window's own reads ([`get`]) resolve none unless the
-//!   test names a folder for its thread (`for_test`), so tests never see each other's files either.
+//! - A test gives sim-api a private folder for the whole process (`tests::isolate`, which every
+//!   test window's `init()` calls), so nothing the window calls resolves the user's directory; the
+//!   window's own reads ([`get`]) resolve none unless the test names a folder for its thread
+//!   (`for_test`), so tests never see each other's files either.
 //!
-//! The desktop reads the state directory only through [`get`] (a test fails otherwise).
+//! Only these two make a run private: `isolate_headless` (headless runs alone) and the test
+//! setup, which exists only in test builds. The desktop names sim-api's state directory
+//! functions nowhere else (a test fails otherwise).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -33,16 +36,24 @@ fn wants_private(headless: bool, given: Option<&OsString>) -> bool {
 }
 
 /// Gives a headless run (`headless`) that `SIMEE_STATE_DIR` (`given`) names no directory for a
-/// new private one, for the window and every API call it makes; the directory, or none for a run
-/// that keeps the user's. An error when it can't be made: the caller stops rather than fall back
-/// to the user's.
-pub fn isolate_headless(headless: bool, given: Option<OsString>) -> std::io::Result<Option<PathBuf>> {
+/// new private one, for the window and every API call it makes; the folder's guard (it goes when
+/// dropped), or none for a run that keeps the user's. An error when it can't be made: the caller
+/// stops rather than fall back to the user's.
+pub fn isolate_headless(headless: bool, given: Option<OsString>) -> std::io::Result<Option<sim_api::PrivateStateDir>> {
+    isolate_with(headless, given, sim_api::use_state_dir)
+}
+
+/// [`isolate_headless`], handing the folder to `install` (sim-api's, or a test's recorder).
+fn isolate_with(
+    headless: bool,
+    given: Option<OsString>,
+    install: impl FnOnce(PathBuf) -> Result<(), PathBuf>,
+) -> std::io::Result<Option<sim_api::PrivateStateDir>> {
     if !wants_private(headless, given.as_ref()) {
         return Ok(None);
     }
     let dir = sim_api::private_state_dir("desktop-headless")?;
-    sim_api::use_state_dir(dir.clone())
-        .map_err(|set| std::io::Error::other(format!("the state directory is already {}", set.display())))?;
+    install(dir.path().to_owned()).map_err(|set| std::io::Error::other(format!("the state directory is already {}", set.display())))?;
     Ok(Some(dir))
 }
 
@@ -72,34 +83,65 @@ impl Drop for TestDir {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    /// Whatever `SIMEE_STATE_DIR` and `HOME` say, sim-api resolves a private folder in this test
-    /// build, never the user's: the dev-dependency's `isolated-state` is on. Every API call the
-    /// window makes in a test (finish, environment, park, tooling) resolves through it.
-    #[test]
-    fn the_api_never_resolves_the_users_state_dir_in_a_test() {
-        let dir = sim_api::state_dir().expect("a private state dir");
-        assert_ne!(Some(&dir), sim_api::user_state_dir().as_ref(), "the user's: is `isolated-state` on?");
-        assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        assert!(name.starts_with("simee-state-"), "{name}");
+    /// The test process's private state directory: made once, and given to sim-api.
+    static ISOLATED: std::sync::OnceLock<sim_api::PrivateStateDir> = std::sync::OnceLock::new();
+
+    /// Gives sim-api this test process's private state directory, once (`init()` calls it, so
+    /// every test window has it). A static is never dropped: the next process that makes a
+    /// private directory removes this one once this process is gone.
+    pub fn isolate() {
+        ISOLATED.get_or_init(|| {
+            let dir = sim_api::private_state_dir("desktop-tests").expect("a private state dir for the tests");
+            sim_api::use_state_dir(dir.path().to_owned()).expect("the tests' state dir is the first");
+            dir
+        });
     }
 
-    /// A headless run that `SIMEE_STATE_DIR` names nothing for gets a private, empty folder, and
-    /// every API call then resolves it; a live window, or a run given a directory, keeps the user's.
+    /// The test process's private state directory, as sim-api resolves it.
+    pub fn api_dir() -> PathBuf {
+        isolate();
+        ISOLATED.get().map(|d| d.path().to_owned()).expect("isolated")
+    }
+
+    /// Whatever `SIMEE_STATE_DIR` and `HOME` say, a test window's API calls (finish, environment,
+    /// park, tooling) resolve the test process's private folder, never the user's.
+    #[test]
+    fn a_test_window_never_resolves_the_users_state_dir() {
+        let _ = crate::init();
+        let dir = sim_api::state_dir().expect("a private state dir");
+        assert_ne!(Some(&dir), sim_api::user_state_dir().as_ref(), "the user's: does init() isolate?");
+        assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        assert!(name.starts_with("simee-state-desktop-tests-"), "{name}");
+    }
+
+    /// A headless run that `SIMEE_STATE_DIR` names nothing for gets a private, empty folder for
+    /// its API, gone when its guard drops; a live window, or a run given a directory, keeps the
+    /// user's and installs nothing. (The installer is a recorder: the process's own stays as is.)
     #[test]
     fn a_headless_run_gets_a_private_state_dir_unless_one_is_given() {
         assert!(!wants_private(false, None), "a live window");
         assert!(!wants_private(true, Some(&OsString::from("/tmp/mine"))), "SIMEE_STATE_DIR given");
         assert!(wants_private(true, Some(&OsString::new())), "an empty one names nothing");
-        assert_eq!(isolate_headless(false, None).expect("live"), None);
-        assert_eq!(isolate_headless(true, Some("/tmp/mine".into())).expect("given"), None);
-        let dir = isolate_headless(true, None).expect("made").expect("private");
-        assert_eq!(sim_api::state_dir(), Some(dir.clone()), "the API resolves it too");
-        assert_eq!(std::fs::read_dir(&dir).expect("listed").count(), 0, "nothing saved in it");
-        assert_ne!(Some(&dir), sim_api::user_state_dir().as_ref());
+        let refuse = |_: PathBuf| -> Result<(), PathBuf> { panic!("nothing is installed") };
+        assert!(isolate_with(false, None, refuse).expect("live").is_none());
+        assert!(isolate_with(true, Some("/tmp/mine".into()), refuse).expect("given").is_none());
+        let mut installed = None;
+        let dir = isolate_with(true, None, |d| {
+            installed = Some(d);
+            Ok(())
+        })
+        .expect("made")
+        .expect("private");
+        assert_eq!(installed.as_deref(), Some(dir.path()), "the API gets the folder");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("listed").count(), 0, "nothing saved in it");
+        let path = dir.path().to_owned();
+        drop(dir);
+        assert!(!path.exists(), "the run's end removes it");
+        assert!(isolate_with(true, None, Err).is_err(), "a refused folder is an error, not the user's");
     }
 
     /// `for_test` names a folder for its own thread alone, until its guard drops.
@@ -116,11 +158,17 @@ mod tests {
     }
 
     /// The desktop names sim-api's state directory functions only here: a read elsewhere would skip
-    /// a test's per-thread folder, and a second `use_state_dir` would fight [`isolate_headless`].
+    /// a test's per-thread folder, and a `use_state_dir` elsewhere could make a live window's state
+    /// private (only a headless run's, or a test's, may be).
     #[test]
     fn only_the_seam_names_the_state_dir_functions() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let names = [concat!("sim_api::", "state_dir"), concat!("sim_api::", "user_state_dir"), concat!("sim_api::", "use_state_dir")];
+        let names = [
+            concat!("sim_api::", "state_dir"),
+            concat!("sim_api::", "user_state_dir"),
+            concat!("sim_api::", "use_state_dir"),
+            concat!("sim_api::", "private_state_dir"),
+        ];
         let mut stack = vec![src];
         let mut found = Vec::new();
         while let Some(dir) = stack.pop() {

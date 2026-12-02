@@ -411,8 +411,12 @@ and no measurable startup time.
 under the temp directory, 0700) instead of simee's state directory, unless `SIMEE_STATE_DIR`
 names one: the host's saved finishes and environments don't change a render, and a scripted
 click in the Look menu doesn't change them. It names the folder on stderr
-(`simee-desktop: state: <path>`). The desktop's tests never resolve the user's state directory
-either (`desktop/src/state_dir.rs`, #1565).
+(`simee-desktop: state: <path>`). The folder goes when the run ends; one a run left behind (Rune
+can end the process before `main` returns) is removed by the next run that makes one, once its
+process is gone. The desktop's tests never resolve the user's state directory either: each test
+process gives sim-api a private folder (`desktop/src/state_dir.rs`, #1565). Only a headless run
+or a test is ever made private; a desktop binary built by `cargo test` still uses the user's
+state directory when launched as a window.
 
 **Scripting shortcuts headless (#1547).** A `--script` or `--window-script` key step names the key
 and holds modifiers with booleans: `{"type": "key", "name": "d", "cmd": true}` is ⌘D, and

@@ -785,6 +785,9 @@ impl State {
 }
 
 fn init() -> State {
+    // Every test window's API calls resolve the test process's private state directory (#1565).
+    #[cfg(test)]
+    state_dir::tests::isolate();
     let (view3d, view3d_status) = scene::Toggle::from_process();
     State {
         companion: None,
@@ -2838,14 +2841,20 @@ fn main() {
     }
     // A headless run reads and writes a private state directory, never the user's saved looks
     // (#1566); before anything resolves it, the pop-out scenes included.
-    match state_dir::isolate_headless(headless(), std::env::var_os("SIMEE_STATE_DIR")) {
-        Ok(Some(dir)) => eprintln!("simee-desktop: state: {} (private to this headless run)", dir.display()),
-        Ok(None) => {}
+    // The guard removes the folder if the run returns here; a run Rune ends with `_exit` leaves
+    // it for the next private folder's maker to remove.
+    let _state = match state_dir::isolate_headless(headless(), std::env::var_os("SIMEE_STATE_DIR")) {
+        Ok(dir) => {
+            if let Some(d) = &dir {
+                eprintln!("simee-desktop: state: {} (private to this headless run)", d.path().display());
+            }
+            dir
+        }
         Err(e) => {
             eprintln!("simee-desktop: no private state directory for a headless run: {e}; set SIMEE_STATE_DIR to choose one");
             std::process::exit(1);
         }
-    }
+    };
     // The window outlives a call, so a pinch held by `vision` can be let go by the next one.
     sim_api::set_long_lived();
     // Live Rust editing runs the spec as it is: no saved window frame.

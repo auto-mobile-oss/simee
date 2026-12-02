@@ -1044,13 +1044,13 @@ impl Running {
 
 /// Whether process `pid` exists (`kill(pid, 0)`; a process of another user counts).
 #[cfg(unix)]
-fn pid_alive(pid: i32) -> bool {
+pub fn pid_alive(pid: i32) -> bool {
     rustix::process::Pid::from_raw(pid).is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
 }
 
 /// Whether process `pid` exists and hasn't exited.
 #[cfg(windows)]
-fn pid_alive(pid: i32) -> bool {
+pub fn pid_alive(pid: i32) -> bool {
     u32::try_from(pid).is_ok_and(emu_hvf::host::process_alive)
 }
 

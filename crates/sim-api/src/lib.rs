@@ -121,17 +121,9 @@ pub const PASSIVE: &str = "_passive";
 /// `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS and
 /// `$XDG_STATE_HOME/simee` (or `~/.local/state/simee`) elsewhere. Parked devices' ledgers live
 /// here (`parked/`), saved finishes and environments, and the MCP server's token, certificate and
-/// audit log. Built with the `isolated-state` feature (the desktop's tests), never the user's: a
-/// private folder of the process's own ([`private_state_dir`]), or none if it can't be made.
+/// audit log.
 pub fn state_dir() -> Option<PathBuf> {
-    if let Some(dir) = STATE_DIR.get() {
-        return Some(dir.clone());
-    }
-    if cfg!(feature = "isolated-state") {
-        static ISOLATED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-        return ISOLATED.get_or_init(|| private_state_dir("isolated").ok()).clone();
-    }
-    user_state_dir()
+    STATE_DIR.get().cloned().or_else(user_state_dir)
 }
 
 /// The user's state directory, as `$SIMEE_STATE_DIR` and the home directory say, whatever this
@@ -155,8 +147,8 @@ static STATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Makes `dir` this process's state directory, ahead of `$SIMEE_STATE_DIR` and the home
 /// directory, for a run that must not read or write the user's state (a headless desktop run,
-/// #1566). Every method resolves it through [`state_dir`]. The first call wins; a later one is an
-/// error naming the directory in use.
+/// the desktop's tests; #1565, #1566). Every method resolves it through [`state_dir`]. The first
+/// call wins; a later one naming another directory is an error naming the one in use.
 pub fn use_state_dir(dir: PathBuf) -> Result<(), PathBuf> {
     match STATE_DIR.set(dir) {
         Ok(()) => Ok(()),
@@ -168,14 +160,62 @@ pub fn use_state_dir(dir: PathBuf) -> Result<(), PathBuf> {
     }
 }
 
+/// What every private state directory's name starts with: `simee-state-<tag>-<pid>-<random>`.
+const PRIVATE_PREFIX: &str = "simee-state-";
+
+/// A state directory of one process's own ([`private_state_dir`]): removed when dropped.
+#[derive(Debug)]
+pub struct PrivateStateDir(PathBuf);
+
+impl PrivateStateDir {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for PrivateStateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A new, empty folder only this user can open (0700), under the host's temp directory and named
-/// for `tag`, the process and random bytes: a state directory nothing else has written.
-pub fn private_state_dir(tag: &str) -> std::io::Result<PathBuf> {
+/// for `tag`, the process and random bytes: a state directory nothing else has written. It goes
+/// when the guard drops; one a process left behind (it ended without dropping it: an `_exit`, a
+/// crash, a static) goes when a later call finds its process gone.
+pub fn private_state_dir(tag: &str) -> std::io::Result<PrivateStateDir> {
     use sim_core::hostfs::DirBuilderExt as _;
-    let dir = std::env::temp_dir().join(format!("simee-state-{tag}-{}-{}", std::process::id(), sim_core::entropy::hex(6)?));
+    let temp = std::env::temp_dir();
+    reap_private_state_dirs(&temp, emu_avd::pid_alive);
+    let dir = temp.join(format!("{PRIVATE_PREFIX}{tag}-{}-{}", std::process::id(), sim_core::entropy::hex(6)?));
     // `create`, not `create_all`: a folder already there (planted or not) is an error.
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    Ok(dir)
+    Ok(PrivateStateDir(dir))
+}
+
+/// The process a private state directory's name says made it.
+fn private_owner(name: &str) -> Option<i32> {
+    let rest = name.strip_prefix(PRIVATE_PREFIX)?;
+    let mut parts = rest.rsplitn(3, '-');
+    let (random, pid, tag) = (parts.next()?, parts.next()?, parts.next()?);
+    if tag.is_empty() || random.is_empty() || !random.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    pid.parse().ok()
+}
+
+/// Removes the private state directories in `temp` whose process `alive` says is gone (never
+/// this process's). Another user's can't be removed (0700 in a sticky temp directory) and stay.
+fn reap_private_state_dirs(temp: &Path, alive: impl Fn(i32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(temp) else { return };
+    let me = i32::try_from(std::process::id()).unwrap_or(-1);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(private_owner) else { continue };
+        if pid != me && !alive(pid) && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The iOS device set a call naming none uses now: the process's ([`use_device_set`]), else
@@ -818,22 +858,52 @@ mod tests {
 
     use super::*;
 
-    /// A private state directory is new, empty, the user's alone and never another's (#1566).
+    /// A private state directory is new, empty, the user's alone and never another's, and goes
+    /// when its guard drops (#1566).
     #[test]
-    fn a_private_state_dir_is_new_empty_and_owner_only() {
+    fn a_private_state_dir_is_new_empty_owner_only_and_removed_on_drop() {
         let a = private_state_dir("test").expect("made");
         let b = private_state_dir("test").expect("made");
-        assert_ne!(a, b);
-        assert!(a.starts_with(std::env::temp_dir()), "{}", a.display());
-        assert_eq!(std::fs::read_dir(&a).expect("listed").count(), 0);
+        assert_ne!(a.path(), b.path());
+        assert!(a.path().starts_with(std::env::temp_dir()), "{}", a.path().display());
+        assert_eq!(std::fs::read_dir(a.path()).expect("listed").count(), 0);
         #[cfg(unix)]
         {
             use sim_core::hostfs::PermissionsExt as _;
-            assert_eq!(std::fs::metadata(&a).expect("stat").permissions().mode() & 0o777, 0o700);
+            assert_eq!(std::fs::metadata(a.path()).expect("stat").permissions().mode() & 0o777, 0o700);
         }
-        for d in [a, b] {
-            std::fs::remove_dir(d).expect("removed");
+        let path = a.path().to_owned();
+        std::fs::write(path.join("saved.json"), "{}").expect("a file in it");
+        drop(a);
+        assert!(!path.exists(), "dropped: removed with what was in it");
+        assert!(b.path().exists(), "the other stays");
+    }
+
+    /// A private state directory a process left behind goes once that process is gone; a live
+    /// process's, this process's and anything not named like one stay.
+    #[test]
+    fn private_state_dirs_of_gone_processes_are_reaped() {
+        assert_eq!(private_owner("simee-state-desktop-headless-123-0a1b2c3d4e5f"), Some(123));
+        assert_eq!(private_owner("simee-state-tests-77-ff"), Some(77));
+        for other in ["simee-state-123-0a1b", "simee-state-x-y-0a1b", "simee-state-x-12-zz", "simee-desktop-12-ab", "simee-state-x-12-"] {
+            assert_eq!(private_owner(other), None, "{other}");
         }
+        let temp = std::env::temp_dir().join(format!("simee-reap-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        let me = std::process::id();
+        let names = [
+            "simee-state-t-1001-ab".to_owned(),
+            "simee-state-t-1002-ab".to_owned(),
+            format!("simee-state-t-{me}-ab"),
+            "simee-other-1001-ab".to_owned(),
+        ];
+        for n in &names {
+            std::fs::create_dir_all(temp.join(n).join("environment")).expect("dir");
+        }
+        reap_private_state_dirs(&temp, |pid| pid == 1002);
+        let left: Vec<bool> = names.iter().map(|n| temp.join(n).exists()).collect();
+        assert_eq!(left, [false, true, true, true], "only the gone process's own goes");
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[cfg(unix)]
