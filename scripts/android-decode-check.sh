@@ -16,12 +16,25 @@
 # ffmpeg, javac and an SDK with build-tools (d8) and a platform android.jar. `SIMEE` names the
 # simee binary (default: target/release/simee, else simee on PATH). The captures stay in out-dir.
 set -uo pipefail
-cd "$(dirname "$0")/.." || exit 1
 serial=${1:?usage: scripts/android-decode-check.sh <serial> [out-dir]}
-out=${2:-$(mktemp -d "${TMPDIR:-/tmp}/decode-check.XXXXXX")}
-mkdir -p "$out"
-sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+if [[ -n ${2:-} ]]; then
+  mkdir -p "$2" || exit 2
+  out=$(cd "$2" && pwd)
+else
+  out=$(mktemp -d "${TMPDIR:-/tmp}/decode-check.XXXXXX")
+fi
+[[ -n $out && $out != / ]] || {
+  echo "decode-check: empty out-dir" >&2
+  exit 2
+}
+cd "$(dirname "$0")/.." || exit 1
+sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
+[[ -x $sdk/platform-tools/adb ]] || {
+  echo "decode-check: needs adb at $sdk/platform-tools/adb" >&2
+  exit 2
+}
 adb() { "$sdk/platform-tools/adb" -s "$serial" "$@"; }
+trap 'adb shell rm -f /data/local/tmp/decode-check.mp4 /data/local/tmp/decode-check.dex >/dev/null 2>&1' EXIT
 need() { command -v "$1" >/dev/null 2>&1 || {
   echo "decode-check: needs $1" >&2
   exit 2
@@ -76,7 +89,7 @@ host_shot() {
   fi
   # The stock emulator: its console writes the host frame to a directory.
   local dir="$out/stock-shot"
-  rm -rf "$dir" && mkdir -p "$dir"
+  rm -rf "${dir:?}" && mkdir -p "$dir"
   adb emu screenrecord screenshot "$dir" >/dev/null 2>&1 && sleep 1 &&
     cp "$(find "$dir" -name '*.png' | head -1)" "$1" 2>/dev/null
 }
@@ -88,6 +101,11 @@ sleep 4
 host_shot "$out/host.png" || echo "decode-check: no host capture" >&2
 adb exec-out screencap -p >"$out/guest.png"
 wait "$player"
+player_status=$?
+if ((player_status != 0)); then
+  echo "decode-check: player exited $player_status; last lines of $out/player.txt:" >&2
+  tail -n 30 "$out/player.txt" >&2
+fi
 host=$(bars "$out/host.png")
 guest=$(bars "$out/guest.png")
 aborts=$(adb logcat -d -b all -T "$since" 2>/dev/null | grep -E 'Fatal signal|Abort message' || true)

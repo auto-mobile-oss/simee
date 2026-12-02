@@ -6,7 +6,7 @@
 //
 // Only SDK API 29 calls: SurfaceControl.Builder, SurfaceControl.Transaction, Surface(SurfaceControl).
 //
-// Usage: app_process -cp decode-check.dex / DecodeCheck <file.mp4> <seconds>
+// Usage: CLASSPATH=decode-check.dex app_process /system/bin DecodeCheck <file.mp4> <seconds>
 
 import android.media.MediaCodec;
 import android.media.MediaExtractor;

@@ -797,7 +797,10 @@ and lists the `Fatal signal` / `Abort message` lines logcat recorded meanwhile. 
 video viewer on the google_apis images, needs onboarding and never started decoding in the boot
 smoke above; this path doesn't depend on any app.
 
-Results, 2026-12-02, release emu, renderer 37.3.10, one fresh AVD per image (`lane1542-*`):
+Results, 2026-12-02, Apple M3 Max (Mac15,9), macOS 26.6.2, release emu, renderer 37.3.10, one fresh AVD per image
+(`lane1542-*`). Reproduce each row with `scripts/android-decode-check.sh <serial> [out-dir]`; the rows that name
+`EMU_RENDERER_FEATURES` booted the AVD with that variable set, for example
+`EMU_RENDERER_FEATURES=HostComposition:disabled cargo run --release -p simee-emu -- -avd <name>`, then ran the script:
 
 | Image | Renderer config | Host frame | Guest `screencap` | Aborts |
 |---|---|---|---|---|
@@ -819,8 +822,8 @@ What this shows:
   flag emu passes), which reads each color buffer's Vulkan image; for a YUV color buffer that image
   holds zeros, which convert to (0,136,0). Stock runs API 30 with GL composition
   (`VulkanNativeSwapchain = 0`, `useVulkanComposition: false`) and its host frame shows the bars.
-  It affects every image whose renderer keeps GL under Vulkan composition (API 29 to 33 here),
-  not only API 30. emu's GL composition (`EMU_GL_COMPOSITION=1`) doesn't boot API 30: the first
+  It affects every image whose renderer keeps GL under Vulkan composition (API 30 and 33 measured; 29, 31 and 32
+  share the setup but weren't run), not only API 30. emu's GL composition (`EMU_GL_COMPOSITION=1`) doesn't boot API 30: the first
   `rcCompose` waits forever in `FrameBuffer::Impl::compose` on a post worker that never runs
   (`sample` shows no post thread), and SurfaceFlinger stops behind it. Turning host composition
   off leaves no host frame at all.
