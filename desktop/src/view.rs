@@ -1474,12 +1474,9 @@ mod tests {
         let panel = info(&rt, "pane-host").expect("panel").target;
         let chip = info(&rt, "tool-status_bar").expect("status_bar").target;
         assert!(chip[0] >= panel[0] && chip[0] + chip[2] <= panel[0] + panel[2] + 0.5, "{chip:?} in {panel:?}");
-        // A phone has no hinge: fold is dimmed and says why.
-        let fold = info(&rt, "tool-fold").expect("fold");
-        assert!(fold.help.as_deref().is_some_and(|h| h.contains("foldables")), "{:?}", fold.help);
+        // A phone has no hinge: fold isn't offered at all (#1350).
+        assert!(info(&rt, "tool-fold").is_none());
         rt.poll = None;
-        press(&mut rt, "tool-fold");
-        assert!(rt.state.actions.is_empty(), "a dimmed tool does nothing");
         press(&mut rt, "tool-memory_warning");
         assert_eq!(rt.state.actions, [Action::Debug(crate::debug::api("memory warning", "memory_warning", serde_json::json!({})))]);
         rt.state.actions.clear();
