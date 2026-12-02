@@ -104,12 +104,18 @@ Dynamic Island or notch the system keeps out). `scripts/ios-safe-areas.sh` measu
 creates a throwaway simulator in a private device set, installs a small probe app
 (`shims/ios-safe-area`, built with the installed Xcode's simulator SDK; nothing is downloaded),
 turns the device with simee's own `rotate` to portrait, landscape-left and landscape-right, prints
-one JSON line per orientation, then deletes the simulator it created.
+one JSON line per orientation, then deletes the simulator it created. It exits nonzero when any
+orientation has no reading.
 
 ```bash
 scripts/ios-safe-areas.sh iPhone-17 iOS-26-5
 scripts/ios-safe-areas.sh iPad-Pro-11-inch-M4-8GB iOS-26-5
 ```
+
+The table was measured on 2026-12-02 on an Apple silicon Mac with Xcode 27.2 (27B52): every type
+on iOS 26.5 (23F77), the iPhone 17 also on iOS 27.2 (24B8117) and the iPhone 18 Pro only on iOS
+27.2 (#1581). The iPad Pro M4 `-16GB` aliases (`iPad-Pro-11-inch-M4-16GB`,
+`iPad-Pro-13-inch-M4-16GB`) were not booted; they share the 8 GB types' rows.
 
 ## CarPlay, per Xcode release
 
