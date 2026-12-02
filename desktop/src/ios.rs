@@ -103,6 +103,7 @@ impl Live {
     /// display, and a tap on it is a touch on it.
     pub fn carplay_touch(&self, x: f32, y: f32, phase: Phase) {
         let Some(hid) = &self.hid else { return };
+        crate::record::note_carplay_touch(&self.udid, x, y, phase);
         let size = Size::new(f64::from(sim_core::carplay::WIDTH), f64::from(sim_core::carplay::HEIGHT));
         let at = size.normalize(Point::new(f64::from(x), f64::from(y)));
         let routed = self.route.lock().map(|mut r| r.route(Target::CarPlay, at, phase)).unwrap_or_default();
@@ -136,6 +137,7 @@ impl Live {
     /// Turns an Apple Watch's Digital Crown by rotary ticks (negative turns back).
     pub fn crown(&self, ticks: i32) {
         let Some(hid) = &self.hid else { return };
+        crate::record::note_rotary(&self.udid, ticks);
         if let Err(e) = hid.crown(f64::from(ticks) * CROWN_UNITS_PER_TICK) {
             eprintln!("crown: {e}");
         }
@@ -200,6 +202,7 @@ impl Live {
 
     pub fn strokes(&self, strokes: &[KeyStroke]) {
         let Some(hid) = &self.hid else { return };
+        crate::record::note_strokes(&self.udid, strokes);
         for s in strokes {
             let r = (|| {
                 if s.shift {

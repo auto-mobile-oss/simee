@@ -29,7 +29,7 @@
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
-//! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
+//! tools-pinned, palette, palette-light, palette-android, tool-confirm, quit-save, quit-save-light, quit-save-failed, hud, hud-android, hud-3d, overlays,
 //! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
 //! playback, playback-foldable, playback-watch and their -light); a release
 //! build needs `--features tooling` for it.
@@ -283,6 +283,8 @@ pub struct State {
     pub hud: hud::Hud,
     /// The record button and the ring indicator ([`record`], #1053).
     pub rec: record::Rec,
+    /// A quit waiting on whether to save the rings first ([`record::may_quit`]).
+    pub quit: record::Quit,
     /// The open recordings, and the one playing on the stage ([`player`], #1054).
     pub player: player::Player,
     pub hud_scene: Option<sim_core::frames::Rollup>,
@@ -844,6 +846,7 @@ fn init() -> State {
         android_backend: None,
         hud: hud::Hud::default(),
         rec: record::Rec::default(),
+        quit: record::Quit::default(),
         player: player::Player::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
@@ -2296,6 +2299,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= perf_pane::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
+    changed |= record::poll_quit(s, tx);
     changed |= player::poll(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
@@ -2886,6 +2890,9 @@ static SCENES: &[Scene] = &[
     ("palette-light", palette::light_scene),
     ("palette-android", palette::android_scene),
     ("tool-confirm", palette::confirm_scene),
+    ("quit-save", record::quit_scene),
+    ("quit-save-light", record::quit_light_scene),
+    ("quit-save-failed", record::quit_failed_scene),
     // The sidebar's panes, each on both platforms and in both themes (#662).
     ("camera-blocked", camera_tool::blocked_scene),
     ("placed-camera-sources", camera_tool::page_scene),
@@ -2999,6 +3006,8 @@ fn main() {
             .on_visibility(on_visibility)
             .on_focus(on_focus)
             .on_window(panes::remember_window)
+            .on_close_request(record::on_close_request)
+            .on_quit_request(record::on_quit_request)
             .on_close(popout::on_main_close)
             .on_quit(popout::on_main_close)
             .init(move || {

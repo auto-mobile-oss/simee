@@ -407,29 +407,26 @@ fn palette(s: &State, t: Theme) -> El {
         .child(card)
 }
 
-/// What a tool that asks first asks, over the window: Cancel focused, Escape cancels.
-pub fn sheet<S: Asks>(tool: &Tool, dark: bool, t: Theme) -> El {
-    let button = |key: &str, label: &str, fill: Color, color: Color| {
-        row()
-            .key(key.to_owned())
-            .role("button")
-            .label(label.to_owned())
-            .h(28.0)
-            .px(12.0)
-            .center_y()
-            .radius(radius::SM)
-            .fill(fill)
-            .child(text(label.to_owned()).font(type_::LABEL).color(color))
-    };
-    let title = format!("Run “{}”?", tool.label);
-    let buttons = row()
-        .w_full()
-        .gap(8.0)
-        .child(el().grow(1.0))
-        .child(button("tool-confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut S| s.answer(false)))
-        .child(button("tool-confirm-yes", "Run", error_color(dark), Color::WHITE).on_press(|s: &mut S| s.answer(true)));
+/// A button of a sheet ([`alert`]).
+pub fn sheet_button(key: &str, label: &str, fill: Color, color: Color) -> El {
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .h(28.0)
+        .px(12.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(fill)
+        .child(text(label.to_owned()).font(type_::LABEL).color(color))
+}
+
+/// A question over the window: `title`, `body` and `buttons` (right-aligned, in order) on a card,
+/// keys starting with `key`; a press outside it is `dismiss`.
+pub fn alert<S: 'static>(key: &str, title: String, body: Vec<El>, buttons: Vec<El>, dismiss: fn(&mut S), t: Theme) -> El {
+    let row_of = buttons.into_iter().fold(row().w_full().gap(8.0).child(el().grow(1.0)), rune::El::child);
     let card = col()
-        .key("tool-confirm-sheet")
+        .key(format!("{key}-sheet"))
         .role("alertdialog")
         .label(title.clone())
         .w(380.0)
@@ -439,18 +436,29 @@ pub fn sheet<S: Asks>(tool: &Tool, dark: bool, t: Theme) -> El {
         .fill(t.card)
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
-        .child(text(title).key("tool-confirm-title").font(type_::TITLE).color(t.text).wrap())
-        .child(text(tool.question()).key("tool-confirm-body").font(type_::BODY).color(t.text_secondary).wrap())
-        .child(buttons);
+        .child(text(title).key(format!("{key}-title")).font(type_::TITLE).color(t.text).wrap())
+        .children(body)
+        .child(row_of);
     col()
-        .key("tool-confirm-scrim")
+        .key(format!("{key}-scrim"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .fill(Color::BLACK.alpha(0.45))
         .items_center()
-        .modal(false, |s: &mut S| s.answer(false))
+        .modal(false, dismiss)
         .child(crate::panes::drag_band(row().w_full().h(crate::panes::TITLE_H).min_h(crate::panes::TITLE_H)))
         .child(el().h(8.0))
         .child(card)
+}
+
+/// What a tool that asks first asks, over the window: Cancel focused, Escape cancels.
+pub fn sheet<S: Asks>(tool: &Tool, dark: bool, t: Theme) -> El {
+    let title = format!("Run “{}”?", tool.label);
+    let body = vec![text(tool.question()).key("tool-confirm-body").font(type_::BODY).color(t.text_secondary).wrap()];
+    let buttons = vec![
+        sheet_button("tool-confirm-cancel", "Cancel", t.control_off, t.text).autofocus().on_press(|s: &mut S| s.answer(false)),
+        sheet_button("tool-confirm-yes", "Run", error_color(dark), Color::WHITE).on_press(|s: &mut S| s.answer(true)),
+    ];
+    alert::<S>("tool-confirm", title, body, buttons, |s: &mut S| s.answer(false), t)
 }
 
 /// The palette and the confirmation, over the window.
