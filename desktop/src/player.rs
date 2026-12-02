@@ -141,7 +141,7 @@ struct Shared {
     inbox: Mutex<Inbox>,
     ask: Condvar,
     events: Mutex<Vec<Event>>,
-    /// Signalled with each event (the tests wait on it; the window is woken instead).
+    /// Signaled with each event (the tests wait on it; the window is woken instead).
     told: Condvar,
 }
 
