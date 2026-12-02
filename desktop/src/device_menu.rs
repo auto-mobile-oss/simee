@@ -1587,13 +1587,36 @@ mod tests {
         assert_eq!(rt.state.actions, [Action::Shutdown]);
     }
 
-    /// Whether the holding stand-in API keeps its `shutdown` waiting.
-    static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    /// The devices whose `shutdown` the holding stand-in API keeps waiting: each test holds its
+    /// own, through a [`Hold`] that lets go when the test ends, however it ends.
+    static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    /// The stand-in API, with `shutdown` held until [`HOLD`] is let go (a device taking its time
-    /// to stop); a `shutdown` of `refuse` fails.
+    /// A hold on one device's `shutdown`, let go by [`Hold::release`] or when dropped (a failed
+    /// test leaves nothing waiting).
+    struct Hold(String);
+
+    impl Hold {
+        fn on(udid: &str) -> Hold {
+            HELD.lock().unwrap_or_else(PoisonError::into_inner).push(udid.to_owned());
+            Hold(udid.to_owned())
+        }
+
+        fn release(&self) {
+            HELD.lock().unwrap_or_else(PoisonError::into_inner).retain(|u| *u != self.0);
+        }
+    }
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            self.release();
+        }
+    }
+
+    /// The stand-in API, with a held device's `shutdown` waiting (a device taking its time to
+    /// stop); a `shutdown` of `refuse` fails.
     fn holding(session: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
-        while method == "shutdown" && HOLD.load(std::sync::atomic::Ordering::Acquire) {
+        let held = |p: &Value| HELD.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|u| p["device"] == u.as_str());
+        while method == "shutdown" && held(p) {
             std::thread::sleep(Duration::from_millis(1));
         }
         if method == "shutdown" && p["device"] == "refuse" {
@@ -1622,7 +1645,7 @@ mod tests {
         rt.state.api = holding;
         let listed = rt.state.devices.clone();
         assert_eq!(state_of(&rt, "pixel_9"), DeviceState::Booted);
-        HOLD.store(true, std::sync::atomic::Ordering::Release);
+        let hold = Hold::on("pixel_9");
         let clicked = Instant::now();
         rt.update(|s, tx| {
             toggle(s, "pixel_9", Place::Row);
@@ -1636,7 +1659,7 @@ mod tests {
         rt.state.apply_scan(scan_with(&listed, "pixel_9", DeviceState::Booted));
         assert_eq!(state_of(&rt, "pixel_9"), DeviceState::ShuttingDown, "a stale scan doesn't undo it");
         assert_eq!(state_of(&rt, "pixel_fold"), listed.iter().find(|d| d.udid == "pixel_fold").expect("listed").state);
-        HOLD.store(false, std::sync::atomic::Ordering::Release);
+        hold.release();
         jobs_done(&mut rt);
         println!("click to stopped shown: {:?}", clicked.elapsed());
         assert_eq!(state_of(&rt, "pixel_9"), DeviceState::Shutdown, "down when the stop is, not on the next scan");
