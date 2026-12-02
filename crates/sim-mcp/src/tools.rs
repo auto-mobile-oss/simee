@@ -416,6 +416,8 @@ fn output(tool: &str) -> Value {
     let size = json!({"type": "object", "properties": {"width": number, "height": number}, "required": ["width", "height"]});
     let mut schema = match tool {
         VIEW_TOOL => {
+            // Over HTTP the result also has `stream.url` (`crate::viewer`), for the view only: left out
+            // of the schema, which every agent reads on every turn.
             json!({"type": "object", "properties": {"device": {"type": "string"}, "screen": size}, "required": ["device", "screen"]})
         }
         // The image is a block; the structure is the screen's size, and a shaped image's format

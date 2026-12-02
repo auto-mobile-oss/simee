@@ -12,6 +12,7 @@ use crate::rpc::{EXT_TASKS, META_CLIENT_CAPS, META_VERSION};
 mod https;
 #[cfg(feature = "tls")]
 mod oauth;
+mod stream;
 
 const WAIT: Duration = Duration::from_secs(10);
 

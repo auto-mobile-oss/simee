@@ -208,7 +208,7 @@ pub fn ticks_to_ns(ticks: u64, timescale: u32) -> u64 {
 }
 
 /// The NAL units of an Annex B stream (3- or 4-byte start codes; trailing zeros dropped).
-fn annex_b_units(stream: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn annex_b_units(stream: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;
     while i + 3 <= stream.len() {
@@ -257,18 +257,26 @@ fn matrix() -> Vec<u8> {
     [0x0001_0000u32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000].iter().flat_map(|v| v.to_be_bytes()).collect()
 }
 
-fn build_init(width: u16, height: u16, timescale: u32, sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, Error> {
+/// The `AVCDecoderConfigurationRecord` (`avcC`, ISO/IEC 14496-15 5.3.3.1) for one SPS and PPS,
+/// with 4-byte NAL lengths: profile, compatibility and level copied from the SPS. `None` for an
+/// SPS too short to carry them, or a set longer than its 16-bit length.
+pub fn avcc_record(sps: &[u8], pps: &[u8]) -> Option<Vec<u8>> {
     if sps.len() < 4 || sps.len() > 0xffff || pps.is_empty() || pps.len() > 0xffff {
-        return Err(Error::BadParameterSet);
+        return None;
     }
-    let ftyp = bx(b"ftyp", [b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso6", b"avc1", b"msix"].concat());
-
     let mut avcc = vec![1, sps[1], sps[2], sps[3], 0xff, 0xe1];
     avcc.extend_from_slice(&(sps.len() as u16).to_be_bytes());
     avcc.extend_from_slice(sps);
     avcc.push(1);
     avcc.extend_from_slice(&(pps.len() as u16).to_be_bytes());
     avcc.extend_from_slice(pps);
+    Some(avcc)
+}
+
+fn build_init(width: u16, height: u16, timescale: u32, sps: &[u8], pps: &[u8]) -> Result<Vec<u8>, Error> {
+    let ftyp = bx(b"ftyp", [b"isom".as_slice(), &0x200u32.to_be_bytes(), b"isom", b"iso6", b"avc1", b"msix"].concat());
+
+    let avcc = avcc_record(sps, pps).ok_or(Error::BadParameterSet)?;
     let mut avc1 = vec![0; 6];
     avc1.extend_from_slice(&1u16.to_be_bytes()); // data reference index
     avc1.extend_from_slice(&[0; 16]);

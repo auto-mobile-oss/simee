@@ -9,7 +9,8 @@ pub const URI: &str = "ui://simee/device";
 /// The content type MCP Apps hosts render.
 pub const MIME: &str = "text/html;profile=mcp-app";
 
-/// The page. It speaks the Apps postMessage protocol to its host and needs nothing from the network.
+/// The page. It speaks the Apps postMessage protocol to its host; over HTTP it also streams the
+/// device's video from the URL `device_view` gives it (`crate::viewer`).
 const HTML: &str = include_str!("app.html");
 
 /// The entry in `resources/list`.
@@ -19,9 +20,15 @@ pub fn listing() -> Value {
 }
 
 /// The `resources/read` contents. No external origins: the page loads nothing, and the frames it
-/// shows arrive as `data:` URLs through the host.
+/// shows arrive as `data:` URLs through the host, unless [`allow_stream`] names the stream's.
 pub fn contents() -> Value {
     json!({"uri": URI, "mimeType": MIME, "text": HTML, "_meta": {"ui": {"csp": {}, "prefersBorder": true}}})
+}
+
+/// Lets the page fetch the live stream from `origin` (the HTTP transport's): the CSP's
+/// `connectDomains`, which the host turns into `connect-src`. Nothing else is allowed.
+pub fn allow_stream(contents: &mut Value, origin: &str) {
+    contents["_meta"]["ui"]["csp"]["connectDomains"] = json!([origin]);
 }
 
 #[cfg(test)]
@@ -50,5 +57,19 @@ mod tests {
         assert_eq!(contents()["mimeType"], MIME);
         assert!(URI.starts_with("ui://"));
         assert_eq!(listing()["uri"], URI);
+    }
+
+    #[test]
+    fn the_page_reaches_only_the_stream_origin_it_is_given() {
+        assert_eq!(contents()["_meta"]["ui"]["csp"], json!({}));
+        let mut view = contents();
+        allow_stream(&mut view, "http://127.0.0.1:8377");
+        assert_eq!(view["_meta"]["ui"]["csp"], json!({"connectDomains": ["http://127.0.0.1:8377"]}));
+        assert_eq!(view["_meta"]["ui"]["prefersBorder"], true);
+        // The page decodes with WebCodecs and falls back to the screenshots it polled before.
+        let page = view["text"].as_str().expect("page");
+        for needle in ["VideoDecoder", "decodeQueueSize", "optimizeForLatency", "structuredContent", "'screenshot'"] {
+            assert!(page.contains(needle), "{needle}");
+        }
     }
 }

@@ -20,8 +20,13 @@ doctest = false
 openh264 = ["sim-encode/openh264", "sim-rtc/rust-crypto"]
 
 [dependencies]
+# Chromium's screenshots (DevTools sends them as Base64).
+base64.workspace = true
+sim-api.workspace = true
 sim-core.workspace = true
 sim-encode.workspace = true
+# The device view's stream (`mcp_view`): its HTTP transport and page.
+sim-mcp.workspace = true
 sim-rtc.workspace = true
 emu-avd.workspace = true
 serde_json.workspace = true

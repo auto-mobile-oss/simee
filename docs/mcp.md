@@ -533,8 +533,14 @@ sandboxed frame next to the conversation. The page:
 
 The page is one file (`crates/sim-mcp/src/app.html`) with no external origins; it takes the host's
 theme variables where it is given them. A host without app support sees the tool as an ordinary
-one that returns the screen size. The frame rate is one screenshot a second; a live stream would
-need a push channel the API doesn't have.
+one that returns the screen size.
+
+Over HTTP the view is live: `device_view`'s result carries `stream.url`, the server's
+`/stream.avcc` with a ticket for that device, and the App resource's CSP allows that origin
+(`connectDomains`). The page decodes the device's H.264 there with WebCodecs onto a canvas, and
+falls back to one screenshot a second when it can't (no stream over stdio, a refused or stalled
+stream, no WebCodecs). The format, the tickets and the backpressure are in
+[streaming.md](streaming.md#in-a-browser-without-a-media-server-1175).
 
 ## Over HTTP
 
@@ -733,6 +739,11 @@ JWKS file in step with the issuer's by hand or with a cron job; fetching it is a
 - A request with an `Origin` header (a browser page) is refused with 403 unless the origin is a
   loopback one, and on a loopback bind a `Host` that isn't a loopback name is refused too: a page on
   another site can't reach the server through DNS rebinding.
+- `/stream.avcc`, the device view's video, is the one path a page of another origin may read: it
+  takes no bearer token but a ticket (`?t=`, 256 random bits) that a `device_view` call made
+  through the client's policy, naming one device and holding that client's policy, kept 10 minutes
+  past its last use. It shows video only. `Host` is checked as above. At most 8 streams run at once,
+  and a viewer whose write blocks for 2 s is dropped.
 - Framing is strict, so a proxy and this server can't read one request two ways: `Content-Length`
   is ASCII digits only, chunk sizes hex digits only, `Transfer-Encoding` at most once and exactly
   `chunked`, never both; a `GET`, `DELETE` or other non-`POST` with a body is refused. Any 4xx or 5xx

@@ -21,8 +21,9 @@ use crate::rpc::{self, Ctx, EXT_TASKS, Era, INTERNAL_ERROR, Incoming, LEGACY, MO
 use crate::safety::{self, Answer, Confirmation, Prepared, Safety, Verdict};
 use crate::tasks::{Ctl, Sink, Tasks};
 use crate::tools::{self, Pages, Toolsets};
+use crate::viewer::Viewer;
 use crate::watch::{self, Emit, Pace, Spec, Watcher};
-use crate::{prompts, resources};
+use crate::{app, prompts, resources};
 
 /// What the server tells a client about using it.
 const INSTRUCTIONS: &str = "simee drives iOS simulators and Android emulators. Call `devices` first; most tools take `device` \
@@ -118,6 +119,9 @@ struct Inner {
     /// A legacy client's `resources/subscribe` URIs, watched by one watcher that exists while there
     /// are any.
     subscribed: Mutex<Subscribed>,
+    /// The HTTP transport's live video, which `device_view` hands the view a ticket to; `None`
+    /// over stdio, where the view polls `screenshot`.
+    viewer: Option<Arc<Viewer>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -177,8 +181,15 @@ impl Server {
                 idle: Condvar::new(),
                 listens: Mutex::default(),
                 subscribed: Mutex::default(),
+                viewer: None,
             }),
         }
+    }
+
+    /// The same server, with `viewer`'s streams offered to the device view. For a server just made.
+    pub fn with_viewer(mut self, viewer: Arc<Viewer>) -> Server {
+        Arc::get_mut(&mut self.inner).expect("a server just made has one owner").viewer = Some(viewer);
+        self
     }
 
     /// Names the client from what the transport knows (an authenticated token's owner), over the
@@ -387,6 +398,8 @@ struct Call {
     /// The request's `sync: true`: answer inline even when the method is a task for this client
     /// (the device view's calls, which treat any result as the answer).
     sync: bool,
+    /// Where a `device_view` result's stream ticket comes from (over HTTP).
+    viewer: Option<Arc<Viewer>>,
 }
 
 /// What came of asking for a call's confirmation.
@@ -435,7 +448,15 @@ impl Call {
         era: Era,
     ) -> Value {
         let guarded = safety.guard(backend, &self.client);
-        let ran = drain.outcome(tools::run(&*guarded, pages, &self.client, &self.name, prepared.args(&self.args)));
+        let mut ran = drain.outcome(tools::run(&*guarded, pages, &self.client, &self.name, prepared.args(&self.args)));
+        if let (Ok(view), Some(viewer)) = (&mut ran, &self.viewer)
+            && self.name == tools::VIEW_TOOL
+            && let Some(device) = view["device"].as_str().map(str::to_owned)
+            && let Ok(url) = viewer.issue(&device, guarded.clone(), Instant::now())
+        {
+            // The view streams through the same guarded backend, so the client's policy holds.
+            view["stream"] = json!({"url": url});
+        }
         if let Ok(value) = &ran {
             safety.done(&self.client, &self.name, prepared, prepared.args(&self.args), value);
         }
@@ -568,8 +589,17 @@ impl Inner {
                 Some(uri) => {
                     let uri = uri.to_owned();
                     let era = ctx.era;
+                    let origin = self.viewer.as_ref().map(|v| v.origin().to_owned());
                     self.offload(id.clone(), ctx.clone(), move |_| {
                         resources::read(&*backend, &toolsets, &uri)
+                            .map(|mut contents| {
+                                if uri == app::URI
+                                    && let (Some(origin), Some(view)) = (origin, contents.first_mut())
+                                {
+                                    app::allow_stream(view, &origin);
+                                }
+                                contents
+                            })
                             .map(|contents| cacheable(json!({"contents": contents}), 0, "private"))
                             .map_err(|error| rpc::for_era(error, era))
                     });
@@ -660,6 +690,7 @@ impl Inner {
             retry: Value::Object(retry.collect()),
             started: Instant::now(),
             sync: params.get("sync") == Some(&json!(true)),
+            viewer: self.viewer.clone(),
         };
         let progress = ctx.progress_token.clone().filter(|_| tools::LONG_RUNNING.contains(&call.name.as_str()));
         // Once the process is shutting down a call isn't run: it is answered, and audited, as canceled.

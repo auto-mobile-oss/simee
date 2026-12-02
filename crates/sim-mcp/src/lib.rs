@@ -33,6 +33,7 @@ pub mod safety;
 pub mod server;
 pub mod tasks;
 pub mod tools;
+pub mod viewer;
 pub mod watch;
 
 use std::io::{BufRead, Write};
