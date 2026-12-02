@@ -39,7 +39,7 @@ optional_dir=$here/qemu/optional
 base=${QEMU_BASE_URL:-https://download.qemu.org}
 tarball=qemu-$VERSION.tar.xz
 
-dest_root=${XDG_CACHE_HOME:-$HOME/.cache}/simee/qemu
+dest_root=${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/simee/qemu
 use_patches=1
 only=
 also=
