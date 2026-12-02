@@ -61,8 +61,8 @@ impl PaneEnvs {
     /// changes (a pop-out's: all its 3D panes), and asks for frames while one's pose moves.
     /// Returns whether the window needs a redraw.
     pub fn poll(&mut self, tree: &Tree, lit: impl Fn(&Pane) -> bool, t: f64, tx: &mut Tx) -> bool {
-        let store = sim_api::state_dir().map(|d| Store::at(d.join("environment")));
-        let changed = self.poll_with(tree, lit, t, store.as_ref(), environment::reset_meter);
+        let store = || sim_api::state_dir().map(|d| Store::at(d.join("environment")));
+        let changed = self.poll_with(tree, lit, t, store, environment::reset_meter);
         if self.devices.iter().any(|l| l.resolved.as_ref().is_some_and(|r| r.motion.moves())) {
             tx.wake_after(Duration::ZERO);
         }
@@ -82,9 +82,18 @@ impl PaneEnvs {
         self.devices.iter().find(|l| l.device == device)?.resolved.as_ref()
     }
 
-    /// [`PaneEnvs::poll`] against `store` (a test's own folder), calling `reset` when an
-    /// environment changes (the governor's process-wide meter, which a test leaves alone).
-    fn poll_with(&mut self, tree: &Tree, lit: impl Fn(&Pane) -> bool, t: f64, store: Option<&Store>, reset: impl Fn()) -> bool {
+    /// [`PaneEnvs::poll`] against the store `store` finds (a test's own folder), calling `reset`
+    /// when an environment changes (the governor's process-wide meter, which a test leaves alone).
+    /// The store is found only when a lit pane's file is due a look: polls run every frame while
+    /// anything animates, and most frames have no lit pane or no check due.
+    fn poll_with(
+        &mut self,
+        tree: &Tree,
+        lit: impl Fn(&Pane) -> bool,
+        t: f64,
+        store: impl FnOnce() -> Option<Store>,
+        reset: impl Fn(),
+    ) -> bool {
         if self.fixed {
             return false;
         }
@@ -109,10 +118,12 @@ impl PaneEnvs {
                 fresh = true;
             }
         });
-        if !fresh && t - self.checked < CHECK {
+        if self.devices.is_empty() || (!fresh && t - self.checked < CHECK) {
             return changed;
         }
         self.checked = t;
+        let store = store();
+        let store = store.as_ref();
         for l in &mut self.devices {
             let stamp = store.and_then(|st| st.modified(&l.device));
             if stamp == l.stamp && l.stamp.is_some() {
@@ -184,7 +195,7 @@ mod tests {
     /// The main window's poll against a test's store.
     fn poll_main(s: &mut State, t: f64, store: Option<&Store>, reset: impl Fn()) -> bool {
         let mut envs = std::mem::take(&mut s.split.envs);
-        let changed = envs.poll_with(&s.split.tree, main_lit(s), t, store, reset);
+        let changed = envs.poll_with(&s.split.tree, main_lit(s), t, || store.cloned(), reset);
         s.split.envs = envs;
         changed
     }
@@ -246,6 +257,33 @@ mod tests {
         s.selected = Some("A1".into());
         assert!(!poll_main(&mut s, 1.0, Some(&st), || ()), "one pane is the window's stage");
         assert!(s.split.envs.devices.is_empty());
+        let _ = std::fs::remove_dir_all(st.dir());
+    }
+
+    #[test]
+    fn a_poll_with_no_lit_pane_or_no_check_due_finds_no_store() {
+        let st = store("lazy");
+        st.write("pixel_9", &daylight()).unwrap();
+        let looked = std::cell::Cell::new(0);
+        let find = || {
+            looked.set(looked.get() + 1);
+            Some(st.clone())
+        };
+        // Unsplit: the window's stage is the window's environment; no pane is lit here.
+        let mut s = split();
+        s.split.tree = Tree::new(Some("A1".into()));
+        let mut envs = std::mem::take(&mut s.split.envs);
+        for t in [0.0, 1.0, 2.0] {
+            assert!(!envs.poll_with(&s.split.tree, main_lit(&s), t, find, || ()));
+        }
+        assert_eq!(looked.get(), 0, "an unsplit poll does no store work");
+        // Split with a lit pane: read once at once, then not again until the check is due.
+        let s = split();
+        assert!(envs.poll_with(&s.split.tree, main_lit(&s), 3.0, find, || ()));
+        assert!(!envs.poll_with(&s.split.tree, main_lit(&s), 3.1, find, || ()));
+        assert_eq!(looked.get(), 1, "between checks the store isn't found");
+        envs.poll_with(&s.split.tree, main_lit(&s), 3.6, find, || ());
+        assert_eq!(looked.get(), 2);
         let _ = std::fs::remove_dir_all(st.dir());
     }
 

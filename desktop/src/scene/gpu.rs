@@ -554,10 +554,7 @@ impl Compositor<State> for Scene {
                 Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j, lit))
             })
             .collect();
-        // The frame is metered while any scene on it is lit, every scene's pass with it: each lit
-        // scene draws at the governor's one quality, so the governor is fed what the whole frame
-        // cost (#1493: the panes' GPU times are summed).
-        let metered = (job.is_some() && env.is_some()) || panes.iter().any(|(.., e)| e.is_some());
+        let metered = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
         self.render_jobs(f, job, panes, env, metered);
     }
 
@@ -576,8 +573,7 @@ impl Compositor<State> for Scene {
 impl Compositor<crate::popout::Window> for Scene {
     fn render(&mut self, f: &mut Frame<'_, crate::popout::Window>) {
         // Each pane lit by its own device's environment (#1460), at the quality the main window's
-        // governor holds. Not metered: the governor's meter times the main window's frames, and a
-        // second window's frames between them would read as its own.
+        // governor holds; never metered (`metered`).
         let w = &f.rt.state;
         let panes: Vec<Lit> = crate::popout::scenes(w)
             .iter()
@@ -585,7 +581,8 @@ impl Compositor<crate::popout::Window> for Scene {
                 Job::for_scene(p, super::default_detail(&p.body), p.body.clone()).map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
             })
             .collect();
-        self.render_jobs(f, None, panes, None, false);
+        let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));
+        self.render_jobs(f, None, panes, None, metered);
     }
 
     fn draws_own(&self) -> bool {
@@ -601,6 +598,16 @@ impl Compositor<crate::popout::Window> for Scene {
 
 /// A pane's scene to draw: its slot's effect mark, its job and the environment lighting it.
 type Lit = (u32, Job, Option<super::environment::Draw>);
+
+/// Whether a frame's passes are timed for the governor: in the main window, while any scene on it
+/// is lit (`stage_lit`, the window's own 3D view; `panes_lit`, each split pane's), every scene's
+/// pass with it. Each lit scene draws at the governor's one quality, so the governor is fed what
+/// the whole frame cost (#1493: the panes' GPU times are summed). A pop-out's frames never are:
+/// the governor's meter times the main window's frames, and a second window's between them would
+/// read as its own.
+fn metered(main_window: bool, stage_lit: bool, mut panes_lit: impl Iterator<Item = bool>) -> bool {
+    main_window && (stage_lit || panes_lit.any(|lit| lit))
+}
 
 impl Scene {
     /// Draws the window's scene (`job`, the stage's own 3D view, lit by `env`) and each pane's
@@ -1451,6 +1458,18 @@ fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Cro
 mod tests {
     use super::camera::IDENTITY;
     use super::*;
+
+    #[test]
+    fn a_main_window_frame_is_metered_while_any_scene_on_it_is_lit() {
+        let none = || [false, false, false].into_iter();
+        assert!(!metered(true, false, none()), "nothing lit: no timer runs");
+        assert!(metered(true, true, none()), "the window's own 3D view lit");
+        assert!(metered(true, false, [false, true, false].into_iter()), "one pane lit meters every pass");
+        assert!(!metered(true, false, std::iter::empty()), "unsplit, unlit");
+        // A pop-out's frames would read as the main window's to the governor's meter.
+        assert!(!metered(false, false, [true, true].into_iter()));
+        assert!(!metered(false, true, none()));
+    }
 
     /// A remembered box (#1441) is the box a walk finds: asking again under the same transform
     /// returns it, and a new transform gets its own. (Not an assert on the shared map, which a
