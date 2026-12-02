@@ -981,7 +981,7 @@ const HEAD_UNIT_BEZEL_RADIUS: f32 = 6.0;
 /// scene samples it for the head unit's screen ([`crate::scene::companion_rect`] is where it
 /// lies), and the scene's slot hides it like the first.
 fn right_margin(s: &State, margin: El) -> El {
-    match (&s.companion, crate::scene::active(s)) {
+    match (s.selected.as_deref().and_then(|d| crate::scene::companion_for(s, d)), crate::scene::active(s)) {
         (Some(c), Some(_)) => {
             let ratio = c.size.0 as f32 / c.size.1.max(1) as f32;
             margin.h_full().center().child(el().key("companion-screen").aspect_fit(ratio).pixels_fit(&c.pixels, SurfaceFit::Fill))

@@ -16,6 +16,7 @@
 //      viewer's lenses pass (1 without polarized ones), w the share of the screen's own light they pass
 //  14: a canopy overhead (#1381): x the share of the sky its leaves hide (0: none), y 1 / a
 //      sunfleck's diameter (1/m), z the wind's drift (m/s), w the walk's pace (m/s)
+//  15-21: the night city's lights (environment_city.wgsl)
 
 // The sun's disk as a Gaussian's sigma, radians (sim_core::environment::SUN_SIGMA).
 const SUN_SIGMA: f32 = 0.0023;
@@ -124,6 +125,8 @@ fn environment_glass(shown: vec3f, n_in: vec3f, e: vec3f, uv: vec2f) -> vec3f {
             }
         }
     }
+    // The night city's lights (#1380, environment_city.wgsl), at every level.
+    if (fr.env[CITY_AT].x > 0.0) { light += city_light(d, q, blur, fr.env[0].w); }
     // The viewer stands behind a face-on glass and hides what is there.
     var seen = 1.0;
     if (q >= 1.0) {

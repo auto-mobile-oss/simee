@@ -2720,6 +2720,12 @@ static SCENES: &[Scene] = &[
     ("sunlight-noon", scene::environment::sunlight_noon_scene),
     ("sunlight-golden", scene::environment::sunlight_golden_scene),
     ("sunlight-overcast", scene::environment::sunlight_overcast_scene),
+    // Night city lights (#1380): the reading angle, held upright over the street, quality low and
+    // the screen at its floor.
+    ("night-city", scene::environment::city::night_city_scene),
+    ("night-city-street", scene::environment::city::night_city_street_scene),
+    ("night-city-low", scene::environment::city::night_city_low_scene),
+    ("night-city-dim", scene::environment::city::night_city_dim_scene),
     // A forest hike (#1381): a sunfleck across the screen, quality low, full cloud and the walk running.
     ("forest", scene::environment::forest_scene),
     ("forest-low", scene::environment::forest_low_scene),

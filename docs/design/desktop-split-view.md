@@ -32,7 +32,8 @@ another pane. It serializes as it is; `Tree::repair` makes a hand-edited file dr
 - Each pane keeps its 2D/3D choice and its own camera, and every 3D pane draws at once: the
   compositor keeps one GPU job (targets, uniforms, draw) per pane slot, keyed by the slot's
   effect mark, beside the focused pane's. The focused pane's camera is the window's; a pane's
-  camera moves there as it takes focus and back as it loses it. Cameras are not saved yet.
+  camera moves there as it takes focus and back as it loses it. Each camera at rest is saved with
+  its pane (below).
 - The tree is saved per window in the settings (`stage_splits`, key `main`) and restored at
   launch. A pane whose device is not running offers Boot; one whose device is gone says so.
 - Drag and drop: a device row onto a pane (middle shows it there, an edge splits toward it, the
@@ -84,9 +85,60 @@ devices are listed, they reopen; a device the main window shows stays there, and
 for its devices' connections. A pop-out its user closes is forgotten. Headless scenes of a pop-out
 on its own: `--scene popout-split`, `popout-split-3` (a 3D pane), `popout-split-drop`.
 
-## Cameras (#1460)
+## 3D panes (#1460)
 
-The minimum is here: concurrent 3D, one camera per pane. What #1460 adds: saving each pane's
-camera with the tree, linked devices (a CarPlay pair, hinge controls) in panes that aren't
-focused, and sharing one pipeline between the panes' jobs (each job builds its own today, about
-10 ms on the first frame a pane shows 3D).
+- **Cameras are saved.** A pane in the tree carries its camera at rest as plain numbers
+  (`split::Pose`: yaw, pitch, zoom, pan, how far it frames the screen 1:1, and the device's flip
+  and spin), so `split.rs` stays free of the scene. `split_view::keep_cameras` runs each poll while
+  split: a camera mid-drag or mid-motion is left until it settles (an orbit doesn't rewrite the
+  settings every frame), then its rest pose is written into its pane. At launch the focused pane's
+  pose becomes the window's camera (unless `SIMEE_SCENE_CAMERA` names one) and the others' are made
+  from their poses on the first poll. A camera belongs to its place: a swap moves the devices and
+  leaves the cameras, a pane moved to an edge or to another window takes its camera along.
+  `Tree::repair` holds a hand-edited pose in reach (finite, pitch within a quarter turn, zoom and
+  pan within bounds). A focused pane that was never 3D saves no camera.
+- **Linked devices.** What the focused pane's scene draws beside a device, an unfocused 3D pane
+  showing that device draws too: today that is the CarPlay head unit beside its iPhone
+  (`scene::Companion`, which now names the device it stands beside). The pane lays the head unit's
+  flat screen out in its right margin exactly where `scene::companion_rect` samples it (a test holds
+  the two together), its margins are made for both bodies (`scene::reach_of` with the pair), and its
+  scene job carries the pair. A pane of another device stands alone. Watch and phone, and glasses
+  and phone, are not drawn as pairs in any 3D view yet, focused or not (#155 arranges several
+  devices in one scene).
+- **Environment per pane.** Each 3D pane is lit by its own device's environment (#1378, the API's
+  `environment`, saved per device), not the focused device's: `scene::pane_env` reads the saved
+  settings of the devices in unfocused 3D panes as `scene::environment` reads the focused one's,
+  and each pane's title names its environment. Two panes of one device share its environment,
+  since the setting is the device's. All panes draw at the one governor's quality (or their own
+  pinned one). While any scene on the frame is lit, every scene's pass is timed and the governor
+  is fed the frame's whole cost, the panes' GPU times summed (#1493), so four lit panes step it down
+  where one would not. A pane's environment changing starts the governor over, as the window's
+  does.
+- Not done: sharing one pipeline between the panes' jobs (each job builds its own, about 10 ms on
+  the first frame a pane shows 3D).
+
+**Frame cost with four 3D panes: a lavapipe smoke number, not a benchmark.** Linux 6.1 VM, 4 vCPU
+(Intel Xeon @ 2.2 GHz), Mesa 23.2.1 lavapipe (CPU Vulkan), 2026-12-02, idle host (load 0.07),
+`cargo build --release --features tooling`; Rune's "frame cpu" for 20 forced frames of the default
+window in each scene, the median of 3 runs. Not quiet-host gated and not in
+[benchmarks.md](../benchmarks.md)'s tables; the Mac run is under its "Not yet measured".
+
+| Scene | 3D scenes drawn | frame cpu p50 | p95 | first frame |
+| --- | --- | --- | --- | --- |
+| `hud-3d` | 1 (the window's) | 1.4 ms | 9.5 ms | 134 ms |
+| `split-3d` | 2 | 7.6 ms | 9.0 ms | 172 ms |
+| `split-3d-4` | 4 | 9.1 ms | 10.9 ms | 272 ms |
+| `split-3d-4-env` | 4, three lit, each by its own environment | 9.0 ms | 12.9 ms | 286 ms |
+
+On lavapipe "frame cpu" is the time to encode and submit the frame, not the software rasterizer's
+run of the shaders, so it says what the panes cost the CPU (their jobs, uniforms and passes) and
+nothing of their GPU cost; the lit and unlit four-pane rows are within each other's spread. The
+first frame grows by about 45 to 70 ms a pane: each pane's job builds its own pipeline (the item
+under Not done). Reproduce, in `desktop/`: for each scene,
+`SIMEE_VIEW=3d target/release/simee-desktop --snap /tmp/a.png --scene <scene> --frames 20 --out /tmp/frames`
+and read the "frames at 60 fps" line.
+
+Scenes: `split-3d`, `split-mixed`, `split-pair` (the Pixel focused, the iPhone and its head unit in
+3D beside it), `split-3d-4` (four 3D panes two by two) and `split-3d-4-env` (the same, each lit by
+its own device's environment).
+
