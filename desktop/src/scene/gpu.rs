@@ -539,8 +539,12 @@ impl Compositor<State> for Scene {
                 Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j, lit))
             })
             .collect();
-        let metered = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
-        self.render_jobs(f, job, panes, env, metered);
+        // With the frame log on (#1384), the window's 3D view is metered with no environment too:
+        // the baseline. A pop-out's never is, so its frames don't mix into the window's.
+        let metered = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()))
+            || (super::environment::logging() && job.is_some());
+        let drawn = super::environment::drawn(&f.rt.state);
+        self.render_jobs(f, job, panes, env, metered, drawn);
     }
 
     fn draws_own(&self) -> bool {
@@ -567,7 +571,7 @@ impl Compositor<crate::popout::Window> for Scene {
             })
             .collect();
         let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));
-        self.render_jobs(f, None, panes, None, metered);
+        self.render_jobs(f, None, panes, None, metered, None);
     }
 
     fn draws_own(&self) -> bool {
@@ -605,6 +609,7 @@ impl Scene {
         panes: Vec<Lit>,
         env: Option<super::environment::Draw>,
         metered: bool,
+        drawn: Option<(sim_core::environment::Quality, bool)>,
     ) {
         // A pane that left 3D lets go of its targets.
         self.panes.retain(|(mark, _)| panes.iter().any(|(m, ..)| m == mark));
@@ -657,7 +662,7 @@ impl Scene {
         });
         self.drew = gpu.ready || side.iter().any(|(_, g)| g.ready);
         if let Some(began) = began {
-            super::environment::frame_end(began);
+            super::environment::frame_end(began, drawn);
         }
     }
 }
@@ -1179,11 +1184,13 @@ impl Gpu {
             })
             .collect();
         let [cr, cg, cb] = bg.map(f64::from);
-        // Metered only while an environment lights a scene on the frame: that is when the
-        // governor runs. An unlit pane beside a lit one is metered too: the frame costs both.
+        // Metered while an environment lights a scene on the frame: that is when the governor
+        // runs. An unlit pane beside a lit one is metered too: the frame costs both. The frame
+        // log (#1384) meters the window's unlit 3D view as well, for the baseline.
         if metered && !self.timer_tried {
             self.timer_tried = true;
             self.timer = super::gputime::GpuTimer::new(device, queue);
+            super::environment::log_adapter(&device.adapter_info(), self.timer.is_some());
         }
         let mut timer = if metered { self.timer.take() } else { None };
         if let Some(t) = timer.as_mut() {

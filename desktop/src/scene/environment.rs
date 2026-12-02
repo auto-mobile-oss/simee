@@ -9,8 +9,9 @@
 //! (`pick`) and the dev overlays (Rune layers above the slot) stay exact through it. With no
 //! environment, nothing here runs and the glass is what it was.
 
-use std::sync::Mutex;
+use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use rune::tok::{radius, type_};
@@ -143,6 +144,7 @@ fn meter<T>(f: impl FnOnce(&mut Meter) -> T) -> T {
 pub fn reset_meter() {
     EPOCH.fetch_add(1, Ordering::Relaxed);
     *METER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    log(false, |frame| serde_json::json!({ "frame": frame, "reset": true }).to_string());
 }
 
 /// What the governor is fed for one frame: what the frame cost to make. The CPU encodes while the
@@ -190,31 +192,169 @@ fn frame_begin_at(now: Instant) -> Instant {
 }
 
 /// The frame's CPU time: encoding the scene, apart from what the GPU then spends. It and the
-/// interval go to the governor as one sample ([`render_sample`]).
-pub fn frame_end(began: Instant) {
-    frame_end_at(began, Instant::now());
+/// interval go to the governor as one sample ([`render_sample`]). `drawn` is the quality the
+/// frame drew at ([`drawn`]); with none (no environment, metered only for the frame log) the
+/// governor has nothing to govern and isn't fed.
+pub fn frame_end(began: Instant, drawn: Option<(Quality, bool)>) {
+    frame_end_at(began, Instant::now(), drawn);
 }
 
 /// [`frame_end`] at `now`, on the caller's clock like [`frame_begin_at`].
-fn frame_end_at(began: Instant, now: Instant) {
+fn frame_end_at(began: Instant, now: Instant, drawn: Option<(Quality, bool)>) {
     let cpu = now.saturating_duration_since(began).as_secs_f32() * 1000.0;
-    meter(|m| {
+    let (row, step) = meter(|m| {
         m.cpu.push(cpu);
-        if let Some(gpu) = m.gpu_pending.take() {
+        let fresh = m.gpu_pending.take();
+        if let Some(gpu) = fresh {
             m.gpu.push(gpu);
             m.gpu_latest = Some(gpu);
         }
-        if let Some(interval) = m.interval.take() {
+        let interval = m.interval.take();
+        let mut render = None;
+        let mut step = None;
+        if let (Some(interval), Some(_)) = (interval, drawn) {
             let before = m.governor.quality();
-            m.governor.push(render_sample(Some(interval), cpu, m.gpu_latest));
-            if m.governor.quality() != before {
+            let sample = render_sample(Some(interval), cpu, m.gpu_latest);
+            render = Some(sample);
+            if let Some(to) = m.governor.push(sample) {
                 // The held time and the samples in flight measured the quality just left.
                 EPOCH.fetch_add(1, Ordering::Relaxed);
                 m.gpu_latest = None;
                 m.gpu_pending = None;
+                step = Some(Step { from: before, to, render_ms: sample });
             }
         }
+        (Row { interval_ms: interval, cpu_ms: cpu, gpu_ms: fresh, render_ms: render, drawn }, step)
     });
+    log(true, |frame| {
+        let mut out = row.json(frame);
+        if let Some(step) = step {
+            out.push('\n');
+            out.push_str(&step.json(frame));
+        }
+        out
+    });
+}
+
+/// The quality the state's environment draws at and whether it is pinned; none with no environment.
+pub fn drawn(s: &State) -> Option<(Quality, bool)> {
+    s.envfx.resolved.as_ref().map(|r| (quality(r), r.quality.is_some()))
+}
+
+/// The frame log (#1384): `SIMEE_FRAME_LOG=<file>` writes a JSON line for every metered frame
+/// of the 3D view and one for every step the governor takes, for `scripts/bench/environment.sh`
+/// and for reading a live window's governor after the fact. Frames are metered while an
+/// environment is on, and with the log on also without one (the studio's glass, for the
+/// comparison). The line is written after the frame's CPU time is taken, so it isn't in it.
+struct Log {
+    out: Box<dyn Write + Send>,
+    frame: u64,
+}
+
+static LOG: Mutex<Option<Log>> = Mutex::new(None);
+static LOG_OPENED: OnceLock<bool> = OnceLock::new();
+
+/// Opens `SIMEE_FRAME_LOG` the first time it is asked; whether a log is being written.
+pub fn logging() -> bool {
+    *LOG_OPENED.get_or_init(|| {
+        let Some(path) = std::env::var_os("SIMEE_FRAME_LOG").filter(|p| !p.is_empty()) else { return false };
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => {
+                set_log(Box::new(std::io::LineWriter::new(f)));
+                true
+            }
+            Err(e) => {
+                eprintln!("simee: SIMEE_FRAME_LOG={}: {e}; no frame log", path.to_string_lossy());
+                false
+            }
+        }
+    })
+}
+
+fn set_log(out: Box<dyn Write + Send>) {
+    *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Log { out, frame: 0 });
+}
+
+/// Writes the line(s) `line` makes of the frame's index, when a log is open, and counts a frame
+/// when `frame` says the line is one; a write that fails closes the log (and says so once) rather
+/// than failing every frame.
+fn log(frame: bool, line: impl FnOnce(u64) -> String) {
+    let mut guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(l) = guard.as_mut() else { return };
+    let mut text = line(l.frame);
+    text.push('\n');
+    l.frame += u64::from(frame);
+    if let Err(e) = l.out.write_all(text.as_bytes()) {
+        eprintln!("simee: frame log: {e}; closed");
+        *guard = None;
+    }
+}
+
+/// Which GPU a pane meters on, and whether it has timestamp queries (without them no `gpu_ms`
+/// comes, and the governor goes on the CPU time and overruns alone): a line in the frame log when
+/// a pane's timer is first made, so a result says what drew it.
+pub fn log_adapter(info: &wgpu::AdapterInfo, timestamps: bool) {
+    log(false, |frame| adapter_json(info, timestamps, frame));
+}
+
+fn adapter_json(info: &wgpu::AdapterInfo, timestamps: bool, frame: u64) -> String {
+    serde_json::json!({
+        "frame": frame,
+        "adapter": info.name,
+        "driver": info.driver_info,
+        "backend": info.backend.to_str(),
+        "device_type": format!("{:?}", info.device_type),
+        "timestamps": timestamps,
+    })
+    .to_string()
+}
+
+/// One metered frame, as the frame log writes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Row {
+    /// Since the frame before, when it was a continuous run.
+    interval_ms: Option<f32>,
+    cpu_ms: f32,
+    /// The GPU time of the scene passes whose readback arrived during this frame (1-3 frames late).
+    gpu_ms: Option<f32>,
+    /// What the governor was fed.
+    render_ms: Option<f32>,
+    drawn: Option<(Quality, bool)>,
+}
+
+impl Row {
+    fn json(&self, frame: u64) -> String {
+        let (quality, pinned) = self.drawn.map_or(("off", false), |(q, p)| (q.as_str(), p));
+        serde_json::json!({
+            "frame": frame,
+            "interval_ms": self.interval_ms,
+            "cpu_ms": self.cpu_ms,
+            "gpu_ms": self.gpu_ms,
+            "render_ms": self.render_ms,
+            "quality": quality,
+            "pinned": pinned,
+        })
+        .to_string()
+    }
+}
+
+/// A step the governor took, as the frame log writes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Step {
+    from: Quality,
+    to: Quality,
+    /// The sample that ended the window it decided on.
+    render_ms: f32,
+}
+
+impl Step {
+    fn json(&self, frame: u64) -> String {
+        serde_json::json!({
+            "frame": frame,
+            "step": { "from": self.from.as_str(), "to": self.to.as_str(), "render_ms": self.render_ms },
+        })
+        .to_string()
+    }
 }
 
 /// The quality a frame draws at: the settings' pin, else what the governor holds.
@@ -654,6 +794,66 @@ pub fn highway_mount_scene(s: &mut State) {
     pin_drive(s, &highway(16.5, Weather::Clear));
 }
 
+/// `--scene environment-bench` (#1384, `scripts/bench/environment.sh`): the environment
+/// `SIMEE_ENVIRONMENT` holds (the API's saved settings as JSON, `{"name": "daylight",
+/// "quality": "low"}`, or `off`; unset, daylight at the governor's quality) on
+/// `SIMEE_BENCH_DEVICES` phones (1 to 9; default 1), each lit by it, in the 3D view at 3/4, the
+/// focused phone's pose motion running. A setting it can't take ends the run with exit status 2,
+/// so a bench never measures something it didn't ask for.
+pub fn bench_scene(s: &mut State) {
+    let settings = std::env::var("SIMEE_ENVIRONMENT")
+        .ok()
+        .map_or(Ok(Settings { name: "daylight".into(), ..Settings::default() }), |v| bench_settings(&v));
+    let devices = std::env::var("SIMEE_BENCH_DEVICES").ok().map_or(Ok(1), |v| bench_devices(&v));
+    let (settings, devices) = match (settings, devices) {
+        (Ok(v), Ok(n)) => (v, n),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("simee-desktop: environment-bench: {e}");
+            std::process::exit(2);
+        }
+    };
+    crate::demo(s);
+    s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
+    s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
+    crate::split_view::bench_panes(s, devices);
+    s.envfx.fix(&settings);
+    // Each split pane is lit by its own device's environment (#1460): the same one on every phone.
+    let others: Vec<String> = s.devices.iter().filter(|d| d.udid.starts_with("bench-")).map(|d| d.udid.clone()).collect();
+    for udid in others {
+        super::pane_env::fix(s, &udid, &settings);
+    }
+    s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
+    s.envfx.started = s.envfx.resolved.is_some().then(Instant::now);
+}
+
+/// `SIMEE_ENVIRONMENT`'s settings: `off`, or the saved settings' JSON, checked as the API checks
+/// them. A key the settings don't have is an error (a misspelt `quality` would otherwise measure
+/// the governor's choice under a pinned label).
+fn bench_settings(text: &str) -> Result<Settings, String> {
+    let text = text.trim();
+    if text.is_empty() || text == sim_core::environment::OFF {
+        return Ok(Settings { name: sim_core::environment::OFF.into(), ..Settings::default() });
+    }
+    let given: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("SIMEE_ENVIRONMENT is not JSON: {e}"))?;
+    let settings: Settings = serde_json::from_value(given.clone()).map_err(|e| format!("SIMEE_ENVIRONMENT: {e}"))?;
+    let known = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
+    if let (Some(given), Some(known)) = (given.as_object(), known.as_object())
+        && let Some(key) = given.keys().find(|k| !known.contains_key(*k) && !given[*k].is_null())
+    {
+        return Err(format!("SIMEE_ENVIRONMENT: unknown key `{key}`"));
+    }
+    settings.check()?;
+    Ok(settings)
+}
+
+/// `SIMEE_BENCH_DEVICES`: how many phones the bench draws, 1 to 9.
+fn bench_devices(text: &str) -> Result<usize, String> {
+    match text.trim().parse::<usize>() {
+        Ok(n @ 1..=9) => Ok(n),
+        _ => Err(format!("SIMEE_BENCH_DEVICES is 1 to 9, not `{text}`")),
+    }
+}
+
 fn scene_with(s: &mut State, settings: Settings) {
     crate::demo(s);
     s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
@@ -720,6 +920,82 @@ mod tests {
         assert!(wgsl.contains(&format!("env: array<vec4f, {VEC4}>,")), "scene.wgsl's env array is VEC4 long");
     }
 
+    /// #1384: the bench takes the saved settings' JSON or `off`, and refuses what it can't measure
+    /// as asked rather than measuring something else.
+    #[test]
+    fn the_bench_scene_takes_settings_and_refuses_a_misspelt_key() {
+        let low = bench_settings(r#"{"name": "daylight", "quality": "low"}"#).expect("ok");
+        assert_eq!((low.name.as_str(), low.quality), ("daylight", Some(Quality::Low)));
+        assert!(bench_settings("off").expect("off").is_off());
+        assert!(bench_settings("").expect("off").is_off());
+        let rain = bench_settings(r#"{"name": "daylight", "weather": "rain", "quality": null}"#).expect("ok");
+        assert_eq!((rain.weather, rain.quality), (Some(Weather::Rain), None));
+        let typo = bench_settings(r#"{"name": "daylight", "render_quality": "low"}"#).expect_err("unknown key");
+        assert!(typo.contains("render_quality"), "{typo}");
+        assert!(bench_settings(r#"{"name": "moonlight"}"#).expect_err("unknown").contains("daylight"));
+        assert!(bench_settings(r#"{"name": "daylight", "time_of_day": 30}"#).is_err());
+        assert!(bench_settings("{nope").expect_err("not json").contains("not JSON"));
+        assert_eq!(bench_devices("4"), Ok(4));
+        assert!(bench_devices("0").is_err() && bench_devices("10").is_err() && bench_devices("x").is_err());
+    }
+
+    /// #1384: the frame log's lines say what the bench reads: the frame's times, the quality it
+    /// drew at, and the governor's steps.
+    #[test]
+    fn the_frame_log_writes_frames_steps_and_resets() {
+        let row = Row { interval_ms: Some(16.7), cpu_ms: 1.5, gpu_ms: None, render_ms: Some(16.7), drawn: Some((Quality::Low, true)) };
+        let v: serde_json::Value = serde_json::from_str(&row.json(7)).expect("json");
+        assert_eq!((v["frame"].as_u64(), v["quality"].as_str(), v["pinned"].as_bool()), (Some(7), Some("low"), Some(true)));
+        assert!(v["gpu_ms"].is_null() && (v["interval_ms"].as_f64().expect("ms") - 16.7).abs() < 1e-4);
+        let off = Row { drawn: None, ..row };
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&off.json(0)).expect("json")["quality"], "off");
+        let step: serde_json::Value =
+            serde_json::from_str(&Step { from: Quality::High, to: Quality::Medium, render_ms: 24.0 }.json(9)).expect("json");
+        assert_eq!((step["step"]["from"].as_str(), step["step"]["to"].as_str()), (Some("high"), Some("medium")));
+
+        // Through the meter: a GPU-bound run at high steps down, and the log says when.
+        let _turn = serial();
+        #[derive(Clone, Default)]
+        struct Sink(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // Window tests in other modules reset the shared meter from their polls (a reset line in
+        // the log): a run that saw one measured a governor that started over, so it runs again.
+        for _ in 0..50 {
+            let sink = Sink::default();
+            set_log(Box::new(sink.clone()));
+            reset_meter();
+            // 16 ms frames of 3 ms CPU on a stepped clock (#1512), each with 30 ms of GPU time.
+            let mut clock = Clock::new();
+            let _ = frame_begin_at(clock.0);
+            for _ in 0..200 {
+                let began = frame_begin_at(clock.advance(13));
+                gpu_sample(30.0, epoch());
+                frame_end_at(began, clock.advance(3), AUTO);
+            }
+            *LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let text = String::from_utf8(sink.0.lock().unwrap_or_else(|e| e.into_inner()).clone()).expect("utf-8");
+            let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
+            if lines.iter().filter(|l| l.get("reset").is_some()).count() > 1 {
+                continue;
+            }
+            assert_eq!(lines[0]["reset"], true, "the reset first");
+            assert_eq!(lines.iter().filter(|l| l.get("cpu_ms").is_some()).count(), 200, "a line a frame");
+            let steps: Vec<_> = lines.iter().filter_map(|l| l.get("step")).collect();
+            assert_eq!(steps.first().map(|s| (s["from"].as_str(), s["to"].as_str())), Some((Some("high"), Some("medium"))), "{text}");
+            assert!(lines.iter().any(|l| l["gpu_ms"].as_f64() == Some(30.0)));
+            return;
+        }
+        panic!("the meter was reset during every attempt");
+    }
+
     #[test]
     fn the_uniform_is_what_the_shader_reads() {
         let r = resolved(Settings { name: "daylight".into(), time_of_day: Some(12.0), ..Settings::default() });
@@ -761,6 +1037,9 @@ mod tests {
         assert!(day.iter().sum::<f32>() > night.iter().sum::<f32>());
         assert!(day.iter().chain(&night).all(|c| (0.0..=1.0).contains(c)), "{day:?} {night:?}");
     }
+
+    /// A frame drawn at the governor's quality (the quality named isn't what it governs on).
+    const AUTO: Option<(Quality, bool)> = Some((Quality::High, false));
 
     /// The meter, the governor and the `Live` poll are process-wide: tests that touch them take turns.
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -888,7 +1167,7 @@ mod tests {
             let epoch = super::epoch();
             let mut clock = Clock::new();
             let began = frame_begin_at(clock.0);
-            frame_end_at(began, clock.advance(5));
+            frame_end_at(began, clock.advance(5), AUTO);
             let opening = meter(|m| m.frames.report());
             let cpu = meter(|m| m.cpu.report().map(|r| r.max_ms.round()));
             let _ = frame_begin_at(clock.advance(11));
@@ -983,7 +1262,7 @@ mod tests {
         for &(ms, epoch) in arrivals {
             gpu_sample(ms, epoch);
         }
-        frame_end_at(began, clock.advance(3));
+        frame_end_at(began, clock.advance(3), AUTO);
     }
 
     /// #1493: a readback comes 1-3 frames late, so after a step down the next frames' samples
@@ -1023,10 +1302,10 @@ mod tests {
         gpu_sample(5.0, e);
         gpu_sample(7.0, e);
         gpu_sample(9.0, e.wrapping_add(1));
-        frame_end_at(began, clock.advance(3));
+        frame_end_at(began, clock.advance(3), AUTO);
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "two panes, 5 + 7 ms, and the stale one dropped");
         let began = frame_begin_at(clock.advance(13));
-        frame_end_at(began, clock.advance(3));
+        frame_end_at(began, clock.advance(3), AUTO);
         assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "a frame with no fresh sample keeps the last sum");
     }
 

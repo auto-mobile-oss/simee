@@ -2709,6 +2709,7 @@ static SCENES: &[Scene] = &[
     ("environment-low", scene::environment::low_scene),
     ("environment-medium", scene::environment::medium_scene),
     ("environment-moving", scene::environment::moving_scene),
+    ("environment-bench", scene::environment::bench_scene),
     // Direct sunlight (#1379): noon with the glint on the glass, golden hour and full cloud.
     ("sunlight-noon", scene::environment::sunlight_noon_scene),
     ("sunlight-golden", scene::environment::sunlight_golden_scene),
@@ -2809,6 +2810,12 @@ static SCENES: &[Scene] = &[
 ];
 
 fn main() {
+    // `--list-environments`: the environments `--scene environment-bench` can draw, one a line
+    // (scripts/bench/environment.sh reads them, so a new preset is benchmarked with no change).
+    if std::env::args().any(|a| a == "--list-environments") {
+        sim_core::environment::PRESETS.iter().for_each(|p| println!("{}", p.name));
+        return;
+    }
     // The window outlives a call, so a pinch held by `vision` can be let go by the next one.
     sim_api::set_long_lived();
     // Live Rust editing runs the spec as it is: no saved window frame.

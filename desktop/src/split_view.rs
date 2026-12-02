@@ -1947,6 +1947,48 @@ pub fn split_3d_4_env_scene(s: &mut State) {
     crate::scene::pane_env::fix(s, "D4", &Settings { weather: Some(Weather::Rain), ..lit("daylight") });
 }
 
+/// `n` 3D panes for the environment bench (#1384, `scene::environment::bench_scene`): the demo's
+/// iPhone and `n - 1` more like it, each with a synthetic screen, in a square-ish grid (2x2 for
+/// 4, 3x3 for 9). Panes split in halves, so a row or column of three isn't even: the bench
+/// measures what `n` scenes cost, not a layout. One pane is the stage as it was.
+pub fn bench_panes(s: &mut State, n: usize) {
+    if n < 2 {
+        return;
+    }
+    let Some(first) = s.devices.iter().find(|d| d.udid == "A1").cloned() else { return };
+    let udids: Vec<String> = (1..n).map(|i| format!("bench-{i}")).collect();
+    for (i, udid) in udids.iter().enumerate() {
+        let mut d = first.clone();
+        d.udid = udid.clone();
+        d.name = format!("{} {}", first.name, i + 2);
+        d.state = DeviceState::Booted;
+        s.devices.push(d);
+    }
+    s.split.tree = Tree::new(Some("A1".into()));
+    // Device k (0 is the iPhone) goes in column k % cols: the top row first, then down each column.
+    let cols = (1..=3).find(|c| c * c >= n).unwrap_or(3);
+    let device = |k: usize| if k == 0 { "A1".to_owned() } else { udids[k - 1].clone() };
+    let mut bottoms = vec![1];
+    for c in 1..cols {
+        bottoms.extend(s.split.tree.split(bottoms[c - 1], Edge::Right, Some(device(c)), true));
+    }
+    for k in cols..n {
+        let c = k % cols;
+        if let Some(id) = bottoms.get(c).and_then(|&above| s.split.tree.split(above, Edge::Bottom, Some(device(k)), true)) {
+            bottoms[c] = id;
+        }
+    }
+    for id in s.split.tree.panes().into_iter().map(|p| p.id).collect::<Vec<_>>() {
+        if let Some(p) = s.split.tree.pane_mut(id) {
+            p.view3d = true;
+        }
+    }
+    for udid in &udids {
+        add_side(s, udid, (390, 844), [40, 80, 140]);
+    }
+    s.split.synced_focus = Some(1);
+}
+
 /// The split scenes (`--scene split-2`, …).
 pub static SCENES: [crate::Scene; 9] = [
     ("split-2", split_2_scene),
@@ -1969,6 +2011,10 @@ mod tests {
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
         let mut s = crate::init();
         scene(&mut s);
+        runtime_of(s)
+    }
+
+    fn runtime_of(s: State) -> Runtime<State> {
         let mut rt = Runtime::new(s, crate::view::view, (1500.0, 900.0), Env::new(true, 2.0));
         rt.poll = Some(crate::poll);
         rt.on_key = Some(crate::on_key);
@@ -2027,6 +2073,22 @@ mod tests {
                 assert!(e.rect[2] > 100.0 && e.rect[3] > 100.0, "{name}: pane {} laid out: {:?}", p.id, e.rect);
             }
             assert!(element(&rt, "device-screen").is_some(), "{name}: the focused pane is the stage's screen");
+        }
+    }
+
+    /// #1384: the environment bench's 1, 4 and 9 devices are that many 3D panes, each drawing
+    /// its own scene beside the focused one's.
+    #[test]
+    fn the_bench_grid_is_n_panes_in_3d() {
+        for n in [1, 4, 9] {
+            let mut s = crate::init();
+            crate::demo(&mut s);
+            s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+            bench_panes(&mut s, n);
+            let rt = runtime_of(s);
+            assert_eq!(rt.state.split.tree.len(), n);
+            assert!(rt.state.split.tree.panes().iter().all(|p| p.view3d && p.device.is_some()), "{n}: every pane 3D with a device");
+            assert_eq!(scenes(&rt.state).len(), n - 1, "{n}: the focused pane is the window's scene, the rest their own");
         }
     }
 
