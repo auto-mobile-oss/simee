@@ -53,6 +53,8 @@ struct Cli {
 enum SceneAction {
     Describe,
     Render,
+    Locate,
+    Tap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -503,7 +505,9 @@ enum Cmd {
     },
     /// A device's 3D scene as the desktop's 3D view frames it, from the scene `scene_set` keeps:
     /// `describe` prints the body, finish, camera and projection as JSON; `render <path>` writes a
-    /// software render of it as PNG (the device's screen on it while it runs).
+    /// software render of it as PNG (the device's screen on it while it runs); `locate --x X --y Y`
+    /// prints the device pixel a point of that picture lands on, and `tap --x X --y Y` taps there.
+    #[command(allow_negative_numbers = true)]
     Scene {
         action: SceneAction,
         device: String,
@@ -524,6 +528,12 @@ enum Cmd {
         /// `render`: draw the screen as dark glass, without the device's screenshot.
         #[arg(long)]
         no_frame: bool,
+        /// `locate`, `tap`: the point of the picture, pixels from its left.
+        #[arg(long)]
+        x: Option<f64>,
+        /// `locate`, `tap`: the point of the picture, pixels from its top.
+        #[arg(long)]
+        y: Option<f64>,
     },
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
@@ -1762,7 +1772,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
             }
         }
-        Cmd::Scene { action, device, path, width, height, hinge, transparent, no_frame } => {
+        Cmd::Scene { action, device, path, width, height, hinge, transparent, no_frame, x, y } => {
             let mut params = json!({"device": device});
             for (key, value) in [("width", json!(width)), ("height", json!(height)), ("hinge", json!(hinge))] {
                 if !value.is_null() {
@@ -1781,6 +1791,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                         writeln!(err, "simee: drew the screen as dark glass: {why}")?;
                     }
                     writeln!(out, "{}", text(&r["path"]))?;
+                }
+                SceneAction::Locate | SceneAction::Tap => {
+                    let (Some(x), Some(y)) = (x, y) else { anyhow::bail!("`simee scene locate` and `tap` need --x and --y") };
+                    (params["x"], params["y"]) = (json!(x), json!(y));
+                    let method = if action == SceneAction::Tap { "scene_tap" } else { "scene_locate" };
+                    let r = call(method, params)?;
+                    match r["on_screen"].as_bool() {
+                        Some(true) => writeln!(out, "{} {}", r["x"], r["y"])?,
+                        _ => writeln!(out, "not on the screen")?,
+                    }
                 }
             }
         }
@@ -2668,6 +2688,17 @@ mod tests {
         assert!(matches!(parse(&["link", "Wear", "Pixel"]), Ok(Cmd::Link(ref a)) if a.devices == ["Wear", "Pixel"]));
         assert!(matches!(parse(&["link", "--link", "lnk-0123abcd"]), Ok(Cmd::Link(ref a)) if a.link.is_some()), "an id needs no devices");
         assert!(parse(&["link"]).is_err(), "devices or an id");
+    }
+
+    #[test]
+    fn scene_points_parse() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let tap = parse(&["scene", "tap", "Pixel", "--x", "612.5", "--y", "-3", "--width", "640"]);
+        assert!(
+            matches!(tap, Ok(Cmd::Scene { action: SceneAction::Tap, x: Some(612.5), y: Some(-3.0), width: Some(640), .. })),
+            "a point of the picture, a negative one too (the API says it is outside)"
+        );
+        assert!(matches!(parse(&["scene", "locate", "Pixel"]), Ok(Cmd::Scene { action: SceneAction::Locate, x: None, .. })));
     }
 
     #[test]

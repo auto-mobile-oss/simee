@@ -71,6 +71,11 @@ const DEFS: &[(&str, &str)] = &[
         r#"{revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
             devices: {*: {flip: boolean, spin: number}}, duration_ms: number|null, views: [string]}"#,
     ),
+    (
+        "scene_point",
+        r#"{device: string, at: [number], on_screen: boolean, scene_revision: number, uv?: [number], x?: number, y?: number,
+            screen?: {width: number, height: number, display: "main"|"inner"|"outer"}}"#,
+    ),
     ("pacing", "{waited_s: number, timed_out: boolean, canceled: boolean, steps: [object]}"),
     ("rate", r#"{"1s": number|null, "1m": number|null}"#),
     (
@@ -333,6 +338,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "scene_render",
         "{width: number, height: number, png?: string, path?: string, device: string, body: string, frame: boolean, frame_error?: string, scene_revision: number}",
     ),
+    ("scene_locate", "@scene_point"),
+    ("scene_tap", "@scene_point"),
     ("settle", "{settle_s: number, ...@load}"),
     ("profile", "{name: string, failed: [string], disabled?: number, already?: number, not_loaded?: [string], enabled?: number}"),
     ("clone", "{...@device_fields, admission?: @admission}"),

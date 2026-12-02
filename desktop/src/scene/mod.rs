@@ -71,7 +71,10 @@ use pick::{Pick, Surface};
 // rule for the window and for `scene_describe`/`scene_render`.
 #[cfg(test)]
 pub use sim_core::scene::frame::fixed_panel;
-pub use sim_core::scene::frame::{Placement, fit, frame_uv, margin, place};
+pub use sim_core::scene::frame::{Placement, fit, margin, place};
+// The roll the shader and the picker apply; the window's own code reaches it through `pick`.
+#[cfg(test)]
+pub use sim_core::scene::frame::frame_uv;
 
 use crate::{Input, State};
 
