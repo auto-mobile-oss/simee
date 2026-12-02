@@ -84,7 +84,7 @@ mod tests {
         let mut line = String::new();
         out.read_line(&mut line).expect("started");
         assert_eq!(line.trim(), "started");
-        assert!(group.kill(), "the group was signalled");
+        assert!(group.kill(), "the group was signaled");
         child.wait().expect("reap");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(out.read_to_end(&mut Vec::new()).is_ok()));
