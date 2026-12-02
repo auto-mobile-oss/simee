@@ -177,8 +177,9 @@ recordings/<device>/<id>/
   `t_ns`, seeks, and reads forward. A torn tail entry is ignored, and the index is rebuilt by one
   scan if it is missing or shorter than the data implies.
 - **Event line**: `{"t": ns, "d"?: ns, "track": "input|device|app|marker", "type": "tap",
-  "src": "api|desktop|display|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span, so a
-  `swipe` is a range. `args` are raw locally and redacted on export ([section 8](#8-redaction)).
+  "src": "api|desktop|display|guest|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span,
+  so a `swipe` is a range. `guest` is a change the device made itself: Android's `EMUO` rotation
+  records, read by a display connection the owner holds while it records the device (#1344). `args` are raw locally and redacted on export ([section 8](#8-redaction)).
 - **Log line**: `{"t": ns, "src_t"?: ns, "lvl": "E", "tag": "...", "pid": 1, "msg": "..."}`.
   `src_t` is the source's own stamp, kept so a mapping can be redone.
 - **Flow line**: `{"t": ns, "end": ns, "method", "url", "status", "bytes_in", "bytes_out",

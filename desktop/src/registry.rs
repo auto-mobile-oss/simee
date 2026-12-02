@@ -21,6 +21,7 @@
 use rune::{Drag, Icon, Phase};
 use serde::{Deserialize, Serialize};
 use sim_core::device::DeviceInfo;
+use sim_core::inspector::{self, Kind};
 use sim_core::platform::Platform;
 
 use crate::State;
@@ -54,6 +55,24 @@ impl Context {
     pub fn is(&self, platform: Platform) -> bool {
         self.platform == Some(platform)
     }
+
+    /// The device's kind, which decides what the inspector offers it (#1350).
+    pub fn kind(&self) -> Option<Kind> {
+        self.platform.map(|p| Kind::new(p, self.facts.form_factor))
+    }
+
+    /// Why a tool, section or pane isn't for this device; `None` when it is, or with no device.
+    pub fn tool_not_for(&self, tool: &Tool) -> Option<&'static str> {
+        self.kind().and_then(|k| inspector::method(k, &tool.id))
+    }
+
+    pub fn section_not_for(&self, id: SectionId) -> Option<&'static str> {
+        self.kind().and_then(|k| inspector::section(k, id))
+    }
+
+    pub fn pane_not_for(&self, pane: PaneId) -> Option<&'static str> {
+        self.kind().and_then(|k| inspector::pane(k, pane.id()))
+    }
 }
 
 // ----- panes ------------------------------------------------------------------------------------
@@ -71,7 +90,10 @@ pub fn about(pane: PaneId) -> &'static str {
         PaneId::Certificates => "Trusted CAs and simee's inspection CA",
         PaneId::Memory => "The memory tools",
         PaneId::Camera => "Each camera's linked source, with previews: link a webcam, a virtual camera or a pattern",
-        PaneId::Tooling => "The Android SDK: what it takes, updates to stage and apply, and a cleanup plan",
+        PaneId::Tooling => {
+            "The host's tooling by platform. Android SDK: what it takes, updates to stage and apply, and a cleanup plan. \
+             Xcode: simulator runtimes, SDK mismatches and a simulator cleanup plan"
+        }
         PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
     }
 }
@@ -159,12 +181,14 @@ impl Registry {
         Registry { panes: PaneId::ALL.to_vec(), sections: SECTIONS.to_vec(), providers: PROVIDERS.to_vec() }
     }
 
-    /// Every tool this device has, from every provider, each id once.
+    /// Every tool this device has, from every provider, each id once. A tool that isn't for this
+    /// kind of device (a fold control on a phone, CarPlay on an iPad) isn't offered at all
+    /// ([`sim_core::inspector`]).
     pub fn tools(&self, ctx: &Context) -> Vec<Tool> {
         let mut out: Vec<Tool> = Vec::new();
         for provider in &self.providers {
             for tool in provider(ctx) {
-                if !out.iter().any(|t| t.id == tool.id) {
+                if ctx.tool_not_for(&tool).is_none() && !out.iter().any(|t| t.id == tool.id) {
                     out.push(tool);
                 }
             }
@@ -176,7 +200,11 @@ impl Registry {
     /// marked); a section with no tool to list is left out.
     pub fn layout(&self, ctx: &Context, prefs: &Prefs, pane: PaneId) -> Vec<Slot> {
         let Some(platform) = ctx.platform else { return Vec::new() };
-        let specs: Vec<&SectionSpec> = self.sections.iter().filter(|s| s.pane == pane && s.platforms.contains(&platform)).collect();
+        let specs: Vec<&SectionSpec> = self
+            .sections
+            .iter()
+            .filter(|s| s.pane == pane && s.platforms.contains(&platform) && ctx.section_not_for(s.id).is_none())
+            .collect();
         let tools = self.tools(ctx);
         let ids: Vec<SectionId> = specs.iter().map(|s| s.id).collect();
         prefs
@@ -595,6 +623,100 @@ mod tests {
             }
         }
         assert!(matches!(Look::Toggle(Switch::Mute), Look::Toggle(_)));
+    }
+
+    /// What the inspector offers the device a scene selects: its tabs, its Tools sections and the
+    /// ids of its tools.
+    fn inspector(scene: fn(&mut State)) -> (Vec<PaneId>, Vec<SectionId>, Vec<String>) {
+        let mut s = crate::init();
+        scene(&mut s);
+        let ctx = Context::of_state(&s).expect("the scene selects a device");
+        let reg = Registry::standard();
+        let sections = reg.layout(&ctx, &s.prefs.current.tool_layout, PaneId::Tools).iter().map(|slot| slot.spec.id).collect();
+        let tools = reg.tools(&ctx).into_iter().map(|t| t.id).collect();
+        (crate::placement::offered(&s), sections, tools)
+    }
+
+    /// Whether `tools` has `method`, as a chip or as a control (`biometric:enroll`).
+    fn has(tools: &[String], method: &str) -> bool {
+        tools.iter().any(|t| t.split(':').next() == Some(method))
+    }
+
+    /// A device's name, the scene that selects it, methods it has and methods it doesn't.
+    type Case = (&'static str, fn(&mut State), &'static [&'static str], &'static [&'static str]);
+
+    /// #1350: an iPhone, an Android phone, a watch and a TV each see only what applies to them:
+    /// tabs, Tools sections and tools.
+    #[test]
+    fn each_kind_of_device_sees_only_its_own_tools() {
+        let cases: [Case; 6] = [
+            (
+                "iPhone",
+                crate::demo,
+                &["carplay", "dynamic_island", "biometric", "status_bar", "camera_link"],
+                &["fold", "rotary", "watch_gesture", "remote_swipe", "car_start", "xr"],
+            ),
+            (
+                "Android phone",
+                crate::android_scene,
+                &["car_start", "status_bar", "camera_link"],
+                &["fold", "rotary", "xr", "touchpad", "vehicle", "carplay", "dynamic_island"],
+            ),
+            (
+                "Apple Watch",
+                crate::apple_watch_scene,
+                &["rotary", "watch_gesture"],
+                &["carplay", "dynamic_island", "biometric", "remote_swipe", "camera_link"],
+            ),
+            ("Wear OS watch", crate::watch_scene, &["rotary"], &["fold", "car_start", "vehicle", "xr", "camera_link"]),
+            (
+                "Apple TV",
+                crate::apple_tv_scene,
+                &["remote_swipe"],
+                &["carplay", "dynamic_island", "biometric", "status_bar", "rotary", "camera_link"],
+            ),
+            ("Google TV", crate::tv_scene, &[], &["car_start", "fold", "rotary", "status_bar", "camera_link"]),
+        ];
+        for (name, scene, offered, not) in cases {
+            let (panes, sections, tools) = inspector(scene);
+            for m in offered {
+                assert!(has(&tools, m), "{name} has {m}: {tools:?}");
+            }
+            for m in not {
+                assert!(!has(&tools, m), "{name} doesn't have {m}");
+            }
+            let watch_or_tv = name.contains("Watch") || name.contains("watch") || name.contains("TV");
+            assert_eq!(!panes.contains(&PaneId::Camera), watch_or_tv, "{name}'s Camera tab: {panes:?}");
+            assert_eq!(!sections.contains(&"camera"), watch_or_tv, "{name}'s Camera section: {sections:?}");
+            assert!(panes.contains(&PaneId::Tools) && panes.contains(&PaneId::Logs), "{name} keeps the panes every device has");
+            assert_eq!(sections.contains(&"biometrics"), name == "iPhone", "{name}'s Biometrics section: {sections:?}");
+            assert_eq!(sections.contains(&"status-bar"), name == "iPhone" || name == "Apple Watch", "{name}: {sections:?}");
+            let car = sections.contains(&"car");
+            assert_eq!(car, name == "Android phone", "{name}'s Car section: {sections:?}");
+        }
+    }
+
+    /// #1350: a pane a watch doesn't have says so where it is asked for (the palette, a shortcut),
+    /// and the tab comes back on a device that has it.
+    #[test]
+    fn a_pane_this_device_lacks_says_why() {
+        let mut s = crate::init();
+        crate::apple_watch_scene(&mut s);
+        let before = crate::sidebar::selected(&s);
+        crate::sidebar::select(&mut s, PaneId::Camera, crate::panes::Cause::Key);
+        assert_eq!(crate::sidebar::selected(&s), before, "not selected");
+        assert!(s.status.as_deref().is_some_and(|m| m.starts_with("Camera: not for this device")), "{:?}", s.status);
+        let camera = crate::palette::candidates(&s).into_iter().find(|i| i.key == "palette-pane:camera").expect("the palette lists it");
+        assert!(camera.detail.starts_with("Not for this device"), "{}", camera.detail);
+        // Saved on a phone, then a watch is selected: the watch shows Tools; the phone, Camera again.
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        crate::sidebar::select(&mut s, PaneId::Camera, crate::panes::Cause::Key);
+        assert_eq!(crate::sidebar::selected(&s), PaneId::Camera);
+        s.selected = Some("E5".into());
+        assert_eq!(crate::sidebar::selected(&s), PaneId::Tools);
+        s.selected = Some("A1".into());
+        assert_eq!(crate::sidebar::selected(&s), PaneId::Camera);
     }
 
     #[test]

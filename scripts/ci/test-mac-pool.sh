@@ -232,6 +232,17 @@ for refused in GITHUB_EVENT_NAME=push HEAD_REPO=someone/simee PR_AUTHOR=someone 
   check "setup: refuses $refused" "$(is test "$status" -ne 0 -a ! -e "$work/env")"
 done
 
+kept="$work/runner-work/simee-ci.noindex/target/lint-test/release/kept"
+stale="$work/runner-work/simee-ci.noindex/target/lint-test/doc/trait.impl/core/marker/trait.Send.js"
+mkdir -p "$(dirname "$kept")" "$(dirname "$stale")"
+: >"$kept"
+printf 'truncated' >"$stale"
+mac setup
+check "setup: the job's rustdoc output starts fresh (#1507)" "$(is test "$status" -eq 0 -a ! -e "$work/runner-work/simee-ci.noindex/target/lint-test/doc")"
+check "setup: the rest of the target dir is kept" "$(is test -f "$kept")"
+mac GITHUB_JOB=../lint-test setup
+check "setup: refuses a job id that isn't a plain name" "$(is test "$status" -ne 0 -a -f "$kept")"
+
 head -c 8192 /dev/zero >"$work/runner-work/simee-ci.noindex/target/lint-test/blob"
 mac SIMEE_CI_TARGET_MAX_GB=0 setup
 check "setup: a runner directory over its cap is emptied" "$(is test ! -e "$work/runner-work/simee-ci.noindex/target/lint-test/blob" -a -d "$work/runner-work/simee-ci.noindex/cargo-home")"

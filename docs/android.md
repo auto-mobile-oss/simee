@@ -732,10 +732,12 @@ doesn't use it.
   order) both list the bond, the phone's association names the glasses' address, and `link-status`
   says `paired: true`, `needs: null`. netsimd stayed up through the glasses' reboot.
 - netsimd stopped itself 15 s after both emus exited.
-- Not working yet: once Glasses Core starts streaming, the phone's surfaceflinger aborts in
-  RenderEngine ("Failed to create a valid texture ... [24,24] ... format:5") and system_server
-  restarts, about every 15 s: a renderer gap on the phone side, not Bluetooth (the bond and the
-  associations survive the restarts). The glasses' display stays black meanwhile.
+- Once Glasses Core started streaming, the phone's surfaceflinger aborted in RenderEngine
+  ("Failed to create a valid texture ... [24,24] ... format:5") and system_server restarted,
+  about every 15 s (the bond and the associations survived). Worked around (#1476): RenderEngine
+  now stays on Skia GL, and one run streamed 2.5 minutes without an abort; the root cause isn't
+  confirmed and the glasses' display was still black (the glasses were asleep; not yet followed
+  up). See "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" under Performance notes.
 
 ## Automotive
 
@@ -1226,8 +1228,10 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   36 and newer) take that: API 34 and 35 map `ro.boot.debug.hwui.renderer` but not RenderEngine's
   backend (35 hard-codes `skiaglthreaded`), and on google-xr 34, which enables `GuestAngle` but
   not `VulkanVirtualQueue`, stock gives `hwui.renderer=skiagl` and the `exposeN*` overrides and
-  leaves RenderEngine alone. emu now passes the same per image, so on API 36 and newer apps and
-  SurfaceFlinger draw with Skia on Vulkan and only apps' own GLES goes through ANGLE; API 35
+  leaves RenderEngine alone. emu now passes the same per image, so on API 36 and newer apps
+  draw with Skia on Vulkan and only apps' own GLES goes through ANGLE (SurfaceFlinger's
+  RenderEngine stays Skia GL, the image's default, where stock's is `skiavkthreaded`: see
+  "Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan" below); API 35
   phones and Automotive (neither feature) keep Skia GL on ANGLE, and there the bug remains. API
   34 images without `GuestAngle` now take the GLES encoder, as stock does, since their own ANGLE
   draws a black screen on this host (#1290, docs/research/api34-moltenvk.md); before that, on an
@@ -1238,6 +1242,27 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   1080×2400 phone, 3 runs per boot, janky frames median 0% before and after, p90 5 ms, emu 21% →
   22% of a core. A second pair ran while other work loaded the host to 21–37; both arms were
   janky (1–20%) at different loads, so it isn't compared.
+- **Glasses Core's BGRA buffers abort SurfaceFlinger on Vulkan, so RenderEngine stays Skia GL (#1476).** With
+  stock's `skiavkthreaded`, an API 37 phone's SurfaceFlinger aborted ("Failed to create a valid
+  texture. [24,24] ... format:5", in `GaneshBackendTexture` from
+  `mapExternalTextureBuffer`) as soon as Glasses Core streamed to paired glasses, and again
+  after every restart. Format 5 is `AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM`, an input buffer.
+  Skia's Vulkan import has no BGRA entry, so it imports the buffer by its external format; the
+  image's guest Vulkan driver (`vulkan.ranchu.so`) reports that as `AR24`
+  (`format 44, externalFormat 0x34325241`) and then refuses `vkCreateImage` with it
+  (`VK_ERROR_VALIDATION_FAILED_EXT`, in the guest: its fourcc table lacks `AR24`; current Mesa
+  gfxstream has it). A probe that does Skia's import steps in the guest: BGRA by external
+  format fails at `vkCreateImage`; BGRA as `VK_FORMAT_B8G8R8A8_UNORM`, and RGBA either way,
+  import (2026-12-01). Nothing reaches the host, so the renderer can't fix it. The image's own
+  default, `skiaglthreaded`, imports the buffer through ANGLE: with it set on the same phone,
+  SurfaceFlinger ran through 2.5 minutes of streaming with no abort. HWUI stays on Vulkan (the
+  Gboard fix above is HWUI's). Stock with `-feature GuestAngle` gives the same driver
+  `skiavkthreaded` (not run with glasses); stock's default on macOS (no `GuestAngle`) keeps
+  `skiaglthreaded`. Not every BGRA buffer takes the external-format path: a test app
+  (a NativeActivity posting 24×24 format-5 `AHardwareBuffer`s, CPU- or GPU-usage, through
+  `ASurfaceTransaction`) composited on the same API 37 phone under `skiavkthreaded`, client
+  composition forced, with no abort (2026-12-01), so what sets Glasses Core's buffer apart is
+  not yet known. SurfaceFlinger's frame cost on GL versus Vulkan is not yet measured.
 - **vsock without intermediate copies.** adb (and every qemud pipe) rides vsock. Host bytes were
   copied into the connection's queue, out of it into a packet `Vec`, and then into the guest's
   buffer; now the adb forwarder hands its buffer over, the worker takes it over when nothing is

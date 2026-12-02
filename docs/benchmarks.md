@@ -48,6 +48,7 @@ recoverable from what was recorded, or they need something the repository doesn'
 | [Software mode, boot](#boot-to-sysboot_completed-with-emus-devices) | 168 s, 0.75 cores idle | SDK emulator `-accel off` 2302 s, 1.09 cores | 4-vCPU Xeon VM, 2026-11-26 | `scripts/bench/software-mode.sh --arms "emu stock"` |
 | [Software mode, `emu -avd`](#software-mode-through-emu--avd) | 161 s, tap 60.8 ms, screenshot 36.9 ms | SDK emulator unusable | 4-vCPU Xeon VM, 2026-11-26 | `android-frames.sh`, `api-steps.sh --android` |
 | [Software mode, software-lite profile](#software-mode-a-smaller-screen-and-30-hz) | 0.53 cores idle, 2.01 cores swiping, p90 frame 200 ms | default profile 0.59, 2.43, 300 ms | 4-vCPU Xeon VM, 2026-11-28 | `scripts/bench/software-profile.sh --rounds 3 --arms "default lcd540 vsync30 lite shipped"` (the software-lite numbers are the `shipped` arm) |
+| [Cloud agent hosts](#cloud-agent-hosts) | fingerprints; software-mode runs not publishable yet | | Claude Code cloud session, 2026-11-30; Hive worker, 2026-11-28 | `scripts/bench/cloud-host.sh` |
 | [Android farm](#android-farm) | 8 settled in 266 s | not measured | not recorded, before 2026-11-24 | `scripts/bench/android-farm.sh` |
 | [Device bundles](#android-device-bundles) | 1225 MB, 7.2 s export, 6.7 s import | no stock tool | M3 Max, 2026-11-27 | `scripts/bench/android-bundle.sh` |
 | [iOS boot](#ios-simee-against-simctl) | 15.5 s first, 2.3 s later | `simctl` 18.9 s, 2.3 s | M3 Max, 2026-11-24 | `scripts/bench/ios-boot.sh` |
@@ -636,6 +637,47 @@ resident size between 2562 and 2661 MB in every round, with no step, but that do
 was constant. The PSS here (about 2.8 GB) is higher than the first run's (2.3 GB), so do not compare
 memory across the two runs, and read the arms' differences as the ones within each round, where all
 five arms booted back to back.
+
+## Cloud agent hosts
+
+The VMs agents run simee in: a Claude Code cloud session and a Hive worker, both x86_64 with no
+`/dev/kvm` and no GPU, so Android runs in software mode (QEMU's TCG with emu's devices,
+`-accel off`). These rows are kept apart from the M3 Max and GitHub-runner sections: each column is
+one VM on one day, and a cloud VM's neighbors are invisible to it. One command produces a host's
+fingerprint and its numbers ([#454](https://github.com/kaeawc/simee/issues/454)):
+
+```bash
+scripts/bench/cloud-host.sh            # host-profile.sh, soft-host.sh --build-qemu, encode-linux.sh; summary.md
+```
+
+Start it as one background command and leave the VM alone until it exits: the agent's own work is
+the load the quiet-host gate refuses.
+
+| Fingerprint (`scripts/bench/host-profile.sh`) | Claude Code cloud session | Hive worker (by hand) |
+| --- | --- | --- |
+| Date, simee | 2026-11-30, f9a5f75 and f79ff0c | 2026-11-28, 9f53227 |
+| CPU | 4 vCPUs, Intel Xeon at 2.3 GHz (`avx512f`; no `vmx`/`svm`) | 4 vCPUs, Intel Xeon at 2.4 GHz (`avx512f`; no `vmx`/`svm`) |
+| VM | kernel 6.18.44-fc-v880, a container (`systemd-detect-virt`: `docker`), Ubuntu 24.04 | Firecracker guest, Ubuntu 22.04, kernel 6.1.189 |
+| Memory | 15.7 GB, no swap; cgroup v1 limit 13.35 GB, no CPU quota | 3.8 GiB, no swap; cgroup limit 3.47 GiB |
+| Disk | 270.6 GB virtio-blk, ext4, 64 GB free | 10.5 GB virtio-blk, ext4, 4.2 GB free |
+| `/dev/kvm`, GPU | absent; software rendering only | absent; software rendering only |
+| Container backend (#210) | overlayfs, user namespaces, memfd; no binder, cgroup v1: can't run | cgroup v2, overlayfs, user namespaces; no binder: can't run |
+
+The Claude column is `host-profile.sh`'s output from the `cloud-host.sh` runs. The Hive column
+was read by hand on 2026-11-28, before the script existed, so it carries no host record. Network
+speed and session length are not rows here: a single download is not a gated measure, and neither
+number is quoted anywhere (they are in [research/cloud-hosts.md](research/cloud-hosts.md), marked
+unpublishable).
+
+**No software-mode number from either host is publishable yet.** The Claude session ran the
+script twice (3 rounds, then 5), both under the quiet gate with the agent idle, and
+`summarize.py check` refused both results as noisy: in the soft-host result, measures that are
+short or decided inside the guest (`adb exec-out screencap` at IQR/p50 0.36 and 0.40, the
+few-millisecond `simee screenshot`, the 0.3 s rebuild, the first idle window after boot); in the
+encode result, two to five of 72 encoder measures at 0.10 to 0.25 against budgets of 0.10. The Hive run predates
+the protocol. Every number, with its rounds and the measures over budget, is in
+[research/cloud-hosts.md](research/cloud-hosts.md); none is quoted elsewhere. What would make them
+publishable is under "Not yet measured".
 
 ## Android farm
 
@@ -1412,6 +1454,14 @@ Claims that would belong in the README once someone runs them:
   emu devices joined (`-bt-netsim`), against the built-in controller (no netsimd), under the
   quiet-host protocol. Not measured: the only device run so far shared the host with other lanes
   (load above 100).
+- SurfaceFlinger's RenderEngine on Skia GL against Skia on Vulkan (#1476): API 36 and 37 phones
+  went back to the image's `skiaglthreaded` because Glasses Core's BGRA buffers abort the Vulkan one.
+  `scripts/android-jank.sh` janky frames and p90, and emu's CPU, on one phone with
+  `debug.renderengine.backend` each way, under the quiet-host protocol. Not run. Rows measured on
+  API 36 and newer between 2026-11-25 (Vulkan RenderEngine landed) and this change ran RenderEngine
+  on Vulkan: the launcher-swipe jank and CPU rows of the vCPU kick and Metal shader cache sections
+  (2026-11-26), and possibly the Frame pacing headline row (2026-11-25). Re-run them on the GL
+  RenderEngine before quoting them again.
 
 - Medium against high in daylight (#1480): high adds the sun's scatter halo, a few ALU ops per glass
   pixel; its GPU time against medium's is unmeasured (the HUD's new `gpu` figure, from timestamp
@@ -1464,6 +1514,12 @@ Claims that would belong in the README once someone runs them:
   platform, median of 3 or more under the quiet-host protocol. The goal is a half-scale JPEG at
   least 5x smaller and faster end to end. Only a unit test on a synthetic 1206x2622 picture exists
   (`cargo test -p simee-core --lib screenshot`), which is not a device number.
+
+- Software mode on a cloud agent host (#454) as a publishable result: the Claude Code cloud
+  session's two runs of `scripts/bench/cloud-host.sh` were noisy (see
+  [Cloud agent hosts](#cloud-agent-hosts)), and the Hive worker's predates the quiet-host
+  protocol. Its sub-10 ms and guest-decided measures (`simee screenshot`, `adb exec-out screencap`)
+  need either more calls per round or a budget fitted to a quiet run (#451), not more rounds.
 
 - The always-on frame monitor's overhead on a farm (#665): 4 Android and 4 iOS devices, idle and
   under a scripted swipe loop, monitor on and off, `devices_usage` CPU-s per device and `settle`

@@ -654,7 +654,7 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
             .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
             // The environment's frame-time HUD (#1378), over the bottom-left corner.
-            .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s)).flatten())
+            .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s, stage_w)).flatten())
             // The 3D view's case color and environment pickers (#1471), over the bottom-right corner.
             .children(crate::look::overlay(s))
             // The dev overlays' readout (#190), over the opposite corner.
@@ -1492,12 +1492,9 @@ mod tests {
         let panel = info(&rt, "pane-host").expect("panel").target;
         let chip = info(&rt, "tool-status_bar").expect("status_bar").target;
         assert!(chip[0] >= panel[0] && chip[0] + chip[2] <= panel[0] + panel[2] + 0.5, "{chip:?} in {panel:?}");
-        // A phone has no hinge: fold is dimmed and says why.
-        let fold = info(&rt, "tool-fold").expect("fold");
-        assert!(fold.help.as_deref().is_some_and(|h| h.contains("foldables")), "{:?}", fold.help);
+        // A phone has no hinge: fold isn't offered at all (#1350).
+        assert!(info(&rt, "tool-fold").is_none());
         rt.poll = None;
-        press(&mut rt, "tool-fold");
-        assert!(rt.state.actions.is_empty(), "a dimmed tool does nothing");
         press(&mut rt, "tool-memory_warning");
         assert_eq!(rt.state.actions, [Action::Debug(crate::debug::api("memory warning", "memory_warning", serde_json::json!({})))]);
         rt.state.actions.clear();

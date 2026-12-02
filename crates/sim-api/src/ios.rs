@@ -4464,7 +4464,8 @@ mod tests {
                 // A bundle's manifest says whose it is; with none to read, `platform` does.
                 "import" => p["platform"] = json!("ios"),
                 // The host's tools: a platform they refuse stops them before they scan this host.
-                "tooling_inventory" | "tooling_check" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" => {
+                "tooling_inventory" | "tooling_check" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "storage"
+                | "reclaim" | "storage_mark" => {
                     p["platform"] = json!("none");
                 }
                 _ => {}
@@ -4487,6 +4488,12 @@ mod tests {
         "tooling_inventory",
         "tooling_check",
         "tooling_cleanup",
+        // Disk use and its cleanup (#1495): every device set the inventory lists at once, so no
+        // set param; links are read per set through `links`, a run removes through `delete` and
+        // `tooling_cleanup` with each item's own set.
+        "storage",
+        "reclaim",
+        "storage_mark",
         // Guided Apple setup (#1357): Homebrew, xcodes and xcodebuild in subprocesses.
         "tooling_setup_plan",
         "tooling_setup",
