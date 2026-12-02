@@ -98,6 +98,7 @@ mod stylus;
 mod surface;
 mod tabs;
 mod thumbs;
+mod timeline;
 mod tooling_pane;
 mod tools;
 mod view;
@@ -1841,6 +1842,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
     changed |= thumbs::poll(s);
+    changed |= timeline::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -2807,6 +2809,11 @@ static SCENES: &[Scene] = &[
     ("panel-empty", panes::panel_empty_scene),
     ("resources", resources::scene),
     ("perf-breach", perf_pane::breach_scene),
+    ("timeline", timeline::scene),
+    ("timeline-light", |s| {
+        timeline::scene(s);
+        s.dark = false;
+    }),
     ("perf-pass", perf_pane::pass_scene),
     ("resources-memory", resources::memory_scene),
     ("popped", popout::scene),

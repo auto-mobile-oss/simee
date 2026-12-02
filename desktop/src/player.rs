@@ -269,6 +269,8 @@ pub struct PlaybackSession {
     played_at: Option<f64>,
     /// How long each frame asked for took to reach the session: the click-to-frame latency.
     pub frame_times: Vec<Duration>,
+    /// The recording's timeline under the transport (#1066): its lanes move this session's cursor.
+    pub timeline: Option<crate::timeline::Timeline>,
 }
 
 impl PlaybackSession {
@@ -290,6 +292,7 @@ impl PlaybackSession {
             decoder: None,
             played_at: None,
             frame_times: Vec::new(),
+            timeline: None,
         }
     }
 
@@ -468,7 +471,12 @@ impl Player {
 /// stage.
 pub fn open(s: &mut State, id: &str) {
     s.debug.recordings.select(id);
-    s.player.open(id);
+    if s.player.open(id)
+        && let Some(p) = s.player.shown_mut()
+        && p.timeline.is_none()
+    {
+        p.timeline = Some(crate::timeline::Timeline::open(id, 0, s.api, s.waker.clone()));
+    }
 }
 
 /// `Action::Playback`.
@@ -536,8 +544,8 @@ fn command(c: Command) -> impl Fn(&mut State) + 'static {
 }
 
 /// The stage in playback: what plays and that the live controls are off, the frame at the
-/// cursor, and the transport.
-pub fn canvas(p: &PlaybackSession, t: Theme) -> El {
+/// cursor, the transport, and the timeline with its `hidden` lanes left out.
+pub fn canvas(p: &PlaybackSession, hidden: &[sim_core::timeline::Track], dark: bool, t: Theme) -> El {
     let title = p.opened.as_ref().map_or_else(|| p.id.clone(), |o| o.title.clone());
     let banner = row()
         .key("playback-banner")
@@ -575,7 +583,11 @@ pub fn canvas(p: &PlaybackSession, t: Theme) -> El {
     if let Some(e) = p.error.as_ref().filter(|_| p.shown.is_some()) {
         out = out.child(text(e.clone()).key("playback-error").font(type_::LABEL).color(t.text_secondary).truncate());
     }
-    out.child(transport(p, t))
+    out = out.child(transport(p, t));
+    match &p.timeline {
+        Some(tl) => out.child(crate::timeline::view(tl, &p.cursor, hidden, t, dark, crate::timeline::WINDOW)),
+        None => out,
+    }
 }
 
 /// Play and pause, frame steps, speed, loop, the scrubber and the time.

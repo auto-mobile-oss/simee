@@ -702,7 +702,7 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
     let playback = s.player.shown();
     let body = match (popped, playback) {
         (Some(udid), _) => crate::popout::placeholder(udid, t),
-        (None, Some(p)) => crate::player::canvas(p, t),
+        (None, Some(p)) => crate::player::canvas(p, &s.prefs.current.tool_layout.hidden_lanes(), s.dark, t),
         (None, None) if s.showing_screen() => screen(s),
         (None, None) => placeholder(s, t, clock),
     };
