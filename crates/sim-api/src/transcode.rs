@@ -195,6 +195,8 @@ pub(crate) enum Input<'a> {
 
 /// The arguments of pass `pass` (1-based) of `plan`; a one-pass preset has only pass 1.
 pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
+    // No `-copyts`: ffmpeg starts the output at the input's first frame, which is how a ring save
+    // (its segments' `tfdt` still on the ring's clock, `video.tfdt_base_ns` past 0) comes out at 0.
     let mut a: Vec<String> =
         ["-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-nostats", "-progress", "pipe:1"].map(String::from).into();
     match plan.input {
