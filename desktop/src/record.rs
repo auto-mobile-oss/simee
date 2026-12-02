@@ -300,10 +300,12 @@ impl Rec {
                         self.status = Status::parse(&v);
                     }
                 }
+                // Another device's start says nothing about this one's: leave `starting` and the
+                // take alone (switching devices already cleared them).
+                Done::Started(_) if !ours => {}
                 Done::Started(r) => {
                     self.starting = false;
                     match r {
-                        Ok(_) if self.device.as_deref().is_some_and(|d| d != device) => {}
                         Ok(v) => {
                             let id = v["id"].as_str().unwrap_or_default().to_owned();
                             self.status.take = Some(Take { id, t_ns: 0 });
@@ -837,6 +839,7 @@ mod tests {
     fn started() -> Rec {
         let mut r = Rec::default();
         r.start_with(Arc::new(|| {}), fake);
+        r.device = Some("A1".to_owned());
         r
     }
 
@@ -1203,7 +1206,7 @@ mod tests {
         let w = r.worker.as_ref().expect("a worker");
         w.results.lock().expect("lock").push(("B2".into(), Done::Started(Ok(json!({"id": "x"})))));
         r.drain();
-        assert!(!r.starting && r.status.take.is_none(), "B2's take isn't A1's");
+        assert!(r.starting && r.status.take.is_none(), "B2's take isn't A1's, and A1's start is still in flight");
         let w = r.worker.as_ref().expect("a worker");
         w.results.lock().expect("lock").push(("A1".into(), Done::Started(Ok(json!({"id": "y"})))));
         r.drain();

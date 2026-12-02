@@ -130,6 +130,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // recording_export (#1069): `range` is {from_ns?, to_ns?}.
         "range" => Obj,
         "redact" => Bool,
+        // recording_export: false refuses a file already at `path`.
+        "replace" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,
