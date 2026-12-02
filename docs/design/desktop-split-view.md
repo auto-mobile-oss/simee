@@ -40,6 +40,14 @@ another pane. It serializes as it is; `Tree::repair` makes a hand-edited file dr
   zone is highlighted), a pane's title onto another pane (middle swaps, edge moves it). Menu and
   key equivalents: Open In › Split Right / Split Below on the device menu, Move to Pane on the
   pane menu, ⌘D, ⌘⇧D, ⌘⌥W, ⌘⌥ plus an arrow (focus) and ⌘⌥⇧ plus an arrow (swap).
+- A narrow pane's title (#1545) never runs past its pane or over its name: the name truncates with
+  an ellipsis, and what doesn't fit goes into the pane menu, which has all of it: first the
+  environment label, then Split Below, Split Right, the 2D/3D toggle and the platform badge
+  (`split::title_fit`, from the pane's width as last laid out and the labels' lengths). The menu
+  then opens with the pane's full name, platform and environment. Close stays down to 31 pt
+  (`split::TITLE_CLOSE_MIN`); the menu's button goes just before it. A pane narrower than that
+  still focuses on a press of its title, and ⌘⌥W closes it. It collapses as the window's toolbar
+  does (`Toolbar::of`), and pop-outs' panes share it through `split_view::Host`.
 
 ## Pop-outs (#1459)
 
@@ -141,5 +149,6 @@ and read the "frames at 60 fps" line.
 
 Scenes: `split-3d`, `split-mixed`, `split-pair` (the Pixel focused, the iPhone and its head unit in
 3D beside it), `split-3d-4` (four 3D panes two by two) and `split-3d-4-env` (the same, each lit by
-its own device's environment).
+its own device's environment). `split-narrow` (four 3D panes side by side, two lit) shows narrow
+titles collapsing into their menus.
 

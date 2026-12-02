@@ -12,7 +12,8 @@
 //! on screen stream: a device that leaves every pane lets go of its connection (an Android screen is
 //! paused, as a switch away from it always was) on the next poll ([`prune`]).
 //!
-//! Splitting: each pane's title has Split Right, Split Below, its 2D/3D toggle, a menu and Close;
+//! Splitting: each pane's title has Split Right, Split Below, its 2D/3D toggle, a menu and Close
+//! (a narrow pane's put what doesn't fit into its menu, [`split::title_fit`], #1545);
 //! ⌘D and ⌘⇧D split the focused pane, ⌘⌥W closes it, ⌘⌥ and an arrow focuses the pane that way and
 //! ⌘⌥⇧ and an arrow swaps it with that pane. A new pane shows the next running device that isn't on
 //! screen yet (the same device again when every one is). Dividers resize ([`crate::split::clamp_ratio`]).
@@ -1430,20 +1431,48 @@ fn title_button<S: Host>(key: String, glyph: &'static Icon, label: &str, on: boo
         .child(rune::icon(glyph, 13.0).color(t.text))
 }
 
-/// A pane's title: its device's name (a press focuses it, a drag moves it), its 2D/3D toggle, the
-/// split buttons, its menu and Close.
+/// The platform badge's text of a pane's device (`iPadOS`), if it has one listed.
+fn platform_of<S: Host>(s: &S, p: &Pane) -> Option<&'static str> {
+    p.device.as_deref().and_then(|u| s.info_of(u)).map(crate::view::platform_name)
+}
+
+/// The environment a 3D pane's device is lit by (#1460), if it is in 3D.
+fn lit_of<'a, S: Host>(s: &'a S, p: &Pane) -> Option<&'a sim_core::environment::Resolved> {
+    p.device.as_deref().filter(|_| p.view3d).and_then(|u| s.lit(u))
+}
+
+/// What a pane's title has room for at the pane's width as last laid out (#1545): the rest is in
+/// its menu.
+fn title_fit<S: Host>(s: &S, p: &Pane) -> split::TitleFit {
+    // The pane's frame: its focused border is 1.5 pt each side.
+    let width = s.sv().rects.iter().find(|(q, _)| *q == p.id).map(|(_, r)| r[2] - 3.0);
+    split::title_fit(width, platform_of(s, p).map(|b| b.chars().count()), lit_of(s, p).map(|r| r.name.chars().count()))
+}
+
+/// A pane's title: its device's name (a press focuses it, a drag moves it), its platform, its 2D/3D
+/// toggle, the split buttons, its menu and Close. A narrow pane's name truncates and the items
+/// between it and the menu go into the menu ([`split::title_fit`]); Close stays down to
+/// [`split::TITLE_CLOSE_MIN`].
 fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
     let id = p.id;
     let sv = s.sv();
     let focused = id == sv.tree.focus;
+    let fit = title_fit(s, p);
     let name = p.device.as_deref().map_or_else(|| "Empty pane".to_owned(), |u| s.name_of(u));
-    let platform = p.device.as_deref().and_then(|u| s.info_of(u)).map(|d| crate::view::platform_badge(d, t));
+    let platform = p
+        .device
+        .as_deref()
+        .and_then(|u| s.info_of(u))
+        .filter(|_| fit.badge)
+        .map(|d| crate::view::platform_badge(d, t).key(format!("pane-badge-{id}")).truncate());
     let label3d = if p.view3d { "Show in 2D" } else { "Show in 3D" };
     let help3d = if p.view3d && !focused { "3D: shown in 3D while this pane is focused" } else { label3d };
-    let view3d = title_button(format!("pane-3d-{id}"), &crate::view::CUBE, label3d, p.view3d, t, move |s: &mut S| s.toggle_pane_3d(id))
-        .help(help3d.to_owned());
+    let view3d = fit.view3d.then(|| {
+        title_button(format!("pane-3d-{id}"), &crate::view::CUBE, label3d, p.view3d, t, move |s: &mut S| s.toggle_pane_3d(id))
+            .help(help3d.to_owned())
+    });
     // The environment this pane's device is lit by in 3D (#1460): each pane its own device's.
-    let lit = p.device.as_deref().filter(|_| p.view3d).and_then(|u| s.lit(u)).map(|r| {
+    let lit = lit_of(s, p).filter(|_| fit.env).map(|r| {
         text(r.name)
             .key(format!("pane-env-{id}"))
             .label(format!("Environment: {}", r.describe()))
@@ -1453,15 +1482,33 @@ fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
             .px(6.0)
             .radius(radius::SM)
             .fill(t.control_off)
+            .truncate()
+    });
+    let split_right = fit.split_right.then(|| {
+        title_button(format!("pane-split-right-{id}"), &icons::SPLIT_RIGHT, "Split Right (⌘D)", false, t, move |s: &mut S| {
+            s.split_pane(id, Edge::Right)
+        })
+    });
+    let split_down = fit.split_down.then(|| {
+        title_button(format!("pane-split-down-{id}"), &icons::SPLIT_DOWN, "Split Below (⌘⇧D)", false, t, move |s: &mut S| {
+            s.split_pane(id, Edge::Bottom)
+        })
+    });
+    let ((pad_l, pad_r), gap) = fit.padding();
+    let menu = fit.menu.then(|| {
+        title_button(format!("pane-more-{id}"), &crate::view::MORE, "Pane menu", sv.menu == Some(id), t, move |s: &mut S| {
+            let sv = s.sv_mut();
+            sv.menu = if sv.menu == Some(id) { None } else { Some(id) };
+        })
     });
     row()
         .key(format!("pane-title-{id}"))
         .w_full()
         .h(TITLE_H)
         .min_h(TITLE_H)
-        .pl(10.0)
-        .pr(4.0)
-        .gap(4.0)
+        .pl(pad_l)
+        .pr(pad_r)
+        .gap(gap)
         .center_y()
         .cursor(Cursor::Grab)
         .help("Drag to move this pane onto another, to an edge, or to another window")
@@ -1471,8 +1518,9 @@ fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
             tx.request_poll();
         })
         .child(
-            text(name)
+            text(name.clone())
                 .key(format!("pane-name-{id}"))
+                .help(name)
                 .font(type_::LABEL)
                 .color(if focused { t.text } else { t.text_secondary })
                 .grow(1.0)
@@ -1481,18 +1529,13 @@ fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
         )
         .children(platform)
         .children(lit)
-        .child(view3d)
-        .child(title_button(format!("pane-split-right-{id}"), &icons::SPLIT_RIGHT, "Split Right (⌘D)", false, t, move |s: &mut S| {
-            s.split_pane(id, Edge::Right)
+        .children(view3d)
+        .children(split_right)
+        .children(split_down)
+        .children(menu)
+        .children(fit.close.then(|| {
+            title_button(format!("pane-close-{id}"), &icons::CLOSE, "Close Pane (⌘⌥W)", false, t, move |s: &mut S| s.close_pane(id))
         }))
-        .child(title_button(format!("pane-split-down-{id}"), &icons::SPLIT_DOWN, "Split Below (⌘⇧D)", false, t, move |s: &mut S| {
-            s.split_pane(id, Edge::Bottom)
-        }))
-        .child(title_button(format!("pane-more-{id}"), &crate::view::MORE, "Pane menu", sv.menu == Some(id), t, move |s: &mut S| {
-            let sv = s.sv_mut();
-            sv.menu = if sv.menu == Some(id) { None } else { Some(id) };
-        }))
-        .child(title_button(format!("pane-close-{id}"), &icons::CLOSE, "Close Pane (⌘⌥W)", false, t, move |s: &mut S| s.close_pane(id)))
 }
 
 /// One pane: its title over `content`, framed in the accent while it's focused, with the zone a
@@ -1739,7 +1782,24 @@ pub fn menu<S: Host>(s: &S, t: Theme) -> Option<El> {
         .border(1.0, t.card_border)
         .shadow(6.0, 18.0, Color::BLACK.alpha(0.45))
         .anchored(format!("pane-more-{id}"), Side::Bottom, Align::End, 4.0)
-        .modal(true, |s: &mut S| s.sv_mut().menu = None)
+        .modal(true, |s: &mut S| s.sv_mut().menu = None);
+    // A narrow pane's title (#1545) left out some of what it says: the menu says it in full.
+    if title_fit(s, &p).collapsed() {
+        let name = p.device.as_deref().map_or_else(|| "Empty pane".to_owned(), |u| s.name_of(u));
+        let about: Vec<&str> = platform_of(s, &p).into_iter().chain(lit_of(s, &p).map(|r| r.name)).collect();
+        card = card
+            .child(
+                col()
+                    .key("pane-menu-about")
+                    .w_full()
+                    .px(10.0)
+                    .py(4.0)
+                    .child(text(name).font(type_::LABEL).color(t.text).wrap())
+                    .children((!about.is_empty()).then(|| text(about.join(" · ")).font(type_::MONO_CAPTION).color(t.text_secondary))),
+            )
+            .child(el().w_full().h(1.0).my(3.0).fill(t.separator));
+    }
+    card = card
         .child(item("pane-menu-split-right".into(), "Split Right  ⌘D".into(), true, Box::new(move |s| s.split_pane(id, Edge::Right))))
         .child(item("pane-menu-split-down".into(), "Split Below  ⌘⇧D".into(), true, Box::new(move |s| s.split_pane(id, Edge::Bottom))))
         .child(item(
@@ -1991,8 +2051,31 @@ pub fn bench_panes(s: &mut State, n: usize) {
     s.split.synced_focus = Some(1);
 }
 
+/// `split-narrow` (#1545): four 3D panes side by side, two lit by an environment, so each title is
+/// narrower than all it has: the names truncate and the rest goes into the pane menu.
+pub fn split_narrow_scene(s: &mut State) {
+    use sim_core::environment::Settings;
+    split_2_scene(s);
+    s.split.tree.split(2, Edge::Right, Some("D4".into()), true);
+    s.split.tree.split(3, Edge::Right, Some("pixel_tablet".into()), true);
+    add_side(s, "D4", (834, 1194), [120, 60, 40]);
+    add_side(s, "pixel_tablet", (800, 1280), [40, 90, 130]);
+    // Four panes of a quarter each, not a half, a quarter and two eighths.
+    for (path, ratio) in [("", 0.25), ("1", 1.0 / 3.0), ("11", 0.5)] {
+        if let Some(sp) = s.split.tree.split_at(path) {
+            sp.ratio = ratio;
+        }
+    }
+    s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+    s.split.tree.each_pane_mut(|p| p.view3d = true);
+    s.split.synced_focus = Some(1);
+    s.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
+    crate::scene::pane_env::fix(s, "pixel_9", &Settings { name: "sunlight".into(), ..Settings::default() });
+}
+
 /// The split scenes (`--scene split-2`, …).
-pub static SCENES: [crate::Scene; 9] = [
+pub static SCENES: [crate::Scene; 10] = [
+    ("split-narrow", split_narrow_scene),
     ("split-2", split_2_scene),
     ("split-3d", split_3d_scene),
     ("split-3", split_3_scene),
@@ -2011,13 +2094,17 @@ mod tests {
     use super::*;
 
     fn runtime(scene: fn(&mut State)) -> Runtime<State> {
-        let mut s = crate::init();
-        scene(&mut s);
-        runtime_of(s)
+        runtime_at(scene, (1500.0, 900.0))
     }
 
-    fn runtime_of(s: State) -> Runtime<State> {
-        let mut rt = Runtime::new(s, crate::view::view, (1500.0, 900.0), Env::new(true, 2.0));
+    fn runtime_at(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
+        let mut s = crate::init();
+        scene(&mut s);
+        runtime_of(s, size)
+    }
+
+    fn runtime_of(s: State, size: (f32, f32)) -> Runtime<State> {
+        let mut rt = Runtime::new(s, crate::view::view, size, Env::new(true, 2.0));
         rt.poll = Some(crate::poll);
         rt.on_key = Some(crate::on_key);
         rt.frame(0.0);
@@ -2087,11 +2174,118 @@ mod tests {
             crate::demo(&mut s);
             s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
             bench_panes(&mut s, n);
-            let rt = runtime_of(s);
+            let rt = runtime_of(s, (1500.0, 900.0));
             assert_eq!(rt.state.split.tree.len(), n);
             assert!(rt.state.split.tree.panes().iter().all(|p| p.view3d && p.device.is_some()), "{n}: every pane 3D with a device");
             assert_eq!(scenes(&rt.state).len(), n - 1, "{n}: the focused pane is the window's scene, the rest their own");
         }
+    }
+
+    /// Every item of each pane's title bar, inside the title and clear of each other (#1545).
+    fn titles_fit(rt: &Runtime<State>, at: &str) {
+        for p in rt.state.split.tree.panes() {
+            let id = p.id;
+            let bar = element(rt, &format!("pane-title-{id}")).unwrap_or_else(|| panic!("{at}: pane {id}'s title")).rect;
+            let items: Vec<(String, [f32; 4])> = [
+                "name".to_string(),
+                "badge".into(),
+                "env".into(),
+                "3d".into(),
+                "split-right".into(),
+                "split-down".into(),
+                "more".into(),
+                "close".into(),
+            ]
+            .into_iter()
+            .filter_map(|k| element(rt, &format!("pane-{k}-{id}")).map(|e| (k, e.rect)))
+            .collect();
+            if bar[2] >= split::TITLE_CLOSE_MIN + 1.0 {
+                assert!(items.iter().any(|(i, _)| i == "close"), "{at}: pane {id} keeps Close: {items:?}");
+            }
+            if bar[2] >= 56.0 {
+                assert!(items.iter().any(|(i, _)| i == "more"), "{at}: pane {id} keeps its menu: {items:?}");
+            }
+            for (k, r) in &items {
+                assert!(
+                    r[0] >= bar[0] - 0.5 && r[0] + r[2] <= bar[0] + bar[2] + 0.5,
+                    "{at}: pane {id}'s {k} {r:?} is inside its title {bar:?}"
+                );
+            }
+            for (i, (a, ra)) in items.iter().enumerate() {
+                for (b, rb) in &items[i + 1..] {
+                    assert!(ra[0] + ra[2] <= rb[0] + 0.5, "{at}: pane {id}'s {a} {ra:?} runs into its {b} {rb:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_panes_truncate_their_names_and_keep_menu_and_close_inside_the_title() {
+        for w in [1500.0, 1200.0, 1000.0, 860.0, 760.0] {
+            let rt = runtime_at(split_narrow_scene, (w, 900.0));
+            titles_fit(&rt, &format!("split-narrow at {w} pt"));
+        }
+        // #1545's case: three panes in the stage, the second split right.
+        let mut rt = runtime(split_2_scene);
+        press(&mut rt, "pane-split-right-2");
+        press(&mut rt, "pane-title-2");
+        titles_fit(&rt, "three panes");
+        // The wide first pane keeps everything; the narrow ones put some of it in their menus.
+        assert!(element(&rt, "pane-split-down-1").is_some());
+        let rt = runtime_at(split_narrow_scene, (760.0, 900.0));
+        assert!(element(&rt, "pane-split-down-2").is_none() && element(&rt, "pane-env-2").is_none(), "the narrow pane collapses");
+    }
+
+    #[test]
+    fn a_squeezed_pane_stays_closable_and_focusable() {
+        fn squeeze(s: &mut State, ratio: f32) {
+            split_narrow_scene(s);
+            s.split.tree.split_at("11").unwrap().ratio = ratio;
+        }
+        let squeezed = |ratio: f32| {
+            let scene: fn(&mut State) = if ratio == 0.25 { |s| squeeze(s, 0.25) } else { |s| squeeze(s, split::MIN_RATIO) };
+            let rt = runtime_at(scene, (1000.0, 900.0));
+            titles_fit(&rt, &format!("pane 3 at {ratio} of its split"));
+            rt
+        };
+        // Too narrow for its menu's button: Close stays, and closes it.
+        let mut rt = squeezed(0.25);
+        let w = element(&rt, "pane-title-3").unwrap().rect[2];
+        assert!((split::TITLE_CLOSE_MIN..56.0).contains(&w), "pane 3 is squeezed: {w}");
+        assert!(element(&rt, "pane-more-3").is_none());
+        press(&mut rt, "pane-close-3");
+        assert_eq!(rt.state.split.tree.len(), 3, "a squeezed pane closes");
+        // The smallest share a split gives (a hand-edited file): narrower than Close, its title
+        // still focuses it and ⌘⌥W closes it.
+        let mut rt = squeezed(split::MIN_RATIO);
+        let w = element(&rt, "pane-title-3").unwrap().rect[2];
+        assert!(w < split::TITLE_CLOSE_MIN, "pane 3 is narrower than Close: {w}");
+        assert!(element(&rt, "pane-close-3").is_none(), "nothing runs out of it");
+        press(&mut rt, "pane-title-3");
+        assert_eq!(rt.state.split.tree.focus, 3, "a press on its title focuses it");
+        key(&mut rt, Key::Command('w'), false, true);
+        assert_eq!(rt.state.split.tree.len(), 3, "⌘⌥W closes it");
+    }
+
+    #[test]
+    fn a_collapsed_title_leaves_the_pane_closable_focusable_and_its_actions_in_the_menu() {
+        let mut rt = runtime_at(split_narrow_scene, (760.0, 900.0));
+        assert!(element(&rt, "pane-3d-2").is_none(), "the 3D toggle went into the menu");
+        press(&mut rt, "pane-title-2");
+        assert_eq!(rt.state.split.tree.focus, 2, "a press on a narrow title focuses its pane");
+        press(&mut rt, "pane-more-3");
+        for k in ["pane-menu-about", "pane-menu-split-right", "pane-menu-split-down", "pane-menu-3d", "pane-menu-close"] {
+            assert!(element(&rt, k).is_some(), "the menu has {k}");
+        }
+        assert!(text_of(&rt, "pane-menu-about").contains("iPad") || rt.elements().iter().any(|e| e.text.as_deref() == Some("iPadOS")));
+        press(&mut rt, "pane-menu-3d");
+        assert!(!rt.state.split.tree.pane(3).unwrap().view3d, "the menu's Show in 2D did the toggle's job");
+        press(&mut rt, "pane-close-4");
+        assert_eq!(rt.state.split.tree.len(), 3, "Close works at any width");
+        // A wide title has nothing left out: its menu has no header.
+        let mut rt = runtime(split_2_scene);
+        press(&mut rt, "pane-more-1");
+        assert!(element(&rt, "pane-menu-about").is_none());
     }
 
     #[test]
