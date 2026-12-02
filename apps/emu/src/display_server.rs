@@ -707,6 +707,10 @@ fn remove_stale_rings(dir: &Path) {
     }
 }
 
+// The CPU-side cost of each copy a frame goes through (`--ignored`; docs/research/frame-copies.md).
+#[cfg(all(test, unix))]
+mod frame_bench;
+
 // Unix only: the tests drive the server over real Unix sockets, which Windows has none of yet
 // (`sim_core::net`).
 #[cfg(all(test, unix))]
