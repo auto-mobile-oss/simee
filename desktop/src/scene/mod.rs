@@ -40,6 +40,7 @@ mod gpu;
 mod gputime;
 mod layout;
 mod motion;
+pub mod pane_env;
 mod pick;
 
 pub use sim_core::hinge;
@@ -593,7 +594,7 @@ fn send(s: &mut State, phase: Phase, at: [f32; 2]) {
     touch.last = uv;
     let size = match touch.target {
         Target::Device => Some(s.screen_size()),
-        Target::Companion => s.companion.as_ref().map(|c| c.size),
+        Target::Companion => s.selected.as_deref().and_then(|d| companion_for(s, d)).map(|c| c.size),
     };
     // The ruler and the magnifier take the pointer from the device, here as in the flat view
     // (#190): the pixel the ray reaches measures or picks.
@@ -661,11 +662,13 @@ fn leave_pen(s: &mut State) {
     }
 }
 
-/// The second device of a pair (#506): the screen of the head unit that stands beside the
-/// selected device while the 3D view is on. Its body is the table's row `body`; `pixels` are its
-/// frames at `size`, shown by a second flat element laid out in the stage's right margin (the
-/// scene samples it like the first, `view::companion_screen`).
+/// The second device of a pair (#506): the screen of the head unit that stands beside `device`
+/// while a 3D view shows it (the window's, or a split pane's, #1460). Its body is the table's row
+/// `body`; `pixels` are its frames at `size`, shown by a second flat element laid out in the
+/// stage's right margin (the scene samples it like the first, `view::companion_screen`).
 pub struct Companion {
+    /// The device it stands beside (UDID or AVD name).
+    pub device: String,
     pub body: &'static str,
     pub size: (u32, u32),
     pub pixels: rune::Pixels,
@@ -681,7 +684,7 @@ pub fn carplay_pair_scene(s: &mut State) {
     let rgba = (0..w * h).flat_map(|i| [(255 - (i % w) * 255 / w) as u8, 200, ((i / w) * 255 / h) as u8, 255]).collect();
     let pixels = rune::Pixels::new();
     pixels.set(w, h, rgba);
-    s.companion = Some(Companion { body: PAIR_BODY, size: (w, h), pixels });
+    s.companion = Some(Companion { device: "A1".into(), body: PAIR_BODY, size: (w, h), pixels });
 }
 
 /// The pair's second body with its placement, when the 3D view is on and shows a device beside
@@ -689,11 +692,30 @@ pub fn carplay_pair_scene(s: &mut State) {
 /// the two real devices and a phone is as small beside it as a phone is: see `docs/form-factors.md`.
 fn mate(s: &State) -> Option<Mate> {
     // Not while the iPhone's own place shows the head unit (`body_for`): that would draw two.
-    let c = s.companion.as_ref().filter(|_| !s.carplay_shown())?;
+    if s.carplay_shown() {
+        return None;
+    }
     active(s)?;
+    mate_for(s, s.selected.as_deref()?)
+}
+
+/// The second device standing beside `device`, when one does ([`Companion`]).
+pub fn companion_for<'a>(s: &'a State, device: &str) -> Option<&'a Companion> {
+    s.companion.as_ref().filter(|c| c.device == device)
+}
+
+/// The pair's second body beside `device` with its placement, in whichever 3D view shows it: the
+/// window's ([`mate`]) or a split pane's (#1460).
+pub(crate) fn mate_for(s: &State, device: &str) -> Option<Mate> {
+    let c = companion_for(s, device)?;
+    mate_of(c, |body| detail(s, body))
+}
+
+/// `c`'s body as the pair's second, meshed at what `level` picks for it.
+fn mate_of(c: &Companion, level: impl Fn(&Body) -> Detail) -> Option<Mate> {
     let body = body::get(c.body)?;
     let placement = place(&body, c.size, Rotation::Deg0)?;
-    let level = detail(s, &body);
+    let level = level(&body);
     Some(Mate::new(body, placement, aspect(c.size), level))
 }
 
@@ -788,9 +810,10 @@ pub fn reach(s: &State) -> [f32; 3] {
     gpu::bleed(body, placement, mate(s))
 }
 
-/// [`reach`] for a body alone at `placement`: a split view's other 3D panes (#1457).
-pub fn reach_of(body: Arc<Body>, placement: Placement) -> [f32; 3] {
-    gpu::bleed(body, placement, None)
+/// [`reach`] for a body at `placement` in a split view's other 3D panes (#1457): with a
+/// `companion` standing beside it, the box both fill (#1460).
+pub fn reach_of(body: Arc<Body>, placement: Placement, companion: Option<&Companion>) -> [f32; 3] {
+    gpu::bleed(body, placement, companion.and_then(|c| mate_of(c, default_detail)))
 }
 
 /// [`reach`] as `[across, up]` with the left side across: the one bleed of a body alone (what

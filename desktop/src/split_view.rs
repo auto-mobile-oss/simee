@@ -32,6 +32,15 @@
 //! and pan), and every 3D pane draws at once, each its own scene and GPU job in the compositor
 //! ([`scenes`], `scene::gpu::Scene`). The focused pane's camera is the window's
 //! (`State::view3d.view`); a pane's camera moves there as it takes focus and back as it loses it.
+//! Each pane's camera at rest is kept in the tree ([`split::Pose`], [`keep_cameras`]), so a
+//! relaunch puts every 3D pane back where it was looked at from (#1460), pop-outs' panes too.
+//!
+//! Linked devices (#1460): a device with a second one standing beside it in the focused pane's
+//! scene (the CarPlay head unit beside its iPhone, `scene::Companion`) has it beside it in any 3D
+//! pane that shows it, the head unit's screen laid out in the pane's right margin as the focused
+//! stage lays it out. Each pane is lit by its own device's environment (#1378,
+//! `scene::pane_env`); all of them draw at the quality the one governor holds, which is fed the
+//! sum of every pane's GPU time (#1493).
 //!
 //! The tree is kept in the settings ([`crate::settings::Settings::stage_splits`], by window) and
 //! restored on launch; a pane whose device is gone says so and can be closed.
@@ -50,7 +59,7 @@ use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
 
 use crate::popout::Popped;
-use crate::split::{self, Axis, Edge, Node, Pane, PaneId, Tree, Zone};
+use crate::split::{self, Axis, Edge, Node, Pane, PaneId, Pose, Tree, Zone};
 use crate::{Action, State, android, icons, work};
 
 /// The main window's tree in the settings (pop-outs key theirs `popout-1`, …, [`crate::windows`]).
@@ -114,6 +123,9 @@ pub struct SplitView {
     /// Android devices being connected on a thread of their own: resolving the AVD and opening
     /// its display read files and sockets, which the UI thread never waits on.
     connecting: Vec<Connecting>,
+    /// The environments of the devices in 3D panes that draw scenes of their own (the main
+    /// window's focused device's is `State::envfx`).
+    pub envs: crate::scene::pane_env::PaneEnvs,
 }
 
 /// An Android side connection in the making: the device and where its thread leaves the result.
@@ -148,6 +160,13 @@ pub fn restore(s: &mut State) {
                 && let Some(d) = tree.focused().device.clone()
             {
                 s.selected = Some(d);
+            }
+            // The focused pane's camera is the window's; the others' are made from their poses
+            // as the poll first sees them ([`keep_cameras`]). A camera named at launch wins.
+            if std::env::var_os("SIMEE_SCENE_CAMERA").is_none()
+                && let Some(pose) = tree.focused().camera
+            {
+                s.view3d.view = view_of(pose);
             }
             s.split.tree = tree;
         }
@@ -268,7 +287,8 @@ fn focus_moved(s: &mut State, old: Option<PaneId>) {
         s.split.views.retain(|(p, _)| *p != old);
         s.split.views.push((old, s.view3d.view));
         let at = s.split.views.iter().position(|(p, _)| *p == new);
-        s.view3d.view = at.map(|i| s.split.views.remove(i).1).unwrap_or_default();
+        let saved = s.split.tree.focused().camera.map(view_of);
+        s.view3d.view = at.map(|i| s.split.views.remove(i).1).or(saved).unwrap_or_default();
     }
     s.view3d.on = s.split.tree.focused().view3d && s.view3d.supported;
 }
@@ -829,6 +849,11 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    if s.split.tree.is_split() {
+        let window = s.view3d.view;
+        keep_cameras(&mut s.split, Some(&window));
+    }
+    changed |= crate::scene::pane_env::poll(s, t, tx);
     changed |= prune(s);
     if !s.offline {
         changed |= connect_missing(s, t);
@@ -865,6 +890,54 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.prefs.current.stage_splits.remove(MAIN);
     }
     changed
+}
+
+/// A pane's saved pose as a camera at rest (`scene::View`).
+pub fn view_of(p: Pose) -> crate::scene::View {
+    let mut v = crate::scene::View::default();
+    let camera = crate::scene::Camera { yaw: p.yaw, pitch: p.pitch, zoom: p.zoom, pan: p.pan, one_to_one: p.one_to_one };
+    v.camera = crate::scene::Motion::still(camera);
+    v.flip = crate::scene::Motion::still(p.flip);
+    v.spin = crate::scene::Motion::still(p.spin);
+    v
+}
+
+/// Where a camera comes to rest: its motions' ends, as the settings keep it.
+pub fn pose_of(v: &crate::scene::View) -> Pose {
+    let c = v.camera.target();
+    Pose { yaw: c.yaw, pitch: c.pitch, zoom: c.zoom, pan: c.pan, one_to_one: c.one_to_one, flip: v.flip.target(), spin: v.spin.target() }
+}
+
+/// Each pane's camera in the tree, so the saved layout brings it back (#1460): a pane with a
+/// saved pose and no camera yet (just launched, or just moved to its place) gets one made from it,
+/// and every camera at rest is written back. One mid-drag or mid-motion is left until it settles,
+/// so an orbit doesn't rewrite the settings every frame. `window` is the focused pane's camera
+/// when it is the window's own (the main window's), kept once the pane is 3D or already had one; a
+/// pop-out's panes all keep theirs in `views`. Allocates nothing.
+pub fn keep_cameras(sv: &mut SplitView, window: Option<&crate::scene::View>) {
+    let focus = sv.tree.focus;
+    let own = |id: PaneId| window.is_some() && id == focus;
+    let SplitView { tree, views, .. } = sv;
+    tree.each_pane(|p| {
+        if let Some(pose) = p.camera
+            && !own(p.id)
+            && !views.iter().any(|(q, _)| *q == p.id)
+        {
+            views.push((p.id, view_of(pose)));
+        }
+    });
+    tree.each_pane_mut(|p| {
+        let view = match own(p.id) {
+            true => window.filter(|_| p.view3d || p.camera.is_some()),
+            false => views.iter().find(|(q, _)| *q == p.id).map(|(_, v)| v),
+        };
+        if let Some(v) = view.filter(|v| !v.grabbing() && !v.moving()) {
+            let pose = pose_of(v);
+            if p.camera != Some(pose) {
+                p.camera = Some(pose);
+            }
+        }
+    });
 }
 
 // ----- keys ---------------------------------------------------------------------------------------
@@ -955,6 +1028,14 @@ pub trait Host: Sized + 'static {
     fn orbit(&mut self, id: PaneId, d: &Drag, tx: &mut Tx);
     /// A key on pane `id`'s screen: the panes' shortcuts, else its device's (focusing it first).
     fn pane_key(&mut self, id: PaneId, k: &KeyEvent, tx: &mut Tx) -> bool;
+    /// The second device standing beside `udid` in its scene, if one does (#1460).
+    fn companion(&self, _udid: &str) -> Option<&crate::scene::Companion> {
+        None
+    }
+    /// The environment `udid`'s 3D pane is lit by, if any (#1460).
+    fn lit(&self, udid: &str) -> Option<&sim_core::environment::Resolved> {
+        self.sv().envs.resolved(udid)
+    }
 }
 
 impl Host for State {
@@ -1036,6 +1117,14 @@ impl Host for State {
 
     fn pane_key(&mut self, id: PaneId, k: &KeyEvent, tx: &mut Tx) -> bool {
         pane_key(self, id, k, tx)
+    }
+
+    fn companion(&self, udid: &str) -> Option<&crate::scene::Companion> {
+        crate::scene::companion_for(self, udid)
+    }
+
+    fn lit(&self, udid: &str) -> Option<&sim_core::environment::Resolved> {
+        crate::scene::pane_env::resolved_for(self, udid)
     }
 }
 
@@ -1272,6 +1361,18 @@ fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
     let help3d = if p.view3d && !focused { "3D: shown in 3D while this pane is focused" } else { label3d };
     let view3d = title_button(format!("pane-3d-{id}"), &crate::view::CUBE, label3d, p.view3d, t, move |s: &mut S| s.toggle_pane_3d(id))
         .help(help3d.to_owned());
+    // The environment this pane's device is lit by in 3D (#1460): each pane its own device's.
+    let lit = p.device.as_deref().filter(|_| p.view3d).and_then(|u| s.lit(u)).map(|r| {
+        text(r.name)
+            .key(format!("pane-env-{id}"))
+            .label(format!("Environment: {}", r.describe()))
+            .help(format!("Lit by this device's environment: {}", r.describe()))
+            .font(type_::LABEL)
+            .color(t.text_secondary)
+            .px(6.0)
+            .radius(radius::SM)
+            .fill(t.control_off)
+    });
     row()
         .key(format!("pane-title-{id}"))
         .w_full()
@@ -1298,6 +1399,7 @@ fn title<S: Host>(s: &S, p: &Pane, t: Theme) -> El {
                 .truncate(),
         )
         .children(platform)
+        .children(lit)
         .child(view3d)
         .child(title_button(format!("pane-split-right-{id}"), &icons::SPLIT_RIGHT, "Split Right (⌘D)", false, t, move |s: &mut S| {
             s.split_pane(id, Edge::Right)
@@ -1413,7 +1515,8 @@ pub fn scene_stage<S: Host>(s: &S, p: &Pane, flat: El, body: std::sync::Arc<sim_
     let id = p.id;
     let ratio = size.0 as f32 / size.1.max(1) as f32;
     let placement = crate::scene::place(&body, size, turn).expect("pane_body placed it");
-    let reach = crate::scene::reach_of(body, placement);
+    let pair = p.device.as_deref().and_then(|u| s.companion(u));
+    let reach = crate::scene::reach_of(body, placement, pair);
     let [ml, mr, my] = crate::scene::shares(reach);
     let bezel = p.device.as_deref().and_then(|u| s.info_of(u)).and_then(crate::controls::bezel).is_some();
     let inset = if bezel { crate::bezel::BAND } else { 0.0 };
@@ -1445,15 +1548,22 @@ pub fn scene_stage<S: Host>(s: &S, p: &Pane, flat: El, body: std::sync::Arc<sim_
             tx.request_poll();
             true
         });
-    col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .center()
-        .child(down())
-        .child(row().w_full().grow(1.0).min_h(0.0).center().child(across(ml)).child(flat).child(across(mr)))
-        .child(down())
-        .child(slot)
+    let room = row().w_full().grow(1.0).min_h(0.0).center().child(across(ml));
+    // A device with a second standing beside it (#1460) lays the pair out as the window's stage
+    // does (`view::screen`): its screen centered in what the left margin leaves, and the second's
+    // screen in a right margin that is a share of the same (`scene::companion_rect` is where the
+    // scene samples it).
+    let room = match pair {
+        Some(c) => {
+            let shown = row().key(format!("pane-device-box-{id}")).h_full().grow(1.0).min_w(0.0).center().child(flat);
+            let ratio = c.size.0 as f32 / c.size.1.max(1) as f32;
+            let second = el().key(format!("pane-companion-{id}")).aspect_fit(ratio).pixels_fit(&c.pixels, SurfaceFit::Fill);
+            let right = el().w_frac(crate::scene::inner_right(reach[1])).min_w(inset).h_full().center().child(second);
+            room.child(row().key(format!("pane-pair-{id}")).h_full().grow(1.0).min_w(0.0).child(shown).child(right))
+        }
+        None => room.child(flat).child(across(mr)),
+    };
+    col().w_full().grow(1.0).min_h(0.0).center().child(down()).child(room).child(down()).child(slot)
 }
 
 /// A live screen drawn upright in a pane, as a pop-out draws its device's; square under a 3D
@@ -1713,14 +1823,67 @@ pub fn split_drop_scene(s: &mut State) {
     s.split.drag = Some(Dragging { source: Source::Device("D4".into()), at: [1000.0, 400.0], target: Some((2, Zone::Edge(Edge::Right))) });
 }
 
+/// `split-pair` (#1460): the Pixel focused and flat, and beside it the iPhone in 3D with the
+/// CarPlay head unit standing beside it, as the window's own scene draws the pair.
+pub fn split_pair_scene(s: &mut State) {
+    crate::scene::carplay_pair_scene(s);
+    if let Some(d) = s.devices.iter_mut().find(|d| d.udid == "pixel_9") {
+        d.state = DeviceState::Booted;
+    }
+    s.selected = Some("pixel_9".into());
+    crate::gradient(s, 360, 800);
+    s.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() };
+    s.split.tree = Tree::new(Some("pixel_9".into()));
+    s.split.tree.split(1, Edge::Right, Some("A1".into()), true);
+    add_side(s, "A1", (402, 874), [70, 70, 150]);
+    s.split.synced_focus = Some(1);
+    s.split.views.push((2, crate::scene::View::new(crate::scene::Preset::ThreeQuarter)));
+}
+
+/// `split-3d-4` (#1460): four 3D panes two by two, each its own scene under its own camera: the
+/// iPhone (focused), the Pixel, the iPad and the Pixel Tablet. What the four-pane frame cost is
+/// measured on (`--frames`, docs/desktop.md "Split view").
+pub fn split_3d_4_scene(s: &mut State) {
+    split_2_scene(s);
+    s.split.tree.split(1, Edge::Bottom, Some("D4".into()), true);
+    s.split.tree.split(2, Edge::Bottom, Some("pixel_tablet".into()), true);
+    add_side(s, "D4", (834, 1194), [120, 60, 40]);
+    add_side(s, "pixel_tablet", (800, 1280), [40, 90, 130]);
+    s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+    s.view3d.view = crate::scene::View::new(crate::scene::Preset::ThreeQuarter);
+    s.split.tree.each_pane_mut(|p| p.view3d = true);
+    s.split.synced_focus = Some(1);
+    for (id, spins) in [(2, 1), (3, -1), (4, 2)] {
+        let mut view = crate::scene::View::new(crate::scene::Preset::ThreeQuarter);
+        view.command(crate::scene::Command::Spin(spins), 0.0);
+        view.step(10.0);
+        s.split.views.push((id, view));
+    }
+}
+
+/// `split-3d-4-env` (#1460): the same four panes, each lit by its own device's environment: the
+/// iPhone in daylight, the Pixel in the noon sun, the iPad in rain and the Pixel Tablet in none.
+pub fn split_3d_4_env_scene(s: &mut State) {
+    use sim_core::environment::{Quality, Settings, Weather};
+    split_3d_4_scene(s);
+    let lit = |name: &str| Settings { name: name.into(), quality: Some(Quality::High), ..Settings::default() };
+    s.envfx.fix(&Settings { time_of_day: Some(16.2), heading: Some(31.0), ..lit("daylight") });
+    s.envfx.set_hud("still · snapshot");
+    crate::scene::pane_env::fix(s, "pixel_9", &Settings { time_of_day: Some(12.0), tilt: Some(35.0), ..lit("sunlight") });
+    crate::scene::pane_env::fix(s, "D4", &Settings { weather: Some(Weather::Rain), ..lit("daylight") });
+}
+
 /// The split scenes (`--scene split-2`, …).
-pub static SCENES: [crate::Scene; 6] = [
+pub static SCENES: [crate::Scene; 9] = [
     ("split-2", split_2_scene),
     ("split-3d", split_3d_scene),
     ("split-3", split_3_scene),
     ("split-4", split_4_scene),
     ("split-mixed", split_mixed_scene),
     ("split-drop", split_drop_scene),
+    ("split-pair", split_pair_scene),
+    ("split-3d-4", split_3d_4_scene),
+    ("split-3d-4-env", split_3d_4_env_scene),
 ];
 
 #[cfg(test)]
@@ -2179,5 +2342,112 @@ mod tests {
         });
         assert!(!rt.state.prefs.current.stage_splits.contains_key(MAIN));
         assert!(rt.state.split.connecting.is_empty() && rt.state.split.side.is_empty());
+    }
+
+    #[test]
+    fn each_panes_camera_survives_a_relaunch() {
+        let mut rt = runtime(split_3d_scene);
+        rt.update(|s, tx| s.view3d.view.command(crate::scene::Command::Spin(-1), tx.clock()));
+        settle(&mut rt);
+        let window = pose_of(&rt.state.view3d.view);
+        let pixel = pose_of(&rt.state.split.views.iter().find(|(p, _)| *p == 2).unwrap().1);
+        assert_ne!(window, pixel, "two cameras");
+        let saved = rt.state.prefs.current.stage_splits.get(MAIN).cloned().expect("saved");
+        assert_eq!(saved.pane(1).unwrap().camera, Some(window), "the focused pane's is the window's");
+        assert_eq!(saved.pane(2).unwrap().camera, Some(pixel));
+        // Relaunched: the focused pane's camera is the window's again, the other's its own.
+        let json = serde_json::to_string(&rt.state.prefs.current).unwrap();
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        s.prefs.current = serde_json::from_str(&json).unwrap();
+        restore(&mut s);
+        assert_eq!(pose_of(&s.view3d.view), window);
+        s.view3d.supported = true;
+        add_side(&mut s, "pixel_9", (360, 800), [40, 120, 60]);
+        let mut rt = Runtime::new(s, crate::view::view, (1500.0, 900.0), Env::new(true, 2.0));
+        rt.poll = Some(crate::poll);
+        rt.frame(0.0);
+        settle(&mut rt);
+        assert!(rt.state.view3d.on, "the focused pane was 3D");
+        let back = rt.state.split.views.iter().find(|(p, _)| *p == 2).map(|(_, v)| pose_of(v));
+        assert_eq!(back, Some(pixel), "the Pixel's pane looks from where it did");
+        assert_eq!(scenes(&rt.state).iter().map(|p| pose_of(&p.view)).collect::<Vec<_>>(), [pixel], "and draws from there");
+        // Focusing it makes its saved camera the window's.
+        rt.update(|s, _| {
+            focus_now(s, 2);
+        });
+        settle(&mut rt);
+        assert_eq!(pose_of(&rt.state.view3d.view), pixel);
+    }
+
+    #[test]
+    fn a_camera_on_its_way_is_saved_where_it_comes_to_rest() {
+        let mut rt = runtime(split_3d_scene);
+        let before = rt.state.split.tree.pane(2).unwrap().camera.expect("kept");
+        rt.update(|s, tx| view_mut(s, 2).command(crate::scene::Command::Spin(1), tx.clock()));
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.split.views.iter().any(|(p, v)| *p == 2 && v.moving()), "the turn is on its way");
+        assert_eq!(rt.state.split.tree.pane(2).unwrap().camera, Some(before), "not rewritten mid-motion");
+        settle(&mut rt);
+        let after = rt.state.split.tree.pane(2).unwrap().camera.unwrap();
+        assert_ne!(after, before);
+        assert_eq!(after, pose_of(&rt.state.split.views.iter().find(|(p, _)| *p == 2).unwrap().1), "its rest");
+    }
+
+    #[test]
+    fn a_flat_focused_pane_that_never_was_3d_keeps_no_camera() {
+        let rt = runtime(split_2_scene);
+        assert!(rt.state.split.tree.panes().iter().all(|p| p.camera.is_none()), "nothing 3D, nothing saved");
+    }
+
+    #[test]
+    fn an_unfocused_3d_pane_shows_its_device_with_its_pair_where_the_scene_samples_it() {
+        let rt = runtime(split_pair_scene);
+        assert_eq!(rt.state.split.tree.focus, 1);
+        assert!(!rt.state.view3d.on, "the focused Pixel is flat");
+        assert_eq!(scenes(&rt.state).iter().map(|p| p.mark).collect::<Vec<_>>(), [SCENE_MARK + 2]);
+        let (slot, _) = rt.presented("pane-scene-2").expect("the iPhone's own scene");
+        let (phone, _) = rt.presented("pane-screen-2").expect("the iPhone's screen");
+        let (head, _) = rt.presented("pane-companion-2").expect("the head unit's screen beside it");
+        let body = crate::scene::body_of(&rt.state, rt.state.devices.iter().find(|d| d.udid == "A1").unwrap()).unwrap();
+        let placement = crate::scene::place(&body, (402, 874), Rotation::Deg0).unwrap();
+        let pair = crate::scene::companion_for(&rt.state, "A1");
+        assert!(pair.is_some() && crate::scene::companion_for(&rt.state, "pixel_9").is_none(), "the head unit is the iPhone's");
+        let [left, right, up] = crate::scene::reach_of(body.clone(), placement, pair);
+        let [alone, ..] = crate::scene::reach_of(body, placement, None);
+        assert!(right > 4.0 * alone, "the margin holds both bodies: {right} against {alone}");
+        let data = [crate::bezel::BAND, 402.0 / 874.0, left, up];
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+        let want = crate::scene::screen_rect_sides(slot, 1.0, data, right);
+        assert!(near(phone, want), "the phone's screen is laid out {phone:?}, the compositor's {want:?}");
+        let want = crate::scene::companion_rect(slot, 1.0, data, right, 800.0 / 480.0);
+        assert!(near(head, want), "the head unit's screen is laid out {head:?}, the compositor's {want:?}");
+        assert!(head[0] >= phone[0] + phone[2], "side by side: {phone:?} then {head:?}");
+        // The pair is the iPhone's: the Pixel's pane in 3D stands alone, and the window's scene
+        // (the Pixel's) draws no head unit.
+        assert!(rt.presented("companion-screen").is_none());
+        assert!(!crate::scene::paired(&rt.state));
+    }
+
+    #[test]
+    fn four_3d_panes_each_draw_their_own_scene_lit_by_their_own_devices_environment() {
+        let rt = runtime(split_3d_4_env_scene);
+        let mut marks: Vec<u32> = scenes(&rt.state).iter().map(|p| p.mark).collect();
+        marks.sort();
+        assert_eq!(marks, [SCENE_MARK + 2, SCENE_MARK + 3, SCENE_MARK + 4], "three panes beside the window's own scene");
+        assert!(element(&rt, "scene-3d").is_some());
+        let lit = |d: &str| crate::scene::pane_env::draw_for(&rt.state, d);
+        let (iphone, pixel, ipad) = (lit("A1").expect("daylight"), lit("pixel_9").expect("sun"), lit("D4").expect("rain"));
+        assert!(lit("pixel_tablet").is_none(), "the tablet's device has no environment");
+        assert_ne!(iphone.uniform, pixel.uniform, "each its own light");
+        assert_eq!(ipad.uniform[11], 1.0, "rain on the iPad's glass only");
+        assert_eq!((iphone.uniform[11], pixel.uniform[11]), (0.0, 0.0));
+        // The pane titles say which.
+        let names: Vec<String> = (1..=3).map(|id| text_of(&rt, &format!("pane-env-{id}"))).collect();
+        assert_eq!(names, ["daylight", "sunlight", "daylight"]);
+        assert!(element(&rt, "pane-env-4").is_none(), "an unlit pane names none");
+        let views: Vec<_> = scenes(&rt.state).iter().map(|p| p.view.turn_now()).collect();
+        assert!(views[0] != views[1] && views[1] != views[2], "each its own camera");
     }
 }

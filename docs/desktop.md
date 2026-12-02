@@ -412,9 +412,9 @@ CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors)
 panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
 frames. **Environment** picks off or one of the environments (a chip each) and steps its time of day, sun angle
 (`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
-device, so every window showing a device agrees; per-pane state with split view (#1457) comes with
-that work. Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and
-`look-environment`.
+device, so every window showing a device agrees, and every split pane (#1460): each 3D pane is lit by
+its own device's environment ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)).
+Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and `look-environment`.
 
 **Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
 under a clear afternoon sun, with `time_of_day` sweeping the sun's elevation and azimuth, `cloud_cover`
