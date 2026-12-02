@@ -36,6 +36,8 @@ pub(super) struct Job<'a> {
     /// `[from_ns, to_ns)` on the recording clock.
     pub(super) range: Option<(i64, i64)>,
     pub(super) reveal: bool,
+    /// Whether a file already at `out` may be replaced; false refuses it.
+    pub(super) replace: bool,
 }
 
 /// What a writer reports beyond the common `{path, bytes, redacted, warnings}`.
@@ -103,6 +105,8 @@ impl Recorders {
             return Err("`redact: false` isn't how to export secrets: pass `reveal: true`, which asks for confirmation".into());
         }
         let reveal = opt_bool(p, "reveal")?.unwrap_or(false);
+        let replace = opt_bool(p, "replace")?.unwrap_or(true);
+        crate::inspect::refuse_existing(Path::new(path), replace)?;
         let range = range(p)?;
         let id = need_id(p)?;
         let (device, manifest) = self.read(id)?;
@@ -110,7 +114,7 @@ impl Recorders {
             return Err(format!("recording {id} is still being recorded ({:?}): stop it before exporting it", manifest.state));
         }
         let dir = self.store.dir(&device, id).map_err(|e| e.to_string())?;
-        let job = Job { manifest: &manifest, dir: &dir, out: Path::new(path), range, reveal };
+        let job = Job { manifest: &manifest, dir: &dir, out: Path::new(path), range, reveal, replace };
         let report = write(&job)?;
         let mut out = json!({
             "id": id,
@@ -150,7 +154,7 @@ fn write_har(job: &Job<'_>) -> Result<Report, String> {
     let opts = har::Options { redacted: !job.reveal, range: job.range };
     let device = &job.manifest.device.id;
     let (file, report) = har::build(&flows, &job.manifest.clock, device, env!("CARGO_PKG_VERSION"), &opts);
-    let bytes = crate::inspect::write_owner_only(job.out, &file)?;
+    let bytes = crate::inspect::write_owner_only(job.out, &file, job.replace)?;
     Ok(Report {
         bytes,
         warnings,
@@ -279,7 +283,7 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
         segments: segments(dir),
     };
     let range = job.range.map_or_else(Range::default, |(from_ns, to_ns)| Range { from_ns, to_ns });
-    let bytes = crate::inspect::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range))?;
+    let bytes = crate::inspect::write_bytes_owner_only(job.out, &perfetto_export::write(&input, range), job.replace)?;
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
 }
 
@@ -311,6 +315,6 @@ fn write_automobile_plan(job: &Job<'_>) -> Result<Report, String> {
             plan.withheld
         ));
     }
-    let bytes = crate::inspect::write_bytes_owner_only(job.out, plan.yaml.as_bytes())?;
+    let bytes = crate::inspect::write_bytes_owner_only(job.out, plan.yaml.as_bytes(), job.replace)?;
     Ok(Report { bytes, warnings, extra: json!({"steps": plan.steps, "skipped": plan.skipped}) })
 }

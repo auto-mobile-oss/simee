@@ -370,3 +370,83 @@ fn rows_the_filter_refuses_are_still_counted_after_the_cap_is_hit() {
     let out = capped(4, || export(&rig, &id, &out_path(&rig, "ref.har"), range)).unwrap();
     assert_eq!(out["skipped"], 4, "{out}");
 }
+
+#[test]
+fn replace_false_refuses_an_existing_file_and_leaves_it_alone() {
+    let rig = Rig::new();
+    let id = fixture(&rig);
+    let path = out_path(&rig, "keep.har");
+    std::fs::write(&path, "mine").unwrap();
+    let e = export(&rig, &id, &path, json!({"replace": false})).unwrap_err();
+    assert!(e.contains("already exists"), "{e}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    // Nothing left beside it, and a free name still works.
+    let free = out_path(&rig, "free.har");
+    export(&rig, &id, &free, json!({"replace": false})).unwrap();
+    assert!(std::fs::read_to_string(&free).unwrap().contains("entries"));
+    let strays: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(strays.is_empty(), "{strays:?}");
+}
+
+#[test]
+fn replace_defaults_to_replacing_the_file() {
+    let rig = Rig::new();
+    let id = fixture(&rig);
+    let path = out_path(&rig, "over.har");
+    std::fs::write(&path, "old").unwrap();
+    export(&rig, &id, &path, json!({})).unwrap();
+    assert_ne!(std::fs::read_to_string(&path).unwrap(), "old");
+}
+
+#[test]
+fn a_file_that_appears_while_writing_is_not_replaced() {
+    let dir = std::env::temp_dir().join(format!("simee-publish-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (tmp, out) = (dir.join("a.tmp"), dir.join("a.har"));
+    std::fs::write(&tmp, "new").unwrap();
+    std::fs::write(&out, "theirs").unwrap();
+    let e = crate::inspect::publish(&tmp, &out, false).unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "theirs");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn two_concurrent_writers_to_one_path_leave_exactly_one_whole_file() {
+    let dir = std::env::temp_dir().join(format!("simee-race-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("race.bin");
+    for round in 0..20 {
+        let _ = std::fs::remove_file(&out);
+        let barrier = std::sync::Barrier::new(2);
+        let results: Vec<(u8, Result<u64, String>)> = std::thread::scope(|s| {
+            let hs: Vec<_> = b"ab"
+                .iter()
+                .copied()
+                .map(|byte| {
+                    let (out, barrier) = (&out, &barrier);
+                    s.spawn(move || {
+                        let data = vec![byte; 1 << 20];
+                        barrier.wait();
+                        (byte, crate::inspect::write_bytes_owner_only(out, &data, false))
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let wins: Vec<_> = results.iter().filter(|(_, r)| r.is_ok()).collect();
+        assert_eq!(wins.len(), 1, "round {round}: {results:?}");
+        let loser = results.iter().find(|(_, r)| r.is_err()).unwrap();
+        assert!(loser.1.as_ref().unwrap_err().contains("already exists"), "{loser:?}");
+        let body = std::fs::read(&out).unwrap();
+        assert!(body.len() == 1 << 20 && body.iter().all(|b| *b == wins[0].0), "round {round}: the winner's whole content");
+    }
+    let strays: Vec<_> =
+        std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect();
+    assert!(strays.is_empty(), "{strays:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

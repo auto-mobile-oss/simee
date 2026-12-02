@@ -116,6 +116,9 @@ pub struct Instance {
     pub gps: std::sync::Arc<emu_vmm::pipe::gps::Gps>,
     pub battery: std::sync::Arc<emu_vmm::devices::goldfish_battery::Battery>,
     pub telephony: std::sync::Arc<emu_vmm::telephony::Telephony>,
+    /// The `bluetooth` port's link to its group's netsimd (#435), for the life of the process;
+    /// `None`: the built-in controller.
+    pub bt_netsim: Option<std::sync::Arc<emu_vmm::bt::netsim::Link>>,
     /// What `network speed|delay` (and `-netspeed`/`-netdelay`) ask for: the console writes it,
     /// the guest's NAT shapes by it, and it survives a guest reset.
     pub network: std::sync::Arc<std::sync::Mutex<sim_core::network::Conditions>>,
@@ -143,6 +146,53 @@ pub struct Instance {
     console_log: File,
     /// Where logcat's stream goes (`-logcat`, `-logcat-output`), for the life of the process.
     pub logcat: Option<emu_vmm::virtio::console::Spool>,
+}
+
+/// The `bluetooth` port's netsimd link (#435), when the device is in a netsim group: joined (or
+/// started) and recorded in `<avd>/simee/netsim.json`. Any failure prints why and leaves the
+/// built-in controller.
+#[cfg(boots)]
+fn join_netsim(avd: &Avd, opts: &Opts, state_dir: &Path) -> Option<std::sync::Arc<emu_vmm::bt::netsim::Link>> {
+    let _ = std::fs::remove_file(state_dir.join(sim_core::netsim::JOINED_FILE));
+    let links = std::fs::read_to_string(state_dir.join("links.json")).ok();
+    let (group, from) =
+        match crate::netsim::group(opts.bt_netsim.as_deref(), std::env::var("SIMEE_BT_NETSIM").ok(), links.as_deref(), &avd.name) {
+            Ok(Some(g)) => g,
+            Ok(None) => return None,
+            Err(e) => {
+                eprintln!("emu: bluetooth: {e}; using the built-in controller");
+                return None;
+            }
+        };
+    let sdk = avd.sdk_root.clone().unwrap_or_else(|| emu_avd::Env::from_env().sdk_or_default());
+    let netsimd = crate::netsim::netsimd_path(&sdk, std::env::var_os("SIMEE_NETSIMD").map(PathBuf::from));
+    let device = sim_core::netsim::DeviceInfo {
+        name: avd.name.clone(),
+        // Stable per AVD, so its bonds survive a reboot.
+        address: emu_vmm::bt::address_for(avd.dir.as_os_str().as_encoded_bytes()),
+        version: format!("simee-emu {}", env!("CARGO_PKG_VERSION")),
+        sdk_version: avd.api_level().map(|a| a.to_string()).unwrap_or_default(),
+        arch: avd.get("hw.cpu.arch").unwrap_or_default().to_string(),
+        // Empty: netsimd writes the address it gave into the file `avd_path` names (stock's
+        // `<avd>/netsim.ini`), and simee never writes stock files in an AVD directory.
+        ..Default::default()
+    };
+    match crate::netsim::join(&group, &netsimd, &device) {
+        Ok((link, joined)) => {
+            eprintln!(
+                "emu: bluetooth: joined netsim group {group} ({from}) as {} on netsimd pid {} (instance {}, port {})",
+                joined.address, joined.pid, joined.instance, joined.tcp_port
+            );
+            if let Err(e) = crate::netsim::record(state_dir, &joined) {
+                eprintln!("emu: bluetooth: {e:#}");
+            }
+            Some(link)
+        }
+        Err(e) => {
+            eprintln!("emu: bluetooth: not joining netsim group {group} ({e:#}); using the built-in controller");
+            None
+        }
+    }
 }
 
 #[cfg(boots)]
@@ -310,6 +360,7 @@ impl Instance {
         let watch = display.clone().filter(|_| follows_rotation(avd));
         let logcat =
             logcat_sink(opts, watch).with_context(|| format!("opening -logcat-output {}", opts.logcat_output.as_deref().unwrap_or("")))?;
+        let bt_netsim = join_netsim(avd, opts, &dir);
         Ok(Instance {
             avd: avd.clone(),
             console_port,
@@ -322,6 +373,7 @@ impl Instance {
             gps: Default::default(),
             battery: Default::default(),
             telephony: Default::default(),
+            bt_netsim,
             network: std::sync::Arc::new(std::sync::Mutex::new(opts.network)),
             nat_flows: std::sync::Arc::default(),
             audio_tap: Default::default(),
@@ -407,6 +459,7 @@ impl Instance {
             gps: self.gps.clone(),
             battery: self.battery.clone(),
             telephony: self.telephony.clone(),
+            bt_netsim: self.bt_netsim.clone(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
             net_segment: opts.net_segment.clone(),
@@ -507,6 +560,7 @@ impl Instance {
             fingerprint: self.fingerprint.clone(),
             gps: self.gps.clone(),
             telephony: self.telephony.clone(),
+            bt_netsim: self.bt_netsim.clone(),
             network: self.network.clone(),
             nat_flows: self.nat_flows.clone(),
             car: self.car.clone(),
@@ -1370,13 +1424,25 @@ const ANGLE_UI_KEYS: [&str; 4] = [
     "androidboot.hardware.angle_feature_overrides_enabled",
 ];
 
+/// SurfaceFlinger's RenderEngine on images whose HWUI [`guest_graphics`] moves to Vulkan: Skia GL
+/// in its own thread, the images' default (`init.ranchu.rc`), since on Vulkan the BGRA_8888
+/// buffers Glasses Core posts abort it (#1476).
+const RENDERENGINE: &str = "skiaglthreaded";
+
 /// The bootconfig entries for a guest GLES driver `egl` on `image`. Under ANGLE they are what
 /// stock 37.2 gives a `GuestAngle` guest on such an image (its `/proc/bootconfig` with
 /// `-feature GuestAngle` on API 36, and on google-xr 34, which enables it):
-/// - with `VulkanVirtualQueue`, the UI toolkit (HWUI) and SurfaceFlinger draw with Skia on the
-///   guest's Vulkan (`skiavk`, `skiavkthreaded`), not Skia GL on ANGLE on that Vulkan: Skia GL
-///   on ANGLE on MoltenVK leaves some apps' buffers fully transparent (Gboard's keyboard was a
-///   blank panel; docs/android.md, "Gboard's blank keyboard");
+/// - with `VulkanVirtualQueue`, the UI toolkit (HWUI) draws with Skia on the guest's Vulkan
+///   (`skiavk`), not Skia GL on ANGLE on that Vulkan: Skia GL on ANGLE on MoltenVK leaves some
+///   apps' buffers fully transparent (Gboard's keyboard was a blank panel; docs/android.md,
+///   "Gboard's blank keyboard"). The one departure from stock: SurfaceFlinger's RenderEngine
+///   stays on the image's default, Skia GL ([`RENDERENGINE`]), where stock gives
+///   `skiavkthreaded`. Skia's Vulkan import knows no BGRA_8888, so it imports such a buffer by
+///   its external format, and the images' guest Vulkan driver refuses an image of external
+///   format `AR24` (`vkCreateImage` gives `VK_ERROR_VALIDATION_FAILED_EXT` in the guest): on
+///   Vulkan SurfaceFlinger aborts ("Failed to create a valid texture ... format:5") on the BGRA
+///   buffers Glasses Core posts once it streams to paired glasses (#1476). Not every BGRA buffer
+///   takes that path: a test app's gralloc BGRA buffers composite on Vulkan;
 /// - with `GuestAngle` alone, HWUI stays Skia GL (`skiagl`) and RenderEngine is the image's;
 /// - with either, ANGLE hides its non-conformant `exposeN*` extensions.
 ///
@@ -1391,7 +1457,7 @@ fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
     }
     let [hwui, renderengine, overrides_disabled, overrides_enabled] = ANGLE_UI_KEYS;
     if image.virtual_queue {
-        out.extend([(hwui, "skiavk".to_string()), (renderengine, "skiavkthreaded".to_string())]);
+        out.extend([(hwui, "skiavk".to_string()), (renderengine, RENDERENGINE.to_string())]);
     } else if image.guest_angle {
         out.push((hwui, "skiagl".to_string()));
     } else {
@@ -1572,7 +1638,8 @@ mod tests {
         // An API 36 image (VulkanVirtualQueue): stock's GuestAngle bootconfig on the same image.
         assert_eq!(get("angle", vvq, "androidboot.hardwareegl").as_deref(), Some("angle"));
         assert_eq!(get("angle", vvq, "androidboot.debug.hwui.renderer").as_deref(), Some("skiavk"));
-        assert_eq!(get("angle", vvq, "androidboot.debug.renderengine.backend").as_deref(), Some("skiavkthreaded"));
+        // RenderEngine stays Skia GL, where stock's is Vulkan: Glasses Core's BGRA buffers abort that (#1476).
+        assert_eq!(get("angle", vvq, "androidboot.debug.renderengine.backend").as_deref(), Some("skiaglthreaded"));
         assert_eq!(get("angle", vvq, "androidboot.hardware.angle_feature_overrides_disabled").as_deref(), Some("exposeN*"));
         assert_eq!(get("angle", vvq, "androidboot.hardware.angle_feature_overrides_enabled").as_deref(), Some(""));
         assert!(virtual_queue("angle", vvq));
@@ -1727,9 +1794,9 @@ mod tests {
         assert_eq!(phone.bootconfig.get("androidboot.hardware.gltransport"), Some("virtio-gpu-asg"));
         assert!(phone.bootconfig.get("androidboot.hardwareegl").is_some());
         if guest_egl(&s.env.load("phone").expect("load")) == "angle" {
-            // API 36 (VulkanVirtualQueue): Skia on Vulkan.
+            // API 36 (VulkanVirtualQueue): HWUI on Vulkan, RenderEngine on GL (#1476).
             assert_eq!(phone.bootconfig.get(hwui), Some("skiavk"));
-            assert_eq!(phone.bootconfig.get(renderengine), Some("skiavkthreaded"));
+            assert_eq!(phone.bootconfig.get(renderengine), Some("skiaglthreaded"));
             assert_eq!(phone.bootconfig.get("androidboot.hardware.angle_feature_overrides_disabled"), Some("exposeN*"));
             // google-xr 34 (GuestAngle): Skia GL, as stock gives it.
             let headset = with("headset");

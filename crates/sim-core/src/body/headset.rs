@@ -10,6 +10,10 @@
 //! wide display whose density is chosen so it spans the eyepiece area, not the density simee
 //! reports for it (a generic body too: [`SIZES_BY_DPI`] is false).
 //!
+//! The Vision Pro (every visionOS body) is drawn by [`super::vision`] instead: a curved glass
+//! front in an aluminum frame, the Light Seal, the audio straps and the Solo Knit Band
+//! ([`vision_pro`]).
+//!
 //! Glasses (the SDK's `ai_glasses_device`, [`ANDROID_GLASSES_SCREEN`]) are a front bar with two
 //! `Role::Lens` lenses, `Role::Strap` temples toward -z, and the HUD as the screen in the right
 //! lens (+x as the eye-side face is seen).
@@ -31,7 +35,7 @@ const EYEPIECE: [f32; 2] = [150.0, 112.0];
 /// The width of the glasses' HUD on the lens, mm.
 const HUD_SPAN: f32 = 32.0;
 
-const VISION_PRO: &str = "Apple publishes the Vision Pro's display (23 million pixels, 3660x3200 per eye) and weight (600-650 g) but no outer size: width, height, depth, visor shape, seal and strap are estimates, and the frame is drawn at a density that spans the eyepiece area";
+const VISION_PRO: &str = "Apple publishes the Vision Pro's display (23 million pixels, 3660x3200 per eye) and weight (600-650 g) but no outer size: the glass's width, height and curve, the frame, Light Seal, audio straps and Solo Knit Band are estimates from its product images, and the frame is drawn at a density that fits the glass above the nose";
 const XR_HEADSET: &str = "no published dimensions for the SDK's xr_headset_device: width, height, depth, visor shape, seal and strap are estimates, and the frame is drawn at a density that spans the eyepiece area";
 const GLASSES: &str = "no published dimensions for the SDK's ai_glasses_device: front bar, lenses and temples are estimates, and the HUD is drawn at a density that fits the right lens";
 
@@ -132,11 +136,57 @@ fn headset(id: &str, name: String, platform: Platform, source: Source, size: [f3
     }
 }
 
+/// A Vision Pro around a frame of `px` (see [`super::vision`]): the screen fits the curved glass
+/// above the nose, the crown and top button stand on the frame's top.
+fn vision_pro(id: &str, name: String, source: Source, px: (u32, u32)) -> Body {
+    let (ppi, center) = super::vision::screen_fit(px);
+    let screen = Screen {
+        display: Display::Main,
+        face: Face::Front,
+        px,
+        ppi,
+        center,
+        shape: reference_shape(Platform::Ios),
+        corner_radius: 0.0,
+        cutout: None,
+        published: None,
+    };
+    let size = super::vision::size();
+    let [bl, bw, bh] = super::vision::BUTTON;
+    let [cd, ch] = super::vision::CROWN;
+    Body {
+        id: id.to_owned(),
+        aliases: Vec::new(),
+        name,
+        platform: Platform::Ios,
+        form_factor: FormFactor::Vision,
+        source,
+        size,
+        corner: corner(0.3 * size[1], 3.4),
+        bevel: 5.0,
+        screens: vec![screen],
+        bump: None,
+        buttons: vec![Button { name: "top button", side: Side::Top, at: super::vision::BUTTON_AT, length: bl, depth: bh, width: bw }],
+        crown: Some(Crown { side: Side::Top, at: super::vision::CROWN_AT, diameter: cd, length: ch }),
+        fold: None,
+        extras: Vec::new(),
+        rings: Vec::new(),
+        sculpts: Vec::new(),
+        // A silver aluminum frame; the eye side behind the lenses is dark fabric.
+        finish: Finish::new(Surface::Aluminum, [0.34, 0.345, 0.355], Surface::Fabric, [0.016, 0.016, 0.018]),
+    }
+}
+
 /// The rows of the table: the Vision Pro, the SDK's headset and its glasses.
 pub(super) fn rows() -> Vec<Body> {
     let mut out: Vec<Body> = HEADSETS
         .iter()
         .map(|p| {
+            if p.platform == Platform::Ios {
+                let mut body = vision_pro(p.id, p.name.to_owned(), Source::Generic(p.source), p.px);
+                body.aliases = p.aliases.to_vec();
+                return body;
+            }
             let ppi = p.px.0 as f32 * MM_PER_INCH / p.span;
             let screen = Screen {
                 display: Display::Main,
@@ -220,6 +270,9 @@ pub(super) fn generic(g: &Spec) -> Option<Body> {
     if g.platform == Platform::Android && is_glasses_tag(g.image_tag) {
         return Some(ai_glasses(g.id, g.name.clone(), g.platform, Source::Generic(GENERIC), g.px));
     }
+    if g.platform == Platform::Ios {
+        return Some(vision_pro(g.id, g.name.clone(), Source::Generic(GENERIC), g.px));
+    }
     let (px, py) = (g.px.0 as f32, g.px.1 as f32);
     let span = EYEPIECE[0].min(EYEPIECE[1] * px / py);
     let mut screen = g.screen(0.0);
@@ -302,8 +355,14 @@ mod tests {
             let s = &b.screens[0];
             assert_eq!((s.display, s.face), (Display::Main, Face::Front), "{id}");
         }
-        // A headset's frame is centered and fills most of the visor's width.
-        for id in ["Apple-Vision-Pro", "xr_headset_device"] {
+        // A headset's frame is centered and fills most of the visor's width; the Vision Pro's
+        // sits above the nose cut.
+        let vp = row("Apple-Vision-Pro");
+        let s = &vp.screens[0];
+        assert!(s.center[0] == 0.0 && s.center[1] > 0.0, "{:?}", s.center);
+        assert!(s.size()[0] > 0.45 * vp.size[0] && s.size()[0] < vp.size[0]);
+        {
+            let id = "xr_headset_device";
             let b = row(id);
             let s = &b.screens[0];
             assert_eq!(s.center, [0.0, 0.0], "{id}");
@@ -313,7 +372,8 @@ mod tests {
 
     #[test]
     fn a_headset_has_a_seal_a_front_glass_and_straps_behind() {
-        for id in ["Apple-Vision-Pro", "xr_headset_device"] {
+        {
+            let id = "xr_headset_device";
             let b = row(id);
             let [_, _, t] = b.size;
             assert!(b.bevel >= 4.0, "{id}: a heavy bevel");
@@ -333,7 +393,8 @@ mod tests {
 
     #[test]
     fn the_back_view_shows_the_visor() {
-        for id in ["Apple-Vision-Pro", "xr_headset_device"] {
+        {
+            let id = "xr_headset_device";
             let b = row(id);
             // The only screen faces +z, so flipping to the back shows the outside: a front glass
             // on the -z face.
@@ -393,7 +454,8 @@ mod tests {
         let headset = Kind::new(Platform::Android, FormFactor::Vision).expect("xr").profile();
         assert_eq!(for_android("xr_headset_device", &headset).map(|b| b.id.clone()).as_deref(), Some("xr_headset_device"));
         // A generic headset's frame spans the eyepiece area at the aspect simee reports.
-        for (platform, aspect) in [(Platform::Android, 2560.0 / 2558.0), (Platform::Ios, 2732.0 / 2048.0)] {
+        {
+            let (platform, aspect) = (Platform::Android, 2560.0 / 2558.0);
             let p = Kind::new(platform, FormFactor::Vision).expect("kind").profile();
             let g = for_profile(&p).expect("generic headset");
             let [sw, sh] = g.screens[0].size();
@@ -412,6 +474,14 @@ mod tests {
         }
         assert!(bodies.len() >= 5);
         for b in bodies {
+            if super::super::vision::draws(&b) {
+                // Along the curved glass, clear of its roll over the edge.
+                let [l, r, bottom, top] = b.screens[0].rect();
+                for p in [[l, bottom], [l, top], [r, bottom], [r, top], [0.0, bottom]] {
+                    assert!(super::super::vision::inside(p, 5.0), "{}: {p:?} is off the glass", b.id);
+                }
+                continue;
+            }
             let [w, h, _] = b.size;
             let (a, c) = (w / 2.0 - b.corner.radius, h / 2.0 - b.corner.radius);
             let n = b.corner.exponent;
@@ -422,5 +492,72 @@ mod tests {
                 assert!(norm <= b.corner.radius - b.bevel, "{}: the frame's corner is off the flat face", b.id);
             }
         }
+    }
+
+    /// The Vision Pro (#1463): a curved front unit with the screen along its glass, the Light Seal,
+    /// the audio straps, the Solo Knit Band and its Fit Dial, the crown and top button on top.
+    #[test]
+    fn a_vision_pro_is_curved_glass_in_a_frame_with_a_seal_and_a_knit_band() {
+        let p = Kind::new(Platform::Ios, FormFactor::Vision).expect("kind").profile();
+        let generic = for_profile(&p).expect("generic visionOS body");
+        for b in [row("Apple-Vision-Pro"), generic] {
+            let m = mesh(&b);
+            let count = |role| m.parts.iter().filter(|p| p.role == role).count();
+            for role in [Role::Screen(Display::Main), Role::Glass, Role::Shell, Role::Back, Role::Seal, Role::Knit, Role::Knob] {
+                assert_eq!(count(role), 1, "{}: {role:?}", b.id);
+            }
+            assert_eq!((count(Role::Crown), count(Role::Button), count(Role::Camera)), (1, 1, 1), "{}", b.id);
+            assert_eq!(b.crown.map(|c| c.side), Some(Side::Top));
+            assert!(b.crown.expect("crown").at > 0.0 && b.buttons[0].at < 0.0, "the crown on the right, the button on the left");
+            let bounds = |role| {
+                let part = m.parts.iter().find(|p| p.role == role).expect("part");
+                m.part_positions(part).iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+                    (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
+                })
+            };
+            // The glass curves back at the sides: its edges are well behind its middle.
+            let (glo, ghi) = bounds(Role::Glass);
+            assert!(ghi[2] - glo[2] > 18.0, "{}: {glo:?} {ghi:?}", b.id);
+            // The screen is in front, on the glass's flat.
+            let (slo, shi) = bounds(Role::Screen(Display::Main));
+            assert!(slo[2] == b.size[2] / 2.0 && shi[2] == slo[2] && shi[2] >= ghi[2], "{}", b.id);
+            // The seal is behind the frame, the band behind the seal, the straps between.
+            let (seal, band, straps) = (bounds(Role::Seal), bounds(Role::Knit), bounds(Role::AudioStrap));
+            assert!(seal.0[2] < bounds(Role::Shell).0[2] && band.0[2] < straps.0[2] - 50.0, "{}", b.id);
+            assert!(band.0[2] < -150.0 && straps.0[0] < -70.0 && straps.1[0] > 70.0, "{}", b.id);
+        }
+    }
+
+    /// The screen lies in the flat of the glass, so face on it is the flat view's pixel for pixel
+    /// and a pick lands on the pixel it is drawn from; the glass curves away beyond it.
+    #[test]
+    fn the_vision_pros_screen_is_flat_in_its_curved_glass() {
+        let b = row("Apple-Vision-Pro");
+        let m = mesh(&b);
+        let part = m.parts.iter().find(|p| p.role == Role::Screen(Display::Main)).expect("screen");
+        let [l, r, bottom, top] = b.screens[0].rect();
+        for &[x, y, z] in m.part_positions(part) {
+            assert!(z == b.size[2] / 2.0 && (l - 1e-3..=r + 1e-3).contains(&x) && (bottom - 1e-3..=top + 1e-3).contains(&y));
+        }
+        let glass = m.parts.iter().find(|p| p.role == Role::Glass).expect("glass");
+        let flat = m.part_positions(glass).iter().filter(|p| (p[2] - b.size[2] / 2.0).abs() < 1e-4).count();
+        assert!(flat > 0 && flat < m.part_positions(glass).len() / 2, "flat round the screen, curved beyond");
+    }
+
+    /// Low detail drops the small parts and the knit's ribs, and the full mesh costs about what a
+    /// phone's does.
+    #[test]
+    fn a_vision_pro_sheds_its_small_parts_at_low_detail() {
+        let b = row("Apple-Vision-Pro");
+        assert!(b.has_small_parts(), "software rendering takes Low");
+        let (high, low) = (mesh_at(&b, Detail::High), mesh_at(&b, Detail::Low));
+        for role in [Role::Crown, Role::Button, Role::Knob, Role::Recess] {
+            assert!(high.parts.iter().any(|p| p.role == role) && !low.parts.iter().any(|p| p.role == role), "{role:?}");
+        }
+        let tris = |m: &Mesh| m.indices.len() / 3;
+        let phone = tris(&mesh(&get("iPhone-17-Pro").expect("row")));
+        assert!(tris(&low) * 4 < tris(&high), "{} vs {}", tris(&low), tris(&high));
+        assert!(tris(&high) < 6 * phone, "{} triangles against a phone's {phone}", tris(&high));
+        assert!(tris(&low) < 2 * phone, "{} triangles against a phone's {phone}", tris(&low));
     }
 }

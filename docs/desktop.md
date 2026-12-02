@@ -6,7 +6,7 @@ One window for iOS and Android devices.
 
 ```bash
 cd desktop
-cargo run --release                     # SIMEE_DEVICE=<udid|name|booted> preselects a device
+cargo run --release                     # SIMEE_DEVICE=<udid|name|serial|booted> preselects a device
 cargo run -- --snap shot.png --scene demo   # headless render (add --settle so the tab bar is laid out)
 cargo run --release --features tooling -- --snap shot.png --scene demo   # the same, optimized
 cargo run -- --list-scenes                  # every scene: one per form factor, each pane, menus, sheets
@@ -438,7 +438,39 @@ parameters override the saved one. `time_of_day` is hours, `weather` `clear`, `o
 `coating` is the cover glass (`glossy`, `anti_reflective`, `matte`), `brightness` the screen's own
 light (0 to 1) and `render_quality` pins `low`, `medium` or `high` (`auto`: follow the frame time).
 `--scene environment`, `environment-glare`, `environment-coated`, `environment-rain` and
-`environment-low` render headless snapshots of them.
+`environment-low` and `environment-medium` render headless snapshots of them.
+
+### Case color and environment picker (#1471)
+
+While the 3D view shows a body, a **Look** button over the stage's bottom-right corner opens a panel
+(`desktop/src/look.rs`). **Case** has a swatch for each finish the body is sold in
+(`sim_core::finish`: an iPhone's, a Pixel's, an Apple Watch's or Pixel Watch's case, an iPad's),
+the body's own (the default, so nothing changes until you choose) and a `#rrggbb` field. The choice
+is the API's `device_finish`, saved per device under `<state dir>/finish/` (private files), so the
+CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors), an agent and the
+panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
+frames. **Environment** picks off, daylight or direct sunlight and steps its time of day, sun angle
+(`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
+device, so every window showing a device agrees; per-pane state with split view (#1457) comes with
+that work. Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and
+`look-environment`.
+
+**Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
+under a clear afternoon sun, with `time_of_day` sweeping the sun's elevation and azimuth, `cloud_cover`
+(0 clear to 1 overcast: the sun's disk dims with the square of the clear share, the sky blends toward
+the overcast one), `tilt` (the lean back, degrees; from a face-on viewer the glass mirrors the sky at
+twice its tilt, so the glint lands when the tilt is half the sun's elevation), `roll` and `polarized`.
+Polarized sunglasses pass 45% of the reflected light (the share a glass reflects is largely
+s-polarized) and, because a screen emits polarized light, cos²(roll) of the screen's own: all in
+portrait, the 3% floor in landscape (Malus's law). The HUD's third line and the API's
+`contrast_ratio` are the screen's white to black as the viewer reads it: `(white + reflected) /
+(black + reflected)` with the glass's reflection from a face-on viewer at the screen's center and a
+1000:1 native panel; against WCAG's 4.5:1 for body text and 3:1 for large it says `readable`, `large
+text only` or `washed out`. It is an estimate of one viewing direction, not a photometer. Dragging the
+tilt in the window isn't built; set it through the API. Scenes: `sunlight-noon` (the glint),
+`sunlight-golden` and `sunlight-overcast`. The effect is the same shader pass as the starter, with
+two more uniform values, so it adds no per-frame allocation, upload or recompile; a held pose also
+means nothing redraws while it is still.
 
 **The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
@@ -453,15 +485,34 @@ glass in the fixed world, never the drawn body, so `pick` and the overlays, whic
 over the slot, stay exact. Not modeled yet: the eye adapting to a bright scene, the body's own reflections and a background beyond a sky-tinted
 stage (each later environment, #1379-#1383, adds its own).
 
-**Quality and the budget.** `low` draws the sun and a sky gradient, `medium` adds lamps and rain
-on the glass, `high` a smoother lobe and drops that slide. The governor (`sim_core::environment::Governor`)
-steps down at once when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10%
-slack, since a display's refresh rounds a frame up) and up only after 300 calm frames, never right
-after a step down. A pinned `render_quality` is never moved. A small HUD in the stage's bottom-left
-corner, while an environment is on in the 3D view, shows the frame time (average, p95, fps), the
-quality and the CPU time to encode the scene. The frame time is the gap between the scene's draws,
-so it reads only while something animates (the hand's sway does); a still scene draws nothing.
-Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
+**Quality and the budget.** Each level sheds work in `environment.wgsl`. `low` draws a plain
+sky gradient and the sun's lobe where it is bright, with no ground edge, no blur of the sky, no
+viewer silhouette, no lamps and no rain. `medium` adds the ground, the rough glass's blur of the
+sky, the viewer, lamps and drops on the glass; `high` makes the drops slide and adds the sun's
+scatter halo (#1480): dirt, the coating and the pane's micro-roughness send a small share of the sun
+into a wide tail that the Gaussian lobe can't draw, so on `high` the glare lifts the blacks around
+the glint, in daylight too (a test checks that medium and high differ in the
+`environment-medium` and `environment-glare` snapshots). The Fresnel term is
+Schlick's with the fifth power by multiplication, and the sun's lobe is skipped past 40 σ² (about
+e⁻²⁰ of it), at every level. The governor (`sim_core::environment::Governor`) steps down at once
+when the slowest 5% of the last 60 frames pass the 60 fps budget (16.7 ms, 10% slack, since a
+display's refresh rounds a frame up) and up only after 300 calm frames, never right after a step
+down. It is fed what the frame cost to make (#1479): the slower of the CPU time to encode the scene and
+the scene pass's GPU time, which a pair of timestamp queries meters where the adapter has them
+(`scene/gputime.rs`; read back a frame or two late, nothing waits), else the frame interval when
+that ran past the budget: the interval alone is never under the display's refresh, so on a 60 Hz
+display it could not show the headroom a step up needs. A climb that has to be undone soon after
+doubles the calm the next climb waits for (300 frames, up to 2400), so a scene that doesn't fit a
+level retries it ever more rarely instead of every ~900 frames, and a climb that holds for 1200
+frames forgets the penalty. The governor starts again at `high`
+when the environment, its on/off state or the device changes. A pinned `render_quality` is never
+moved. A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
+are shown, while an environment is on in the 3D view, shows the frame time (average, p95, fps),
+the quality, the CPU time to encode the scene and, where metered, the scene pass's GPU time. The frame time is the gap between the scene's
+draws, so it reads only while something animates (the hand's sway does); a still scene draws
+nothing. The sway redraws the scene from a timer without rebuilding the window's UI, and the
+HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
+`sim-core` does no file I/O. Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
 
 **Adding an environment** is a row in `sim_core::environment::PRESETS` (its time, weather, coating,
 lamps and motion) with a test, plus a `--scene`. Add what it needs to `environment.wgsl` behind the
@@ -609,6 +660,21 @@ a poll never gets an empty log; a stream that prints nothing for 10 seconds is s
 asked for while no pane shows the log, and the API stops a device's `adb logcat` once nobody has
 read it for 30 seconds. The main window also reads while the Android Tools pane shows its last four
 lines of the log.
+
+**Reading it** (`desktop/src/logs.rs`, #1468; the line parsing and the find in
+`sim_core::logview`): both platforms' lines are in a monospaced font, so columns line up, one line to
+a row with no ellipsis. The pane scrolls both ways and follows the newest line; a line's time and
+level sit in a gutter that stays in view while the rest scrolls sideways. **Wrap** (off at first)
+wraps long lines to the pane instead. Each line is colored by its level (logcat's V, D, I, W, E, F;
+the unified log's Default, Info, Debug, Error and Fault), and the **find box** marks its matches
+and says how many lines match: plain text, or a regex with `.*`, and `Aa` for case. **+ Rule** keeps
+the find as a highlight rule in the next color; a press on a rule's chip removes it. Wrap, the
+options and the rules are kept per window in the settings file (`logs`, and `popout_logs` by
+device); the text in the find box is not. Only the rows in view and a little past them are built
+(Rune's `virtual_rows`), what is read from the log is worked out once per change of it, not per row
+or frame, and the log's 300-line window and its refresh are as they were. The headless scenes
+`logs-wrap-off`, `logs-wrap-on` and `logs-highlighted` (each with `-light`; `logs-highlighted-ios`)
+draw them.
 
 ### Network requests
 
@@ -933,7 +999,7 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 | `SIMEE_ANDROID_AVDS=a,b` | Lists the AVDs with those names, running or shut down (#659): a lane's window can show its AVD before the first boot. With `SIMEE_ANDROID_SERIALS` too, an AVD is listed when either keeps it. |
 | `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
 | `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
-| `SIMEE_DEVICE=<udid\|name\|booted>` | Resolved against the scoped list. A query that matches nothing selects nothing and shows the empty stage; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. |
+| `SIMEE_DEVICE=<udid\|name\|serial\|booted>` | Resolved against the scoped list; a serial (`emulator-5554`) names the running emulator's AVD. A query that matches nothing selects nothing and shows the empty stage and says so in the status line; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. The query is tried in the order UDID, then AVD name, then adb serial (a running emulator's `emulator-<port>`), and the first match wins. While none matches, the status line reads `SIMEE_DEVICE: waiting for <query>` (with the scan's error, or "to be listed"); it clears when the device is listed and selected, or when you select another device. |
 
 The Resources panel lists only the devices the window lists, so it can't stop or shut down others. A scope that can't be used (a relative or missing set) shows its reason on the status line and
 lists no iOS device; it never falls back to the default set. The iOS part is checked by tests
@@ -1104,6 +1170,32 @@ schedules no wake. In the 3D view it stays in the stage's corner, in screen spac
 model. Each window keeps its own: the main window's in the settings file as `frame_rate`, each
 pop-out's by device in `popout_frame_rate`, and ⌘⌥F in a pop-out turns only that window's on or
 off. The headless scenes `hud`, `hud-android` and `hud-3d` show it with fixed data.
+
+## Record button and ring (#1053)
+
+A circle at the bottom center of the stage (main window, 3D view and pop-outs, every platform and
+form factor with a display) starts and stops a take with `record_start` and `record_stop`
+(`lease_s: 0`: the desktop's own take lasts until stopped), with the elapsed time beside it. A start
+that fails shows the API's reason on the status line. ⌘⇧R presses it (⌘⌥R is View > Resources);
+the palette and the Tools pane (Screen, streaming and logs) have Record, Save last 60 s and Keep the
+last 60 s.
+
+"Keep the last 60 s" is per device, off by default, and kept in the settings (`keep_ring`): while it
+is on and the device is booted, the desktop arms the device's ring with `record_ring`, the desktop
+being a long-lived recorder owner. An armed ring shows a dot beside the button: its tone follows the
+fill against its memory budget (green, amber from 75 %, red when full), the tooltip says how many
+bytes, and a press saves it (`record_save`).
+
+Both read `record_status {device}` on a thread of their own (never renewing a lease): when they
+appear, after each call, and once a second only while a take runs or the ring is kept. An idle button
+leaves a still window asleep; a hidden window reads nothing. The bar is as wide as its controls, so
+presses beside it reach the device; it does cover the middle of the stage's bottom edge, so an edge
+swipe starts a little off-center. Scenes: `record-<idle|recording|ring|saving>-<ios|android|watch|tv>`
+and `-light`.
+
+Not yet: shift-click to record with audio (`record_start` has no audio option), and the question
+on quit whether to save a ring that holds data.
+
 
 ## Admission before a boot
 

@@ -37,6 +37,7 @@ mod camera;
 pub mod environment;
 pub mod follow;
 mod gpu;
+mod gputime;
 mod layout;
 mod motion;
 mod pick;
@@ -433,27 +434,17 @@ pub fn body_for(s: &State) -> Option<Arc<Body>> {
     if s.carplay_shown() {
         return carplay_body(s.screen_size());
     }
-    match d.platform {
-        Platform::Ios => body::get(&d.device_type_id).or_else(|| body::for_profile(&d.kind()?.profile())),
-        Platform::Android => {
-            let device = s.android.as_ref().filter(|a| a.info.udid == d.udid);
-            // `system-images;android-36;ai-glasses;arm64-v8a`: the image's tag.
-            let tag = d.runtime_id.split(';').nth(2).unwrap_or_default();
-            // A device not running here has no screen to check a row against: its hardware
-            // definition's row is its body (a `pixel_9` AVD is a Pixel 9).
-            if device.is_none()
-                && let Some(row) =
-                    body::get(&d.device_type_id).filter(|b| b.platform == Platform::Android && Some(b.form_factor) == d.form_factor)
-            {
-                return Some(row);
-            }
-            let profile = device.and_then(|a| a.profile().ok()).or_else(|| d.kind().map(|k| k.image_profile(tag)))?;
-            // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
-            let config = device.and_then(|a| a.avd.as_ref());
-            let hinge = config.and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
-            body::for_android_image(&d.device_type_id, &profile, hinge.as_ref(), tag)
-        }
-    }
+    body_of(s, d)
+}
+
+/// Device `d`'s body, as [`body_for`] finds the selected one's (a split view's other panes draw
+/// theirs, #1457).
+pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>> {
+    let device = (d.platform == Platform::Android).then(|| s.android.as_ref().filter(|a| a.info.udid == d.udid)).flatten();
+    // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
+    let hinge = device.and_then(|a| a.avd.as_ref()).and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
+    let live = device.map(|a| body::Live { profile: a.profile().ok(), hinge });
+    body::for_device(d, live.as_ref())
 }
 
 /// The body to draw when the 3D view is on and the screen is showing.
@@ -548,7 +539,7 @@ pub struct Pointer {
 /// One phase of a drag on the slot: the camera's, or the device's when the press began on the
 /// drawn screen without ⌥ or ⇧ held, in which case it is `Input::Down`, `Move` and `Up` at the
 /// pixel the pointer's ray reaches (`Input::Companion` on a pair's head unit).
-fn on_drag(s: &mut State, d: &Drag, mods: Mods, now: f64) {
+pub(crate) fn on_drag(s: &mut State, d: &Drag, mods: Mods, now: f64) {
     let (at, size) = ([d.x, d.y], [d.w, d.h]);
     if d.phase == Phase::Down {
         s.pointer3d.touch = None;
@@ -773,6 +764,11 @@ pub fn reach(s: &State) -> [f32; 3] {
     let Some(body) = active(s) else { return [0.0; 3] };
     let Some(placement) = place(&body, s.screen_size(), s.screen_rotation()) else { return [0.0; 3] };
     gpu::bleed(body, placement, mate(s))
+}
+
+/// [`reach`] for a body alone at `placement`: a split view's other 3D panes (#1457).
+pub fn reach_of(body: Arc<Body>, placement: Placement) -> [f32; 3] {
+    gpu::bleed(body, placement, None)
 }
 
 /// [`reach`] as `[across, up]` with the left side across: the one bleed of a body alone (what
@@ -1329,6 +1325,14 @@ fn poll_device(s: &State) {
 pub const SLIDER_W: f32 = 180.0;
 /// The hinge controls' inset from the stage's bottom-left corner, points.
 pub const HINGE_INSET: f32 = 8.0;
+/// The hinge controls' row: its height with its padding (22 + 2 × 5), and a gap above it.
+const HINGE_ROW: f32 = 32.0;
+
+/// The bottom inset of what else sits in the stage's bottom-left corner (the frame-time HUD): above
+/// the hinge controls when they are shown, else the corner's own inset.
+pub fn hud_bottom(s: &State) -> f32 {
+    if active(s).is_some() && track(s).is_some() { HINGE_INSET + HINGE_ROW + HINGE_INSET } else { HINGE_INSET }
+}
 
 /// The hinge controls over the stage's bottom-left corner while the 3D view shows a foldable: the
 /// open/closed toggle, the slider across the body's whole hinge range, and the angle with its

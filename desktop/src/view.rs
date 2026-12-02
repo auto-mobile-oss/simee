@@ -34,7 +34,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The columns, each to the window's top edge with its own top area (#607): what the traffic
     // lights take of the leading edge is where the list's toggle starts, open or docked.
     let leading = cx.titlebar_inset();
-    let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading));
+    // The record bar centers on the stage's width as the last layout gave it.
+    let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
+    let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
     // A page of the left pane's bottom group takes the stage's place (#1348, `SIMEE_LAYOUT=placed`).
     let stage = match s.layouts.page.filter(|_| s.layout == Layout::Placed) {
         Some(pane) => crate::placement::page(s, pane, leading, t),
@@ -52,6 +54,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Layout::Tabs => crate::layouts::tabs(s, t, clock, leading, reduced, stage, panel),
     };
     let root = match tools.menu(s, t) {
+        Some(menu) => root.child(menu),
+        None => root,
+    };
+    // The Link control's picker of phones or glasses (#1451).
+    let root = match crate::link_control::picker(s, t) {
         Some(menu) => root.child(menu),
         None => root,
     };
@@ -74,6 +81,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(crate::device_menu::sheet(s, t));
     // The New device sheet (#602) over the window, and the list a picker opened over it.
     let root = root.children(crate::new_device::sheet(s, t));
+    // A pane's menu, and what follows the pointer while a device or a pane is dragged (#1457, #1458).
+    let root = root.children(crate::split_view::menu(s, t)).children(crate::split_view::ghost(s, t));
     // The Tools pane's Customize popover, the command palette (#279) and a destructive tool's
     // question, over everything.
     root.children(crate::tools::customize(s, t)).children(crate::palette::overlay(s, t))
@@ -149,6 +158,8 @@ struct Tool {
     glyph: &'static Icon,
     label: String,
     action: Action,
+    /// Why it can't be pressed now: dimmed, with this as its tooltip.
+    why: Option<String>,
 }
 
 /// A device button and the gap before it, in points: the icon (15) and its padding (7 each side),
@@ -179,13 +190,30 @@ impl Toolbar {
         let device = s.selected_info().filter(|_| s.showing_screen() && !popped);
         if let Some(d) = device {
             for c in crate::controls::for_device(d) {
-                tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action });
+                tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), action: c.action, why: None });
+            }
+            // Android XR glasses and their phone (#1451): beside the device's own, before Shut Down
+            // and the screenshot, as CarPlay sits on an iPhone.
+            if let Some(v) = crate::link_control::view(d, &s.devices, &s.links) {
+                let b = crate::link_control::button(&d.udid, &v);
+                let at = tools.iter().position(|t| t.key == "screenshot-button").unwrap_or(tools.len());
+                let action = b.action.unwrap_or(Action::Link(crate::link_control::Op::Picker(String::new())));
+                tools.insert(
+                    at,
+                    Tool { key: crate::link_control::KEY.into(), glyph: crate::link_control::icon(&v), label: b.label, action, why: b.why },
+                );
             }
             if d.state == DeviceState::Booted {
                 // The sidebar's Logs pane, and back (#662). Popping out is the title menu's Open
                 // In (#608), and ⌘⇧O.
                 let logs = crate::sidebar::PaneId::Logs;
-                tools.push(Tool { key: "logs-button".into(), glyph: logs.icon(), label: logs.help(), action: Action::TogglePane(logs) });
+                tools.push(Tool {
+                    key: "logs-button".into(),
+                    glyph: logs.icon(),
+                    label: logs.help(),
+                    action: Action::TogglePane(logs),
+                    why: None,
+                });
             }
         }
         // The 3D view's own: face on (⌘0) and flip (⌘F); orbit, pan and zoom are on the pointer.
@@ -196,12 +224,14 @@ impl Toolbar {
                 glyph: &icons::FACE_ON,
                 label: "Face on (⌘0)".into(),
                 action: Action::View3d(Command::FaceOn),
+                why: None,
             });
             tools.push(Tool {
                 key: "flip-button".into(),
                 glyph: &icons::FLIP,
                 label: "Flip (⌘F)".into(),
                 action: Action::View3d(Command::Flip),
+                why: None,
             });
         }
         let view3d = device.is_some();
@@ -215,7 +245,14 @@ impl Toolbar {
 
     /// The toolbar's buttons after the title and the Boot button or job.
     fn buttons(&self, s: &State, t: Theme) -> Vec<El> {
-        let mut out: Vec<El> = self.shown.iter().map(|c| button(&c.key, c.glyph, &c.label, c.action.clone(), false, t)).collect();
+        let mut out: Vec<El> = self
+            .shown
+            .iter()
+            .map(|c| match &c.why {
+                Some(why) => toggle_button(&c.key, c.glyph, &c.label, false, Some(why), t),
+                None => button(&c.key, c.glyph, &c.label, c.action.clone(), false, t),
+            })
+            .collect();
         if self.view3d {
             // Beside the device's buttons, before the 3D view's own.
             let at = self.shown.iter().position(|c| matches!(c.action, Action::View3d(_))).unwrap_or(out.len());
@@ -480,7 +517,7 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
     let moving = job.is_some() || crate::mark::moves(d.state);
     let state_mark = crate::mark::toned(motion, clock.filter(|_| moving), Some(crate::mark::tone(d.platform)), 16.0)
         .key(row_key("device-mark", &d.udid));
-    let (udid, menu_udid, key_udid) = (d.udid.clone(), d.udid.clone(), d.udid.clone());
+    let (udid, menu_udid, key_udid, drag_udid) = (d.udid.clone(), d.udid.clone(), d.udid.clone(), d.udid.clone());
     let popped = s.popouts.is_open(&d.udid).then(|| crate::popout::row_mark(&d.udid, t));
     let mut badge = platform_badge(d, t).key(row_key("device-platform", &d.udid));
     if selected {
@@ -525,6 +562,11 @@ pub fn device_row(s: &State, i: usize, highlighted: bool, t: Theme, clock: Optio
         .radius(radius::SM)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| crate::list::activate(s, &udid, tx.mods().alt))
         .on_secondary_press(move |s: &mut State, press, tx: &mut Tx| crate::device_menu::row_menu(s, &menu_udid, press, tx))
+        // Dragged onto the stage, into a pane or toward its edge ([`crate::split_view`], #1458).
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            crate::split_view::drag(s, crate::split_view::Source::Device(drag_udid.clone()), d);
+            tx.request_poll();
+        })
         .child(line)
         .children(crate::list::row_extras(s, d, t).map(|e| e.pb(4.0)));
     if selected {
@@ -570,7 +612,7 @@ pub use sim_core::runtime_label::runtime_label;
 /// The stage (#607): from the window's top edge, its toolbar floating in its top area (with a
 /// closed pane's toggle docked at either end, [`crate::panes::stage_bar`]), and the device centered
 /// in the space below it, so the toolbar never covers it.
-fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32) -> El {
+fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32, stage_w: Option<f32>) -> El {
     let mut controls = row().key("controls").gap(8.0).center_y().on_layout(|s: &mut State, r: [f32; 4]| s.panes.toolbar_w = r[2].floor());
     // The device's name and the chevron of its actions menu, or the rename field (#608).
     controls = controls.child(crate::device_menu::title(s, t));
@@ -591,6 +633,8 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
         None if s.showing_screen() => screen(s),
         None => placeholder(s, t, clock),
     };
+    // Split into panes (#1457), the stage as it was is the focused pane's.
+    let body = crate::split_view::stage_body(s, body, t);
     // The canvas is the device's alone (#662): no data view ever shares it. `stage-area` is the
     // device's box, and the anchor a framerate HUD pins over it.
     let mut below = col().key("stage-body").w_full().grow(1.0).min_h(0.0).px(16.0).pt(4.0).pb(16.0).gap(12.0).child(
@@ -599,13 +643,20 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32)
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            // Where a device dragged from the list lands with one pane (#1458).
+            .on_layout(|s: &mut State, r: [f32; 4]| s.split.stage_rect = Some(r))
             .child(body)
+            .children(crate::split_view::stage_highlight(s, t))
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
             .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
+            // The record button and the ring dot (#1053), over the bottom center.
+            .children(crate::record::main_overlay(s, stage_w))
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
             .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
             // The environment's frame-time HUD (#1378), over the bottom-left corner.
-            .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s)).flatten())
+            .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s, stage_w)).flatten())
+            // The 3D view's case color and environment pickers (#1471), over the bottom-right corner.
+            .children(crate::look::overlay(s))
             // The dev overlays' readout (#190), over the opposite corner.
             .children(crate::overlays::readout(s)),
     );
@@ -699,12 +750,13 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
 }
 
 /// An Android device's log (the console's critical lines, then logcat), the last `last` lines or
-/// all of them, keyed `<prefix>-<line>`; with none, why.
+/// all of them, keyed `<prefix>-<line>`; with none, why. The Tools pane's tail: the Logs pane is
+/// [`crate::logs::pane`].
 pub fn android_log(lines: &[String], prefix: &str, last: Option<usize>, t: Theme) -> El {
     let mut log = col().key(prefix.to_owned()).w_full().gap(1.0);
     let from = last.map_or(0, |n| lines.len().saturating_sub(n));
     for (i, line) in lines.iter().enumerate().skip(from) {
-        log = log.child(text(line.clone()).key(format!("{prefix}-{i}")).font(type_::MONO_CAPTION).color(t.text).truncate());
+        log = log.child(text(line.clone()).key(format!("{prefix}-{i}")).font(crate::logs::FONT).color(t.text).truncate());
     }
     if lines.is_empty() {
         log = log.child(text(EMPTY_LOG).key(format!("{prefix}-empty")).font(type_::BODY).color(t.text_secondary).wrap());
@@ -714,7 +766,11 @@ pub fn android_log(lines: &[String], prefix: &str, last: Option<usize>, t: Theme
 
 /// Keys on the focused screen (or the 3D slot over it): the keystroke or shortcut goes to the
 /// device; what maps to nothing is left to the window.
-fn device_key(s: &mut State, k: &KeyEvent, _: &mut Tx) -> bool {
+pub(crate) fn device_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    // The panes' own keys (⌘⌥ and an arrow) before the device's arrows.
+    if crate::split_view::on_key(s, k, tx) {
+        return true;
+    }
     let action = crate::keys::map(k);
     let handled = action != crate::keys::KeyAction::Ignore;
     if handled {
@@ -948,7 +1004,7 @@ pub fn screen_radius(shape: Shape, width: f32) -> f32 {
 
 /// What the Android log says when there's none: logcat (info and up) streams in from the running
 /// device, and emu keeps the kernel console quiet.
-const EMPTY_LOG: &str = "No log yet. Logcat (info and up) streams here from the running device. \
+pub const EMPTY_LOG: &str = "No log yet. Logcat (info and up) streams here from the running device. \
                          The kernel console only has critical messages: for the full kernel log, \
                          start emu with -show-kernel or EMU_CONSOLE=full.";
 

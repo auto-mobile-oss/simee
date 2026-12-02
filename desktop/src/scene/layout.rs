@@ -59,6 +59,9 @@ pub enum Kind {
     Ribbed,
     /// Painted metal, worn through to bare steel in patches and scratches.
     Paint,
+    /// Knit fabric: a lit surface whose base color carries stitches drawn from its UVs (a
+    /// headset's light seal and band).
+    Weave,
 }
 
 impl Kind {
@@ -79,6 +82,7 @@ impl Kind {
             Kind::Grille => 12.0,
             Kind::Ribbed => 13.0,
             Kind::Paint => 14.0,
+            Kind::Weave => 15.0,
         }
     }
 }
@@ -119,6 +123,8 @@ const CAMERA: Material = Material { kind: Kind::Lens, ..lit([0.002, 0.003, 0.008
 const CUTOUT: Material = lit([0.001, 0.001, 0.0015], 0.0, 0.35, 0.012);
 /// The gap round a key: unlit.
 const RECESS: Material = lit([0.004, 0.004, 0.005], 0.0, 0.9, 0.02);
+/// A lens's machined ring: dark polished metal that catches a thin highlight.
+const LENS_RING: Material = lit([0.055, 0.055, 0.06], 1.0, 0.16, 0.04);
 /// A flash's diffuser.
 const FLASH: Material = lit([0.80, 0.74, 0.56], 0.0, 0.45, 0.04);
 /// Elastomer: a band, a head strap.
@@ -163,6 +169,12 @@ const GAUGE: Material = Material { kind: Kind::Gauge, ..lit([0.003, 0.004, 0.006
 const WINDOW: Material = Material { kind: Kind::Sky, ..lit([0.4, 0.5, 0.6], 0.0, 1.0, 0.0) };
 /// A small dark-metal part: a vent's louver, a stitch line.
 const DETAIL: Material = lit([0.10, 0.10, 0.11], 1.0, 0.45, 0.04);
+/// A light seal's gray fabric cushion, its stitches drawn by the shader.
+const SEAL: Material = Material { kind: Kind::Weave, ..lit([0.20, 0.20, 0.205], 0.0, 0.92, 0.025) };
+/// A knit head band, darker than the seal.
+const KNIT: Material = Material { kind: Kind::Weave, ..lit([0.055, 0.056, 0.060], 0.0, 0.9, 0.03) };
+/// An audio strap: white soft-touch.
+const AUDIO_STRAP: Material = lit([0.66, 0.66, 0.65], 0.0, 0.48, 0.04);
 
 /// A surface of `color`: how metallic, rough and reflective each kind is.
 pub fn surface(surface: Surface, color: [f32; 3]) -> Material {
@@ -176,7 +188,8 @@ pub fn surface(surface: Surface, color: [f32; 3]) -> Material {
         Surface::Plastic => (0.0, 0.45, 0.04),
         Surface::Fabric => (0.0, 0.95, 0.02),
     };
-    lit(color, metallic, roughness, reflectance)
+    let kind = if surface == Surface::Fabric { Kind::Weave } else { Kind::Lit };
+    Material { kind, ..lit(color, metallic, roughness, reflectance) }
 }
 
 /// The material for a part with `role` of a body finished as `finish`, when `live` is the screen
@@ -186,6 +199,9 @@ pub fn material(role: Role, live: Display, finish: &Finish) -> Material {
         // The band and everything cut from it.
         Role::Shell | Role::Button | Role::Crown | Role::Bump => surface(finish.frame, finish.frame_color),
         Role::Back => surface(finish.back, finish.back_color),
+        Role::Polish => surface(Surface::Polished, finish.frame_color),
+        Role::Satin => surface(Surface::Aluminum, finish.frame_color),
+        Role::LensRing => LENS_RING,
         Role::Glass | Role::Lens => BLACK_GLASS,
         Role::Screen(d) if d == live => LIVE_GLASS,
         Role::Screen(_) => BLACK_GLASS,
@@ -213,6 +229,9 @@ pub fn material(role: Role, live: Display, finish: &Finish) -> Material {
         Role::Neon => NEON,
         Role::Ribbed => RIBBED,
         Role::Paint => PAINT,
+        Role::Seal => SEAL,
+        Role::Knit => KNIT,
+        Role::AudioStrap => AUDIO_STRAP,
     }
 }
 
@@ -313,6 +332,9 @@ mod tests {
             Role::Neon,
             Role::Ribbed,
             Role::Paint,
+            Role::Seal,
+            Role::Knit,
+            Role::AudioStrap,
         ] {
             assert!(!material(role, Display::Main, &F).live(), "{role:?}");
         }
@@ -350,6 +372,7 @@ mod tests {
             Kind::Grille,
             Kind::Ribbed,
             Kind::Paint,
+            Kind::Weave,
         ] {
             assert!(src.contains(&format!("dr.base.a - {:.1}) < 0.5", kind.code())), "{kind:?} is shaded");
         }
@@ -395,8 +418,18 @@ mod tests {
         let back = material(Role::Back, Display::Main, &pro.finish);
         assert_eq!((back.metallic, back.base), (0.0, pro.finish.back_color));
         assert!(back.roughness > 0.4, "matte glass");
-        let pixel = body::get("pixel_9").expect("row");
+        let pixel = body::get("pixel_8").expect("row");
         assert!(material(Role::Back, Display::Main, &pixel.finish).roughness < 0.1, "glossy glass");
+        // A Pixel's visor (#1469): a polished rim and a satin top of the band's color, whatever
+        // the band's own finish, and its lenses in dark polished rings.
+        for id in ["pixel_9", "pixel_9_pro"] {
+            let f = body::get(id).expect("row").finish;
+            let (rim, top) = (material(Role::Polish, Display::Main, &f), material(Role::Satin, Display::Main, &f));
+            assert_eq!((rim.base, top.base, rim.metallic, top.metallic), (f.frame_color, f.frame_color, 1.0, 1.0), "{id}");
+            assert!(rim.roughness < top.roughness, "{id}: the rim is brighter than the top");
+        }
+        let ring = material(Role::LensRing, Display::Main, &F);
+        assert!(ring.metallic == 1.0 && ring.base.iter().all(|c| *c < 0.1) && ring.roughness < 0.3);
         assert!(surface(Surface::Polished, [0.5; 3]).roughness < surface(Surface::Titanium, [0.5; 3]).roughness);
         assert!(surface(Surface::Titanium, [0.5; 3]).roughness < surface(Surface::Aluminum, [0.5; 3]).roughness);
         for s in [Surface::Glass, Surface::MatteGlass, Surface::Ceramic, Surface::Plastic, Surface::Fabric] {
@@ -430,6 +463,11 @@ mod tests {
         assert_eq!(FLOOR.kind.code(), 2.0);
         assert_eq!((Kind::Lit.code(), Kind::Live.code(), Kind::Lens.code()), (0.0, 1.0, 3.0));
         assert_eq!((Kind::Glow.code(), Kind::Gauge.code(), Kind::Sky.code(), Kind::Brushed.code()), (4.0, 5.0, 6.0, 7.0));
+        assert_eq!(Kind::Weave.code(), 15.0);
+        // A headset's fabric parts are knit; its audio straps are white and not metal.
+        let m = |role| material(role, Display::Main, &F);
+        assert_eq!([m(Role::Seal).kind, m(Role::Knit).kind, surface(Surface::Fabric, [0.1; 3]).kind], [Kind::Weave; 3]);
+        assert!(m(Role::AudioStrap).base[0] > 0.5 && m(Role::AudioStrap).metallic == 0.0);
         assert_eq!(material(Role::Camera, Display::Main, &F).kind, Kind::Lens);
     }
 }

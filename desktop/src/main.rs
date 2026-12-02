@@ -16,7 +16,7 @@
 //! Switching away from an Android device pauses its stream and keeps its screen (and last frame)
 //! for a while; switching back shows that frame at once and resumes the stream.
 //!
-//! `cargo run` opens the window (`SIMEE_DEVICE=<udid|name|booted>` preselects a device);
+//! `cargo run` opens the window (`SIMEE_DEVICE=<udid|name|serial|booted>` preselects a device);
 //! `cargo run -- --snap shot.png --scene demo` renders headless (scenes: demo, android, foldable,
 //! folded, tablet, ipad, watch, tv, apple-watch, apple-tv, auto, carplay, vision-pro, android-xr,
 //! glasses, iphone-pro, pixel-pro, watch-ultra, turned, turned-tablet, empty,
@@ -30,7 +30,7 @@
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
-//! overlays-android); a release
+//! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -61,7 +61,10 @@ mod ios;
 mod jobs;
 mod keys;
 mod layouts;
+mod link_control;
 mod list;
+mod logs;
+mod look;
 mod mark;
 mod mocks;
 mod new_device;
@@ -70,6 +73,8 @@ mod palette;
 mod panes;
 mod placement;
 mod popout;
+mod record;
+mod recordings;
 mod registry;
 mod requests;
 mod resources;
@@ -80,6 +85,8 @@ mod settings;
 mod shot_preview;
 mod sidebar;
 mod signals;
+mod split;
+mod split_view;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
@@ -91,7 +98,7 @@ mod work;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::{AppSpec, NativeSurface, Pixels, Tx, Waker};
 use sim_core::device::{DeviceInfo, DeviceState};
@@ -135,8 +142,13 @@ pub enum Action {
     /// iPhones on iOS 26 or earlier: the CarPlay display on (the API's `carplay`, then the view
     /// shows it in the iPhone's place) or off (the iPhone's screen again).
     ToggleCarPlay,
+    /// The Link control of Android XR glasses and their phone (#1451): open its picker, link,
+    /// unlink, through the API ([`link_control`]).
+    Link(link_control::Op),
     /// ⌘3: the 3D device view on or off ([`scene`]).
     ToggleView3d,
+    /// The record button, the ring dot and the ring setting ([`record`], #1053).
+    Record(record::Op),
     /// A change of the 3D view: face on, a saved view, flip, spin ([`scene::Command`]).
     View3d(scene::Command),
     Debug(debug::DebugAction),
@@ -152,6 +164,9 @@ pub enum Action {
     Overlay(overlays::Command),
     /// A Tooling pane change the confirmation sheet said yes to ([`tooling_pane`], #868).
     Tooling(tooling_pane::Op),
+    /// A recording opened in the Recordings pane (a double-click or Open, [`recordings`], #1065).
+    /// The player (#1031) handles it; until then opening only selects the row.
+    OpenRecording(String),
 }
 
 /// Device input, in device pixels.
@@ -186,6 +201,8 @@ pub struct State {
     pub screen: Option<android::Screen>,
     /// Android screens switched away from, oldest first: streams paused, last frames kept.
     paused: Vec<Paused>,
+    /// Paused screens of devices being stopped from here: handed back if the stop is refused.
+    stopped_paused: Vec<Paused>,
     /// The selected device's screen outline (round Wear OS watches).
     pub shape: Shape,
     /// A pressed hardware button and when to release it.
@@ -196,6 +213,8 @@ pub struct State {
     /// What boots a device: the live window's backends, or a test's stand-in; `None` in headless
     /// scenes, which boot nothing.
     pub booter: Option<jobs::Booter>,
+    /// The Link control's links, refusals and picker ([`link_control`], #1451).
+    pub links: link_control::Links,
     /// The API calls the toolbar's device jobs make (an iPhone Duo's `fold`, `carplay`): the
     /// method table in a live window, a test's stand-in.
     pub api: admission::Call,
@@ -233,6 +252,8 @@ pub struct State {
     android_backend: Option<sim_android::Android>,
     /// The framerate HUD over the stage (#667), and a headless scene's fixed rollup for it.
     pub hud: hud::Hud,
+    /// The record button and the ring indicator ([`record`], #1053).
+    pub rec: record::Rec,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -248,6 +269,9 @@ pub struct State {
     pending_device: Option<String>,
     /// The next scan should (re)connect the selected device.
     connect_pending: bool,
+    /// The device a Tools/pane status line (a failed read, a command's error) is about, and its
+    /// words: dropped once that device stops or another is selected (#1504).
+    status_device: Option<(String, String)>,
     /// Status lines from background work.
     outbox: work::Outbox,
     waker: Option<Waker>,
@@ -281,6 +305,8 @@ pub struct State {
     pub scene_follow: scene::follow::Follow,
     /// The environment the 3D view lights the device with (#1378).
     pub envfx: scene::environment::Live,
+    /// The 3D view's case color and environment pickers (#1471).
+    pub look: look::Look,
     /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
     /// ([`scene::Hinge`], #154).
     pub hinge: scene::Hinge,
@@ -304,6 +330,9 @@ pub struct State {
     pub panes: panes::Panes,
     /// Resource mode's samples and its line to the API ([`resources`]).
     pub resources: resources::Resources,
+    /// The shutdowns started here, shown at the click and kept over scans taken before they
+    /// landed (#1462).
+    pub stopping: sim_core::stopping::Stopping,
     /// The Tooling pane: the SDK's inventory, updates and cleanup plan ([`tooling_pane`]).
     pub tooling: tooling_pane::Tooling,
     /// Devices out in windows of their own ([`popout`]).
@@ -327,6 +356,8 @@ pub struct State {
     pub layout: layouts::Layout,
     /// What the prototype layouts keep.
     pub layouts: layouts::Ui,
+    /// The stage's panes ([`split_view`], #1457).
+    pub split: split_view::SplitView,
 }
 
 /// An Android screen switched away from, with what the window showed it with.
@@ -415,6 +446,8 @@ impl State {
     fn apply_scan(&mut self, scan: scan::Scan) -> bool {
         let before: Vec<(String, DeviceState)> = self.devices.iter().map(|d| (d.udid.clone(), d.state)).collect();
         self.devices = scan.devices;
+        // A scan taken before a shutdown started here landed still says Booted (#1462).
+        self.stopping.overlay_scan(&mut self.devices, Instant::now(), scan.began);
         self.scan_error = scan.error.is_some();
         let mut changed = self.devices.iter().map(|d| (d.udid.clone(), d.state)).ne(before);
         // A scan that listed devices is the truth about which exist: what the settings keep for
@@ -433,15 +466,24 @@ impl State {
             self.window_busy = None;
             // A query that matches nothing (a device outside the scope, say) selects nothing.
             if let Some(q) = self.selected.clone() {
-                self.selected = scope::resolve_selection(&self.devices, &q);
-                self.pending_device = self.selected.is_none().then_some(q).filter(|q| q != "booted");
+                self.selected = scope::resolve_selection(&self.devices, &scan.running, &q);
+                if self.selected.is_none() && q != "booted" {
+                    self.status = Some(scope::not_found(&scan.running, &q));
+                    self.pending_device = Some(q);
+                } else {
+                    self.pending_device = None;
+                }
             }
             changed = true;
         } else if self.selected.is_none()
             && let Some(q) = self.pending_device.clone()
-            && let Some(udid) = scope::resolve_selection(&self.devices, &q)
+            && let Some(udid) = scope::resolve_selection(&self.devices, &scan.running, &q)
         {
             self.pending_device = None;
+            // The "waiting for it" status ([`scope::not_found`]) is answered.
+            if self.status.as_deref().is_some_and(|m| m.starts_with("SIMEE_DEVICE: waiting")) {
+                self.status = None;
+            }
             self.selected = Some(udid);
             self.connect_pending = true;
             changed = true;
@@ -463,6 +505,9 @@ impl State {
         // A paused device that stopped (here or elsewhere) has nothing to come back to.
         let devices = &self.devices;
         self.paused.retain(|p| p.screen.alive() && devices.iter().any(|d| d.udid == p.screen.udid && d.state == DeviceState::Booted));
+        // A stop that never reported back (its job couldn't be sent) leaves nothing to restore to.
+        let stopping = &self.stopping;
+        self.stopped_paused.retain(|p| stopping.contains(&p.screen.udid));
         if changed || self.connect_pending {
             self.connect();
         }
@@ -602,6 +647,63 @@ impl State {
         }
     }
 
+    /// A shutdown of `udid` started here (#1462): from this frame on its row reads "Shutting
+    /// Down" (under "Not running"), and every view that follows the device's state (the stage, the
+    /// toolbar, split panes, pop-outs, linked devices, the record button) lets go of it now, not on
+    /// the next scan. The device on the stage lets go of its screen; the inspector panes stop
+    /// reading it.
+    pub fn stop_started(&mut self, udid: &str) {
+        let now = Instant::now();
+        let was = self.devices.iter().find(|d| d.udid == udid).map_or(DeviceState::Booted, |d| d.state);
+        self.stopping.start(udid, was, now);
+        self.stopping.overlay(&mut self.devices, now);
+        self.drop_stale_device_status();
+        if self.debug_target().is_some_and(|(u, _)| u == udid)
+            && let Some(screen) = self.release_screen()
+        {
+            // Off the UI thread, as a restart's is.
+            let _ = std::thread::Builder::new().name("simee-release-screen".into()).spawn(move || drop(screen));
+        }
+        // A paused screen of it has nothing to come back to once it's down; kept until then.
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.paused).into_iter().partition(|p| p.screen.udid == udid);
+        self.paused = kept;
+        self.stopped_paused.retain(|p| p.screen.udid != udid);
+        self.stopped_paused.extend(gone);
+    }
+
+    /// Clears the device-scoped status line ([`State::status_device`]) once its device is no longer
+    /// the selected, running one: stopped, stopping or another selected. Whether it changed.
+    pub fn drop_stale_device_status(&mut self) -> bool {
+        let Some((udid, msg)) = self.status_device.clone() else { return false };
+        let running =
+            self.selected.as_deref() == Some(&udid) && self.devices.iter().any(|d| d.udid == udid && d.state == DeviceState::Booted);
+        if running {
+            return false;
+        }
+        self.status_device = None;
+        if self.status.as_deref() == Some(&msg) {
+            self.status = None;
+            return true;
+        }
+        false
+    }
+
+    /// `udid`'s shutdown from here ended: stopped at once when it worked (before the rescan
+    /// says so); a failed one shows the device as it was (it still runs) until the next scan.
+    pub fn stop_finished(&mut self, udid: &str, worked: bool) {
+        let now = Instant::now();
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stopped_paused).into_iter().partition(|p| p.screen.udid == udid);
+        self.stopped_paused = rest;
+        if !worked {
+            // Refused: the device still runs, so its paused screen comes back.
+            self.paused.extend(mine);
+        }
+        if let Some(was) = self.stopping.finished(udid, worked, now) {
+            self.devices.iter_mut().filter(|d| d.udid == udid && d.state == DeviceState::ShuttingDown).for_each(|d| d.state = was);
+        }
+        self.stopping.overlay(&mut self.devices, now);
+    }
+
     /// Lets go of the device on the stage without stopping it (a restart stops and boots it
     /// itself): an iOS device's connection closes here; an Android screen is handed back, to be
     /// dropped off the UI thread. The next scan after the job connects it again.
@@ -629,6 +731,7 @@ fn init() -> State {
         live: None,
         screen: None,
         paused: Vec::new(),
+        stopped_paused: Vec::new(),
         shape: Shape::Rounded,
         held: None,
         jobs: jobs::Jobs::default(),
@@ -655,16 +758,19 @@ fn init() -> State {
         ctx: None,
         android_backend: None,
         hud: hud::Hud::default(),
+        rec: record::Rec::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scanner: None,
         android: None,
         android_for: None,
         resolve_pending: false,
+        status_device: None,
         pending_device: None,
         connect_pending: false,
         outbox: work::Outbox::default(),
         waker: None,
+        links: Default::default(),
         sized_for: None,
         drawn_turn: Rotation::Deg0,
         fitted_bleed: [0.0; 2],
@@ -679,11 +785,13 @@ fn init() -> State {
         scene_follow: scene::follow::Follow::default(),
         hinge: scene::Hinge::default(),
         envfx: scene::environment::Live::default(),
+        look: look::Look::default(),
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
         panes: panes::Panes::default(),
         resources: resources::Resources::default(),
+        stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
         popouts: popout::Popouts::default(),
         admission: admission::Gate::default(),
@@ -695,6 +803,17 @@ fn init() -> State {
         tool_ui: registry::Ui::default(),
         layout: layouts::Layout::default(),
         layouts: layouts::Ui::default(),
+        split: split_view::SplitView::default(),
+    }
+}
+
+impl logs::LogHost for State {
+    fn log_data(&self) -> &debug::Debug {
+        &self.debug
+    }
+
+    fn log_edit(&mut self) -> &mut logs::LogView {
+        &mut self.debug.log_view
     }
 }
 
@@ -752,6 +871,7 @@ fn init_with(store: settings::Store, layout: layouts::Layout) -> State {
     let mut s = init();
     s.layout = layout;
     panes::restore(&mut s, store);
+    split_view::restore(&mut s);
     s.prefs.current.tool_layout.tidy();
     s
 }
@@ -1103,6 +1223,45 @@ fn glasses_scene(s: &mut State) {
     say_if_no_body(s);
 }
 
+/// Glasses with a phone running: the Link control offers it.
+fn glasses_unlinked_scene(s: &mut State) {
+    glasses_scene(s);
+    s.devices.push(android_info("pixel_9_glasses_host", FormFactor::Phone, "android-37.0;google_apis", DeviceState::Booted));
+}
+
+/// Glasses while their `link` runs.
+fn glasses_linking_scene(s: &mut State) {
+    glasses_unlinked_scene(s);
+    s.links.busy.push("ai_glasses".into());
+}
+
+/// Glasses linked with their phone, both on the link's Bluetooth, waiting for the Glasses app.
+fn glasses_linked_scene(s: &mut State) {
+    glasses_unlinked_scene(s);
+    s.links.known.insert(
+        "ai_glasses".into(),
+        link_control::Known {
+            id: "lnk-0000abcd".into(),
+            peer: "pixel_9_glasses_host".into(),
+            peer_name: "pixel_9_glasses_host".into(),
+            state: "active".into(),
+            reason: "both run".into(),
+            needs: Some(sim_core::link::glasses_pairing_steps("ai_glasses")),
+        },
+    );
+}
+
+/// Glasses with no phone running: the control stays, dimmed, and says why.
+fn glasses_unavailable_scene(s: &mut State) {
+    glasses_scene(s);
+}
+
+/// An Android phone while glasses run: Link glasses.
+fn phone_link_glasses_scene(s: &mut State) {
+    select_running(s, "pixel_9", (360, 800), Shape::Rounded);
+    s.devices.push(android_info("ai_glasses", FormFactor::Vision, "android-36;ai-glasses", DeviceState::Booted));
+}
+
 /// An iPhone 17 Pro: the camera plateau across its back (the 3D view's back and side views).
 fn iphone_pro_scene(s: &mut State) {
     let pro = info("P1", "iPhone 17 Pro", "iPhone-17-Pro", "iOS-26-5", DeviceState::Booted);
@@ -1113,6 +1272,72 @@ fn iphone_pro_scene(s: &mut State) {
 fn pixel_pro_scene(s: &mut State) {
     let pro = android_info("pixel_9_pro", FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
     select_added(s, pro, (320, 714), Shape::Rounded);
+}
+
+/// The 3D view from behind and to the left (the right rail, as seen from the front), a little above: a body's back, its camera and the
+/// rail its keys are on in one view (#1469).
+fn back_angle(s: &mut State) {
+    view_3d(s, scene::Preset::Back);
+    let camera = scene::Camera { yaw: 152f32.to_radians(), pitch: 10f32.to_radians(), ..scene::Camera::default() };
+    s.view3d.view.camera = scene::Motion::still(camera);
+}
+
+/// [`android_scene`]'s Pixel 9 from behind: its visor, matte back and keys.
+fn android_back_scene(s: &mut State) {
+    android_scene(s);
+    back_angle(s);
+}
+
+/// An Android phone no row knows (no hardware definition) from behind: its generic body wears a
+/// Pixel 9's visor and finish.
+fn android_generic_back_scene(s: &mut State) {
+    let phone = android_info("generic_phone", FormFactor::Phone, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, phone, (360, 800), Shape::Rounded);
+    back_angle(s);
+}
+
+/// [`pixel_pro_scene`]'s Pixel 9 Pro from behind: three lenses and a polished band.
+fn pixel_pro_back_scene(s: &mut State) {
+    pixel_pro_scene(s);
+    back_angle(s);
+}
+
+/// The Pixel Fold unfolded, from behind: the cover screen on one half, the visor on the other.
+fn foldable_back_scene(s: &mut State) {
+    foldable_scene(s);
+    back_angle(s);
+}
+
+/// A Pixel 9 Pro Fold (an AVD made for the `pixel_9_pro_fold` hardware definition) unfolded, at a
+/// quarter size of its 2076x2152 inner screen.
+fn pro_fold_scene(s: &mut State) {
+    let fold = android_info("pixel_9_pro_fold", FormFactor::Foldable, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, fold, (519, 538), Shape::Rectangle);
+}
+
+/// [`pro_fold_scene`] folded: its 1080x2424 outer screen, at a quarter.
+fn pro_fold_folded_scene(s: &mut State) {
+    let fold = android_info("pixel_9_pro_fold", FormFactor::Foldable, "android-36;google_apis", DeviceState::Booted);
+    select_added(s, fold, (270, 606), Shape::Rounded);
+}
+
+/// [`pro_fold_folded_scene`] from behind: the camera block.
+fn pro_fold_back_scene(s: &mut State) {
+    pro_fold_folded_scene(s);
+    back_angle(s);
+}
+
+/// [`pro_fold_scene`] half folded, from the three-quarter view.
+fn pro_fold_half_scene(s: &mut State) {
+    pro_fold_scene(s);
+    view_3d(s, scene::Preset::ThreeQuarter);
+    scene::rest_hinge(s, 100.0);
+}
+
+/// [`tablet_scene`]'s Pixel Tablet from behind: the camera and the dock's pins.
+fn tablet_back_scene(s: &mut State) {
+    tablet_scene(s);
+    back_angle(s);
 }
 
 /// An Apple Watch Ultra 3: the flat crystal, the crown guard and the Action button.
@@ -1286,6 +1511,7 @@ fn setup(s: &mut State, waker: Waker) {
     }
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
+        s.rec.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.new_device.connect(w.clone());
@@ -1329,6 +1555,7 @@ fn on_visibility(s: &mut State, visible: bool, tx: &mut Tx) {
     if let Some(live) = &s.live {
         live.set_visible(visible);
     }
+    split_view::set_visible(s, visible);
 }
 
 /// The window gained or lost the keyboard focus; gaining it lets the next poll ask a foldable for
@@ -1422,6 +1649,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut changed = admission::poll(s);
     changed |= new_device::poll(s);
     changed |= device_menu::poll(s, tx);
+    changed |= link_control::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1444,6 +1672,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             toggle_carplay(s);
             continue;
         }
+        if let Action::Link(op) = action {
+            link_control::perform(s, op);
+            continue;
+        }
         if let Action::View3d(c) = action {
             s.view3d.view.back = scene::shows_back(s);
             s.view3d.view.command(c, t);
@@ -1461,6 +1693,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             overlays::apply(s, c);
             continue;
         }
+        if let Action::Record(op) = action {
+            record::apply_main(s, op);
+            continue;
+        }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Showing(pane)) = action
@@ -1468,13 +1704,20 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.debug.pane = pane;
             continue;
         }
+        // Another device was chosen: the "waiting for it" status is answered.
+        if matches!(action, Action::Select(_)) && s.status.as_deref().is_some_and(|m| m.starts_with("SIMEE_DEVICE: waiting")) {
+            s.status = None;
+        }
         if popout::perform(s, &action, tx) {
             continue;
         }
         if s.offline {
             // Headless scenes and tests: a selection, and boots when they gave a booter.
             match action {
-                Action::Select(udid) => s.selected = Some(udid),
+                Action::Select(udid) => {
+                    split_view::before_select(s, &udid);
+                    s.selected = Some(udid);
+                }
                 Action::Boot(udid) if s.booter.is_some() => boot_device(s, &udid),
                 Action::BootNow(udids) if s.booter.is_some() => boot(s, &udids),
                 _ => {}
@@ -1496,8 +1739,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     s.debug.logs.clear();
                     stylus_off(s);
                 }
+                // The focused pane shows it; the device it showed keeps its connection when
+                // another pane still shows it ([`split_view`]).
+                split_view::before_select(s, &udid);
                 s.selected = Some(udid);
                 s.pending_device = None;
+
                 if let Some(sc) = &s.scanner {
                     sc.follow(s.selected.as_deref());
                 }
@@ -1512,10 +1759,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     let udid = live.udid.clone();
                     drop(live);
                     let device = udid.clone();
-                    s.run_job(&udid, "Shutting down…", move || {
+                    if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
                         let params = serde_json::json!({"device": device, "platform": "ios"});
                         sim_api::call_method(&mut sim_api::Session::default(), "shutdown", &params).map(drop)
-                    });
+                    }) {
+                        s.stop_started(&udid);
+                    }
                 }
                 // A device with a job running (its boot still waiting for the guest) keeps its
                 // screen: the shutdown is refused, so the screen isn't dropped for nothing.
@@ -1528,21 +1777,27 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     // Through `Android::shutdown`, so a running Android Auto head unit
                     // (`car_start`) stops too.
                     let udid = sc.udid.clone();
-                    s.run_job(&udid, "Shutting down…", move || {
+                    if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
                         let device = backend.device(&sc.udid)?;
                         backend.shutdown(&device)
-                    });
+                    }) {
+                        s.stop_started(&udid);
+                    }
                 }
                 s.sized_for = None;
             }
             Action::ShutdownRow(udid, platform, name) => resources::shut_down(s, &udid, &platform, &name),
             Action::RestartWithSimee(udid) => {
                 if let Some(backend) = s.android_backend.clone() {
-                    s.run_job(&udid.clone(), jobs::BOOTING, move || {
+                    let id = udid.clone();
+                    if s.run_job(&udid.clone(), jobs::BOOTING, move || {
                         let device = backend.device(&udid)?;
                         backend.shutdown(&device)?;
                         backend.device(&udid)?.boot(&backend, Duration::from_secs(300), true)
-                    });
+                    }) {
+                        // Booting again: the scan's state is the one shown, not a stop's.
+                        s.stopping.forget(&id);
+                    }
                 }
             }
             Action::Button(b) => press_button(s, b, t, tx),
@@ -1575,8 +1830,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             }
             Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
             Action::ToggleStylus => toggle_stylus(s),
-            Action::ToggleView3d | Action::ToggleCarPlay | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
+            Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
+            Action::OpenRecording(id) => s.debug.recordings.select(&id),
+            // The recordings are the host's: no device is needed to change them.
+            Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
             Action::Debug(a) => {
                 if let Some((udid, android)) = s.debug_target() {
                     s.debug.aim(&udid, android);
@@ -1587,10 +1845,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     // Loaded once a device is on the stage.
                     if let debug::DebugAction::Showing(pane) = a {
                         s.debug.set_pane(pane);
+                        s.debug.load_host();
+                    } else if matches!(a, debug::DebugAction::Reload) {
+                        s.debug.load_host();
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
@@ -1618,9 +1879,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         }
     }
     let (debug_changed, debug_status) = s.debug.drain();
-    if let Some(msg) = debug_status {
-        s.status = Some(msg);
+    if let Some(note) = debug_status {
+        s.status_device = note.device.map(|u| (u, note.msg.clone()));
+        s.status = Some(note.msg);
     }
+    changed |= s.drop_stale_device_status();
     changed |= debug_changed;
     // The sidebar's pane on screen loads its data; none does while the sidebar is closed (#662).
     let loading = sidebar::loading(s);
@@ -1642,6 +1905,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             tx.wake_after(Duration::from_secs_f64(secs.max(0.05)));
         }
     }
+    // The Recordings pane lists again while a recording is being written or transcoded.
+    if s.visible
+        && let Some(secs) = s.debug.due_host(t)
+    {
+        tx.wake_after(Duration::from_secs_f64(secs.max(0.05)));
+    }
     // The Tools pane's section a pin, the palette or a Customize press asked for: scrolled into
     // view once the pane is the one shown.
     if sidebar::on_screen(s) == Some(sidebar::PaneId::Tools)
@@ -1658,6 +1927,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     for done in s.jobs.finished() {
         if let Err(e) = &done.result {
             s.status = Some(format!("{}: {e}", s.device_name(&done.udid)));
+        }
+        // Down the moment its stop is, not on the scan after (#1462).
+        if jobs::stops(done.label) {
+            s.stop_finished(&done.udid, done.result.is_ok());
         }
         // What a menu's pick says when it worked; a deleted device leaves the list.
         device_menu::finished(s, &done);
@@ -1683,7 +1956,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let bleed = scene::fit_bleed(s);
     let paired = scene::paired(s);
     let refit_3d = s.sized_for.is_some() && s.fitted_bleed != bleed;
+    // A split stage keeps the window the user has: no one device's screen fits it.
     if let Some(size) = live_size
+        && !s.split.tree.is_split()
         && (s.sized_for != Some(size) || refit_3d)
     {
         let first = s.sized_for != Some(size);
@@ -1755,16 +2030,20 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
     changed |= scene::poll_hinge(s, t, tx);
     changed |= scene::environment::poll(s, t, tx);
+    changed |= look::poll(s, t);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
     changed |= s.previews.step(t);
     if let Some(secs) = s.previews.wake_in(t) {
         tx.wake_after(Duration::from_secs_f64(secs));
     }
     changed |= resources::poll(s, t, tx);
+    changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
     changed |= hud::poll_main(s, t, tx);
+    changed |= record::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
+    changed |= split_view::poll(s, t, tx);
     changed
 }
 
@@ -1802,7 +2081,10 @@ fn boot(s: &mut State, udids: &[String]) {
     for udid in udids {
         let Some(info) = s.devices.iter().find(|d| &d.udid == udid).cloned() else { continue };
         let Some(work) = booter(&info) else { continue };
-        s.run_job(udid, jobs::BOOTING, work);
+        if s.run_job(udid, jobs::BOOTING, work) {
+            // Booting again: the scan's state is the one shown, not a stop's.
+            s.stopping.forget(udid);
+        }
     }
 }
 
@@ -1864,6 +2146,7 @@ fn toggle_carplay(s: &mut State) {
 /// ⌘⌥R resource mode ([`resources`]).
 fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if new_device::on_key(s, k, tx)
+        || split_view::on_key(s, k, tx)
         || panes::on_key(s, k, tx)
         || sidebar::on_key(s, k, tx)
         || popout::on_key(s, k, tx)
@@ -1872,7 +2155,9 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
     {
         return true;
     }
-    let action = if k.key == rune::Key::Command('3') && !k.mods.shift {
+    let action = if record::is_key(k) {
+        Action::Record(record::Op::Toggle)
+    } else if k.key == rune::Key::Command('3') && !k.mods.shift {
         Action::ToggleView3d
     } else if keys::map(k) == KeyAction::Screenshot {
         Action::Screenshot
@@ -2216,8 +2501,24 @@ static SCENES: &[Scene] = &[
     ("vision-pro", vision_pro_scene),
     ("android-xr", android_xr_scene),
     ("glasses", glasses_scene),
+    // The Link control of glasses and their phone (#1451).
+    ("glasses-unlinked", glasses_unlinked_scene),
+    ("glasses-linking", glasses_linking_scene),
+    ("glasses-linked", glasses_linked_scene),
+    ("glasses-unavailable", glasses_unavailable_scene),
+    ("phone-link-glasses", phone_link_glasses_scene),
     ("iphone-pro", iphone_pro_scene),
     ("pixel-pro", pixel_pro_scene),
+    // Each Pixel from behind (#1469).
+    ("android-back", android_back_scene),
+    ("android-generic-back", android_generic_back_scene),
+    ("pixel-pro-back", pixel_pro_back_scene),
+    ("foldable-back", foldable_back_scene),
+    ("tablet-back", tablet_back_scene),
+    ("pro-fold", pro_fold_scene),
+    ("pro-fold-folded", pro_fold_folded_scene),
+    ("pro-fold-back", pro_fold_back_scene),
+    ("pro-fold-half", pro_fold_half_scene),
     ("watch-ultra", watch_ultra_scene),
     ("turned", turned_scene),
     ("turned-tablet", turned_tablet_scene),
@@ -2233,7 +2534,12 @@ static SCENES: &[Scene] = &[
     ("environment-coated", scene::environment::coated_scene),
     ("environment-rain", scene::environment::rain_scene),
     ("environment-low", scene::environment::low_scene),
+    ("environment-medium", scene::environment::medium_scene),
     ("environment-moving", scene::environment::moving_scene),
+    // Direct sunlight (#1379): noon with the glint on the glass, golden hour and full cloud.
+    ("sunlight-noon", scene::environment::sunlight_noon_scene),
+    ("sunlight-golden", scene::environment::sunlight_golden_scene),
+    ("sunlight-overcast", scene::environment::sunlight_overcast_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),
@@ -2289,6 +2595,11 @@ static SCENES: &[Scene] = &[
     ("camera-blocked", camera_tool::blocked_scene),
     ("tooling-running", tooling_pane::running_scene),
     ("tooling-confirm", tooling_pane::confirm_scene),
+    ("recordings-delete", recordings::delete_scene),
+    ("recordings-rename", recordings::rename_scene),
+    ("pane-recordings-empty", recordings::empty_scene),
+    ("recordings-export", recordings::export_scene),
+    ("recordings-attach", recordings::attach_scene),
     ("sidebar-narrow", sidebar::narrow_scene),
     ("sidebar-narrow-menu", sidebar::narrow_menu_scene),
     ("sidebar-wide", sidebar::wide_scene),
@@ -2310,7 +2621,20 @@ fn main() {
     // Live Rust editing runs the spec as it is: no saved window frame.
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
-        scenes: Box::leak([SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..]].concat().into_boxed_slice()),
+        scenes: Box::leak(
+            [
+                SCENES,
+                record::SCENES,
+                &sidebar::SCENES[..],
+                &layouts::SCENES[..],
+                &placement::SCENES[..],
+                &split_view::SCENES[..],
+                &look::SCENES[..],
+                &logs::SCENES[..],
+            ]
+            .concat()
+            .into_boxed_slice(),
+        ),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -2432,6 +2756,30 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn the_link_control_shows_on_glasses_and_their_phone_in_each_state() {
+        // The control's label and tooltip (a dimmed one's tooltip is its reason).
+        let label = |scene: fn(&mut State)| {
+            let rt = runtime(scene);
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(link_control::KEY))
+                .map(|e| (e.label.unwrap_or_default(), e.help.unwrap_or_default()))
+        };
+        let (l, _) = label(glasses_unlinked_scene).expect("unlinked");
+        assert!(l.starts_with("Link phone (pixel_9_glasses_host)"), "{l}");
+        let (l, help) = label(glasses_linking_scene).expect("linking");
+        assert!(l.starts_with("Linking phone") && help == "Linking…", "{l} / {help}");
+        let (l, _) = label(glasses_linked_scene).expect("linked");
+        assert!(l.starts_with("Unlink phone pixel_9_glasses_host (active: both run); on the phone, open the Glasses app"), "{l}");
+        let (l, help) = label(glasses_unavailable_scene).expect("unavailable: shown, not hidden");
+        assert_eq!(l, "Link phone");
+        assert!(help.starts_with("No Android phone is running"), "{help}");
+        let (l, _) = label(phone_link_glasses_scene).expect("a phone while glasses run");
+        assert!(l.starts_with("Link glasses (ai_glasses)"), "{l}");
+        assert!(label(android_scene).is_none(), "a phone with no glasses running has no Link control");
     }
 
     #[test]
@@ -2661,6 +3009,57 @@ mod tests {
         assert!(rt.state.envfx.resolved().is_some());
         assert!(rt.find("overlay-grid-x0").is_some(), "the grid is over the screen");
         assert!(overlays::takes_pointer(&rt.state), "the ruler still takes the pointer");
+    }
+
+    /// Every touch form factor, tilted, zoomed and panned: a point drawn on the screen (projected
+    /// forward, then pressed) is the device pixel it was projected from, a swipe goes through its
+    /// middle, and a press beside the screen sends nothing (#1220).
+    #[test]
+    fn a_projected_point_round_trips_to_its_device_pixel_on_every_form_factor() {
+        type Scene = fn(&mut State);
+        let kinds: [(&str, Scene); 9] = [
+            ("phone", iphone_3d),
+            ("tablet", |s| select_running(s, "pixel_tablet", (1280, 800), Shape::Rounded)),
+            ("ipad", |s| select_running(s, "D4", (834, 1210), Shape::Rounded)),
+            ("round watch", |s| select_running(s, "wear_round", (454, 454), Shape::Round)),
+            ("apple watch", |s| select_running(s, "E5", (416, 496), Shape::Rounded)),
+            ("tv", |s| select_running(s, "google_tv", (960, 540), Shape::Rectangle)),
+            ("apple tv", |s| select_running(s, "F6", (960, 540), Shape::Rectangle)),
+            ("foldable (unfolded)", |s| select_running(s, "pixel_fold", (552, 460), Shape::Rectangle)),
+            ("carplay", carplay_scene),
+        ];
+        for (what, scene_fn) in kinds {
+            for (zoom, pan) in [(0.0, [0.0, 0.0]), (0.6, [0.05, -0.04])] {
+                let mut st = init();
+                scene_fn(&mut st);
+                view_3d(&mut st, 28.0, 14.0, 0);
+                let mut camera = st.view3d.view.camera_now();
+                (camera.zoom, camera.pan) = (zoom, pan);
+                st.view3d.view.camera = scene::Motion::still(camera);
+                let mut rt = Runtime::new(st, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+                rt.frame(0.0);
+                rt.frame(1.0 / 60.0);
+                let (w, h) = rt.state.screen_size();
+                let (size, label) = ((w as f32, h as f32), format!("{what} zoom {zoom}"));
+                // The middle is inside any screen, round ones included; a swipe through it goes
+                // as continuous phases in order.
+                let (a, _) = drawn_at(&rt, scene::Target::Device, [0.4, 0.5]).unwrap_or_else(|| panic!("{label}: drawn"));
+                let (b, _) = drawn_at(&rt, scene::Target::Device, [0.5, 0.5]).expect("drawn");
+                let (c, _) = drawn_at(&rt, scene::Target::Device, [0.6, 0.5]).expect("drawn");
+                let sent = gesture(&mut rt, a, &[b], c);
+                within(sent.first().and_then(|i| at(i, Phase::Down)), (0.4 * size.0, 0.5 * size.1), &format!("{label} down"));
+                within(sent.iter().find_map(|i| at(i, Phase::Move)), (0.5 * size.0, 0.5 * size.1), &format!("{label} move"));
+                within(sent.last().and_then(|i| at(i, Phase::Up)), (0.6 * size.0, 0.5 * size.1), &format!("{label} up"));
+                assert!(
+                    matches!(sent.first(), Some(Input::Down(..))) && sent.iter().filter(|i| matches!(i, Input::Up(..))).count() == 1,
+                    "{label}: {sent:?}"
+                );
+                // Beside the body: the camera's, nothing for the device.
+                let ([sx, sy, ..], _) = rt.presented("scene-3d").expect("slot");
+                let sent = gesture(&mut rt, [sx + 3.0, sy + 3.0], &[], [sx + 3.0, sy + 3.0]);
+                assert!(sent.is_empty(), "{label}: a press off the screen sent {sent:?}");
+            }
+        }
     }
 
     /// The same point is the same pixel from any side the screen can be seen from, spun a
@@ -2962,6 +3361,57 @@ mod tests {
         }
         assert_eq!(shown.presented("scene-3d").map(|p| p.0), media.presented("scene-3d").map(|p| p.0), "same slot");
         assert_eq!(shown.find("device-screen").is_some(), media.find("device-screen").is_some());
+    }
+
+    /// #1440: the environment's frame-time HUD and a foldable's hinge controls share the stage's
+    /// bottom-left corner: the HUD sits above the controls, and at the corner's own inset where
+    /// there are none.
+    #[test]
+    fn the_environment_hud_clears_the_hinge_controls() {
+        fn lit(scene: fn(&mut State)) -> impl Fn(&mut State) {
+            move |s| {
+                scene(s);
+                s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+                s.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
+            }
+        }
+        let mut s = init();
+        lit(fold_3d)(&mut s);
+        // `polled_runtime` takes a plain fn: build the runtime from the prepared state.
+        let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let (hud, hinge) = (hinge_el(&rt, scene::environment::HUD_KEY).target, hinge_el(&rt, "hinge-controls").target);
+        assert!(hud[1] + hud[3] <= hinge[1], "the HUD {hud:?} is above the hinge controls {hinge:?}");
+        assert_eq!(hud[0], hinge[0], "and in the same column");
+        let mut s = init();
+        lit(iphone_3d)(&mut s);
+        let rt = {
+            let mut rt = Runtime::new(s, view::view, (1340.0, 870.0), Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt
+        };
+        assert!(rt.find("hinge-controls").is_none() && rt.find(scene::environment::HUD_KEY).is_some());
+    }
+
+    /// #1485: the record button sits above a foldable's hinge controls in 3D, and at its own inset
+    /// where there are none.
+    #[test]
+    fn the_record_button_clears_the_hinge_controls() {
+        let bottom = |rt: &Runtime<State>, key: &str| {
+            let e = hinge_el(rt, key).target;
+            e[1] + e[3]
+        };
+        let mut rt = polled_runtime(fold_3d);
+        rt.frame(1.0 / 60.0);
+        let (bar, hinge) = (hinge_el(&rt, record::BAR_KEY).target, hinge_el(&rt, "hinge-controls").target);
+        assert!(bar[1] + bar[3] <= hinge[1], "the record bar {bar:?} is above the hinge controls {hinge:?}");
+        let mut rt = polled_runtime(iphone_3d);
+        rt.frame(1.0 / 60.0);
+        let stage = hinge_el(&rt, "stage-area").target;
+        assert!(rt.find("hinge-controls").is_none());
+        assert!(stage[1] + stage[3] - bottom(&rt, record::BAR_KEY) <= record::INSET + 0.5, "a phone keeps the plain inset");
     }
 
     /// One hinge path for every foldable (#154): the toggle and the slider set one target, and the
@@ -4207,15 +4657,16 @@ mod tests {
         let ([x, y, w, h], _) = rt.presented("device-screen").expect("screen drawn");
         let (dw, dh) = rt.state.screen_size();
         let near = |a: f32, b: f32| (a - b).abs() < 2.0;
-        rt.pointer_down(x + w * 0.5, y + h + bezel::BAND * 0.5);
+        // A quarter along the edge: the record bar (#1053) covers the middle of the stage's bottom.
+        rt.pointer_down(x + w * 0.25, y + h + bezel::BAND * 0.5);
         rt.frame(1.0 / 60.0);
-        rt.pointer_move(x + w * 0.5, y + h * 0.5);
+        rt.pointer_move(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
-        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
         let inputs = std::mem::take(&mut rt.state.inputs);
         assert!(
-            matches!(inputs.first(), Some(Input::Edge(px, py, Phase::Down, ScreenEdge::Bottom)) if near(*px, dw as f32 * 0.5) && near(*py, dh as f32 - 1.0)),
+            matches!(inputs.first(), Some(Input::Edge(px, py, Phase::Down, ScreenEdge::Bottom)) if near(*px, dw as f32 * 0.25) && near(*py, dh as f32 - 1.0)),
             "{inputs:?}"
         );
         assert!(
@@ -4234,9 +4685,9 @@ mod tests {
         assert!(matches!(inputs.first(), Some(Input::Edge(_, py, Phase::Down, ScreenEdge::Top)) if *py == 0.0), "{inputs:?}");
 
         // On the screen it's a touch; far outside the bezel, nothing.
-        rt.pointer_down(x + w * 0.5, y + h - 2.0);
+        rt.pointer_down(x + w * 0.25, y + h - 2.0);
         rt.frame(1.0 / 60.0);
-        rt.pointer_up(x + w * 0.5, y + h * 0.5);
+        rt.pointer_up(x + w * 0.25, y + h * 0.5);
         rt.frame(1.0 / 60.0);
         let inputs = std::mem::take(&mut rt.state.inputs);
         assert!(matches!(inputs.first(), Some(Input::Down(..))), "{inputs:?}");
@@ -4545,6 +4996,27 @@ mod tests {
         assert_eq!(s.selected.as_deref(), Some("A1"));
     }
 
+    /// #1465: `SIMEE_DEVICE` as the adb serial of a running emulator selects its AVD, and a serial
+    /// no emulator has says so in the status line.
+    #[test]
+    fn an_adb_serial_selects_its_avd() {
+        let mut s = init();
+        demo(&mut s);
+        s.offline = false;
+        let devices = s.devices.clone();
+        let running = vec![("pixel_9".to_owned(), "emulator-5780".to_owned())];
+        s.selected = Some("emulator-5780".into());
+        s.resolve_pending = true;
+        s.apply_scan(scan::Scan { devices: devices.clone(), running: running.clone(), ..scan::Scan::default() });
+        assert_eq!(s.selected.as_deref(), Some("pixel_9"));
+        s.selected = Some("emulator-5999".into());
+        s.resolve_pending = true;
+        s.apply_scan(scan::Scan { devices, running, ..scan::Scan::default() });
+        assert_eq!(s.selected, None);
+        let status = s.status.as_deref().expect("a status");
+        assert!(status.contains("emulator-5999") && status.contains("emulator-5780 (pixel_9)"), "{status}");
+    }
+
     /// A listed name or UDID resolves, and one that isn't listed selects nothing (#554).
     #[test]
     fn an_unknown_device_selects_nothing() {
@@ -4727,6 +5199,108 @@ mod tests {
                 "paused, then resumed (visible: {visible})"
             );
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A stop keeps the device's paused screen until it finishes: a refused one gives it back, one
+    /// that worked drops it.
+    #[test]
+    fn a_refused_stop_keeps_the_paused_screen() {
+        let (dir, _lines) = recording_display("refused-stop");
+        let mut rt = polled_runtime(android_scene);
+        rt.update(|s, _| {
+            let console =
+                work::Worker::start("test-console", android::lookup(sim_android::Android::default(), "pixel_9".into()), s.outbox.clone());
+            s.screen = Some(android::Screen::connect("pixel_9", dir.clone(), 1080, console).expect("connect"));
+            s.pause_screen();
+            assert_eq!(s.paused.len(), 1);
+            s.stop_started("pixel_9");
+            assert!(s.paused.is_empty(), "off the list while the stop runs");
+            s.stop_finished("pixel_9", false);
+            assert_eq!(s.paused.len(), 1, "refused: the device still runs, its screen comes back");
+            s.stop_started("pixel_9");
+            s.stop_finished("pixel_9", true);
+            assert!(s.paused.is_empty() && s.stopped_paused.is_empty(), "stopped: nothing to come back to");
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1504: a Tools error about a device goes when the device stops, or another is selected.
+    #[test]
+    fn a_device_scoped_tools_error_goes_with_the_device() {
+        let mut s = init();
+        demo(&mut s);
+        let udid = s.selected.clone().expect("a selected device");
+        let msg = "Tools: dumpsys audio failed: no stream volumes in its output".to_owned();
+        let set = |s: &mut State| {
+            s.status = Some(msg.clone());
+            s.status_device = Some((udid.clone(), msg.clone()));
+        };
+        set(&mut s);
+        assert!(!s.drop_stale_device_status() && s.status.is_some(), "a running, selected device keeps it");
+        s.stop_started(&udid);
+        assert_eq!(s.status, None, "the device is shutting down");
+        set(&mut s);
+        s.stop_finished(&udid, true);
+        assert!(s.drop_stale_device_status() && s.status.is_none(), "and stopped");
+        let mut s = init();
+        demo(&mut s);
+        set(&mut s);
+        s.selected = Some("pixel_9".into());
+        assert!(s.drop_stale_device_status() && s.status.is_none(), "another device selected");
+        // An untagged status line stays while a tagged one is held for a running device.
+        let mut s = init();
+        demo(&mut s);
+        set(&mut s);
+        s.status = Some("Wait for x".into());
+        assert!(!s.drop_stale_device_status() && s.status.is_some(), "other status lines stay");
+        s.selected = Some("pixel_9".into());
+        assert!(!s.drop_stale_device_status() && s.status.is_some() && s.status_device.is_none(), "the tag goes, an untagged line stays");
+
+        // A job's error belongs to the device it ran on, not the one on screen when it ended.
+        let mut s = init();
+        demo(&mut s);
+        let note = |device: Option<&str>| debug::Note { device: device.map(str::to_owned), msg: "boom".into() };
+        s.selected = Some("pixel_9".into());
+        let n = note(Some(&udid));
+        s.status_device = n.device.map(|u| (u, n.msg.clone()));
+        s.status = Some(n.msg);
+        assert!(s.drop_stale_device_status() && s.status.is_none(), "A's error isn't B's");
+        // A success has no device, so it survives the device stopping.
+        let n = note(None);
+        s.status_device = n.device.map(|u| (u, n.msg.clone()));
+        s.status = Some("recording to /tmp/x.mp4".into());
+        s.stop_started("pixel_9");
+        assert!(!s.drop_stale_device_status() && s.status.is_some(), "a success line survives");
+
+        // Choosing another device answers the "waiting for" line.
+        let mut s = init();
+        s.status = Some("SIMEE_DEVICE: waiting for `x`".into());
+        s.status_device = None;
+        let mut rt = Runtime::new(s, view::view, (1000.0, 700.0), Env::new(true, 2.0));
+        rt.poll = Some(poll);
+        rt.update(|s, _| s.actions.push(Action::Select("pixel_9".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.status, None, "selecting a device answers the waiting line");
+    }
+
+    /// #1504: the environment caption and the record button share the stage's bottom: the caption
+    /// wraps left of the button, whatever the stage's width.
+    #[test]
+    fn the_environment_caption_clears_the_record_button() {
+        for size in [(1340.0, 870.0), (1000.0, 700.0), (360.0, 700.0)] {
+            let mut s = init();
+            iphone_3d(&mut s);
+            s.envfx.fix(&sim_core::environment::Settings { name: "daylight".into(), ..Default::default() });
+            s.envfx.set_hud("16.0 ms avg · p95 16.5 · 62 fps · high");
+            let mut rt = Runtime::new(s, view::view, size, Env::new(true, 2.0));
+            rt.poll = Some(poll);
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let (hud, bar) = (hinge_el(&rt, scene::environment::HUD_KEY).target, hinge_el(&rt, record::BAR_KEY).target);
+            let (beside, above) = (hud[0] + hud[2] <= bar[0], hud[1] + hud[3] <= bar[1]);
+            assert!(beside || above, "the caption {hud:?} clears the record bar {bar:?} at {size:?}");
+            assert!(hud[0] >= 0.0 && hud[0] + hud[2] <= size.0, "the caption {hud:?} stays on the stage at {size:?}");
         }
     }
 

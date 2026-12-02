@@ -10,11 +10,13 @@
 //! environment, nothing here runs and the glass is what it was.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use rune::tok::{radius, type_};
 use rune::{Color, El, Tx, col, text};
-use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings, Store};
+use sim_api::EnvironmentStore as Store;
+use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, Settings};
 
 use crate::State;
 
@@ -24,12 +26,14 @@ pub const VEC4: usize = 14;
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
 const HUD_EVERY: f64 = 1.0;
+/// Points from the stage's left and bottom edges (the foldable's hinge controls' own inset).
+const HUD_INSET: f32 = super::HINGE_INSET;
 /// The element's key.
 pub const HUD_KEY: &str = "env-hud";
 /// Frames further apart than this are a still scene waking, not a frame time.
 const IDLE_GAP: Duration = Duration::from_millis(250);
-/// The meter reads intervals, which a display's own refresh rounds up: a frame is over budget past
-/// the 60 fps budget with this much slack.
+/// A display's own refresh rounds a frame's interval up: a frame is over budget past the 60 fps
+/// budget with this much slack.
 const SLACK: f32 = 1.1;
 
 /// The window's environment: what the device's saved settings resolve to.
@@ -42,8 +46,12 @@ pub struct Live {
     resolved: Option<Resolved>,
     /// A headless scene's or test's environment: the file is never read.
     fixed: bool,
-    /// The HUD's text, as last sampled.
+    /// The HUD's text, as last sampled, and whether the tail was inside the budget then (so the
+    /// element's build reads two fields and takes no lock).
     hud: Option<String>,
+    /// The screen's contrast under the glare, as last sampled (environments that care).
+    readout: Option<String>,
+    hud_ok: bool,
     hud_at: f64,
     /// Seconds the pose motion has been running.
     pub started: Option<Instant>,
@@ -52,6 +60,12 @@ pub struct Live {
 impl Live {
     pub fn resolved(&self) -> Option<&Resolved> {
         self.resolved.as_ref()
+    }
+
+    /// Sets the HUD's words (a headless scene's or a test's), as a sample would.
+    pub fn set_hud(&mut self, text: &str) {
+        self.hud = Some(text.to_owned());
+        self.hud_ok = true;
     }
 
     /// Pins these settings for a headless scene.
@@ -64,9 +78,28 @@ impl Live {
 /// The frame times of the scene's draws and the governor choosing a quality from them.
 struct Meter {
     last: Option<Instant>,
+    /// The interval [`frame_begin`] measured, until [`frame_end`] hands it on with the render time.
+    interval: Option<f32>,
     frames: FrameTimes,
     cpu: FrameTimes,
+    /// The scene pass's GPU time, when the adapter meters it (`gputime`), and the latest sample:
+    /// samples come a frame or two late, so a frame without a fresh one reuses it.
+    gpu: FrameTimes,
+    gpu_latest: Option<f32>,
+    /// GPU time of the samples that arrived since the last [`frame_end`], summed over the panes
+    /// (each split pane has its own timer, and the frame costs all their passes).
+    gpu_pending: Option<f32>,
     governor: Governor,
+}
+
+/// The quality generation: it changes whenever the governor steps or the meter resets. A GPU
+/// sample is tagged with it when its frame is recorded, and one that comes back (1-3 frames
+/// late) under another generation measured a quality no longer drawn, so it is dropped.
+static EPOCH: AtomicU32 = AtomicU32::new(0);
+
+/// The generation a frame being recorded now belongs to.
+pub fn epoch() -> u32 {
+    EPOCH.load(Ordering::Relaxed)
 }
 
 static METER: Mutex<Option<Meter>> = Mutex::new(None);
@@ -75,10 +108,47 @@ fn meter<T>(f: impl FnOnce(&mut Meter) -> T) -> T {
     let mut guard = METER.lock().unwrap_or_else(|e| e.into_inner());
     f(guard.get_or_insert_with(|| Meter {
         last: None,
+        interval: None,
         frames: FrameTimes::default(),
         cpu: FrameTimes::default(),
+        gpu: FrameTimes::default(),
+        gpu_latest: None,
+        gpu_pending: None,
         governor: Governor::new(Quality::High, BUDGET_MS * SLACK),
     }))
+}
+
+/// Forgets the lowered quality and the times behind it: a new environment, one switched on or off,
+/// or another device is judged afresh (the governor starts at high again).
+pub fn reset_meter() {
+    EPOCH.fetch_add(1, Ordering::Relaxed);
+    *METER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// What the governor is fed for one frame: what the frame cost to make. The CPU encodes while the
+/// GPU draws the frame before, so a frame costs the slower of the two (#1479: the CPU time alone
+/// called a GPU-bound frame cheap). The GPU time is the scene pass's, from timestamp queries
+/// (`gputime`) where the adapter has them; without them the presented-frame interval is the only
+/// word the GPU gets. That interval can't go below the display's refresh (16.7 ms at 60 Hz), so on
+/// its own it never shows headroom and the governor could not step back up: it counts only when
+/// the frame ran past the budget, which is an overrun whatever the CPU took.
+fn render_sample(interval: Option<f32>, cpu_ms: f32, gpu_ms: Option<f32>) -> f32 {
+    let render = gpu_ms.map_or(cpu_ms, |g| g.max(cpu_ms));
+    match interval {
+        Some(i) if i > BUDGET_MS * SLACK => i.max(render),
+        _ => render,
+    }
+}
+
+/// The scene pass of one pane took `ms` on the GPU (a sample from a frame or two ago, recorded
+/// under `epoch`). A sample from another quality generation is dropped; the rest are summed until
+/// [`frame_end`], so split panes add up instead of the last one standing for the frame.
+pub fn gpu_sample(ms: f32, epoch: u32) {
+    meter(|m| {
+        if epoch == self::epoch() {
+            m.gpu_pending = Some(m.gpu_pending.unwrap_or(0.0) + ms);
+        }
+    });
 }
 
 /// A frame of the scene is about to be recorded: the time since the last one (when it was a
@@ -86,18 +156,36 @@ fn meter<T>(f: impl FnOnce(&mut Meter) -> T) -> T {
 pub fn frame_begin() -> Instant {
     let now = Instant::now();
     meter(|m| {
-        if let Some(last) = m.last.replace(now).filter(|l| now.duration_since(*l) < IDLE_GAP) {
-            let ms = now.duration_since(last).as_secs_f32() * 1000.0;
+        m.interval = m.last.replace(now).filter(|l| now.duration_since(*l) < IDLE_GAP).map(|l| {
+            let ms = now.duration_since(l).as_secs_f32() * 1000.0;
             m.frames.push(ms);
-            m.governor.push(ms);
-        }
+            ms
+        });
     });
     now
 }
 
-/// The frame's CPU time: encoding the scene, apart from what the GPU then spends.
+/// The frame's CPU time: encoding the scene, apart from what the GPU then spends. It and the
+/// interval go to the governor as one sample ([`render_sample`]).
 pub fn frame_end(began: Instant) {
-    meter(|m| m.cpu.push(began.elapsed().as_secs_f32() * 1000.0));
+    let cpu = began.elapsed().as_secs_f32() * 1000.0;
+    meter(|m| {
+        m.cpu.push(cpu);
+        if let Some(gpu) = m.gpu_pending.take() {
+            m.gpu.push(gpu);
+            m.gpu_latest = Some(gpu);
+        }
+        if let Some(interval) = m.interval.take() {
+            let before = m.governor.quality();
+            m.governor.push(render_sample(Some(interval), cpu, m.gpu_latest));
+            if m.governor.quality() != before {
+                // The held time and the samples in flight measured the quality just left.
+                EPOCH.fetch_add(1, Ordering::Relaxed);
+                m.gpu_latest = None;
+                m.gpu_pending = None;
+            }
+        }
+    });
 }
 
 /// The quality a frame draws at: the settings' pin, else what the governor holds.
@@ -105,16 +193,37 @@ pub fn quality(r: &Resolved) -> Quality {
     r.quality.unwrap_or_else(|| meter(|m| m.governor.quality()))
 }
 
-/// The HUD's words: the frame time, its tail, the rate and the quality, then the CPU time.
-fn hud_text(r: &Resolved) -> String {
+/// The readability line for an environment that has one: the screen's contrast ratio under the
+/// glare at the pose it holds `seconds` in, against WCAG's 4.5:1 for body text and 3:1 for large.
+fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
+    (r.name == "sunlight").then(|| {
+        let c = r.contrast_at(r.motion.pose(seconds));
+        let verdict = if c >= 4.5 {
+            "readable"
+        } else if c >= 3.0 {
+            "large text only"
+        } else {
+            "washed out"
+        };
+        format!("contrast {c:.1}:1 · {verdict}")
+    })
+}
+
+/// The HUD's words: the frame time, its tail, the rate and the quality, then the CPU time; and
+/// whether the tail is inside the budget.
+fn hud_sample(r: &Resolved) -> (String, bool) {
     meter(|m| {
         let q = r.quality.unwrap_or_else(|| m.governor.quality());
         let pin = if r.quality.is_some() { " (pinned)" } else { "" };
-        match (m.frames.report(), m.cpu.report()) {
-            (Some(f), Some(c)) => format!("{} · cpu {:.1} ms{pin}", f.line(q), c.avg_ms),
-            (None, Some(c)) => format!("still · {} · cpu {:.1} ms{pin}", q.as_str(), c.avg_ms),
+        let frames = m.frames.report();
+        let gpu = m.gpu.report().map_or(String::new(), |g| format!(" · gpu {:.1} ms", g.avg_ms));
+        let ok = frames.is_none_or(|f| f.p95_ms <= BUDGET_MS * SLACK);
+        let line = match (frames, m.cpu.report()) {
+            (Some(f), Some(c)) => format!("{} · cpu {:.1} ms{}{pin}", f.line(q), c.avg_ms, gpu),
+            (None, Some(c)) => format!("still · {} · cpu {:.1} ms{}{pin}", q.as_str(), c.avg_ms, gpu),
             _ => format!("waiting · {}{pin}", q.as_str()),
-        }
+        };
+        (line, ok)
     })
 }
 
@@ -132,26 +241,59 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             let resolved = settings.and_then(|v| v.resolve().ok().flatten());
             // Looking at another device, or a file that holds the same thing, changes nothing drawn.
             changed = resolved != s.envfx.resolved;
+            // A new environment, one on or off, or another device starts the governor over.
+            if changed || device != s.envfx.device {
+                reset_meter();
+                s.envfx.hud_at = f64::NEG_INFINITY;
+            }
             if changed {
                 s.envfx.started = resolved.is_some().then(Instant::now);
             }
+            s.envfx.readout = resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
             s.envfx.resolved = resolved;
             (s.envfx.device, s.envfx.stamp) = (device, stamp);
         }
     }
-    let showing = s.view3d.on && s.view3d.supported && s.envfx.resolved.is_some();
-    if showing {
+    changed |= sample(s, t);
+    if showing(s) {
+        // The sway moves the light over the glass, not the UI: a timer frame redraws the scene
+        // (the compositor always draws) and the tree is not rebuilt, so `changed` stays as it was.
         if s.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves()) {
-            changed = true;
             tx.wake_after(Duration::ZERO);
         }
+        tx.wake_after(Duration::from_secs_f64(HUD_EVERY));
+    }
+    changed
+}
+
+fn showing(s: &State) -> bool {
+    s.view3d.on && s.view3d.supported && s.envfx.resolved.is_some()
+}
+
+/// The HUD's sampling, apart from the window's wake-ups: whether the view needs a rebuild (a
+/// swaying pose alone does not: it redraws the scene without one).
+fn sample(s: &mut State, t: f64) -> bool {
+    let mut changed = false;
+    if showing(s) {
         if t - s.envfx.hud_at >= HUD_EVERY {
             s.envfx.hud_at = t;
-            let text = s.envfx.resolved.as_ref().map(hud_text);
-            changed |= text != s.envfx.hud;
+            let (text, ok) = match s.envfx.resolved.as_ref().map(hud_sample) {
+                Some((text, ok)) => (Some(text), ok),
+                None => (None, true),
+            };
+            let seconds = s.envfx.started.map_or(0.0, |at| at.elapsed().as_secs_f32());
+            changed |= text != s.envfx.hud || ok != s.envfx.hud_ok;
             s.envfx.hud = text;
+            s.envfx.hud_ok = ok;
+            // A held pose never changes the readout: it is built when the settings change (in
+            // `poll`) and kept across the view being off, and only a moving pose rebuilds it, so
+            // the steady case allocates nothing here.
+            if s.envfx.resolved.as_ref().is_some_and(|r| r.motion.moves()) {
+                let readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, seconds));
+                changed |= readout != s.envfx.readout;
+                s.envfx.readout = readout;
+            }
         }
-        tx.wake_after(Duration::from_secs_f64(HUD_EVERY));
     } else if s.envfx.hud.take().is_some() {
         changed = true;
     }
@@ -185,7 +327,8 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
     put(4, rgb(r.horizon, r.roughness));
     put(5, rgb(r.ground, r.screen_nits));
     // `mat3x3f(a, b, c)` takes columns: the transpose of the row-major pose.
-    let m = r.motion.pose(seconds).matrix();
+    let pose = r.motion.pose(seconds);
+    let m = pose.matrix();
     for (i, col) in (0..3).map(|j| [m[0][j], m[1][j], m[2][j], 0.0]).enumerate() {
         put(6 + i, col);
     }
@@ -194,7 +337,7 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         let c = sim_core::environment::kelvin_rgb(lamp.kelvin);
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
-    put(13, [r.wetness, r.intensity, 0.0, 0.0]);
+    put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
     Draw { uniform: u, stage: stage(r) }
 }
 
@@ -208,26 +351,52 @@ pub fn stage(r: &Resolved) -> [f32; 3] {
     [0, 1, 2].map(|i| b[i] + 0.45 * (sky[i] - b[i]))
 }
 
+/// The least the caption gets beside the record bar: narrower, it stacks above the bar instead.
+const HUD_MIN_BESIDE: f32 = 160.0;
+/// The record bar's height (its button and padding) and the gap between it and a stacked caption.
+const BAR_HEIGHT: f32 = 40.0;
+const STACK_GAP: f32 = 6.0;
+
+/// How the HUD sits against the record bar at the stage's bottom center (#1504): its widest, and
+/// whether it stacks above the bar. It stays left of the bar while that leaves it room; on a
+/// narrower stage it takes the stage's width above the bar. Its lines wrap and clip within it.
+/// `room` is the stage's width.
+pub fn hud_layout(room: Option<f32>) -> (f32, bool) {
+    let Some(r) = room else { return (f32::MAX, false) };
+    let beside = r / 2.0 - crate::record::bar_max_width() / 2.0 - HUD_INSET - 8.0;
+    if beside >= HUD_MIN_BESIDE { (beside, false) } else { ((r - 2.0 * HUD_INSET).max(40.0), true) }
+}
+
 /// The frame-time HUD over the stage's bottom-left corner, while an environment is on in the 3D
 /// view: inert, in words and a color that read over any stage.
-pub fn hud(s: &State) -> Option<El> {
+pub fn hud(s: &State, room: Option<f32>) -> Option<El> {
     let line = s.envfx.hud.as_ref()?;
     let r = s.envfx.resolved.as_ref()?;
-    let ok = meter(|m| m.frames.report().is_none_or(|f| f.p95_ms <= BUDGET_MS * SLACK));
-    let tone = if ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
+    let (max_w, stacked) = hud_layout(room);
+    let bottom = super::hud_bottom(s);
+    let bottom = if stacked { crate::record::INSET.max(bottom) + BAR_HEIGHT + STACK_GAP } else { bottom };
+    let tone = if s.envfx.hud_ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
     Some(
         col()
             .key(HUD_KEY)
             .label(format!("Environment {}: {line}", r.name))
-            .pin(Some(8.0), None, None, Some(8.0))
+            .pin(Some(HUD_INSET), None, None, Some(bottom))
             .inert()
+            .max_w(max_w)
+            .clip_rounded(radius::SM)
             .px(8.0)
             .py(4.0)
             .gap(1.0)
             .radius(radius::SM)
             .fill(Color::BLACK.alpha(0.55))
-            .child(text(r.describe()).key("env-hud-scene").font(type_::MONO_CAPTION).color(Color::WHITE))
-            .child(text(line.clone()).key("env-hud-times").font(type_::MONO_CAPTION).color(tone)),
+            .child(text(r.describe()).key("env-hud-scene").font(type_::MONO_CAPTION).color(Color::WHITE).wrap())
+            .child(text(line.clone()).key("env-hud-times").font(type_::MONO_CAPTION).color(tone).wrap())
+            .children(
+                s.envfx
+                    .readout
+                    .as_ref()
+                    .map(|c| text(c.clone()).key("env-hud-contrast").font(type_::MONO_CAPTION).color(Color::WHITE).wrap()),
+            ),
     )
 }
 
@@ -293,6 +462,20 @@ pub fn low_scene(s: &mut State) {
     );
 }
 
+/// Quality medium, for the cost's comparison.
+pub fn medium_scene(s: &mut State) {
+    scene_with(
+        s,
+        Settings {
+            name: "daylight".into(),
+            time_of_day: Some(16.2),
+            heading: Some(31.0),
+            quality: Some(Quality::Medium),
+            ..Settings::default()
+        },
+    );
+}
+
 /// The hand's sway running, at the quality the governor holds: what the frame-time numbers are
 /// measured on (`--frames`).
 pub fn moving_scene(s: &mut State) {
@@ -300,12 +483,35 @@ pub fn moving_scene(s: &mut State) {
     s.envfx.started = Some(Instant::now());
 }
 
+/// Sunlight on a glossy phone at noon, tipped so the glass mirrors the sun: the worst case, the
+/// screen washed out and the HUD saying so.
+pub fn sunlight_noon_scene(s: &mut State) {
+    scene_with(s, sunlight(12.0, |v| v.tilt = Some(35.0)));
+}
+
+/// Sunlight in the low golden-hour sun: warm light skimming the glass.
+pub fn sunlight_golden_scene(s: &mut State) {
+    scene_with(s, sunlight(17.4, |v| v.tilt = Some(5.0)));
+}
+
+/// The same noon under full cloud: no glint, a flat sky, contrast back.
+pub fn sunlight_overcast_scene(s: &mut State) {
+    scene_with(s, sunlight(12.0, |v| (v.tilt, v.cloud_cover) = (Some(35.0), Some(1.0))));
+}
+
+fn sunlight(hours: f32, f: impl FnOnce(&mut Settings)) -> Settings {
+    let mut v = Settings { name: "sunlight".into(), time_of_day: Some(hours), quality: Some(Quality::High), ..Settings::default() };
+    f(&mut v);
+    v
+}
+
 fn scene_with(s: &mut State, settings: Settings) {
     crate::demo(s);
     s.view3d = super::Toggle { on: true, supported: true, ..super::Toggle::default() };
     s.view3d.view = super::View::new(super::Preset::ThreeQuarter);
     s.envfx.fix(&settings);
-    s.envfx.hud = Some("still · snapshot".into());
+    s.envfx.set_hud("still · snapshot");
+    s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
     s.envfx.started = None;
 }
 
@@ -360,8 +566,108 @@ mod tests {
         assert!(day.iter().chain(&night).all(|c| (0.0..=1.0).contains(c)), "{day:?} {night:?}");
     }
 
+    /// The meter, the governor and the `Live` poll are process-wide: tests that touch them take turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// #1440: at 60 Hz the frame interval is 16.7 ms however light the frame is, so a governor
+    /// fed intervals could never see headroom. Fed render times it steps back up; a frame that
+    /// ran past the budget still counts as one.
+    #[test]
+    fn the_governor_steps_back_up_on_a_60_hz_display_and_still_steps_down_on_an_overrun() {
+        let budget = BUDGET_MS * SLACK;
+        let mut intervals = Governor::new(Quality::Low, budget);
+        let mut render = Governor::new(Quality::Low, budget);
+        for _ in 0..2000 {
+            intervals.push(16.7);
+            render.push(render_sample(Some(16.7), 3.0, None));
+        }
+        assert_eq!(intervals.quality(), Quality::Low, "the interval can't show headroom");
+        assert_eq!(render.quality(), Quality::High, "the render time can");
+        let mut slow = Governor::new(Quality::High, budget);
+        for _ in 0..200 {
+            slow.push(render_sample(Some(30.0), 3.0, None));
+        }
+        assert_eq!(slow.quality(), Quality::Low, "a 30 ms interval is an overrun whatever the CPU took");
+        assert_eq!(render_sample(None, 4.0, None), 4.0, "the first frame of a run has no interval");
+    }
+
+    /// #1479: a frame the GPU takes 24 ms over, with 3 ms of CPU, is a 24 ms frame; and a GPU-bound
+    /// scene just under the budget no longer reads as a cheap one that the governor steps up on.
+    #[test]
+    fn a_gpu_bound_frame_costs_what_the_gpu_took() {
+        assert_eq!(render_sample(None, 3.0, Some(24.0)), 24.0);
+        assert_eq!(render_sample(Some(16.7), 3.0, Some(14.0)), 14.0, "the slower of cpu and gpu");
+        assert_eq!(render_sample(Some(16.7), 9.0, Some(4.0)), 9.0, "cpu-bound");
+        assert_eq!(render_sample(Some(40.0), 3.0, Some(10.0)), 40.0, "an overrun still shows in the interval");
+        // A scene whose GPU time is 22 ms at high and 6 ms at medium, on a 60 Hz display with 3 ms of
+        // CPU: the interval shows nothing under the budget either way.
+        let budget = BUDGET_MS * SLACK;
+        let mut cpu_only = Governor::new(Quality::High, budget);
+        let mut metered = Governor::new(Quality::High, budget);
+        let mut downs = 0;
+        for _ in 0..3000 {
+            cpu_only.push(render_sample(Some(16.7), 3.0, None));
+            let gpu = if metered.quality() == Quality::High { 22.0 } else { 6.0 };
+            let before = metered.quality();
+            metered.push(render_sample(Some(16.7), 3.0, Some(gpu)));
+            downs += usize::from(metered.quality() < before);
+        }
+        assert_eq!(cpu_only.quality(), Quality::High, "blind to the GPU, high looks fine");
+        assert!(downs >= 1, "metered, the governor sees 22 ms and steps down");
+        assert!(downs <= 5, "and backs off from retrying high: {downs} step-downs in 3000 frames");
+    }
+
+    /// #1440: a new environment, one switched on or off, or another device starts at high again.
+    #[test]
+    fn resetting_the_meter_returns_the_governor_to_high() {
+        let _turn = serial();
+        let auto = resolved(Settings { name: "daylight".into(), ..Settings::default() });
+        meter(|m| m.governor = Governor::new(Quality::Low, BUDGET_MS * SLACK));
+        assert_eq!(quality(&auto), Quality::Low);
+        reset_meter();
+        assert_eq!(quality(&auto), Quality::High);
+        assert!(meter(|m| m.frames.report().is_none() && m.cpu.report().is_none()), "the times go too");
+    }
+
+    /// #1440: the hand's sway moves the light, not the UI: a poll while it runs asks to be woken
+    /// again, and reports a change only when the HUD's words do.
+    #[test]
+    fn a_swaying_environment_does_not_ask_for_a_rebuild_every_poll() {
+        let _turn = serial();
+        reset_meter();
+        let mut s = crate::init();
+        s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+        s.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
+        assert!(s.envfx.resolved().is_some_and(|r| r.motion.moves()), "the sway runs");
+        let mut tx = Tx::default();
+        assert!(poll(&mut s, 10.0, &mut tx), "the first sample puts words in the HUD");
+        let mut rebuilds = 0;
+        for i in 1..=120 {
+            rebuilds += usize::from(poll(&mut s, 10.0 + f64::from(i) / 60.0, &mut tx));
+        }
+        assert!(rebuilds <= 2, "two seconds of sway, {rebuilds} rebuilds");
+    }
+
+    /// The HUD's tone follows the tail of the frame times it reports.
+    #[test]
+    fn the_hud_says_whether_the_tail_is_inside_the_budget() {
+        let _turn = serial();
+        reset_meter();
+        let r = resolved(Settings { name: "daylight".into(), ..Settings::default() });
+        meter(|m| (0..30).for_each(|_| m.frames.push(30.0)));
+        assert!(!hud_sample(&r).1, "30 ms frames are over the 60 fps budget");
+        reset_meter();
+        meter(|m| (0..30).for_each(|_| m.frames.push(16.7)));
+        assert!(hud_sample(&r).1, "a 60 Hz display's 16.7 ms is inside it with the slack");
+    }
+
     #[test]
     fn the_meter_counts_continuous_frames_and_ignores_a_still_scene_waking() {
+        let _turn = serial();
         let began = frame_begin();
         std::thread::sleep(Duration::from_millis(5));
         frame_end(began);
@@ -377,10 +683,114 @@ mod tests {
 
     #[test]
     fn a_pinned_quality_wins_over_the_governor_and_the_hud_says_so() {
+        let _turn = serial();
         let pinned = resolved(Settings { name: "daylight".into(), quality: Some(Quality::Low), ..Settings::default() });
         assert_eq!(quality(&pinned), Quality::Low);
-        assert!(hud_text(&pinned).contains("(pinned)"));
+        assert!(hud_sample(&pinned).0.contains("(pinned)"));
         let auto = resolved(Settings { name: "daylight".into(), ..Settings::default() });
-        assert!(!hud_text(&auto).contains("pinned"));
+        assert!(!hud_sample(&auto).0.contains("pinned"));
+    }
+
+    #[test]
+    fn sunlight_reaches_the_uniform_and_the_readout_follows_the_glare() {
+        let on = |f: &dyn Fn(&mut Settings)| resolved(sunlight(12.0, f));
+        let glint = on(&|v| v.tilt = Some(35.0));
+        let d = pack(&glint, Quality::High, 0.0);
+        assert_eq!(d.uniform[52..56], [0.0, 1.0, 1.0, 1.0], "wet, intensity, no lenses");
+        // A held device is steady: the pose at any time is the same, so the view needn't redraw.
+        assert!(!glint.motion.moves());
+        assert_eq!(pack(&glint, Quality::High, 9.0).uniform[24..36], d.uniform[24..36]);
+        // Polarized lenses: less reflected light, and Malus's share of the screen's own.
+        let lens = on(&|v| (v.polarized, v.roll) = (Some(true), Some(45.0)));
+        let l = pack(&lens, Quality::High, 0.0);
+        assert!(
+            (l.uniform[54] - sim_core::environment::POLARIZED_GLARE).abs() < 1e-6 && (l.uniform[55] - 0.5).abs() < 1e-3,
+            "{:?}",
+            &l.uniform[52..56]
+        );
+        let washed = contrast_text(&glint, 0.0).expect("sunlight has a readout");
+        assert!(washed.contains("washed out"), "{washed}");
+        // Under full cloud the same tilt reflects a flat sky: a dim screen is only fit for large text, a bright one reads.
+        let gray = |b: f32| {
+            contrast_text(&on(&|v| (v.tilt, v.cloud_cover, v.brightness) = (Some(35.0), Some(1.0), Some(b))), 0.0).expect("readout")
+        };
+        assert!(gray(0.5).contains("large text only"), "{}", gray(0.5));
+        assert!(gray(1.0).contains("readable"), "{}", gray(1.0));
+        assert_eq!(contrast_text(&resolved(Settings { name: "daylight".into(), ..Settings::default() }), 0.0), None);
+    }
+
+    #[test]
+    fn the_contrast_line_comes_back_when_the_3d_view_is_toggled_or_sunlight_is_set_with_it_off() {
+        let has = |s: &State| s.envfx.hud.is_some() && s.envfx.readout.is_some();
+        let mut s = crate::init();
+        sunlight_noon_scene(&mut s);
+        s.envfx.hud = None;
+        assert!(sample(&mut s, 10.0) && has(&s), "shown at once");
+        s.view3d.on = false;
+        assert!(sample(&mut s, 11.0), "hiding the view clears the HUD");
+        assert!(s.envfx.hud.is_none() && s.envfx.readout.is_some(), "the held readout is kept");
+        s.view3d.on = true;
+        assert!(sample(&mut s, 12.0) && has(&s), "toggled back on: the contrast line returns");
+        assert!(hud(&s, None).is_some());
+        // Settings set while the view is off: the readout waits for the view.
+        s.view3d.on = false;
+        let _ = sample(&mut s, 13.0);
+        s.envfx.fix(&sunlight(12.0, |v| v.tilt = Some(35.0)));
+        s.envfx.readout = s.envfx.resolved.as_ref().and_then(|r| contrast_text(r, 0.0));
+        s.view3d.on = true;
+        let _ = sample(&mut s, 14.0);
+        assert!(has(&s));
+    }
+
+    /// One frame of a metered run: its CPU time elapses, the samples whose readback arrives now
+    /// (each with the generation it was recorded under) are delivered, and the frame ends.
+    fn metered_frame(arrivals: &[(f32, u32)]) {
+        let began = frame_begin();
+        for &(ms, epoch) in arrivals {
+            gpu_sample(ms, epoch);
+        }
+        frame_end(began);
+    }
+
+    /// #1493: a readback comes 1-3 frames late, so after a step down the next frames' samples
+    /// still measured the quality left. They are dropped, so high's 22 ms doesn't push medium
+    /// (6 ms of GPU time) on down to low.
+    #[test]
+    fn late_gpu_samples_from_the_quality_left_do_not_cascade_the_step_down() {
+        let _turn = serial();
+        reset_meter();
+        let mut in_flight: std::collections::VecDeque<(f32, u32)> = Default::default();
+        let mut lowest = Quality::High;
+        let mut stepped = false;
+        for _ in 0..600 {
+            // The frame recorded now, at the quality it draws at, delivers 3 frames from now.
+            let q = meter(|m| m.governor.quality());
+            in_flight.push_back((if q == Quality::High { 22.0 } else { 6.0 }, epoch()));
+            let arrived = if in_flight.len() > 3 { in_flight.pop_front().into_iter().collect() } else { vec![] };
+            metered_frame(&arrived);
+            let now = meter(|m| m.governor.quality());
+            stepped |= now < Quality::High;
+            lowest = lowest.min(now);
+        }
+        assert!(stepped, "22 ms of GPU time at high steps down");
+        assert_eq!(lowest, Quality::Medium, "and stale high samples don't carry it on to low");
+    }
+
+    /// #1493: each split pane meters its own pass; the frame costs all of them.
+    #[test]
+    fn the_gpu_samples_of_split_panes_add_up() {
+        let _turn = serial();
+        reset_meter();
+        let e = epoch();
+        let _ = frame_begin();
+        let began = frame_begin();
+        gpu_sample(5.0, e);
+        gpu_sample(7.0, e);
+        gpu_sample(9.0, e.wrapping_add(1));
+        frame_end(began);
+        assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "two panes, 5 + 7 ms, and the stale one dropped");
+        let began = frame_begin();
+        frame_end(began);
+        assert_eq!(meter(|m| m.gpu_latest), Some(12.0), "a frame with no fresh sample keeps the last sum");
     }
 }

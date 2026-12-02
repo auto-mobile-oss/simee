@@ -60,11 +60,18 @@ pub enum PaneId {
     Camera,
     /// The Android SDK's inventory, updates and cleanup plan (#868, [`crate::tooling_pane`]).
     Tooling,
+    /// Every recording on this host: list, open, keep, rename, delete (#1065, [`crate::recordings`]).
+    Recordings,
 }
 
 impl PaneId {
+    /// Whether the pane scrolls its own content, so its frame doesn't ([`body_area`]).
+    pub fn scrolls_itself(self) -> bool {
+        matches!(self, PaneId::Network | PaneId::Logs)
+    }
+
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 11] = [
+    pub const ALL: [PaneId; 12] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -76,6 +83,7 @@ impl PaneId {
         PaneId::Memory,
         PaneId::Camera,
         PaneId::Tooling,
+        PaneId::Recordings,
     ];
 
     /// Its registration in [`PANES`].
@@ -160,7 +168,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 11] = [
+pub static PANES: [Pane; 12] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -214,6 +222,7 @@ pub static PANES: [Pane; 11] = [
         popout: Some(crate::camera_tool::popout_body),
     },
     Pane { pane: PaneId::Tooling, id: "tooling", name: "Tooling", icon: &icons::SLIDERS, body: tooling_body, popout: None },
+    Pane { pane: PaneId::Recordings, id: "recordings", name: "Recordings", icon: &icons::RECORDINGS, body: recordings_body, popout: None },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -375,7 +384,8 @@ impl Host for State {
 /// A tab's height and its icon-only width; the gap between tabs; a name's width per character
 /// (an estimate of the label font that errs wide, so a name fits the width it is given).
 pub const TAB_H: f32 = 28.0;
-pub const ICON_TAB_W: f32 = 30.0;
+/// 27 so the twelve panes' tabs (the Recordings pane, #1065) still fit the default width.
+pub const ICON_TAB_W: f32 = 27.0;
 pub const TAB_GAP: f32 = 2.0;
 const CHAR_W: f32 = 8.5;
 /// The … button's width.
@@ -590,7 +600,8 @@ pub fn tab_menu<S: Host>(offered: &[PaneId], selected: PaneId, width: Option<f32
 }
 
 /// A pane body's frame: it fills the sidebar under the tab bar and scrolls, unless it scrolls
-/// its own content (`scrolls_itself`: the Network table, both ways under its search).
+/// its own content (`scrolls_itself`: the Network table, both ways under its search, and the
+/// Logs pane's rows under its find box).
 pub fn body_area(body: El, scrolls_itself: bool) -> El {
     let area = col().key("sidebar-body").w_full().child(body).shrink().grow(1.0).min_h(0.0);
     if scrolls_itself { area } else { area.scroll(ScrollSpec { stick_bottom: false }) }
@@ -609,7 +620,7 @@ pub fn panel(s: &State, t: Theme, bar_w: Option<f32>) -> El {
         .gap(10.0)
         .fill(crate::panes::pane_fill(t))
         .child(tab_bar::<State>(&crate::placement::offered(s), pane, bar_w, s.sidebar.menu, t))
-        .child(body_area((pane.pane().body)(s, t), pane == PaneId::Network))
+        .child(body_area((pane.pane().body)(s, t), pane.scrolls_itself()))
 }
 
 // ----- pane bodies ------------------------------------------------------------------------------
@@ -697,15 +708,17 @@ fn logs_body(s: &State, t: Theme) -> El {
         return no_device(PaneId::Logs, &why, t);
     }
     if android(s) {
-        return col().w_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::view::android_log(
-            &s.debug.logs,
+        return col().w_full().h_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::logs::pane::<State>(
+            &s.debug,
             "pane-log",
             None,
+            crate::view::EMPTY_LOG,
             t,
         ));
     }
     col()
         .w_full()
+        .h_full()
         .gap(6.0)
         .child(header(PaneId::Logs, reload::<State>(&s.debug, t), t))
         .child(crate::debug::logs_view::<State>(&s.debug, t))
@@ -784,6 +797,10 @@ fn tooling_body(s: &State, t: Theme) -> El {
     crate::tooling_pane::body(s, t)
 }
 
+fn recordings_body(s: &State, t: Theme) -> El {
+    crate::recordings::body(s, t)
+}
+
 fn camera_body(s: &State, t: Theme) -> El {
     crate::camera_tool::main_body(s, why_empty(s, PaneId::Camera), t)
 }
@@ -806,6 +823,9 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     if pane == PaneId::Tooling {
         crate::tooling_pane::demo(&mut s.tooling);
     }
+    if pane == PaneId::Recordings {
+        crate::recordings::demo(&mut s.debug.recordings);
+    }
 }
 
 macro_rules! pane_scenes {
@@ -820,7 +840,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 44] = pane_scenes![
+pub static SCENES: [crate::Scene; 48] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -832,6 +852,7 @@ pub static SCENES: [crate::Scene; 44] = pane_scenes![
     Memory "memory",
     Camera "camera",
     Tooling "tooling",
+    Recordings "recordings",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.

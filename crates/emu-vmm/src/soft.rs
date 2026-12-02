@@ -206,6 +206,8 @@ pub struct Config {
     pub fingerprint: Arc<pipe::fingerprint::Fingerprint>,
     pub gps: Arc<pipe::gps::Gps>,
     pub telephony: Arc<crate::telephony::Telephony>,
+    /// The `bluetooth` port's bridge to a netsimd (#435); `None` for the built-in controller.
+    pub bt_netsim: Option<Arc<crate::bt::netsim::Link>>,
     pub network: Arc<Mutex<sim_core::network::Conditions>>,
     /// When each TCP connection through the guest's NAT started: the console's `network flows`.
     pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
@@ -562,10 +564,16 @@ fn console(cfg: &Config) -> virtio::console::Console {
         PortSpec { name: "modem".into(), backend: cfg.telephony.backend() },
         PortSpec { name: String::new(), backend: logcat },
         PortSpec { name: "uwb".into(), backend: Box::new(crate::bt::UwbPort::default()) },
-        PortSpec { name: "bluetooth".into(), backend: Box::new(crate::bt::BluetoothPort::new(crate::bt::address_for(&address))) },
+        PortSpec {
+            name: "bluetooth".into(),
+            backend: crate::bt::bluetooth_backend(cfg.bt_netsim.as_ref(), crate::bt::address_for(&address)),
+        },
     ]);
     if let Some(h) = handles.get(1) {
         cfg.telephony.attach(h.clone());
+    }
+    if let (Some(link), Some(h)) = (&cfg.bt_netsim, handles.get(4)) {
+        link.attach(std::sync::Arc::new(h.clone()));
     }
     console
 }

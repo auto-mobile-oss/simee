@@ -18,6 +18,17 @@ pub type Booter = Arc<dyn Fn(&sim_core::device::DeviceInfo) -> Option<Work> + Se
 /// The label a boot runs under (and what the stage waits on).
 pub const BOOTING: &str = "Booting…";
 
+/// The label a shutdown runs under: its device shows as stopping meanwhile (#1462).
+pub const SHUTTING_DOWN: &str = "Shutting down…";
+
+/// The label a restart's shutdown runs under (its boot follows as [`BOOTING`]).
+pub const RESTARTING: &str = "Restarting…";
+
+/// Whether a job labeled `label` stops its device.
+pub fn stops(label: &str) -> bool {
+    label == SHUTTING_DOWN || label == RESTARTING
+}
+
 /// One device's job: what it is, and what its thread leaves when it's done.
 struct Job {
     label: &'static str,

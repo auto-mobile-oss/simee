@@ -177,8 +177,9 @@ recordings/<device>/<id>/
   `t_ns`, seeks, and reads forward. A torn tail entry is ignored, and the index is rebuilt by one
   scan if it is missing or shorter than the data implies.
 - **Event line**: `{"t": ns, "d"?: ns, "track": "input|device|app|marker", "type": "tap",
-  "src": "api|desktop|display|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span, so a
-  `swipe` is a range. `args` are raw locally and redacted on export ([section 8](#8-redaction)).
+  "src": "api|desktop|display|guest|mcp", "args": {...}, "ok"?: bool}`. `d` is the call's span,
+  so a `swipe` is a range. `guest` is a change the device made itself: Android's `EMUO` rotation
+  records, read by a display connection the owner holds while it records the device (#1344). `args` are raw locally and redacted on export ([section 8](#8-redaction)).
 - **Log line**: `{"t": ns, "src_t"?: ns, "lvl": "E", "tag": "...", "pid": 1, "msg": "..."}`.
   `src_t` is the source's own stamp, kept so a mapping can be redone.
 - **Flow line**: `{"t": ns, "end": ns, "method", "url", "status", "bytes_in", "bytes_out",
@@ -563,7 +564,7 @@ then a CLI subcommand, and an MCP tool with no code in `sim-mcp`. New parameter 
 | `record_mark` | same | `id` or `device`, `label` | `{t_ns}` | `Act` (`device` marks every take and the ring on it, so a marker is in any clip saved later) |
 | `record_status` | same | `id` or `device` (answers `{ring, takes: [...]}` together) | state, `t_ns`, bytes per track, ring fill, encoder sharing, transcode progress; renews the lease only with `id` and `lease_token` | `Read` |
 | `recordings` | same | `device?`, `limit?`, `cursor?` | a page of manifests' summaries | `Read` |
-| `recording` | same | `id`, `keep?` | the full manifest | `Read`; `Set` when `keep` is given |
+| `recording` | same | `id`, `keep?`, `label?` | the full manifest | `Read`; `Set` when `keep` or `label` is given |
 | `recording_events` | same | `id`, `track` (`events\|logs\|network\|perf`), `source?`, `from_ns?`, `to_ns?`, `q?`, `limit?`, `cursor?`, `reveal?` | rows in time order with `next_cursor` | `Read`; `Danger` with `reveal` |
 | `recording_frame` | same | `id`, `t_ns`, `max_size?`, `path?` | the screen at that time as `screenshot` returns it (path, else base64 `png`; MCP withholds `path` and returns an image block, as for `screenshot`), with `t_ns` of the frame actually shown | `Read` |
 | `recording_attach` | same | `id`, `record_id?` or `path?`, `kind`, `t0_ns?`, `t1_ns?`, `name?` | the manifest's `attachments` | `Set` |
@@ -712,7 +713,7 @@ selected as the other panes follow.
 | `desktop/src/record.rs` (new) | record button, elapsed time, ring indicator, save; state from `record_status`; actions |
 | `desktop/src/player.rs` (new) | playback mode: transport, decoder thread, frame handoff to the surface |
 | `desktop/src/timeline.rs` (new) | the track lanes, hover, range select, zoom, markers; draws from `sim_core::timeline` |
-| `desktop/src/recordings.rs` (new) | the Recordings pane: list, open, rename, delete, export, attach |
+| `desktop/src/recordings.rs` (new) | the Recordings pane: list, open (emits `Action::OpenRecording`; until the player exists it only selects), keep, rename (`recording {id, label}`) and delete (asks first); its calls go through the debug panel's API worker and name no device. Export and attach follow |
 | `desktop/src/events.rs` (new) | the Events pane, live and recorded |
 | `desktop/src/main.rs` | one `PlaybackSession` (with its `Cursor`) per open recording, recording-mode state, actions, poll, tests (headless `--snap` scenes `record`, `playback`) |
 | `desktop/src/view.rs`, `hud.rs` | the overlay slot and the record control beside the framerate HUD |

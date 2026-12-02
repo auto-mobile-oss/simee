@@ -74,6 +74,8 @@ pub enum Tag {
     Mocks,
     /// `network_mock`: the rules the editor set.
     MockSet,
+    /// `recordings`: the Recordings pane's list. Host-wide, so it names no device.
+    Recordings,
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -127,6 +129,8 @@ pub enum DebugAction {
     /// Sets the device's mock rules (`network_mock`, #708) once the person said yes: it changes what
     /// the device's apps are answered.
     MockSet(Vec<Value>, Vec<Value>),
+    /// A change from the Recordings pane ([`crate::recordings::Op`]); host-wide, so it needs no device.
+    Recordings(crate::recordings::Op),
 }
 
 /// Everything the device panes show.
@@ -154,6 +158,8 @@ pub struct Debug {
     pub camera: crate::camera_tool::Model,
     /// The Certificates pane ([`crate::data`]).
     pub certs: crate::data::Certs,
+    /// The Recordings pane ([`crate::recordings`]).
+    pub recordings: crate::recordings::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
     /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
@@ -180,6 +186,8 @@ pub struct Debug {
     pub traffic: Vec<Traffic>,
     pub containers: Vec<App>,
     pub logs: Vec<String>,
+    /// The Logs pane's find box, wrap and highlight rules ([`crate::logs`]).
+    pub log_view: crate::logs::LogView,
     /// `network_state`: profile, proxy port, injection.
     pub net_state: Value,
     /// What turning HTTPS inspection on was refused with when the image has no root shell (#873):
@@ -264,6 +272,7 @@ impl Tag {
             Tag::RecordStarted => "recording",
             Tag::Replay(_) => "Replay",
             Tag::Mocks | Tag::MockSet => "Network mocks",
+            Tag::Recordings => "Recordings",
         }
     }
 
@@ -277,6 +286,7 @@ impl Tag {
             | Tag::Har
             | Tag::Mocks
             | Tag::MockSet
+            | Tag::Recordings
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
@@ -311,7 +321,7 @@ fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> O
         for (tag, seq, method, params) in rx {
             let device = params["device"].as_str().unwrap_or_default().to_owned();
             let app = params["bundle_id"].as_str().map(str::to_owned);
-            let result = call(&mut session, method, &params);
+            let result = crate::recordings::call(&mut |p| call(&mut session, method, p), method, &params);
             if let Ok(mut r) = results.lock() {
                 r.push((tag, seq, device, app, result));
             }
@@ -347,8 +357,18 @@ impl Debug {
     }
 
     fn submit_on(&mut self, lane: Lane, udid: &str, tag: Tag, method: &'static str, mut params: Value) {
-        let Some(w) = &self.worker else { return };
         params["device"] = json!(udid);
+        self.enqueue(lane, tag, method, params);
+    }
+
+    /// A job that is the host's, not a device's (the recordings): no `device` goes with it, and its
+    /// answer is applied whichever device the panes show.
+    fn submit_host(&mut self, tag: Tag, method: &'static str, params: Value) {
+        self.enqueue(tag.lane(), tag, method, params);
+    }
+
+    fn enqueue(&mut self, lane: Lane, tag: Tag, method: &'static str, params: Value) {
+        let Some(w) = &self.worker else { return };
         let jobs = match lane {
             Lane::Quick => &w.quick,
             Lane::Slow => &w.slow,
@@ -457,8 +477,49 @@ impl Debug {
             }
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
+            PaneId::Recordings => self.list_recordings(),
             PaneId::Database | PaneId::Memory | PaneId::Tooling => {}
         }
+    }
+
+    /// Reads the recordings again: the Recordings pane's listing, for every device on the host.
+    fn list_recordings(&mut self) {
+        self.submit_host(Tag::Recordings, "recordings", json!({}));
+    }
+
+    /// Reads the recordings again for the palette, which lists them by name wherever the window is.
+    pub fn refresh_recordings(&mut self) {
+        self.list_recordings();
+    }
+
+    /// The pane on screen's load with no device on the stage: the recordings are the host's, so
+    /// their pane needs none.
+    pub fn load_host(&mut self) {
+        if self.pane == Some(PaneId::Recordings) {
+            self.list_recordings();
+        }
+    }
+
+    /// A Recordings pane change, then the listing again behind it (same lane, so in order).
+    pub fn recordings_do(&mut self, op: crate::recordings::Op) {
+        let (label, method, params) = op.call();
+        self.recordings.did(&op);
+        self.submit_host(Tag::Done(label), method, params);
+        self.list_recordings();
+    }
+
+    /// The Recordings pane reads again every couple of seconds while a recording is being written
+    /// or transcoded, so its state and progress move; otherwise once, when it opens. Returns the
+    /// seconds until the next read, for the window's wake.
+    pub fn due_host(&mut self, now: f64) -> Option<f64> {
+        if self.pane != Some(PaneId::Recordings) || self.worker.is_none() {
+            return None;
+        }
+        let (now_due, wake) = self.recordings.due(now, self.busy == 0)?;
+        if now_due {
+            self.list_recordings();
+        }
+        Some(wake)
     }
 
     /// The Camera pane's catalog and the device's links.
@@ -665,6 +726,7 @@ impl Debug {
                 self.reload(udid);
             }
             DebugAction::Reload => self.reload(udid),
+            DebugAction::Recordings(op) => self.recordings_do(op),
             DebugAction::Camera(op) => return self.camera_do(udid, op),
             DebugAction::Api { method: "network_inspect", params, .. } if params["on"] == true && !self.known_off() => {
                 // The device's proxy is the user's to change: turn inspection on only from a
@@ -793,7 +855,7 @@ impl Debug {
     }
 
     /// Applies finished jobs; returns a status line for the last command, if any.
-    pub fn drain(&mut self) -> (bool, Option<String>) {
+    pub fn drain(&mut self) -> (bool, Option<Note>) {
         let Some(w) = &self.worker else { return (false, None) };
         let mut done: Vec<_> = w.results.lock().map(|mut r| std::mem::take(&mut *r)).unwrap_or_default();
         // Two lanes finish out of order: apply in submission order, and skip what a newer result
@@ -840,7 +902,7 @@ impl Debug {
             }
             // A listing asked for another device (the selection moved while it ran) would show
             // its rows, and put their pids and paths behind this device's buttons.
-            if !matches!(tag, Tag::Done(_)) && self.for_udid.as_deref().is_some_and(|u| u != device) {
+            if !matches!(tag, Tag::Done(_) | Tag::Recordings) && self.for_udid.as_deref().is_some_and(|u| u != device) {
                 continue;
             }
             if !self.newest(tag, seq) {
@@ -877,7 +939,7 @@ impl Debug {
                 }
                 // The Camera pane says so itself, under the cameras it couldn't link or list.
                 Err(e) if tag == Tag::CameraDone => {
-                    status = Some(format!("camera: {e}"));
+                    status = Some(Note::error(&device, format!("camera: {e}")));
                     self.camera.error = Some(e);
                     continue;
                 }
@@ -913,8 +975,12 @@ impl Debug {
                     self.requests.mocks.failed(e);
                     continue;
                 }
+                Err(e) if tag == Tag::Recordings => {
+                    self.recordings.failed(e);
+                    continue;
+                }
                 Err(e) if tag == Tag::Har => {
-                    status = Some(format!("HAR export failed: {e}"));
+                    status = Some(Note::error(&device, format!("HAR export failed: {e}")));
                     continue;
                 }
                 // A device adb doesn't have online yet (booting, or back from a restart) has
@@ -937,7 +1003,7 @@ impl Debug {
                     } else {
                         ""
                     };
-                    status = Some(format!("{}: {e}{hint}", tag.label()));
+                    status = Some(Note::error(&device, format!("{}: {e}{hint}", tag.label())));
                     continue;
                 }
             };
@@ -969,7 +1035,7 @@ impl Debug {
                 Tag::RecordStarted => {
                     if let (Some((id, path)), Some(cid)) = (self.recording.as_mut(), value["capture_id"].as_str()) {
                         *id = cid.to_owned();
-                        status = Some(format!("recording to {path}"));
+                        status = Some(Note::info(format!("recording to {path}")));
                     }
                 }
                 Tag::Flows => {
@@ -1003,10 +1069,11 @@ impl Debug {
                 Tag::CameraDone => {
                     self.camera.set_links(&value["links"], &device);
                     self.camera.note = value["note"].as_str().map(str::to_owned);
-                    status = Some("camera: done".into());
+                    status = Some(Note::info("camera: done"));
                 }
-                Tag::Har => status = Some(crate::requests::har_saved(&value)),
+                Tag::Har => status = Some(Note::info(crate::requests::har_saved(&value))),
                 Tag::Replay(seq) => self.requests.attach_replay(seq, Ok(value)),
+                Tag::Recordings => self.recordings.listed(&value),
                 Tag::Mocks => self.requests.mocks.listed(&value),
                 Tag::MockSet => self.requests.mocks.applied(&value),
                 Tag::Certs => self.certs.listed(&value),
@@ -1023,7 +1090,7 @@ impl Debug {
                     if what == "installed" {
                         self.certs.path = rune::TextEdit::default();
                     }
-                    status = Some(line);
+                    status = Some(Note::info(line));
                 }
                 Tag::Done(label) => {
                     if (label == INSPECT_LABEL || label == INSPECT_OFF_LABEL)
@@ -1031,7 +1098,11 @@ impl Debug {
                     {
                         self.inspect_refusal = None;
                     }
-                    status = Some(format!("{label}: done"));
+                    // An export says which file it wrote: a taken name got a -N suffix.
+                    status = Some(match value["path"].as_str() {
+                        Some(path) if label == crate::recordings::EXPORT_LABEL => Note::info(format!("{label}: saved {path}")),
+                        _ => Note::info(format!("{label}: done")),
+                    });
                 }
             }
         }
@@ -1041,6 +1112,24 @@ impl Debug {
 
 fn parse<T: serde::de::DeserializeOwned + Default>(v: Value) -> T {
     serde_json::from_value(v).unwrap_or_default()
+}
+
+/// A status line a drained job leaves: an error is tagged with the device its job ran on (it goes
+/// with that device, #1504); what a success says (a recording started, a HAR saved) stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub device: Option<String>,
+    pub msg: String,
+}
+
+impl Note {
+    fn info(msg: impl Into<String>) -> Self {
+        Self { device: None, msg: msg.into() }
+    }
+
+    fn error(device: &str, msg: String) -> Self {
+        Self { device: Some(device.to_owned()), msg }
+    }
 }
 
 // ----- view -------------------------------------------------------------------------------------
@@ -1477,18 +1566,16 @@ pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
     c
 }
 
-/// The Logs pane on iOS: the unified log's last 30 seconds or 2 minutes.
-pub fn logs_view<S: Queue>(d: &Debug, t: Theme) -> El {
-    let mut c = col().w_full().gap(2.0).child(
-        row()
-            .gap(6.0)
-            .child(icon_button("logs-30s", &icons::TERMINAL, "Last 30s", true, t, act::<S>(DebugAction::Logs("30s"))))
-            .child(icon_button("logs-2m", &icons::TERMINAL, "Last 2m", true, t, act::<S>(DebugAction::Logs("2m")))),
-    );
-    for (i, line) in d.logs.iter().enumerate() {
-        c = c.child(text(line.clone()).key(format!("log-{i}")).font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
-    }
-    c
+/// What the Logs pane says on iOS before a log is loaded.
+const NO_IOS_LOG: &str = "No log yet. Load the unified log's last 30 seconds or 2 minutes.";
+
+/// The Logs pane on iOS: the unified log's last 30 seconds or 2 minutes ([`crate::logs`]).
+pub fn logs_view<S: crate::logs::LogHost>(d: &Debug, t: Theme) -> El {
+    let loaders = row()
+        .gap(6.0)
+        .child(icon_button("logs-30s", &icons::TERMINAL, "Last 30s", true, t, act::<S>(DebugAction::Logs("30s"))))
+        .child(icon_button("logs-2m", &icons::TERMINAL, "Last 2m", true, t, act::<S>(DebugAction::Logs("2m"))));
+    crate::logs::pane::<S>(d, "pane-log", Some(loaders), NO_IOS_LOG, t)
 }
 
 /// A pane header's busy mark and reload button.
@@ -1709,7 +1796,7 @@ mod tests {
         let mut status = None;
         while status.is_none() {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the toggle finished while the listing waits");
-            status = d.drain().1;
+            status = d.drain().1.map(|n| n.msg);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(status.as_deref(), Some("contrast: done"));
@@ -1760,7 +1847,7 @@ mod tests {
         let (start, mut status) = (std::time::Instant::now(), None);
         while d.retry.is_none() {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the offline answer");
-            status = status.or(d.drain().1);
+            status = status.or(d.drain().1.map(|n| n.msg));
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(status, None, "a device not online yet isn't an error");
@@ -1775,7 +1862,7 @@ mod tests {
         assert_eq!(d.retry, None);
         while !d.muted {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the mute state loads");
-            status = status.or(d.drain().1);
+            status = status.or(d.drain().1.map(|n| n.msg));
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(audio(), 2, "read again, once");
@@ -1799,7 +1886,7 @@ mod tests {
         let mut status = None;
         while status.is_none() {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the failure is reported");
-            status = d.drain().1;
+            status = d.drain().1.map(|n| n.msg);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(status.as_deref(), Some("Storage: adb: error: device unauthorized."));
@@ -1825,7 +1912,7 @@ mod tests {
         let mut status = None;
         while status.is_none() {
             assert!(start.elapsed() < std::time::Duration::from_secs(20), "the error appears");
-            status = d.drain().1;
+            status = d.drain().1.map(|n| n.msg);
             if d.retry.is_some() {
                 d.due("restart-c", now);
                 now += crate::requests::INTERVAL;
@@ -1965,7 +2052,7 @@ mod tests {
         let mut status = None;
         while d.busy > 0 {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "the jobs finished");
-            status = d.drain().1.or(status);
+            status = d.drain().1.map(|n| n.msg).or(status);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         status

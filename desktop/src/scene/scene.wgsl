@@ -35,7 +35,7 @@ struct Draw {
     // 3 a camera lens (a lit surface whose UVs run 0..1 across the lens), 4 a light that shines,
     // 5 an instrument cluster's dials, 6 the sky seen through a windshield, 7 brushed metal,
     // 8 carbon fiber, 9 leather, 10 suede, 11 perforated leather, 12 a speaker grille, 13 ribbed
-    // leather, 14 worn painted metal.
+    // leather, 14 worn painted metal, 15 knit fabric.
     base: vec4f,
     // x: metallic, y: roughness, z: a dielectric's reflectance at normal incidence,
     // w: the shadow's blur (mm).
@@ -195,6 +195,16 @@ fn towers(uv: vec2f, cols: f32, base: f32, tall: f32, seed: f32) -> vec3f {
     let edge = abs(fract(x) - 0.5);
     let setback = select(0.0, tall * 0.08, edge > 0.32 && hash21(vec2f(id, seed + 3.0)) > 0.5);
     return vec3f(step(top + setback, uv.y), id, top + setback);
+}
+
+// Knit fabric (a headset's light seal and band; u along it, v across): wales along u, stitches
+// across them and a little fuzz, as a gain on the base.
+fn knit(uv: vec2f) -> f32 {
+    let p = uv * vec2f(150.0, 14.0);
+    let wale = 0.5 + 0.5 * cos(p.x * 6.2831853);
+    let stitch = 0.5 + 0.5 * cos((p.y + 0.25 * wale) * 6.2831853 * 2.0);
+    let fuzz = value_noise(p * vec2f(0.7, 3.0));
+    return clamp(0.82 + 0.16 * wale * stitch + 0.1 * fuzz, 0.7, 1.15);
 }
 
 // The city at night beyond the windshield (v grows down): a navy sky into a warm sodium haze, two
@@ -544,6 +554,7 @@ fn film(x: vec3f) -> vec3f {
     let e = normalize(fr.eye.xyz - v.world);
 
     if (abs(dr.base.a - 7.0) < 0.5) { base = base * brushed(v.uv); }
+    if (abs(dr.base.a - 15.0) < 0.5) { base = base * knit(v.uv); }
     // What the surface gives off itself.
     let emit = vec3f(0.0);
     // How much of a painted part is worn through to the steel under it.

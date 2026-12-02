@@ -30,6 +30,8 @@ serde_json.workspace = true
 roxmltree.workspace = true
 # `paste`: grapheme clusters, so typed and pasted runs never split one.
 unicode-segmentation.workspace = true
+# `logview`: the Logs pane's find and highlight rules.
+regex.workspace = true
 # `perf::budget`: budget documents written in TOML.
 toml_edit.workspace = true
 

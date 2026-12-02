@@ -17,8 +17,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use sim_core::compose_inspector::{self as report, Report, RuntimeNames};
 
@@ -156,14 +157,61 @@ fn agent_in(dir: &Path, sdk_root: Option<&Path>, abi: Abi) -> Result<PathBuf, St
         return Ok(out);
     }
     let tools = Toolchain::find(sdk_root)?;
+    build_cached(dir, &tools, abi)
+}
+
+/// Builds in this process so far: with the process id, what makes each build's files unique.
+static BUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// How old a build's leftover file must be before a later build removes it: far longer than any
+/// build takes, so a build in progress is never swept.
+const STALE: Duration = Duration::from_secs(60 * 60);
+
+/// Builds the agent for `abi` into `dir` and renames it into place. Every build (any process,
+/// any thread, either ABI) works on files of its own, named for the ABI, the process and a
+/// per-process count, and removes them however it ends. A build that fails while another put
+/// the agent in place returns that agent.
+fn build_cached(dir: &Path, tools: &Toolchain, abi: Abi) -> Result<PathBuf, String> {
+    let out = dir.join(agent_name(abi));
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let source = dir.join("compose_inspector.c");
-    std::fs::write(&source, SOURCE).map_err(|e| format!("{}: {e}", source.display()))?;
-    // Built under a name of this process's own and renamed: two calls may build at once.
-    let building = dir.join(format!("{}.{}.building", agent_name(abi), std::process::id()));
-    tools.build(abi, &source, &building)?;
-    std::fs::rename(&building, &out).map_err(|e| format!("{}: {e}", out.display()))?;
-    Ok(out)
+    sweep_leftovers(dir, SystemTime::now());
+    let tag = format!("{}.{}.{}", abi.name(), std::process::id(), BUILDS.fetch_add(1, Ordering::Relaxed));
+    let source = dir.join(format!("compose_inspector.{tag}.c"));
+    let building = dir.join(format!("{}.{tag}.building", agent_name(abi)));
+    let built = std::fs::write(&source, SOURCE)
+        .map_err(|e| format!("{}: {e}", source.display()))
+        .and_then(|()| tools.build(abi, &source, &building))
+        .and_then(|()| std::fs::rename(&building, &out).map_err(|e| format!("{}: {e}", out.display())));
+    for file in [&source, &building, &building.with_extension("o")] {
+        let _ = std::fs::remove_file(file);
+    }
+    match built {
+        Ok(()) => Ok(out),
+        Err(_) if out.is_file() => Ok(out),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `name` is a build's temporary file: its source, its object or its unrenamed output.
+fn is_build_leftover(name: &str) -> bool {
+    let source = name.starts_with("compose_inspector.") && name.ends_with(".c");
+    let output = name.starts_with("simee-compose-inspector-") && (name.ends_with(".building") || name.ends_with(".o"));
+    source || output
+}
+
+/// Removes the temporary files of builds that ended without cleaning up (a crashed or killed
+/// process) once they are older than `STALE` at `now`.
+fn sweep_leftovers(dir: &Path, now: SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_build_leftover) {
+            continue;
+        }
+        let modified = entry.metadata().and_then(|m| m.modified());
+        if modified.is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > STALE)) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// How the host reaches the app's private directory.
@@ -763,8 +811,17 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("simee-insp-build-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for abi in [Abi::Arm64, Abi::X86_64] {
-            let built = match agent_in(&dir, sdk.as_deref(), abi) {
+        // The two builds are independent processes: run them side by side, so the test takes the
+        // longer one's time, not the sum (the CPU-starved CI job is what stretched it past 30 s).
+        let built: Vec<_> = std::thread::scope(|scope| {
+            let jobs = [Abi::Arm64, Abi::X86_64].map(|abi| {
+                let (dir, sdk) = (&dir, sdk.as_deref());
+                scope.spawn(move || (abi, agent_in(dir, sdk, abi)))
+            });
+            jobs.into_iter().map(|job| job.join().expect("build thread")).collect()
+        });
+        for (abi, result) in built {
+            let built = match result {
                 Ok(path) => path,
                 // A clang without that target (Apple's has both; some distro builds have one).
                 Err(e) if e.contains("unknown target") || e.contains("No available targets") => {
@@ -784,6 +841,101 @@ mod tests {
             // A second call reuses the file.
             assert_eq!(agent_in(&dir, None, abi), Ok(built));
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A fake clang and lld (shell scripts) that write their `-o` file after a pause, so builds
+    /// started together overlap; `lld_body` runs before the linker writes its output.
+    #[cfg(unix)]
+    fn fake_tools(root: &Path, lld_body: &str) -> Toolchain {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(root).expect("tools dir");
+        let script = |name: &str, body: &str| {
+            let path = root.join(name);
+            let text = format!(
+                "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\nsleep 0.2\nprintf partial > \"$out\"\n{body}\nprintf done > \"$out\"\n"
+            );
+            std::fs::write(&path, text).expect("script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            path
+        };
+        Toolchain { clang: script("clang", ""), lld: script("lld", lld_body) }
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            std::fs::read_dir(dir).expect("dir").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_abi_builds_in_one_process_do_not_collide() {
+        let root = std::env::temp_dir().join(format!("simee-insp-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tools = fake_tools(&root.join("tools"), "");
+        let dir = root.join("cache");
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..4).map(|_| scope.spawn(|| build_cached(&dir, &tools, Abi::Arm64))).collect();
+            jobs.into_iter().map(|job| job.join().expect("build thread")).collect()
+        });
+        let out = dir.join(agent_name(Abi::Arm64));
+        for result in results {
+            assert_eq!(result, Ok(out.clone()));
+        }
+        assert_eq!(std::fs::read(&out).expect("agent"), b"done");
+        assert_eq!(files_in(&dir), [agent_name(Abi::Arm64)], "no temporary file is left");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_link_leaves_nothing_behind() {
+        let root = std::env::temp_dir().join(format!("simee-insp-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tools = fake_tools(&root.join("tools"), "echo 'lld: out of luck' >&2; exit 1");
+        let dir = root.join("cache");
+        let err = build_cached(&dir, &tools, Abi::X86_64).expect_err("the link fails");
+        assert!(err.contains("out of luck"), "{err}");
+        assert_eq!(files_in(&dir), Vec::<String>::new(), "the partial output and the source are removed");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_build_returns_the_agent_another_build_put_in_place() {
+        let root = std::env::temp_dir().join(format!("simee-insp-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("cache");
+        let out = dir.join(agent_name(Abi::Arm64));
+        // Another build finishes while this one's link fails.
+        let tools = fake_tools(&root.join("tools"), &format!("printf other > '{}'; exit 1", out.display()));
+        assert_eq!(build_cached(&dir, &tools, Abi::Arm64), Ok(out.clone()));
+        assert_eq!(std::fs::read(&out).expect("agent"), b"other");
+        assert_eq!(files_in(&dir), [agent_name(Abi::Arm64)]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn old_leftovers_of_ended_builds_are_swept() {
+        let dir = std::env::temp_dir().join(format!("simee-insp-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let agent = agent_name(Abi::Arm64);
+        let leftovers =
+            ["compose_inspector.arm64.4242.c".to_owned(), format!("{agent}.arm64.4242.0.building"), format!("{agent}.arm64.4242.0.o")];
+        let kept = [agent.clone(), "notes.txt".to_owned(), "compose_inspector.h".to_owned()];
+        for name in leftovers.iter().chain(&kept) {
+            std::fs::write(dir.join(name), b"x").expect("file");
+        }
+        // A fresh leftover may belong to a build in progress: kept.
+        sweep_leftovers(&dir, SystemTime::now());
+        assert_eq!(files_in(&dir).len(), leftovers.len() + kept.len());
+        sweep_leftovers(&dir, SystemTime::now() + STALE + Duration::from_secs(1));
+        let mut expected = kept.to_vec();
+        expected.sort();
+        assert_eq!(files_in(&dir), expected);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
