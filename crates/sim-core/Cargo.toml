@@ -39,5 +39,10 @@ toml_edit.workspace = true
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 getrandom.workspace = true
 
+[dev-dependencies]
+# `environment`'s metering tests count the allocations a frame makes (none); installs the test
+# binaries' global allocator.
+allocation-counter.workspace = true
+
 [lints]
 workspace = true

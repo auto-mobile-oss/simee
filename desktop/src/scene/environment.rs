@@ -1353,6 +1353,59 @@ mod tests {
         assert!(rebuilds <= 2, "two seconds of sway, {rebuilds} rebuilds");
     }
 
+    /// #1440: what runs every frame of a swaying scene allocates nothing once warm: the poll
+    /// between the HUD's 1 Hz samples, and metering the frame (begin, a GPU sample, end, the
+    /// governor) with no frame log open. Counted on this thread (`allocation-counter`). Rune hands
+    /// `poll` a new `Tx` each frame, whose wake list allocates when the first wake is asked for:
+    /// that is Rune's, so a frame may cost what the same two wakes cost a bare `Tx`, and no more.
+    #[test]
+    fn a_swaying_frame_allocates_nothing_between_hud_samples() {
+        let _turn = serial();
+        let mut s = crate::init();
+        s.view3d = super::super::Toggle { on: true, supported: true, ..super::super::Toggle::default() };
+        s.envfx.fix(&Settings { name: "daylight".into(), ..Settings::default() });
+        const FRAMES: u32 = 50;
+        let wakes = allocation_counter::measure(|| {
+            for _ in 0..FRAMES {
+                let mut tx = Tx::default();
+                tx.wake_after(Duration::ZERO);
+                tx.wake_after(Duration::from_secs_f64(HUD_EVERY));
+            }
+        });
+        // Window tests in other modules reset the shared meter from their polls, and the next frame
+        // then fills a new one's rings: a run that saw the epoch move starts over.
+        for _ in 0..50 {
+            reset_meter();
+            let mut clock = Clock::new();
+            let _ = frame_begin_at(clock.0);
+            // Warm: every ring fills (frame, CPU and GPU times), the HUD takes its sample at t = 10.
+            for _ in 0..sim_core::environment::WINDOW {
+                let began = frame_begin_at(clock.advance(13));
+                gpu_sample(4.0, super::epoch());
+                frame_end_at(began, clock.advance(3), AUTO);
+            }
+            let _ = poll(&mut s, 10.0, &mut Tx::default());
+            let epoch = super::epoch();
+            let counted = allocation_counter::measure(|| {
+                for i in 1..=FRAMES {
+                    let mut tx = Tx::default();
+                    assert!(!poll(&mut s, 10.0 + f64::from(i) / 60.0, &mut tx), "no rebuild between samples");
+                    let began = frame_begin_at(clock.advance(13));
+                    gpu_sample(4.0, super::epoch());
+                    frame_end_at(began, clock.advance(3), AUTO);
+                }
+            });
+            if super::epoch() != epoch {
+                continue;
+            }
+            assert!(running(&s), "the sway runs");
+            assert_eq!(counted.count_total, wakes.count_total, "Rune's wake lists only: {counted:?} vs {wakes:?}");
+            assert_eq!(counted.bytes_total, wakes.bytes_total, "{counted:?} vs {wakes:?}");
+            return;
+        }
+        panic!("the meter was reset under every run");
+    }
+
     /// The HUD's tone follows the tail of the frame times it reports.
     #[test]
     fn the_hud_says_whether_the_tail_is_inside_the_budget() {

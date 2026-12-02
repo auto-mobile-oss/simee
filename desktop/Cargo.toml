@@ -47,6 +47,9 @@ sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["insp
 # Reads the environment scenes' snapshots back (`tests/environment_snaps.rs`); Rune builds it already.
 [dev-dependencies]
 png = { version = "0.17", default-features = false }
+# The environment's per-frame tests count the allocations a frame makes (none, #1440): a global
+# allocator counting this thread's, installed in the test binaries only.
+allocation-counter = { version = "0.8", default-features = false }
 
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).

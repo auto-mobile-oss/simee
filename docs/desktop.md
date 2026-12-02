@@ -733,7 +733,11 @@ are shown, while an environment is on in the 3D view, shows the frame time (aver
 the quality, the CPU time to encode the scene and, where metered, the scene pass's GPU time. The frame time is the gap between the scene's
 draws, so it reads only while something animates (the hand's sway does); a still scene draws
 nothing. The sway redraws the scene from a timer without rebuilding the window's UI, and the
-HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
+HUD's words change once a second. Between those samples a frame allocates nothing: metering it
+(the governor, the frame-time rings, the p95, sorted on the stack) and the window's poll, apart
+from the wake list Rune's own `Tx` allocates. Two tests count every allocation on their thread
+(`allocation-counter`, a test-only global allocator), so a change that adds one fails (#1440).
+The saved settings' file is `sim-api`'s `EnvironmentStore`:
 `sim-core` does no file I/O. Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
 
 **The frame log** (#1384). `SIMEE_FRAME_LOG=<file>` makes the window (live or headless) append a

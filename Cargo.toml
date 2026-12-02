@@ -159,6 +159,10 @@ objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
 # Objective-C blocks, for the simulator service's completion handlers (sim-coresim only).
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+# Tests only (sim-core's dev-dependencies): a global allocator that counts the allocations of the
+# current thread, so a test proves a per-frame path allocates nothing (#1440) without `unsafe` of
+# ours, and parallel tests don't count each other's. Linking it installs it, so never a dependency.
+allocation-counter = { version = "0.8", default-features = false }
 
 # unsafe is forbidden everywhere except the FFI crates, which set their own lints: sim-coresim
 # (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-whpx (the Windows
