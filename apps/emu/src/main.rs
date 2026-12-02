@@ -520,6 +520,7 @@ fn boot(
     for off in android_support(host_macos()).map_err(anyhow::Error::msg)? {
         eprintln!("emu: {off}");
     }
+    profile::hypervisor_boot(opts.profile.as_deref()).map_err(anyhow::Error::msg)?;
     if !instance::allow_old_images()
         && let Some(why) = instance::unsupported(&env.load(name)?)
     {

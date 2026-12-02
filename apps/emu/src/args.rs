@@ -42,7 +42,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     explicit -lcd wins). At boot in software mode it is already the default when
                     headless (-no-window, CI set, or no display), unless the AVD sets its own
                     hw.lcd.vsync or screen; the AVD's files are never changed. -profile software-lite
-                    forces it, -profile full keeps the AVD's own display
+                    forces it on a phone (other form factors keep their screens), -profile full keeps
+                    the AVD's own display. A boot on the hypervisor (Apple silicon, arm64 Linux) uses
+                    the AVD's own display and refuses -profile software-lite
   -no-golden        with -create-avd: don't boot the image once to keep a settled golden user data
                     (the new AVD first-boots fresh, as stock's does)
   -tag TAG          default, google_apis (default), google_apis_playstore, android-wear, ...

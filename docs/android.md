@@ -490,9 +490,12 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
   30 Hz for that boot only and prints which display it chose (`emu: display profile
   software-lite (...): headless software mode by default (-no-window); -profile full keeps the
   AVD's own display`). `-profile full` keeps the AVD's own display, `-profile software-lite`
-  forces the profile on a boot with a window, and an AVD that sets its own `hw.lcd.vsync` keeps
+  forces the profile on a phone's boot with a window (a TV, watch or other form factor keeps its
+  screen and the banner says why), and an AVD that sets its own `hw.lcd.vsync` keeps
   its refresh rate and one whose screen isn't the created 720x1280@320 keeps its screen. Only
-  phone images are shrunk. The AVD's files are not touched, so an existing AVD boots at the
+  phone images are shrunk. Only software mode reads `-profile` at boot: a boot on the hypervisor
+  (Apple silicon, arm64 Linux) gives the guest the AVD's own display, accepts `-profile full` and
+  refuses `-profile software-lite` with what to do instead (#1681). The AVD's files are not touched, so an existing AVD boots at the
   smaller size over user data settled at its own (the guest re-lays out its density; boot a fresh
   AVD from `-create-avd -profile software-lite` for a settled golden). It applies to phone images only (the other form factors have screens of their own and are refused),
   RAM and vCPUs stay as `-memory` and `-cores` say, and an explicit `-lcd` wins over its screen. An image's
