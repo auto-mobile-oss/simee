@@ -153,6 +153,8 @@ pub fn sqlite_for(sysdir: &Path, state: &Path) -> Result<PathBuf, String> {
 /// so its adb serial stays the same, with the flags the phone was started with
 /// ([`sim_core::relaunch::carried_flags`] of its command line, #1265): a phone started with
 /// `-memory`, `-cores` or `-gpu`, by simee, the stock emulator or by hand, comes back with them.
+/// Before the first stop, [`Reboots::refusal`] runs that command line through emu's own parser
+/// ([`Device::check_launch`]): a phone emu wouldn't start again is left running.
 pub struct AvdReboots<'a> {
     pub android: &'a Android,
     pub avd: String,
@@ -160,34 +162,40 @@ pub struct AvdReboots<'a> {
     pub timeout: Duration,
     /// What each boot adds to simee's own launch flags.
     pub flags: Vec<String>,
+    /// Where [`AvdReboots::flags`] were read (`None`: nowhere, so none are carried).
+    pub source: Option<sim_core::relaunch::Source>,
 }
 
 impl<'a> AvdReboots<'a> {
     pub fn new(android: &'a Android, device: &Device) -> Result<AvdReboots<'a>, String> {
         let running = device.running()?;
-        let flags = android.instance_command_line(running).map(|argv| sim_core::relaunch::carried_flags(&argv)).unwrap_or_default();
-        Ok(AvdReboots { android, avd: device.info.udid.clone(), port: running.console_port, timeout: BOOT_WAIT, flags })
+        let line = android.instance_command_line(running);
+        let flags = line.as_ref().map(|(argv, _)| sim_core::relaunch::carried_flags(argv)).unwrap_or_default();
+        let source = line.map(|(_, source)| source);
+        Ok(AvdReboots { android, avd: device.info.udid.clone(), port: running.console_port, timeout: BOOT_WAIT, flags, source })
     }
 
-    /// The flags of one boot: the phone's own, then `-debug-boot` when `debug`.
+    /// The flags of one boot: simee's own first (`-debug-boot` when `debug`), then the phone's,
+    /// so no carried flag can take simee's as its value.
     pub fn boot_flags(&self, debug: bool) -> Vec<&str> {
-        let mut flags: Vec<&str> = self.flags.iter().map(String::as_str).collect();
-        if debug {
-            flags.push("-debug-boot");
-        }
-        flags
+        debug.then_some("-debug-boot").into_iter().chain(self.flags.iter().map(String::as_str)).collect()
     }
 }
 
 impl Reboots for AvdReboots<'_> {
     fn refusal(&self) -> Option<String> {
-        sim_core::relaunch::read_only(&self.flags).then(|| {
-            format!(
+        if sim_core::relaunch::read_only(&self.flags) {
+            return Some(format!(
                 "{} runs with -read-only, which keeps every disk write in memory: what its debug boot sets up would be gone at \
                  the next boot. Start it without -read-only and link again",
                 self.avd
-            )
-        })
+            ));
+        }
+        // The debug boot's own command line, as `reboot` will run it: the normal boot after it
+        // has the same words but `-debug-boot`, a switch.
+        let checked = self.android.device(&self.avd).and_then(|d| d.check_launch(Some(self.port), &self.boot_flags(true)));
+        let source = self.source.unwrap_or(sim_core::relaunch::Source::Advertised);
+        checked.err().map(|why| sim_core::relaunch::unparsed(&self.avd, &self.flags, source, &why))
     }
 
     fn reboot(&mut self, debug: bool) -> Result<Adb, String> {
@@ -276,6 +284,34 @@ mod tests {
             at("FLAG_OVERRIDE") < at("simee-sqlite3 /data/data") && at("insert into") < at("rm -f /data/local/tmp/simee-sqlite3; sync")
         );
         assert!(calls.iter().all(|c| !c.starts_with("su 0")), "a Play image has no su: {calls:?}");
+    }
+
+    fn reboots_with<'a>(android: &'a Android, line: &str) -> AvdReboots<'a> {
+        let argv: Vec<String> = line.split_whitespace().map(String::from).collect();
+        let flags = sim_core::relaunch::carried_flags(&argv);
+        AvdReboots { android, avd: "pixel".into(), port: 5556, timeout: BOOT_WAIT, flags, source: None }
+    }
+
+    #[test]
+    fn a_debug_boot_puts_its_own_flag_before_the_phones() {
+        let android = Android::new(emu_avd::Env { sdk_root: None, avd_home: std::env::temp_dir().join("wd-flags-none") });
+        // Started with a QEMU tail: emu would give QEMU every word after -qemu, -debug-boot too.
+        let r = reboots_with(&android, "emu -avd pixel -memory 4096 -qemu -m 2048");
+        assert_eq!(r.boot_flags(true), ["-debug-boot", "-memory", "4096"]);
+        assert_eq!(r.boot_flags(false), ["-memory", "4096"]);
+        let r = reboots_with(&android, "emu -avd pixel -cores 2 -grpc-use-token -idle-grpc-timeout 300");
+        assert_eq!(r.boot_flags(true), ["-debug-boot", "-cores", "2", "-grpc-use-token", "-idle-grpc-timeout", "300"]);
+    }
+
+    #[test]
+    fn a_phone_emu_would_not_start_again_is_refused_before_it_is_stopped() {
+        // No such AVD here: the check fails before any reboot, and says why.
+        let android = Android::new(emu_avd::Env { sdk_root: None, avd_home: std::env::temp_dir().join("wd-refuse-none") });
+        let mut r = reboots_with(&android, "emu -avd pixel -cores 2");
+        r.source = Some(sim_core::relaunch::Source::ProcessTable);
+        let why = r.refusal().expect("refused");
+        assert!(why.starts_with("emu would not start pixel again") && why.contains("-cores 2"), "{why}");
+        assert!(why.contains("process table") && why.contains("left running"), "{why}");
     }
 
     /// Reboots that refuse before the first one, as [`AvdReboots`] does for a `-read-only` phone.

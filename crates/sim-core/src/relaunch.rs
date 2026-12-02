@@ -5,7 +5,19 @@
 //! names that `emu` shares.
 //!
 //! The command line comes from the instance's running-instance advertisement (`cmdline="argv0"
-//! "-avd" "x" ...`, written by `emu` and by stock 37.x with gRPC), else from the process table.
+//! "-avd" "x" ...`, written by `emu` and by stock 37.x with gRPC), else from the process table
+//! ([`Source`]), whose words are split at spaces and may not be the words the emulator was given.
+//! So the carried flags are not trusted: the relaunch's whole command line goes through emu's own
+//! parser (`emu -dry-run`) before the instance is stopped, and [`unparsed`] says why it was refused.
+
+/// Where an instance's command line was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// Its running-instance advertisement's `cmdline`: the words as given.
+    Advertised,
+    /// The host's process table: one string, split here at spaces.
+    ProcessTable,
+}
 
 /// Flags the relaunch sets itself, each with whether it takes a value: the AVD and console port
 /// (the reboot keeps the same serial), and what simee's own launch adds (logcat to its file, the
@@ -67,7 +79,9 @@ pub fn parse_cmdline(value: &str) -> Vec<String> {
 
 /// The flags of `argv` (an emulator's command line, its program first) that a relaunch carries
 /// over: everything but the program, the AVD (`-avd NAME`, `@NAME`), the flags the relaunch sets
-/// itself and the one-shot ones. Everything from `-qemu` on is kept as it is (it belongs to QEMU).
+/// itself and the one-shot ones. Everything from `-qemu` on is dropped: it belongs to QEMU, which
+/// emu isn't (emu ignores it), and emu's parser gives every word after `-qemu` to it, so carried
+/// it would swallow any flag after it.
 pub fn carried_flags(argv: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut words = argv.iter().peekable();
@@ -84,8 +98,6 @@ pub fn carried_flags(argv: &[String]) -> Vec<String> {
             continue;
         };
         if name == "qemu" {
-            out.push(word.clone());
-            out.extend(words.by_ref().cloned());
             break;
         }
         if let Some(&(_, value)) = SET_BY_RELAUNCH.iter().find(|(n, _)| *n == name) {
@@ -106,6 +118,23 @@ pub fn carried_flags(argv: &[String]) -> Vec<String> {
 /// survives to the next one.
 pub fn read_only(flags: &[String]) -> bool {
     flags.iter().any(|w| flag_name(w) == Some("read-only"))
+}
+
+/// Why `avd` isn't relaunched: emu's parser refused the relaunch's command line with `why` (its
+/// last line), the instance's flags (`flags`, read from `source`) among it. Nothing was stopped.
+pub fn unparsed(avd: &str, flags: &[String], source: Source, why: &str) -> String {
+    let read = match source {
+        Source::Advertised => "as its running-instance advertisement gives them",
+        Source::ProcessTable => "as the process table shows them (words split at spaces: a value with a space in it can't be told apart)",
+    };
+    let why = why.trim();
+    let why = why.strip_prefix("emu: ").unwrap_or(why);
+    let why = why.strip_prefix("error: ").unwrap_or(why);
+    format!(
+        "emu would not start {avd} again with the flags it runs with ({}; {read}): {why}. It was left running; restart it \
+         with flags emu accepts and try again",
+        if flags.is_empty() { "none".to_owned() } else { flags.join(" ") }
+    )
 }
 
 #[cfg(test)]
@@ -145,8 +174,21 @@ mod tests {
     }
 
     #[test]
-    fn everything_after_qemu_is_kept_as_it_is() {
-        assert_eq!(carried_flags(&words("emu -avd x -qemu -m 2048 -port 9")), words("-qemu -m 2048 -port 9"));
+    fn everything_from_qemu_on_is_dropped() {
+        // emu gives QEMU every word after -qemu: carried, it would swallow -debug-boot after it.
+        assert_eq!(carried_flags(&words("emu -avd x -cores 2 -qemu -m 2048 -port 9")), words("-cores 2"));
+        assert!(carried_flags(&words("emu -avd x --qemu -debug-boot")).is_empty());
+    }
+
+    #[test]
+    fn a_refusal_names_the_flags_where_they_were_read_and_emus_reason() {
+        let flags = words("-grpc-use-token -idle-grpc-timeout 300");
+        let e = unparsed("pixel", &flags, Source::ProcessTable, "emu: error: unexpected argument '300'\n");
+        assert!(e.starts_with("emu would not start pixel again"), "{e}");
+        assert!(e.contains("-grpc-use-token -idle-grpc-timeout 300") && e.contains("process table"), "{e}");
+        assert!(e.contains("): unexpected argument '300'. It was left running"), "{e}");
+        let e = unparsed("pixel", &[], Source::Advertised, "missing /x/kernel");
+        assert!(e.contains("(none; as its running-instance advertisement gives them): missing /x/kernel"), "{e}");
     }
 
     #[test]

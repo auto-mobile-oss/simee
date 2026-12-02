@@ -293,8 +293,14 @@ screen on the phone may stay manual. Two mechanisms:
      write), else from the process table (stock 36.x), keeping everything but the program, the
      AVD, the port, what simee's launch sets itself (logcat, `-no-boot-anim`, `-no-audio`) and the
      one-shot `-wipe-data` and `-dry-run` (`sim_core::relaunch`). So `-memory`, `-cores`, `-gpu`
-     and `-prop` survive. A phone running with `-read-only` is refused before it is stopped:
-     what its debug boot writes would be gone at the next boot. The reboots take the phone's adb
+     and `-prop` survive. Everything from `-qemu` on is dropped (emu ignores it, and its parser
+     gives every word after `-qemu` to QEMU), and simee's own flags (`-debug-boot`) come before
+     the carried ones. A phone running with `-read-only` is refused before it is stopped: what
+     its debug boot writes would be gone at the next boot. So is a phone whose relaunch line emu
+     wouldn't start: before the console's `kill`, the debug boot's whole command line runs through
+     emu's own parser as `emu -dry-run` (`Device::check_launch`; it also checks the image's
+     files), and a failure is the error, with emu's reason and where the flags were read. That
+     matters most for the process table, whose words are split at spaces. The reboots take the phone's adb
      forwards down, so once the link's locks are let go every other watch bridge on that phone is
      rebuilt, as a boot's reconcile would, and the answer's `rebuilt` lists them.
    - The guest's `sqlite3` runs only on a database file that exists: run on a missing one it
