@@ -1494,6 +1494,15 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   oldest line and the recording says `gap:<track>` in `warnings` (for flows with the count, `gap:network (3 flows lost)`, and the network track's `dropped`). A stop waits up to 2 s for the flows queued before it, no more, and leaves later ones for the device's other takes. `sim_api::feed_recording` is
   the call the dispatcher's event hook (#1041) uses; `mono_ns` is the host's monotonic clock, so
   each recording maps it to its own time.
+- **Guest rotations (Android, #1344).** While a take or ring records an Android device, its
+  owner holds a display connection of its own that asks emu for `rotates`, so each rotation the
+  guest makes (auto-rotate, an app's orientation, the `rotate` method) arrives as an `EMUO` record
+  and becomes an `events.jsonl` line `{"track": "device", "type": "rotate", "src": "guest",
+  "args": {"rotation": 90, "from": 0}}` in degrees clockwise, stamped when the record arrived
+  (within a tenth of a second of the turn: the connection asks for 10 frames a second, 16 pixels
+  wide, and reads none). Where the guest is when recording starts is the baseline, not an event.
+  A `rotate` call shows twice: the call (`src` `api`) and the turn it caused (`src` `guest`). A
+  device whose display socket can't be reached records without them.
 - **Network track.** A proxy `network_inspect` starts (iOS and Android) hands each flow it logs
   to whoever records the device, in this process or through `record_feed` to the owner's, looked
   up per flow, so a recording started after the proxy is picked up at its next flow and a proxy

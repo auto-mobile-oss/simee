@@ -454,6 +454,7 @@ impl Recorders {
             self.rings().remove(&target.udid);
             return Err(e);
         }
+        self.watch_rotations(&target);
         Ok(ring.status())
     }
 
