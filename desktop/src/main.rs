@@ -71,6 +71,7 @@ mod new_device;
 mod overlays;
 mod palette;
 mod panes;
+mod perf_pane;
 mod placement;
 mod popout;
 mod record;
@@ -357,6 +358,8 @@ pub struct State {
     pub stopping: sim_core::stopping::Stopping,
     /// The Tooling pane: the SDK's inventory, updates and cleanup plan ([`tooling_pane`]).
     pub tooling: tooling_pane::Tooling,
+    /// The Performance pane's last check and its line to the API ([`perf_pane`], #670).
+    pub perf: perf_pane::Perf,
     /// Devices out in windows of their own ([`popout`]).
     pub popouts: popout::Popouts,
     /// The check before a boot and its warning sheet ([`admission`]).
@@ -823,6 +826,7 @@ fn init() -> State {
         resources: resources::Resources::default(),
         stopping: Default::default(),
         tooling: tooling_pane::Tooling::default(),
+        perf: perf_pane::Perf::default(),
         popouts: popout::Popouts::default(),
         admission: admission::Gate::default(),
         new_device: new_device::NewDevice::default(),
@@ -1548,6 +1552,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.rec.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
+        s.perf.connect(w.clone());
         s.new_device.connect(w.clone());
         s.device_menu.connect(w.clone());
         s.admission.connect(w);
@@ -2080,6 +2085,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= resources::poll(s, t, tx);
     changed |= logs::sync_main(s);
     changed |= tooling_pane::poll(s, tx);
+    changed |= perf_pane::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
@@ -2612,6 +2618,8 @@ static SCENES: &[Scene] = &[
     ("toggled-panel", panes::toggled_panel_scene),
     ("panel-empty", panes::panel_empty_scene),
     ("resources", resources::scene),
+    ("perf-breach", perf_pane::breach_scene),
+    ("perf-pass", perf_pane::pass_scene),
     ("resources-memory", resources::memory_scene),
     ("popped", popout::scene),
     ("admission", admission::scene),

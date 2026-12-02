@@ -1887,11 +1887,18 @@ simee perf check Pixel_9 --budget perf-budget.toml --baseline main --app com.exa
     "record":{"id":"budget_breach-…","kind":"budget_breach",…}}}
 ```
 
-The desktop's Performance pane doesn't draw breach markers or a pass/fail line yet. The logic is
-in `sim_core::perf::live` (#670): a `Head` of the newest samples, `Head::report` (the rules held to
-the newest window, the same verdicts as `perf_check`), `Head::breaches` (the spans to mark on a
-chart) and `live::summary` (the pane's one line). Only absolute rules are judged live; a baseline
-rule is `not_evaluated`. Drawing them waits on the Performance pane.
+The desktop's Performance pane (the right sidebar's last tab, `desktop/src/perf_pane.rs`) holds
+the device on screen to a budget: the settings file's `perf_budget` (a `.toml` or `.json` path),
+else `frames.fps p50 >= 55 error`, `frames.long per_min <= 3 warning` and `cpu.pct mean <= 80
+warning`. It charts the last 5 minutes of each metric the budget names (`perf_series`, raw at 1 s)
+and shows one pass/fail line from `perf_check` over the last 60 s. The pane asks with
+`fail_on: "never"` and judges the answer as `fail_on: error` would, so leaving it open on a failing
+device writes no `budget_breach` record a second; an explicit check (`simee perf check`, MCP) still
+records one, and its record is a tick on the chart of each metric it breached. The breach markers
+are `sim_core::perf::live`'s `Head::breaches` (#670): the rules slid along the charts in 1 s steps
+of a 60 s window, the same verdicts as `perf_check`. Only absolute rules are judged live; a
+baseline rule is `not_evaluated`. The pane checks at most once a second, only while it is on
+screen, on a worker thread of its own. Headless scenes: `perf-breach`, `perf-pass`.
 
 ## The 3D view's scene (`scene_get`, `scene_set`)
 
