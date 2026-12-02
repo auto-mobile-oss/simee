@@ -110,7 +110,8 @@ cd desktop && cargo test     # Rune headless view tests
 
 After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/check.sh` (CI's
 checks, fastest first: the script and docs linters (`scripts/lint.sh`, docs/development.md
-"Linters"), fmt, clippy for this host and for the other platform's target, the tests,
+"Linters"), fmt, sim-core for the website's wasm target, clippy for this host and for the other
+platform's target, the tests,
 the desktop when it changed; a few seconds warm). `scripts/install-hooks.sh` makes it the
 pre-push hook. Coverage: `cargo llvm-cov nextest --workspace --summary-only` (CI's Linux job
 fails under its `--fail-under-lines` floor; raise the floor with coverage, never lower it). On a non-macOS host, also lint the macOS
@@ -346,7 +347,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `xtask/` — `cargo xtask check [--quick|--all]`: `scripts/check.sh`'s steps as a Rust program that
   runs on every host, Windows included (no bash). `.github/workflows/windows.yml` runs it.
 - `scripts/` — `brand.sh` (redraws `assets/brand/` from `sim_core::mark`), `desktop-app.sh` (the
-  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in), `ci/` (the self-hosted Mac pool: `mac-pool-routing.sh` sends `lint-test` and `emu-desktop` to the owner's `simee-mac` runners or hosted macOS, `mac-queue-watchdog.sh` warns on a long queue, `test-mac-pool.sh` tests both; the `self-hosted-mac` action readies and cleans a job there; docs/development.md "Self-hosted macOS runners"), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
+  desktop as `simee.app` with its icon), `mediamtx.sh` (MediaMTX on free ports by hand), `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it), `chrome-fetch.sh` (the same for the Chrome for Testing build `simee-whep-tests` plays streams in), `ci/` (the self-hosted Mac pool: `mac-pool-routing.sh` sends `lint-test` and `emu-desktop` to the owner's `simee-mac` runners or hosted macOS, `mac-queue-watchdog.sh` warns on a long queue, `test-mac-pool.sh` tests both; the `self-hosted-mac` action readies and cleans a job there; docs/development.md "Self-hosted macOS runners"; `apt-install.sh`, every CI apt install with each download bounded and a slow Azure mirror dropped, #1716), `parity.sh`, `ios-matrix.sh` (every iOS feature on one device: the
   `docs/ios-versions.md` table), `automobile-harness.sh`, `automobile-farm.sh` (every device through
   one private AutoMobile daemon; `automobile-daemon.sh` starts, joins and stops it, and the
   harnesses join it through `AM_DAEMON_ENV`), `pf-shape.sh` (pf/dummynet, needs sudo);
