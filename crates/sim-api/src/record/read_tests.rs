@@ -104,6 +104,16 @@ fn rows_of(page: &Value) -> Vec<Value> {
 }
 
 #[test]
+fn open_gives_a_reader_the_recordings_directory_and_manifest() {
+    let rig = Rig::new();
+    let (id, dir) = rig.make();
+    let (opened, manifest) = rig.rec.open(&id).unwrap();
+    assert_eq!((opened, manifest.id.as_str(), manifest.device.id.as_str()), (dir, id.as_str(), "pixel"));
+    let err = rig.rec.open("20990101-000000").unwrap_err();
+    assert!(err.contains("20990101-000000"), "{err}");
+}
+
+#[test]
 fn forward_paging_returns_each_row_once_in_order() {
     let rig = Rig::new();
     let (id, all) = events_fixture(&rig);

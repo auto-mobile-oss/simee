@@ -666,6 +666,16 @@ canvas into **playback mode**:
 - **Transport**: play/pause (space), speed 0.25×–4×, step frame (←/→), step event (⇧←/⇧→, the
   previous/next row of the focused track), jump to marker (M / ⇧M), loop a range. All driven by the
   shared cursor below.
+- **Built so far** (#1054's first slice, `desktop/src/player.rs` over `sim_core::playback`): the
+  session per open recording, the transport (the keys above, plus `[` / `]` for the speed ladder
+  0.25, 0.5, 1, 1.5, 2, 4×, I / O for the range's start and end, L to loop it (the whole recording when
+  none is selected), Home / End, Esc back to the live device) and a scrubber; the frame index read
+  from the segments or the WebM; the decoder thread with the GOP cache; the stage switching to
+  playback. Until the timeline (#1066) says which lane has the focus, ⇧←/⇧→ step through the events
+  track's input, device and app rows as one list. The thread's source is still the one-shot
+  `recording_frame` per frame asked for (its own cache holds the last GOP it decoded); the
+  persistent VideoToolbox/OpenH264 decoder and ffmpeg pipe, the surface handoff, and the bezel and
+  rotation from recorded events are the issue's next slice.
 - **Timeline**: one lane per track under the screen, in this order: video filmstrip (hover shows
   `recording_frame`; a 1 fps strip is generated on demand and cached in memory, not stored);
   input (taps as dots, swipes as ranges); device events; app lifecycle and crashes; network (flows

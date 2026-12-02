@@ -86,6 +86,7 @@ pub mod perfetto;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;
+pub mod playback;
 pub mod plist;
 pub mod pointer;
 pub mod pointing;
