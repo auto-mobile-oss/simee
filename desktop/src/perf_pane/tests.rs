@@ -190,7 +190,11 @@ fn a_check_asks_never_to_record_and_reads_the_budgets_metrics() {
             }
             "perf_series" => {
                 assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct"]));
-                assert_eq!((p["last_s"].as_i64(), p["step_s"].as_i64()), (Some(SPAN_S + WINDOW_S), Some(1)), "the chart's span and the window before it, a second apart");
+                assert_eq!(
+                    (p["last_s"].as_i64(), p["step_s"].as_i64()),
+                    (Some(SPAN_S + WINDOW_S), Some(1)),
+                    "the chart's span and the window before it, a second apart"
+                );
                 Ok(fixture(NOW, 0, 0))
             }
             m => Err(format!("unexpected {m}")),
