@@ -81,12 +81,18 @@ fn reads_are_read_only_and_writes_are_not() {
             ".timeout 5000",
             "-cmd",
             ".parameter set :n \"5\"",
-            "-cmd",
-            "PRAGMA query_only=1",
             "./db",
+            "PRAGMA query_only=1",
             "SELECT 1"
         ]
     );
+    // From SQLite 3.54, `-bail` with an SQL `-cmd` skips every SQL argument (#1713): each `-cmd` is
+    // a dot-command.
+    for plan in [read_plan(), Plan { write: true, ..read_plan() }, Plan { snapshot: Some("t".into()), ..read_plan() }] {
+        let args = sqlite_args(&plan, "./db");
+        let cmds: Vec<&String> = args.windows(2).filter(|w| w[0] == "-cmd").map(|w| &w[1]).collect();
+        assert!(cmds.iter().all(|c| c.starts_with('.')), "{cmds:?}");
+    }
     // A snapshot's copy is opened for writing so SQLite can rebuild its -shm, but still query-only.
     let snap = sqlite_args(&Plan { snapshot: Some("t".into()), ..read_plan() }, "./db");
     assert!(!snap.contains(&"-readonly".to_owned()) && snap.contains(&"PRAGMA query_only=1".to_owned()));
@@ -95,13 +101,22 @@ fn reads_are_read_only_and_writes_are_not() {
     assert!(write.starts_with(&["-safe".into(), "-bail".into(), "-json".into()]));
 }
 
+/// The Android listing runs under toybox on the device and, in the tests, the host's `sh`: every
+/// size it reads takes `stat -c` (toybox, GNU) and else BSD's `stat -f` (macOS) (#1713).
+#[test]
+fn the_android_listing_reads_sizes_with_any_stat() {
+    assert!(ANDROID_LIST.contains(r#"sz() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }"#), "{ANDROID_LIST}");
+    let body = ANDROID_LIST.split_once('\n').map_or("", |(_, rest)| rest);
+    assert!(!body.contains("stat "), "every size goes through sz: {body}");
+}
+
 #[test]
 fn the_script_guards_the_path_and_keeps_the_exit_status() {
     let s = script(&read_plan(), "databases/a b.db");
     assert!(s.starts_with("f='./databases/a b.db'\n"), "{s}");
     assert!(s.contains("realpath") && s.contains("command -v sqlite3"), "{s}");
     assert!(s.contains("{ sqlite3 '-safe' '-bail' '-json' '-readonly'"), "{s}");
-    assert!(s.contains("\"$f\" 'SELECT 1'; echo \"simee-exit:$?\" >&2; } | head -n 11\n"), "{s}");
+    assert!(s.contains("\"$f\" 'PRAGMA query_only=1' 'SELECT 1'; echo \"simee-exit:$?\" >&2; } | head -n 11\n"), "{s}");
     assert!(!s.contains("cp \"$f\""), "no snapshot unless asked");
     let snap = script(&Plan { snapshot: Some("cache/.simee-db-x".into()), ..read_plan() }, "a.db");
     assert!(snap.contains("t='cache/.simee-db-x'\n") && snap.contains("[ \"$i\" -ge 5 ]") && snap.contains("f=\"$t/db\""), "{snap}");
