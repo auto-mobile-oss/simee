@@ -117,6 +117,11 @@ pub const ROW_H: f32 = TILE_H + GAP;
 const THUMB_H: f32 = 200.0;
 /// The floating inspector's width.
 pub const CARD_W: f32 = 400.0;
+/// What the card's tab bar has to lay its tabs out in: the card less the panel's padding on both
+/// sides (the border is drawn over the edge and takes no room), the width the … menu reads back
+/// from the laid-out bar. Planned for the whole card, the last tab ran past the bar's right edge
+/// and was clipped (#1553).
+pub const CARD_TABS_W: f32 = CARD_W - 2.0 * crate::sidebar::PAD;
 
 // ----- (a) the rail ---------------------------------------------------------------------------
 
@@ -305,7 +310,7 @@ pub fn grid(s: &State, t: Theme, clock: Option<f32>, leading: f32, cx: &mut Cx<S
 /// The floating inspector: the selected device's screen over its panes, a card with a shadow,
 /// pinned inside the window's right edge.
 fn card(s: &State, t: Theme) -> El {
-    let panel = crate::sidebar::panel(s, t, Some(CARD_W));
+    let panel = crate::sidebar::panel(s, t, Some(CARD_TABS_W));
     let mut c = col()
         .key("floating-inspector")
         .w(CARD_W)
@@ -481,6 +486,37 @@ mod tests {
             }
             if name.contains("-tabs-") {
                 assert!(rt.find("group-tabs").is_some() && rt.find("tabs-booted").is_some(), "{name}: tabs and the Booted filter");
+            }
+        }
+    }
+
+    /// #1553: the floating inspector's tab bar fits inside the card, whichever pane is selected:
+    /// every tab and the … button within the bar, and the bar within the card (it clipped its last
+    /// icon at the right edge when its tabs were planned for the card's width, not the bar's).
+    #[test]
+    fn the_grid_inspectors_tabs_fit_inside_the_card() {
+        use crate::sidebar::Host as _;
+        let rect = |rt: &Runtime<State>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+        let inside = |outer: [f32; 4], inner: [f32; 4]| inner[0] >= outer[0] - 0.5 && inner[0] + inner[2] <= outer[0] + outer[2] + 0.5;
+        for scene in [SCENES[6], SCENES[7], SCENES[8]] {
+            let mut rt = window(scene);
+            for pane in crate::placement::offered(&rt.state) {
+                rt.update(move |s, _| s.pick(pane));
+                for _ in 0..2 {
+                    rt.frame(1.0 / 60.0);
+                }
+                let what = format!("{} with {} selected", scene.0, pane.id());
+                let card = rect(&rt, "floating-inspector").expect("the card");
+                let bar = rect(&rt, "sidebar-tabs").expect("the tab bar");
+                assert!(inside(card, bar), "{what}: the bar {bar:?} is inside the card {card:?}");
+                assert!((bar[2] - CARD_TABS_W).abs() < 0.5, "{what}: its tabs are planned for the bar's own width, {}", bar[2]);
+                let mut keys: Vec<String> = crate::sidebar::PaneId::ALL.iter().map(|p| format!("sidebar-tab-{}", p.id())).collect();
+                keys.push("sidebar-tabs-more".into());
+                let shown: Vec<(String, [f32; 4])> = keys.into_iter().filter_map(|k| rect(&rt, &k).map(|r| (k, r))).collect();
+                assert!(shown.iter().any(|(k, _)| *k == format!("sidebar-tab-{}", pane.id())), "{what}: the selected tab is shown");
+                for (key, r) in shown {
+                    assert!(inside(bar, r), "{what}: {key} {r:?} is clipped by the bar {bar:?}");
+                }
             }
         }
     }

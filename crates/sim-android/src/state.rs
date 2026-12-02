@@ -201,7 +201,7 @@ impl Android {
         }
         let disks = emu_avd::state_dir(&avd.dir);
         let io = |p: &std::path::Path, e: std::io::Error| format!("{}: {e}", p.display());
-        std::fs::create_dir_all(&disks).map_err(|e| io(&disks, e))?;
+        emu_avd::private::private_dir(&disks).map_err(|e| io(&disks, e))?;
         // Held for the whole erase: emu takes it to boot, so the AVD can't start halfway through.
         let lock_path = disks.join("instance.lock");
         let lock = File::create(&lock_path).map_err(|e| io(&lock_path, e))?;

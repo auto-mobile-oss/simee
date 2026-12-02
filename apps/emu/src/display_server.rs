@@ -76,7 +76,9 @@ pub fn start(
     inputs: Arc<Mutex<Option<emu_vmm::Inputs>>>,
     stop: Arc<AtomicBool>,
 ) -> Option<DisplayServer> {
-    let dir = emu_avd::state_dir(avd_dir);
+    // Made by the instance already; made or tightened here too, as everything that writes in it
+    // does: the socket's name and the rings' are the user's alone.
+    let dir = emu_avd::private::private_state_dir(avd_dir).ok()?;
     remove_stale_rings(&dir);
     let path = dir.join("display.sock");
     let _ = std::fs::remove_file(&path);
@@ -977,6 +979,27 @@ mod tests {
         assert_eq!((h.width, h.height, rgba), (5, 3, pixels(5, 3, 9)));
         assert!(tries.load(Ordering::Relaxed) >= 2, "the first try failed");
         assert_eq!(frames.torn, 0);
+    }
+
+    /// #1553: a state directory made 0755 (emu before it, or the launcher) is the user's alone
+    /// once the display server serves from it, and so is every ring in it.
+    #[cfg(unix)]
+    #[test]
+    fn the_state_dir_and_its_rings_are_the_users_alone() {
+        use sim_core::hostfs::PermissionsExt as _;
+        let mode = |p: &Path| std::fs::metadata(p).expect("stat").permissions().mode() & 0o777;
+        let avd = scratch("modes");
+        let dir = avd.join("simee");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("widen");
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = start(&avd, Arc::new(FrameStore::default()), Arc::new(Mutex::new(None)), stop.clone());
+        assert!(server.is_some(), "serving");
+        assert_eq!(mode(&dir), 0o700, "tightened");
+        let ring = Ring::create(&dir, 100).expect("ring");
+        assert_eq!(mode(&ring.path), 0o600);
+        stop.store(true, Ordering::Relaxed);
+        drop((ring, server));
+        let _ = std::fs::remove_dir_all(avd);
     }
 
     #[test]
