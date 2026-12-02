@@ -435,27 +435,13 @@ pub fn body_for(s: &State) -> Option<Arc<Body>> {
 /// Device `d`'s body, as [`body_for`] finds the selected one's (a split view's other panes draw
 /// theirs, #1457).
 pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>> {
-    match d.platform {
-        Platform::Ios => body::get(&d.device_type_id).or_else(|| body::for_profile(&d.kind()?.profile())),
-        Platform::Android => {
-            let device = s.android.as_ref().filter(|a| a.info.udid == d.udid);
-            // `system-images;android-36;ai-glasses;arm64-v8a`: the image's tag.
-            let tag = d.runtime_id.split(';').nth(2).unwrap_or_default();
-            // A device not running here has no screen to check a row against: its hardware
-            // definition's row is its body (a `pixel_9` AVD is a Pixel 9).
-            if device.is_none()
-                && let Some(row) =
-                    body::get(&d.device_type_id).filter(|b| b.platform == Platform::Android && Some(b.form_factor) == d.form_factor)
-            {
-                return Some(row);
-            }
-            let profile = device.and_then(|a| a.profile().ok()).or_else(|| d.kind().map(|k| k.image_profile(tag)))?;
-            // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
-            let config = device.and_then(|a| a.avd.as_ref());
-            let hinge = config.and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
-            body::for_android_image(&d.device_type_id, &profile, hinge.as_ref(), tag)
-        }
-    }
+    let device = (d.platform == Platform::Android).then(|| s.android.as_ref().filter(|a| a.info.udid == d.udid)).flatten();
+    // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
+    let hinge = device
+        .and_then(|a| a.avd.as_ref())
+        .and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
+    let live = device.map(|a| body::Live { profile: a.profile().ok(), hinge });
+    body::for_device(d, live.as_ref())
 }
 
 /// The body to draw when the 3D view is on and the screen is showing.

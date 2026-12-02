@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use sim_core::body::{self, Body};
 use sim_core::device::DeviceInfo;
 use sim_core::finish::{Choice, swatches};
+use sim_core::fold::Hinge;
 use sim_core::hostfs::OpenOptionsExt as _;
 use sim_core::platform::Platform;
 
@@ -112,12 +113,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             // The device's own body decides which colors it is sold in; `body` names another.
             let body = match str_param(p, "body") {
                 Some(id) => Some(body::get(id).ok_or_else(|| format!("no 3D body for device type `{id}`"))?),
-                None => {
-                    // A device that can't be read has no body to check against.
-                    let ask = json!({"device": device, "platform": platform, "set": p.get("set")});
-                    let info = crate::methods::dispatch(s, "info", &ask).ok();
-                    info.and_then(|i| serde_json::from_value::<DeviceInfo>(i["device"].clone()).ok()).and_then(|d| body_of(&d))
-                }
+                None => device_body(s, platform, &device, p),
             };
             run(&store()?, &device, body, p)
         }
@@ -125,14 +121,22 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     }
 }
 
-/// The 3D body of a device: its type's row (an iOS device type, an AVD's hardware profile), else
-/// the generic one for its screen. None when it has no body (the colors are then not checked
-/// against one).
-fn body_of(d: &DeviceInfo) -> Option<Arc<Body>> {
-    body::get(&d.device_type_id).filter(|b| b.platform == d.platform).or_else(|| match d.platform {
-        Platform::Ios => body::for_profile(&d.kind()?.profile()),
-        Platform::Android => None,
-    })
+/// The 3D body the desktop draws for the device (`sim_core::body::for_device`, the one rule both
+/// use): an Android device that runs tells its own screen and hinge. None when the device can't be
+/// read or has no body (the colors are then only checked against the known ones).
+fn device_body(s: &mut Session, platform: Platform, device: &str, p: &Value) -> Option<Arc<Body>> {
+    if platform == Platform::Android {
+        let d = s.android.backend().device(device).ok()?;
+        let live = d.running.is_some().then(|| {
+            let hinge = d.avd.as_ref().and_then(|a| Hinge::from_config(|k| a.get(k).map(str::to_owned)));
+            body::Live { profile: d.avd.as_ref().map(|a| a.profile()), hinge }
+        });
+        return body::for_device(&d.info, live.as_ref());
+    }
+    let ask = json!({"device": device, "platform": platform, "set": p.get("set")});
+    let info = crate::methods::dispatch(s, "info", &ask).ok()?;
+    let d: DeviceInfo = serde_json::from_value(info["device"].clone()).ok()?;
+    body::for_device(&d, None)
 }
 
 /// One call against a store; the dispatcher's body, apart from resolving the device and its body.
@@ -227,23 +231,51 @@ mod tests {
         assert_eq!(r["swatches"][0]["frame"], "#2f3033");
     }
 
+    fn listed(platform: &str, ty: &str, image: &str) -> DeviceInfo {
+        let sub = if platform == "ios" { "ios" } else { "android" };
+        serde_json::from_value(json!({"udid": "U", "name": "n", "state": "Shutdown", "runtime_id": image, "device_type_id": ty,
+            "available": true, "platform": platform, "form_factor": "phone", "sub_platform": sub}))
+        .expect("device")
+    }
+
     /// A device's own body decides what it may be set to: an iPhone 17 isn't sold in peony.
     #[test]
     fn a_devices_own_body_decides_its_colors() {
-        let device = |platform: &str, ty: &str| -> DeviceInfo {
-            serde_json::from_value(json!({"udid": "U", "name": "n", "state": "Shutdown", "runtime_id": "r", "device_type_id": ty,
-                "available": true, "platform": platform, "form_factor": null, "sub_platform": null}))
-            .expect("device")
-        };
-        let iphone = body_of(&device("ios", "com.apple.CoreSimulator.SimDeviceType.iPhone-17")).expect("a body");
+        let iphone = body::for_device(&listed("ios", "com.apple.CoreSimulator.SimDeviceType.iPhone-17", "r"), None).expect("a body");
         assert_eq!(iphone.id, "iPhone-17");
-        let pixel = body_of(&device("android", "pixel_9")).expect("a body");
+        let pixel =
+            body::for_device(&listed("android", "pixel_9", "system-images;android-36;google_apis;arm64-v8a"), None).expect("a body");
         assert_eq!(pixel.id, "pixel_9");
-        assert!(body_of(&device("android", "iPhone-17")).is_none(), "another platform's row isn't its body");
         let st = temp("own");
         let e = run(&st, "U", Some(iphone), &json!({"finish": "peony"})).expect_err("an iPhone 17 isn't sold in peony");
         assert!(e.contains("lavender"), "{e}");
         assert_eq!(run(&st, "U", Some(pixel), &json!({"finish": "peony"})).expect("a Pixel 9 is")["finish"], "peony");
+    }
+
+    /// #1500: the body is the one the desktop draws. An AVD with no table row is drawn as a generic
+    /// body, which offers the generic colors and not a Pixel's; so does a `pixel_9` AVD running a
+    /// custom resolution (the row is its exact screen).
+    #[test]
+    fn the_body_is_the_one_the_desktop_draws() {
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        let st = temp("generic");
+        let unlisted = body::for_device(&listed("android", "Medium_Phone_API_36", image), None).expect("a generic body");
+        assert!(!unlisted.id.starts_with("pixel_"), "{}", unlisted.id);
+        let e = run(&st, "U", Some(unlisted.clone()), &json!({"finish": "peony"})).expect_err("peony is a Pixel 9's");
+        assert!(e.contains("graphite") && e.contains("#rrggbb"), "{e}");
+        run(&st, "U", Some(unlisted), &json!({"finish": "graphite"})).expect("a generic color");
+
+        let d = listed("android", "pixel_9", image);
+        let mut profile = d.kind().expect("kind").image_profile("google_apis");
+        profile.width = 777;
+        profile.height = 1500;
+        let live = body::Live { profile: Some(profile), hinge: None };
+        let custom = body::for_device(&d, Some(&live)).expect("a body");
+        assert_ne!(custom.id, "pixel_9", "a custom resolution isn't the Pixel 9's screen");
+        run(&st, "U", Some(custom), &json!({"finish": "peony"})).expect_err("the generic body has no peony");
+        // The same AVD not running is its hardware row.
+        let row = body::for_device(&d, None).expect("a body");
+        assert_eq!(run(&st, "U", Some(row), &json!({"finish": "peony"})).expect("the row's color")["finish"], "peony");
     }
 
     /// A deleted device keeps no saved look, and another device's stays.
