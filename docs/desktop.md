@@ -61,10 +61,12 @@ each row's source note says so. No row carries a logo or a vendor asset.
 | --- | --- |
 | Front | One sheet of cover glass over the screen and the black border round it, flat on a phone and curving down to the band on a watch |
 | Band | Anodized aluminum, polished metal or brushed titanium, per row, with its edges rounded over |
-| Back | Glossy glass, matte glass, aluminum or ceramic, per row, in a color close to one the maker sells |
+| Back | Glossy glass, matte glass, aluminum or ceramic, per row, in a color close to one the maker sells. A row's colors are a table (`body::colorways`, #1469, #1470): its finish is the first, and a front end offers the rest |
 | Keys | Pills of the band's metal standing 0.35 to 0.4 mm proud of a dark recess cut where the band's outline is; the iPhone's Camera Control lies flush |
-| Cameras | The Pixel's bar under one cover glass, the iPhone 17 Pro's plateau, the islands and pills of the others, each with its lenses, flash and sensor windows; the Dynamic Island and a Pixel's punch hole on the screen |
-| Watch | Crown on a recessed collar, side button, back crystal, lugs and a band that drapes behind the case; the Ultra's flat crystal, crown guard and Action button |
+| Cameras | The Pixel's bar under one cover glass, the iPhone 17 Pro's plateau (the iPhone Duo's too), the islands and pills of the others, each with its lenses, flash and sensor windows; an iPad's lens in a dark machined ring, the Pro's LiDAR scanner and Smart Connector; the Dynamic Island and a Pixel's punch hole on the screen |
+| Watch | Crown on a recessed collar, side button, lugs and a band that drapes behind the case; the Ultra's flat crystal, crown guard and Action button. The back is the case's metal round a dark sensor crystal: the photodiodes and LEDs in a polished ring, an Apple Watch's two band-release buttons, a Wear OS watch's polished collar and four charging pins; the speaker's slots in the left side and the microphone's hole between crown and button (#1470) |
+| TV | A 55 inch set with a gunmetal frame and a molded housing on its back; beside it the Apple TV 4K (glossy top, status light, ports) and the Siri Remote (aluminum, black clickpad, its keys) for tvOS, the Google TV Streamer and its voice remote (Porcelain) for Android TV (#1470). Scenes `apple-tv-remote` and `tv-remote` are close on them |
+| XR | The Android XR headset after the Galaxy XR: a glossy black visor carrying the passthrough and tracking cameras and the depth sensor, a forehead rest, keys on the top edge and a halo band with its fit dial; the AI glasses' raised rims, hinges, camera and privacy light (#1470) |
 
 Shading is metallic/roughness against an analytic studio fixed to the camera: a key box up and to
 the left, a strip behind and to the right that rims the far edges, a panel overhead, a slanted
@@ -475,11 +477,12 @@ CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors)
 panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
 frames. **Environment** picks off or one of the environments (a chip each) and steps its time of day, sun angle
 (`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
-device, so every window showing a device agrees, a split view's panes and pop-out windows'
-3D panes each drawing their own device's case color (#1457, #1515). The body a color is checked
-against is the one drawn: `sim_core::body::for_listed` decides it for the window and the API alike,
-from the device as listed (an Android device's own AVD screen only while it runs). Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and
-`look-environment`.
+device, so every window showing a device agrees: every split pane (#1460) is lit by its own device's
+environment ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)), and a split view's
+panes and pop-out windows' 3D panes each draw their own device's case color (#1457, #1515). The body a
+color is checked against is the one drawn: `sim_core::body::for_listed` decides it for the window and
+the API alike, from the device as listed (an Android device's own AVD screen only while it runs).
+Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and `look-environment`.
 
 **Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
 under a clear afternoon sun, with `time_of_day` sweeping the sun's elevation and azimuth, `cloud_cover`

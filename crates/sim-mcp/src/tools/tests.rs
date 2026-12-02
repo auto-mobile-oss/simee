@@ -409,6 +409,33 @@ fn wait_idle_returns_its_still_screen_as_an_image_and_takes_no_host_path() {
     assert_eq!(misfit(&output_schema("wait_idle", Era::Modern), &out["structuredContent"], "wait_idle"), None);
 }
 
+/// #1351: a thumbnail is an image block, and a client can't make it write a file on the host.
+#[test]
+fn thumbnail_returns_an_image_and_takes_no_host_path() {
+    let tools = all();
+    let thumb = tool(&tools, "thumbnail");
+    assert_eq!(thumb["inputSchema"]["properties"].get("path"), None);
+    assert_eq!(thumb["inputSchema"]["properties"]["max_size"]["default"], 240);
+    assert_eq!(thumb["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
+    let fake = Fake::default();
+    let err = run_plain(&fake, "thumbnail", &json!({"device": "d", "path": "/home/me/.zshrc"})).expect_err("refused");
+    assert!(err.contains("`path` isn't available through MCP"), "{err}");
+    assert!(fake.called("thumbnail").is_empty(), "never reaches the API");
+    let kept = json!({"device": "d", "platform": "android", "refreshed": false, "captured_ms": 5, "age_ms": 1, "label": "just now",
+        "width": 2, "height": 1, "png": "iVBOR"});
+    let out = result("thumbnail", Ok(kept), Era::Modern);
+    assert_eq!(out["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
+    assert_eq!(out["structuredContent"]["label"], "just now");
+    assert_eq!(out["structuredContent"].get("png"), None);
+    assert_eq!(misfit(&output_schema("thumbnail", Era::Modern), &out["structuredContent"], "thumbnail"), None);
+    let none = result(
+        "thumbnail",
+        Ok(json!({"device": "d", "platform": "ios", "refreshed": false, "captured_ms": null, "label": "no frame yet"})),
+        Era::Modern,
+    );
+    assert_eq!(none["structuredContent"]["label"], "no frame yet", "no frame: just the structure");
+}
+
 #[test]
 fn the_docs_list_every_destructive_tool() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

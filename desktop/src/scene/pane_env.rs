@@ -1,0 +1,297 @@
+//! Environment effects per split pane (#1460, #1378): each 3D pane is lit by its own device's
+//! environment, the one the API's `environment` saved for that device, not by the focused one's.
+//! The main window's focused device's is the window's (`super::environment`, which also keeps the
+//! frame-time HUD); this module reads the saved settings of the devices in the other 3D panes (and
+//! in every 3D pane of a pop-out, which has no window scene), as that one reads the focused
+//! device's, and packs each pane's uniform at the quality the one governor holds. The main
+//! window's governor is fed its whole frame's cost, every pane's pass summed (#1493,
+//! `gpu::Scene::render`), so four lit panes step it down where one would not.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use rune::Tx;
+use sim_api::EnvironmentStore as Store;
+use sim_core::environment::{Resolved, Settings};
+
+use super::environment::{self, Draw};
+use crate::State;
+use crate::split::{Pane, Tree};
+
+/// How often the saved settings are looked at, as the window's own are.
+const CHECK: f64 = 0.5;
+
+/// The environments of the devices in the split view's unfocused 3D panes.
+#[derive(Debug, Default)]
+pub struct PaneEnvs {
+    devices: Vec<Lit>,
+    checked: f64,
+    /// A headless scene's or a test's environments: no file is read and none is let go.
+    fixed: bool,
+}
+
+/// One device's environment as last read.
+#[derive(Debug)]
+struct Lit {
+    device: String,
+    stamp: Option<SystemTime>,
+    resolved: Option<Resolved>,
+    /// When its pose motion started (a hand's sway).
+    started: Option<Instant>,
+}
+
+/// The main window's panes lit here: a 3D pane of a split stage whose device isn't the window's
+/// selection (whose environment is the window's).
+fn main_lit(s: &State) -> impl Fn(&Pane) -> bool + '_ {
+    let on = s.split.tree.is_split() && s.view3d.supported;
+    move |p| on && p.view3d && p.device.is_some() && p.device != s.selected
+}
+
+/// The main window's poll: reads the saved environment of each device in an unfocused 3D pane
+/// when its file changes, and asks for frames while one's pose moves. Returns whether the window
+/// needs a redraw.
+pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let mut envs = std::mem::take(&mut s.split.envs);
+    let changed = envs.poll(&s.split.tree, main_lit(s), t, tx);
+    s.split.envs = envs;
+    changed
+}
+
+impl PaneEnvs {
+    /// Reads the saved environment of each device in a pane `lit` says is lit when its file
+    /// changes (a pop-out's: all its 3D panes), and asks for frames while one's pose moves.
+    /// Returns whether the window needs a redraw.
+    pub fn poll(&mut self, tree: &Tree, lit: impl Fn(&Pane) -> bool, t: f64, tx: &mut Tx) -> bool {
+        let store = || sim_api::state_dir().map(|d| Store::at(d.join("environment")));
+        let changed = self.poll_with(tree, lit, t, store, environment::reset_meter);
+        if self.devices.iter().any(|l| l.resolved.as_ref().is_some_and(|r| r.motion.moves())) {
+            tx.wake_after(Duration::ZERO);
+        }
+        changed
+    }
+
+    /// What `device`'s pane draws this frame, at the quality the governor holds (or its own pin).
+    pub fn draw(&self, device: &str) -> Option<Draw> {
+        let l = self.devices.iter().find(|l| l.device == device)?;
+        let r = l.resolved.as_ref()?;
+        let seconds = l.started.map_or(0.0, |at| at.elapsed().as_secs_f32());
+        Some(environment::pack(r, environment::quality(r), seconds))
+    }
+
+    /// The environment `device`'s pane is lit by, if any: what the pane's title names.
+    pub fn resolved(&self, device: &str) -> Option<&Resolved> {
+        self.devices.iter().find(|l| l.device == device)?.resolved.as_ref()
+    }
+
+    /// [`PaneEnvs::poll`] against the store `store` finds (a test's own folder), calling `reset`
+    /// when an environment changes (the governor's process-wide meter, which a test leaves alone).
+    /// The store is found only when a lit pane's file is due a look: polls run every frame while
+    /// anything animates, and most frames have no lit pane or no check due.
+    fn poll_with(
+        &mut self,
+        tree: &Tree,
+        lit: impl Fn(&Pane) -> bool,
+        t: f64,
+        store: impl FnOnce() -> Option<Store>,
+        reset: impl Fn(),
+    ) -> bool {
+        if self.fixed {
+            return false;
+        }
+        let mut changed = false;
+        // A device in no lit pane any more lets go of its environment.
+        let shown = |d: &str| {
+            let mut found = false;
+            tree.each_pane(|p| found |= p.device.as_deref() == Some(d) && lit(p));
+            found
+        };
+        let count = |d: &[Lit]| d.iter().filter(|l| l.resolved.is_some()).count();
+        let before = count(&self.devices);
+        self.devices.retain(|l| shown(&l.device));
+        changed |= count(&self.devices) != before;
+        // One that joined is read at once; the rest when their file's time moves.
+        let mut fresh = false;
+        tree.each_pane(|p| {
+            if let Some(d) = p.device.as_deref().filter(|_| lit(p))
+                && !self.devices.iter().any(|l| l.device == d)
+            {
+                self.devices.push(Lit { device: d.to_owned(), stamp: None, resolved: None, started: None });
+                fresh = true;
+            }
+        });
+        if self.devices.is_empty() || (!fresh && t - self.checked < CHECK) {
+            return changed;
+        }
+        self.checked = t;
+        let store = store();
+        let store = store.as_ref();
+        for l in &mut self.devices {
+            let stamp = store.and_then(|st| st.modified(&l.device));
+            if stamp == l.stamp && l.stamp.is_some() {
+                continue;
+            }
+            l.stamp = stamp;
+            let resolved = store.and_then(|st| st.read(&l.device).ok().flatten()).and_then(|v| v.resolve().ok().flatten());
+            if resolved != l.resolved {
+                // A new environment changes what the frame costs: the governor judges it afresh,
+                // as it does when the window's own changes.
+                reset();
+                l.started = resolved.is_some().then(Instant::now);
+                l.resolved = resolved;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// What `device`'s scene in the main window draws this frame: the window's environment for the
+/// window's selection, else its pane's own.
+pub fn draw_for(s: &State, device: &str) -> Option<Draw> {
+    if s.selected.as_deref() == Some(device) {
+        return environment::draw_of(s);
+    }
+    s.split.envs.draw(device)
+}
+
+/// The environment `device` is lit by in a main window pane, if any.
+pub fn resolved_for<'a>(s: &'a State, device: &str) -> Option<&'a Resolved> {
+    if s.selected.as_deref() == Some(device) {
+        return s.envfx.resolved();
+    }
+    s.split.envs.resolved(device)
+}
+
+/// Pins `device`'s environment for a headless scene: no file is read.
+pub fn fix(s: &mut State, device: &str, settings: &Settings) {
+    s.split.envs.fixed = true;
+    s.split.envs.devices.retain(|l| l.device != device);
+    let resolved = settings.resolve().ok().flatten();
+    s.split.envs.devices.push(Lit { device: device.to_owned(), stamp: None, resolved, started: None });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::split::Edge;
+
+    /// A folder of its own under the system's temporary one.
+    fn store(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("simee-pane-env-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Store::at(dir)
+    }
+
+    /// The iPhone focused and the Pixel beside it, the Pixel's pane in 3D.
+    fn split() -> State {
+        let mut s = crate::init();
+        crate::demo(&mut s);
+        s.view3d = super::super::Toggle { on: false, supported: true, ..Default::default() };
+        s.split.tree = Tree::new(Some("A1".into()));
+        let pixel = s.split.tree.split(1, Edge::Right, Some("pixel_9".into()), true).unwrap();
+        assert_eq!(pixel, 2);
+        s
+    }
+
+    /// The main window's poll against a test's store.
+    fn poll_main(s: &mut State, t: f64, store: Option<&Store>, reset: impl Fn()) -> bool {
+        let mut envs = std::mem::take(&mut s.split.envs);
+        let changed = envs.poll_with(&s.split.tree, main_lit(s), t, || store.cloned(), reset);
+        s.split.envs = envs;
+        changed
+    }
+
+    fn daylight() -> Settings {
+        Settings { name: "daylight".into(), ..Settings::default() }
+    }
+
+    #[test]
+    fn each_unfocused_3d_pane_is_lit_by_its_own_devices_environment() {
+        let st = store("own");
+        st.write("pixel_9", &daylight()).unwrap();
+        let mut s = split();
+        let resets = std::cell::Cell::new(0);
+        let count = || resets.set(resets.get() + 1);
+        assert!(poll_main(&mut s, 0.0, Some(&st), count), "the Pixel's environment is read at once");
+        assert_eq!(resets.get(), 1, "a new environment: the governor starts over");
+        assert_eq!(resolved_for(&s, "pixel_9").map(|r| r.name), Some("daylight"));
+        assert!(draw_for(&s, "pixel_9").is_some(), "its pane draws lit");
+        assert!(draw_for(&s, "A1").is_none(), "the focused iPhone has none: the Pixel's isn't everyone's");
+        // Its own changes are read on the next check, and only then.
+        st.write("pixel_9", &Settings { name: "sunlight".into(), ..Settings::default() }).unwrap();
+        assert!(!poll_main(&mut s, 0.1, Some(&st), || ()), "not looked at before the check is due");
+        assert!(poll_main(&mut s, 0.7, Some(&st), || ()));
+        assert_eq!(resolved_for(&s, "pixel_9").map(|r| r.name), Some("sunlight"));
+        let _ = std::fs::remove_dir_all(st.dir());
+    }
+
+    #[test]
+    fn a_pane_that_goes_flat_or_takes_focus_lets_go_of_its_environment() {
+        let st = store("flat");
+        st.write("pixel_9", &daylight()).unwrap();
+        let mut s = split();
+        poll_main(&mut s, 0.0, Some(&st), || ());
+        s.split.tree.pane_mut(2).unwrap().view3d = false;
+        assert!(poll_main(&mut s, 0.1, Some(&st), || ()), "the lit pane went flat: a redraw");
+        assert!(draw_for(&s, "pixel_9").is_none());
+        // Back in 3D it is read again; once the Pixel is the window's selection, the window's
+        // own environment (`State::envfx`) is what lights it.
+        s.split.tree.pane_mut(2).unwrap().view3d = true;
+        poll_main(&mut s, 0.2, Some(&st), || ());
+        assert!(draw_for(&s, "pixel_9").is_some());
+        s.selected = Some("pixel_9".into());
+        poll_main(&mut s, 0.3, Some(&st), || ());
+        assert!(s.split.envs.devices.is_empty(), "the selection's environment is the window's");
+        assert_eq!(draw_for(&s, "pixel_9"), environment::draw_of(&s));
+        let _ = std::fs::remove_dir_all(st.dir());
+    }
+
+    #[test]
+    fn nothing_is_read_unsplit_or_flat() {
+        let st = store("none");
+        st.write("A1", &daylight()).unwrap();
+        st.write("pixel_9", &daylight()).unwrap();
+        let mut s = split();
+        s.split.tree.pane_mut(2).unwrap().view3d = false;
+        assert!(!poll_main(&mut s, 0.0, Some(&st), || ()));
+        s.split.tree = Tree::new(Some("pixel_9".into()));
+        s.selected = Some("A1".into());
+        assert!(!poll_main(&mut s, 1.0, Some(&st), || ()), "one pane is the window's stage");
+        assert!(s.split.envs.devices.is_empty());
+        let _ = std::fs::remove_dir_all(st.dir());
+    }
+
+    #[test]
+    fn a_poll_with_no_lit_pane_or_no_check_due_finds_no_store() {
+        let st = store("lazy");
+        st.write("pixel_9", &daylight()).unwrap();
+        let looked = std::cell::Cell::new(0);
+        let find = || {
+            looked.set(looked.get() + 1);
+            Some(st.clone())
+        };
+        // Unsplit: the window's stage is the window's environment; no pane is lit here.
+        let mut s = split();
+        s.split.tree = Tree::new(Some("A1".into()));
+        let mut envs = std::mem::take(&mut s.split.envs);
+        for t in [0.0, 1.0, 2.0] {
+            assert!(!envs.poll_with(&s.split.tree, main_lit(&s), t, find, || ()));
+        }
+        assert_eq!(looked.get(), 0, "an unsplit poll does no store work");
+        // Split with a lit pane: read once at once, then not again until the check is due.
+        let s = split();
+        assert!(envs.poll_with(&s.split.tree, main_lit(&s), 3.0, find, || ()));
+        assert!(!envs.poll_with(&s.split.tree, main_lit(&s), 3.1, find, || ()));
+        assert_eq!(looked.get(), 1, "between checks the store isn't found");
+        envs.poll_with(&s.split.tree, main_lit(&s), 3.6, find, || ());
+        assert_eq!(looked.get(), 2);
+        let _ = std::fs::remove_dir_all(st.dir());
+    }
+
+    #[test]
+    fn a_fixed_environment_is_never_read_or_dropped() {
+        let mut s = split();
+        fix(&mut s, "pixel_9", &daylight());
+        assert!(!poll_main(&mut s, 5.0, None, || ()));
+        assert!(draw_for(&s, "pixel_9").is_some());
+    }
+}

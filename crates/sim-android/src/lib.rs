@@ -1644,6 +1644,29 @@ impl Device {
         sim_core::frame::png_size(&header).ok_or_else(|| format!("{} isn't a PNG", path.display()))
     }
 
+    /// The screen at most `long_edge` pixels on its long side, for a thumbnail (#1351). Under
+    /// simee's emu it is one frame off the display socket, asked for at about that size so emu
+    /// shrinks it and nothing full-size crosses; under the stock emulator, its screenshot shrunk
+    /// here. A device that isn't running fails: a thumbnail never boots one.
+    pub fn thumbnail(&self, long_edge: u32) -> Result<sim_core::frame::Frame, String> {
+        let r = self.running()?;
+        if r.simee
+            && let Some(avd) = &self.avd
+        {
+            let size = self.layout_size().unwrap_or((1080, 2400));
+            let mut display = display::Display::connect(&avd.dir)?;
+            let mut socket = display.try_clone()?;
+            // emu sends the newest frame at once after `hello`; a stalled one mustn't hold the caller.
+            socket.set_read_timeout(Some(Duration::from_secs(2))).map_err(|e| e.to_string())?;
+            display.send(&Input::Hello { max_width: sim_core::pixels::hello_width_for(size, long_edge) })?;
+            let (header, rgba) = display::read_frame(&mut socket).map_err(|e| format!("{}'s display: {e}", self.info.name))?;
+            let frame = sim_core::frame::Frame { width: header.width, height: header.height, rgba };
+            return Ok(sim_core::thumbnail::shrink(&frame, long_edge));
+        }
+        let (_, _, png) = self.screenshot_png()?;
+        Ok(sim_core::thumbnail::shrink(&sim_core::frame::decode_png(&png)?, long_edge))
+    }
+
     /// Plays touch samples (pixels of the guest's layout, [`Device::layout_size`]) over one
     /// display connection.
     pub fn play(&self, samples: &[Sample]) -> Result<(), String> {
@@ -3326,6 +3349,32 @@ mod tests {
             let (w, h, png) = r.expect("each screenshot succeeds");
             assert_eq!((w, h, sim_core::frame::png_size(&png)), (2, 1, Some((2, 1))));
         }
+    }
+
+    /// #1351: a thumbnail under simee is one frame off the display socket, shrunk to the long edge
+    /// asked for; under the stock emulator it is the screenshot; a device that isn't running has none.
+    #[test]
+    fn thumbnails_come_off_the_display_socket_or_the_screenshot() {
+        let f = fixture("thumb");
+        f.android.create("thumb", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let off = f.android.device("thumb").expect("device");
+        assert!(off.thumbnail(240).expect_err("not running").contains("isn't running"), "never boots");
+        let fake = fake_emulator(&f.android, "thumb");
+        let d = f.android.device("thumb").expect("running");
+        // The fake's 4x2 frame, two gray halves, shrunk to a 2-pixel long edge: one pixel per half.
+        let t = d.thumbnail(2).expect("thumbnail");
+        assert_eq!((t.width, t.height, t.rgba), (2, 1, vec![40, 40, 40, 255, 200, 200, 200, 255]));
+        let hello = wait_for(&fake.display, 1);
+        assert!(hello[0].starts_with("hello "), "asked for frames at a size: {hello:?}");
+        assert!(!fake.console.lock().expect("console").iter().any(|l| l.starts_with("screenshot")), "no full-size screenshot");
+
+        let s = fixture("thumbstock");
+        s.android.create("thumbstock", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let _stock = fake_stock_emulator(&s.android, "thumbstock");
+        let d = s.android.device("thumbstock").expect("running");
+        // The stock fake's 2x1 screenshot, already under the long edge.
+        let t = d.thumbnail(240).expect("thumbnail");
+        assert_eq!((t.width, t.height, t.rgba[0]), (2, 1, 9));
     }
 
     /// A fake `adb` whose `dumpsys window displays` answers `before` the first time and `after`
