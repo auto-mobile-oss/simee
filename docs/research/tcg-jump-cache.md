@@ -40,7 +40,7 @@ on 2026-12-02. They are from a small Linux guest, not the Android image (see "Wh
 | Measures | `boot`: QEMU start to the guest's first message. `idle`: QEMU's `utime+stime` as cores over 40 s after 30 s of settling, the guest asleep. `churn`: the same while the guest starts a process (`true`) and sleeps 50 ms in a loop, about 100 CR3 writes a second, like an idle Android's 125. Ping-pong as in tcg-context-switch.md (round trips a second, 20,000 for two processes and threads, 100,000 for one process). `mmstress` 8 workers for 20 s |
 
 The guest is not the Android image: it has no system_server, no app processes, no graphics. It stands in for what the
-patches change (CR3 writes, soft TLB and jump cache behaviour) and not for how much of a real guest's time that is.
+patches change (CR3 writes, soft TLB and jump cache behavior) and not for how much of a real guest's time that is.
 
 ## 2. Results
 
@@ -140,7 +140,7 @@ that an upstream patch would have to change as well. The benefit measured is pro
   build and once with `scripts/qemu-build.sh`'s, on a host with 8 GB of free disk.
 - **One kernel** (5.15 with PCID and no INVPCID), one host, 3 rounds. Ranges that overlap are not differences.
 - **Not in docs/benchmarks.md.** The guest is not a published workload (docs/benchmarks.md's software-mode rows are
-  Android boots), and the harness is not one of `scripts/bench/`'s summarised ones (no `summarize.py check`), so none of
+  Android boots), and the harness is not one of `scripts/bench/`'s summarized ones (no `summarize.py check`), so none of
   this is a row there. The quiet-host gate did run before every round.
 - **Guests with page-table isolation** use 2 PCIDs per address space; 8 banks hold 4 of them.
 
