@@ -351,9 +351,15 @@ pub fn stage(r: &Resolved) -> [f32; 3] {
     [0, 1, 2].map(|i| b[i] + 0.45 * (sky[i] - b[i]))
 }
 
+/// The widest the HUD gets: it stays left of the record bar at the stage's bottom center (#1504),
+/// so neither covers the other; its lines wrap. `room` is the stage's width.
+pub fn hud_max_width(room: Option<f32>) -> f32 {
+    room.map_or(f32::MAX, |r| (r / 2.0 - crate::record::bar_max_width() / 2.0 - HUD_INSET - 8.0).max(120.0))
+}
+
 /// The frame-time HUD over the stage's bottom-left corner, while an environment is on in the 3D
 /// view: inert, in words and a color that read over any stage.
-pub fn hud(s: &State) -> Option<El> {
+pub fn hud(s: &State, room: Option<f32>) -> Option<El> {
     let line = s.envfx.hud.as_ref()?;
     let r = s.envfx.resolved.as_ref()?;
     let tone = if s.envfx.hud_ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
@@ -363,12 +369,13 @@ pub fn hud(s: &State) -> Option<El> {
             .label(format!("Environment {}: {line}", r.name))
             .pin(Some(HUD_INSET), None, None, Some(super::hud_bottom(s)))
             .inert()
+            .max_w(hud_max_width(room))
             .px(8.0)
             .py(4.0)
             .gap(1.0)
             .radius(radius::SM)
             .fill(Color::BLACK.alpha(0.55))
-            .child(text(r.describe()).key("env-hud-scene").font(type_::MONO_CAPTION).color(Color::WHITE))
+            .child(text(r.describe()).key("env-hud-scene").font(type_::MONO_CAPTION).color(Color::WHITE).wrap())
             .child(text(line.clone()).key("env-hud-times").font(type_::MONO_CAPTION).color(tone))
             .children(
                 s.envfx.readout.as_ref().map(|c| text(c.clone()).key("env-hud-contrast").font(type_::MONO_CAPTION).color(Color::WHITE)),
@@ -707,7 +714,7 @@ mod tests {
         assert!(s.envfx.hud.is_none() && s.envfx.readout.is_some(), "the held readout is kept");
         s.view3d.on = true;
         assert!(sample(&mut s, 12.0) && has(&s), "toggled back on: the contrast line returns");
-        assert!(hud(&s).is_some());
+        assert!(hud(&s, None).is_some());
         // Settings set while the view is off: the readout waits for the view.
         s.view3d.on = false;
         let _ = sample(&mut s, 13.0);

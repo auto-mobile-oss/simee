@@ -654,7 +654,7 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
             .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
             // The environment's frame-time HUD (#1378), over the bottom-left corner.
-            .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s)).flatten())
+            .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s, stage_w)).flatten())
             // The 3D view's case color and environment pickers (#1471), over the bottom-right corner.
             .children(crate::look::overlay(s))
             // The dev overlays' readout (#190), over the opposite corner.
