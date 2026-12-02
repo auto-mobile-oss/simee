@@ -1946,6 +1946,8 @@ scene). The window draws what the scene says, and its own drags and keys write b
 - `hinge` (degrees, within the body's range) draws a foldable's hinge at that angle. A running
   device's screen size picks the screen (a folded foldable's cover screen) and the roll (a
   landscape frame).
+- A running Android device whose AVD config (or system image) can't be read has no body to guess:
+  both methods return that read error instead of drawing a generic body.
 
 `simee scene describe <device>` prints the description as JSON; `simee scene render <device>
 <path>` writes the PNG.
