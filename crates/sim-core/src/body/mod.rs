@@ -52,7 +52,7 @@ pub use colors::{Colorway, colorways};
 pub use interior::CLUSTER_ASPECT;
 pub use mesh::{CUTOUT_LIFT, Detail, MIN_RADIUS, Mesh, Part, Role, cached_mesh, cached_mesh_at, mesh, mesh_at, opening_radius};
 
-use crate::device::{DeviceInfo, DeviceTypeInfo};
+use crate::device::{DeviceInfo, DeviceState, DeviceTypeInfo};
 use crate::fold::Hinge;
 use crate::form_factor::{Density, FormFactor, Profile, Shape};
 use crate::platform::Platform;
@@ -572,12 +572,27 @@ pub fn get(id: &str) -> Option<Arc<Body>> {
 
 /// What a device that runs here tells about its screen: its profile and its AVD's own hinge.
 pub struct Live {
-    pub profile: Option<Profile>,
+    pub profile: Profile,
     pub hinge: Option<Hinge>,
 }
 
+/// Whether a listed device's own screen and hinge ([`Live`]) decide its body: an Android device
+/// listed as `Booted`, which it is exactly while it runs. The one condition the desktop's 3D view
+/// and `device_finish` decide it by (#1515), never by which device either happens to hold.
+pub fn runs_live(d: &DeviceInfo) -> bool {
+    d.platform == Platform::Android && d.state == DeviceState::Booted
+}
+
+/// The body drawn for a listed device ([`for_device`]), reading its [`Live`] (`read`: its AVD's
+/// profile and hinge) only when [`runs_live`] says it decides. An error when it does and `read`
+/// can't tell it: a body guessed without it may not be the one drawn.
+pub fn for_listed(d: &DeviceInfo, read: impl FnOnce() -> Result<Live, String>) -> Result<Option<Arc<Body>>, String> {
+    let live = if runs_live(d) { Some(read()?) } else { None };
+    Ok(for_device(d, live.as_ref()))
+}
+
 /// The body drawn for a listed device (the one rule the desktop's 3D view and `device_finish` share,
-/// so a color is offered where the body is drawn): an iOS device's type row, else a generic body
+/// through [`for_listed`], so a color is offered where the body is drawn): an iOS device's type row, else a generic body
 /// for its screen; an Android device's hardware row when it doesn't run here, else the body its
 /// running screen and hinge (`live`) or its system image's reference screen make
 /// ([`for_android_image`]). `None` for a form factor with no body.
@@ -595,7 +610,7 @@ pub fn for_device(d: &DeviceInfo, live: Option<&Live>) -> Option<Arc<Body>> {
             {
                 return Some(row);
             }
-            let profile = live.and_then(|l| l.profile.clone()).or_else(|| d.kind().map(|k| k.image_profile(tag)))?;
+            let profile = live.map(|l| l.profile.clone()).or_else(|| d.kind().map(|k| k.image_profile(tag)))?;
             for_android_image(&d.device_type_id, &profile, live.and_then(|l| l.hinge.as_ref()), tag)
         }
     }
