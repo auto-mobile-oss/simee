@@ -162,7 +162,10 @@ const NIGHT_SCENES: [&str; 4] = ["night-city", "night-city-street", "night-city-
 /// A patch of bare stage, clear of the device and the HUD.
 const CORNER: [f32; 4] = [0.2, 0.06, 0.28, 0.12];
 /// Where the street scene's passing car's headlight lies on the glass, and the 3/4 shots' glass.
-const HEADLIGHT: [f32; 4] = [0.355, 0.53, 0.385, 0.57];
+/// Which street slots hold a car comes from the city's integer hash (`city_hash`), the same on
+/// every GPU; with the sine hash it had before, a GitHub macOS VM's GPU parked no car here and the
+/// box read the bare screen (0.50).
+const HEADLIGHT: [f32; 4] = [0.4, 0.53, 0.427, 0.57];
 const GLASS: [f32; 4] = [0.33, 0.2, 0.5, 0.85];
 
 fn night_city_draws_its_lights(glare: &Shot) {
