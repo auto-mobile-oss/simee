@@ -437,9 +437,7 @@ pub fn body_for(s: &State) -> Option<Arc<Body>> {
 pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>> {
     let device = (d.platform == Platform::Android).then(|| s.android.as_ref().filter(|a| a.info.udid == d.udid)).flatten();
     // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
-    let hinge = device
-        .and_then(|a| a.avd.as_ref())
-        .and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
+    let hinge = device.and_then(|a| a.avd.as_ref()).and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
     let live = device.map(|a| body::Live { profile: a.profile().ok(), hinge });
     body::for_device(d, live.as_ref())
 }
