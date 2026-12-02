@@ -834,7 +834,14 @@ pub fn menu(s: &State) -> Vec<rune::MenuItem<State>> {
         item(ViewItem::Data(PaneId::Network), |s, tx| ViewItem::Data(PaneId::Network).pick(s, tx)),
         item(ViewItem::FrameRate, |s, tx| ViewItem::FrameRate.pick(s, tx)),
         item(ViewItem::TabsLayout, |s, tx| ViewItem::TabsLayout.pick(s, tx)),
-        // Settings… in the app menu, after About, where macOS apps put it (#1370).
+    ]
+}
+
+/// The app menu's own items: Settings…, after About, where macOS apps put it (#1370). Rune's
+/// `set_menu` replaces every custom item, so [`sync_menu`] installs these with the View menu.
+#[cfg(target_os = "macos")]
+pub fn app_menu() -> Vec<rune::MenuItem<State>> {
+    vec![
         rune::MenuItem::new(format!("{}…", crate::settings_window::TITLE), |s: &mut State, tx: &mut Tx| {
             crate::settings_window::open(s, tx)
         })
@@ -906,7 +913,7 @@ fn sync_menu(s: &mut State) {
     #[cfg(target_os = "macos")]
     APP.with(|cell| {
         if let Some(app) = cell.borrow().as_ref()
-            && let Err(e) = app.set_menu(menu(s))
+            && let Err(e) = app.set_menu(menu(s).into_iter().chain(app_menu()))
         {
             eprintln!("simee-desktop: View menu: {e}");
         }
@@ -1327,7 +1334,10 @@ mod tests {
             ["view-device-list", "view-panel", "view-resources", "view-logs", "view-network", "view-frame-rate", "view-tabs-layout"]
         );
         #[cfg(target_os = "macos")]
-        assert_eq!(menu(&rt.state).len(), 7);
+        {
+            assert_eq!(menu(&rt.state).len(), 7, "the View menu");
+            assert_eq!(app_menu().len(), 1, "Settings…, in the app menu");
+        }
         // Tabs Layout switches the window to tabs and back to the rail, checked while on (#1352).
         rt.update(|s, tx| ViewItem::TabsLayout.pick(s, tx));
         settle(&mut rt);
