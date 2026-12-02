@@ -34,6 +34,7 @@ fn header() -> Manifest {
         disks: Vec::new(),
         files: Vec::new(),
         tree: Vec::new(),
+        links: Vec::new(),
     }
 }
 
@@ -104,7 +105,7 @@ fn identical_chunks_are_stored_once_and_zeros_never() {
 fn both_forms_unpack_to_the_same_bytes_with_holes_kept() {
     let tmp = scratch("unpack");
     let (disk, data) = sample_disk(&tmp);
-    let (m, s) = export(header(), &contents(&disk), &tmp.join("b.tar"), &Options { threads: 2 }).expect("export tar");
+    let (m, s) = export(header(), &contents(&disk), &tmp.join("b.tar"), &Options { threads: 2, ..Options::default() }).expect("export tar");
     assert_eq!(s.form, "tar");
     assert_eq!(fs::metadata(tmp.join("b.tar")).expect("tar").len(), s.bundle_bytes);
     export(header(), &contents(&disk), &tmp.join("b"), &Options::default()).expect("export dir");
@@ -274,4 +275,57 @@ fn paths_and_hashes_are_checked_by_shape() {
     assert!(!safe_target(&"a".repeat(crate::MAX_TARGET + 1)), "longer than macOS makes");
     assert!(is_hash(&hash(b"x")));
     assert!(!is_hash(&hash(b"x").to_uppercase()) && !is_hash("abc"));
+}
+
+fn hint() -> LinkHint {
+    LinkHint {
+        kind: "watch-phone".into(),
+        role: "watch".into(),
+        mechanism: Some("adb-forward".into()),
+        peers: vec![PeerHint {
+            platform: "android".into(),
+            name: "Pixel 9".into(),
+            role: "phone".into(),
+            form_factor: Some("phone".into()),
+            runtime: Some("system-images;android-36;google_apis;arm64-v8a".into()),
+        }],
+    }
+}
+
+#[test]
+fn an_export_records_its_link_hints_and_a_reader_gets_them_back() {
+    let tmp = scratch("hints");
+    let (disk, _) = sample_disk(&tmp);
+    let opts = Options { links: vec![hint()], ..Options::default() };
+    let (m, _) = export(header(), &contents(&disk), &tmp.join("b.tar"), &opts).expect("export");
+    assert_eq!(m.links, [hint()]);
+    let r = Reader::open(&tmp.join("b.tar")).expect("open");
+    assert_eq!(r.manifest().links, [hint()], "read back from the bundle");
+    // Pin: a bundle with no links has no `links` key at all, as format 1 bundles before it.
+    let (plain, _) = export(header(), &contents(&disk), &tmp.join("plain.tar"), &Options::default()).expect("export");
+    assert!(plain.links.is_empty());
+    assert!(!String::from_utf8_lossy(&plain.to_json()).contains("\"links\""));
+    let _ = fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn link_hints_are_bounded_and_printable() {
+    let mut m = header();
+    m.chunk_size = CHUNK_SIZE;
+    m.compression = COMPRESSION.into();
+    m.links = vec![hint()];
+    m.validate().expect("a plain hint");
+    let mut long = hint();
+    long.peers[0].name = "x".repeat(MAX_HINT_BYTES + 1);
+    let mut control = hint();
+    control.kind = "watch-phone\u{1b}[2J".into();
+    let mut no_peer = hint();
+    no_peer.peers.clear();
+    for (what, bad) in
+        [("long", vec![long]), ("control", vec![control]), ("no peer", vec![no_peer]), ("many", vec![hint(); MAX_LINK_HINTS + 1])]
+    {
+        m.links = bad;
+        let e = m.validate().expect_err(what).to_string();
+        assert!(e.contains("link hint"), "{what}: {e}");
+    }
 }

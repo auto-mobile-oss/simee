@@ -443,7 +443,13 @@ fn device_links_in<H: PairHost + RecordHost>(h: &mut H, listing: Vec<(Dev, Vec<R
             role: role.as_str().into(),
         };
         let members = vec![member(&pair.phone, Role::Phone), member(&pair.watch, Role::Watch)];
-        views.push(link::LinkView { id: pair.id, kind: LinkKind::WatchPhone.as_str().into(), state, members });
+        views.push(link::LinkView {
+            id: pair.id,
+            kind: LinkKind::WatchPhone.as_str().into(),
+            mechanism: link::CORESIM_PAIR.into(),
+            state,
+            members,
+        });
     }
     views.extend(records::views(h, listing)?);
     Ok(link::by_device(&views))
@@ -476,6 +482,57 @@ pub(crate) fn links_of<'a>(by: &'a link::DeviceLinks, platform: &Value, id: &Val
 pub(crate) fn put_links(by: &link::DeviceLinks, device: &mut Value) {
     if let Some(links) = links_of(by, &device["platform"], &device["udid"]) {
         device["links"] = json!(links);
+    }
+}
+
+/// `p` with `link_hints`: the links of the device `p` names as an export records them
+/// (docs/design/device-links.md, "Snapshots, export and import"), each peer as it is now (its
+/// name, form factor and system image or runtime). Whatever the caller passed as `link_hints` is
+/// replaced: an export records only the device's own links.
+pub(crate) fn with_hints(s: &mut Session, p: &Value) -> Value {
+    let mut p = p.clone();
+    let hints = match crate::methods::resolve(s, &p) {
+        Ok(device) => hints(s, &device),
+        Err(_) => Vec::new(),
+    };
+    p["link_hints"] = json!(hints);
+    p
+}
+
+/// The hints [`with_hints`] puts in `p`, as the export's options take them.
+pub(crate) fn hints_in(p: &Value) -> Vec<sim_bundle::LinkHint> {
+    p.get("link_hints").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+}
+
+fn hints(s: &mut Session, device: &(Platform, String)) -> Vec<sim_bundle::LinkHint> {
+    let links = device_links_of(s, None);
+    let Some(own) = links.get(&link::device_key(device.0, &device.1)) else { return Vec::new() };
+    own.iter()
+        .map(|l| sim_bundle::LinkHint {
+            kind: l.kind.clone(),
+            role: l.role.clone(),
+            mechanism: Some(l.mechanism.clone()).filter(|m| !m.is_empty()),
+            peers: l.peers.iter().map(|m| peer_hint(s, m)).collect(),
+        })
+        .collect()
+}
+
+/// A peer as a hint says what it was: its name, form factor and system image or runtime, or only
+/// its id when it can't be read.
+fn peer_hint(s: &mut Session, m: &link::RecordMember) -> sim_bundle::PeerHint {
+    let info: Option<sim_core::device::DeviceInfo> = match Platform::parse(&m.platform) {
+        Some(Platform::Android) => s.android.backend().device(&m.device).ok().filter(|d| d.avd.is_some()).map(|d| d.info),
+        Some(Platform::Ios) => crate::ios::call(&mut s.ios, "info", &json!({"device": m.device}))
+            .ok()
+            .and_then(|v| serde_json::from_value(v["device"].clone()).ok()),
+        None => None,
+    };
+    sim_bundle::PeerHint {
+        platform: m.platform.clone(),
+        name: info.as_ref().map_or_else(|| m.device.clone(), |i| i.name.clone()),
+        role: m.role.clone(),
+        form_factor: info.as_ref().and_then(|i| i.form_factor).map(|f| f.as_str().to_owned()),
+        runtime: info.map(|i| i.runtime_id).filter(|r| !r.is_empty()),
     }
 }
 

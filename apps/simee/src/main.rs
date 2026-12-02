@@ -1673,6 +1673,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             for d in items(&r["dropped"]) {
                 writeln!(err, "simee: left out {}", text(d))?;
             }
+            for line in relink_lines(&r["relink_hints"], &name) {
+                writeln!(err, "simee: {line}")?;
+            }
         }
         Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
@@ -2363,6 +2366,36 @@ fn items(v: &Value) -> &[Value] {
 }
 
 /// A JSON string's contents; other values print as JSON.
+/// What an import's `relink_hints` say: each link the exported device was in, and the call that
+/// links the new device `name` again (#427). Nothing was linked.
+fn relink_lines(hints: &Value, name: &str) -> Vec<String> {
+    items(hints)
+        .iter()
+        .map(|h| {
+            let peers: Vec<String> = items(&h["peers"])
+                .iter()
+                .map(|p| {
+                    // `android phone, system-images;...`: what it is, then what it runs.
+                    let mut what = text(&p["platform"]);
+                    if p["form_factor"].is_string() {
+                        what = format!("{what} {}", text(&p["form_factor"]));
+                    }
+                    if p["runtime"].is_string() {
+                        what = format!("{what}, {}", text(&p["runtime"]));
+                    }
+                    format!("{} ({what})", text(&p["name"]))
+                })
+                .collect();
+            let kind = text(&h["kind"]);
+            format!(
+                "was linked ({kind}, as its {}) to {}; not linked here: `simee link {name} <device> --kind {kind}` links it again",
+                text(&h["role"]),
+                peers.join(" and ")
+            )
+        })
+        .collect()
+}
+
 fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
@@ -2527,6 +2560,26 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_import_says_what_the_device_was_linked_to_and_how_to_link_it_again() {
+        let hints = json!([{"kind": "headset-phone", "role": "headset", "mechanism": "net-forward",
+            "peers": [{"platform": "android", "name": "Pixel 9", "role": "phone", "form_factor": "phone",
+                       "runtime": "system-images;android-36;google_apis;arm64-v8a"}]}]);
+        assert_eq!(
+            relink_lines(&hints, "visor2"),
+            ["was linked (headset-phone, as its headset) to Pixel 9 (android phone, system-images;android-36;google_apis;arm64-v8a); \
+              not linked here: `simee link visor2 <device> --kind headset-phone` links it again"]
+        );
+        let bare = json!([{"kind": "network", "role": "peer", "peers": [{"platform": "ios", "name": "U", "role": "peer"}, {"platform": "android", "name": "a", "role": "peer"}]}]);
+        assert_eq!(
+            relink_lines(&bare, "n"),
+            [
+                "was linked (network, as its peer) to U (ios) and a (android); not linked here: `simee link n <device> --kind network` links it again"
+            ]
+        );
+        assert!(relink_lines(&Value::Null, "n").is_empty(), "no hints, nothing said");
+    }
 
     /// #1276: a worker thread writing to stderr while the command runs must not wait on the main
     /// thread. Written through `Stderr` directly: `eprintln!` is captured by the test harness.

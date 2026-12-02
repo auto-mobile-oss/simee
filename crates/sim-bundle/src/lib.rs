@@ -25,7 +25,8 @@ use std::time::Instant;
 
 pub use manifest::{
     AndroidImage, Base, CHUNK_SIZE, COLD_BOOT, COMPRESSION, Captures, Device, Disk, Entry, EntryKind, Extent, FORMAT, File, GuestIdentity,
-    Identity, IosSimulator, MAX_SIZE, MAX_TARGET, Manifest, Secret, ignorable, is_hash, safe_path, safe_target,
+    Identity, IosSimulator, LinkHint, MAX_HINT_BYTES, MAX_LINK_HINTS, MAX_SIZE, MAX_TARGET, Manifest, PeerHint, Secret, ignorable, is_hash,
+    safe_path, safe_target,
 };
 pub use store::{ChunkStore, chunk_name, compress, decompress_verified, hash, hash_file, max_compressed, parse_chunk_name, read_regular};
 pub use tar::{TarReader, TarWriter};
@@ -80,6 +81,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Options {
     /// Chunks compressed at once (0: one per CPU, at most 8).
     pub threads: usize,
+    /// The device's links, recorded in the manifest as hints ([`Manifest::links`]).
+    pub links: Vec<LinkHint>,
 }
 
 /// What goes into a bundle: disk images read from host files, and small files given whole, each
@@ -224,6 +227,7 @@ pub fn export(mut manifest: Manifest, contents: &Contents, to: &Path, opts: &Opt
         return Err(Error::Exists(to.to_path_buf()));
     }
     manifest.format = FORMAT;
+    manifest.links = opts.links.clone();
     manifest.chunk_size = CHUNK_SIZE;
     manifest.compression = COMPRESSION.to_owned();
     manifest.disks = contents.disks.iter().map(|(p, f)| plan_disk(p, f, CHUNK_SIZE)).collect::<Result<_>>()?;

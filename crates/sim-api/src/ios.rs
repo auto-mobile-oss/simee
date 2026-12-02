@@ -3288,6 +3288,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value, String> {
         "guest_identity": m.guest_identity,
         "note": sim_bundle::ios::DUPLICATED_IDENTITY,
         "resume": m.resume,
+        "relink_hints": m.links,
     }))
 }
 
@@ -3415,7 +3416,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "export" => {
             let udid = s.device(p)?.info().udid;
             let to = need_str(p, "to")?;
-            let opts = sim_bundle::Options::default();
+            let opts = sim_bundle::Options { links: crate::links::hints_in(p), ..Default::default() };
             let ex = sim_bundle::ios::export(&sim_coresim::Bundles(s.ctx()?), &udid, Path::new(to), &opts).map_err(err)?;
             let m = &ex.manifest;
             Ok(json!({
@@ -3429,6 +3430,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "guest_identity": m.guest_identity,
                 "dropped": m.dropped,
                 "left_out": ex.left_out,
+                "links": m.links,
             }))
         }
         "import" => import(s, p),

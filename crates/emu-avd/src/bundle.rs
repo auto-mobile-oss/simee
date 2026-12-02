@@ -249,6 +249,7 @@ impl Env {
             disks: Vec::new(),
             files: Vec::new(),
             tree: Vec::new(),
+            links: Vec::new(),
         };
         let (manifest, summary) = sim_bundle::export(header, &contents, to, opts)?;
         drop(lock);

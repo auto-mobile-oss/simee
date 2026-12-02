@@ -588,11 +588,11 @@ impl Android {
 
     /// Exports `device`, which must be shut down, to a bundle at `to` (`emu_avd::Env::export_avd`):
     /// a `.tar` file, else a new directory.
-    pub fn export_avd(&self, device: &Device, to: &Path) -> Result<emu_avd::bundle::Exported, String> {
+    pub fn export_avd(&self, device: &Device, to: &Path, opts: &emu_avd::bundle::Options) -> Result<emu_avd::bundle::Exported, String> {
         if device.running.is_some() {
             return Err(format!("{} must be shut down to export it", device.info.name));
         }
-        self.env.export_avd(&device.info.udid, to, &emu_avd::bundle::Options::default()).map_err(|e| e.to_string())
+        self.env.export_avd(&device.info.udid, to, opts).map_err(|e| e.to_string())
     }
 
     /// Imports the bundle at `from` as a new AVD `name` (`emu_avd::Env::import_avd`; with

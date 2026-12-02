@@ -410,6 +410,7 @@ pub fn import(s: &mut Session, p: &Value) -> Result<Value, String> {
         "guest_identity": im.manifest.guest_identity,
         "note": sim_android::bundle::DUPLICATED_IDENTITY,
         "resume": im.manifest.resume,
+        "relink_hints": im.manifest.links,
     }))
 }
 
@@ -528,7 +529,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "export" => {
             let to = need_str(p, "to")?;
-            let ex = android.export_avd(&d, std::path::Path::new(to))?;
+            let opts = sim_bundle::Options { links: crate::links::hints_in(p), ..Default::default() };
+            let ex = android.export_avd(&d, std::path::Path::new(to), &opts)?;
             let m = &ex.manifest;
             Ok(json!({
                 "device": d.info.udid,
@@ -540,6 +542,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 "secrets": m.secrets,
                 "guest_identity": m.guest_identity,
                 "dropped": m.dropped,
+                "links": m.links,
             }))
         }
         "shutdown" => null(android.shutdown(&d)),

@@ -115,7 +115,13 @@ mod tests {
     fn put_link_ids_gives_each_row_its_devices_link_ids() {
         use sim_core::link::{DeviceLinks, LinkState, LinkView, RecordMember};
         let m = |device: &str, role: &str| RecordMember { platform: "android".into(), device: device.into(), role: role.into() };
-        let view = |id: &str, members| LinkView { id: id.into(), kind: "watch-phone".into(), state: LinkState::Active, members };
+        let view = |id: &str, members| LinkView {
+            id: id.into(),
+            kind: "watch-phone".into(),
+            mechanism: String::new(),
+            state: LinkState::Active,
+            members,
+        };
         let by: DeviceLinks = sim_core::link::by_device(&[
             view("lnk-00000001", vec![m("pixel", "phone"), m("wear", "watch")]),
             view("lnk-00000002", vec![m("pixel", "phone"), m("wear2", "watch")]),

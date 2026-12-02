@@ -411,7 +411,13 @@ pub(crate) fn views(host: &mut dyn RecordHost, listing: Vec<(Dev, Vec<Record>)>)
             let (states, unforwarded) = member_states(&r, &members);
             link::record_state(&states, &unforwarded).0
         };
-        out.push(link::LinkView { id: r.id.clone(), kind: r.kind.clone(), state, members: r.members.clone() });
+        out.push(link::LinkView {
+            id: r.id.clone(),
+            kind: r.kind.clone(),
+            mechanism: r.mechanism.clone(),
+            state,
+            members: r.members.clone(),
+        });
     }
     Ok(out)
 }
