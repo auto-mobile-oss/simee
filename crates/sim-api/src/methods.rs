@@ -1452,6 +1452,10 @@ pub struct Session {
     /// (#951); `None` records nothing.
     #[cfg(test)]
     pub(crate) fake_state_dir: Option<std::path::PathBuf>,
+    /// The processes the tooling inventory (and `storage`, `reclaim`) lists instead of the host's
+    /// `ps` (`tooling::host_processes`); `Some(None)`: they can't be listed.
+    #[cfg(test)]
+    pub(crate) fake_processes: Option<Option<Vec<(i32, String)>>>,
 }
 
 impl Session {
