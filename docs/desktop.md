@@ -1516,7 +1516,7 @@ Opening a recording on the Recordings page (its Open button, a double-click on i
 palette) shows its timeline under its row while the row is selected: one lane per track, in the
 design's order (docs/design/record-playback.md section 7): the video (a band where the player's
 filmstrip goes), input (taps as dots, swipes as bars), device events, app events (a crash in
-purple, a failed call in red), network flows (bars coloured by status as the Network pane colours
+purple, a failed call in red), network flows (bars colored by status as the Network pane colors
 them, overlapping flows in three rows), logs (density on a log scale, an error or fatal line as a
 red tick), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
 the values on screen), attachments (bars) and markers.
@@ -1538,8 +1538,6 @@ screen, logs are counted with two binary searches per column edge, and the lanes
 canvas that a hover or a cursor move doesn't rebuild. The recording's cursor lives with the open
 recording (`timeline::Open`) until the player (#1054) holds it in its session. Scenes: `timeline`,
 `timeline-light`.
-
-![The timeline scene](design/timeline/timeline.png)
 
 Not yet: filmstrip thumbnails (the player supplies them), and the Logs, Network and Events panes
 following the cursor (#1056).

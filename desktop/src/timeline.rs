@@ -4,7 +4,7 @@
 //!
 //! - **Lanes**, top to bottom: the video (a filmstrip's place until the player supplies
 //!   thumbnails), input (taps as dots, swipes as bars), device events, app events and crashes,
-//!   network flows (bars coloured by status, overlapping flows in rows), logs (density, errors as
+//!   network flows (bars colored by status, overlapping flows in rows), logs (density, errors as
 //!   ticks), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`),
 //!   attachments (bars) and markers. Pressing a lane's name hides it; the hidden ones are chips
 //!   under the lanes that show them again ([`crate::registry::Prefs`]' `timeline_hidden`).
@@ -223,7 +223,7 @@ impl<S> Clone for Hooks<S> {
 
 impl<S> Copy for Hooks<S> {}
 
-/// A tone's colour: the Network pane's status colours, a crash as the Logs pane's fatal.
+/// A tone's color: the Network pane's status colors, a crash as the Logs pane's fatal.
 pub fn tone_color(tone: Tone) -> Color {
     match tone {
         Tone::Plain => tok::accent(0, true),
@@ -234,7 +234,7 @@ pub fn tone_color(tone: Tone) -> Color {
     }
 }
 
-/// The colour of a lane's marks of no particular tone.
+/// The color of a lane's marks of no particular tone.
 fn lane_color(track: Track) -> Color {
     match track {
         Track::Markers => tok::accent(3, true),
@@ -477,7 +477,7 @@ pub fn view<S: 'static>(tl: &Timeline, cursor: &Cursor, hidden: &[Track], t: The
     for lane in &layout {
         let track = lane.track;
         let name = if track == Track::Perf {
-            // Each sparkline's name in its line's colour.
+            // Each sparkline's name in its line's color.
             let mut metrics = col().h(lane.h);
             for (i, m) in PERF_NAMES.iter().enumerate() {
                 metrics = metrics.child(

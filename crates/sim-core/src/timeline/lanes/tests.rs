@@ -179,7 +179,7 @@ fn a_span_that_started_before_the_view_is_still_drawn() {
 }
 
 #[test]
-fn network_lane_colours_flows_by_status_in_packed_rows() {
+fn network_lane_colors_flows_by_status_in_packed_rows() {
     let (v, d) = fixture();
     assert_eq!(d.flow_rows, [0, 1, 0, 0], "the 404 overlaps the 200 and takes the next row");
     let mut g: Vec<_> = flows(&v, &d).into_iter().map(|g| (g.row, g.c0, g.c1, g.tone)).collect();

@@ -227,7 +227,7 @@ impl View {
     }
 }
 
-/// How a mark or a flow is coloured, mildest first: where several share a column, the worst
+/// How a mark or a flow is colored, mildest first: where several share a column, the worst
 /// shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Tone {
@@ -487,7 +487,7 @@ pub fn marks(view: &View, items: &Items) -> Vec<Glyph> {
     out
 }
 
-/// The network lane: per row, the columns flows cover coloured by the worst status among them,
+/// The network lane: per row, the columns flows cover colored by the worst status among them,
 /// run together. At most [`FLOW_ROWS`] glyphs a column.
 pub fn flows(view: &View, data: &Data) -> Vec<Glyph> {
     let cols = view.columns();
