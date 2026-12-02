@@ -63,6 +63,7 @@ mod keys;
 mod layouts;
 mod link_control;
 mod list;
+mod look;
 mod mark;
 mod mocks;
 mod new_device;
@@ -295,6 +296,8 @@ pub struct State {
     pub scene_follow: scene::follow::Follow,
     /// The environment the 3D view lights the device with (#1378).
     pub envfx: scene::environment::Live,
+    /// The 3D view's case color and environment pickers (#1471).
+    pub look: look::Look,
     /// The 3D view's hinge of the selected foldable, and its angles on their way to the device
     /// ([`scene::Hinge`], #154).
     pub hinge: scene::Hinge,
@@ -702,6 +705,7 @@ fn init() -> State {
         scene_follow: scene::follow::Follow::default(),
         hinge: scene::Hinge::default(),
         envfx: scene::environment::Live::default(),
+        look: look::Look::default(),
         media: std::env::var("SIMEE_MEDIA").is_ok_and(|v| v == "1"),
         previews: shot_preview::Previews::default(),
         prefs: settings::Store::default(),
@@ -1896,6 +1900,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).
     changed |= scene::poll_hinge(s, t, tx);
     changed |= scene::environment::poll(s, t, tx);
+    changed |= look::poll(s, t, tx);
     // Screenshot previews: a frame for every step of a slide, a wake at the next expiry.
     changed |= s.previews.step(t);
     if let Some(secs) = s.previews.wake_in(t) {
@@ -2478,9 +2483,17 @@ fn main() {
     #[cfg_attr(feature = "hot", allow(unused_mut))]
     let mut spec = AppSpec::<State> {
         scenes: Box::leak(
-            [SCENES, record::SCENES, &sidebar::SCENES[..], &layouts::SCENES[..], &placement::SCENES[..], &split_view::SCENES[..]]
-                .concat()
-                .into_boxed_slice(),
+            [
+                SCENES,
+                record::SCENES,
+                &sidebar::SCENES[..],
+                &layouts::SCENES[..],
+                &placement::SCENES[..],
+                &split_view::SCENES[..],
+                &look::SCENES[..],
+            ]
+            .concat()
+            .into_boxed_slice(),
         ),
         setup: Some(setup),
         poll: Some(poll),
@@ -3246,6 +3259,25 @@ mod tests {
             rt
         };
         assert!(rt.find("hinge-controls").is_none() && rt.find(scene::environment::HUD_KEY).is_some());
+    }
+
+    /// #1485: the record button sits above a foldable's hinge controls in 3D, and at its own inset
+    /// where there are none.
+    #[test]
+    fn the_record_button_clears_the_hinge_controls() {
+        let bottom = |rt: &Runtime<State>, key: &str| {
+            let e = hinge_el(rt, key).target;
+            e[1] + e[3]
+        };
+        let mut rt = polled_runtime(fold_3d);
+        rt.frame(1.0 / 60.0);
+        let (bar, hinge) = (hinge_el(&rt, record::BAR_KEY).target, hinge_el(&rt, "hinge-controls").target);
+        assert!(bar[1] + bar[3] <= hinge[1], "the record bar {bar:?} is above the hinge controls {hinge:?}");
+        let mut rt = polled_runtime(iphone_3d);
+        rt.frame(1.0 / 60.0);
+        let stage = hinge_el(&rt, "stage-area").target;
+        assert!(rt.find("hinge-controls").is_none());
+        assert!(stage[1] + stage[3] - bottom(&rt, record::BAR_KEY) <= record::INSET + 0.5, "a phone keeps the plain inset");
     }
 
     /// One hinge path for every foldable (#154): the toggle and the slider set one target, and the

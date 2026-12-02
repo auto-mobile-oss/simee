@@ -307,7 +307,7 @@ impl Rec {
                         self.starting = false;
                     }
                     match r {
-                        Ok(_) if !ours => {}
+                        Ok(_) if self.device.as_deref().is_some_and(|d| d != device) => {}
                         Ok(v) => {
                             let id = v["id"].as_str().unwrap_or_default().to_owned();
                             self.status.take = Some(Take { id, t_ns: 0 });
@@ -503,13 +503,18 @@ pub fn bar_width(v: &View) -> f32 {
 /// bottom center (`room` is the stage's width as the last layout gave it). It is drawn the same
 /// on a light or a dark window: white on a dark translucent plate, over any screen.
 pub fn overlay<S: Queue>(v: &View, room: Option<f32>) -> El {
+    overlay_at::<S>(v, room, INSET)
+}
+
+/// [`overlay`] with its inset from the stage's bottom edge given.
+fn overlay_at<S: Queue>(v: &View, room: Option<f32>, bottom: f32) -> El {
     let white = Color::WHITE;
     let red = crate::hud::jank_color(Some(Jank::Bad));
     let width = bar_width(v);
     let left = room.map_or(0.0, |r| ((r - width) / 2.0).floor().max(0.0));
     let mut bar = row()
         .key(BAR_KEY)
-        .pin(Some(left), None, None, Some(INSET))
+        .pin(Some(left), None, None, Some(bottom))
         .w(width)
         .gap(GAP)
         .px(PAD)
@@ -599,6 +604,7 @@ pub fn poll_main(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         s.devices.iter().filter(|d| d.state == sim_core::device::DeviceState::Booted).map(|d| d.udid.clone()).collect()
     };
     s.rec.sync_rings(&want, &booted);
+    s.popouts.hub.borrow_mut().kept.clone_from(&want);
     let device = stage_device(s);
     let keep = device.as_deref().is_some_and(|u| keeping(s, u));
     let on = s.visible && shown(s);
@@ -626,7 +632,7 @@ pub fn keeping(s: &State, udid: &str) -> bool {
 
 /// A press or key in the main window.
 pub fn apply_main(s: &mut State, op: Op) {
-    let Some(udid) = s.selected.clone() else { return };
+    let Some(udid) = stage_device(s) else { return };
     match op {
         Op::Toggle => s.rec.toggle(&udid),
         Op::Save => s.rec.save(&udid),
@@ -641,7 +647,9 @@ pub fn apply_main(s: &mut State, op: Op) {
 /// The main window's overlay, over a screen it shows; `room` is the stage's width.
 pub fn main_overlay(s: &State, room: Option<f32>) -> Option<El> {
     let udid = stage_device(s)?;
-    shown(s).then(|| overlay::<State>(&View::of(&s.rec, keeping(s, &udid)), room))
+    // Clear of a foldable's hinge controls along the bottom (#1485), as the HUD is (#1466).
+    let bottom = if s.media { INSET } else { INSET.max(crate::scene::hud_bottom(s)) };
+    shown(s).then(|| overlay_at::<State>(&View::of(&s.rec, keeping(s, &udid)), room, bottom))
 }
 
 /// ⌘⇧R: the record button's press (⌘⌥R is View > Resources).
@@ -666,6 +674,21 @@ pub fn note_touch(device: &str, x: f32, y: f32, phase: sim_core::gesture::Phase)
 /// Tells the recorder of `device` of a key or button the window sent by itself.
 pub fn note_key(device: &str, name: &str) {
     sim_api::note_input(device, "key", json!({"key": name}), sim_hostclock::mono_ns(), 0);
+}
+
+/// Tells the recorder of `device` of a hardware button the window sent by itself: once per press.
+/// A release (the second call of every press) is the same key, not another.
+#[cfg(any(target_os = "macos", test))]
+pub fn note_button(device: &str, name: &str, direction: sim_core::hid::Direction) {
+    if reports(direction) {
+        note_key(device, name);
+    }
+}
+
+/// Whether a button's `direction` is reported to the recorder: the press only.
+#[cfg(any(target_os = "macos", test))]
+fn reports(direction: sim_core::hid::Direction) -> bool {
+    direction == sim_core::hid::Direction::Down
 }
 
 // ----- the palette and the Tools pane ------------------------------------------------------------
@@ -1189,5 +1212,30 @@ mod tests {
         // With nothing recording the device, noting input is a no-op.
         note_touch("A1", 1.0, 2.0, Phase::Down);
         note_key("A1", "home");
+    }
+
+    #[test]
+    fn a_button_is_reported_once_per_press_not_again_on_its_release() {
+        use sim_core::hid::Direction;
+        assert!(reports(Direction::Down));
+        assert!(!reports(Direction::Up));
+        note_button("A1", "home", Direction::Up);
+    }
+
+    #[test]
+    fn a_take_started_for_another_device_is_not_this_devices() {
+        let mut r = Rec::default();
+        r.start_with(Arc::new(|| {}), fake);
+        r.device = Some("A1".into());
+        r.starting = true;
+        let w = r.worker.as_ref().expect("a worker");
+        w.results.lock().expect("lock").push(("B2".into(), Done::Started(Ok(json!({"id": "x"})))));
+        r.drain();
+        assert!(r.starting && r.status.take.is_none(), "B2's take isn't A1's, and A1's own start is still on its way");
+        let w = r.worker.as_ref().expect("a worker");
+        w.results.lock().expect("lock").push(("A1".into(), Done::Started(Ok(json!({"id": "y"})))));
+        r.drain();
+        assert!(!r.starting);
+        assert_eq!(r.status.take.map(|t| t.id), Some("y".into()), "its own is");
     }
 }

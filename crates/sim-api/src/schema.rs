@@ -212,6 +212,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // environment (#1378)
         "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
         "weather" | "coating" | "render_quality" => Str,
+        // device_finish (#1471)
+        "finish" | "body" => Str,
         "polarized" => Bool,
         "values" => Numbers,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.

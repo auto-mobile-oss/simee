@@ -1,0 +1,198 @@
+//! `device_finish` (#1471): the case color the desktop's 3D view draws a device in, chosen from
+//! the finishes its body is sold in or any `#rrggbb`, saved per device under
+//! `<state dir>/finish/<device>.json` (private files), which the desktop reads. It changes how the
+//! device is drawn, never the device or the frames `screenshot`, a stream or a recording return.
+
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use sim_core::body;
+use sim_core::finish::{Choice, swatches};
+use sim_core::hostfs::OpenOptionsExt as _;
+
+use crate::methods::Session;
+use crate::params::str_param;
+
+pub const METHODS: &[&str] = &["device_finish"];
+
+pub fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+/// Where a device's choice is kept: `<dir>/<device>.json`, one private file each, read by the
+/// desktop and written by the API. Here and not in `sim-core`: that crate does no file I/O.
+#[derive(Clone, Debug)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn at(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into() }
+    }
+
+    fn file(&self, device: &str) -> Result<PathBuf, String> {
+        let ok = !device.is_empty()
+            && device.len() <= 128
+            && !device.starts_with('.')
+            && device.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !ok {
+            return Err(format!("`{device}` is not a device id"));
+        }
+        Ok(self.dir.join(format!("{device}.json")))
+    }
+
+    pub fn read(&self, device: &str) -> Result<Choice, String> {
+        let path = self.file(device)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                Choice::parse(v["finish"].as_str().unwrap_or_default())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Choice::Default),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Writes a private file by renaming a temporary one over it. Setting the default removes it.
+    pub fn write(&self, device: &str, choice: &Choice) -> Result<(), String> {
+        let path = self.file(device)?;
+        if *choice == Choice::Default {
+            return match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+                _ => Ok(()),
+            };
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let tmp = self.dir.join(format!(".{device}.{}.tmp", std::process::id()));
+        let json = serde_json::to_vec_pretty(&json!({"finish": choice.text()})).map_err(|e| e.to_string())?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        f.write_all(&json).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        drop(f);
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// When the device's file last changed, for a cheap poll.
+    pub fn modified(&self, device: &str) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.file(device).ok()?).and_then(|m| m.modified()).ok()
+    }
+}
+
+fn store() -> Result<Store, String> {
+    crate::state_dir().map(|d| Store::at(d.join("finish"))).ok_or_else(|| "no state directory: set HOME or SIMEE_STATE_DIR".to_owned())
+}
+
+pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    match method {
+        "device_finish" => {
+            let (_, device) = crate::methods::resolve(s, p)?;
+            run(&store()?, &device, p)
+        }
+        other => Err(format!("unknown finish method `{other}`")),
+    }
+}
+
+/// One call against a store; the dispatcher's body, apart from resolving the device.
+pub(crate) fn run(store: &Store, device: &str, p: &Value) -> Result<Value, String> {
+    let body = match str_param(p, "body") {
+        Some(id) => Some(body::get(id).ok_or_else(|| format!("no 3D body for device type `{id}`"))?),
+        None => None,
+    };
+    let choice = match str_param(p, "finish") {
+        Some(text) => {
+            let c = Choice::parse(text)?;
+            c.check()?;
+            // A body named in the call is the one the choice must be offered in.
+            if let Some(b) = &body {
+                sim_core::finish::resolve(b, &c)?;
+            }
+            store.write(device, &c)?;
+            c
+        }
+        None => store.read(device)?,
+    };
+    let mut out = json!({"device": device, "finish": choice.text(), "custom": matches!(choice, Choice::Custom(_))});
+    if let Some(b) = body {
+        out["swatches"] = swatches(&b)
+            .iter()
+            .map(|s| json!({"id": s.id, "label": s.label, "frame": hex(s.frame), "back": hex(s.back)}))
+            .collect::<Vec<_>>()
+            .into();
+    }
+    Ok(out)
+}
+
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    use sim_core::hostfs::PermissionsExt as _;
+
+    fn temp(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("simee-finish-api-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Store::at(dir)
+    }
+
+    #[test]
+    fn reads_default_sets_a_swatch_and_a_custom_color_and_clears() {
+        let st = temp("set");
+        assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "default");
+        let r = run(&st, "A1", &json!({"finish": "Cosmic-Orange"})).expect("set");
+        assert_eq!((r["finish"].as_str(), r["custom"].as_bool()), (Some("cosmic-orange"), Some(false)));
+        assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "cosmic-orange", "kept");
+        let r = run(&st, "A1", &json!({"finish": "#1A2B3C"})).expect("custom");
+        assert_eq!((r["finish"].as_str(), r["custom"].as_bool()), (Some("#1a2b3c"), Some(true)));
+        assert_eq!(run(&st, "A1", &json!({"finish": "default"})).expect("clear")["finish"], "default");
+        assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "default");
+    }
+
+    #[test]
+    fn bad_finishes_are_refused_and_change_nothing() {
+        let st = temp("bad");
+        run(&st, "A1", &json!({"finish": "#000000"})).expect("set");
+        for bad in ["#12", "mauve-ish"] {
+            run(&st, "A1", &json!({"finish": bad})).expect_err(bad);
+        }
+        let e = run(&st, "A1", &json!({"finish": "peony", "body": "iPhone-17"})).expect_err("not offered");
+        assert!(e.contains("lavender"), "{e}");
+        assert_eq!(run(&st, "A1", &json!({})).expect("read")["finish"], "#000000");
+        run(&st, "../x", &json!({})).expect_err("device id");
+    }
+
+    #[test]
+    fn the_store_keeps_a_choice_privately_and_default_clears_it() {
+        let dir = std::env::temp_dir().join(format!("simee-finish-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let st = Store::at(&dir);
+        assert_eq!(st.read("A1").expect("none"), Choice::Default);
+        st.write("A1", &Choice::Custom([1, 2, 3])).expect("write");
+        assert_eq!(st.read("A1").expect("read"), Choice::Custom([1, 2, 3]));
+        #[cfg(unix)]
+        assert_eq!(std::fs::metadata(dir.join("A1.json")).expect("meta").permissions().mode() & 0o777, 0o600);
+        st.write("A1", &Choice::Default).expect("clear");
+        assert_eq!(st.read("A1").expect("cleared"), Choice::Default);
+        assert!(st.read("../x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_body_lists_its_swatches() {
+        let r = run(&temp("list"), "A1", &json!({"body": "pixel_9"})).expect("list");
+        let ids: Vec<_> = r["swatches"].as_array().expect("swatches").iter().map(|s| s["id"].as_str().expect("id")).collect();
+        assert_eq!(ids, ["obsidian", "porcelain", "wintergreen", "peony"]);
+        assert_eq!(r["swatches"][0]["frame"], "#2f3033");
+    }
+}
