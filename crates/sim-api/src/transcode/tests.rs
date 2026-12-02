@@ -697,3 +697,17 @@ fn a_take_queued_while_the_worker_finishes_its_last_scan_is_drained() {
     let late = late.into_inner().unwrap();
     assert_eq!(rig.manifest("other", &late).video.unwrap().state, VideoState::Webm);
 }
+
+#[test]
+fn a_lock_just_released_is_retaken_once_a_forked_childs_copy_of_it_is_gone() {
+    // A child between `fork` and `exec` holds a copy of the lock's descriptor: the lock stays
+    // taken after its owner closed it, until the child execs. Hold it here and let go shortly.
+    let rig = Rig::new();
+    let phantom = host_lock(rig.store.root()).unwrap().unwrap();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(phantom);
+    });
+    assert!(retake_lock(rig.store.root()).unwrap().is_some());
+    releaser.join().unwrap();
+}

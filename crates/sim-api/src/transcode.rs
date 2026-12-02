@@ -288,13 +288,36 @@ fn next_pending(store: &RecordingStore, tried: &[(String, String)]) -> Result<Op
     Ok(next)
 }
 
+/// How long [`retake_lock`] waits for a lock this process just released.
+const RETAKE_WAIT: Duration = Duration::from_secs(2);
+
+/// Takes the host lock again right after this process released it, with work waiting. A child
+/// forked by another thread between its `fork` and `exec` holds a copy of the lock's descriptor
+/// (the lock lives with the open file, so it outlasts our close until that `exec`): the lock then
+/// looks taken for a moment by a holder that will never scan. A real holder takes the lock and
+/// scans after our release, so it finds the work; waiting out a phantom one is bounded by `RETAKE_WAIT`.
+fn retake_lock(root: &Path) -> Result<Option<TranscodeLock>, String> {
+    let deadline = Instant::now() + RETAKE_WAIT;
+    loop {
+        if let Some(lock) = host_lock(root).map_err(|e| format!("{LOCK}: {e}"))? {
+            return Ok(Some(lock));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// [`drain`], calling `settled` once the last scan found nothing and the host lock is still held
 /// (the moment a take ending in another process loses its wakeup: its worker finds the lock taken).
 fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<usize, String> {
     let mut done = 0;
     let mut tried: Vec<(String, String)> = Vec::new();
+    let mut released = false;
     loop {
-        let Some(_lock) = host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? else {
+        let lock = if released { retake_lock(store.root())? } else { host_lock(store.root()).map_err(|e| format!("{LOCK}: {e}"))? };
+        let Some(_lock) = lock else {
             return Ok(done);
         };
         while let Some(m) = next_pending(store, &tried)? {
@@ -304,6 +327,7 @@ fn drain_with(store: &RecordingStore, env: &Env, settled: &dyn Fn()) -> Result<u
         }
         settled();
         drop(_lock);
+        released = true;
         // A worker that came while we held the lock went away empty-handed: look once more now it is free.
         if next_pending(store, &tried)?.is_none() {
             return Ok(done);
