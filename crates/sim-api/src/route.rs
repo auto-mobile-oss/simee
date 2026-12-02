@@ -246,6 +246,10 @@ fn key(platform: Platform, device: &str) -> String {
 
 /// Answers `location_route`.
 pub(crate) fn call(s: &mut Session, _method: &str, p: &Value) -> Result<Value, String> {
+    // The device first, on the call's device set (#409): every action names one, and only it
+    // (the host's device list) is read before the parameters; nothing reaches the device yet.
+    let (platform, device) = crate::methods::resolve(s, p)?;
+    crate::methods::ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
     let given = ["gpx", "kml", "points"].into_iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()));
     let action = str_param(p, "action").unwrap_or(if given { "start" } else { "status" });
     if given && action != "start" {
@@ -256,8 +260,6 @@ pub(crate) fn call(s: &mut Session, _method: &str, p: &Value) -> Result<Value, S
     if !matches!(action, "start" | "pause" | "resume" | "stop" | "status") {
         return Err(format!("unknown action `{action}` (start, pause, resume, stop, status)"));
     }
-    let (platform, device) = crate::methods::resolve(s, p)?;
-    crate::methods::ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
     if let Some(o) = start {
         let make: MakeSink = match platform {
             Platform::Ios => {
