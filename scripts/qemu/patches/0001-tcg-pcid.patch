@@ -1,19 +1,18 @@
 Keep the soft TLB and the jump cache of up to 8 x86 PCIDs across CR3 writes in QEMU's TCG.
 
-Research prototype for kaeawc/simee#227, not for upstream as it stands (see
-docs/research/tcg-context-switch.md): no INVPCID, no CR4.PCIDE checks beyond what TCG did,
-x86 only, and the measured gain on a whole guest boot is within noise.
+Software mode's patched QEMU (kaeawc/simee#1654, built by scripts/qemu-build.sh; first a research
+prototype, kaeawc/simee#227, see docs/research/tcg-context-switch.md and tcg-jump-cache.md). Not
+for upstream as it stands: no INVPCID, no CR4.PCIDE checks beyond what TCG did, x86 only.
 
-Applies to the QEMU 11.1.3 release tarball (sha256 5a8289c7940dc77d... as in
-docs/research/software-mode-profile.md):
-
-    tar xf qemu-11.1.3.tar.xz && cd qemu-11.1.3 && patch -p1 < tcg-pcid.patch
-
-Run emu with EMU_QEMU pointing at the qemu-system-x86_64 built from the patched tree. The guest then
-sees CPUID.PCID and its kernel sets CR4.PCIDE; `info jit` in the monitor gains "TLB PCID
-switches" and "TLB PCID bank hits".
+Applies to the QEMU 11.1.3 release tarball (patch -p1). The guest then sees CPUID.PCID and its
+kernel sets CR4.PCIDE; `info jit` in the monitor gains "TLB PCID switches" and "TLB PCID bank
+hits". Soft TLB tables are still sized to their process, as a flush would do: when a PCID is left
+and when a table fills past 70% (tlb_bank_resize_live_locked, tlb_bank_maybe_grow). Without it a
+process that never switches away keeps the smallest table and misses on most accesses.
 
 ---
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index dc83f3b..9d2bdbf 100644
 --- a/accel/tcg/cputlb.c
 +++ b/accel/tcg/cputlb.c
 @@ -42,6 +42,7 @@
@@ -24,7 +23,7 @@ switches" and "TLB PCID bank hits".
  #include "tb-internal.h"
  #include "trace.h"
  #include "tb-hash.h"
-@@ -147,6 +148,65 @@
+@@ -147,6 +148,65 @@ static void tlb_window_reset(CPUTLBDesc *desc, int64_t ns,
      desc->window_max_entries = max_entries;
  }
  
@@ -90,7 +89,7 @@ switches" and "TLB PCID bank hits".
  static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page_addr)
  {
      CPUJumpCache *jc = cpu->tb_jmp_cache;
-@@ -338,6 +398,24 @@
+@@ -338,6 +398,24 @@ void tlb_destroy(CPUState *cpu)
  {
      int i;
  
@@ -115,7 +114,7 @@ switches" and "TLB PCID bank hits".
      qemu_spin_destroy(&cpu->neg.tlb.c.lock);
      for (i = 0; i < NB_MMU_MODES; i++) {
          CPUTLBDesc *desc = &cpu->neg.tlb.d[i];
-@@ -367,7 +445,23 @@
+@@ -367,7 +445,23 @@ static void flush_all_helper(CPUState *src, run_on_cpu_func fn,
      }
  }
  
@@ -140,7 +139,7 @@ switches" and "TLB PCID bank hits".
  {
      MMUIdxMap asked = data.host_int;
      MMUIdxMap all_dirty, work, to_clean;
-@@ -407,6 +501,147 @@
+@@ -407,6 +501,208 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
      }
  }
  
@@ -160,6 +159,66 @@ switches" and "TLB PCID bank hits".
 +    b->dirty = 0;
 +    b->init = true;
 +    b->jc = g_new0(CPUJumpCache, 1);
++}
++
++/*
++ * A flush is where QEMU sizes a table to what its process uses (see
++ * tlb_mmu_resize_locked), and switching PCIDs does not flush: a process that
++ * needs more entries than a table has would keep it forever, and a guest
++ * with few CR3 flushes would thrash. So the tables being left, and (below)
++ * tables that fill up, get the resize a flush would give them; one that
++ * changes size starts empty. Called with the lock held.
++ */
++static void tlb_bank_resize_live_locked(CPUState *cpu, MMUIdxMap idxmap)
++{
++    int64_t now = get_clock_realtime();
++
++    for (MMUIdxMap w = cpu->neg.tlb.c.dirty & idxmap; w != 0; w &= w - 1) {
++        int mmu_idx = ctz32(w);
++        CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
++        CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
++        size_t old_size = tlb_n_entries(fast);
++
++        tlb_mmu_resize_locked(desc, fast, now);
++        if (tlb_n_entries(fast) != old_size) {
++            tlb_mmu_flush_locked(desc, fast);
++        }
++    }
++}
++
++/* The work tlb_bank_maybe_grow queues: size the tables as a flush would. */
++static void tlb_bank_grow_work(CPUState *cpu, run_on_cpu_data data)
++{
++    MMUIdxMap asked = data.host_int;
++
++    assert_cpu_is_self(cpu);
++    qemu_spin_lock(&cpu->neg.tlb.c.lock);
++    cpu->neg.tlb.c.grow_pending &= ~asked;
++    tlb_bank_resize_live_locked(cpu, asked);
++    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
++}
++
++/*
++ * Without PCIDs every switch of address space flushes, and a flush sizes the
++ * table to what the process used. With them a process that doesn't switch
++ * away keeps the table it started with (a fresh bank's is the smallest), and
++ * one with more pages than entries misses on nearly every access. So a table
++ * filling past 70% is resized as soon as the vCPU is between translation
++ * blocks, as a flush would have, for the PCID guests only. Not done in the
++ * fill itself: callers hold pointers into the table (probe_access_full).
++ */
++static void tlb_bank_maybe_grow(CPUState *cpu, int mmu_idx)
++{
++    CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
++    size_t size = tlb_n_entries(cpu_tlb_fast(cpu, mmu_idx));
++    MMUIdxMap bit = 1u << mmu_idx;
++
++    if (desc->n_used_entries * 100 > size * 70 &&
++        size < (1u << CPU_TLB_DYN_MAX_BITS) &&
++        !(cpu->neg.tlb.c.grow_pending & bit)) {
++        cpu->neg.tlb.c.grow_pending |= bit;
++        async_run_on_cpu(cpu, tlb_bank_grow_work, RUN_ON_CPU_HOST_INT(bit));
++    }
 +}
 +
 +/* Exchange the live tables with those of @b. Called with the lock held. */
@@ -238,6 +297,7 @@ switches" and "TLB PCID bank hits".
 +    }
 +
 +    qemu_spin_lock(&cpu->neg.tlb.c.lock);
++    tlb_bank_resize_live_locked(cpu, ALL_MMUIDX_BITS);
 +    tlb_bank_swap_locked(cpu, b);
 +    if (hit && b->pend_hi) {
 +        /* the entering PCID's entries missed write protection meanwhile */
@@ -288,7 +348,7 @@ switches" and "TLB PCID bank hits".
  void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap)
  {
      tlb_debug("mmu_idx: 0x%" PRIx16 "\n", idxmap);
-@@ -519,6 +754,27 @@
+@@ -519,6 +815,27 @@ static void tlb_flush_page_locked(CPUState *cpu, int midx, vaddr page)
      }
  }
  
@@ -316,7 +376,7 @@ switches" and "TLB PCID bank hits".
  /**
   * tlb_flush_page_by_mmuidx_async_0:
   * @cpu: cpu on which to flush
-@@ -544,6 +800,24 @@
+@@ -544,6 +861,24 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
              tlb_flush_page_locked(cpu, mmu_idx, addr);
          }
      }
@@ -341,7 +401,7 @@ switches" and "TLB PCID bank hits".
      qemu_spin_unlock(&cpu->neg.tlb.c.lock);
  
      /*
-@@ -735,6 +1009,7 @@
+@@ -735,6 +1070,7 @@ static void tlb_flush_range_by_mmuidx_async_0(CPUState *cpu,
          }
      }
      qemu_spin_unlock(&cpu->neg.tlb.c.lock);
@@ -349,7 +409,7 @@ switches" and "TLB PCID bank hits".
  
      /*
       * If the length is larger than the jump cache size, then it will take
-@@ -916,25 +1191,54 @@
+@@ -916,25 +1252,54 @@ static inline void copy_tlb_helper_locked(CPUTLBEntry *d, const CPUTLBEntry *s)
   * We must take tlb_c.lock to avoid racing with another vCPU update. The only
   * thing actually updated is the target TLB entry ->addr_write flags.
   */
@@ -416,9 +476,21 @@ switches" and "TLB PCID bank hits".
          }
      }
      qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+@@ -1182,6 +1547,9 @@ void tlb_set_page_full(CPUState *cpu, int mmu_idx,
+     copy_tlb_helper_locked(te, &tn);
+     tlb_n_used_entries_inc(cpu, mmu_idx);
+     qemu_spin_unlock(&tlb->c.lock);
++    if (cpu->tlb_banks) {
++        tlb_bank_maybe_grow(cpu, mmu_idx);
++    }
+ }
+ 
+ void tlb_set_page_with_attrs(CPUState *cpu, vaddr addr,
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index 4313864..7d8cf07 100644
 --- a/accel/tcg/tb-maint.c
 +++ b/accel/tcg/tb-maint.c
-@@ -780,6 +780,9 @@
+@@ -780,6 +780,9 @@ void tb_flush__exclusive_or_serial(void)
  
      CPU_FOREACH(cpu) {
          tcg_flush_jmp_cache(cpu);
@@ -428,9 +500,11 @@ switches" and "TLB PCID bank hits".
      }
  
      qht_reset_size(&tb_ctx.htable, CODE_GEN_HTABLE_SIZE);
+diff --git a/accel/tcg/tcg-stats.c b/accel/tcg/tcg-stats.c
+index ced5dec..9ef3ee9 100644
 --- a/accel/tcg/tcg-stats.c
 +++ b/accel/tcg/tcg-stats.c
-@@ -132,6 +132,19 @@
+@@ -132,6 +132,19 @@ static gboolean tb_tree_stats_iter(gpointer key, gpointer value, gpointer data)
      return false;
  }
  
@@ -450,7 +524,7 @@ switches" and "TLB PCID bank hits".
  static void tlb_flush_counts(size_t *pfull, size_t *ppart, size_t *pelide)
  {
      CPUState *cpu;
-@@ -160,6 +173,12 @@
+@@ -160,6 +173,12 @@ static void tcg_dump_flush_info(GString *buf)
      g_string_append_printf(buf, "TLB full flushes    %zu\n", flush_full);
      g_string_append_printf(buf, "TLB partial flushes %zu\n", flush_part);
      g_string_append_printf(buf, "TLB elided flushes  %zu\n", flush_elide);
@@ -463,12 +537,15 @@ switches" and "TLB PCID bank hits".
  }
  
  static void dump_exec_info(GString *buf)
+diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
+index f7f7020..00b3a03 100644
 --- a/include/exec/cputlb.h
 +++ b/include/exec/cputlb.h
-@@ -127,6 +127,18 @@
+@@ -126,6 +126,18 @@ void tlb_flush_page_all_cpus_synced(CPUState *src, vaddr addr);
+  */
  void tlb_flush(CPUState *cpu);
  
- /**
++/**
 + * tlb_switch_pcid:
 + * @cpu: CPU whose address space changes
 + * @pcid: the PCID (address-space tag) that becomes current
@@ -480,11 +557,10 @@ switches" and "TLB PCID bank hits".
 + */
 +void tlb_switch_pcid(CPUState *cpu, uint16_t pcid, bool flush);
 +
-+/**
+ /**
   * tlb_flush_all_cpus_synced:
   * @cpu: src CPU of the flush
-  *
-@@ -236,6 +248,9 @@
+@@ -236,6 +248,9 @@ static inline void tlb_flush_page_all_cpus_synced(CPUState *src, vaddr addr)
  static inline void tlb_flush(CPUState *cpu)
  {
  }
@@ -494,9 +570,11 @@ switches" and "TLB PCID bank hits".
  static inline void tlb_flush_all_cpus_synced(CPUState *src_cpu)
  {
  }
+diff --git a/include/exec/tb-flush.h b/include/exec/tb-flush.h
+index e971d4b..302450b 100644
 --- a/include/exec/tb-flush.h
 +++ b/include/exec/tb-flush.h
-@@ -35,4 +35,7 @@
+@@ -35,4 +35,7 @@ void queue_tb_flush(CPUState *cs);
  
  void tcg_flush_jmp_cache(CPUState *cs);
  
@@ -504,19 +582,23 @@ switches" and "TLB PCID bank hits".
 +void tlb_banks_flush_jmp_caches(CPUState *cs);
 +
  #endif /* _TB_FLUSH_H_ */
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index b54035f..58eeff3 100644
 --- a/include/hw/core/cpu.h
 +++ b/include/hw/core/cpu.h
-@@ -316,6 +316,9 @@
+@@ -316,6 +316,11 @@ typedef struct CPUTLBCommon {
      size_t full_flush_count;
      size_t part_flush_count;
      size_t elide_flush_count;
 +    /* PCID banks (tlb_switch_pcid): switches, switches that found the bank */
 +    size_t pcid_switch_count;
 +    size_t pcid_hit_count;
++    /* MMU indexes whose table has been asked to grow (tlb_bank_maybe_grow) */
++    MMUIdxMap grow_pending;
  } CPUTLBCommon;
  
  /*
-@@ -519,6 +522,9 @@
+@@ -519,6 +524,9 @@ struct CPUState {
      MemoryRegion *memory;
  
      struct CPUJumpCache *tb_jmp_cache;
@@ -526,9 +608,11 @@ switches" and "TLB PCID bank hits".
  
      GArray *gdb_regs;
      int gdb_num_regs;
+diff --git a/target/i386/cpu.c b/target/i386/cpu.c
+index 2adc8c1..f2ac810 100644
 --- a/target/i386/cpu.c
 +++ b/target/i386/cpu.c
-@@ -897,7 +897,7 @@
+@@ -897,7 +897,7 @@ void x86_cpu_vendor_words2str(char *dst, uint32_t vendor1,
  #define CPUID_EXT_KERNEL_FEATURES \
            (CPUID_EXT_PCID | CPUID_EXT_TSC_DEADLINE_TIMER)
  #else
@@ -537,9 +621,11 @@ switches" and "TLB PCID bank hits".
  #endif
  #define TCG_EXT_FEATURES (CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | \
            CPUID_EXT_MONITOR | CPUID_EXT_SSSE3 | CPUID_EXT_CX16 | \
+diff --git a/target/i386/helper.c b/target/i386/helper.c
+index 6836214..50f2683 100644
 --- a/target/i386/helper.c
 +++ b/target/i386/helper.c
-@@ -177,11 +177,22 @@
+@@ -177,11 +177,22 @@ void cpu_x86_update_cr0(CPUX86State *env, uint32_t new_cr0)
     the PDPT */
  void cpu_x86_update_cr3(CPUX86State *env, target_ulong new_cr3)
  {
@@ -563,7 +649,7 @@ switches" and "TLB PCID bank hits".
      }
  }
  
-@@ -193,9 +204,13 @@
+@@ -193,9 +204,13 @@ void cpu_x86_update_cr4(CPUX86State *env, uint32_t new_cr4)
      printf("CR4 update: %08x -> %08x\n", (uint32_t)env->cr[4], new_cr4);
  #endif
      if ((new_cr4 ^ env->cr[4]) &
@@ -578,9 +664,11 @@ switches" and "TLB PCID bank hits".
      }
  
      /* Clear bits we're going to recompute.  */
+diff --git a/target/i386/tcg/system/misc_helper.c b/target/i386/tcg/system/misc_helper.c
+index 2998b1a..0fbaf7f 100644
 --- a/target/i386/tcg/system/misc_helper.c
 +++ b/target/i386/tcg/system/misc_helper.c
-@@ -91,7 +91,8 @@
+@@ -91,7 +91,8 @@ void helper_write_crN(CPUX86State *env, int reg, target_ulong t0)
          break;
      case 3:
          if ((env->efer & MSR_EFER_LMA) &&
