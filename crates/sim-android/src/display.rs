@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use sim_core::frame_trace::{self, Stage};
 use sim_core::hostfs::FileExt;
 use sim_core::net::UnixStream;
 use sim_core::rotation::Rotation;
@@ -303,7 +304,9 @@ impl<R: Read> Frames<R> {
                     self.skipped += 1;
                 }
                 Record::Frame(header) => {
+                    frame_trace::mark(header.frame, Stage::Recv);
                     read_exactly_into(&mut self.reader, header.len as usize, buf)?;
+                    frame_trace::mark(header.frame, Stage::Ready);
                     return Ok(Next::Pixels(header));
                 }
                 Record::Surface { header, seq } if surfaces => return Ok(Next::Surface { header, seq }),
@@ -334,8 +337,12 @@ impl<R: Read> Frames<R> {
                         self.superseded += 1;
                         (header, slot) = newer;
                     }
+                    frame_trace::mark(header.frame, Stage::Recv);
                     match self.ring.as_ref().map(|r| r.read_into(slot, &header, buf)) {
-                        Some(Ok(true)) => return Ok(Next::Pixels(header)),
+                        Some(Ok(true)) => {
+                            frame_trace::mark(header.frame, Stage::Ready);
+                            return Ok(Next::Pixels(header));
+                        }
                         Some(Err(e)) => return Err(e),
                         Some(Ok(false)) | None => self.torn += 1,
                     }

@@ -2918,6 +2918,8 @@ static SCENES: &[Scene] = &[
 ];
 
 fn main() {
+    // `SIMEE_FRAME_TRACE=<prefix>`: per-stage frame times (docs/android.md "Performance notes").
+    sim_core::frame_trace::enable_from_env("desktop", sim_hostclock::mono_ns);
     // `--list-environments`: the environments `--scene environment-bench` can draw, one a line
     // (scripts/bench/environment.sh reads them, so a new preset is benchmarked with no change).
     if std::env::args().any(|a| a == "--list-environments") {

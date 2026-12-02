@@ -1034,6 +1034,38 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
 - **Thread classes on the frame path (a hypothesis, not yet measured).** Every thread a frame
   crosses, the QoS class and timer tier each gets, and the plan for measuring frame gaps with and
   without a compile running: [research/frame-path-qos.md](research/frame-path-qos.md).
+- **Frame trace: where a frame's time goes, per stage, in nanoseconds.** `emu -verbose` and the
+  HUD show only the ends (fps, jank, a frame reaching `display.sock`). With
+  `SIMEE_FRAME_TRACE=<prefix>` set, `emu` and the desktop each keep a ring of the last 4096 frames'
+  stage times (host monotonic clock, `CLOCK_UPTIME_RAW` on macOS, comparable across processes;
+  `sim_core::frame_trace`) and write `<prefix>-<process>-<pid>.jsonl` about once a second. Off
+  (the default) a mark is one load and a branch: 2.1 ns per call in a release build on a Linux
+  x86_64 VM (`cargo test --release -p simee-core --test frame_trace_off -- --nocapture`; a debug
+  build 24 ns); on, it is the clock read and a few atomic stores, with no allocation or lock.
+  Frames are keyed by the number the emulator counts and the stream already carries, so the two
+  files join with no wire change. The stages, in order: `post` (the guest's post noticed,
+  `FrameStore`'s stamp), `woken` (the display server's stream thread woke), `paced` (its GCRA
+  wait is over), `read_start`/`read_end` (the renderer readback or surface copy; absent when
+  another reader already read that frame), `ring_write` (the frame is in the ring slot or socket
+  buffer), `sent` (the announcement is on the socket) in `emu`; `recv` (the client took up the
+  announcement), `ready` (its pixels copied out of the ring), `handed` (given to the toolkit's
+  `Pixels`) and `shown` (the window's view was built with the frame: the nearest the desktop
+  sees to the draw, since the draw itself is inside Rune) in the desktop. To capture on the Mac:
+
+  ```bash
+  SIMEE_FRAME_TRACE=/tmp/ft emu -avd <name> &            # or: simee start <avd> with it exported
+  SIMEE_FRAME_TRACE=/tmp/ft simee-desktop                # same prefix, the same boot
+  # ... scroll something for 10 s, then stop both (the files are current to a second)
+  cargo run --release -p simee-core --example frame_trace -- /tmp/ft-emu-*.jsonl /tmp/ft-desktop-*.jsonl
+  ```
+
+  The report gives each interval between two stages a frame passed (n, p50/p90/p99/max in ns, its
+  share of the end-to-end time, and the frames where that interval alone took over 16.7 ms), the
+  end-to-end distribution, and for each stage the frames that reached it more than 16.7 ms after
+  their post. Frames seen by one process only still give that process's intervals. The ring holds
+  4096 frames (68 s at 60 fps): capture a short window. No number from it is published yet;
+  `docs/benchmarks.md` gets rows when a quiet-host run on a Mac exists (this was built and tested
+  on Linux, with no device).
 - **GLES over the goldfish pipe (API 29–30): the renderer's own render channels.** These
   images' GLES encoder writes its stream to an `opengles` pipe per guest GL thread. The stock
   emulator serves that pipe from `libandroid-emu-shared` (`EmuglPipe`), not from the renderer
