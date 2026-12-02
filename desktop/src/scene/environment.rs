@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rune::tok::{radius, type_};
 use rune::{Color, El, Tx, col, text};
 use sim_api::EnvironmentStore as Store;
-use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Hold, Quality, Resolved, Settings, Weather};
+use sim_core::environment::{BUDGET_MS, Cadence, FrameTimes, Governor, Hold, Quality, Resolved, Settings, Weather};
 
 use crate::State;
 
@@ -54,8 +54,6 @@ const HUD_EVERY: f64 = 1.0;
 const HUD_INSET: f32 = super::HINGE_INSET;
 /// The element's key.
 pub const HUD_KEY: &str = "env-hud";
-/// Frames further apart than this are a still scene waking, not a frame time.
-const IDLE_GAP: Duration = Duration::from_millis(250);
 /// A display's own refresh rounds a frame's interval up: a frame is over budget past the 60 fps
 /// budget with this much slack.
 const SLACK: f32 = 1.1;
@@ -109,7 +107,8 @@ impl Live {
 
 /// The frame times of the scene's draws and the governor choosing a quality from them.
 struct Meter {
-    last: Option<Instant>,
+    /// Which gaps between frames are frame times: a still scene waking is not (#1520).
+    cadence: Cadence,
     /// The interval [`frame_begin`] measured, until [`frame_end`] hands it on with the render time.
     interval: Option<f32>,
     frames: FrameTimes,
@@ -138,16 +137,55 @@ static METER: Mutex<Option<Meter>> = Mutex::new(None);
 
 fn meter<T>(f: impl FnOnce(&mut Meter) -> T) -> T {
     let mut guard = METER.lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.get_or_insert_with(|| Meter {
-        last: None,
-        interval: None,
-        frames: FrameTimes::default(),
-        cpu: FrameTimes::default(),
-        gpu: FrameTimes::default(),
-        gpu_latest: None,
-        gpu_pending: None,
-        governor: Governor::new(Quality::High, BUDGET_MS * SLACK),
-    }))
+    f(guard.get_or_insert_with(Meter::new))
+}
+
+impl Meter {
+    fn new() -> Meter {
+        Meter {
+            cadence: Cadence::default(),
+            interval: None,
+            frames: FrameTimes::default(),
+            cpu: FrameTimes::default(),
+            gpu: FrameTimes::default(),
+            gpu_latest: None,
+            gpu_pending: None,
+            governor: Governor::new(Quality::High, BUDGET_MS * SLACK),
+        }
+    }
+
+    /// A frame begins at `now`: its interval, when it continues a run.
+    fn begin(&mut self, now: Instant) {
+        self.interval = self.cadence.begin(now);
+        if let Some(ms) = self.interval {
+            self.frames.push(ms);
+        }
+    }
+
+    /// The frame took `cpu` ms to encode: it and the interval go to the governor when it `govern`s
+    /// (some scene is lit and not every lit one pins its quality). Returns its frame log row and
+    /// the governor's step, if it took one.
+    fn end(&mut self, cpu: f32, govern: bool, drawn: Option<(Quality, bool)>) -> (Row, Option<Step>) {
+        self.cpu.push(cpu);
+        let fresh = self.gpu_pending.take();
+        if let Some(gpu) = fresh {
+            self.gpu.push(gpu);
+            self.gpu_latest = Some(gpu);
+        }
+        let interval = self.interval.take();
+        let (mut render, mut step) = (None, None);
+        if let (Some(interval), true) = (interval, govern) {
+            let sample = render_sample(Some(interval), cpu, self.gpu_latest);
+            render = Some(sample);
+            let from = self.governor.quality();
+            if let Some(to) = self.governor.push(sample) {
+                self.gpu_latest = None;
+                self.gpu_pending = None;
+                step = Some(Step { from, to, render_ms: sample });
+            }
+        }
+        (Row { interval_ms: interval, cpu_ms: cpu, gpu_ms: fresh, render_ms: render, drawn }, step)
+    }
 }
 
 /// Forgets the lowered quality and the times behind it: a new environment, one switched on or off,
@@ -184,21 +222,28 @@ pub fn gpu_sample(ms: f32, epoch: u32) {
     });
 }
 
+/// The window asked for the next frame at once (the pose sways, the camera moves): the scene draws
+/// continuously, so the gap to that frame is a frame time however long it is (#1520: a software
+/// renderer a second a frame is the slowest there is, not a still scene waking).
+pub fn ask_frame() {
+    meter(|m| m.cadence.ask());
+}
+
+/// The main window drew a frame no scene of it was lit in (`gpu::metered`): a request made
+/// meanwhile, and the last metered frame, no longer say anything about the next one (#1520).
+pub fn unmetered() {
+    meter(|m| m.cadence.rest());
+}
+
 /// A frame of the scene is about to be recorded: the time since the last one (when it was a
-/// continuous run) is its frame time. Returns when it began, for [`frame_end`].
+/// continuous run, [`Cadence`]) is its frame time. Returns when it began, for [`frame_end`].
 pub fn frame_begin() -> Instant {
     frame_begin_at(Instant::now())
 }
 
 /// [`frame_begin`] at `now`: the clock is the caller's, so a test runs frames on a clock it steps.
 fn frame_begin_at(now: Instant) -> Instant {
-    meter(|m| {
-        m.interval = m.last.replace(now).filter(|l| now.duration_since(*l) < IDLE_GAP).map(|l| {
-            let ms = now.duration_since(l).as_secs_f32() * 1000.0;
-            m.frames.push(ms);
-            ms
-        });
-    });
+    meter(|m| m.begin(now));
     now
 }
 
@@ -207,7 +252,9 @@ fn frame_begin_at(now: Instant) -> Instant {
 pub struct Metering {
     /// Some scene on the frame is lit (the window's own 3D view or any split pane: `gpu::metered`),
     /// so the governor is fed the frame's cost, whether or not the window's own device is lit
-    /// (#1460). False for the frame log's unlit baseline (#1384), which feeds nothing.
+    /// (#1460). False for the frame log's unlit baseline (#1384), which feeds nothing, and when
+    /// every lit scene pins its quality (`gpu::pinned`, #1520): then none draws the governor's
+    /// choice, and a step would only drop GPU samples that measured the pinned quality.
     pub govern: bool,
     /// The window's own environment's quality and whether it is pinned ([`drawn`]), when it has one.
     pub drawn: Option<(Quality, bool)>,
@@ -224,30 +271,14 @@ pub fn frame_end(began: Instant, metering: Metering) {
 fn frame_end_at(began: Instant, now: Instant, metering: Metering) {
     let cpu = now.saturating_duration_since(began).as_secs_f32() * 1000.0;
     let (row, step) = meter(|m| {
-        m.cpu.push(cpu);
-        let fresh = m.gpu_pending.take();
-        if let Some(gpu) = fresh {
-            m.gpu.push(gpu);
-            m.gpu_latest = Some(gpu);
-        }
-        let interval = m.interval.take();
-        let mut render = None;
-        let mut step = None;
-        let before = m.governor.quality();
         // A frame lit only by a split pane draws at the governor's quality: the log says so.
-        let drawn = metering.drawn.or(metering.govern.then_some((before, false)));
-        if let (Some(interval), true) = (interval, metering.govern) {
-            let sample = render_sample(Some(interval), cpu, m.gpu_latest);
-            render = Some(sample);
-            if let Some(to) = m.governor.push(sample) {
-                // The held time and the samples in flight measured the quality just left.
-                EPOCH.fetch_add(1, Ordering::Relaxed);
-                m.gpu_latest = None;
-                m.gpu_pending = None;
-                step = Some(Step { from: before, to, render_ms: sample });
-            }
+        let drawn = metering.drawn.or(metering.govern.then_some((m.governor.quality(), false)));
+        let (row, step) = m.end(cpu, metering.govern, drawn);
+        if step.is_some() {
+            // The held time and the samples in flight measured the quality just left.
+            EPOCH.fetch_add(1, Ordering::Relaxed);
         }
-        (Row { interval_ms: interval, cpu_ms: cpu, gpu_ms: fresh, render_ms: render, drawn }, step)
+        (row, step)
     });
     log(true, |frame| {
         let mut out = row.json(frame);
@@ -482,6 +513,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         // (the compositor always draws) and the tree is not rebuilt, so `changed` stays as it was.
         if running(s) {
             tx.wake_after(Duration::ZERO);
+            ask_frame();
         }
         tx.wake_after(Duration::from_secs_f64(HUD_EVERY));
     }
@@ -539,6 +571,8 @@ pub struct Draw {
     pub uniform: [f32; VEC4 * 4],
     /// The stage's color under this sky: what the floor and the clear color are.
     pub stage: [f32; 3],
+    /// The settings pin the quality: the governor isn't fed ([`frame_end`]).
+    pub pinned: bool,
 }
 
 impl Draw {
@@ -632,7 +666,7 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(JOGGING_AT + 1, [shift[0], shift[1], blur[0], blur[1]]);
     }
     city::pack(r, &mut u);
-    Draw { uniform: u, stage: stage(r) }
+    Draw { uniform: u, stage: stage(r), pinned: r.quality.is_some() }
 }
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
@@ -1383,6 +1417,47 @@ mod tests {
             return;
         }
         panic!("the meter was reset during every attempt");
+    }
+
+    /// #1520: a software renderer drawing a swaying scene a second a frame feeds the governor, which
+    /// steps down; the same seconds-apart frames of a still scene woken each time don't feed it. (A
+    /// meter of its own: the window tests' polls reset the shared one.)
+    #[test]
+    fn slow_continuous_frames_step_down_and_a_still_scene_waking_does_not() {
+        let run = |asked: bool| {
+            let (mut m, mut clock) = (Meter::new(), Clock::new());
+            for _ in 0..200 {
+                if asked {
+                    m.cadence.ask();
+                }
+                m.begin(clock.advance(1000));
+                m.end(2.0, true, None);
+            }
+            (m.governor.quality(), m.frames.report().is_some())
+        };
+        assert_eq!(run(true), (Quality::Low, true), "1 s frames asked for at once are frame times");
+        assert_eq!(run(false), (Quality::High, false), "a still scene's gaps are not");
+    }
+
+    /// #1520: with the quality pinned the governor isn't fed, so it never bumps the epoch and drops
+    /// GPU samples that measured the pinned quality.
+    #[test]
+    fn a_pinned_quality_does_not_step_the_governor_or_drop_gpu_samples() {
+        let run = |pinned: bool| {
+            let (mut m, mut clock, mut steps) = (Meter::new(), Clock::new(), 0);
+            for _ in 0..200 {
+                m.begin(clock.advance(40));
+                m.gpu_pending = Some(38.0);
+                steps += usize::from(m.end(2.0, !pinned, None).1.is_some());
+            }
+            (steps, m)
+        };
+        let (steps, m) = run(true);
+        assert_eq!(steps, 0, "no step, so no new generation");
+        assert_eq!((m.governor.quality(), m.gpu_latest), (Quality::High, Some(38.0)));
+        assert!(m.frames.report().is_some(), "the HUD still reports the frame times");
+        let (steps, m) = run(false);
+        assert!(steps > 0 && m.governor.quality() < Quality::High, "not pinned, the same 40 ms frames step down");
     }
 
     #[test]

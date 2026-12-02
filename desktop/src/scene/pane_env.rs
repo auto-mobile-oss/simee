@@ -58,7 +58,19 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let mut envs = std::mem::take(&mut s.split.envs);
     let changed = envs.poll(&s.split.tree, main_lit(s), t, tx);
     s.split.envs = envs;
+    ask_while_moving(s);
     changed
+}
+
+/// The main window's frames are the governor's (`gpu::metered`): while a lit pane's pose moves its
+/// next frame is asked for at once, so the gap to it is a frame time however slow (#1520). Says
+/// whether it asked. A pop-out's poll doesn't: its frames aren't metered.
+fn ask_while_moving(s: &State) -> bool {
+    let moves = s.split.envs.moves();
+    if moves {
+        environment::ask_frame();
+    }
+    moves
 }
 
 impl PaneEnvs {
@@ -69,10 +81,16 @@ impl PaneEnvs {
         let store = || crate::state_dir::get().map(|d| Store::at(d.join("environment")));
         let changed = self.poll_with(tree, lit, t, store, environment::reset_meter);
         self.hold_for_reduced_motion();
-        if self.held_at.is_none() && self.devices.iter().any(|l| l.resolved.as_ref().is_some_and(|r| r.motion.moves())) {
+        if self.moves() {
             tx.wake_after(Duration::ZERO);
         }
         changed
+    }
+
+    /// Whether a lit pane's pose moves and reduced motion doesn't hold it (the window must keep
+    /// drawing).
+    fn moves(&self) -> bool {
+        self.held_at.is_none() && self.devices.iter().any(|l| l.resolved.as_ref().is_some_and(|r| r.motion.moves()))
     }
 
     /// The view tells the panes whether the window asks for reduced motion.
@@ -244,6 +262,7 @@ mod tests {
         let mut envs = std::mem::take(&mut s.split.envs);
         let changed = envs.poll_with(&s.split.tree, main_lit(s), t, || store.cloned(), reset);
         s.split.envs = envs;
+        ask_while_moving(s);
         changed
     }
 
@@ -268,6 +287,24 @@ mod tests {
         assert!(!poll_main(&mut s, 0.1, Some(&st), || ()), "not looked at before the check is due");
         assert!(poll_main(&mut s, 0.7, Some(&st), || ()));
         assert_eq!(resolved_for(&s, "pixel_9").map(|r| r.name), Some("sunlight"));
+        let _ = std::fs::remove_dir_all(st.dir());
+    }
+
+    /// #1520: a lit pane's sway makes the main window's frames continuous, so on a software
+    /// renderer its slow frames feed the governor; a held pose, or no lit pane, asks for nothing.
+    #[test]
+    fn a_swaying_lit_pane_asks_for_continuous_frames() {
+        let st = store("sway");
+        st.write("pixel_9", &daylight()).unwrap();
+        let mut s = split();
+        poll_main(&mut s, 0.0, Some(&st), || ());
+        assert!(ask_while_moving(&s), "daylight's hand sways");
+        st.write("pixel_9", &Settings { name: "sunlight".into(), ..Settings::default() }).unwrap();
+        poll_main(&mut s, 0.7, Some(&st), || ());
+        assert!(!ask_while_moving(&s), "sunlight holds the device still");
+        s.split.tree.pane_mut(2).unwrap().view3d = false;
+        poll_main(&mut s, 1.4, Some(&st), || ());
+        assert!(!ask_while_moving(&s), "no lit pane");
         let _ = std::fs::remove_dir_all(st.dir());
     }
 

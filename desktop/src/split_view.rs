@@ -884,6 +884,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             changed = true;
             if v.moving() {
                 tx.wake_after(std::time::Duration::ZERO);
+                crate::scene::environment::ask_frame();
             }
         }
     }
