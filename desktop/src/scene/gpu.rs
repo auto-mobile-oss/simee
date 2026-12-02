@@ -220,11 +220,13 @@ impl Job {
         if p.focused {
             return Job::from_state(s);
         }
+        // Its own device's case color, not the focused device's.
+        let body = crate::look::styled_for(s, &p.device, p.body.clone());
         let raw = super::place(&p.body, p.size, p.turn)?;
         let mesh = sim_core::body::cached_mesh_at(&p.body, super::detail(s, &p.body));
         let back = facing_back(&p.body, &raw);
         Some(Job {
-            body: p.body.clone(),
+            body,
             mesh,
             placement: Placement { hinge: HingeAxis::FLAT, ..raw },
             hinge: raw.hinge,

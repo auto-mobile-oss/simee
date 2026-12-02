@@ -1145,12 +1145,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "device_finish",
-        "device?, finish?, body?",
+        "device?, finish?, body?; iOS: set?",
         "The case color the desktop's 3D view draws the device in, saved per device (#1471). With no parameters, reads it: `finish` is \
          `default` (the body's own), a color's name from the body's list (`deep-blue`, `peony`: an iPhone's, a Pixel's, a watch case's \
-         or an iPad's real colors) or a custom `#rrggbb`. `finish` sets it (`default` clears it). `body` (a device type such as \
-         `iPhone-17-Pro` or `pixel_9`) adds that body's `swatches` (id, label, frame and back colors) to the answer and refuses a \
-         color it isn't sold in. It changes how the device is drawn, never its frames: `screenshot`, streams and recordings stay the \
+         or an iPad's real colors) or a custom `#rrggbb`. `finish` sets it (`default` clears it). The device's own 3D body decides which colors it may be set to (a color it isn't sold in is refused, listing the ones it is) and its `swatches` (id, label, frame and back colors) come back; `body` (a device type such as `iPhone-17-Pro` or `pixel_9`) names another body instead. A deleted device's saved look (finish and environment) is removed with it. It changes how the device is drawn, never its frames: `screenshot`, streams and recordings stay the \
          device's own",
     ),
     (
@@ -2739,12 +2737,17 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// Dispatches one method, past admission. A device that booted owes the saved Wear OS pairs a
 /// rebuilt bridge when its peer already runs, and a headset link its dropped forwards
 /// (`links::reconcile`).
-fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
+    let deleted = (method == "delete").then(|| resolve(s, p).ok().map(|(_, id)| id)).flatten();
     let outcome =
         if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p)) } else { dispatch_method(s, method, p) };
+    // Its saved 3D look (case color, environment) goes with it, so a new device of the same id starts plain.
+    if let (Some(id), true) = (deleted, outcome.is_ok()) {
+        crate::finish::forget(&id);
+    }
     if let Some(started) = started {
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
