@@ -78,7 +78,13 @@ pub fn start(
 ) -> Option<DisplayServer> {
     // Made by the instance already; made or tightened here too, as everything that writes in it
     // does: the socket's name and the rings' are the user's alone.
-    let dir = emu_avd::private::private_state_dir(avd_dir).ok()?;
+    let dir = match emu_avd::private::private_state_dir(avd_dir) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("emu: display: no display socket: {e}");
+            return None;
+        }
+    };
     remove_stale_rings(&dir);
     let path = dir.join("display.sock");
     let _ = std::fs::remove_file(&path);

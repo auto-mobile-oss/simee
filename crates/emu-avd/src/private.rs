@@ -27,17 +27,40 @@ pub fn tightened(owner: u32, mode: u32, me: u32, private: u32) -> Option<u32> {
     (owner == me && mode & 0o077 != 0).then_some((mode & 0o7700) | (private & 0o700))
 }
 
+/// Whether simee may write in a directory owned by `owner` when it runs as `me`: only in its own.
+/// Another user's directory (even one left 0777) is refused, since its owner could unlink or
+/// replace the socket and logs simee puts there. Root gets no exception: a user-owned directory
+/// is just as open to that user's swaps when root writes in it.
+pub fn owned(owner: u32, me: u32) -> bool {
+    owner == me
+}
+
 /// Makes `dir` (and any missing parents) as this user's private directory, and tightens one that
-/// was already there with a wider mode when it is the user's own ([`tightened`]). A link there is
-/// followed to create but never chmodded: the user put it there.
+/// was already there with a wider mode when it is the user's own ([`tightened`]). A directory
+/// another user owns is refused ([`owned`]) with `PermissionDenied`. A link there is followed: its
+/// target must be the user's own directory too, and it is never chmodded (the user put it there,
+/// pointing at a directory they chose).
 pub fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(DIR_MODE).create(dir)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let me = rustix::process::geteuid().as_raw();
+        // The target's owner, for a link as for a directory.
+        let target = std::fs::metadata(dir)?;
+        if !owned(target.uid(), me) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} is owned by another user (uid {}, not {me}); simee writes its logs and display socket only in a directory it owns",
+                    dir.display(),
+                    target.uid()
+                ),
+            ));
+        }
         let meta = std::fs::symlink_metadata(dir)?;
         if meta.is_dir()
-            && let Some(mode) = tightened(meta.uid(), meta.mode(), rustix::process::geteuid().as_raw(), DIR_MODE)
+            && let Some(mode) = tightened(meta.uid(), meta.mode(), me, DIR_MODE)
         {
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))?;
         }
@@ -83,6 +106,41 @@ mod tests {
         assert_eq!(tightened(501, 0o100600, 501, FILE_MODE), None);
     }
 
+    #[test]
+    fn only_the_users_own_directory_is_written_in() {
+        assert!(owned(501, 501));
+        assert!(!owned(502, 501), "another user's, whatever its mode: refused");
+        assert!(!owned(501, 0), "root writes only in root's own");
+        assert!(owned(0, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_another_user_owns_is_refused() {
+        // Something on every unix host that this user doesn't own: `/` is root's. As root (a
+        // container's CI), there is nothing to refuse, so the check is the pure one above.
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let e = private_dir(Path::new("/")).expect_err("refused");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().contains("owned by another user"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_another_users_directory_is_refused() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let avd = tmp("foreign-link");
+        std::os::unix::fs::symlink("/", avd.join("simee")).expect("link");
+        let e = private_state_dir(&avd).expect_err("refused");
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        assert!(e.to_string().contains("simee"), "names the path: {e}");
+        let _ = std::fs::remove_dir_all(avd);
+    }
+
     #[cfg(unix)]
     fn tmp(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("emu-avd-private-{tag}-{}", std::process::id()));
@@ -119,7 +177,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_linked_state_dir_is_followed_but_not_chmodded() {
+    fn a_link_to_the_users_own_directory_is_followed_but_not_chmodded() {
         use std::os::unix::fs::PermissionsExt as _;
         let root = tmp("link");
         let target = root.join("elsewhere");
@@ -129,7 +187,7 @@ mod tests {
         std::fs::create_dir(&avd).expect("avd");
         std::os::unix::fs::symlink(&target, avd.join("simee")).expect("link");
         private_state_dir(&avd).expect("followed");
-        assert_eq!(mode(&target), 0o755, "the user's link: left as it is");
+        assert_eq!(mode(&target), 0o755, "a link to the user's own directory: allowed, left as it is");
         let _ = std::fs::remove_dir_all(root);
     }
 
