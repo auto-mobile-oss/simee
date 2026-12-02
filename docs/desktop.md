@@ -406,6 +406,20 @@ release build has them only with the `tooling` feature. The shipped release buil
 it adds 1,338,496 B to the stripped binary (32,950,904 → 34,289,400 B, Linux x86_64, 2026-11-26)
 and no measurable startup time.
 
+**Scripting shortcuts headless (#1547).** A `--script` or `--window-script` key step names the key
+and holds modifiers with booleans: `{"type": "key", "name": "d", "cmd": true}` is ⌘D, and
+`{"type": "key", "name": "Right", "cmd": true, "alt": true}` is ⌘⌥→. `"cmd"` is the platform's
+primary key: Rune reports it with `logo` on macOS and with `ctrl` elsewhere, as a real keyboard's
+Ctrl does there, so simee matches its shortcuts as Rune `Chord`s (`"mod+d"`), never by comparing
+flags (`cmd && !ctrl` never passes off macOS). A `"mods": "cmd"` string is ignored on a key step
+(only a `modifier` step reads one; a `physical` step takes a whole chord, `"cmd+d"`), so the key
+arrives bare. The `shortcut` step
+(`{"type": "shortcut", "chord": …}`) fires a *global* shortcut the app registered with Rune's
+shortcut service; simee registers none, so it fails with "unknown shortcut registration". Use `key`
+for the window's shortcuts and `{"menu": "<item id>"}` for a View menu item.
+`tests/shortcut_scripts.rs` splits the `demo` stage with ⌘D and moves focus with ⌘⌥← and ⌘⌥→
+this way, reading the panes from `--tree-at`.
+
 Devices are listed under iOS and Android, each with its sub-platform. Pick one (boot it if
 needed): click and drag on the screen for touches; type to use the device keyboard. ⌘⇧H is Home,
 ⌘L Lock/Power, ⌘S saves a screenshot to the Desktop, ⌘3 switches the [3D view](#3d-device-view)
@@ -451,7 +465,10 @@ move focus, and only the focused pane's Vision Pro gazes. Head steps, a gaze or 
 still waiting when a window's focus moves to another device are dropped, never sent to the next
 device (another headset included). A
 headset shows flat even with the 3D view on, since its screen is what matters; ⌘3 with it on screen
-shows its body, and ⌘3 again goes back to flat.
+shows its body, and ⌘3 again goes back to flat. This holds for the headset scenes started with
+`SIMEE_VIEW=3d` too, and is intended now that the Vision Pro has a body (#1472) and Look around
+(#1452): the 3D toggle (the cube, `view3d-button`) is on the toolbar beside Look around, not
+pressed, and a press or ⌘3 shows the body (`scene::Toggle::headsets`, `scene::active`; #1547).
 
 iOS frames go to the GPU without copying (the framebuffer IOSurface is sampled directly). Android
 frames stream from the emulator's display socket. The canvas shows the device alone. Everything
