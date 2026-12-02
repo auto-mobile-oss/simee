@@ -230,7 +230,9 @@ impl Job {
         // Its own device's case color, not the focused device's.
         let body = crate::look::styled_for(s, &p.device, p.body.clone());
         let detail = super::detail(s, &p.body);
-        Job::for_scene(p, detail, super::quality(s, &p.body, detail), body)
+        let job = Job::for_scene(p, detail, super::quality(s, &p.body, detail), body)?;
+        // The device's pair stands beside it here as in the window's scene (#1460).
+        Some(Job { mate: super::mate_for(s, &p.device), ..job })
     }
 
     /// A 3D pane's own job: its device's body under its own camera, meshed at `detail` (a
@@ -547,11 +549,18 @@ pub struct Scene {
 impl Compositor<State> for Scene {
     fn render(&mut self, f: &mut Frame<'_, State>) {
         let job = Job::from_state(&f.rt.state);
-        let panes: Vec<(u32, Job)> =
-            crate::split_view::scenes(&f.rt.state).iter().filter_map(|p| Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j))).collect();
-        // An environment lights the glass (#1378).
+        // An environment lights the glass (#1378): the window's device's for its scene, and each
+        // split pane's own device's for that pane's (#1460).
         let env = super::environment::draw_of(&f.rt.state);
-        self.render_jobs(f, job, panes, env);
+        let panes: Vec<Lit> = crate::split_view::scenes(&f.rt.state)
+            .iter()
+            .filter_map(|p| {
+                let lit = if p.focused { env.clone() } else { super::pane_env::draw_for(&f.rt.state, &p.device) };
+                Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j, lit))
+            })
+            .collect();
+        let metered = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
+        self.render_jobs(f, job, panes, env, metered);
     }
 
     fn draws_own(&self) -> bool {
@@ -568,14 +577,19 @@ impl Compositor<State> for Scene {
 /// A pop-out's compositor (#1459): every 3D pane is a scene of its own; there is no window scene.
 impl Compositor<crate::popout::Window> for Scene {
     fn render(&mut self, f: &mut Frame<'_, crate::popout::Window>) {
-        let panes: Vec<(u32, Job)> = crate::popout::scenes(&f.rt.state)
+        // Each pane lit by its own device's environment (#1460), at the quality the main window's
+        // governor holds; never metered (`metered`).
+        let w = &f.rt.state;
+        let panes: Vec<Lit> = crate::popout::scenes(w)
             .iter()
             .filter_map(|p| {
                 let detail = super::default_detail(&p.body);
-                Job::for_scene(p, detail, super::default_quality(&p.body, detail), p.body.clone()).map(|j| (p.mark, j))
+                Job::for_scene(p, detail, super::default_quality(&p.body, detail), p.body.clone())
+                    .map(|j| (p.mark, j, w.split.envs.draw(&p.device)))
             })
             .collect();
-        self.render_jobs(f, None, panes, None);
+        let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));
+        self.render_jobs(f, None, panes, None, metered);
     }
 
     fn draws_own(&self) -> bool {
@@ -589,18 +603,33 @@ impl Compositor<crate::popout::Window> for Scene {
     }
 }
 
+/// A pane's scene to draw: its slot's effect mark, its job and the environment lighting it.
+type Lit = (u32, Job, Option<super::environment::Draw>);
+
+/// Whether a frame's passes are timed for the governor: in the main window, while any scene on it
+/// is lit (`stage_lit`, the window's own 3D view; `panes_lit`, each split pane's), every scene's
+/// pass with it. Each lit scene draws at the governor's one quality, so the governor is fed what
+/// the whole frame cost (#1493: the panes' GPU times are summed). A pop-out's frames never are:
+/// the governor's meter times the main window's frames, and a second window's between them would
+/// read as its own.
+fn metered(main_window: bool, stage_lit: bool, mut panes_lit: impl Iterator<Item = bool>) -> bool {
+    main_window && (stage_lit || panes_lit.any(|lit| lit))
+}
+
 impl Scene {
-    /// Draws the window's scene (`job`, the stage's own 3D view) and each pane's (`panes`, by effect
-    /// mark) behind the UI, lit by `env` when an environment is on.
+    /// Draws the window's scene (`job`, the stage's own 3D view, lit by `env`) and each pane's
+    /// (`panes`, by effect mark, each lit by its own) behind the UI, every scene's pass timed for
+    /// the governor when the frame is `metered`.
     fn render_jobs<S: 'static>(
         &mut self,
         f: &mut Frame<'_, S>,
         job: Option<Job>,
-        panes: Vec<(u32, Job)>,
+        panes: Vec<Lit>,
         env: Option<super::environment::Draw>,
+        metered: bool,
     ) {
         // A pane that left 3D lets go of its targets.
-        self.panes.retain(|(mark, _)| panes.iter().any(|(m, _)| m == mark));
+        self.panes.retain(|(mark, _)| panes.iter().any(|(m, ..)| m == mark));
         if job.is_none() {
             // 3D is off (or nothing is selected): the MSAA, depth and resolve targets (~107 MB at
             // 2x) and the displays' last frames go until it is on again.
@@ -619,7 +648,7 @@ impl Scene {
             self.gpu = Some(Gpu::new(f.device, key));
         }
         self.panes.retain(|(_, g)| g.key == key);
-        for (mark, _) in &panes {
+        for (mark, ..) in &panes {
             if !self.panes.iter().any(|(m, _)| m == mark) {
                 self.panes.push((*mark, Gpu::new(f.device, key)));
             }
@@ -632,20 +661,19 @@ impl Scene {
         gpu.ready = false;
         let side = &mut self.panes;
         side.iter_mut().for_each(|(_, g)| g.ready = false);
-        // Its frame time is measured while an environment lights the glass.
-        let began = env.is_some().then(super::environment::frame_begin);
+        let began = metered.then(super::environment::frame_begin);
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
-            let (gpu, job) = match (site.mark == MARK, &job) {
-                (true, Some(job)) => (&mut *gpu, job),
+            let (gpu, job, lit) = match (site.mark == MARK, &job) {
+                (true, Some(job)) => (&mut *gpu, job, env.as_ref()),
                 (true, None) => return,
                 (false, _) => {
-                    let Some(job) = panes.iter().find(|(m, _)| *m == site.mark).map(|(_, j)| j) else { return };
+                    let Some((_, job, lit)) = panes.iter().find(|(m, ..)| *m == site.mark) else { return };
                     let Some((_, gpu)) = side.iter_mut().find(|(m, _)| *m == site.mark) else { return };
-                    (gpu, job)
+                    (gpu, job, lit.as_ref())
                 }
             };
             match phase {
-                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, job, env.as_ref()),
+                EffectPhase::Backdrop(encoder) => gpu.draw_scene(device, queue, encoder, site, job, (lit, metered)),
                 EffectPhase::Draw(pass) => gpu.blit(device, queue, pass, site),
             }
         });
@@ -1008,7 +1036,8 @@ impl Gpu {
     }
 
     /// Renders the body into the MSAA targets and resolves it, with the screen sampled from
-    /// `site.backdrop` (the frame up to the slot, the flat screen included).
+    /// `site.backdrop` (the frame up to the slot, the flat screen included), lit by `env` when it
+    /// has one, and its pass timed for the governor when the frame is `metered`.
     fn draw_scene(
         &mut self,
         device: &wgpu::Device,
@@ -1016,7 +1045,7 @@ impl Gpu {
         encoder: &mut wgpu::CommandEncoder,
         site: &EffectSite<'_>,
         job: &Job,
-        env: Option<&super::environment::Draw>,
+        (env, metered): (Option<&super::environment::Draw>, bool),
     ) {
         let Some(backdrop) = site.backdrop else { return };
         let r = site.instance.rect;
@@ -1171,12 +1200,13 @@ impl Gpu {
             })
             .collect();
         let [cr, cg, cb] = bg.map(f64::from);
-        // Metered only while an environment lights the glass: that is when the governor runs.
-        if env.is_some() && !self.timer_tried {
+        // Metered only while an environment lights a scene on the frame: that is when the
+        // governor runs. An unlit pane beside a lit one is metered too: the frame costs both.
+        if metered && !self.timer_tried {
             self.timer_tried = true;
             self.timer = super::gputime::GpuTimer::new(device, queue);
         }
-        let mut timer = if env.is_some() { self.timer.take() } else { None };
+        let mut timer = if metered { self.timer.take() } else { None };
         if let Some(t) = timer.as_mut() {
             for (ms, epoch) in t.collect(device) {
                 super::environment::gpu_sample(ms, epoch);
@@ -1434,6 +1464,18 @@ fn crop_of(rect: [f32; 4], size: (u32, u32), backdrop: (u32, u32)) -> Option<Cro
 mod tests {
     use super::camera::IDENTITY;
     use super::*;
+
+    #[test]
+    fn a_main_window_frame_is_metered_while_any_scene_on_it_is_lit() {
+        let none = || [false, false, false].into_iter();
+        assert!(!metered(true, false, none()), "nothing lit: no timer runs");
+        assert!(metered(true, true, none()), "the window's own 3D view lit");
+        assert!(metered(true, false, [false, true, false].into_iter()), "one pane lit meters every pass");
+        assert!(!metered(true, false, std::iter::empty()), "unsplit, unlit");
+        // A pop-out's frames would read as the main window's to the governor's meter.
+        assert!(!metered(false, false, [true, true].into_iter()));
+        assert!(!metered(false, true, none()));
+    }
 
     /// A remembered box (#1441) is the box a walk finds: asking again under the same transform
     /// returns it, and a new transform gets its own. (Not an assert on the shared map, which a

@@ -774,8 +774,9 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
     // #590 redrew every body (cover glass, band and back as separate parts, continuous corners,
     // recessed keys, camera housings and lenses, finishes) and took them again; #1355 moved each
     // Dynamic Island to where iOS reports it (ios_display.rs); #1469 rebuilt the Pixels (visors, colors from
-    // a table, the Pixel 9 Pro Fold) and the generic Android phone and tablet. A change here is a change to how a
-    // device looks: update the values with the change.
+    // a table, the Pixel 9 Pro Fold) and the generic Android phone and tablet; #1470 the iPads (colors,
+    // ringed lenses, the Pro's Smart Connector, ports), the Surface Duo and the iPhone Duo's plateau. A
+    // change here is a change to how a device looks: update the values with the change.
     let mut bodies: Vec<Arc<Body>> = all().to_vec();
     bodies.push(for_apple_type(&apple_type("iPhone-19-Pro", "iPhone 19 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
     bodies.extend(unlisted_foldables());
@@ -805,17 +806,17 @@ const PINS: [(&str, u64); 34] = [
     ("pixel_9_pro_xl", 0x7002769ab4a8f181),
     ("pixel_8", 0x334c530e210ad692),
     ("pixel_8_pro", 0x989e10eb789e2595),
-    ("iPad-Pro-11-inch-M4", 0x9e97a2174b6bafc5),
-    ("iPad-Pro-13-inch-M4", 0x2e6c06e420c7f6b5),
-    ("iPad-Air-11-inch-M3", 0xe44e1799a4174173),
-    ("iPad-Air-13-inch-M3", 0xacd510c977d92eba),
-    ("iPad-mini-A17-Pro", 0xf37ed9f99ab07725),
-    ("iPad-A16", 0x569908c05ed1dea7),
+    ("iPad-Pro-11-inch-M4", 0xf3a6c9d8ca9c6995),
+    ("iPad-Pro-13-inch-M4", 0xab9fd5b5a0a36ab0),
+    ("iPad-Air-11-inch-M3", 0xb4d56d43c45b3213),
+    ("iPad-Air-13-inch-M3", 0x560054424f55ef27),
+    ("iPad-mini-A17-Pro", 0xc25911f879503b7d),
+    ("iPad-A16", 0xef2865037c068445),
     ("pixel_tablet", 0xe489d8f548605b46),
     ("pixel_fold", 0xa2ddee8b0f881a58),
     ("pixel_9_pro_fold", 0xddac3e75478e6686),
-    ("surface_duo", 0x57a7908e831e174a),
-    ("iPhone-Duo", 0x44de6184cd62f655),
+    ("surface_duo", 0x8330b732f96d21bc),
+    ("iPhone-Duo", 0x2c924ac642a40b57),
     ("android-phone-720x1280-320dpi-rounded", 0xd08d8ff0f29d80ad),
     ("android-tablet-2560x1600-320dpi-rounded", 0x61a95ec5282d256b),
     ("android-foldable-2208x1840-420dpi-rectangle-folded-1080x2092", 0xb9962b2a63e6073c),
@@ -1289,6 +1290,156 @@ fn the_iphone_18_pro_island_is_the_measured_one() {
     assert_eq!(island.size, size);
     let wide = get("iPhone-17-Pro").expect("row").screens[0].cutout.expect("island");
     assert!(island.size[0] < wide.size[0], "narrower than the 17 Pro's");
+}
+
+/// #1470: the watches, iPads, XR bodies and the Duos are finished in the first of the colors they
+/// are sold in, from the same table as the Pixels (#1469), and stay whole at any detail.
+#[test]
+fn the_other_rows_are_finished_from_their_color_table() {
+    for (id, first) in [
+        ("Apple-Watch-Series-10-46mm", "Natural Titanium"),
+        ("Apple-Watch-Series-11-42mm", "Jet Black"),
+        ("Apple-Watch-Ultra-3-49mm", "Natural"),
+        ("Apple-Watch-SE-3-40mm", "Starlight"),
+        ("Apple-Watch-SE-44mm-2nd-generation", "Starlight"),
+        ("wearos_small_round", "Polished Silver"),
+        ("wearos_large_round", "Polished Silver"),
+        ("wearos_rect", "Polished Silver"),
+        ("iPad-Pro-11-inch-M4", "Space Black"),
+        ("iPad-Pro-13-inch-M4", "Silver"),
+        ("iPad-Air-11-inch-M3", "Blue"),
+        ("iPad-Air-13-inch-M3", "Starlight"),
+        ("iPad-mini-A17-Pro", "Purple"),
+        ("iPad-A16", "Silver"),
+        ("surface_duo", "Glacier"),
+        ("iPhone-Duo", "Silver"),
+        ("xr_headset_device", "Silver Shadow"),
+        ("ai_glasses_device", "Black"),
+    ] {
+        let b = get(id).unwrap_or_else(|| panic!("{id}: a row"));
+        let colors = colorways(id);
+        assert_eq!((colors.first().map(|c| c.name), colors.first().map(|c| c.finish)), (Some(first), Some(b.finish)), "{id}");
+        for c in colors {
+            assert!(c.finish.frame_color.iter().chain(&c.finish.back_color).all(|v| (0.0..=1.0).contains(v)), "{id} {}", c.name);
+        }
+        assert!(!b.has_small_parts(), "{id}: drawn whole at any detail");
+    }
+    let names = |id| colorways(id).iter().map(|c| c.name).collect::<Vec<_>>();
+    assert_eq!(names("iPad-A16"), ["Silver", "Blue", "Pink", "Yellow"]);
+    assert_eq!(names("Apple-Watch-Ultra-2-49mm"), ["Natural", "Black"]);
+    // A watch case is one metal, back and sides, and a crystal wraps it but for the Ultra's.
+    for id in ["Apple-Watch-Series-11-46mm", "wearos_xl_round"] {
+        assert!(colorways(id).iter().all(|c| c.finish.frame == c.finish.back && c.finish.glass_wraps), "{id}");
+    }
+    assert!(colorways("Apple-Watch-Ultra-2-49mm").iter().all(|c| !c.finish.glass_wraps && c.finish.frame == Surface::Titanium));
+}
+
+/// #1470: a watch's back is the case's metal round the dark sensor crystal, the sensors in a
+/// polished ring in its middle; an Apple Watch's band-release buttons sit near its top and bottom
+/// edges, a Wear OS watch has a polished collar and four charging pins; each has its speaker slots
+/// in the left side.
+#[test]
+fn a_watch_back_has_its_sensors_band_releases_and_speaker() {
+    for b in all().iter().filter(|b| b.form_factor == FormFactor::Watch) {
+        let id = &b.id;
+        let [w, h, t] = b.size;
+        let on_back = |role| b.extras.iter().filter(|x| x.role == role && x.center[2] - x.size[2] / 2.0 < -t / 2.0).collect::<Vec<_>>();
+        assert_eq!(on_back(Role::Camera).len(), 4, "{id}: four photodiodes");
+        assert_eq!(on_back(Role::Flash).len(), 1, "{id}: the LEDs");
+        let slots: Vec<_> = b.extras.iter().filter(|x| x.role == Role::Trim && x.center[0] < -w / 2.0 + 1.0).collect();
+        assert_eq!(slots.len(), 2, "{id}: the speaker's two slots in the left side");
+        for k in b.buttons.iter().filter(|k| k.side == Side::Left) {
+            let (lo, hi) = (k.at - k.length / 2.0, k.at + k.length / 2.0);
+            assert!(
+                slots.iter().all(|x| x.center[1] + x.size[1] / 2.0 < lo || x.center[1] - x.size[1] / 2.0 > hi),
+                "{id}: clear of the {}",
+                k.name
+            );
+        }
+        if b.platform == Platform::Ios {
+            let releases = on_back(Role::Satin);
+            assert_eq!(releases.len(), 2, "{id}: two band-release buttons");
+            assert!(releases.iter().all(|x| x.center[1].abs() > 0.3 * h && x.center[1].abs() < h / 2.0), "{id}");
+            assert_eq!(on_back(Role::Polish).len(), 1, "{id}: the sensors' ring");
+        } else {
+            assert_eq!(on_back(Role::Polish).len(), 1 + 1 + 4, "{id}: the collar, the sensors' ring and four pins");
+        }
+    }
+}
+
+/// #1470: an iPad's lens sits in a dark machined ring, with a microphone beside it; the Pro's
+/// island adds the LiDAR scanner in its ring and the flash, its back the Smart Connector; only the
+/// mini has a flash beside a single lens. Each has its USB-C port between two speaker grilles in
+/// the bottom edge.
+#[test]
+fn an_ipad_has_ringed_lenses_its_flash_where_sold_and_its_ports() {
+    for b in all().iter().filter(|b| b.platform == Platform::Ios && b.form_factor == FormFactor::Tablet) {
+        let id = &b.id;
+        let count = |role| b.extras.iter().filter(|x| x.role == role).count();
+        let pro = id.starts_with("iPad-Pro");
+        assert_eq!(count(Role::LensRing), usize::from(!pro) + usize::from(pro), "{id}: the lens's ring, or the LiDAR's");
+        assert_eq!(count(Role::Flash), usize::from(pro || id.starts_with("iPad-mini")), "{id}: a flash");
+        assert_eq!(count(Role::Polish), if pro { 3 } else { 0 }, "{id}: the Smart Connector");
+        let [_, h, _] = b.size;
+        let bottom = b.extras.iter().filter(|x| x.role == Role::Trim && x.center[1] < -h / 2.0 + 1.0).count();
+        assert_eq!(bottom, 3, "{id}: USB-C between two speaker grilles");
+    }
+}
+
+/// #1470: the Android XR headset's visor carries its cameras and depth sensor, each in a ring; a
+/// forehead rest, keys on the top edge and a halo band with its fit dial. The glasses have rims,
+/// hinges, and the camera and its light on the outside.
+#[test]
+fn the_xr_bodies_have_their_cameras_band_rims_and_hinges() {
+    let b = get("xr_headset_device").expect("row");
+    let count = |b: &Body, role| b.extras.iter().filter(|x| x.role == role).count();
+    assert_eq!((count(&b, Role::Camera), count(&b, Role::LensRing)), (7, 7), "passthrough, tracking and depth");
+    assert!(b.extras.iter().filter(|x| x.role == Role::Camera).all(|x| x.center[2] < -b.size[2] / 2.0), "on the outside");
+    assert_eq!((count(&b, Role::Knob), count(&b, Role::Seal)), (1, 1), "the fit dial and the forehead rest");
+    assert_eq!(b.buttons.iter().filter(|k| k.side == Side::Top).count(), 3);
+    let g = get("ai_glasses_device").expect("row");
+    assert_eq!((count(&g, Role::Metal), count(&g, Role::Camera), count(&g, Role::Flash)), (2, 1, 1));
+    let rims: Vec<_> = g.extras.iter().filter(|x| x.role == Role::Bump && x.center[2] < 0.0).collect();
+    assert_eq!(rims.len(), 2, "a rim round each lens outside");
+    // Inside, the frame round the lenses: the bridge, then a rim above, a rim below and an end
+    // piece each side, clear of the HUD.
+    let inside: Vec<_> = g.extras.iter().filter(|x| x.role == Role::Bump && x.center[2] > 0.0).collect();
+    assert_eq!(inside.len(), 7);
+    let [l, r, bottom, top] = g.screens[0].rect();
+    for x in &inside {
+        let clear = x.center[0] + x.size[0] / 2.0 <= l
+            || x.center[0] - x.size[0] / 2.0 >= r
+            || x.center[1] + x.size[1] / 2.0 <= bottom
+            || x.center[1] - x.size[1] / 2.0 >= top;
+        assert!(clear, "{:?} covers the HUD", x.center);
+    }
+    for rim in rims {
+        let lens = g.extras.iter().find(|x| x.role == Role::Lens && x.center[0] == rim.center[0]).expect("its lens");
+        assert!(
+            rim.size[0] > lens.size[0] && lens.center[2] - lens.size[2] / 2.0 < rim.center[2] - rim.size[2] / 2.0,
+            "the lens stands in its rim"
+        );
+    }
+}
+
+/// #1470: the iPhone Duo carries an iPhone 17 Pro's plateau on the half without its cover screen;
+/// the Surface Duo, which has no rear camera, its one camera in the inside's top bezel.
+#[test]
+fn the_duos_have_their_cameras_where_the_devices_do() {
+    let b = get("iPhone-Duo").expect("row");
+    let plateau = b.bump.expect("a plateau");
+    assert_eq!(b.panel_at(plateau.center), 1, "on the half without the cover screen");
+    assert_eq!(b.extras.iter().filter(|x| x.role == Role::Camera).count(), 4, "three lenses and the LiDAR window");
+    assert!(b.extras.iter().all(|x| b.panel_at([x.center[0], x.center[1]]) == 1));
+    let duo = get("surface_duo").expect("row");
+    assert!(duo.bump.is_none());
+    let camera = duo.extras.iter().find(|x| x.role == Role::Camera).expect("a camera");
+    assert!(
+        camera.center[2] + camera.size[2] / 2.0 > duo.size[2] / 2.0 && duo.panel_at([camera.center[0], camera.center[1]]) == 1,
+        "inside, on the right half"
+    );
+    let [_, _, _, top] = duo.screens[0].rect();
+    assert!(camera.center[1] - camera.size[1] / 2.0 > top, "above the screen");
 }
 
 /// Each sculpt of every cabin closes up and faces out on its own, at both levels of detail, and

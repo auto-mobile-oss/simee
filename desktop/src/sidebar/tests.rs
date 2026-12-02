@@ -71,7 +71,8 @@ fn the_pane_table_is_in_order_and_complete() {
             "Memory",
             "Camera",
             "Tooling",
-            "Recordings"
+            "Recordings",
+            "Performance"
         ]
     );
     assert_eq!(PaneId::Logs.help(), "Logs (⌘⌥2, ⌘⌥L)");
@@ -178,6 +179,7 @@ fn every_pane_builds_on_both_platforms() {
             (PaneId::Recordings, _) => {
                 &["panel-recordings", "recordings-total", "recording-20261201-110000", "recording-20261128-090000-delete"]
             }
+            (PaneId::Performance, _) => &["panel-performance", "perf-verdict", "perf-plot:frames.fps", "perf-breach:frames.fps:0"],
         }
     };
     for pane in PaneId::ALL {

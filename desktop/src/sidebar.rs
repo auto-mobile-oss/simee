@@ -62,6 +62,9 @@ pub enum PaneId {
     Tooling,
     /// Every recording on this host: list, open, keep, rename, delete (#1065, [`crate::recordings`]).
     Recordings,
+    /// The device's recorded metrics, its budget's breaches marked on them and a pass/fail line
+    /// (#670, [`crate::perf_pane`]).
+    Performance,
 }
 
 impl PaneId {
@@ -71,7 +74,7 @@ impl PaneId {
     }
 
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 12] = [
+    pub const ALL: [PaneId; 13] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -84,6 +87,7 @@ impl PaneId {
         PaneId::Camera,
         PaneId::Tooling,
         PaneId::Recordings,
+        PaneId::Performance,
     ];
 
     /// Its registration in [`PANES`].
@@ -168,7 +172,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 12] = [
+pub static PANES: [Pane; 13] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -223,6 +227,7 @@ pub static PANES: [Pane; 12] = [
     },
     Pane { pane: PaneId::Tooling, id: "tooling", name: "Tooling", icon: &icons::SLIDERS, body: tooling_body, popout: None },
     Pane { pane: PaneId::Recordings, id: "recordings", name: "Recordings", icon: &icons::RECORDINGS, body: recordings_body, popout: None },
+    Pane { pane: PaneId::Performance, id: "performance", name: "Performance", icon: &icons::GAUGE, body: performance_body, popout: None },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -389,8 +394,8 @@ impl Host for State {
 /// A tab's height and its icon-only width; the gap between tabs; a name's width per character
 /// (an estimate of the label font that errs wide, so a name fits the width it is given).
 pub const TAB_H: f32 = 28.0;
-/// 27 so the twelve panes' tabs (the Recordings pane, #1065) still fit the default width.
-pub const ICON_TAB_W: f32 = 27.0;
+/// 25 so the thirteen panes' tabs (the Performance pane, #670) still fit the default width.
+pub const ICON_TAB_W: f32 = 25.0;
 pub const TAB_GAP: f32 = 2.0;
 const CHAR_W: f32 = 8.5;
 /// The … button's width.
@@ -653,7 +658,7 @@ pub fn no_device(pane: PaneId, why: &str, t: Theme) -> El {
 }
 
 /// Why the main window's `pane` has nothing to show, or `None` with a running device on the stage.
-fn why_empty(s: &State, pane: PaneId) -> Option<String> {
+pub(crate) fn why_empty(s: &State, pane: PaneId) -> Option<String> {
     let what = pane.name().to_lowercase();
     let popped = s.selected.as_deref().is_some_and(|u| s.popouts.is_open(u));
     match s.selected_info() {
@@ -806,6 +811,10 @@ fn recordings_body(s: &State, t: Theme) -> El {
     crate::recordings::body(s, t)
 }
 
+fn performance_body(s: &State, t: Theme) -> El {
+    crate::perf_pane::body(s, t)
+}
+
 fn camera_body(s: &State, t: Theme) -> El {
     crate::camera_tool::main_body(s, why_empty(s, PaneId::Camera), t)
 }
@@ -838,6 +847,9 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     if pane == PaneId::Recordings {
         crate::recordings::demo(&mut s.debug.recordings);
     }
+    if pane == PaneId::Performance {
+        crate::perf_pane::demo(s);
+    }
 }
 
 macro_rules! pane_scenes {
@@ -852,7 +864,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 48] = pane_scenes![
+pub static SCENES: [crate::Scene; 52] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -865,6 +877,7 @@ pub static SCENES: [crate::Scene; 48] = pane_scenes![
     Camera "camera",
     Tooling "tooling",
     Recordings "recordings",
+    Performance "performance",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.

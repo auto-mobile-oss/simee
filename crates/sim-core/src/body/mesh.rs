@@ -135,7 +135,8 @@ pub enum Role {
     LensRing,
     Button,
     Crown,
-    /// A [`super::Block`] of trim: a headset's light seal, a head unit's dash surround.
+    /// A [`super::Block`] of dark matte trim: a headset's light seal, a head unit's dash surround,
+    /// a speaker slot or port, a streaming box, a remote's keys.
     Trim,
     /// A watch strap or lug, a headset's head strap, a pair of glasses' temple.
     Strap,
@@ -151,7 +152,8 @@ pub enum Role {
     Titanium,
     /// Stitched leather or soft-touch: a dash's pad, a wheel's rim.
     Leather,
-    /// Brushed aluminum trim: a vent's surround, a frame, a cup holder's ring.
+    /// Brushed aluminum trim: a vent's surround, a frame, a cup holder's ring, a Siri Remote's body,
+    /// a pair of glasses' hinges.
     Metal,
     /// A light that shines: an ambient strip.
     Light,
@@ -183,7 +185,8 @@ pub enum Role {
     Seal,
     /// A knit head band, ribbed along its length (the Vision Pro's Solo Knit Band).
     Knit,
-    /// A headset's audio strap: white soft-touch, a speaker pod over the ear.
+    /// White soft-touch: a headset's audio strap and its speaker pod over the ear, a Google TV
+    /// Streamer and its voice remote.
     AudioStrap,
 }
 

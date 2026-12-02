@@ -388,6 +388,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "screenshot",
         "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number}",
     ),
+    (
+        "thumbnail",
+        "{device: string, platform: string, refreshed: boolean, captured_ms: number|null, label: string, age_ms?: number, width?: number, \
+         height?: number, png?: string, path?: string, refresh_error?: string}",
+    ),
     ("wait_idle", "{waited_ms: number, frames: number, width?: number, height?: number, png?: string, path?: string}"),
     (
         "frames",
