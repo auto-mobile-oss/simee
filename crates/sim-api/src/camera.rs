@@ -651,23 +651,33 @@ fn link(host: &dyn Host, env: &Env, d: &Device, facings: &[&str], source: &str) 
         }
     }
     // Feeds first (on a server), so a live relink finds them; each camera's console value.
-    let mut started: Vec<String> = Vec::new();
+    // Feeds started here (stopped again on a failure) and feeds switched or restarted here with
+    // their previous sources (switched back, #1524), as `serve_live` does for a simulator.
+    let mut started: Vec<&str> = Vec::new();
+    let mut switched: Vec<(&str, String)> = Vec::new();
+    let undo = |started: &[&str], switched: &[(&str, String)]| -> Vec<String> {
+        for facing in started {
+            env.feeds.stop(&feed_key(d, facing));
+        }
+        switched
+            .iter()
+            .rev()
+            .map(|(facing, previous)| match serve_android(env, d, facing, previous) {
+                Ok(_) => format!("the {facing} camera's feed was put back on {previous}"),
+                Err(e) => format!("the {facing} camera's feed couldn't be put back on {previous}: {e}"),
+            })
+            .collect()
+    };
     let mut values: Vec<String> = Vec::new();
     for facing in facings {
         if screen && env.serving {
-            let served = serve_android(env, d, facing, &resolved.id);
-            let (socket, new) = match served {
-                Ok(s) => s,
-                Err(e) => {
-                    for key in &started {
-                        env.feeds.stop(key);
-                    }
-                    return Err(e);
-                }
-            };
-            // Only a feed nobody served before stops on a failure: a restarted one served the camera.
-            if new == Linked::Started {
-                started.push(feed_key(d, facing));
+            let previous = env.feeds.source(&feed_key(d, facing));
+            let (socket, new) = serve_android(env, d, facing, &resolved.id).map_err(|e| with_restored(e, &undo(&started, &switched)))?;
+            // Only a feed nobody served before stops on a failure: a switched or restarted one
+            // served the camera, and goes back to what it served.
+            match new {
+                Linked::Started => started.push(facing),
+                Linked::Switched | Linked::Restarted => switched.extend(previous.filter(|p| *p != resolved.id).map(|p| (*facing, p))),
             }
             values.push(format!("feed:{}", socket.display()));
         } else {
@@ -687,10 +697,8 @@ fn link(host: &dyn Host, env: &Env, d: &Device, facings: &[&str], source: &str) 
                         Err(re) => restored.push(format!("the {done_facing} camera is still on {} ({re})", resolved.id)),
                     }
                 }
-                for key in &started {
-                    env.feeds.stop(key);
-                }
-                return Err(if restored.is_empty() { e } else { format!("{e}; {}", restored.join("; ")) });
+                restored.extend(undo(&started, &switched));
+                return Err(with_restored(e, &restored));
             }
             let previous = before
                 .as_ref()
@@ -3720,6 +3728,48 @@ mod tests {
         run(&mut s, "camera_unlink", json!({"device": "phone", "facing": "front"})).expect("unlink");
         assert_eq!(ios.take_log(), ["stop"], "the front camera's feed too");
         assert_eq!(ios.f.saved(), "back=qr:hello\n");
+    }
+
+    /// #1524: a feed switched or restarted for a link whose console relink then fails goes back
+    /// to the source it served, as on a simulator (#1513); before, it kept the new source while
+    /// the camera's link stayed the old one.
+    #[test]
+    fn an_android_feed_switched_or_restarted_goes_back_when_the_console_relink_fails() {
+        let ios = Ios::new("dev-rollback", false);
+        let emulator = ios.f.running();
+        let mut s = ios.session(ios.env(true, false, true));
+        let link = |s: &mut Session, source: &str| run(s, "camera_link", json!({"device": "phone", "facing": "back", "source": source}));
+        link(&mut s, "device:tablet").expect("linked");
+        let back = ios.android_socket("back");
+        let key = "android:phone:back";
+        assert_eq!(ios.take_log(), [format!("serve device:tablet on {back}")]);
+        assert_eq!(ios.feeds.source(key).as_deref(), Some("device:tablet"), "the key the feed is kept under");
+        *emulator.camera_link_fails.lock().expect("fails") = Some("back".into());
+
+        // Switched in place, then the console refuses: the feed goes back.
+        let err = link(&mut s, "device:tablet:0,0,540,960").expect_err("console fails");
+        assert!(err.contains("camera link back") && err.contains("back camera's feed was put back on device:tablet"), "{err}");
+        assert_eq!(ios.take_log(), ["relink device:tablet:0,0,540,960", "relink device:tablet"]);
+        assert_eq!(ios.feeds.source(key).as_deref(), Some("device:tablet"));
+
+        // Restarted on a deleted socket, then the console refuses: the new feed goes back too,
+        // and isn't stopped as if nobody had served the camera.
+        std::fs::remove_file(&back).expect("delete the socket");
+        let err = link(&mut s, "device:tablet:0,0,540,960").expect_err("console fails");
+        assert!(err.contains("back camera's feed was put back on device:tablet"), "{err}");
+        assert_eq!(
+            ios.take_log(),
+            ["stop".to_owned(), format!("serve device:tablet:0,0,540,960 on {back}"), "relink device:tablet".to_owned()]
+        );
+        assert_eq!(ios.feeds.source(key).as_deref(), Some("device:tablet"));
+        assert_eq!(ios.f.saved(), "back=device:tablet\n", "nothing new was saved");
+
+        // A camera served for the first time still stops on a failure.
+        *emulator.camera_link_fails.lock().expect("fails") = Some("front".into());
+        let err = run(&mut s, "camera_link", json!({"device": "phone", "facing": "front", "source": "device:tablet"})).expect_err("front");
+        assert!(!err.contains("put back"), "{err}");
+        assert_eq!(ios.take_log(), [format!("serve device:tablet on {}", ios.android_socket("front")), "stop".to_owned()]);
+        assert_eq!(ios.feeds.source("android:phone:front"), None);
     }
 
     #[test]

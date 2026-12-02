@@ -104,6 +104,11 @@ pub struct Limits {
     pub window_stall: Duration,
     /// How long a half-closed `injectAudio` waits for what it queued to play out.
     pub drain: Duration,
+    /// After its last frame (a GOAWAY) the server half-closes and reads what the peer still
+    /// sends, for at most this long, before closing: closing with unread input sends a TCP reset,
+    /// and a peer's stack may then discard the GOAWAY it has not read yet (Windows does; RFC 9112
+    /// §9.6, "tear-down"). The connection's slot is free meanwhile.
+    pub linger: Duration,
 }
 
 impl Default for Limits {
@@ -119,6 +124,7 @@ impl Default for Limits {
             idle: Duration::from_secs(60),
             window_stall: Duration::from_secs(10),
             drain: Duration::from_secs(3),
+            linger: Duration::from_secs(1),
         }
     }
 }
@@ -223,7 +229,7 @@ pub fn start_with(port: Option<u16>, services: Services, limits: Limits) -> std:
             };
             let (services, auth) = (services.clone(), auth.clone());
             let _ = std::thread::Builder::new().name("grpc-conn".into()).spawn(move || {
-                let _ = serve(conn, &services, &auth, &limits, &slot.authed);
+                let _ = serve(conn, &services, &auth, &limits, slot);
             });
         }
     })?;
@@ -269,9 +275,15 @@ impl Conn {
     }
 
     fn close(&self) {
+        self.close_as(Shutdown::Both);
+    }
+
+    /// Stops the writers and shuts the socket down `how`: `Write` sends the peer a FIN after
+    /// what was written and keeps reading possible.
+    fn close_as(&self, how: Shutdown) {
         self.flow().closed = true;
         self.changed.notify_all();
-        let _ = self.sock.shutdown(Shutdown::Both);
+        let _ = self.sock.shutdown(how);
     }
 
     fn open_stream(&self, id: u32) {
@@ -452,10 +464,11 @@ fn read_by(input: &mut BufReader<TcpStream>, buf: &mut [u8], deadline: Instant) 
 }
 
 /// Serves one connection until the peer closes it, breaks the protocol or a limit.
-fn serve(stream: TcpStream, services: &Services, auth: &str, limits: &Limits, shared: &AtomicBool) -> std::io::Result<()> {
+fn serve(stream: TcpStream, services: &Services, auth: &str, limits: &Limits, slot: Slot) -> std::io::Result<()> {
     let accepted = Instant::now();
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(limits.io))?;
+    let mut rest = stream.try_clone()?;
     let input = BufReader::new(stream.try_clone()?);
     let conn = Arc::new(Conn {
         sock: stream.try_clone()?,
@@ -471,12 +484,33 @@ fn serve(stream: TcpStream, services: &Services, auth: &str, limits: &Limits, sh
         window_stall: limits.window_stall,
     });
     let mut calls: HashMap<u32, Call> = HashMap::new();
-    let reader = Reader { conn: &conn, services, auth, limits, input, handshake: accepted + limits.handshake, authed: false, shared };
+    let reader =
+        Reader { conn: &conn, services, auth, limits, input, handshake: accepted + limits.handshake, authed: false, shared: &slot.authed };
     let result = reader.run(&mut calls);
     // Dropping a call cancels it: writers stop and an injection gives its claim back.
     calls.clear();
+    // The FIN follows the last frame; the connection is done, so its slot is free while it lingers.
+    conn.close_as(Shutdown::Write);
+    drop(slot);
+    linger(&mut rest, Instant::now() + limits.linger);
     conn.close();
     result
+}
+
+/// Reads and discards what the peer still sends until it closes, the socket fails or `until`
+/// passes, so the close that follows finds no unread input and sends a FIN, not a reset.
+fn linger(sock: &mut TcpStream, until: Instant) {
+    let mut sink = [0u8; 4096];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || sock.set_read_timeout(Some(left)).is_err() {
+            return;
+        }
+        match sock.read(&mut sink) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+    }
 }
 
 /// The reading side of one connection.
@@ -1116,6 +1150,14 @@ mod tests {
             }
         }
 
+        /// Reads to the end of what the server sends: Ok at its FIN, the error a reset or the read
+        /// timeout gives otherwise.
+        fn end(&mut self) -> std::io::Result<()> {
+            let mut sink = [0u8; 4096];
+            while self.s.read(&mut sink)? > 0 {}
+            Ok(())
+        }
+
         /// Whether the server has closed the connection (reads end) within the read timeout.
         fn closed(&mut self) -> bool {
             let mut sink = [0u8; 4096];
@@ -1260,17 +1302,28 @@ mod tests {
         assert!(wanted(None, Some("please")).is_err());
     }
 
+    /// #1524: the server stops reading at the 16 KiB limit with the rest of the block unread. It
+    /// still ends with GOAWAY then a FIN, never a reset that a peer's stack (Windows') may answer by
+    /// discarding the unread GOAWAY.
     #[test]
     fn a_header_block_past_the_limit_ends_the_connection() {
-        let (srv, _) = server();
+        // Lingering until the client closes, however slow the host: the test doesn't race it.
+        let (srv, _) = server_with(Limits { linger: Duration::from_secs(60), ..Limits::default() });
         let mut c = Client::connect(srv.port);
-        // HEADERS without END_HEADERS, then CONTINUATIONs: 40 KiB in all, never decoded.
-        c.s.write_all(&h2::frame(h2::HEADERS, 0, 1, &[0u8; 8192])).expect("headers");
+        // HEADERS without END_HEADERS, then CONTINUATIONs: 40 KiB in all, never decoded, in one
+        // write, so the 16 KiB past the limit is waiting unread when the server gives up.
+        let mut block = h2::frame(h2::HEADERS, 0, 1, &[0u8; 8192]);
         for _ in 0..4 {
-            let _ = c.s.write_all(&h2::frame(h2::CONTINUATION, 0, 1, &[0u8; 8192]));
+            block.extend(h2::frame(h2::CONTINUATION, 0, 1, &[0u8; 8192]));
         }
+        c.s.write_all(&block).expect("block");
         assert_eq!(c.goaway(), Some(h2::ENHANCE_YOUR_CALM));
-        assert!(c.closed(), "closed after GOAWAY");
+        assert_eq!(c.end().map_err(|e| e.kind()), Ok(()), "a FIN after GOAWAY, not a reset");
+        // The server still reads what the client sends after the GOAWAY (a reset would fail
+        // these writes): its close finds no unread input, so it is never a reset.
+        for _ in 0..4 {
+            c.s.write_all(&h2::frame(h2::CONTINUATION, 0, 1, &[0u8; 8192])).expect("the server still reads");
+        }
     }
 
     #[test]
