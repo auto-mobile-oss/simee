@@ -29,5 +29,9 @@ rustix.workspace = true
 [target.'cfg(windows)'.dependencies]
 emu-hvf.workspace = true
 
+[features]
+# Fixture system images for other crates' tests (`testing`).
+testing = []
+
 [lints]
 workspace = true

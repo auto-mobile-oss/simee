@@ -150,7 +150,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   privacy service names, geometry,
   gesture planning, HID usages and buttons (per form factor: the Siri Remote, crown steps, watch
   gestures, orientations and the Purple orientation message), `carplay.rs` (StarkConfig, runtime
-  gate), `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks), `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them), `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220), `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120), `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard), `console.rs` (what console commands end or delete, whose names emu's console parser shares), `inspector.rs` (what the desktop's device inspector offers a device: tools, Tools sections and panes by (platform, form factor), each hidden one with its reason; #1350), `xr.rs`
+  gate), `goldfish.rs` (stock emulator key names, the `qwerty2` key set, sensor masks), `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them), `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220), `ca_image.rs` (a CA as an Android system image carries it: the store file's name and contents, API 34+'s init script, which files an image gets; #713), `textedit.rs` (`type`'s `mode` (keys, paste, auto) and the `clear` and `select` key chords, #1120), `paste.rs` (`type_text`: which characters are typed and which pasted, and the hex form of the exact clipboard), `console.rs` (what console commands end or delete, whose names emu's console parser shares), `inspector.rs` (what the desktop's device inspector offers a device: tools, Tools sections and panes by (platform, form factor), each hidden one with its reason; #1350), `xr.rs`
   (Android XR commands and the `xr_service` messages), `vhal.rs` (the vehicle HAL's
   `EmulatorMessage` codec, property names and values), `network.rs` (the stock console's
   `network speed|delay` presets, parsing and `network status` report), `framebuffer.rs` (which
@@ -267,7 +267,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   wrappers). Tests use fake trees; `SIMEE_E2E_CONTAINER=1` runs the launcher against the host's kernel.
 - `crates/emu-avd` — `Env` (SDK/AVD paths), `Avd` (config, `profile()`), `NewAvd`
   (`for_profile`), running-instance advertisements (`Running`), `BootConfig`, ini parsing,
-  `debug_boot.rs` (`emu -debug-boot`: the matching userdebug image, GPT and super-partition
+  `system_ca.rs` (the CAs declared for an AVD's image in `<avd>/simee/system-ca/` and the patch a boot lays over the system disk: the files in the system ext4, vbmeta's `HASHTREE_DISABLED`; #713), `testing.rs` (fixture system images, `testing` feature), `debug_boot.rs` (`emu -debug-boot`: the matching userdebug image, GPT and super-partition
   metadata, the debug ramdisk's cpio in a legacy LZ4 frame).
 - `crates/emu-sdk` — Java-free provisioning: repository manifests, verified downloads, the
   on-demand gfxstream renderer; `local.rs` (an installed package's revision and who installed
@@ -282,8 +282,10 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
   unpack and `emu-vmm`'s disks: rustix's `fallocate` on Linux, `fcntl(F_PUNCHHOLE)` on macOS.
 - `crates/emu-gfxstream` — `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`; `macho.rs` and
   `elf.rs` list what to preload); `examples/renderer_caps.rs` checks a renderer.
-- `crates/emu-ext4` — the native ext4 formatter for first-boot userdata, and `read.rs` (one file
-  out of an ext4 image: extents, hashed directories, bounds-checked). `crates/emu-fdt` — the
+- `crates/emu-ext4` — the native ext4 formatter for first-boot userdata, `read.rs` (one file
+  out of an ext4 image: extents, hashed directories, bounds-checked) and `edit.rs` (a file or
+  directory added to an existing ext4 as block writes laid over it, checksums and hashed
+  directories kept, the image only read; #713). `crates/emu-fdt` — the
   device tree writer.
 - `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle), `ctrl_break` (Ctrl+Break to a child started with `CREATE_NEW_PROCESS_GROUP`, how `sim-android` asks it to stop), `Job` (a child and what it starts in a Job Object, killed whole: `sim-api`'s `procgroup`, the Windows side of a unix process group). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API: `METHODS` table and dispatcher

@@ -1,0 +1,96 @@
+//! Fixtures for tests here and in crates that boot AVDs (`testing` feature): disks shaped like
+//! the SDK's system images, built in the test.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use sim_core::ca_trust::SYSTEM_STORE;
+use sim_core::hostfs::FileExt as _;
+
+/// A GPT disk image of `sectors` with partitions (name, first LBA, sector count).
+pub fn gpt(sectors: u64, parts: &[(&str, u64, u64)]) -> Vec<u8> {
+    let mut d = vec![0u8; (sectors * 512) as usize];
+    d[512..520].copy_from_slice(b"EFI PART");
+    d[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
+    d[512 + 80..512 + 84].copy_from_slice(&128u32.to_le_bytes());
+    d[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
+    for (i, (name, first, count)) in parts.iter().enumerate() {
+        let e = 1024 + i * 128;
+        d[e] = 1; // a non-zero type GUID
+        d[e + 32..e + 40].copy_from_slice(&first.to_le_bytes());
+        d[e + 40..e + 48].copy_from_slice(&(first + count - 1).to_le_bytes());
+        for (k, c) in name.encode_utf16().enumerate() {
+            d[e + 56 + k * 2..e + 58 + k * 2].copy_from_slice(&c.to_le_bytes());
+        }
+    }
+    d
+}
+
+/// Super's metadata with `parts` (name, [(sector, sectors)]), as `lpmake` lays it out.
+pub fn lp(parts: &[(&str, &[(u64, u64)])]) -> Vec<u8> {
+    let mut m = vec![0u8; 4096 * 3 + 4096];
+    m[4096..4100].copy_from_slice(&0x616C_4467u32.to_le_bytes());
+    m[4096 + 40..4096 + 44].copy_from_slice(&4096u32.to_le_bytes());
+    let h = 4096 * 3;
+    m[h..h + 4].copy_from_slice(&0x414C_5030u32.to_le_bytes());
+    m[h + 4..h + 6].copy_from_slice(&10u16.to_le_bytes());
+    m[h + 8..h + 12].copy_from_slice(&128u32.to_le_bytes());
+    let extents: usize = parts.iter().map(|p| p.1.len()).sum();
+    let put = |m: &mut Vec<u8>, at: usize, v: u32| m[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    // Partitions at 0 (52 bytes each), extents after them (24 bytes each).
+    put(&mut m, h + 80, 0);
+    put(&mut m, h + 84, parts.len() as u32);
+    put(&mut m, h + 88, 52);
+    put(&mut m, h + 92, (parts.len() * 52) as u32);
+    put(&mut m, h + 96, extents as u32);
+    put(&mut m, h + 100, 24);
+    let body = h + 128;
+    let mut x = 0;
+    for (i, (name, runs)) in parts.iter().enumerate() {
+        let p = body + i * 52;
+        m[p..p + name.len()].copy_from_slice(name.as_bytes());
+        put(&mut m, p + 40, x as u32);
+        put(&mut m, p + 44, runs.len() as u32);
+        for (sector, count) in runs.iter() {
+            let e = body + parts.len() * 52 + x * 24;
+            m[e..e + 8].copy_from_slice(&count.to_le_bytes());
+            m[e + 12..e + 20].copy_from_slice(&sector.to_le_bytes());
+            x += 1;
+        }
+    }
+    m
+}
+
+/// An SDK-shaped system image: a GPT disk with a vbmeta header (flags 0) and a super partition
+/// whose `system` is an ext4 filesystem laid out system-as-root, with the store holding one
+/// image CA and, when `init`, an init directory. Returns its path and the filesystem's offset.
+pub fn system_img(dir: &Path, init: bool) -> (PathBuf, u64) {
+    let fs_path = dir.join("fs.img");
+    let fs = File::options().read(true).write(true).create(true).truncate(true).open(&fs_path).expect("fs");
+    emu_ext4::format(&fs, emu_ext4::MIN_SIZE, "system", [1; 16]).expect("format");
+    let mut ed = emu_ext4::edit::Editor::open(&fs, 0, emu_ext4::MIN_SIZE).expect("editor");
+    for (parent, name) in [("/", "system"), ("/system", "etc"), ("/system/etc", "security"), ("/system/etc/security", "cacerts")] {
+        ed.add_dir(parent, name).expect("dir");
+    }
+    if init {
+        ed.add_dir("/system/etc", "init").expect("init");
+        ed.add_file("/system/etc/init", "logd.rc", b"service logd /system/bin/logd\n").expect("rc");
+    }
+    ed.add_file(SYSTEM_STORE, "aaaaaaaa.0", b"-----BEGIN CERTIFICATE-----\nnot one\n").expect("image CA");
+    for (off, b) in ed.writes() {
+        fs.write_all_at(&b, off).expect("apply");
+    }
+    let fs_bytes = std::fs::read(&fs_path).expect("fs bytes");
+    let (super_lba, sys_sector) = (2048u64, 2048u64);
+    let sectors = super_lba + sys_sector + fs_bytes.len() as u64 / 512;
+    let mut disk = gpt(sectors, &[("vbmeta", 34, 8), ("super", super_lba, sectors - super_lba)]);
+    disk[34 * 512..34 * 512 + 4].copy_from_slice(b"AVB0");
+    let meta = lp(&[("system", &[(sys_sector, fs_bytes.len() as u64 / 512)])]);
+    let s = (super_lba * 512) as usize;
+    disk[s..s + meta.len()].copy_from_slice(&meta);
+    let at = s + (sys_sector * 512) as usize;
+    disk[at..at + fs_bytes.len()].copy_from_slice(&fs_bytes);
+    let img = dir.join("system.img");
+    std::fs::write(&img, &disk).expect("disk");
+    (img, at as u64)
+}

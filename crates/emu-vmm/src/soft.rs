@@ -682,6 +682,7 @@ mod tests {
                 path: PathBuf::from(format!("/d/{s}.img")),
                 mode: if matches!(*s, "system" | "vendor") { DiskMode::Ephemeral } else { DiskMode::Persistent },
                 serial: (*s).to_string(),
+                patch: None,
             })
             .collect()
     }

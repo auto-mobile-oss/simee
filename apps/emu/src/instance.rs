@@ -430,6 +430,9 @@ impl Instance {
                 bail!("missing disk image {}", d.path.display());
             }
         }
+        if let Some(Err(why)) = &plan.system_ca {
+            eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
+        }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> = if opts.show_kernel { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
@@ -886,13 +889,16 @@ pub struct BootPlan {
     /// `-debug-boot` (#424): the userdebug image whose policy this boot's debug ramdisk carries,
     /// or why there is none (the boot refuses to start). None on a normal boot.
     pub debug_boot: Option<std::result::Result<emu_avd::debug_boot::Source, String>>,
+    /// The CAs simee declared for the image (#713, [`system_ca`]): the patch laid over the system
+    /// disk, or why this boot goes without it. None when nothing is declared.
+    pub system_ca: Option<std::result::Result<emu_avd::system_ca::Patch, String>>,
 }
 
 impl BootPlan {
     pub fn new(avd: &Avd, opts: &Opts, renderer: Option<PathBuf>) -> BootPlan {
         let dir = emu_avd::state_dir(&avd.dir);
         let user_mode = if opts.read_only { DiskMode::Ephemeral } else { DiskMode::Persistent };
-        let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string() };
+        let disk = |slot, path: PathBuf, mode, serial: &str| DiskSpec { slot, path, mode, serial: serial.to_string(), patch: None };
         let mut cmdline = String::from(if avd.is_x86_64() { X86_CMDLINE } else { BASE_CMDLINE });
         if !full_console(opts) {
             cmdline.push(' ');
@@ -935,6 +941,7 @@ impl BootPlan {
             net_segment: opts.net_segment.clone(),
             wifi: wifi(avd),
             debug_boot: opts.debug_boot.then(|| emu_avd::debug_boot::userdebug_image(&avd.sysdir).map_err(|e| e.to_string())),
+            system_ca: system_ca(avd),
         };
         let mut bc = bootconfig(avd, opts, plan.renderer.is_some());
         if plan.wifi {
@@ -950,6 +957,18 @@ impl BootPlan {
             // each `xr pointer` target, and clicks land near the middle of the view (#1137).
             bc.set("androidboot.qemu.dual_mode_mouse_driver", "1");
             bc.set("androidboot.qemu.dual_mode_mouse_hide_guest_cursor", "1");
+        }
+        if let Some(Ok(patch)) = &plan.system_ca
+            && !patch.is_empty()
+        {
+            if let Some(system) = plan.disks.iter_mut().find(|d| d.serial == "system") {
+                system.patch = Some(std::sync::Arc::new(patch.writes.clone()));
+            }
+            // The patched partition's vbmeta asks for no dm-verity, which init honors (and its
+            // changed signature accepts) only on an unlocked device.
+            for (k, v) in emu_avd::system_ca::BOOTCONFIG {
+                bc.set(k, v);
+            }
         }
         if plan.debug_boot.is_some() {
             // init honors the debug ramdisk only on an unlocked device; normal boots set no
@@ -1081,6 +1100,12 @@ impl std::fmt::Display for BootPlan {
             )?,
             Some(Err(why)) => writeln!(f, "debug     -debug-boot refused: {why}")?,
         }
+        match &self.system_ca {
+            None => {}
+            Some(Ok(p)) if p.is_empty() => writeln!(f, "system CA the image has every declared CA already")?,
+            Some(Ok(p)) => writeln!(f, "system CA + {} (in memory; dm-verity off, verifiedbootstate orange)", p.added.join(", "))?,
+            Some(Err(why)) => writeln!(f, "system CA not added: {why}")?,
+        }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
             Some(lib64) => writeln!(f, "graphics  gfxstream from {}", lib64.display())?,
@@ -1209,6 +1234,22 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
         bc.set("androidboot.qemu.adb.pubkey", key.trim());
     }
     bc
+}
+
+/// The CAs simee declared for the AVD's image (`<avd>/simee/system-ca/`, #713) as this boot's
+/// patch over the system disk, or why the boot goes without them; None when none is declared.
+/// Software mode hands QEMU the image itself, so it can't take a patch yet.
+fn system_ca(avd: &Avd) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
+    let (certs, problems) = emu_avd::system_ca::declared(&avd.dir);
+    if certs.is_empty() {
+        return (!problems.is_empty()).then(|| Err(problems.join("; ")));
+    }
+    if avd.is_x86_64() {
+        return Some(Err("software mode (x86_64) gives QEMU the system image itself, so it takes no patch".into()));
+    }
+    // An image that doesn't say its level is taken as new (as `takes_bootconfig` takes it).
+    let api = avd.api_level().unwrap_or(sim_core::ca_trust::APEX_STORE_SINCE);
+    Some(emu_avd::system_ca::patch(&avd.system_image(), api, &certs))
 }
 
 /// Whether the image's kernel reads bootconfig: images say so with `AndroidbootProps2` (every
@@ -1960,6 +2001,55 @@ mod tests {
     fn plan(s: &Sdk, name: &str) -> BootPlan {
         BootPlan::new(&s.env.load(name).expect("load"), &Opts::default(), None)
     }
+
+    /// A CA simee declared for the AVD (#713): this boot's system disk gets the patch and the boot
+    /// is reported unlocked; with nothing declared neither happens, and an image that can't take
+    /// it boots without it, saying why.
+    #[test]
+    fn a_declared_ca_patches_the_system_disk_for_the_boots_that_have_it() {
+        let s = sdk("system-ca");
+        let avd = s.env.load("phone").expect("load");
+        let system = |p: &BootPlan| p.disks.iter().find(|d| d.serial == "system").expect("system").patch.clone();
+        let orange = |p: &BootPlan| p.bootconfig.get("androidboot.verifiedbootstate").map(str::to_owned);
+        let normal = BootPlan::new(&avd, &Opts::default(), None);
+        assert!(normal.system_ca.is_none() && system(&normal).is_none() && orange(&normal).is_none());
+
+        emu_avd::system_ca::declare(&avd.dir, ROOT).expect("declare");
+        // The test SDK's system.img is no disk at all: the boot goes without the CA.
+        let refused = BootPlan::new(&avd, &Opts::default(), None);
+        assert!(matches!(&refused.system_ca, Some(Err(_))) && system(&refused).is_none() && orange(&refused).is_none());
+        assert!(refused.to_string().contains("system CA not added: "), "{refused}");
+
+        let (img, _) = emu_avd::testing::system_img(&s.root, true);
+        std::fs::copy(&img, avd.system_image()).expect("image");
+        let plan = BootPlan::new(&avd, &Opts::default(), None);
+        let patch = plan.system_ca.clone().expect("declared").expect("patched");
+        assert_eq!(patch.added, ["/system/etc/security/cacerts/0297e8ef.0", "/system/etc/init/simee-ca.rc"], "API 36: the script too");
+        assert_eq!(system(&plan).as_deref(), Some(&patch.writes));
+        assert_eq!(orange(&plan).as_deref(), Some("orange"));
+        assert!(plan.to_string().contains("system CA + /system/etc/security/cacerts/0297e8ef.0"), "{plan}");
+        assert!(plan.disks.iter().filter(|d| d.serial != "system").all(|d| d.patch.is_none()));
+
+        // Withdrawn: the next boot is the image's own again.
+        emu_avd::system_ca::withdraw(&avd.dir, &sim_core::cert::Cert::parse(ROOT.as_bytes()).expect("root").sha256).expect("withdraw");
+        let after = BootPlan::new(&avd, &Opts::default(), None);
+        assert!(after.system_ca.is_none() && system(&after).is_none() && orange(&after).is_none());
+    }
+
+    /// sim-core's test root CA (`0297e8ef.0`).
+    const ROOT: &str = "-----BEGIN CERTIFICATE-----
+MIIBzzCCAXWgAwIBAgIUTaT0urOCi8atR22DvFjgH5zybtowCgYIKoZIzj0EAwIw
+PTELMAkGA1UEBhMCVVMxFDASBgNVBAoMC0V4YW1wbGUgT3JnMRgwFgYDVQQDDA9F
+eGFtcGxlIFJvb3QgQ0EwHhcNMjYxMTI5MTIyODIyWhcNMzYxMTI2MTIyODIyWjA9
+MQswCQYDVQQGEwJVUzEUMBIGA1UECgwLRXhhbXBsZSBPcmcxGDAWBgNVBAMMD0V4
+YW1wbGUgUm9vdCBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDkDjjlecB9L
+LJiOKDXyMxqgazfeKYcjHvvYImQF2qcZGEdNOTun+mNyo0AhrKvXHTETMqucOdk/
+YL9WXFS5NqGjUzBRMB0GA1UdDgQWBBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAfBgNV
+HSMEGDAWgBQNh9nj+CLmLSjzjpi4pqzQQuOtFjAPBgNVHRMBAf8EBTADAQH/MAoG
+CCqGSM49BAMCA0gAMEUCIANDr9tNJg6HcC4LTAlyUQxw0ZxvE1h49DhDKF8Dv7D0
+AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
+-----END CERTIFICATE-----
+";
 
     #[test]
     fn debug_boot_appends_its_ramdisk_and_reports_the_boot_unlocked_for_that_boot_only() {

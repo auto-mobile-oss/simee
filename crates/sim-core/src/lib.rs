@@ -13,6 +13,7 @@ pub mod body;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
+pub mod ca_image;
 pub mod ca_trust;
 pub mod carplay;
 pub mod cert;

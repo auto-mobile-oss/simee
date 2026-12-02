@@ -298,8 +298,9 @@ pub fn archive(source: &Source) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::testing::{gpt, lp};
 
     fn scratch(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("emu-avd-debug-boot-{tag}-{}", std::process::id()));
@@ -401,60 +402,6 @@ mod tests {
             at += 4 + n;
         }
         assert_eq!(out, data);
-    }
-
-    /// A GPT disk image of `sectors` with partitions (name, first LBA, sector count).
-    fn gpt(sectors: u64, parts: &[(&str, u64, u64)]) -> Vec<u8> {
-        let mut d = vec![0u8; (sectors * 512) as usize];
-        d[512..520].copy_from_slice(b"EFI PART");
-        d[512 + 72..512 + 80].copy_from_slice(&2u64.to_le_bytes());
-        d[512 + 80..512 + 84].copy_from_slice(&128u32.to_le_bytes());
-        d[512 + 84..512 + 88].copy_from_slice(&128u32.to_le_bytes());
-        for (i, (name, first, count)) in parts.iter().enumerate() {
-            let e = 1024 + i * 128;
-            d[e] = 1; // a non-zero type GUID
-            d[e + 32..e + 40].copy_from_slice(&first.to_le_bytes());
-            d[e + 40..e + 48].copy_from_slice(&(first + count - 1).to_le_bytes());
-            for (k, c) in name.encode_utf16().enumerate() {
-                d[e + 56 + k * 2..e + 58 + k * 2].copy_from_slice(&c.to_le_bytes());
-            }
-        }
-        d
-    }
-
-    /// Super's metadata with `parts` (name, [(sector, sectors)]), as `lpmake` lays it out.
-    fn lp(parts: &[(&str, &[(u64, u64)])]) -> Vec<u8> {
-        let mut m = vec![0u8; 4096 * 3 + 4096];
-        m[4096..4100].copy_from_slice(&0x616C_4467u32.to_le_bytes());
-        m[4096 + 40..4096 + 44].copy_from_slice(&4096u32.to_le_bytes());
-        let h = 4096 * 3;
-        m[h..h + 4].copy_from_slice(&0x414C_5030u32.to_le_bytes());
-        m[h + 4..h + 6].copy_from_slice(&10u16.to_le_bytes());
-        m[h + 8..h + 12].copy_from_slice(&128u32.to_le_bytes());
-        let extents: usize = parts.iter().map(|p| p.1.len()).sum();
-        let put = |m: &mut Vec<u8>, at: usize, v: u32| m[at..at + 4].copy_from_slice(&v.to_le_bytes());
-        // Partitions at 0 (52 bytes each), extents after them (24 bytes each).
-        put(&mut m, h + 80, 0);
-        put(&mut m, h + 84, parts.len() as u32);
-        put(&mut m, h + 88, 52);
-        put(&mut m, h + 92, (parts.len() * 52) as u32);
-        put(&mut m, h + 96, extents as u32);
-        put(&mut m, h + 100, 24);
-        let body = h + 128;
-        let mut x = 0;
-        for (i, (name, runs)) in parts.iter().enumerate() {
-            let p = body + i * 52;
-            m[p..p + name.len()].copy_from_slice(name.as_bytes());
-            put(&mut m, p + 40, x as u32);
-            put(&mut m, p + 44, runs.len() as u32);
-            for (sector, count) in runs.iter() {
-                let e = body + parts.len() * 52 + x * 24;
-                m[e..e + 8].copy_from_slice(&count.to_le_bytes());
-                m[e + 12..e + 20].copy_from_slice(&sector.to_le_bytes());
-                x += 1;
-            }
-        }
-        m
     }
 
     #[test]
