@@ -8,6 +8,9 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 
 ### Added
 
+- `network` links (#427): `link {devices, kind: "network", ports?}` joins 2 to 16 devices of
+  either platform. Android members' named ports are forwarded to the host (`net-forward`), and
+  simulators, already on the host's network, need nothing.
 - `export` records the device's links in the bundle's manifest as hints (kind, role, each peer's
   platform, name, form factor and system image or runtime), and `import` returns them as
   `relink_hints` without linking anything; `simee import` prints how to link again (#427).

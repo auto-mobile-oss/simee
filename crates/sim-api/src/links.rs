@@ -8,7 +8,8 @@
 //!
 //! `headset-phone` links, on both platforms, are records simee keeps in each member's
 //! `links.json` (`records.rs`, #535). Wear OS `watch-phone` links between Android devices (`wear.rs`, #445) are records too. Android
-//! Automotive and network links (#439, #427) come later and are refused with the reason.
+//! Automotive (#439) comes later and is refused with the reason. `network` links, on either platform or both, are
+//! records too (#427): forwards to the Android members' ports, or none between simulators alone.
 
 pub(crate) mod records;
 pub(crate) mod wear;
@@ -733,13 +734,13 @@ fn link_devs<H: PairHost + RecordHost>(h: &mut H, kind: Option<LinkKind>, devs: 
         devs.iter().map(|d| link::Candidate { id: &d.id, name: &d.name, platform: d.platform, form_factor: d.form_factor }).collect();
     let (kind, roles) = link::plan(kind, &candidates)?;
     match (kind, devs[0].platform) {
-        (LinkKind::HeadsetPhone, _) => records::link(h, kind, devs, &roles, p),
+        (LinkKind::HeadsetPhone | LinkKind::Network, _) => records::link(h, kind, devs, &roles, p),
         (LinkKind::WatchPhone, Platform::Android) => wear::link(h, devs, &roles, p),
         // CoreSimulator's pairs, and the refusals of the kinds iOS doesn't have yet.
         (_, Platform::Ios) => run(h, "link", p),
         (kind, Platform::Android) => Err(format!(
             "{} links between Android devices aren't implemented yet: only headset-phone (an Android XR headset and a phone, \
-             net-forward) and watch-phone (Wear OS) are; Android Automotive is #439, network links #427",
+             net-forward), watch-phone (Wear OS) and network are; Android Automotive is #439",
             kind.as_str()
         )),
     }
@@ -936,7 +937,7 @@ fn pair_devices(host: &mut dyn PairHost, p: &Value) -> Result<(Pair, bool), Stri
     if kind != LinkKind::WatchPhone {
         return Err(format!(
             "{} links between iOS devices aren't implemented yet: watch-phone (CoreSimulator's device pairs, #423) and \
-             headset-phone (on the host's network) are; network links are #427",
+             headset-phone (on the host's network) are; a network link is simee's own record, not CoreSimulator's",
             kind.as_str()
         ));
     }
@@ -1283,7 +1284,7 @@ mod tests {
         let e = link_of(&mut set, &[WATCH, IPAD], json!({})).expect_err("an iPad, kind inferred");
         assert!(e.contains("iPad Pro is a tablet"), "{e}");
         let e = link_of(&mut set, &[PHONE, PHONE2], json!({"kind": "network"})).expect_err("network on iOS");
-        assert!(e.contains("network links are #427") && e.contains("watch-phone"), "{e}");
+        assert!(e.contains("a network link is simee's own record") && e.contains("watch-phone"), "{e}");
         assert!(link_of(&mut set, &[WATCH], json!({})).expect_err("one").contains("two or more"));
         assert!(link_of(&mut set, &[WATCH, "nothing"], json!({})).expect_err("missing").contains("no device matches `nothing`"));
         assert!(link_of(&mut set, &[WATCH, PHONE], json!({"kind": "pair"})).expect_err("bad kind").contains("unknown link kind"));
@@ -1643,6 +1644,55 @@ mod tests {
         assert_eq!(on(&mut h, "links", json!({"device": "xr"})).expect("of xr"), json!([link]));
         assert_eq!(on(&mut h, "links", json!({"device": "pixel2"})).expect("none"), json!([]));
         assert_eq!(on(&mut h, "links", json!({"kind": "watch-phone"})).expect("kind"), json!([]));
+    }
+
+    #[test]
+    fn a_network_link_joins_both_platforms_and_forwards_the_android_members_ports() {
+        let mut h = both();
+        let link = on(&mut h, "link", json!({"devices": ["pixel", PHONE, "xr"], "kind": "network", "ports": {"pixel": [8080]}}))
+            .expect("linked")["link"]
+            .clone();
+        assert_eq!((link["kind"].as_str(), link["mechanism"].as_str()), (Some("network"), Some("net-forward")), "{link}");
+        assert_eq!(link["state"], "active");
+        let members: Vec<(&str, &str, &str)> = link["members"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .map(|m| (m["device"].as_str().unwrap_or(""), m["platform"].as_str().unwrap_or(""), m["role"].as_str().unwrap_or("")))
+            .collect();
+        assert_eq!(members, [("pixel", "android", "peer"), (PHONE, "ios", "peer"), ("xr", "android", "peer")]);
+        assert_eq!(link["forwards"], json!([{"device": "pixel", "port": 8080, "host_port": 41001}]));
+        assert!(h.set.calls.is_empty(), "nothing reached CoreSimulator: {:?}", h.set.calls);
+        for (platform, member) in [(Platform::Android, "pixel"), (Platform::Ios, PHONE), (Platform::Android, "xr")] {
+            assert_eq!(h.rec.copy(platform, member).len(), 1, "{member} keeps a copy");
+        }
+        // Linking the same devices again changes nothing; every member lists it.
+        let calls = h.rec.calls.len();
+        let again = on(&mut h, "link", json!({"devices": [PHONE, "xr", "pixel"], "kind": "network"})).expect("again")["link"].clone();
+        assert_eq!(again["id"], link["id"]);
+        assert_eq!(h.rec.calls.len(), calls);
+        assert_eq!(on(&mut h, "links", json!({"device": PHONE, "kind": "network"})).expect("links")[0]["id"], link["id"]);
+        // A member shut down leaves it pending; the status checks the forward.
+        h.rec.listening.insert("pixel".into(), vec![8080]);
+        let status = on(&mut h, "link_status", json!({"link": link["id"]})).expect("status");
+        assert_eq!(status["link"]["state"], "active", "{status}");
+        assert!(on(&mut h, "unlink", json!({"link": link["id"]})).expect("unlink")["unlinked"].as_array().is_some_and(|u| u.len() == 1));
+        assert!(h.rec.forwards.is_empty(), "its forward went with it");
+    }
+
+    #[test]
+    fn a_network_link_of_simulators_forwards_nothing_and_ports_name_only_android_members() {
+        let mut h = both();
+        let link = on(&mut h, "link", json!({"devices": [PHONE, IPAD], "kind": "network"})).expect("linked")["link"].clone();
+        assert_eq!(link["mechanism"], "network", "the host's own network: {link}");
+        assert_eq!(link["state"], "pending", "the iPad is shut down: {link}");
+        assert!(h.rec.forwards.is_empty() && h.set.calls.is_empty());
+        let e = on(&mut h, "link", json!({"devices": ["pixel", PHONE], "kind": "network", "ports": {PHONE: [80]}})).expect_err("iOS port");
+        assert!(e.contains("iPhone 17 is an iOS simulator") && e.contains("127.0.0.1:<port>"), "{e}");
+        assert!(h.rec.forwards.is_empty(), "nothing forwarded");
+        // Three devices name no pair kind; a network link says so.
+        let e = on(&mut h, "link", json!({"devices": ["pixel", PHONE, "xr"]})).expect_err("no kind");
+        assert!(e.contains("give kind `network`"), "{e}");
     }
 
     /// `delete` of `device` through [`delete_unlinking`], the deleter recording that it ran.

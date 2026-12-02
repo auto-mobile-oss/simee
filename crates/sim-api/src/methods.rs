@@ -455,7 +455,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "link",
         "devices?, kind?(watch-phone|car-phone|headset-phone|network), ports?, active?, link?; iOS: set?",
-        "Link two devices that work together. kind is inferred from the form factors (watch + phone: watch-phone; vision + phone: \
+        "Link devices that work together. kind is inferred from the form factors (watch + phone: watch-phone; vision + phone: \
          headset-phone); other form factors are refused, naming each device. iOS \
          watch-phone: a CoreSimulator device pair (as `simctl pair`), kept in the device set, so it outlives the server and a host \
          reboot; a watch already paired with another phone is refused; active true makes it the phone's active watch (as \
@@ -470,7 +470,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          restart) again on its saved host port, never another (the peer dials it): when something else holds the port the link is \
          broken and `link` says so (`unlink` and `link` again for a new port). Android XR glasses with an Android phone get mechanism bt-netsim: each member's emu bridges its Bluetooth \
          to the link's own netsimd at boot (a running member restarts to join; pending until both did), then the phone's Glasses app pairs them (needs says how; \
-         bluetooth: group, each member's address, paired). Android Automotive links are not yet (#439). Linking devices that are \
+         bluetooth: group, each member's address, paired). network (kind network, 2 to 16 devices of either platform, each a peer): saved in each member's links.json; mechanism net-forward when one is Android (ports names Android members only: a simulator listens on the host's network, 127.0.0.1:<port> to simulators and 10.0.2.2:<port> to Android ones), else network (simulators alone: nothing forwarded). Android Automotive links are not yet (#439). Linking devices that are \
          linked returns their link; link (an id) names an existing one. Returns `link`: id (a pair's UUID, or lnk-…), kind, \
          mechanism (coresim-pair, network, net-forward, adb-forward, bt-netsim), state (active: both booted and, for a pair, connected; pending: a member \
          is shut down, the pair isn't connected yet or a port isn't forwarded; broken: a member is gone; Wear OS: a member not running or the bridge down) with reason, needs (Wear OS and bt-netsim: what a person must do), since, active \

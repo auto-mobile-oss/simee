@@ -137,6 +137,13 @@ pub fn headset_mechanism(platform: Platform, glasses: Option<&str>) -> Result<&'
     }
 }
 
+/// What carries a `network` link between members of `platforms`: forwards to the Android
+/// members' ports (`net-forward`) when one is an Android guest, each behind its own NAT; else the
+/// host's own network, which simulators already share.
+pub fn network_mechanism(platforms: &[Platform]) -> &'static str {
+    if platforms.contains(&Platform::Android) { NET_FORWARD } else { HOST_NETWORK }
+}
+
 /// What a member of a `bt-netsim` link is: its name, whether it runs, and the netsim group its
 /// Bluetooth joined at this boot (`<avd>/simee/netsim.json`), if any.
 pub struct BtMember<'a> {
@@ -946,6 +953,13 @@ mod tests {
         assert!(boot_units(&[], &links).is_empty());
         // The platform is part of a device's identity: an iOS `pixel` is no peer of the AVD's.
         assert_eq!(boot_units(&ids(&[(a, "wear"), (Platform::Ios, "pixel")]), &links), [vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn a_network_link_forwards_only_when_an_android_guest_is_in_it() {
+        assert_eq!(network_mechanism(&[Platform::Ios, Platform::Ios]), HOST_NETWORK);
+        assert_eq!(network_mechanism(&[Platform::Ios, Platform::Android]), NET_FORWARD);
+        assert_eq!(network_mechanism(&[Platform::Android, Platform::Android]), NET_FORWARD);
     }
 
     #[test]

@@ -434,6 +434,16 @@ Mechanisms, in order of work:
    emu's `redir` once it exists) and saves the host port. Peers connect to 10.0.2.2:<port> from
    Android and 127.0.0.1:<port> from iOS. `link_status` lists each forward and whether it
    listens. No discovery: an app has to be told the address.
+
+   Built (#427, `records::link`, `link::network_mechanism`): `link {devices, kind: "network",
+   ports?}` makes a record in every member's `links.json`, each member a `peer`, 2 to 16 of them on
+   either platform. With an Android member the mechanism is `net-forward`, the same forwards,
+   reconciler and `link_status` probes as an Android XR headset's; between simulators alone it is
+   `network` and nothing is forwarded. `ports` names Android members only: a simulator already
+   listens on the host's network (127.0.0.1:<port> to simulators, 10.0.2.2:<port> to Android
+   guests), so a port named for one is refused with that address. The kind is never inferred: a
+   pair of devices whose form factors name no pair kind, or three or more, needs `kind:
+   "network"`.
 2. **`net-segment`** (follow-up): a second virtio-net NIC on each Android member on a link subnet,
    whose frames emu relays to the other members' emu processes over Unix datagram sockets in a
    per-link directory: one L2 segment with multicast, so mDNS and Nearby work between Android
@@ -681,8 +691,9 @@ Device checks after merge, each with the result expected:
   use: both are read from #424's notes, not from a guest's output here.
 - Wear OS, Play Store phone (#424): pairing and a normal reboot verified on a device (see "Play
   Store phones"); a Data Layer round trip, as for the account-free check above, is still owed.
-- Network: two Android AVDs and one iPhone simulator in one `network` link with a listener on one
-  AVD: the other AVD connects to 10.0.2.2:<port> and the iPhone to 127.0.0.1:<port>.
+- Network (built with fakes, #427; needs a device): two Android AVDs and one iPhone simulator in one
+  `network` link with a listener on one AVD: the other AVD connects to 10.0.2.2:<port> and the
+  iPhone to 127.0.0.1:<port>; a listener on the iPhone is reached from an AVD at 10.0.2.2:<port>.
 - Farm: `boot_many` over two watch pairs with `admission: "wait"` on a host with room for two:
   each group starts whole, one after the other.
 - Each run in the AutoMobile harness on every device type touched, as for any change.

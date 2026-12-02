@@ -464,15 +464,30 @@ fn bluetooth_json(host: &mut dyn RecordHost, r: &Record, members: &[(RecordMembe
 /// members already make, set up again, or a new one. Nothing changes before every check passed;
 /// a forward this call added is removed again when a later step fails.
 pub(crate) fn link(host: &mut dyn RecordHost, kind: LinkKind, devs: &[Dev], roles: &[Role], p: &Value) -> Result<Value, String> {
-    if kind != LinkKind::HeadsetPhone {
-        return Err(format!("{} links aren't kept yet: only headset-phone (#535)", kind.as_str()));
+    if !matches!(kind, LinkKind::HeadsetPhone | LinkKind::Network) {
+        return Err(format!("{} links aren't kept yet: only headset-phone (#535) and network (#427)", kind.as_str()));
     }
     if opt_bool(p, "active")?.is_some() {
-        return Err("`active` picks a phone's active watch: a headset-phone link has none".into());
+        return Err(format!("`active` picks a phone's active watch: a {} link has none", kind.as_str()));
     }
-    let glasses = devs.iter().find(|d| d.glasses).map(|d| d.name.as_str());
-    let mechanism = link::headset_mechanism(devs[0].platform, glasses)?;
+    let mechanism = if kind == LinkKind::Network {
+        let platforms: Vec<Platform> = devs.iter().map(|d| d.platform).collect();
+        link::network_mechanism(&platforms)
+    } else {
+        let glasses = devs.iter().find(|d| d.glasses).map(|d| d.name.as_str());
+        link::headset_mechanism(devs[0].platform, glasses)?
+    };
     let wanted = wanted_ports(p, devs)?;
+    // A simulator listens on the host's own network: there is nothing of its to forward.
+    if mechanism == link::NET_FORWARD
+        && let Some(sim) = wanted.iter().flatten().find_map(|(id, _)| devs.iter().find(|d| d.id == *id && d.platform == Platform::Ios))
+    {
+        return Err(format!(
+            "{} is an iOS simulator, on the host's own network: a port it listens on is 127.0.0.1:<port> to the other \
+             simulators and 10.0.2.2:<port> to an Android member, with nothing to forward. `ports` is for Android members",
+            sim.name
+        ));
+    }
     if mechanism == link::BT_NETSIM && wanted.as_ref().is_some_and(|w| !w.is_empty()) {
         return Err("Android XR glasses and their phone share Bluetooth (bt-netsim), not forwarded ports: leave out `ports`".into());
     }
