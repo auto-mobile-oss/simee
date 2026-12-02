@@ -4021,6 +4021,7 @@ dependencies = [
  "simee-core",
  "simee-coresim",
  "simee-emu-avd",
+ "simee-emu-hvf",
  "simee-host",
  "simee-winpipe",
 ]
@@ -4175,6 +4176,7 @@ name = "simee-emu-hvf"
 version = "0.3.0"
 dependencies = [
  "libc",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
 ]
 

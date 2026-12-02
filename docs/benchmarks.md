@@ -1501,6 +1501,12 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- The frame ring in shared memory (#1652) and sized once for the screen (#1653), on a Mac: disk
+  writes while swiping (`fs_usage -f filesys` or `iostat` on emu, file ring against `/simee-*`),
+  frame-interval p99 while swiping, and the time to the first frame after a rotation, median of 5,
+  before and after. Linux tests cover naming, cleanup, fallback and that a turn makes no new ring;
+  no timing was taken.
+
 - Software-lite as the default of a headless software-mode boot (#1655): idle host CPU (240 to 300 s
   after `sys.boot_completed`) and boot time with the default against `-profile full`, median of 3,
   on the Linux bench host with QEMU 11.1 and an x86_64 phone image (`scripts/bench/software-profile.sh`,

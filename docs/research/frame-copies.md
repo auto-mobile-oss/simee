@@ -211,7 +211,7 @@ client, the wrap), C and D only on a Mac measurement that names them.
 - The GPU→staging copy, the renderer's and Rune's GPU work, and every wake-up on macOS.
 - Any Mac number: the plan's savings are estimates from the VM's counts and `metal-present.md`.
 - Per-thread QoS of the three threads on the Mac, and whether threads inherit it from their parent.
-- Disk write-back of the ring (item D): the VM's ext4 isn't APFS.
+- Disk write-back of the ring (item D, built in #1652 on shared memory) and the first frame after a rotation (item G, built in #1653): both owed a Mac measurement.
 - The 20 ms-spaced end-to-end isn't a steady 60 fps stream; `frame_path_latency`
   (`docs/android.md`) is the one that runs a stream.
 
