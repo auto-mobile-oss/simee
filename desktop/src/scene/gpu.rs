@@ -7,9 +7,10 @@
 //! a floor that carries its contact shadow (scene.wgsl; the materials are `layout::material`). Nothing is cached between frames: the window draws only when something changed
 //! (a device frame, input, a resize), so a still scene costs nothing.
 
-/// The scene shader: scene.wgsl with environment.wgsl appended (#1378). One module, so the two
-/// files share one namespace: a test checks no name is defined twice.
-pub(crate) const SCENE_WGSL: &str = concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl"));
+/// The scene shader: scene.wgsl with environment.wgsl (#1378) and environment_city.wgsl (#1380)
+/// appended. One module, so the files share one namespace: a test checks no name is defined twice.
+pub(crate) const SCENE_WGSL: &str =
+    concat!(include_str!("scene.wgsl"), "\n", include_str!("environment.wgsl"), "\n", include_str!("environment_city.wgsl"));
 
 use std::num::NonZeroU64;
 use std::sync::Arc;

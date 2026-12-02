@@ -20,8 +20,11 @@ use sim_core::environment::{BUDGET_MS, FrameTimes, Governor, Quality, Resolved, 
 
 use crate::State;
 
-/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl).
-pub const VEC4: usize = 14;
+pub mod city;
+
+/// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl): the glass's 14, then
+/// the night city's block.
+pub const VEC4: usize = 14 + city::VEC4;
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -193,9 +196,13 @@ pub fn quality(r: &Resolved) -> Quality {
     r.quality.unwrap_or_else(|| meter(|m| m.governor.quality()))
 }
 
-/// The readability line for an environment that has one: the screen's contrast ratio under the
-/// glare at the pose it holds `seconds` in, against WCAG's 4.5:1 for body text and 3:1 for large.
+/// The readability line for an environment that has one: the night city's screen against its
+/// street (#1380), or sunlight's contrast ratio under the glare at the pose it holds `seconds` in,
+/// against WCAG's 4.5:1 for body text and 3:1 for large.
 fn contrast_text(r: &Resolved, seconds: f32) -> Option<String> {
+    if let Some(c) = &r.city {
+        return Some(city::readout(r, c));
+    }
     (r.name == "sunlight").then(|| {
         let c = r.contrast_at(r.motion.pose(seconds));
         let verdict = if c >= 4.5 {
@@ -338,12 +345,16 @@ pub fn pack(r: &Resolved, quality: Quality, seconds: f32) -> Draw {
         put(10 + 2 * i, [c[0] * lamp.nits, c[1] * lamp.nits, c[2] * lamp.nits, 1.0]);
     }
     put(13, [r.wetness, r.intensity, r.glare_scale(), r.screen_scale(pose.roll)]);
+    city::pack(r, &mut u);
     Draw { uniform: u, stage: stage(r) }
 }
 
 /// The color behind the device: the sky's light seen through an exposure that keeps a bright day
 /// from blowing the window out (a quarter of the way from the window's dark to the sky).
 pub fn stage(r: &Resolved) -> [f32; 3] {
+    if let Some(c) = &r.city {
+        return city::stage(r, c);
+    }
     let expose = |nits: f32| 1.0 - (-nits / 4000.0).exp();
     let sky = [0, 1, 2].map(|i| expose(0.5 * (r.horizon[i] + r.zenith[i])));
     let base = super::background();
