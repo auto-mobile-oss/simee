@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+pub mod city;
+
 /// The environment a device has when none is named, and what `environment` with no name resets to.
 pub const OFF: &str = "off";
 /// A screen's own white to black before any light lands on it (typical LCD-class panel; an OLED's
@@ -209,7 +211,8 @@ pub enum MotionKind {
     Walk,
 }
 
-/// Every environment the system knows. The starter is `daylight`; #1379-#1383 add the others.
+/// Every environment the system knows. The starter is `daylight`; #1379-#1383 add the others
+/// (`night_city`, #1380, is [`city`]'s).
 pub const PRESETS: &[Preset] = &[
     Preset {
         name: "daylight",
@@ -241,6 +244,7 @@ pub const PRESETS: &[Preset] = &[
         lamps: &[],
         motion: MotionKind::Walk,
     },
+    city::PRESET,
 ];
 
 pub fn preset(name: &str) -> Option<&'static Preset> {
@@ -368,6 +372,9 @@ impl Settings {
         if let Some(c) = canopy(p.name) {
             r.under(c);
         }
+        if r.name == city::NAME {
+            city::apply(&mut r, self);
+        }
         Ok(Some(r))
     }
 }
@@ -416,6 +423,8 @@ pub struct Resolved {
     pub polarized: bool,
     /// Leaves overhead (#1381): the sky is mostly them, and the sun lands only in their gaps.
     pub canopy: Option<Canopy>,
+    /// The night city's lights (#1380), for that environment.
+    pub city: Option<city::City>,
 }
 
 /// Linear interpolation in log space through (x, y) points sorted by x; clamps at the ends.
@@ -531,6 +540,7 @@ impl Resolved {
             cloud_cover: 0.0,
             polarized: false,
             canopy: None,
+            city: None,
         }
     }
 
@@ -587,9 +597,20 @@ impl Resolved {
         let sky = luma(self.sky(d));
         let angle = dot(d, self.sun_dir).clamp(-1.0, 1.0).acos();
         let sun = sun_glare_nits(self.sun_lux, 1.0, angle, self.roughness) * luma(self.sun_color);
+        // The lamps' lobes, blurred by the glass as the shader's `lobe` does.
+        let lamps: f32 = self
+            .lamps
+            .iter()
+            .map(|l| {
+                let a = dot(d, normalize(l.direction)).clamp(-1.0, 1.0).acos();
+                let (sigma, blur) = ((l.radius * 0.5).max(0.001), lobe_sigma(self.roughness));
+                let s2 = sigma * sigma + blur * blur;
+                l.nits * luma(kelvin_rgb(l.kelvin)) * (sigma * sigma / s2) * (-a * a / (2.0 * s2)).exp()
+            })
+            .sum();
         let seen = 1.0 - VIEWER_BLOCK * smoothstep(0.86, 0.95, dot(d, normalize([0.0, -0.25, 1.0])));
         let k = fres * seen * self.glare_scale();
-        (k * sky, k * sun)
+        (k * (sky + lamps), k * sun)
     }
 
     /// The sky overhead blending to the horizon's, the ground below, and a rough glass's blur of
@@ -633,6 +654,9 @@ impl Resolved {
 
     /// A one-line statement of what this is, for the API's answer and the HUD.
     pub fn describe(&self) -> String {
+        if let Some(c) = &self.city {
+            return city::describe(self, c);
+        }
         format!(
             "{} at {:02}:{:02}, {}, sun {:.0}° up, {:.0} lx, {} glass",
             self.name,
@@ -1041,6 +1065,12 @@ impl Cadence {
         self.asked = true;
     }
 
+    /// Frames stopped being metered (nothing lit): forget the last one and any request, so the
+    /// next metered frame starts a run instead of counting the time between.
+    pub fn rest(&mut self) {
+        *self = Cadence::default();
+    }
+
     /// A frame begins at `now`: the gap since the last one in milliseconds when it is a frame time.
     pub fn begin(&mut self, now: Instant) -> Option<f32> {
         let asked = std::mem::take(&mut self.asked);
@@ -1324,6 +1354,11 @@ mod tests {
         fresh.ask();
         assert_eq!(fresh.begin(at(500)), None);
         assert_eq!(fresh.begin(at(900)), None, "the first frame spent the ask");
+        // Asked for while nothing was metered: resting forgets the request and the last frame.
+        fresh.ask();
+        fresh.rest();
+        assert_eq!(fresh.begin(at(60_000)), None, "a minute unmetered is not a frame time");
+        assert_eq!(fresh.begin(at(61_000)), None, "and the request went with it");
     }
 
     /// #1520: fed a continuous run's 1 s frames, the governor steps down to low; fed the same

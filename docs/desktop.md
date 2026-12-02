@@ -61,10 +61,12 @@ each row's source note says so. No row carries a logo or a vendor asset.
 | --- | --- |
 | Front | One sheet of cover glass over the screen and the black border round it, flat on a phone and curving down to the band on a watch |
 | Band | Anodized aluminum, polished metal or brushed titanium, per row, with its edges rounded over |
-| Back | Glossy glass, matte glass, aluminum or ceramic, per row, in a color close to one the maker sells |
+| Back | Glossy glass, matte glass, aluminum or ceramic, per row, in a color close to one the maker sells. A row's colors are a table (`body::colorways`, #1469, #1470): its finish is the first, and a front end offers the rest |
 | Keys | Pills of the band's metal standing 0.35 to 0.4 mm proud of a dark recess cut where the band's outline is; the iPhone's Camera Control lies flush |
-| Cameras | The Pixel's bar under one cover glass, the iPhone 17 Pro's plateau, the islands and pills of the others, each with its lenses, flash and sensor windows; the Dynamic Island and a Pixel's punch hole on the screen |
-| Watch | Crown on a recessed collar, side button, back crystal, lugs and a band that drapes behind the case; the Ultra's flat crystal, crown guard and Action button |
+| Cameras | The Pixel's bar under one cover glass, the iPhone 17 Pro's plateau (the iPhone Duo's too), the islands and pills of the others, each with its lenses, flash and sensor windows; an iPad's lens in a dark machined ring, the Pro's LiDAR scanner and Smart Connector; the Dynamic Island and a Pixel's punch hole on the screen |
+| Watch | Crown on a recessed collar, side button, lugs and a band that drapes behind the case; the Ultra's flat crystal, crown guard and Action button. The back is the case's metal round a dark sensor crystal: the photodiodes and LEDs in a polished ring, an Apple Watch's two band-release buttons, a Wear OS watch's polished collar and four charging pins; the speaker's slots in the left side and the microphone's hole between crown and button (#1470) |
+| TV | A 55 inch set with a gunmetal frame and a molded housing on its back; beside it the Apple TV 4K (glossy top, status light, ports) and the Siri Remote (aluminum, black clickpad, its keys) for tvOS, the Google TV Streamer and its voice remote (Porcelain) for Android TV (#1470). Scenes `apple-tv-remote` and `tv-remote` are close on them |
+| XR | The Android XR headset after the Galaxy XR: a glossy black visor carrying the passthrough and tracking cameras and the depth sensor, a forehead rest, keys on the top edge and a halo band with its fit dial; the AI glasses' raised rims, hinges, camera and privacy light (#1470) |
 
 Shading is metallic/roughness against an analytic studio fixed to the camera: a key box up and to
 the left, a strip behind and to the right that rims the far edges, a panel overhead, a slanted
@@ -475,9 +477,9 @@ CLI (`simee finish <device> deep-blue`, `--body <device type>` lists the colors)
 panel set the same thing and it survives a relaunch. It changes how the device is drawn, never its
 frames. **Environment** picks off or one of the environments (a chip each) and steps its time of day, sun angle
 (`heading`), cloud cover and render quality: the API's `environment`, saved per device. Both are per
-device, so every window showing a device agrees; per-pane state with split view (#1457) comes with
-that work. Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and
-`look-environment`.
+device, so every window showing a device agrees, and every split pane (#1460): each 3D pane is lit by
+its own device's environment ([desktop-split-view.md](design/desktop-split-view.md#3d-panes-1460)).
+Scenes: `finish-black`, `finish-white`, `finish-lavender`, `finish-custom` and `look-environment`.
 
 **Direct sunlight** (#1379) is the `sunlight` environment: the device held steady at the reading angle
 under a clear afternoon sun, with `time_of_day` sweeping the sun's elevation and azimuth, `cloud_cover`
@@ -496,6 +498,34 @@ tilt in the window isn't built; set it through the API. Scenes: `sunlight-noon` 
 two more uniform values, so it adds no per-frame allocation, upload or recompile; a held pose also
 means nothing redraws while it is still.
 
+**Night city lights** (#1380) is the `night_city` environment: a phone held in the hand on a city
+street at 22:00, the glass mirroring the street's lights. Every light it mirrors is far from the
+screen the eyes are focused on, so it is out of focus: a disc whose angle is the pupil's diameter
+times the defocus in diopters (Thibos et al.; Sprague et al., "The natural statistics of blur", JOV
+2016). A dark-adapted 6 mm pupil focused at 35 cm blurs anything past a few meters to nearly one size
+(0.0166 rad across at 12 m, 0.0170 at 200 m), which is why a phone's reflections at night are rows
+of equal discs. The lights: two streetlights overhead (a 4000 K LED head at 12 m and a 2100 K sodium
+one at 20 m, about 1e5 cd/m² at the lens, defocused with their light kept); a field of distant
+lights up the facades (warm windows, white LED streetlights, pink and cyan neon signs; a median of
+300 cd/m², the ILP's PLG05 night limit for a sign in a city center, over three decades, so most are
+faint and a few blaze); and cars passing on the street below the eye, headlights in the near lane
+and taillights in the far one. The sky is the city's glow (0.02 cd/m² overhead, 0.15 at the
+horizon's light dome, 3000 K), the ground the lit road (1 cd/m², EN 13201's M3 class), and the
+lights come on through dusk (off with the sun up, fully on at the end of civil twilight). The stage is
+exposed for an eye adapted to the street, so it reads dark and warm. With no `brightness`, the
+screen is dimmed for the night (0.15, about 35 cd/m² at white). The HUD's third line and the API's
+`surround_ratio` are the screen's white against the street it is read in, rated by IES RP-1's
+luminance ratios: `balanced` within 3:1, `comfortable` within 10:1, `glaring` past it. That is where
+dark mode, Night Shift and Extra Dim matter: set them on the device and lower `brightness` to match.
+Quality low draws the field's discs flat; medium adds the streetlights, the cars and a few blinking
+signs; high adds each disc's brighter rim (the eye's spherical aberration) and its colored fringe
+(the eye's chromatic aberration: red's disc smaller, blue's larger). Each disc is one cell's lookup
+(a light's center keeps inside its cell), so the cost doesn't grow with the number of lights. The
+lights are fixed data in `sim_core::environment::city` and the shader is `scene/environment_city.wgsl`.
+The street behind the device isn't drawn: the stage stays one color, as for the other environments,
+and the bokeh is in the glass. Scenes: `night-city` (the reading angle at 3/4), `night-city-street`
+(held upright, face on: the street and its cars), `night-city-low` and `night-city-dim` (the screen at
+its floor).
 **Forest hike** (#1381) is the `forest` environment: a trail at 13:00 under a broadleaf canopy
 (`sim_core::environment::FOREST_CANOPY`), read while walking. The leaves hide 88% of the sky (a
 closed canopy's sky view, as hemispherical photographs measure it, is 5-20%), so the glass mirrors
@@ -555,10 +585,11 @@ doubles the calm the next climb waits for (300 frames, up to 2400), so a scene t
 level retries it ever more rarely instead of every ~900 frames, and a climb that holds for 1200
 frames forgets the penalty. The governor starts again at `high`
 when the environment, its on/off state or the device changes. A pinned `render_quality` is never
-moved, and its frames don't feed the governor. A frame counts when the window asked for it at once
-after the last one (the sway or a camera move: `sim_core::environment::Cadence`), however long the
-gap, so a software renderer a second a frame steps down; a gap of 250 ms or more that nothing asked
-for is a still scene waking and doesn't count (#1520). A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
+moved, and a frame whose lit scenes all pin theirs doesn't feed the governor. A frame counts when
+the main window asked for it at once after the last one (a sway, a lit split pane's sway, a camera
+move or a hinge's motion: `sim_core::environment::Cadence`), however long the gap, so a software
+renderer a second a frame steps down; a gap of 250 ms or more that nothing asked for is a still
+scene waking and doesn't count, and a frame with nothing lit starts the next run over (#1520). A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
 are shown, while an environment is on in the 3D view, shows the frame time (average, p95, fps),
 the quality, the CPU time to encode the scene and, where metered, the scene pass's GPU time. The frame time is the gap between the scene's
 draws, so it reads only while something animates (the hand's sway does); a still scene draws

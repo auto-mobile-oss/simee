@@ -478,7 +478,8 @@ impl Debug {
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
             PaneId::Recordings => self.list_recordings(),
-            PaneId::Database | PaneId::Memory | PaneId::Tooling => {}
+            // The Performance pane reads on its own worker ([`crate::perf_pane`]).
+            PaneId::Database | PaneId::Memory | PaneId::Tooling | PaneId::Performance => {}
         }
     }
 

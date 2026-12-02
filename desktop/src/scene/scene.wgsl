@@ -26,7 +26,7 @@ struct Frame {
     // The body's footprint on the floor: center x, center z, half width, half depth (world, mm).
     foot: vec4f,
     // The environment (#1378), as environment.wgsl lays it out; env[0].x is 0 with none.
-    env: array<vec4f, 15>,
+    env: array<vec4f, 22>,
 }
 
 struct Draw {

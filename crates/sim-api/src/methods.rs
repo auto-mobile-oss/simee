@@ -512,6 +512,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `screen`'s units, which differ on a folded Android foldable)",
     ),
     (
+        "thumbnail",
+        "device, refresh?(false), max_size?(240), path?; iOS: set?",
+        "The device's last frame at low resolution, kept on disk so a device that is shut down still shows what it last looked like \
+         (the desktop's grid): a PNG at most max_size (16-1024) pixels on its long side, base64 in `png` or written to path, with \
+         captured_ms (unix ms), age_ms and label (\"12 s ago\", or \"no frame yet\" with no png when none was kept). refresh captures \
+         it first when the device is running (Android under simee: one frame off its display socket at that size; iOS: its \
+         display's surface, leaving a parked device parked) and never boots one: on a device that is off it answers with the \
+         kept frame and refresh_error. shutdown keeps the last frame first. Kept in simee/thumbnail.png in the AVD's directory \
+         (Android) or thumbnails/UDID.png in simee's state directory (iOS)",
+    ),
+    (
         "wait_idle",
         "device, quiet_ms?(300), timeout_ms?(10000), screenshot?(false), path?, display?(main|outer|inner|carplay), set?",
         "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
@@ -1175,7 +1186,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "environment",
-        "device?, name?(daylight|sunlight|forest|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
+        "device?, name?(daylight|sunlight|forest|night_city|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
          coating?(glossy|anti_reflective|matte), brightness?(0-1), heading?(-180-180), cloud_cover?(0-1), tilt?(-90-90), roll?(-180-180), polarized?, \
          render_quality?(low|medium|high|auto)",
         "The environment the desktop's 3D view lights the device with, saved per device (#1378): glare, reflections and motion over \
@@ -1186,7 +1197,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (`auto` follows the frame time). `sunlight` (#1379) is direct sun on the glass: `cloud_cover` (0 clear to 1 overcast) thins the sun, `tilt` leans the \
          device back (degrees; the glint lands when tilt is about half the sun's elevation), `roll` turns it about its axis and `polarized` puts polarized sunglasses \
          between the user and the glass. `forest` (#1381) is a hike under a leaf canopy: green light, the sun only through gaps in the leaves as \
-         sunflecks drifting over the screen, and a walking hand's sway. Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
+         sunflecks drifting over the screen, and a walking hand's sway. `night_city` (#1380) is a street at night: streetlights, lit windows, neon signs and \
+         passing cars mirrored in the glass as out-of-focus discs (the eye focused on the screen blurs every distant light to one size), the screen dimmed for \
+         the dark unless `brightness` says otherwise, and `surround_ratio`: the screen's white to the street's luminance (IES RP-1 sets 3:1 near, 10:1 remote). \
+         Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
          `screen_nits`, `contrast_ratio`: the screen's white to black under the glare; under a canopy `shade_contrast_ratio` and \
          `sunfleck_contrast_ratio`) and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
          and recordings stay the device's own, and taps and overlays work through the glass",
@@ -1466,6 +1480,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "memory_warning",
     "screen",
     "screenshot",
+    // Each device's last frame, small and kept on disk (#1351).
+    "thumbnail",
     // The frame monitor (#665): Android from emu's console, iOS from the frame callback.
     "frames",
     "frame_stats",
@@ -2794,11 +2810,16 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
     let deleted = (method == "delete").then(|| resolve(s, p).ok().map(|(_, id)| id)).flatten();
+    // An erased or deleted device's kept frame goes too: it showed what was wiped (#1351).
+    let thumbnail = if matches!(method, "delete" | "erase") { crate::thumbnail::file_of(s, p) } else { None };
     let outcome =
         if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p)) } else { dispatch_method(s, method, p) };
     // Its saved 3D look (case color, environment) goes with it, so a new device of the same id starts plain.
     if let (Some(id), true) = (deleted, outcome.is_ok()) {
         crate::finish::forget(&id);
+    }
+    if outcome.is_ok() {
+        crate::thumbnail::forget(thumbnail);
     }
     if let Some(started) = started {
         crate::record::events::end(s, method, p, started, outcome.is_ok());
@@ -2815,6 +2836,10 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     if method == "boot" {
         crate::camera::before_boot(s, p)?;
     }
+    // The last frame kept before the device goes, so the grid shows it while it's off (#1351).
+    if method == "shutdown" {
+        crate::thumbnail::keep_last(s, p);
+    }
     match method {
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.
@@ -2828,6 +2853,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::record::is_method(m) => crate::record::call(s, m, p),
         m if crate::tooling::is_method(m) => crate::tooling::call(s, m, p),
         m if crate::storage::is_method(m) => crate::storage::call(s, m, p),
+        // Resolves `device` itself: the kept file, and a capture only of a running device.
+        m if crate::thumbnail::is_method(m) => crate::thumbnail::call(s, p),
         m if crate::farm::is_method(m) => crate::farm::call(s, m, p),
         m if crate::scene::is_method(m) => {
             let device = scene_device(s, p)?;

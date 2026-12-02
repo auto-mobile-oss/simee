@@ -73,6 +73,7 @@ mod shrink;
 pub mod shutdown;
 mod storage;
 mod stream;
+mod thumbnail;
 mod tooling;
 mod transcode;
 mod transport;
