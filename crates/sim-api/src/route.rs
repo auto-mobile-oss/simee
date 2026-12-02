@@ -165,9 +165,8 @@ impl Player {
 
     /// The player thread: the first update (its outcome to `first`), then one each interval, at
     /// the route's end, and once on a pause (standing still), until the route ends or stops.
-    fn run(self: Arc<Self>, make: MakeSink, first: std::sync::mpsc::SyncSender<Result<(), String>>) {
+    fn run(self: Arc<Self>, make: MakeSink, fix: Fix, first: std::sync::mpsc::SyncSender<Result<(), String>>) {
         let mut sink = make();
-        let fix = self.lock().playback.position(now_s()).fix;
         let sent = sink.send(&fix);
         let ok = sent.is_ok();
         let _ = first.send(sent);
@@ -373,12 +372,16 @@ pub(crate) fn start_with(platform: Platform, device: &str, o: Start, make: MakeS
     if let Some(old) = players().remove(&k) {
         old.stop();
     }
+    let started = now_s();
+    let playback = Playback::start(o.plan, o.looped, started)?;
+    // The first update is the route's start, wherever the clock is when the thread sends it.
+    let first = playback.position(started).fix;
     let player = Arc::new(Player {
         platform,
         device: device.to_owned(),
         interval: o.interval,
         inner: Mutex::new(Inner {
-            playback: Playback::start(o.plan, o.looped, now_s())?,
+            playback,
             stopped: false,
             error: None,
             updates: 0,
@@ -390,7 +393,7 @@ pub(crate) fn start_with(platform: Platform, device: &str, o: Start, make: MakeS
     let worker = player.clone();
     std::thread::Builder::new()
         .name("simee-route".into())
-        .spawn(move || worker.run(make, tx))
+        .spawn(move || worker.run(make, first, tx))
         .map_err(|e| format!("couldn't start the route's thread: {e}"))?;
     match rx.recv_timeout(FIRST_UPDATE) {
         Ok(Ok(())) => {}
@@ -590,7 +593,8 @@ mod tests {
         assert!(sent.windows(2).all(|w| w[0].distance_m <= w[1].distance_m), "{sent:?}");
         let done = state("route-end");
         assert_eq!((done["progress"].clone(), done["updates"].clone()), (json!(1.0), json!(sent.len())));
-        let err = control(&players()[&key(Platform::Android, "route-end")].clone(), "pause").expect_err("finished");
+        let player = players()[&key(Platform::Android, "route-end")].clone();
+        let err = control(&player, "pause").expect_err("finished");
         assert!(err.contains("it finished"), "{err}");
     }
 
@@ -643,7 +647,8 @@ mod tests {
         start_with(Platform::Android, "route-replace", o, b.make()).expect("second");
         until("the first to stop", || first.lock().done);
         assert_eq!(b.sent().len(), 1);
-        control(&players()[&key(Platform::Android, "route-replace")].clone(), "stop").expect("stop");
+        let second = players()[&key(Platform::Android, "route-replace")].clone();
+        control(&second, "stop").expect("stop");
     }
 
     #[test]
