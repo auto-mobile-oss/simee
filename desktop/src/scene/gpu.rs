@@ -625,7 +625,7 @@ impl Scene {
         let side = &mut self.panes;
         side.iter_mut().for_each(|(_, g)| g.ready = false);
         // Its frame time is measured while an environment lights the glass.
-        let began = env.is_some().then(super::environment::frame_begin);
+        let began = env.as_ref().map(|e| (super::environment::frame_begin(), e.pinned));
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
             let (gpu, job) = match (site.mark == MARK, &job) {
                 (true, Some(job)) => (&mut *gpu, job),
@@ -642,8 +642,8 @@ impl Scene {
             }
         });
         self.drew = gpu.ready || side.iter().any(|(_, g)| g.ready);
-        if let Some(began) = began {
-            super::environment::frame_end(began);
+        if let Some((began, pinned)) = began {
+            super::environment::frame_end(began, pinned);
         }
     }
 }

@@ -22,6 +22,7 @@
 //! toward +x, so noon is 0° and 6:00 is +90°.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -1015,6 +1016,39 @@ impl Governor {
     }
 }
 
+/// Frames further apart than this, when no frame was asked for in between, are a still scene
+/// waking (an input, a timer), not a frame time.
+pub const IDLE_GAP: Duration = Duration::from_millis(250);
+
+/// Which gaps between a scene's frames are frame times (#1520). A still scene draws only when
+/// something wakes it, and the gap before that frame is idle time; but a scene asked to draw
+/// continuously (a swaying pose) on a renderer slower than 4 frames a second has gaps as long, and
+/// those are the slowest frames there are, the strongest reason to step down. So the gap alone
+/// doesn't decide: a gap counts when the frame was asked for at once after the last one
+/// ([`Cadence::ask`]), or when it is shorter than [`IDLE_GAP`] (frames running for another
+/// reason). A stray long gap in a continuous run (the window hidden a while) is one sample, which
+/// the governor's p95 over [`WINDOW`] frames rides out.
+#[derive(Clone, Debug, Default)]
+pub struct Cadence {
+    last: Option<Instant>,
+    asked: bool,
+}
+
+impl Cadence {
+    /// The next frame was asked for at once: the scene draws continuously, so the gap to that
+    /// frame is its frame time however long it is.
+    pub fn ask(&mut self) {
+        self.asked = true;
+    }
+
+    /// A frame begins at `now`: the gap since the last one in milliseconds when it is a frame time.
+    pub fn begin(&mut self, now: Instant) -> Option<f32> {
+        let asked = std::mem::take(&mut self.asked);
+        let gap = now.saturating_duration_since(self.last.replace(now)?);
+        (asked || gap < IDLE_GAP).then_some(gap.as_secs_f32() * 1000.0)
+    }
+}
+
 /// The `q` quantile (0..1) of the values, nearest rank.
 pub fn percentile(values: impl Iterator<Item = f32>, q: f32) -> f32 {
     // A window is at most WINDOW values: sorted on the stack, so metering allocates nothing.
@@ -1264,6 +1298,53 @@ mod tests {
         // One slow frame in a hundred is inside the p95.
         let mut g = Governor::new(Quality::Medium, BUDGET_MS);
         assert!((0..1000).all(|i| g.push(if i % 100 == 0 { 40.0 } else { 14.0 }).is_none()));
+    }
+
+    /// #1520: a continuous run's gaps count however long they are; a still scene's long gap doesn't.
+    #[test]
+    fn the_cadence_counts_slow_continuous_frames_and_not_a_still_scene_waking() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut c = Cadence::default();
+        assert_eq!(c.begin(at(0)), None, "the first frame has no gap");
+        assert_eq!(c.begin(at(16)), Some(16.0), "a short gap is a frame time asked or not");
+        // A software renderer, a second a frame, each frame asked for at once.
+        c.ask();
+        assert_eq!(c.begin(at(1016)), Some(1000.0));
+        c.ask();
+        assert_eq!(c.begin(at(2016)), Some(1000.0));
+        // The scene goes still: nothing asks, and an input wakes it 5 s later.
+        assert_eq!(c.begin(at(7016)), None, "a still scene waking is not a frame time");
+        // A request is spent by the frame it asked for.
+        c.ask();
+        assert_eq!(c.begin(at(7032)), Some(16.0));
+        assert_eq!(c.begin(at(9032)), None, "the next frame wasn't asked for");
+        // An ask before any frame doesn't invent a gap.
+        let mut fresh = Cadence::default();
+        fresh.ask();
+        assert_eq!(fresh.begin(at(500)), None);
+        assert_eq!(fresh.begin(at(900)), None, "the first frame spent the ask");
+    }
+
+    /// #1520: fed a continuous run's 1 s frames, the governor steps down to low; fed the same
+    /// frames as a still scene waking, it is never fed and stays at high.
+    #[test]
+    fn slow_continuous_frames_step_the_governor_down() {
+        let t0 = Instant::now();
+        let run = |asked: bool| {
+            let (mut c, mut g) = (Cadence::default(), Governor::new(Quality::High, BUDGET_MS));
+            for i in 0..200u64 {
+                if asked {
+                    c.ask();
+                }
+                if let Some(ms) = c.begin(t0 + Duration::from_secs(i)) {
+                    g.push(ms);
+                }
+            }
+            g.quality()
+        };
+        assert_eq!(run(true), Quality::Low);
+        assert_eq!(run(false), Quality::High);
     }
 
     /// #1479: a scene that costs 25 ms at medium and 8 ms at low looks idle at low every time. The
