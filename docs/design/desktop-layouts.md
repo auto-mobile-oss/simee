@@ -78,6 +78,28 @@ beside the stage holds only the open tab's devices.
   many runtimes needs an overflow menu.
 - A device is in two tabs when booted (Booted and its runtime).
 
+### (c) as shipped (#1352)
+
+Tabs became a supported layout beside the rail (`desktop/src/tabs.rs`; the grouping, order,
+filter and overflow are `sim_core::device_groups`). What changed from the prototype above:
+
+- The user's own groups come first, saved in the settings; a device is dragged onto a group's tab
+  to join it. Runtime tabs hold the devices in no group.
+- Booted is a filter at the strip's end, not a tab: a booted device is listed once, in its group.
+- Tabs that don't fit go into a More menu, the open tab always kept in the strip (the priority+
+  pattern: the Chrome modern-web-guidance tabs guide and Salesforce's Lightning tabs keep the
+  selected tab out of the overflow and hide the tabs before it instead).
+- Tooling is a page from the list's bottom group, as #1348 places it, not an inspector tab.
+- The View menu's Tabs Layout (⌘⌥T) and a switch in the window choose the layout; the settings
+  keep it, and `SIMEE_LAYOUT` overrides it for a run.
+
+| 30 devices, two groups | 100 devices, the open group kept past More | More open | Light |
+|---|---|---|---|
+| ![](desktop-layouts/tabs-groups-30.png) | ![](desktop-layouts/tabs-groups-overflow.png) | ![](desktop-layouts/tabs-groups-more.png) | ![](desktop-layouts/tabs-groups-light.png) |
+
+Scenes: `tabs-5`, `tabs-30`, `tabs-100`, `tabs-overflow`, `tabs-more`, `tabs-booted`, `tabs-menu`,
+`tabs-light`, `tabs-tooling` (`cd desktop && cargo test tabs` renders them and drives the strip).
+
 ## Comparison
 
 | | Today | (a) Rail | (b) Grid | (c) Tabs |
@@ -98,7 +120,8 @@ devices' state together, which is what #701's resource mode and #277 want, and i
 device into the three-pane window.
 
 Decision (owner, #281): (a) is the default window. Build toward (c), and keep (b) as a fleet
-overview. The stage toolbar gap noted under (a) remains.
+overview. The stage toolbar gap noted under (a) remains. Updated (owner, 2026-12-01): (a) and (c)
+are the supported layouts; (c) shipped in #1352 (above).
 
 # Where each pane and tool lives, by scope (#1348)
 
@@ -146,7 +169,7 @@ Sources: `desktop/src/sidebar.rs` (`PANES`), `registry.rs` (`SECTIONS`), `tools.
 | Certificates | device | both | The device's trust store; simee's inspection CA is host-wide (mixed). |
 | Memory | device | both | Android is a placeholder (#415). |
 | Camera | device | both | The device's links. The source catalog (host webcams, patterns, files) is host-wide (mixed). |
-| **Tooling** | **host** | **Android now, Xcode runtimes and Apple setup later (#864, #1357)** | SDK images, emulator, platform-tools, updates, cleanup. The one pane that is not about the selected device; host-wide, not one platform's. |
+| **Tooling** | **host** | **Android and iOS: one section each (#1371); Apple setup later (#1357)** | Android: SDK images, emulator, platform-tools, updates, cleanup. Apple: Xcodes, simulator runtimes, SDK mismatches, simulator cleanup. The one pane that is not about the selected device; host-wide, not one platform's. |
 
 ### Tools pane sections (`registry::SECTIONS`)
 
@@ -254,14 +277,15 @@ Take option 2 for Tooling now, #1349, and keep the rest of the design as a direc
 
 Prototype gaps: the palette still lists Tooling and `⌘⌥` still numbers it, but under `placed` both
 open its page (#1412), as does a saved Tooling pane; the page replaces the stage instead of sharing
-it; its title says "this host" (Tooling is host-wide, `Scope::Host`) and it will need platform
-sections once Xcode runtimes arrive. The scenes are dark only.
+it; its title names the platform sections it holds ("Tooling · Android SDK and Xcode", #1371).
+The scenes are dark only.
 
 ## Implementation issues
 
 - #1349: move Tooling to the left pane's bottom group (this design's option 2).
 - #1350: filter the inspector, the Tools sections and the toolbar by platform and form factor.
 - #1370: a Settings window for host- and fleet-wide configuration.
-- #1371: an Xcode runtimes section on the Tooling page, after #864.
+- #1371: an Xcode runtimes section on the Tooling page, after #864 (done: the pane's "Xcode and
+  simulator runtimes" section over `tooling_inventory` and `tooling_cleanup` with `platform: ios`).
 - #1372: split the mixed panes (Camera catalog, inspection CA) and add host pages for them and for
   Recordings across devices.

@@ -237,10 +237,10 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn closed_volume(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
     let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
     let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
-    // A closed surface's volume is the same about any point: summed about its first vertex in
-    // f64, a small part far from the origin (a TV's status light, 400 mm out) keeps its precision.
-    let origin = parts.iter().find_map(|p| m.part_indices(p).first()).map_or([0.0; 3], |&i| m.positions[i as usize].map(f64::from));
     let mut volume = 0.0f64;
+    // Measured from a point of the parts' own, in f64: a small part far from the origin (a stitch
+    // on a wide dash) has a volume far below f32's rounding of the big terms about the origin.
+    let o = parts.first().and_then(|p| m.part_indices(p).first()).map_or([0.0; 3], |&i| m.positions[i as usize]);
     for part in parts {
         for t in m.part_indices(part).chunks(3) {
             let p = [0, 1, 2].map(|i| m.positions[t[i] as usize]);
@@ -255,9 +255,11 @@ fn closed_volume(m: &Mesh, parts: &[Part]) -> Result<f32, String> {
             for (a, b) in [(id[0], id[1]), (id[1], id[2]), (id[2], id[0])] {
                 *edges.entry((a, b)).or_default() += 1;
             }
-            let [a, b, c] = p.map(|q| [0, 1, 2].map(|k| f64::from(q[k]) - origin[k]));
-            let bc = [b[1] * c[2] - b[2] * c[1], b[2] * c[0] - b[0] * c[2], b[0] * c[1] - b[1] * c[0]];
-            volume += (a[0] * bc[0] + a[1] * bc[1] + a[2] * bc[2]) / 6.0;
+            let q = p.map(|v| [0, 1, 2].map(|k| f64::from(v[k]) - f64::from(o[k])));
+            volume += (q[0][0] * (q[1][1] * q[2][2] - q[1][2] * q[2][1])
+                + q[0][1] * (q[1][2] * q[2][0] - q[1][0] * q[2][2])
+                + q[0][2] * (q[1][0] * q[2][1] - q[1][1] * q[2][0]))
+                / 6.0;
         }
     }
     for (&(a, b), &n) in &edges {
@@ -697,7 +699,7 @@ pub(super) fn fingerprint(b: &Body) -> u64 {
             h = (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3);
         }
     };
-    eat(format!("{b:?}").replace(", rings: []", "").replace(", extras: []", "").as_bytes());
+    eat(format!("{b:?}").replace(", rings: []", "").replace(", sculpts: []", "").replace(", extras: []", "").as_bytes());
     let m = mesh(b);
     for v in m.positions.iter().chain(&m.normals) {
         v.iter().for_each(|c| eat(&c.to_bits().to_le_bytes()));
@@ -1385,4 +1387,24 @@ fn the_duos_have_their_cameras_where_the_devices_do() {
     );
     let [_, _, _, top] = duo.screens[0].rect();
     assert!(camera.center[1] - camera.size[1] / 2.0 > top, "above the screen");
+}
+
+/// Each sculpt of every cabin closes up and faces out on its own, at both levels of detail, and
+/// carries an occlusion term in range on every vertex (#1450).
+#[test]
+fn every_sculpt_is_closed_and_faces_out() {
+    for b in all().iter().filter(|b| !b.sculpts.is_empty()) {
+        for (i, s) in b.sculpts.iter().enumerate() {
+            for detail in [Detail::High, Detail::Low] {
+                if detail == Detail::Low && s.minor {
+                    continue;
+                }
+                let m = mesh::sculpt_mesh(s, detail);
+                assert_eq!(m.ao.len(), m.positions.len());
+                assert!(m.ao.iter().all(|a| (0.0..=1.0).contains(a)), "{} sculpt {i}", b.id);
+                let v = closed_volume(&m, &m.parts).unwrap_or_else(|e| panic!("{} sculpt {i} {:?} {:?}: {e}", b.id, s.role, detail));
+                assert!(v > 0.0, "{} sculpt {i} {:?} faces in", b.id, s.role);
+            }
+        }
+    }
 }

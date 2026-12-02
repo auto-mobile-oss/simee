@@ -155,3 +155,36 @@ fn each_environment_scene_draws_what_it_is_about() {
     let (_, c, moving_stage) = m("environment-moving");
     assert!(c > 0.9 && (moving_stage - glare_stage).abs() < 0.05, "moving: clean {c}, stage {moving_stage}");
 }
+
+/// #1381: the forest's scenes. At the pattern's time 0 a sunfleck lies across the phone's lower
+/// screen and its top is in the leaves' shade (the pattern hashes integers, so every GPU draws it
+/// the same).
+const FOREST_SCENES: [&str; 4] = ["forest", "forest-low", "forest-overcast", "forest-walking"];
+/// The lower screen, in the fleck, and the upper, in shade.
+const FLECK: [f32; 4] = [0.36, 0.58, 0.48, 0.78];
+const SHADE: [f32; 4] = [0.36, 0.2, 0.48, 0.4];
+/// The stage left of the phone: its backdrop alone.
+const BACKDROP: [f32; 4] = [0.2, 0.08, 0.29, 0.6];
+
+#[test]
+fn the_forest_scenes_draw_green_light_and_a_sunfleck_on_the_screen() {
+    let Some(shots) = FOREST_SCENES.iter().map(|s| snap(s).map(|p| (*s, p))).collect::<Option<Vec<_>>>() else { return };
+    let get = |name: &str| &shots.iter().find(|(s, _)| *s == name).expect("scene").1;
+    // Under leaves the stage is green, not the open sky's blue.
+    for (name, p) in &shots {
+        let m = p.mean(BACKDROP);
+        assert!(m.rgb[1] > m.rgb[0] + 0.01 && m.rgb[1] > m.rgb[2] + 0.01, "{name}: stage {m:?} should tint green");
+    }
+    // The fleck is what full cloud takes away: against the overcast scene the fleck's region gains
+    // far more than the shade's (whose difference is only the leaves' brighter light in the sun).
+    let gain = |name: &str, region| get(name).mean(region).luma - get("forest-overcast").mean(region).luma;
+    for name in ["forest", "forest-low"] {
+        let (fleck, shade) = (gain(name, FLECK), gain(name, SHADE));
+        assert!(fleck > shade + 0.1, "{name}: the fleck's gain {fleck} against the shade's {shade}");
+        assert!(get(name).mean(FLECK).luma > 0.85, "{name}: a fleck washes the screen out");
+    }
+    // Low draws one layer of leaves with hard edges; high three, with a penumbra: they differ.
+    let d = get("forest-low").distance(get("forest"));
+    eprintln!("forest low vs high distance {d}");
+    assert!(d > 0.0005, "low and high draw the same canopy (distance {d})");
+}

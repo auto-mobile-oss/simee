@@ -504,6 +504,23 @@ fn a_play_phone_without_the_companion_is_set_up_in_one_debug_boot_and_paired_acc
 }
 
 #[test]
+fn a_play_phones_debug_boot_rebuilds_the_bridges_of_its_other_watches() {
+    let mut h = avds();
+    // The first watch pairs through its companion; the second has none on the phone.
+    h.play_facts.insert("pixel".into(), play_phone(true, Ok(())));
+    pair(&mut h, "pixel", "wear").expect("first watch");
+    assert_eq!(forwards_of(&h, "pixel"), [49152]);
+    h.play_facts.insert("pixel".into(), play_phone(false, Ok(())));
+    let out = pair(&mut h, "pixel", "wear2").expect("second watch");
+    assert!(out["note"].as_str().is_some_and(|n| n.contains("one debug boot")), "{out}");
+    assert_eq!(out["rebuilt"], json!(["rebuilt the bridge of pixel and wear on host port 49152"]), "{out}");
+    let mut ports = forwards_of(&h, "pixel");
+    ports.sort_unstable();
+    assert_eq!(ports, [49152, 49153], "both watches' bridges are up after the reboot");
+    assert!(listed(&mut h).iter().all(|l| l["state"] == "active"), "{:?}", listed(&mut h));
+}
+
+#[test]
 fn a_play_phone_with_the_companion_pairs_through_it_as_before() {
     let mut h = avds();
     h.play_facts.insert("pixel".into(), play_phone(true, Ok(())));

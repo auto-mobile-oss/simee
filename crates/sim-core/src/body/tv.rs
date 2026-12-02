@@ -146,6 +146,7 @@ fn television(id: &str, name: &str, platform: Platform, source: Source, px: (u32
         fold: None,
         extras,
         rings: Vec::new(),
+        sculpts: Vec::new(),
         // A dark gunmetal aluminum frame round the panel's glass, a black plastic back.
         finish: Finish::new(Surface::Aluminum, [0.045, 0.046, 0.05], Surface::Plastic, [0.016, 0.016, 0.018]),
     }

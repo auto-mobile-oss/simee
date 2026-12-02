@@ -221,6 +221,7 @@ fn watch(p: &Watch) -> Body {
         fold: None,
         extras: Vec::new(),
         rings: Vec::new(),
+        sculpts: Vec::new(),
         finish: p.colors[0].finish,
     };
     body.extras = straps(&body, p.band);
@@ -381,6 +382,7 @@ fn wear_case(platform: Platform, id: &str, name: String, screen: Screen, source:
         fold: None,
         extras: wear_back(t, 0.62 * w.min(h)),
         rings: Vec::new(),
+        sculpts: Vec::new(),
         finish: WEAR_CASE,
     };
     let slots = speaker_slots(&body);
@@ -702,6 +704,7 @@ mod tests {
     fn fingerprint(b: &Body) -> u64 {
         format!("{b:?}")
             .replace(", rings: []", "")
+            .replace(", sculpts: []", "")
             .bytes()
             .fold(0xcbf2_9ce4_8422_2325, |h: u64, x| (h ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3))
     }

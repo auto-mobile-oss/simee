@@ -125,6 +125,10 @@ pub fn effect(method: &str) -> Option<Effect> {
         // state, nothing of the host's); a run installs Homebrew, formulae, an Xcode and
         // runtimes and accepts Apple's license, under the plan's token.
         "tooling_setup_plan" => Read,
+        // Disk use (#1495): the listing reads; marks set; a reclaim's plan reads and its run deletes (`call_effect`).
+        "storage" => Read,
+        "storage_mark" => Set,
+        "reclaim" => Destroy,
         "tooling_setup" => Danger,
         "perf_baseline" => Destroy,
         "help" | "identity" | "host" | "devices_usage" | "form_factors" | "devices" | "runtimes" | "device_types" | "screen"
@@ -212,6 +216,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // A cleanup is a dry run unless it says otherwise: it plans and reads.
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
+        return Some(Effect::Read);
+    }
+    if method == "reclaim" && !crate::storage::executes(params) {
         return Some(Effect::Read);
     }
     effect(method)
@@ -311,7 +318,7 @@ pub fn group(method: &str) -> Option<Group> {
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set"
         | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply"
-        | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" => Host,
+        | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).

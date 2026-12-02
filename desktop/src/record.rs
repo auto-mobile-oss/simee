@@ -304,14 +304,17 @@ impl Rec {
                 // take alone (switching devices already cleared them).
                 Done::Started(_) if !ours => {}
                 Done::Started(r) => {
-                    self.starting = false;
+                    if ours {
+                        self.starting = false;
+                    }
                     match r {
                         Ok(v) => {
                             let id = v["id"].as_str().unwrap_or_default().to_owned();
                             self.status.take = Some(Take { id, t_ns: 0 });
                             self.polled_at = None;
                         }
-                        Err(e) => self.note = Some(format!("Can't record: {}", reason(&e))),
+                        Err(e) if ours => self.note = Some(format!("Can't record: {}", reason(&e))),
+                        Err(_) => {}
                     }
                 }
                 Done::Stopped(r) => {
@@ -598,6 +601,8 @@ pub fn poll_main(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         set_keep(s, &udid, on);
     }
     let want: BTreeSet<String> = s.prefs.current.keep_ring.iter().filter(|(_, on)| **on).map(|(u, _)| u.clone()).collect();
+    // Pop-outs read it every poll, for whichever device their focused pane shows.
+    s.popouts.hub.borrow_mut().kept.clone_from(&want);
     let booted: BTreeSet<String> = if s.offline {
         BTreeSet::new()
     } else {
@@ -907,6 +912,7 @@ mod tests {
     fn a_press_starts_a_take_without_a_lease_and_the_next_stops_it() {
         let _g = serial();
         let mut rec = started();
+        rec.device = Some("A1".into());
         rec.toggle("A1");
         assert!(rec.starting, "pressing twice asks once");
         rec.toggle("A1");
@@ -921,11 +927,31 @@ mod tests {
         assert_eq!(rec.take_note().as_deref(), Some("Recording saved: take-1"));
     }
 
+    /// A take started for one device that finishes after focus moved to another (a split
+    /// pop-out): the other device's button keeps its own state, and its stop names no take.
+    #[test]
+    fn another_devices_start_leaves_this_devices_button_alone() {
+        let _g = serial();
+        let mut rec = started();
+        rec.device = Some("B2".into());
+        rec.starting = true;
+        let results = rec.worker.as_ref().unwrap().results.clone();
+        results.lock().unwrap().push(("A1".into(), Done::Started(Ok(json!({"id": "take-A"})))));
+        rec.drain();
+        assert!(rec.starting, "B2's own start is still on its way");
+        assert!(!rec.recording(), "A1's take isn't B2's");
+        results.lock().unwrap().push(("B2".into(), Done::Started(Ok(json!({"id": "take-B"})))));
+        rec.drain();
+        assert!(!rec.starting);
+        assert_eq!(rec.status().take.as_ref().map(|t| t.id.as_str()), Some("take-B"));
+    }
+
     #[test]
     fn a_start_that_fails_says_why_and_leaves_the_button_idle() {
         let _g = serial();
         *START.lock().unwrap_or_else(PoisonError::into_inner) = Some(Err("no H.264 encoder here; build with --features openh264"));
         let mut rec = started();
+        rec.device = Some("A1".into());
         rec.toggle("A1");
         until(&mut rec, "the start finished", |r| !r.starting);
         assert!(!rec.recording());
@@ -1215,6 +1241,7 @@ mod tests {
         let w = r.worker.as_ref().expect("a worker");
         w.results.lock().expect("lock").push(("A1".into(), Done::Started(Ok(json!({"id": "y"})))));
         r.drain();
+        assert!(!r.starting);
         assert_eq!(r.status.take.map(|t| t.id), Some("y".into()), "its own is");
     }
 }

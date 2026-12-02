@@ -3,8 +3,8 @@
 
 use sim_core::body::{Display, Finish, Mesh, Role, Surface};
 
-/// Bytes per vertex: position (3 f32, mm), normal (3 f32), UV (2 f32).
-pub const STRIDE: usize = 32;
+/// Bytes per vertex: position (3 f32, mm), normal (3 f32), UV (2 f32), ambient occlusion (1 f32).
+pub const STRIDE: usize = 36;
 
 /// The mesh's vertices, interleaved as [`STRIDE`] describes, little-endian f32.
 pub fn vertices(mesh: &Mesh) -> Vec<u8> {
@@ -12,7 +12,8 @@ pub fn vertices(mesh: &Mesh) -> Vec<u8> {
     for (i, p) in mesh.positions.iter().enumerate() {
         let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
         let uv = mesh.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-        for v in p.iter().chain(&n).chain(&uv) {
+        let ao = [mesh.ao.get(i).copied().unwrap_or(1.0)];
+        for v in p.iter().chain(&n).chain(&uv).chain(&ao) {
             out.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -41,8 +42,23 @@ pub enum Kind {
     Gauge,
     /// A windshield seen from inside: sky, haze and ground from its UVs, unlit.
     Sky,
-    /// Open-pore wood: a lit surface whose base color carries a grain drawn from its UVs.
-    Grain,
+    /// Brushed metal: a lit surface whose base color carries fine streaks drawn from its UVs, and
+    /// whose highlights stretch across them.
+    Brushed,
+    /// Carbon fiber: a twill weave of tows under clear coat.
+    Carbon,
+    /// Leather: a pebbled grain.
+    Leather,
+    /// Suede: a matte nap that brightens at grazing angles.
+    Suede,
+    /// Perforated leather: the grain, punched with a grid of holes.
+    Perforated,
+    /// A speaker grille: dark metal punched with a grid of holes.
+    Grille,
+    /// Ribbed leather: the grain, sewn into padded horizontal channels.
+    Ribbed,
+    /// Painted metal, worn through to bare steel in patches and scratches.
+    Paint,
     /// Knit fabric: a lit surface whose base color carries stitches drawn from its UVs (a
     /// headset's light seal and band).
     Weave,
@@ -58,8 +74,15 @@ impl Kind {
             Kind::Glow => 4.0,
             Kind::Gauge => 5.0,
             Kind::Sky => 6.0,
-            Kind::Grain => 7.0,
-            Kind::Weave => 8.0,
+            Kind::Brushed => 7.0,
+            Kind::Carbon => 8.0,
+            Kind::Leather => 9.0,
+            Kind::Suede => 10.0,
+            Kind::Perforated => 11.0,
+            Kind::Grille => 12.0,
+            Kind::Ribbed => 13.0,
+            Kind::Paint => 14.0,
+            Kind::Weave => 15.0,
         }
     }
 }
@@ -111,14 +134,35 @@ const TRIM: Material = lit([0.022, 0.023, 0.026], 0.0, 0.8, 0.03);
 /// Dark satin metal: a TV's stand, a knob.
 const STAND: Material = lit([0.20, 0.20, 0.21], 1.0, 0.38, 0.04);
 
-/// Stitched leather and soft-touch: a dash's pad, a wheel's rim, a console.
-const LEATHER: Material = lit([0.020, 0.018, 0.017], 0.0, 0.62, 0.04);
-/// Open-pore wood, its grain drawn by the shader over this brown.
-const WOOD: Material = Material { kind: Kind::Grain, ..lit([0.085, 0.040, 0.018], 0.0, 0.5, 0.05) };
-/// Brushed aluminum trim: brighter than a knob's dark satin metal.
-const METAL: Material = lit([0.55, 0.56, 0.58], 1.0, 0.30, 0.04);
-/// Ambient light: a cool white, shown as it is.
-const LIGHT: Material = Material { kind: Kind::Glow, ..lit([0.32, 0.58, 1.0], 0.0, 1.0, 0.0) };
+/// Worn black leather with a warm cast: a dash's top, a console; its grain and wear drawn by the
+/// shader.
+const LEATHER: Material = Material { kind: Kind::Leather, ..lit([0.026, 0.022, 0.020], 0.0, 0.55, 0.035) };
+/// Perforated leather: a yoke's grips.
+const PERFORATED: Material = Material { kind: Kind::Perforated, ..LEATHER };
+/// Ribbed black-brown leather: a seat, a door card, a glovebox; padded channels between seams.
+const RIBBED: Material = Material { kind: Kind::Ribbed, ..lit([0.032, 0.024, 0.019], 0.0, 0.5, 0.04) };
+/// Suede: a dark microfiber nap, fully matte.
+const SUEDE: Material = Material { kind: Kind::Suede, ..lit([0.026, 0.026, 0.028], 0.0, 0.95, 0.02) };
+/// Carbon fiber under a glossy clear coat.
+const CARBON: Material = Material { kind: Kind::Carbon, ..lit([0.030, 0.031, 0.034], 0.0, 0.05, 0.05) };
+/// A speaker grille: dark satin metal, punched.
+const GRILLE: Material = Material { kind: Kind::Grille, ..lit([0.10, 0.10, 0.105], 1.0, 0.45, 0.04) };
+/// The instruments' second hue, signal red: a warning lamp, a lit key.
+const ACCENT: Material = Material { kind: Kind::Glow, ..lit([1.0, 0.09, 0.03], 0.0, 1.0, 0.0) };
+/// Contrast stitching: a burnt-orange thread, the floor's paint in a seam.
+const STITCH: Material = lit([0.30, 0.085, 0.02], 0.0, 0.7, 0.03);
+/// Glossy black glass trim: a fascia panel, a console's top, a cluster's edge.
+const GLOSS_BLACK: Material = lit([0.004, 0.004, 0.005], 0.0, 0.04, 0.05);
+/// Bare steel, brushed: bolts, rings, bars, pedals, clamps.
+const METAL: Material = Material { kind: Kind::Brushed, ..lit([0.56, 0.57, 0.59], 1.0, 0.24, 0.04) };
+/// Gunmetal, brushed: a frame, a hub, a pillar, a bracket, a housing.
+const TITANIUM: Material = Material { kind: Kind::Brushed, ..lit([0.11, 0.115, 0.125], 1.0, 0.34, 0.04) };
+/// Amber instrument light: readouts, lit keys, rings, shown as it is.
+const LIGHT: Material = Material { kind: Kind::Glow, ..lit([1.0, 0.52, 0.06], 0.0, 1.0, 0.0) };
+/// The one accent line: a thin yellow strip along the dash's edge.
+const NEON: Material = Material { kind: Kind::Glow, ..lit([1.0, 0.80, 0.08], 0.0, 1.0, 0.0) };
+/// Burnt-orange paint over steel, worn through by the shader: a floor, a sill, a bottle.
+const PAINT: Material = Material { kind: Kind::Paint, ..lit([0.24, 0.06, 0.014], 0.0, 0.55, 0.04) };
 /// An instrument cluster's glass over its dials.
 const GAUGE: Material = Material { kind: Kind::Gauge, ..lit([0.003, 0.004, 0.006], 0.0, 0.05, 0.04) };
 /// The environment beyond the windshield.
@@ -169,12 +213,22 @@ pub fn material(role: Role, live: Display, finish: &Finish) -> Material {
         Role::Trim => TRIM,
         Role::Stand | Role::Knob => STAND,
         Role::Leather => LEATHER,
-        Role::Wood => WOOD,
+        Role::GlossBlack => GLOSS_BLACK,
         Role::Metal => METAL,
+        Role::Titanium => TITANIUM,
         Role::Light => LIGHT,
         Role::Gauge => GAUGE,
         Role::Window => WINDOW,
         Role::Detail => DETAIL,
+        Role::Carbon => CARBON,
+        Role::Suede => SUEDE,
+        Role::Perforated => PERFORATED,
+        Role::Grille => GRILLE,
+        Role::Accent => ACCENT,
+        Role::Stitch => STITCH,
+        Role::Neon => NEON,
+        Role::Ribbed => RIBBED,
+        Role::Paint => PAINT,
         Role::Seal => SEAL,
         Role::Knit => KNIT,
         Role::AudioStrap => AUDIO_STRAP,
@@ -189,7 +243,7 @@ pub const FLOOR: Material = Material { base: [0.0; 3], metallic: 0.0, roughness:
 pub fn floor_quad(first: u32) -> (Vec<u8>, Vec<u8>) {
     let mut v = Vec::with_capacity(4 * STRIDE);
     for [x, z] in [[-1.0f32, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]] {
-        for c in [x, 0.0, z, 0.0, 1.0, 0.0, (x + 1.0) / 2.0, (z + 1.0) / 2.0] {
+        for c in [x, 0.0, z, 0.0, 1.0, 0.0, (x + 1.0) / 2.0, (z + 1.0) / 2.0, 1.0] {
             v.extend_from_slice(&c.to_le_bytes());
         }
     }
@@ -212,14 +266,15 @@ mod tests {
             positions: vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
             normals: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
             uvs: vec![[0.25, 0.75], [1.0, 0.0]],
+            ao: vec![0.5, 1.0],
             indices: vec![0, 1, 0],
             parts: vec![Part { role: Role::Shell, panel: 0, first: 0, count: 3, vertex_first: 0, vertex_count: 2 }],
         };
         let v = vertices(&mesh);
         assert_eq!(v.len(), 2 * STRIDE);
-        let second: Vec<f32> = (8..16).map(|i| f32_at(&v, i)).collect();
-        assert_eq!(second, [4.0, 5.0, 6.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
-        assert_eq!(f32_at(&v, 6), 0.25);
+        let second: Vec<f32> = (9..18).map(|i| f32_at(&v, i)).collect();
+        assert_eq!(second, [4.0, 5.0, 6.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0]);
+        assert_eq!((f32_at(&v, 6), f32_at(&v, 8)), (0.25, 0.5));
         assert_eq!(indices(&mesh), [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
     }
 
@@ -261,12 +316,22 @@ mod tests {
             Role::Flash,
             Role::Recess,
             Role::Leather,
-            Role::Wood,
+            Role::GlossBlack,
             Role::Metal,
+            Role::Titanium,
             Role::Light,
             Role::Gauge,
             Role::Window,
             Role::Detail,
+            Role::Carbon,
+            Role::Suede,
+            Role::Perforated,
+            Role::Grille,
+            Role::Accent,
+            Role::Stitch,
+            Role::Neon,
+            Role::Ribbed,
+            Role::Paint,
             Role::Seal,
             Role::Knit,
             Role::AudioStrap,
@@ -282,19 +347,65 @@ mod tests {
     fn a_cabins_parts_are_shaded_as_what_they_are() {
         let m = |role| material(role, Display::Main, &F);
         assert_eq!(
-            [Role::Light, Role::Window, Role::Gauge, Role::Wood].map(|r| m(r).kind),
-            [Kind::Glow, Kind::Sky, Kind::Gauge, Kind::Grain]
+            [Role::Light, Role::Window, Role::Gauge, Role::Metal, Role::Titanium].map(|r| m(r).kind),
+            [Kind::Glow, Kind::Sky, Kind::Gauge, Kind::Brushed, Kind::Brushed]
         );
-        // Aluminum is a metal, leather and wood are not, and leather is the more matte.
-        assert_eq!((m(Role::Metal).metallic, m(Role::Leather).metallic, m(Role::Wood).metallic), (1.0, 0.0, 0.0));
-        assert!(m(Role::Leather).roughness > 0.5 && m(Role::Leather).roughness > m(Role::Wood).roughness);
+        // Aluminum and titanium are metals, titanium the darker; leather and black glass are not,
+        // leather matte and the glass a gloss.
+        assert_eq!((m(Role::Metal).metallic, m(Role::Titanium).metallic), (1.0, 1.0));
+        assert!(m(Role::Titanium).base[0] < m(Role::Metal).base[0]);
+        assert_eq!((m(Role::Leather).metallic, m(Role::GlossBlack).metallic), (0.0, 0.0));
+        assert!(m(Role::Leather).roughness > 0.5 && m(Role::GlossBlack).roughness < 0.1);
         // Every kind the shader branches on has its code there, and the cluster's dials are drawn
         // for the aspect the body gives its glass.
         let src = include_str!("scene.wgsl");
         assert!(src.contains(&format!("const CLUSTER_ASPECT: f32 = {:?};", body::CLUSTER_ASPECT)), "the shader's aspect is the body's");
-        for kind in [Kind::Glow, Kind::Gauge, Kind::Sky, Kind::Grain, Kind::Weave] {
+        for kind in [
+            Kind::Glow,
+            Kind::Gauge,
+            Kind::Sky,
+            Kind::Brushed,
+            Kind::Carbon,
+            Kind::Leather,
+            Kind::Suede,
+            Kind::Perforated,
+            Kind::Grille,
+            Kind::Ribbed,
+            Kind::Paint,
+            Kind::Weave,
+        ] {
             assert!(src.contains(&format!("dr.base.a - {:.1}) < 0.5", kind.code())), "{kind:?} is shaded");
         }
+    }
+
+    /// The cabin's materials (#1450): leather, ribbing, carbon and suede are not metals, suede the
+    /// most matte and carbon's clear coat a gloss; the floor's paint is burnt orange and its thread
+    /// the same hue; its lights are amber instruments, red warnings and one yellow accent line.
+    #[test]
+    fn the_cabins_materials_are_what_they_are() {
+        let m = |role| material(role, Display::Main, &F);
+        assert_eq!(
+            [Role::Carbon, Role::Leather, Role::Suede, Role::Perforated, Role::Grille, Role::Ribbed, Role::Paint].map(|r| m(r).kind),
+            [Kind::Carbon, Kind::Leather, Kind::Suede, Kind::Perforated, Kind::Grille, Kind::Ribbed, Kind::Paint]
+        );
+        assert!(
+            [Role::Carbon, Role::Leather, Role::Suede, Role::Perforated, Role::Ribbed, Role::Paint].iter().all(|r| m(*r).metallic == 0.0)
+        );
+        assert!(m(Role::Suede).roughness > m(Role::Leather).roughness && m(Role::Carbon).roughness < 0.1);
+        assert!(m(Role::Metal).roughness < m(Role::Titanium).roughness, "bare steel is smoother than gunmetal");
+        for r in [Role::Light, Role::Neon, Role::Accent] {
+            assert_eq!(m(r).kind, Kind::Glow, "{r:?} shines");
+        }
+        let [r, g, b] = m(Role::Paint).base;
+        assert!(r > 3.0 * g && g > 3.0 * b, "the paint is burnt orange");
+        let [sr, sg, sb] = m(Role::Stitch).base;
+        assert!(m(Role::Stitch).kind == Kind::Lit && sr > 3.0 * sg && sg > 3.0 * sb, "the thread is the paint's hue");
+        let [r, g, b] = m(Role::Light).base;
+        assert!(r > 0.9 && g > 0.4 && g < 0.7 && b < 0.1, "the instruments are amber");
+        let [r, g, b] = m(Role::Neon).base;
+        assert!(r > 0.9 && g > 0.7 && b < 0.1, "the accent line is yellow");
+        let [r, g, b] = m(Role::Accent).base;
+        assert!(r > 0.9 && g < 0.15 && b < 0.1, "the warnings are red");
     }
 
     #[test]
@@ -346,13 +457,13 @@ mod tests {
         assert_eq!((v.len(), i.len()), (4 * STRIDE, 6 * 4));
         // Every vertex lies in y = 0 with its normal +y.
         for k in 0..4 {
-            assert_eq!((f32_at(&v, k * 8 + 1), f32_at(&v, k * 8 + 4)), (0.0, 1.0));
+            assert_eq!((f32_at(&v, k * 9 + 1), f32_at(&v, k * 9 + 4), f32_at(&v, k * 9 + 8)), (0.0, 1.0, 1.0));
         }
         assert_eq!(u32::from_le_bytes(i[..4].try_into().unwrap()), 10);
         assert_eq!(FLOOR.kind.code(), 2.0);
         assert_eq!((Kind::Lit.code(), Kind::Live.code(), Kind::Lens.code()), (0.0, 1.0, 3.0));
-        assert_eq!((Kind::Glow.code(), Kind::Gauge.code(), Kind::Sky.code(), Kind::Grain.code()), (4.0, 5.0, 6.0, 7.0));
-        assert_eq!(Kind::Weave.code(), 8.0);
+        assert_eq!((Kind::Glow.code(), Kind::Gauge.code(), Kind::Sky.code(), Kind::Brushed.code()), (4.0, 5.0, 6.0, 7.0));
+        assert_eq!(Kind::Weave.code(), 15.0);
         // A headset's fabric parts are knit; its audio straps are white and not metal.
         let m = |role| material(role, Display::Main, &F);
         assert_eq!([m(Role::Seal).kind, m(Role::Knit).kind, surface(Surface::Fabric, [0.1; 3]).kind], [Kind::Weave; 3]);

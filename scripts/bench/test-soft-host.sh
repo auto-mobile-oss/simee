@@ -3,6 +3,7 @@
 # refuses a protected or odd console port before it measures anything, and host-profile.sh's JSON
 # carries every field of the host record (scripts/bench/summarize.py host) with the same values
 # for the fields that don't change from one call to the next.
+# cloud-host.sh detects the kind of host and passes its options on (--plan: nothing runs).
 #
 #   scripts/bench/test-soft-host.sh
 set -uo pipefail
@@ -47,4 +48,28 @@ extra = all(k in p for k in ('arch', 'kvm_usable', 'gpu', 'cgroup', 'steal', 'di
 print('ok' if not missing and same and extra else f'missing={missing} same={same} extra={extra}')
 PY
 )"
+# cloud-host.sh: --plan names the host's kind and the commands it would run, and runs nothing.
+check "cloud-host.sh: a Claude cloud session is detected" "$(
+  CLAUDE_CODE_REMOTE=true GITHUB_ACTIONS='' "$here/cloud-host.sh" --plan --out "$work/cloud" | grep -q '^kind: claude-cloud$' && echo ok
+)"
+check "cloud-host.sh: a GitHub Actions runner is detected" "$(
+  CLAUDE_CODE_REMOTE='' GITHUB_ACTIONS=true "$here/cloud-host.sh" --plan --out "$work/cloud" | grep -q '^kind: github-actions$' && echo ok
+)"
+check "cloud-host.sh: --kind wins, and options after -- go to soft-host.sh" "$(
+  out=$(CLAUDE_CODE_REMOTE=true "$here/cloud-host.sh" --plan --kind hive --rounds 5 --out "$work/cloud" -- --memory 2048)
+  printf '%s\n' "$out" | grep -q '^kind: hive$' &&
+    printf '%s\n' "$out" | grep -q '^soft-host: .*soft-host.sh --build-qemu --out .*/cloud-host-hive-[0-9-]* --rounds 5 --memory 2048$' &&
+    printf '%s\n' "$out" | grep -q '^encode: .*encode-linux.sh --out .* --rounds 5$' && echo ok
+)"
+check "cloud-host.sh: --skip-encode leaves the encoder out" "$(
+  "$here/cloud-host.sh" --plan --skip-encode --out "$work/cloud" | grep -q '^encode: skipped$' && echo ok
+)"
+check "cloud-host.sh: a bad --kind or an unknown option is refused, exit 2" "$(
+  "$here/cloud-host.sh" --plan --kind 'Bad Kind' >/dev/null 2>&1
+  a=$?
+  "$here/cloud-host.sh" --memory 1 >/dev/null 2>&1
+  b=$?
+  [ "$a" = 2 ] && [ "$b" = 2 ] && echo ok
+)"
+check "cloud-host.sh --plan writes nothing" "$(if [ ! -e "$work/cloud" ]; then echo ok; fi)"
 [ "$fails" = 0 ] || exit 1

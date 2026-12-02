@@ -1,0 +1,708 @@
+//! `storage`, `reclaim` and `storage_mark` (#1495): disk used by devices, system images, runtimes,
+//! goldens, recordings and caches, in one list, and a rule-driven cleanup of it. The pure model and
+//! rules are `sim_core::storage`; this module reads the host into it and removes what a reviewed
+//! plan selected, each item the way simee already removes it:
+//!
+//! - a device (an AVD or a simulator) through `delete`, which refuses a running one;
+//! - a broken AVD stub (an `.avd` directory with no config and no disk, a `<name>.ini` whose
+//!   `path=` is gone) directly, after checking again that it is one, inside its AVD home;
+//! - a recording through `recording_delete`;
+//! - an image, runtime, golden or cache through `tooling_cleanup`'s plan limited to it, so pins,
+//!   the lock file, Xcode's runtime pairings and the tooling policy still hold.
+//!
+//! What the inventory says is in use, or can't say, a device in a link, an image or runtime
+//! something uses, and anything marked kept are never selected (`sim_core::storage::protection`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use sim_core::platform::Platform;
+use sim_core::storage::{
+    self as model, Action, AvdDirFacts, AvdEntry, DANGLING_INI, Facts, IniTarget, Item, Kind, Marks, Rule, Selection, UPPER_BOUND_NOTE,
+};
+
+use crate::params::{opt_bool, opt_platform, opt_u64, str_param, strings};
+
+pub const METHODS: &[&str] = &["storage", "reclaim", "storage_mark"];
+
+pub fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+pub fn call(s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<Value, String> {
+    match method {
+        "storage" => storage(s, p),
+        "reclaim" => {
+            let o = reclaim_options(p)?;
+            let (items, notes) = gather(s, o.rule.platform)?;
+            let mut host = Live { s };
+            Ok(reclaim(&items, &notes, &o, now(), &mut host))
+        }
+        "storage_mark" => mark(s, p),
+        other => Err(format!("unknown storage method `{other}`")),
+    }
+}
+
+/// Whether a `reclaim` call deletes (it is a plan unless `dry_run: false`).
+pub fn executes(p: &Value) -> bool {
+    p.get("dry_run").is_some_and(|v| v == &Value::Bool(false))
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// `reclaim`'s options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub rule: Rule,
+    pub dry_run: bool,
+    pub plan_token: Option<String>,
+    pub confirm: bool,
+}
+
+fn kinds(p: &Value) -> Result<Vec<Kind>, String> {
+    if p.get("kinds").is_some_and(|v| !v.is_null() && !v.is_array()) {
+        return Err("`kinds` is a list: device, image, runtime, snapshot, recording, cache".into());
+    }
+    strings(p, "kinds")
+        .iter()
+        .map(|k| Kind::parse(k).ok_or_else(|| format!("unknown kind `{k}` (device, image, runtime, snapshot, recording or cache)")))
+        .collect()
+}
+
+pub(crate) fn reclaim_options(p: &Value) -> Result<Options, String> {
+    if p.get("items").is_some_and(|v| !v.is_null() && !v.is_array()) {
+        return Err("`items` is a list of ids or paths".into());
+    }
+    let created_by = str_param(p, "created_by").map(str::to_owned);
+    if let Some(c) = &created_by
+        && !model::valid_tag(c)
+    {
+        return Err(format!("`created_by` '{c}' isn't a tag (lowercase letters, digits, - and _)"));
+    }
+    if p.get("unused_days").is_some_and(|v| !v.is_null() && !v.is_u64()) {
+        return Err("`unused_days` is a whole number of days".into());
+    }
+    let rule = Rule {
+        items: strings(p, "items"),
+        unused_days: opt_u64(p, "unused_days"),
+        orphaned: opt_bool(p, "orphaned")?.unwrap_or(false),
+        broken: opt_bool(p, "broken")?.unwrap_or(false),
+        created_by,
+        kinds: kinds(p)?,
+        platform: opt_platform(p)?,
+    };
+    if !rule.names_something() {
+        return Err("nothing selected: name `items` or a rule (`unused_days`, `orphaned`, `broken` or `created_by`)".into());
+    }
+    Ok(Options {
+        rule,
+        dry_run: opt_bool(p, "dry_run")?.unwrap_or(true),
+        plan_token: str_param(p, "plan_token").map(str::to_owned),
+        confirm: opt_bool(p, "confirm")?.unwrap_or(false),
+    })
+}
+
+/// `storage`: every item, totals by kind, and one-click suggestions.
+fn storage(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+    let platform = opt_platform(p)?;
+    let kinds = kinds(p)?;
+    let (mut items, notes) = gather(s, platform)?;
+    items.retain(|i| kinds.is_empty() || i.kind.is_some_and(|k| kinds.contains(&k)));
+    Ok(listing(&items, &notes, now()))
+}
+
+pub(crate) fn listing(items: &[Item], notes: &[String], now_unix: u64) -> Value {
+    let totals = model::totals(items);
+    let listed: Vec<Value> = items
+        .iter()
+        .map(|i| {
+            let mut v = serde_json::to_value(i).unwrap_or(Value::Null);
+            let why = model::protection(i);
+            v["reclaimable"] = json!(why.is_none());
+            if let Some(w) = why {
+                v["protected"] = json!(w);
+            }
+            v
+        })
+        .collect();
+    json!({
+        "items": listed,
+        "totals": totals,
+        "bytes": totals.values().map(|t| t.bytes).sum::<u64>(),
+        "reclaimable_bytes": totals.values().map(|t| t.reclaimable_bytes).sum::<u64>(),
+        "suggestions": model::suggestions(items, now_unix),
+        "note": UPPER_BOUND_NOTE,
+        "notes": notes,
+        "now_unix": now_unix,
+    })
+}
+
+/// The items on this host, with what was read beside the inventory, and notes on what couldn't be.
+fn gather(s: &mut crate::methods::Session, platform: Option<Platform>) -> Result<(Vec<Item>, Vec<String>), String> {
+    gather_sized(s, platform, true)
+}
+
+/// [`gather`], without sizes when `sizes` is false (what `storage_mark` needs: which ids exist).
+fn gather_sized(s: &mut crate::methods::Session, platform: Option<Platform>, sizes: bool) -> Result<(Vec<Item>, Vec<String>), String> {
+    let mut notes = Vec::new();
+    let inv = crate::tooling::call(s, "tooling_inventory", &json!({"platform": platform.map(Platform::as_str), "sizes": sizes}))?;
+    for half in [Some(&inv), inv.get("apple")].into_iter().flatten() {
+        if let Some(e) = half.get("error").and_then(Value::as_str) {
+            notes.push(format!("the Apple inventory: {e}"));
+        }
+        for e in half.get("errors").and_then(Value::as_array).into_iter().flatten() {
+            notes.push(e.as_str().map_or_else(|| e.to_string(), str::to_owned));
+        }
+    }
+    let mut facts = Facts::default();
+    let raw: Vec<&Value> = [Some(&inv), inv.get("apple")]
+        .into_iter()
+        .flatten()
+        .flat_map(|h| h.get("items").and_then(Value::as_array).into_iter().flatten())
+        .collect();
+    for i in &raw {
+        let Some(path) = i["path"].as_str().filter(|p| !p.is_empty()) else { continue };
+        match i["kind"].as_str() {
+            Some("orphan_avd_dir") => {
+                if let Some(why) = model::broken_avd_dir(&avd_dir_facts(Path::new(path))) {
+                    facts.broken.insert(path.to_owned(), why);
+                }
+            }
+            Some("avd") => {
+                if let Ok(config) = std::fs::read_to_string(Path::new(path).join("config.ini"))
+                    && let (Some(tag), Some(id)) = (model::created_by_of_config(&config), i["id"].as_str())
+                {
+                    facts.created_by.insert(id.to_owned(), tag);
+                }
+            }
+            _ => {}
+        }
+        if i["last_used_unix"].is_null()
+            && let Some(t) = mtime(Path::new(path))
+        {
+            facts.mtimes.insert(path.to_owned(), t);
+        }
+    }
+    // Links in every device set the inventory lists, not only the default one: a watch pair in a
+    // farm's set protects its devices too.
+    let sets: Vec<String> = raw
+        .iter()
+        .filter(|i| i["kind"] == "sim_device")
+        .filter_map(|i| i["set"].as_str().map(str::to_owned))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    match links(s, &sets) {
+        Ok(l) => facts.links = l,
+        Err(e) => notes.push(format!("links couldn't be read ({e}): every device is kept until they can")),
+    }
+    let links_unknown = notes.iter().any(|n| n.starts_with("links couldn't"));
+    match read_marks(s) {
+        Ok(m) => facts.marks = m,
+        Err(e) => return Err(format!("{e}: fix or remove the file; nothing is reclaimed while what is kept is unknown")),
+    }
+    let mut items = model::from_inventory(&inv, &facts);
+    if links_unknown {
+        for i in items.iter_mut().filter(|i| i.kind == Some(Kind::Device) && i.broken.is_none()) {
+            i.linked = vec!["unknown".into()];
+        }
+    }
+    if platform != Some(Platform::Ios) {
+        // A `.ini` whose directory is gone: the inventory lists it as an AVD at a missing path;
+        // here it is the stub it is (the `.ini`, which is all there is to remove).
+        let homes = inv["avd_homes"].as_array().into_iter().flatten().filter(|h| h["exists"] == true).filter_map(|h| h["path"].as_str());
+        let mut dangling: Vec<Item> = homes.flat_map(|h| dangling_inis(Path::new(h))).collect();
+        // Whether something runs it is the inventory's running check of the AVD the `.ini` names
+        // (an advertisement or a held lock); one the inventory doesn't list stays unknown, kept.
+        for d in &mut dangling {
+            if let Some(avd) = items.iter().find(|i| i.source == "avd" && i.id == d.name && i.home == d.home) {
+                d.in_use = avd.in_use;
+                d.in_use_by.clone_from(&avd.in_use_by);
+            }
+        }
+        items.retain(|i| {
+            let gone = i.source == "avd" && i.path.as_deref().is_some_and(|p| !Path::new(p).exists());
+            !(gone && dangling.iter().any(|d| d.name == i.id && d.home == i.home))
+        });
+        items.extend(dangling);
+        if platform.is_none() {
+            match recordings() {
+                Ok(r) => items.extend(r),
+                Err(e) => notes.push(format!("recordings couldn't be read: {e}")),
+            }
+        }
+    }
+    // Marks keep every kind of item: recordings and dangling `.ini` files too.
+    model::apply_marks(&mut items, &facts.marks);
+    model::sort(&mut items);
+    Ok((items, notes))
+}
+
+/// Each device id's links (`links`), kept links and CoreSimulator's watch pairs alike: those of
+/// the default set and of each of `sets`.
+fn links(s: &mut crate::methods::Session, sets: &[String]) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let queries = std::iter::once(json!({})).chain(sets.iter().map(|set| json!({"set": set})));
+    for q in queries {
+        for link in crate::methods::call(s, "links", &q)?.as_array().into_iter().flatten() {
+            let id = link["id"].as_str().unwrap_or("a link").to_owned();
+            for m in link["members"].as_array().into_iter().flatten() {
+                if let Some(d) = m["device"].as_str() {
+                    let ids = out.entry(d.to_owned()).or_default();
+                    if !ids.contains(&id) {
+                        ids.push(id.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The recordings on this host, one item each: in use while a process writes it, kept as its manifest says.
+fn recordings() -> Result<Vec<Item>, String> {
+    let root = crate::perf::host_store()?.root().join("recordings");
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let store = sim_core::recording::RecordingStore::new(&root);
+    let usage = store.usage(None).map_err(|e| e.to_string())?;
+    Ok(usage
+        .into_iter()
+        .map(|u| {
+            let dir = store.dir(&u.device, &u.id).ok();
+            Item {
+                platform: None,
+                kind: Some(Kind::Recording),
+                source: "recording".into(),
+                name: format!("{} on {}", u.id, u.device),
+                in_use: Some(crate::record::has_live_owner(&store, &u.device, &u.id)),
+                last_used_unix: dir.as_deref().and_then(mtime),
+                last_used_from: dir.as_ref().map(|_| "mtime".into()),
+                path: dir.map(|d| d.display().to_string()),
+                bytes: Some(u.bytes),
+                kept: u.keep,
+                id: u.id,
+                ..Item::default()
+            }
+        })
+        .collect())
+}
+
+fn mtime(path: &Path) -> Option<u64> {
+    std::fs::symlink_metadata(path).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+/// Every entry under an `.avd` directory, links not followed, up to one past
+/// [`model::STUB_MAX_ENTRIES`]; anything unreadable makes the facts incomplete (never a stub).
+pub(crate) fn avd_dir_facts(dir: &Path) -> AvdDirFacts {
+    let mut f = AvdDirFacts::default();
+    let mut todo = vec![PathBuf::new()];
+    while let Some(rel) = todo.pop() {
+        let Ok(read) = std::fs::read_dir(dir.join(&rel)) else {
+            f.incomplete = true;
+            return f;
+        };
+        for entry in read {
+            let Ok(entry) = entry else {
+                f.incomplete = true;
+                return f;
+            };
+            let Ok(meta) = entry.metadata() else {
+                f.incomplete = true;
+                return f;
+            };
+            let child = rel.join(entry.file_name());
+            let kind = if meta.file_type().is_symlink() {
+                AvdEntry::Other
+            } else if meta.is_dir() {
+                todo.push(child.clone());
+                AvdEntry::Dir
+            } else if meta.is_file() {
+                AvdEntry::File { size: meta.len() }
+            } else {
+                AvdEntry::Other
+            };
+            let name = child.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            f.entries.push((name, kind));
+            if f.entries.len() > model::STUB_MAX_ENTRIES {
+                f.incomplete = true;
+                return f;
+            }
+        }
+    }
+    f
+}
+
+fn is_dir(p: &Path) -> bool {
+    p.is_dir()
+}
+
+/// The `<name>.ini` files in an AVD home that lead nowhere, resolved the way every tool boots them
+/// (`model::ini_target`): whether one is in use is left unknown here (`gather` takes it from the
+/// inventory's running check).
+pub(crate) fn dangling_inis(home: &Path) -> Vec<Item> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "ini") || !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        if !matches!(model::ini_target(&text, home, &name, &is_dir), IniTarget::Dangling(_)) {
+            continue;
+        }
+        let id = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        out.push(Item {
+            platform: Some(Platform::Android),
+            kind: Some(Kind::Device),
+            source: "dangling_ini".into(),
+            id,
+            name,
+            path: Some(path.display().to_string()),
+            bytes: std::fs::metadata(&path).ok().map(|m| m.len()),
+            last_used_unix: mtime(&path),
+            last_used_from: Some("mtime".into()),
+            in_use: None,
+            broken: Some(DANGLING_INI.into()),
+            home: Some(home.display().to_string()),
+            ..Item::default()
+        });
+    }
+    out
+}
+
+/// Removes a broken stub, after checking again that it is one: a plain (non-symlink) `.avd`
+/// directory directly in its AVD home with no config and no disk, or a plain `.ini` there whose
+/// target is still gone. Returns the bytes it held.
+pub(crate) fn remove_stub(item: &Item) -> Result<u64, String> {
+    let (Some(path), Some(home)) = (item.path.as_deref().map(PathBuf::from), item.home.as_deref().map(PathBuf::from)) else {
+        return Err("it has no path or AVD home".into());
+    };
+    if path.parent() != Some(home.as_path()) {
+        return Err(format!("{} isn't directly in its AVD home {}", path.display(), home.display()));
+    }
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match item.source.as_str() {
+        "orphan_avd_dir" => {
+            if !meta.is_dir() || path.extension().is_none_or(|e| e != "avd") {
+                return Err(format!("{} isn't an .avd directory", path.display()));
+            }
+            if model::broken_avd_dir(&avd_dir_facts(&path)).is_none() {
+                return Err("it holds something now (a file, a snapshots/ or data/ directory): not a stub any more".into());
+            }
+            std::fs::remove_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        "dangling_ini" => {
+            if !meta.is_file() || path.extension().is_none_or(|e| e != "ini") {
+                return Err(format!("{} isn't an .ini file", path.display()));
+            }
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            match model::ini_target(&text, &home, &name, &is_dir) {
+                IniTarget::Dangling(_) => {}
+                IniTarget::Present(d) => return Err(format!("it leads to {}, which exists now", d.display())),
+                IniTarget::Unknown(why) => return Err(format!("where it leads can't be told now: {why}")),
+            }
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        other => return Err(format!("a {other} isn't a stub")),
+    }
+    Ok(item.bytes.unwrap_or(0))
+}
+
+/// What a reclaim does to the host: the live one, or a fake in tests.
+pub(crate) trait Host {
+    fn delete_device(&mut self, item: &Item) -> Result<(), String>;
+    fn remove_stub(&mut self, item: &Item) -> Result<u64, String>;
+    fn delete_recording(&mut self, item: &Item) -> Result<(), String>;
+    /// Runs `tooling_cleanup` for `platform` limited to `ids`: one result per id, `{id, status, reason?, freed_bytes?}`.
+    fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String>;
+}
+
+struct Live<'a> {
+    s: &'a mut crate::methods::Session,
+}
+
+/// The `set` a `delete` of a simulator in `home` names: empty for the default set.
+fn set_param(home: Option<&str>) -> Value {
+    let default = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Developer/CoreSimulator/Devices"));
+    match home {
+        Some(h) if default.as_deref() != Some(Path::new(h)) => json!(h),
+        _ => json!(""),
+    }
+}
+
+impl Host for Live<'_> {
+    fn delete_device(&mut self, item: &Item) -> Result<(), String> {
+        let mut p = json!({"device": item.id, "platform": item.platform.map(Platform::as_str)});
+        if item.platform == Some(Platform::Ios) {
+            p["set"] = set_param(item.home.as_deref());
+        }
+        crate::methods::call(self.s, "delete", &p).map(|_| ())
+    }
+
+    fn remove_stub(&mut self, item: &Item) -> Result<u64, String> {
+        remove_stub(item)
+    }
+
+    fn delete_recording(&mut self, item: &Item) -> Result<(), String> {
+        crate::methods::call(self.s, "recording_delete", &json!({"id": item.id})).map(|_| ())
+    }
+
+    fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String> {
+        let base = json!({"platform": platform.as_str()});
+        let plan = crate::tooling::call(self.s, "tooling_cleanup", &base)?;
+        let offered: Vec<&str> = plan["candidates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["device"] != true && c["step"] == "delete")
+            .filter_map(|c| c["id"].as_str())
+            .collect();
+        let kept_why = |id: &str| {
+            plan["kept"].as_array().into_iter().flatten().find(|k| k["id"] == id).and_then(|k| k["why"].as_str()).map(str::to_owned)
+        };
+        let (only, not): (Vec<&String>, Vec<&String>) = ids.iter().partition(|id| offered.contains(&id.as_str()));
+        let mut out: Vec<Value> = not
+            .into_iter()
+            .map(|id| {
+                let why = kept_why(id).unwrap_or_else(|| "tooling_cleanup doesn't offer it now".into());
+                json!({"id": id, "status": "kept", "reason": why})
+            })
+            .collect();
+        if only.is_empty() {
+            return Ok(out);
+        }
+        let mut run = base;
+        run["dry_run"] = json!(false);
+        run["plan_token"] = plan["plan_token"].clone();
+        run["only"] = json!(only);
+        run["confirm"] = json!(true);
+        let r = crate::tooling::call(self.s, "tooling_cleanup", &run)?;
+        if r["status"] == "replanned" {
+            out.extend(only.iter().map(|id| json!({"id": id, "status": "skipped", "reason": "the cleanup plan changed while it ran"})));
+            return Ok(out);
+        }
+        for id in only {
+            let res = r["results"].as_array().into_iter().flatten().find(|x| x["id"] == id.as_str());
+            out.push(match res {
+                Some(x) => json!({"id": id, "status": x["status"], "reason": x["reason"], "freed_bytes": x["freed_bytes"]}),
+                None => json!({"id": id, "status": "skipped", "reason": "the cleanup run didn't report it"}),
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn rule_json(rule: &Rule) -> Value {
+    json!({
+        "items": (!rule.items.is_empty()).then_some(&rule.items),
+        "unused_days": rule.unused_days,
+        "orphaned": rule.orphaned.then_some(true),
+        "broken": rule.broken.then_some(true),
+        "created_by": rule.created_by,
+        "kinds": (!rule.kinds.is_empty()).then(|| rule.kinds.iter().map(|k| k.name()).collect::<Vec<_>>()),
+        "platform": rule.platform.map(Platform::as_str),
+    })
+}
+
+/// A reclaim over `items`: the plan, or with `dry_run: false`, `confirm` and the plan's token its run.
+pub(crate) fn reclaim(items: &[Item], notes: &[String], o: &Options, now_unix: u64, host: &mut dyn Host) -> Value {
+    let Selection { selected, kept } = model::select(items, &o.rule, now_unix);
+    let chosen: Vec<&Item> = selected.iter().map(|&i| &items[i]).collect();
+    let token = model::token(&o.rule, &chosen);
+    let reclaimable: u64 = chosen.iter().map(|i| i.bytes.unwrap_or(0)).sum();
+    let mut plan = json!({
+        "dry_run": o.dry_run,
+        "rule": rule_json(&o.rule),
+        "plan_token": token,
+        "selected": chosen.iter().map(|i| {
+            let mut v = serde_json::to_value(i).unwrap_or(Value::Null);
+            v["action"] = json!(model::action(i));
+            v
+        }).collect::<Vec<_>>(),
+        "kept": kept.iter().map(|(i, why)| {
+            let it = &items[*i];
+            json!({"id": it.id, "name": it.name, "kind": it.kind, "platform": it.platform, "bytes": it.bytes, "why": why})
+        }).collect::<Vec<_>>(),
+        "count": chosen.len(),
+        "reclaimable_bytes": reclaimable,
+        "note": UPPER_BOUND_NOTE,
+        "notes": notes,
+    });
+    let unknown = model::unknown_names(items, &o.rule);
+    if !unknown.is_empty() {
+        plan["unknown"] = json!(unknown);
+    }
+    let named_only = o.rule.unused_days.is_none() && !o.rule.orphaned && !o.rule.broken && o.rule.created_by.is_none();
+    if o.dry_run {
+        if !chosen.is_empty() {
+            plan["next"] = json!(format!("reclaim with the same rule, dry_run: false and plan_token: {token}"));
+        }
+        return plan;
+    }
+    match o.plan_token.as_deref() {
+        Some(t) if t != token => {
+            plan["status"] = json!("replanned");
+            plan["executed"] = json!(false);
+            plan["note"] = json!(format!(
+                "nothing was deleted: what the rule selects changed since the plan with token {t} (a device was used, booted or \
+                 created, or something was removed). Review this plan and run it with its own token"
+            ));
+            return plan;
+        }
+        None if !named_only => {
+            plan["executed"] = json!(false);
+            plan["note"] =
+                json!("nothing was deleted: a rule's run takes the plan_token of the plan a person reviewed (run it as a dry run first)");
+            return plan;
+        }
+        _ => {}
+    }
+    if !o.confirm {
+        plan["executed"] = json!(false);
+        plan["needs_confirmation"] = json!(true);
+        plan["note"] = json!(format!(
+            "nothing was deleted: removing {} items ({}) needs a person's yes (`confirm: true`; the CLI asks, the MCP server confirms)",
+            chosen.len(),
+            model::human_bytes(reclaimable)
+        ));
+        return plan;
+    }
+    run(&chosen, host, plan)
+}
+
+fn run(chosen: &[&Item], host: &mut dyn Host, mut plan: Value) -> Value {
+    let mut results: Vec<Value> = Vec::new();
+    let mut freed = 0u64;
+    let mut record = |item: &Item, status: &str, reason: Option<String>, bytes: Option<u64>, results: &mut Vec<Value>| {
+        let mut r = json!({"id": item.id, "kind": item.kind, "platform": item.platform, "action": model::action(item), "status": status});
+        if let Some(w) = reason {
+            r["reason"] = json!(w);
+        }
+        if let Some(b) = bytes {
+            r["freed_bytes"] = json!(b);
+            freed += b;
+        }
+        results.push(r);
+    };
+    // Stubs and recordings first, then devices, then what the tooling cleanup removes: an image
+    // the last of its devices used is offered once those devices are gone.
+    let by = |a: Action| chosen.iter().copied().filter(move |i| model::action(i) == a);
+    for item in by(Action::RemoveStub) {
+        match host.remove_stub(item) {
+            Ok(b) => record(item, "deleted", None, Some(b), &mut results),
+            Err(e) => record(item, "failed", Some(e), None, &mut results),
+        }
+    }
+    for item in by(Action::RecordingDelete).chain(by(Action::Delete)) {
+        let r = if model::action(item) == Action::Delete { host.delete_device(item) } else { host.delete_recording(item) };
+        match r {
+            Ok(()) => record(item, "deleted", None, item.bytes, &mut results),
+            Err(e) => record(item, "failed", Some(e), None, &mut results),
+        }
+    }
+    for platform in Platform::ALL {
+        let group: Vec<&Item> = by(Action::ToolingCleanup).filter(|i| i.platform == Some(platform)).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let ids: Vec<String> = group.iter().map(|i| i.id.clone()).collect();
+        match host.cleanup(platform, &ids) {
+            Ok(rs) => {
+                for item in group {
+                    let r = rs.iter().find(|r| r["id"] == item.id.as_str());
+                    let status = r.and_then(|r| r["status"].as_str()).unwrap_or("skipped");
+                    let reason = r.and_then(|r| r["reason"].as_str()).map(str::to_owned);
+                    let bytes = (status == "deleted").then(|| r.and_then(|r| r["freed_bytes"].as_u64()).or(item.bytes)).flatten();
+                    record(item, status, reason, bytes, &mut results);
+                }
+            }
+            Err(e) => {
+                for item in group {
+                    record(item, "failed", Some(format!("tooling_cleanup: {e}")), None, &mut results);
+                }
+            }
+        }
+    }
+    plan["executed"] = json!(true);
+    plan["done"] = json!(results.iter().filter(|r| r["status"] == "deleted").count());
+    plan["freed_bytes"] = json!(freed);
+    plan["results"] = json!(results);
+    plan
+}
+
+fn marks_path(s: &crate::methods::Session) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    let state = s.fake_state_dir.clone();
+    #[cfg(not(test))]
+    let state = {
+        let _ = s;
+        crate::state_dir()
+    };
+    state.map(|d| d.join("storage").join("marks.json")).ok_or_else(|| "no state directory: set SIMEE_STATE_DIR or HOME".into())
+}
+
+/// The marks; none when there is no state directory (nothing could have been marked).
+fn read_marks(s: &crate::methods::Session) -> Result<Marks, String> {
+    let Ok(path) = marks_path(s) else { return Ok(Marks::default()) };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Marks::parse(&text).map_err(|e| format!("{e} ({})", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Marks::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// `storage_mark`: keep items out of every reclaim, or record who created them.
+fn mark(s: &mut crate::methods::Session, p: &Value) -> Result<Value, String> {
+    let ids = strings(p, "items");
+    if ids.is_empty() {
+        return Err("give `items`: the ids `storage` lists".into());
+    }
+    let keep = opt_bool(p, "keep")?;
+    let created_by = str_param(p, "created_by").or_else(|| p.get("created_by").filter(|v| v.as_str() == Some("")).map(|_| ""));
+    if keep.is_none() && created_by.is_none() {
+        return Err("nothing to mark: pass `keep` (true or false) or `created_by` (a tag; empty clears it)".into());
+    }
+    if let Some(c) = created_by.filter(|c| !c.is_empty() && !model::valid_tag(c)) {
+        return Err(format!("`created_by` '{c}' isn't a tag (lowercase letters, digits, - and _, at most 32)"));
+    }
+    let path = marks_path(s)?;
+    let mut marks = read_marks(s)?;
+    // Only what `storage` lists can be marked; a mark already there can still be cleared (the
+    // item may be gone).
+    let platform = opt_platform(p)?;
+    let (items, _) = gather_sized(s, platform, false)?;
+    let clears = keep != Some(true) && created_by.is_none_or(str::is_empty);
+    let unknown: Vec<&String> = ids
+        .iter()
+        .filter(|id| !items.iter().any(|i| i.id == **id))
+        .filter(|id| !(clears && marks.items.contains_key(id.as_str())))
+        .collect();
+    if !unknown.is_empty() {
+        let names = unknown.iter().map(|u| format!("`{u}`")).collect::<Vec<_>>().join(", ");
+        let scope = platform.map_or(String::new(), |p| format!(" among {} items", p.as_str()));
+        return Err(format!("no item {names}{scope}: mark the ids `storage` lists (nothing was marked)"));
+    }
+    let changed = marks.set(&ids, keep, created_by);
+    if changed {
+        let dir = path.parent().ok_or("the marks file has no directory")?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, marks.to_text()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    let now: BTreeMap<&String, Value> =
+        ids.iter().map(|id| (id, marks.items.get(id).map_or_else(|| json!({}), |m| serde_json::to_value(m).unwrap_or_default()))).collect();
+    Ok(json!({"changed": changed, "marks": now, "path": path}))
+}
+
+#[cfg(test)]
+#[path = "storage_tests.rs"]
+mod tests;

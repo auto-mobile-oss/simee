@@ -1,0 +1,400 @@
+//! `storage`, `reclaim` and `storage_mark` over fake trees and a fake host: no device is touched.
+#![cfg(unix)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::*;
+
+const DAY: u64 = 86_400;
+const NOW: u64 = 1_800_000_000;
+
+fn temp(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("simee-storage-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("root");
+    root
+}
+
+fn write(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+    fs::write(path, body).expect("write");
+}
+
+fn item(source: &str, id: &str, bytes: u64) -> Item {
+    let (kind, platform) = match source {
+        "avd" | "orphan_avd_dir" | "dangling_ini" => (Kind::Device, Some(Platform::Android)),
+        "sim_device" => (Kind::Device, Some(Platform::Ios)),
+        "system_image" => (Kind::Image, Some(Platform::Android)),
+        "sim_runtime" => (Kind::Runtime, Some(Platform::Ios)),
+        "recording" => (Kind::Recording, None),
+        _ => (Kind::Cache, Some(Platform::Android)),
+    };
+    Item {
+        platform,
+        kind: Some(kind),
+        source: source.into(),
+        id: id.into(),
+        name: id.into(),
+        path: Some(format!("/x/{id}")),
+        bytes: Some(bytes),
+        last_used_unix: Some(NOW - 30 * DAY),
+        in_use: Some(false),
+        ..Item::default()
+    }
+}
+
+/// A host where devices, stubs, recordings and images go, recording what was asked.
+#[derive(Default)]
+struct Fake {
+    calls: Vec<String>,
+    fail: Vec<String>,
+}
+
+impl Host for Fake {
+    fn delete_device(&mut self, item: &Item) -> Result<(), String> {
+        self.calls.push(format!("delete {}", item.id));
+        if self.fail.contains(&item.id) { Err(format!("{} is running; shut it down first", item.id)) } else { Ok(()) }
+    }
+    fn remove_stub(&mut self, item: &Item) -> Result<u64, String> {
+        self.calls.push(format!("stub {}", item.id));
+        Ok(item.bytes.unwrap_or(0))
+    }
+    fn delete_recording(&mut self, item: &Item) -> Result<(), String> {
+        self.calls.push(format!("recording {}", item.id));
+        Ok(())
+    }
+    fn cleanup(&mut self, platform: Platform, ids: &[String]) -> Result<Vec<Value>, String> {
+        self.calls.push(format!("cleanup {} {}", platform.as_str(), ids.join(",")));
+        Ok(ids
+            .iter()
+            .map(|id| {
+                if id == "pinned" {
+                    json!({"id": id, "status": "kept", "reason": "pinned"})
+                } else {
+                    json!({"id": id, "status": "deleted", "freed_bytes": 7})
+                }
+            })
+            .collect())
+    }
+}
+
+fn world() -> Vec<Item> {
+    let mut running = item("avd", "running", 50);
+    running.in_use = Some(true);
+    let mut kept = item("sim_device", "KEPT", 60);
+    kept.kept = true;
+    let mut linked = item("sim_device", "WATCH", 70);
+    linked.linked = vec!["pair".into()];
+    let mut stub = item("orphan_avd_dir", "stub.avd", 4096);
+    stub.broken = Some("stub".into());
+    let mut used = item("system_image", "img36", 4000);
+    used.used_by = vec!["avd:pixel".into()];
+    let mut lane = item("avd", "lane-1", 2000);
+    lane.created_by = Some("lane".into());
+    vec![
+        item("avd", "pixel", 3000),
+        lane,
+        item("sim_device", "UDID-1", 800),
+        running,
+        kept,
+        linked,
+        stub,
+        used,
+        item("system_image", "img35", 1500),
+        item("sim_runtime", "iOS-26", 8000),
+        item("system_image", "pinned", 10),
+        item("recording", "rec-1", 5),
+    ]
+}
+
+fn opts(p: Value) -> Options {
+    reclaim_options(&p).expect("options")
+}
+
+#[test]
+fn options_need_a_rule_default_to_a_dry_run_and_check_types() {
+    let o = opts(json!({"unused_days": 14}));
+    assert!(o.dry_run && !o.confirm && o.plan_token.is_none());
+    assert_eq!(o.rule.unused_days, Some(14));
+    assert!(reclaim_options(&json!({})).expect_err("no rule").contains("name `items` or a rule"));
+    assert!(reclaim_options(&json!({"kinds": ["vm"], "broken": true})).is_err());
+    assert!(reclaim_options(&json!({"kinds": "device", "broken": true})).is_err());
+    assert!(reclaim_options(&json!({"created_by": "Lane X"})).is_err());
+    assert!(reclaim_options(&json!({"unused_days": "two weeks"})).is_err());
+    assert!(reclaim_options(&json!({"broken": "yes"})).is_err());
+    let o = opts(json!({"orphaned": true, "kinds": ["image", "runtime"], "platform": "ios", "dry_run": false, "plan_token": "t"}));
+    assert_eq!((o.rule.kinds, o.rule.platform, o.dry_run), (vec![Kind::Image, Kind::Runtime], Some(Platform::Ios), false));
+    assert!(executes(&json!({"dry_run": false})) && !executes(&json!({})) && !executes(&json!({"dry_run": true})));
+}
+
+#[test]
+fn a_dry_run_lists_what_goes_and_what_is_kept_and_deletes_nothing() {
+    let items = world();
+    let mut host = Fake::default();
+    let r = reclaim(&items, &[], &opts(json!({"unused_days": 14, "kinds": ["device"]})), NOW, &mut host);
+    assert!(host.calls.is_empty());
+    let ids: Vec<&str> = r["selected"].as_array().expect("selected").iter().filter_map(|i| i["id"].as_str()).collect();
+    // The stub is `broken`'s to select: a rule about use leaves it out.
+    assert_eq!(ids, vec!["pixel", "lane-1", "UDID-1"]);
+    let kept: Vec<(&str, &str)> =
+        r["kept"].as_array().expect("kept").iter().map(|k| (k["id"].as_str().unwrap_or(""), k["why"].as_str().unwrap_or(""))).collect();
+    assert_eq!(kept.iter().map(|k| k.0).collect::<Vec<_>>(), vec!["running", "KEPT", "WATCH"]);
+    assert!(kept[0].1.starts_with("in use") && kept[1].1.starts_with("kept") && kept[2].1.contains("link"));
+    assert_eq!(r["reclaimable_bytes"], 3000 + 2000 + 800);
+    assert_eq!(r["selected"][0]["action"], "delete");
+    let stubs = reclaim(&items, &[], &opts(json!({"broken": true})), NOW, &mut host);
+    assert_eq!(stubs["selected"][0]["action"], "remove_stub");
+    assert!(r["next"].as_str().expect("next").contains(r["plan_token"].as_str().expect("token")));
+}
+
+#[test]
+fn a_run_needs_the_reviewed_token_and_a_yes() {
+    let items = world();
+    let rule = json!({"orphaned": true});
+    let mut host = Fake::default();
+    let token = reclaim(&items, &[], &opts(rule.clone()), NOW, &mut host)["plan_token"].as_str().expect("token").to_owned();
+    let with = |extra: Value| {
+        let mut p = rule.clone();
+        for (k, v) in extra.as_object().expect("object") {
+            p[k] = v.clone();
+        }
+        opts(p)
+    };
+    // No token: a rule's run deletes nothing.
+    let r = reclaim(&items, &[], &with(json!({"dry_run": false, "confirm": true})), NOW, &mut host);
+    assert_eq!(r["executed"], false);
+    // A token another selection hashes to: replanned.
+    let r = reclaim(&items, &[], &with(json!({"dry_run": false, "confirm": true, "plan_token": "0000000000000000"})), NOW, &mut host);
+    assert_eq!((r["status"].as_str(), r["executed"].as_bool()), (Some("replanned"), Some(false)));
+    // The token without a yes: asks.
+    let r = reclaim(&items, &[], &with(json!({"dry_run": false, "plan_token": token})), NOW, &mut host);
+    assert_eq!(r["needs_confirmation"], true);
+    assert!(host.calls.is_empty(), "{:?}", host.calls);
+    // Both: runs, images and runtimes through the tooling cleanup, per platform.
+    let r = reclaim(&items, &[], &with(json!({"dry_run": false, "plan_token": token, "confirm": true})), NOW, &mut host);
+    assert_eq!(host.calls, vec!["cleanup android img35,pinned", "cleanup ios iOS-26"]);
+    assert_eq!(r["executed"], true);
+    assert_eq!(r["done"], 2);
+    assert_eq!(r["freed_bytes"], 14);
+    let pinned = r["results"].as_array().expect("results").iter().find(|x| x["id"] == "pinned").expect("pinned").clone();
+    assert_eq!((pinned["status"].as_str(), pinned["reason"].as_str()), (Some("kept"), Some("pinned")));
+}
+
+#[test]
+fn named_items_run_without_a_token_but_never_past_a_protection() {
+    let items = world();
+    let mut host = Fake { fail: vec!["UDID-1".into()], ..Fake::default() };
+    let o = opts(json!({"items": ["stub.avd", "rec-1", "pixel", "UDID-1", "running", "KEPT", "WATCH", "img36", "gone"],
+        "dry_run": false, "confirm": true}));
+    let r = reclaim(&items, &[], &o, NOW, &mut host);
+    // Stubs, then recordings, then devices; protected items never reach the host.
+    assert_eq!(host.calls, vec!["stub stub.avd", "recording rec-1", "delete pixel", "delete UDID-1"]);
+    assert_eq!(r["unknown"], json!(["gone"]));
+    let status: Vec<(&str, &str)> = r["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|x| (x["id"].as_str().unwrap_or(""), x["status"].as_str().unwrap_or("")))
+        .collect();
+    assert_eq!(status, vec![("stub.avd", "deleted"), ("rec-1", "deleted"), ("pixel", "deleted"), ("UDID-1", "failed")]);
+    assert_eq!(r["freed_bytes"], 4096 + 5 + 3000);
+    assert_eq!(r["kept"].as_array().expect("kept").len(), 4);
+}
+
+#[test]
+fn created_by_selects_scratch_devices_only() {
+    let items = world();
+    let r = reclaim(&items, &[], &opts(json!({"created_by": "lane"})), NOW, &mut Fake::default());
+    assert_eq!(r["count"], 1);
+    assert_eq!(r["selected"][0]["id"], "lane-1");
+}
+
+#[test]
+fn stubs_and_dangling_inis_are_found_and_only_removed_while_still_broken() {
+    let root = temp("stubs");
+    let home = root.join("avd");
+    // A stub (an empty lock file and empty directories), directories that hold something (a real
+    // AVD no .ini points at, a window-state file, snapshots), a dangling .ini and a good one.
+    write(&home.join("stub.avd/multiinstance.lock"), "");
+    fs::create_dir_all(home.join("stub.avd/cache/x")).expect("cache");
+    write(&home.join("unregistered.avd/config.ini"), "hw.ramSize=2048\n");
+    write(&home.join("window.avd/emulator-user.ini"), "window.x=0\n");
+    fs::create_dir_all(home.join("snap.avd/snapshots/default_boot")).expect("snapshots");
+    fs::create_dir_all(home.join("data.avd/data")).expect("data");
+    // A moved AVD home: a stale `path=` (its directory gone with the old home), a good `path.rel=`.
+    write(&home.join("moved.ini"), &format!("path={}\npath.rel=avd/moved.avd\n", root.join("old-home/avd/moved.avd").display()));
+    write(&home.join("moved.avd/config.ini"), "hw.ramSize=2048\n");
+    // On a disk that isn't mounted: can't be told, so not a stub.
+    write(&home.join("ext.ini"), &format!("path={}\npath.rel=avd/ext.avd\n", root.join("Volumes/Ext/avd/ext.avd").display()));
+    write(&home.join("gone.ini"), &format!("path={}\n", home.join("gone.avd").display()));
+    write(&home.join("pixel.ini"), &format!("path={}\n", home.join("pixel.avd").display()));
+    write(&home.join("pixel.avd/config.ini"), "hw.ramSize=2048\n");
+    write(&home.join("rel.ini"), "path.rel=avd/rel.avd\n");
+
+    assert!(model::broken_avd_dir(&avd_dir_facts(&home.join("stub.avd"))).is_some());
+    for dir in ["unregistered.avd", "window.avd", "snap.avd", "data.avd", "moved.avd"] {
+        assert!(model::broken_avd_dir(&avd_dir_facts(&home.join(dir))).is_none(), "{dir}");
+    }
+    let mut dangling = dangling_inis(&home);
+    dangling.sort_by(|a, b| a.id.cmp(&b.id));
+    let ids: Vec<&str> = dangling.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, vec!["gone.ini", "rel.ini"]);
+    // In use is the inventory's to say (`gather` copies the AVD's running check): unknown here.
+    assert!(dangling.iter().all(|i| i.broken.is_some() && i.in_use.is_none() && i.kind == Some(Kind::Device)));
+
+    // A dangling .ini goes; once its target exists it doesn't.
+    let gone = dangling[0].clone();
+    assert_eq!(remove_stub(&gone).expect("removed"), gone.bytes.unwrap_or(0));
+    assert!(!home.join("gone.ini").exists());
+    fs::create_dir_all(home.join("rel.avd")).expect("rel");
+    assert!(remove_stub(&dangling[1]).expect_err("target is back").contains("exists now"));
+    // Removing re-checks with the same rule: the moved home's .ini and the unmounted one are refused.
+    let ini = |id: &str| Item { source: "dangling_ini".into(), path: Some(home.join(id).display().to_string()), ..stub_of(&home, id) };
+    assert!(remove_stub(&ini("moved.ini")).expect_err("present").contains("exists now"));
+    assert!(remove_stub(&ini("ext.ini")).expect_err("unknown").contains("can't be told"));
+    assert!(home.join("moved.ini").exists() && home.join("ext.ini").exists());
+    assert!(home.join("rel.ini").exists());
+
+    let stub = |id: &str| stub_of(&home, id);
+    // A directory that holds anything isn't a stub; one outside its home is refused.
+    for dir in ["unregistered.avd", "window.avd", "snap.avd", "data.avd"] {
+        assert!(remove_stub(&stub(dir)).expect_err("holds something").contains("not a stub"), "{dir}");
+        assert!(home.join(dir).exists());
+    }
+    let outside = Item { home: Some(root.display().to_string()), ..stub("stub.avd") };
+    assert!(remove_stub(&outside).expect_err("outside").contains("isn't directly in"));
+    remove_stub(&stub("stub.avd")).expect("stub removed");
+    assert!(!home.join("stub.avd").exists() && home.join("unregistered.avd").exists() && home.join("pixel.avd").exists());
+    // A symlinked stub is never followed.
+    let elsewhere = root.join("elsewhere.avd");
+    fs::create_dir_all(&elsewhere).expect("elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, home.join("link.avd")).expect("symlink");
+    assert!(remove_stub(&stub("link.avd")).is_err());
+    assert!(elsewhere.exists());
+    fs::remove_dir_all(root).ok();
+}
+
+fn stub_of(home: &Path, id: &str) -> Item {
+    Item {
+        source: "orphan_avd_dir".into(),
+        id: id.into(),
+        path: Some(home.join(id).display().to_string()),
+        home: Some(home.display().to_string()),
+        broken: Some("stub".into()),
+        ..Item::default()
+    }
+}
+
+fn session(tag: &str) -> (crate::methods::Session, PathBuf) {
+    let root = temp(tag);
+    let sdk = root.join("sdk");
+    let image = sdk.join("system-images/android-36/google_apis/arm64-v8a");
+    write(&image.join("system.img"), "s");
+    write(&image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\nPkg.Revision=3\n");
+    let env = emu_avd::Env { sdk_root: Some(sdk), avd_home: root.join("avd") };
+    let mut android = sim_android::Android::new(env);
+    android.running_dir = Some(root.join("running"));
+    let mut s = crate::methods::Session::with_android(android);
+    s.fake_state_dir = Some(root.join("state"));
+    (s, root)
+}
+
+#[test]
+fn storage_lists_a_fake_home_and_reclaim_removes_only_its_stubs() {
+    let (mut s, root) = session("e2e");
+    let home = root.join("avd");
+    crate::methods::call(
+        &mut s,
+        "create",
+        &json!({"platform": "android", "name": "keepme",
+        "system_image": "system-images;android-36;google_apis;arm64-v8a"}),
+    )
+    .expect("create");
+    write(&home.join("stub.avd/multiinstance.lock"), "");
+    write(&home.join("gone.ini"), &format!("path={}\n", home.join("gone.avd").display()));
+
+    let listed = crate::methods::call(&mut s, "storage", &json!({"platform": "android"})).expect("storage");
+    let by = |id: &str| listed["items"].as_array().expect("items").iter().find(|i| i["id"] == id).cloned();
+    let keepme = by("keepme").expect("the AVD");
+    assert_eq!((keepme["kind"].as_str(), keepme["source"].as_str()), (Some("device"), Some("avd")));
+    assert!(by("stub.avd").expect("stub")["broken"].is_string());
+    assert!(by("gone.ini").expect("dangling")["broken"].is_string());
+    assert_eq!(by("system-images;android-36;google_apis;arm64-v8a").expect("image")["kind"], "image");
+    assert!(listed["totals"]["device"]["count"].as_u64() >= Some(3));
+
+    // The test's tooling scan also reads the user's registered AVD homes (the real state dir), so
+    // every reclaim here names the temp tree's paths: nothing else can be selected.
+    let (stub, gone, keep) = (home.join("stub.avd"), home.join("gone.ini"), home.join("keepme.avd"));
+    let rule = json!({"platform": "android", "broken": true, "items": [stub, gone, keep]});
+    let plan = crate::methods::call(&mut s, "reclaim", &rule).expect("plan");
+    assert_eq!(plan["dry_run"], true);
+    let token = plan["plan_token"].as_str().expect("token").to_owned();
+    let mut picked: Vec<&str> = plan["selected"].as_array().expect("selected").iter().filter_map(|i| i["id"].as_str()).collect();
+    picked.sort_unstable();
+    assert_eq!(picked, vec!["gone.ini", "stub.avd"], "{plan:#}");
+    assert!(stub.exists(), "a dry run deletes nothing");
+
+    let mut run = rule.clone();
+    run["dry_run"] = json!(false);
+    run["plan_token"] = json!(token);
+    run["confirm"] = json!(true);
+    let ran = crate::methods::call(&mut s, "reclaim", &run).expect("run");
+    assert_eq!(ran["done"], 2, "{ran:#}");
+    assert!(!stub.exists() && !gone.exists());
+    assert!(keep.exists() && home.join("keepme.ini").exists());
+
+    // Kept: a named run leaves it, and says why.
+    let marked =
+        crate::methods::call(&mut s, "storage_mark", &json!({"items": ["keepme"], "keep": true, "platform": "android"})).expect("mark");
+    assert_eq!(marked["changed"], true);
+    let r = crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "items": [keep], "dry_run": false, "confirm": true}))
+        .expect("named run");
+    assert_eq!(r["count"], 0, "{r:#}");
+    assert!(r["kept"][0]["why"].as_str().expect("why").starts_with("kept"));
+    assert!(keep.exists());
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn marks_validate_and_persist() {
+    let (mut s, root) = session("marks");
+    crate::methods::call(
+        &mut s,
+        "create",
+        &json!({"platform": "android", "name": "a", "system_image": "system-images;android-36;google_apis;arm64-v8a"}),
+    )
+    .expect("create");
+    let mark = |s: &mut crate::methods::Session, mut p: Value| {
+        p["platform"] = json!("android");
+        crate::methods::call(s, "storage_mark", &p)
+    };
+    // An id nothing has is refused, not "changed".
+    let e = mark(&mut s, json!({"items": ["a", "nope"], "keep": true})).expect_err("unknown id");
+    assert!(e.contains("`nope`") && e.contains("nothing was marked"), "{e}");
+    assert!(!root.join("state/storage/marks.json").exists());
+    assert!(crate::methods::call(&mut s, "storage_mark", &json!({"items": ["a"]})).is_err());
+    assert!(crate::methods::call(&mut s, "storage_mark", &json!({"keep": true})).is_err());
+    assert!(crate::methods::call(&mut s, "storage_mark", &json!({"items": ["a"], "created_by": "Not A Tag"})).is_err());
+    let r = mark(&mut s, json!({"items": ["a"], "created_by": "lane"})).expect("tag");
+    assert_eq!(r["marks"]["a"], json!({"created_by": "lane"}));
+    let again = mark(&mut s, json!({"items": ["a"], "created_by": "lane"})).expect("same");
+    assert_eq!(again["changed"], false);
+    // A mark on something gone can still be cleared.
+    let mut stale = Marks::default();
+    stale.set(&["gone".into()], Some(true), None);
+    write(&root.join("state/storage/marks.json"), &{
+        let mut m = Marks::parse(&fs::read_to_string(root.join("state/storage/marks.json")).expect("marks")).expect("parse");
+        m.items.extend(stale.items);
+        m.to_text()
+    });
+    let cleared = mark(&mut s, json!({"items": ["a", "gone"], "created_by": "", "keep": false})).expect("clear");
+    assert_eq!((cleared["marks"]["a"].clone(), cleared["marks"]["gone"].clone()), (json!({}), json!({})));
+    // A marks file that doesn't parse stops a reclaim rather than forgetting what is kept.
+    write(&root.join("state/storage/marks.json"), "{broken");
+    let e = crate::methods::call(&mut s, "reclaim", &json!({"platform": "android", "broken": true})).expect_err("unparsable marks");
+    assert!(e.contains("nothing is reclaimed"), "{e}");
+    fs::remove_dir_all(root).ok();
+}

@@ -7,8 +7,12 @@
 //!   leaves a rail of its panes' icons instead of nothing; a click opens that pane.
 //! - `SIMEE_LAYOUT=grid` (b): no list. Every device is a tile in a grid, and the inspector is
 //!   a card floating over its right edge, holding the selected device's screen and panes.
-//! - `SIMEE_LAYOUT=tabs` (c): a tab per group of devices (Booted, then one per runtime); the
-//!   list beside the stage holds only the open tab's devices.
+//! - `SIMEE_LAYOUT=tabs` (c), a supported layout (#1352, [`crate::tabs`]): a tab per group of
+//!   devices (the user's groups, then one per runtime); the list beside the stage holds only the
+//!   open tab's devices.
+//!
+//! Rail and Tabs are the supported layouts: the View menu's Tabs Layout (⌘⌥T) and the left
+//! pane's switch move between them, and the settings keep the choice ([`choose`]).
 //!
 //! Each reuses the window's own pieces (device rows, the stage, the sidebar's panes), so a
 //! prototype costs the layout and no more. The headless `layout-<name>-<n>` scenes render each at
@@ -16,7 +20,7 @@
 
 use rune::tok::{self, Theme, radius, type_};
 use rune::{Cx, El, ScrollSpec, col, el, row, text};
-use sim_core::device::{DeviceInfo, DeviceState};
+use sim_core::device::DeviceState;
 
 use crate::panes::{Cause, TITLE_H};
 use crate::sidebar::PaneId;
@@ -52,26 +56,58 @@ impl Layout {
         }
     }
 
-    /// The layout `SIMEE_LAYOUT` names. Only the binary's startup calls this: `init()` doesn't read
-    /// `SIMEE_LAYOUT`, and `init_with` takes the layout, so no test sees the host's.
-    pub fn from_env() -> Layout {
-        std::env::var("SIMEE_LAYOUT").map_or_else(|_| Layout::default(), |v| Layout::named(&v))
+    /// The layout `SIMEE_LAYOUT` names, if it is set. Only the binary's startup calls this:
+    /// `init()` doesn't read `SIMEE_LAYOUT`, and `init_with` takes the layout, so no test sees the
+    /// host's.
+    pub fn from_env() -> Option<Layout> {
+        std::env::var("SIMEE_LAYOUT").ok().map(|v| Layout::named(&v))
+    }
+
+    /// The layout the settings keep (`Settings::layout`): only the supported ones, Rail and Tabs;
+    /// anything else is the rail.
+    pub fn saved(name: &str) -> Layout {
+        if name == "tabs" { Layout::Tabs } else { Layout::Rail }
+    }
+
+    /// Whether the panes about the host (Tooling) are pages in the left pane's bottom group rather
+    /// than inspector tabs (#1348): the `placed` prototype, and the tabs layout (#1352), whose
+    /// tabs are about devices.
+    pub fn places_host_panes(self) -> bool {
+        matches!(self, Layout::Placed | Layout::Tabs)
     }
 }
 
-/// What the prototypes keep: the grid's inspector card, and the open tab.
+/// Switches the window to `layout` and, for a supported one (Rail, Tabs), keeps it in the
+/// settings.
+pub fn choose(s: &mut State, layout: Layout) {
+    s.layout = layout;
+    match layout {
+        Layout::Rail => s.prefs.current.layout = "rail".into(),
+        Layout::Tabs => s.prefs.current.layout = "tabs".into(),
+        _ => {}
+    }
+    // A page belongs to the layouts that have them.
+    if !layout.places_host_panes() {
+        s.layouts.page = None;
+    }
+}
+
+/// The View menu's Tabs Layout and the left pane's switch: tabs, or back to the rail.
+pub fn toggle_tabs(s: &mut State) {
+    choose(s, if s.layout == Layout::Tabs { Layout::Rail } else { Layout::Tabs });
+}
+
+/// What the prototypes keep: the grid's inspector card (the tabs layout's is [`crate::tabs::Ui`]).
 #[derive(Clone, Debug)]
 pub struct Ui {
     pub card_open: bool,
-    /// The open tab's id ([`Group::id`]); the first group when it names none.
-    pub tab: Option<String>,
     /// The pane whose page is in the stage's place (`SIMEE_LAYOUT=placed`, #1348).
     pub page: Option<PaneId>,
 }
 
 impl Default for Ui {
     fn default() -> Self {
-        Ui { card_open: true, tab: None, page: None }
+        Ui { card_open: true, page: None }
     }
 }
 
@@ -232,96 +268,6 @@ fn card(s: &State, t: Theme) -> El {
     c.child(panel)
 }
 
-// ----- (c) tabs per group ---------------------------------------------------------------------
-
-/// A group of devices, a tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Group {
-    pub id: String,
-    pub label: String,
-    pub devices: Vec<usize>,
-}
-
-/// The groups: "Booted" when anything runs, then one per runtime, the most devices first.
-pub fn groups(s: &State) -> Vec<Group> {
-    let mut out = Vec::new();
-    let up: Vec<usize> = (0..s.devices.len()).filter(|&i| crate::list::up(s, &s.devices[i])).collect();
-    if !up.is_empty() {
-        out.push(Group { id: "booted".into(), label: "Booted".into(), devices: up });
-    }
-    let mut by_runtime: Vec<Group> = Vec::new();
-    for i in crate::list::order(s) {
-        let d: &DeviceInfo = &s.devices[i];
-        match by_runtime.iter_mut().find(|g| g.id == d.runtime_id) {
-            Some(g) => g.devices.push(i),
-            None => by_runtime.push(Group { id: d.runtime_id.clone(), label: crate::view::runtime_label(&d.runtime_id), devices: vec![i] }),
-        }
-    }
-    by_runtime.sort_by(|a, b| b.devices.len().cmp(&a.devices.len()).then_with(|| a.label.cmp(&b.label)));
-    out.extend(by_runtime);
-    out
-}
-
-/// The tab that is open: the chosen one, else the first.
-pub fn open_tab<'a>(s: &State, groups: &'a [Group]) -> Option<&'a Group> {
-    s.layouts.tab.as_deref().and_then(|id| groups.iter().find(|g| g.id == id)).or(groups.first())
-}
-
-fn tab_strip(s: &State, groups: &[Group], t: Theme, leading: f32) -> El {
-    let open = open_tab(s, groups).map(|g| g.id.clone());
-    // A top area like the panes' (`panes::TITLE_H`): past the traffic lights, and blank parts move the window.
-    let strip =
-        row().key("group-tabs").w_full().h(TITLE_H).min_h(TITLE_H).pl(leading.max(0.0) + 12.0).pr(12.0).gap(4.0).center_y().fill(t.bg);
-    let mut strip = crate::panes::drag_band(strip);
-    for g in groups {
-        let on = open.as_deref() == Some(g.id.as_str());
-        let id = g.id.clone();
-        strip = strip.child(
-            row()
-                .key(format!("group-tab:{}", g.id))
-                .role("tab")
-                .label(g.label.clone())
-                .checked(on)
-                .h(26.0)
-                .px(10.0)
-                .gap(6.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(if on { crate::panes::pane_fill(t) } else { t.bg })
-                .on_press(move |s: &mut State| s.layouts.tab = Some(id.clone()))
-                .child(text(g.label.clone()).font(type_::LABEL).color(if on { t.text } else { t.text_secondary }))
-                .child(text(g.devices.len().to_string()).font(type_::MONO_CAPTION).color(t.text_secondary)),
-        );
-    }
-    strip
-}
-
-/// The list beside the stage: the open tab's devices only.
-fn group_list(s: &State, group: Option<&Group>, t: Theme, clock: Option<f32>, leading: f32) -> El {
-    let mut rows = col().key("group-rows").w_full().px(8.0).gap(2.0);
-    for &i in group.map_or(&[][..], |g| &g.devices) {
-        rows = rows.child(crate::view::device_row(s, i, false, t, clock));
-    }
-    let title = group.map_or("No devices".to_owned(), |g| format!("{} · {}", g.label, g.devices.len()));
-    col()
-        .key("sidebar-content")
-        .w_full()
-        .h_full()
-        .child(
-            crate::panes::sidebar_bar(leading)
-                .child(text(title).key("group-title").font(type_::LABEL).color(t.text_secondary).truncate().min_w(0.0)),
-        )
-        .child(col().w_full().child(rows).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
-}
-
-/// The tabbed window: the tab strip over today's panes, whose list holds the open tab.
-pub fn tabs(s: &State, t: Theme, clock: Option<f32>, leading: f32, reduce_motion: bool, stage: El, panel: El) -> El {
-    let groups = groups(s);
-    let list = group_list(s, open_tab(s, &groups), t, clock, leading);
-    let panes = crate::panes::layout(s, t, leading, reduce_motion, list, stage, panel);
-    col().key("tabbed-window").w_full().h_full().fill(t.bg).child(tab_strip(s, &groups, t, leading)).child(panes.grow(1.0).min_h(0.0))
-}
-
 // ----- scenes ---------------------------------------------------------------------------------
 
 /// The demo's booted, selected iPhone and its screen, among `n` devices in all.
@@ -363,6 +309,26 @@ layout_scenes! {
 mod tests {
     use super::*;
     use rune::{Env, Runtime};
+
+    /// #1352: the settings keep only the supported layouts; a switch keeps its choice and closes a
+    /// page the new layout has no place for.
+    #[test]
+    fn the_saved_layout_is_rail_or_tabs() {
+        assert_eq!(Layout::saved("tabs"), Layout::Tabs);
+        for other in ["", "rail", "grid", "placed", "panes", "nonsense"] {
+            assert_eq!(Layout::saved(other), Layout::Rail, "{other}");
+        }
+        let mut s = crate::init();
+        toggle_tabs(&mut s);
+        assert_eq!((s.layout, s.prefs.current.layout.as_str()), (Layout::Tabs, "tabs"));
+        s.layouts.page = Some(PaneId::Tooling);
+        toggle_tabs(&mut s);
+        assert_eq!((s.layout, s.prefs.current.layout.as_str(), s.layouts.page), (Layout::Rail, "rail", None));
+        // A prototype isn't saved: the next run opens the last supported one.
+        choose(&mut s, Layout::Grid);
+        assert_eq!(s.prefs.current.layout, "rail");
+        assert!(Layout::Tabs.places_host_panes() && Layout::Placed.places_host_panes() && !Layout::Rail.places_host_panes());
+    }
 
     #[test]
     fn names_pick_layouts() {
@@ -414,22 +380,6 @@ mod tests {
         crate::panes::assert_top_area_moves_window(&mut rt, "rail-drag-band");
     }
 
-    /// The tab strip sits past the traffic lights and moves the window from its blank part.
-    #[test]
-    fn the_tab_strip_clears_the_traffic_lights_and_drags() {
-        let mut s = crate::init();
-        populate(&mut s, Layout::Tabs, 30);
-        let mut rt = Runtime::new(s, crate::admission::view, (1340.0, 870.0), Env::new(true, 2.0));
-        rt.set_titlebar_inset(crate::panes::CHROME.titlebar_inset());
-        for _ in 0..4 {
-            rt.frame(1.0 / 60.0);
-        }
-        let lights = crate::panes::CHROME.titlebar_inset();
-        let tab = rt.elements().iter().find(|e| e.key.as_deref() == Some("group-tab:booted")).map(|e| e.rect).expect("the first tab");
-        assert!(tab[0] >= lights, "the first tab starts past the traffic lights: {tab:?} vs {lights}");
-        crate::panes::assert_top_area_moves_window(&mut rt, "group-tabs");
-    }
-
     fn window(scene: Scene) -> Runtime<State> {
         let mut s = crate::init();
         scene.1(&mut s);
@@ -457,7 +407,7 @@ mod tests {
                 assert!(rt.find("device-tile:A1").is_some(), "{name}: the selected tile");
             }
             if name.contains("-tabs-") {
-                assert!(rt.find("group-tabs").is_some() && rt.find("group-tab:booted").is_some(), "{name}: tabs");
+                assert!(rt.find("group-tabs").is_some() && rt.find("tabs-booted").is_some(), "{name}: tabs and the Booted filter");
             }
         }
     }
@@ -470,16 +420,5 @@ mod tests {
             assert!(rt.find(key).is_none(), "{key}");
         }
         assert!(rt.find("stage").is_some());
-    }
-
-    #[test]
-    fn groups_put_booted_first_then_runtimes_by_size() {
-        let mut s = crate::init();
-        populate(&mut s, Layout::Tabs, 30);
-        let g = groups(&s);
-        assert_eq!(g[0].id, "booted");
-        assert!(g[1..].windows(2).all(|w| w[0].devices.len() >= w[1].devices.len()));
-        let total: usize = g[1..].iter().map(|g| g.devices.len()).sum();
-        assert_eq!(total, 30, "every device is in one runtime tab");
     }
 }

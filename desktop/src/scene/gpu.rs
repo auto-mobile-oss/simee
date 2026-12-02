@@ -64,6 +64,8 @@ struct Job {
     /// Which frames of each display to stage and keep, and whether the live face shows its
     /// display's kept frame (a blank frame mid-posture-change, #896): `super::Hinge::hold`.
     hold: Hold<Display>,
+    /// Whether the mesh is the low level of detail: the shader's costly effects stay off with it.
+    low: bool,
 }
 
 /// The second body of a pair: it stands beside the first ([`body::beside`]) and shows its own
@@ -193,7 +195,8 @@ impl Job {
     fn from_state(s: &State) -> Option<Job> {
         let body = crate::look::styled(s, super::active(s)?);
         let raw = super::place(&body, s.screen_size(), s.screen_rotation())?;
-        let mesh = sim_core::body::cached_mesh_at(&body, super::detail(s, &body));
+        let detail = super::detail(s, &body);
+        let mesh = sim_core::body::cached_mesh_at(&body, detail);
         let back = facing_back(&body, &raw);
         let view = &s.view3d.view;
         let hinge = super::hinge_angle(s).unwrap_or(raw.hinge);
@@ -211,6 +214,7 @@ impl Job {
             back,
             mate: super::mate(s),
             hold: s.hinge.hold.clone(),
+            low: detail == Detail::Low,
         })
     }
 
@@ -222,8 +226,18 @@ impl Job {
         }
         // Its own device's case color, not the focused device's.
         let body = crate::look::styled_for(s, &p.device, p.body.clone());
+        Job::for_scene(p, super::detail(s, &p.body), body)
+    }
+
+    /// A 3D pane's own job: its device's body under its own camera, meshed at `detail` (a
+    /// pop-out's panes all draw this way, #1459).
+    fn for_scene(
+        p: &crate::split_view::PaneScene,
+        detail: sim_core::body::Detail,
+        body: std::sync::Arc<sim_core::body::Body>,
+    ) -> Option<Job> {
         let raw = super::place(&p.body, p.size, p.turn)?;
-        let mesh = sim_core::body::cached_mesh_at(&p.body, super::detail(s, &p.body));
+        let mesh = sim_core::body::cached_mesh_at(&p.body, detail);
         let back = facing_back(&p.body, &raw);
         Some(Job {
             body,
@@ -237,6 +251,7 @@ impl Job {
             back,
             mate: None,
             hold: Hold::default(),
+            low: detail == Detail::Low,
         })
     }
 
@@ -439,6 +454,7 @@ pub fn bleed(body: Arc<Body>, placement: Placement, mate: Option<Mate>) -> [f32;
         turn: Turn::default(),
         mate,
         hold: Hold::default(),
+        low: false,
     }
     .bleed()
 }
@@ -528,6 +544,53 @@ impl Compositor<State> for Scene {
         let job = Job::from_state(&f.rt.state);
         let panes: Vec<(u32, Job)> =
             crate::split_view::scenes(&f.rt.state).iter().filter_map(|p| Job::for_pane(&f.rt.state, p).map(|j| (p.mark, j))).collect();
+        // An environment lights the glass (#1378).
+        let env = super::environment::draw_of(&f.rt.state);
+        self.render_jobs(f, job, panes, env);
+    }
+
+    fn draws_own(&self) -> bool {
+        self.drew
+    }
+
+    fn release_gpu(&mut self) {
+        self.gpu = None;
+        self.panes.clear();
+        self.drew = false;
+    }
+}
+
+/// A pop-out's compositor (#1459): every 3D pane is a scene of its own; there is no window scene.
+impl Compositor<crate::popout::Window> for Scene {
+    fn render(&mut self, f: &mut Frame<'_, crate::popout::Window>) {
+        let panes: Vec<(u32, Job)> = crate::popout::scenes(&f.rt.state)
+            .iter()
+            .filter_map(|p| Job::for_scene(p, super::default_detail(&p.body), p.body.clone()).map(|j| (p.mark, j)))
+            .collect();
+        self.render_jobs(f, None, panes, None);
+    }
+
+    fn draws_own(&self) -> bool {
+        self.drew
+    }
+
+    fn release_gpu(&mut self) {
+        self.gpu = None;
+        self.panes.clear();
+        self.drew = false;
+    }
+}
+
+impl Scene {
+    /// Draws the window's scene (`job`, the stage's own 3D view) and each pane's (`panes`, by effect
+    /// mark) behind the UI, lit by `env` when an environment is on.
+    fn render_jobs<S: 'static>(
+        &mut self,
+        f: &mut Frame<'_, S>,
+        job: Option<Job>,
+        panes: Vec<(u32, Job)>,
+        env: Option<super::environment::Draw>,
+    ) {
         // A pane that left 3D lets go of its targets.
         self.panes.retain(|(mark, _)| panes.iter().any(|(m, _)| m == mark));
         if job.is_none() {
@@ -561,8 +624,7 @@ impl Compositor<State> for Scene {
         gpu.ready = false;
         let side = &mut self.panes;
         side.iter_mut().for_each(|(_, g)| g.ready = false);
-        // An environment lights the glass (#1378); its frame time is measured while it does.
-        let env = super::environment::draw_of(&f.rt.state);
+        // Its frame time is measured while an environment lights the glass.
         let began = env.is_some().then(super::environment::frame_begin);
         f.ui.draw_with_backdrop(f.encoder, f.target, clear, &mut |phase, site| {
             let (gpu, job) = match (site.mark == MARK, &job) {
@@ -583,16 +645,6 @@ impl Compositor<State> for Scene {
         if let Some(began) = began {
             super::environment::frame_end(began);
         }
-    }
-
-    fn draws_own(&self) -> bool {
-        self.drew
-    }
-
-    fn release_gpu(&mut self) {
-        self.gpu = None;
-        self.panes.clear();
-        self.drew = false;
     }
 }
 
@@ -806,7 +858,7 @@ impl Gpu {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: STRIDE as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32],
                 })],
             },
             // Lit from both sides, so no face can vanish to a winding slip.
@@ -1000,23 +1052,33 @@ impl Gpu {
         let (bw, bh) = (bd.width().max(1) as f32, bd.height().max(1) as f32);
         let (x, y) = (x - site.origin[0], y - site.origin[1]);
         // A body's frame uniform: the scene's, and where its screen is in the backdrop.
-        let frame = |uv: [f32; 4], quarters: u32| {
+        // A car cabin (#1450): where its pad overhangs the fascia (the shader's shadow under it),
+        // and the quality its materials are drawn at (low with the low mesh, else the
+        // environment's, else high).
+        let overhang = job.body.cabin_overhang();
+        let quality = if job.low { 0.0 } else { env.map_or(2.0, |e| e.uniform[2]) };
+        let frame = |uv: [f32; 4], quarters: u32, cabin: Option<[f32; 3]>| {
             let mut frame: Vec<f32> = flat(&view_proj).collect();
             frame.extend([eye[0], eye[1], eye[2], sheen]);
-            for a in axes {
-                frame.extend([a[0], a[1], a[2], 0.0]);
+            let [shade_y, shade_z, floor_y] = cabin.unwrap_or([0.0; 3]);
+            for (a, w) in axes.iter().zip([shade_y, shade_z, floor_y]) {
+                frame.extend([a[0], a[1], a[2], w]);
             }
             frame.extend([uv[0] / bw, uv[1] / bh, uv[2] / bw, uv[3] / bh]);
-            frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, 0.0, 0.0]);
+            frame.extend([if site.srgb_blend { 1.0 } else { 0.0 }, quarters as f32, if cabin.is_some() { 1.0 } else { 0.0 }, quality]);
             frame.extend([bg[0], bg[1], bg[2], SHADOW]);
             frame.extend(floor.foot);
             frame.extend(env.map_or([0.0; super::environment::VEC4 * 4], |e| e.uniform));
             bytes(&frame)
         };
-        queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters));
+        queue.write_buffer(&self.frame_u, 0, &frame([x, y, w, h], job.placement.quarters, overhang));
         if let Some(m) = &job.mate {
             let [mx, my, mw, mh] = super::companion_rect(r, site.scale, site.data, right, m.aspect);
-            queue.write_buffer(&self.mate_frame_u, 0, &frame([mx - site.origin[0], my - site.origin[1], mw, mh], m.placement.quarters));
+            queue.write_buffer(
+                &self.mate_frame_u,
+                0,
+                &frame([mx - site.origin[0], my - site.origin[1], mw, mh], m.placement.quarters, m.body.cabin_overhang()),
+            );
         }
         let mut draws = vec![0u8; (parts + mate_parts + 1) * self.draw_stride as usize];
         let mut put = |i: usize, model: &Mat4, m: &layout::Material, extra: f32| {
@@ -1036,7 +1098,7 @@ impl Gpu {
             .filter_map(|c| c.copies.kept.as_ref().map(|k| (c, k)))
             .collect();
         for (c, k) in &cached {
-            queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters));
+            queue.write_buffer(&c.frame_u, 0, &frame([0.0, 0.0, bw, bh], k.quarters, overhang));
         }
         let kept: Vec<Display> = cached.iter().map(|(c, _)| c.display).collect();
         // The live picture: the live frame, or the live display's kept one while held. A face
@@ -1581,6 +1643,7 @@ mod tests {
             turn,
             mate: None,
             hold: Hold::default(),
+            low: false,
         }
     }
 
@@ -1703,6 +1766,7 @@ mod tests {
             turn: Turn::default(),
             mate: None,
             hold: Hold::default(),
+            low: false,
         };
         let flat = laid_out(&job, shown, slot, true);
         (job, flat)

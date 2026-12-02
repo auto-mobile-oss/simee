@@ -116,6 +116,17 @@ pub fn set_supported(on: bool) {
     SUPPORTED.store(on, Ordering::Relaxed);
 }
 
+/// Whether this process has the scene's compositor ([`set_supported`]): a pop-out's 3D panes draw
+/// only then (#1459).
+pub fn supported() -> bool {
+    SUPPORTED.load(Ordering::Relaxed)
+}
+
+/// [`detail`] for a window with no detail asked of it (a pop-out's panes, #1459).
+pub fn default_detail(body: &Body) -> Detail {
+    detail_for(None, SOFTWARE.load(Ordering::Relaxed), body)
+}
+
 /// Whether the compositor found it is drawing in software (a CPU adapter: Mesa's lavapipe, WARP),
 /// set when the GPU side starts. Software gets [`Detail::Low`] unless asked otherwise.
 static SOFTWARE: AtomicBool = AtomicBool::new(false);
@@ -159,6 +170,10 @@ pub struct Toggle {
     pub view: View,
     /// How finely bodies are meshed, when asked for (`SIMEE_SCENE_DETAIL`); else [`detail`] chooses.
     pub detail: Option<Detail>,
+    /// ⌘3 asked for the 3D view while a headset (a Vision Pro, Android XR) was on screen. Until
+    /// then a headset shows flat even with the view on: its screen is what matters, and ⌘ with the
+    /// mouse turns its head there (`crate::vision_nav`).
+    pub headsets: bool,
 }
 
 impl Toggle {
@@ -166,7 +181,7 @@ impl Toggle {
     pub fn from_env(view: Option<&str>, camera: Option<&str>, supported: bool) -> (Toggle, Option<String>) {
         let asked = view.is_some_and(|v| v.trim().eq_ignore_ascii_case("3d"));
         let preset = Preset::parse(camera);
-        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None };
+        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None, headsets: false };
         (t, (asked && !supported).then(|| UNAVAILABLE.to_string()))
     }
 
@@ -267,6 +282,11 @@ const ZOOM_PER_POINT: f32 = 1.0 / 200.0;
 impl View {
     pub fn new(preset: Preset) -> View {
         View { camera: Motion::still(Camera::preset(preset)), ..View::default() }
+    }
+
+    /// A view from `camera`, still: a headless scene's own angle.
+    pub fn from(camera: Camera) -> View {
+        View { camera: Motion::still(camera), ..View::default() }
     }
 
     /// The camera and the turn as of the last step.
@@ -435,7 +455,13 @@ pub fn body_for(s: &State) -> Option<Arc<Body>> {
 /// Device `d`'s body, as [`body_for`] finds the selected one's (a split view's other panes draw
 /// theirs, #1457).
 pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>> {
-    let device = (d.platform == Platform::Android).then(|| s.android.as_ref().filter(|a| a.info.udid == d.udid)).flatten();
+    body_with(d, s.android.as_ref())
+}
+
+/// Device `d`'s body, with the running Android device the window has (its profile and hinge), if
+/// it has one: a pop-out's 3D panes find theirs with none (#1459).
+pub fn body_with(d: &sim_core::device::DeviceInfo, android: Option<&sim_android::Device>) -> Option<Arc<Body>> {
+    let device = (d.platform == Platform::Android).then(|| android.filter(|a| a.info.udid == d.udid)).flatten();
     // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
     let hinge = device.and_then(|a| a.avd.as_ref()).and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
     let live = device.map(|a| body::Live { profile: a.profile().ok(), hinge });
@@ -444,7 +470,13 @@ pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>>
 
 /// The body to draw when the 3D view is on and the screen is showing.
 pub fn active(s: &State) -> Option<Arc<Body>> {
-    (s.view3d.on && s.showing_screen()).then(|| body_for(s)).flatten()
+    (s.view3d.on && s.showing_screen() && (s.view3d.headsets || !headset(s))).then(|| body_for(s)).flatten()
+}
+
+/// Whether the device on screen is a headset (a Vision Pro, an Android XR headset or glasses),
+/// which shows flat until ⌘3 asks for its body ([`Toggle::headsets`]).
+pub fn headset(s: &State) -> bool {
+    s.selected_info().is_some_and(|d| d.form_factor == Some(sim_core::form_factor::FormFactor::Vision))
 }
 
 /// Whether the screen the 3D view shows faces -z, so its camera looks from behind (a folded
@@ -1439,7 +1471,17 @@ mod tests {
         let still = |p| View::new(p);
         assert_eq!(
             Toggle::from_env(None, None, true),
-            (Toggle { on: false, supported: true, preset: Preset::ThreeQuarter, view: still(Preset::ThreeQuarter), detail: None }, None)
+            (
+                Toggle {
+                    on: false,
+                    supported: true,
+                    preset: Preset::ThreeQuarter,
+                    view: still(Preset::ThreeQuarter),
+                    detail: None,
+                    headsets: false
+                },
+                None
+            )
         );
         assert!(Toggle::from_env(Some("3d"), None, true).0.on);
         assert!(Toggle::from_env(Some("3D"), Some("side"), true).0.on);
