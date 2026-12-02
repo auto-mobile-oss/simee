@@ -160,8 +160,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          stubs are removed after a fresh check, recordings through `recording_delete`, images, runtimes, goldens and caches \
          through `tooling_cleanup` limited to them (its pins, lock file, Xcode pairings and policy still apply). Per item \
          `status`: `deleted`, `failed`, `kept`, `skipped`, or a `tooling_cleanup` status. A parameter it doesn't take is refused, \
-         never ignored (`kind` for `kinds` would widen the rule), and `storage`'s suggestions are rules in these keys, so one \
-         passed back selects what it counted",
+         never ignored (`kind` for `kinds` would widen the rule; so is a `set` other than the default set's, as it reads every \
+         set), and `storage`'s suggestions are rules in these keys, so one passed back selects what it counted",
     ),
     (
         "storage_mark",

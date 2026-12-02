@@ -82,7 +82,15 @@ fn known_keys(p: &Value) -> Result<(), String> {
     let Some(fields) = p.as_object() else {
         return Err("`reclaim`'s parameters are an object: a rule (`items`, `unused_days`, `orphaned`, ...) and `dry_run`".into());
     };
-    let known = |k: &str| Rule::KEYS.contains(&k) || RUN_KEYS.contains(&k);
+    // Every CLI call says its iOS device set (#409). A reclaim reads every set the inventory lists
+    // and can't be limited to one, so only the default set's empty `set` passes.
+    if let Some(set) = fields.get("set").filter(|v| !v.is_null() && v.as_str() != Some("")) {
+        return Err(format!(
+            "`reclaim` selects across every device set the inventory lists and can't be limited to the set {set}: run it without \
+             `--set` or SIMEE_IOS_DEVICE_SET, or name the devices in `items`; nothing was selected"
+        ));
+    }
+    let known = |k: &str| Rule::KEYS.contains(&k) || RUN_KEYS.contains(&k) || k == "set";
     let unknown: Vec<&str> = fields.keys().map(String::as_str).filter(|k| !known(k)).collect();
     let Some(first) = unknown.first() else { return Ok(()) };
     let hint = Rule::KEYS

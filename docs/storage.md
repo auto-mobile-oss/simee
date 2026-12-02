@@ -73,6 +73,10 @@ is refused and selects nothing: an ignored key would silently drop the narrowing
 storage` prints for it is that rule as flags, so running a suggestion selects the items and bytes
 its title names.
 
+A reclaim reads every device set the inventory lists, so it can't be limited to one: with `--set`
+or `SIMEE_IOS_DEVICE_SET` naming a set, `simee reclaim` is refused rather than reclaiming across
+every set; name the devices instead.
+
 `--orphaned` selects a device only when its image or runtime is known to be missing: an AVD says
 whether its image is installed the way it boots (an absolute `image.sysdir` outside the scanned SDK
 counts), and one that can't say (no SDK found, a config that can't be read, an image path on a

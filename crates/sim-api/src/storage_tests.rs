@@ -143,6 +143,11 @@ fn reclaim_refuses_a_key_it_doesnt_know() {
     let all = json!({"items": null, "unused_days": 3, "orphaned": null, "broken": true, "created_by": null, "kinds": null,
         "platform": null, "dry_run": true, "plan_token": null, "confirm": false});
     assert!(reclaim_options(&all).is_ok());
+    // The CLI says its device set on every call (#409): the default set's passes, another can't
+    // narrow a reclaim and is refused rather than ignored.
+    assert!(reclaim_options(&json!({"broken": true, "set": ""})).is_ok());
+    let e = reclaim_options(&json!({"unused_days": 14, "set": "/farm"})).expect_err("a set can't narrow it");
+    assert!(e.contains("every device set") && e.contains("/farm"), "{e}");
 }
 
 /// Items for which every suggestion selects something, and each would select more without its
@@ -389,7 +394,8 @@ fn storage_lists_a_fake_home_and_reclaim_removes_only_its_stubs() {
     // The test's tooling scan also reads the user's registered AVD homes (the real state dir), so
     // every reclaim here names the temp tree's paths: nothing else can be selected.
     let (stub, gone, keep) = (home.join("stub.avd"), home.join("gone.ini"), home.join("keepme.avd"));
-    let rule = json!({"platform": "android", "broken": true, "items": [stub, gone, keep]});
+    // `set: ""` as the CLI sends with every call (#409).
+    let rule = json!({"platform": "android", "broken": true, "items": [stub, gone, keep], "set": ""});
     let plan = crate::methods::call(&mut s, "reclaim", &rule).expect("plan");
     assert_eq!(plan["dry_run"], true);
     let token = plan["plan_token"].as_str().expect("token").to_owned();
