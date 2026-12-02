@@ -824,12 +824,16 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         move_in(s, r);
     }
     // A device out in its own window that stopped (here or elsewhere): its window lets go of it.
+    // One whose shutdown from here is still under way keeps its connection until the stop is done
+    // (a refused one keeps running): its stream ends with the emulator anyway, and the window lets
+    // go in the frame the stop finishes, not on a later scan (#1462).
     {
         let mut hub = s.popouts.hub.borrow_mut();
+        let in_flight = |udid: &str| s.stopping.shown(udid) == Some(DeviceState::ShuttingDown);
         let stopped: Vec<String> = hub
             .open
             .iter()
-            .filter(|o| !o.stopped && s.devices.iter().any(|d| d.udid == o.udid && d.state != DeviceState::Booted))
+            .filter(|o| !o.stopped && !in_flight(&o.udid) && s.devices.iter().any(|d| d.udid == o.udid && d.state != DeviceState::Booted))
             .map(|o| o.udid.clone())
             .collect();
         stopped.iter().for_each(|udid| hub.stop(udid));

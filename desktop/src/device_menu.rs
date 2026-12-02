@@ -383,6 +383,9 @@ fn job(s: &mut State, d: &DeviceInfo, label: &'static str, method: &'static str,
     let call = s.api;
     if s.run_job(&d.udid.clone(), label, move || call(&mut Session::default(), method, &params).map(drop)) {
         s.device_menu.notes.insert(d.udid.clone(), (done, deletes));
+        if crate::jobs::stops(label) {
+            s.stop_started(&d.udid);
+        }
     }
 }
 
@@ -416,7 +419,7 @@ fn shut_down(s: &mut State, d: &DeviceInfo) {
     if shown(s, &d.udid) {
         s.actions.push(Action::Shutdown);
     } else {
-        job(s, d, "Shutting down…", "shutdown", target(d), format!("Shut down {}", crate::list::display_name(d)), false);
+        job(s, d, crate::jobs::SHUTTING_DOWN, "shutdown", target(d), format!("Shut down {}", crate::list::display_name(d)), false);
     }
 }
 
@@ -427,12 +430,13 @@ fn restart(s: &mut State, d: &DeviceInfo) {
     let call = s.api;
     let p = target(d);
     let screen = if shown(s, &d.udid) { s.release_screen() } else { None };
-    let started = s.run_job(&d.udid.clone(), "Restarting…", move || {
+    let started = s.run_job(&d.udid.clone(), crate::jobs::RESTARTING, move || {
         drop(screen);
         call(&mut Session::default(), "shutdown", &p).map(drop)
     });
     if started {
         s.device_menu.restarts.insert(d.udid.clone());
+        s.stop_started(&d.udid);
     }
 }
 
@@ -1581,6 +1585,85 @@ mod tests {
             pick(s, "A1", Pick::ShutDown, tx);
         });
         assert_eq!(rt.state.actions, [Action::Shutdown]);
+    }
+
+    /// Whether the holding stand-in API keeps its `shutdown` waiting.
+    static HOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// The stand-in API, with `shutdown` held until [`HOLD`] is let go (a device taking its time
+    /// to stop); a `shutdown` of `refuse` fails.
+    fn holding(session: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        while method == "shutdown" && HOLD.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if method == "shutdown" && p["device"] == "refuse" {
+            return Err("device busy".into());
+        }
+        fake(session, method, p)
+    }
+
+    fn state_of(rt: &Runtime<State>, udid: &str) -> DeviceState {
+        rt.state.devices.iter().find(|d| d.udid == udid).map(|d| d.state).expect("listed")
+    }
+
+    /// A scan of `devices` with `udid` in `state`.
+    fn scan_with(devices: &[DeviceInfo], udid: &str, state: DeviceState) -> crate::scan::Scan {
+        let mut devices = devices.to_vec();
+        devices.iter_mut().filter(|d| d.udid == udid).for_each(|d| d.state = state);
+        crate::scan::Scan { devices, ..crate::scan::Scan::default() }
+    }
+
+    /// Shut Down changes the device's state in the frame of the click (#1462): it leaves "Booted"
+    /// before the API answers, a scan taken before the stop landed doesn't put it back, and the
+    /// moment the stop is done it reads Shutdown, before any rescan says so.
+    #[test]
+    fn shut_down_shows_at_once_and_stale_scans_do_not_undo_it() {
+        let (mut rt, _g) = window();
+        rt.state.api = holding;
+        let listed = rt.state.devices.clone();
+        assert_eq!(state_of(&rt, "pixel_9"), DeviceState::Booted);
+        HOLD.store(true, std::sync::atomic::Ordering::Release);
+        let clicked = Instant::now();
+        rt.update(|s, tx| {
+            toggle(s, "pixel_9", Place::Row);
+            pick(s, "pixel_9", Pick::ShutDown, tx);
+        });
+        let shown = clicked.elapsed();
+        println!("click to stopping shown: {shown:?}");
+        assert_eq!(state_of(&rt, "pixel_9"), DeviceState::ShuttingDown, "in the click's own update");
+        assert!(!crate::list::up(&rt.state, &rt.state.devices.iter().find(|d| d.udid == "pixel_9").cloned().expect("listed")));
+        // The 2 s scan arrives while the emulator is still going down.
+        rt.state.apply_scan(scan_with(&listed, "pixel_9", DeviceState::Booted));
+        assert_eq!(state_of(&rt, "pixel_9"), DeviceState::ShuttingDown, "a stale scan doesn't undo it");
+        assert_eq!(state_of(&rt, "pixel_fold"), listed.iter().find(|d| d.udid == "pixel_fold").expect("listed").state);
+        HOLD.store(false, std::sync::atomic::Ordering::Release);
+        jobs_done(&mut rt);
+        println!("click to stopped shown: {:?}", clicked.elapsed());
+        assert_eq!(state_of(&rt, "pixel_9"), DeviceState::Shutdown, "down when the stop is, not on the next scan");
+        rt.state.apply_scan(scan_with(&listed, "pixel_9", DeviceState::Booted));
+        assert_eq!(state_of(&rt, "pixel_9"), DeviceState::Shutdown, "a scan begun before the stop finished");
+        rt.state.apply_scan(scan_with(&listed, "pixel_9", DeviceState::Shutdown));
+        assert!(!rt.state.stopping.contains("pixel_9"), "the scan agrees: it's the truth again");
+    }
+
+    /// A shutdown the API refuses hands the device back to the scan: it still runs.
+    #[test]
+    fn a_refused_shut_down_shows_the_device_running_again() {
+        let (mut rt, _g) = window();
+        rt.state.api = holding;
+        let mut refuse = rt.state.devices.iter().find(|d| d.udid == "pixel_9").cloned().expect("listed");
+        refuse.udid = "refuse".into();
+        rt.state.devices.push(refuse);
+        let listed = rt.state.devices.clone();
+        rt.update(|s, tx| {
+            toggle(s, "refuse", Place::Row);
+            pick(s, "refuse", Pick::ShutDown, tx);
+        });
+        jobs_done(&mut rt);
+        assert!(!rt.state.stopping.contains("refuse"));
+        assert_eq!(state_of(&rt, "refuse"), DeviceState::Booted, "at once, not on the next scan");
+        rt.state.apply_scan(scan_with(&listed, "refuse", DeviceState::Booted));
+        assert_eq!(state_of(&rt, "refuse"), DeviceState::Booted);
     }
 
     /// Copy UDID puts an iOS device's UDID on the clipboard.

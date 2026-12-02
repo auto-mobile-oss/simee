@@ -96,6 +96,7 @@ pub mod screen_hold;
 pub mod screenshot;
 pub mod segment;
 pub mod shot;
+pub mod stopping;
 pub mod stream;
 pub mod stylus;
 pub mod support;
