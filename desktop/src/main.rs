@@ -2499,6 +2499,11 @@ static SCENES: &[Scene] = &[
     ("sunlight-noon", scene::environment::sunlight_noon_scene),
     ("sunlight-golden", scene::environment::sunlight_golden_scene),
     ("sunlight-overcast", scene::environment::sunlight_overcast_scene),
+    // A forest hike (#1381): a sunfleck across the screen, quality low, full cloud and the walk running.
+    ("forest", scene::environment::forest_scene),
+    ("forest-low", scene::environment::forest_low_scene),
+    ("forest-overcast", scene::environment::forest_overcast_scene),
+    ("forest-walking", scene::environment::forest_walking_scene),
     // The dev overlays (#190).
     ("overlays", overlays::scene),
     ("overlays-android", overlays::scene_android),

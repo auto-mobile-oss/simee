@@ -27,6 +27,9 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 - Direct sunlight on the glass (#1379): the `sunlight` environment adds `cloud_cover`, `tilt`, `roll`
   and `polarized` to `environment`, a screen contrast ratio under the glare (in the API's answer and
   the 3D view's HUD), and polarized sunglasses that cut glare and dim the screen by its roll.
+- A forest hike (#1381): the `forest` environment lights the glass from under a leaf canopy, with
+  sunflecks drifting over the screen as the user walks, a walking hand's sway, and the screen's
+  contrast in shade and in a sunfleck (`shade_contrast_ratio`, `sunfleck_contrast_ratio`).
 
 ### Changed
 
