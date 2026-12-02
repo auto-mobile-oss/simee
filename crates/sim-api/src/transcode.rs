@@ -179,6 +179,9 @@ pub(crate) struct Plan<'a> {
     pub out: &'a Path,
     pub pass_log: &'a Path,
     pub audio: Option<&'a [&'a str]>,
+    /// The option that keeps each frame's own time, the one the probed ffmpeg knows: `-fps_mode`,
+    /// or `-vsync` on an ffmpeg older than 5.1 (#1617).
+    pub sync: &'a str,
 }
 
 /// What ffmpeg reads.
@@ -201,7 +204,7 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
     let (crf, cpu) = if plan.preset == Preset::Fast { ("38", "5") } else { ("36", "2") };
     a.extend(["-map", "0:v:0", "-c:v", ffmpeg::VIDEO_ENCODER, "-b:v", "0", "-crf", crf].map(String::from));
     a.extend(["-deadline", "good", "-cpu-used", cpu, "-row-mt", "1", "-tune-content", "screen"].map(String::from));
-    a.extend(["-g", "60", "-auto-alt-ref", "0", "-fps_mode", "vfr"].map(String::from));
+    a.extend(["-g", "60", "-auto-alt-ref", "0", plan.sync, "vfr"].map(String::from));
     let last = pass >= plan.preset.passes();
     if plan.preset.passes() > 1 {
         a.extend(["-pass".into(), pass.to_string(), "-passlogfile".into(), plan.pass_log.display().to_string()]);
@@ -499,7 +502,9 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
     };
     let out = dir.join(PART);
     let log = work.join("pass");
-    let plan = Plan { preset, input, out: &out, pass_log: &log, audio: None };
+    // `require` gave a usable report, which has one; the newer name is the default.
+    let sync = env.ffmpeg.sync.unwrap_or(ffmpeg::SYNC_OPTIONS[0]);
+    let plan = Plan { preset, input, out: &out, pass_log: &log, audio: None, sync };
     let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
     for pass in 1..=preset.passes() {
         let argv = command_line(env, args(&plan, pass));
