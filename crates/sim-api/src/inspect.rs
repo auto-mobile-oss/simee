@@ -402,6 +402,16 @@ pub(crate) fn write_bytes_owner_only(path: &std::path::Path, bytes: &[u8], repla
     write_file_owner_only(path, replace, |w| std::io::Write::write_all(w, bytes))
 }
 
+/// A temp name beside `path` no other call in any process uses: pid and a per-process counter.
+/// Open it with `create_new` and never delete one first, so concurrent writers to one `path`
+/// can't touch each other's half-written file.
+pub(crate) fn temp_beside(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut name = path.file_name().ok_or_else(|| format!("{}: name the file to write", path.display()))?.to_os_string();
+    name.push(format!(".{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    Ok(path.with_file_name(name))
+}
+
 /// Puts the finished `tmp` at `path`: renamed over what is there, or with `replace: false` linked
 /// there (which fails if anything is, atomically) and `tmp` removed.
 pub(crate) fn publish(tmp: &std::path::Path, path: &std::path::Path, replace: bool) -> std::io::Result<()> {
@@ -432,10 +442,7 @@ fn write_file_owner_only(
         return Err(format!("{} is a directory: name the file to write", path.display()));
     }
     refuse_existing(path, replace)?;
-    let mut name = path.file_name().ok_or_else(|| format!("{}: name the file to write", path.display()))?.to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(name);
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = temp_beside(path)?;
     let done = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

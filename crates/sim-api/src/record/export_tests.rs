@@ -414,3 +414,39 @@ fn a_file_that_appears_while_writing_is_not_replaced() {
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "theirs");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn two_concurrent_writers_to_one_path_leave_exactly_one_whole_file() {
+    let dir = std::env::temp_dir().join(format!("simee-race-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("race.bin");
+    for round in 0..20 {
+        let _ = std::fs::remove_file(&out);
+        let barrier = std::sync::Barrier::new(2);
+        let results: Vec<(u8, Result<u64, String>)> = std::thread::scope(|s| {
+            let hs: Vec<_> = b"ab"
+                .iter()
+                .copied()
+                .map(|byte| {
+                    let (out, barrier) = (&out, &barrier);
+                    s.spawn(move || {
+                        let data = vec![byte; 1 << 20];
+                        barrier.wait();
+                        (byte, crate::inspect::write_bytes_owner_only(out, &data, false))
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let wins: Vec<_> = results.iter().filter(|(_, r)| r.is_ok()).collect();
+        assert_eq!(wins.len(), 1, "round {round}: {results:?}");
+        let loser = results.iter().find(|(_, r)| r.is_err()).unwrap();
+        assert!(loser.1.as_ref().unwrap_err().contains("already exists"), "{loser:?}");
+        let body = std::fs::read(&out).unwrap();
+        assert!(body.len() == 1 << 20 && body.iter().all(|b| *b == wins[0].0), "round {round}: the winner's whole content");
+    }
+    let strays: Vec<_> =
+        std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".tmp")).collect();
+    assert!(strays.is_empty(), "{strays:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

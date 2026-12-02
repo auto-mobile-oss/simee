@@ -128,10 +128,7 @@ fn private_tmp(out: &Path) -> Result<(PathBuf, File), String> {
     if out.is_dir() {
         return Err(format!("{} is a directory: name the file to write", out.display()));
     }
-    let mut name = out.file_name().ok_or_else(|| format!("{}: name the file to write", out.display()))?.to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = out.with_file_name(name);
-    let _ = std::fs::remove_file(&tmp);
+    let tmp = crate::inspect::temp_beside(out)?;
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
