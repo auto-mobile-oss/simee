@@ -201,6 +201,37 @@ mod tests {
         assert_eq!(open_page(&s), None, "the grid shows no page");
     }
 
+    /// #1349 with #1350: the inspector drops the pages and then the panes the device's kind lacks,
+    /// so a watch or a TV gets neither a Tooling tab nor a Camera tab back, in any layout.
+    #[test]
+    fn a_watch_or_tv_offers_neither_pages_nor_its_missing_panes() {
+        for scene in [crate::apple_watch_scene as fn(&mut State), crate::watch_scene, crate::apple_tv_scene, crate::tv_scene] {
+            let mut s = crate::init();
+            scene(&mut s);
+            for layout in [Layout::Rail, Layout::Panes, Layout::Tabs, Layout::Placed] {
+                s.layout = layout;
+                let panes = offered(&s);
+                assert!(!panes.contains(&PaneId::Tooling), "{layout:?}: no Tooling tab: {panes:?}");
+                assert!(!panes.contains(&PaneId::Camera), "{layout:?}: no Camera tab: {panes:?}");
+                assert!(panes.contains(&PaneId::Tools), "{layout:?}: {panes:?}");
+            }
+        }
+    }
+
+    /// #1350's guard runs before #1349's page fallback: asking a watch for Camera says why and
+    /// opens no page, while Tooling still opens its page.
+    #[test]
+    fn a_pane_the_device_lacks_opens_no_page() {
+        let mut s = crate::init();
+        crate::apple_watch_scene(&mut s);
+        s.layouts.page = None;
+        crate::sidebar::select(&mut s, PaneId::Camera, crate::panes::Cause::Key);
+        assert_eq!(s.layouts.page, None, "no Camera page");
+        assert!(s.status.as_deref().is_some_and(|m| m.starts_with("Camera: not for this device")), "{:?}", s.status);
+        crate::sidebar::select(&mut s, PaneId::Tooling, crate::panes::Cause::Key);
+        assert_eq!(s.layouts.page, Some(PaneId::Tooling));
+    }
+
     fn window(scene: Scene) -> Runtime<State> {
         let mut s = crate::init();
         scene.1(&mut s);
