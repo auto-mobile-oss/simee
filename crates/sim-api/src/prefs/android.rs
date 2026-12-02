@@ -1,6 +1,6 @@
 //! The Android preferences backend: an app's SharedPreferences files
-//! (`shared_prefs/<name>.xml`, [`xml`]) and DataStore preferences
-//! (`files/datastore/<name>.preferences_pb`, [`datastore`]) in its data dir, over adb.
+//! (`shared_prefs/<name>.xml`, `xml.rs`) and DataStore preferences
+//! (`files/datastore/<name>.preferences_pb`, `datastore.rs`) in its data dir, over adb.
 //!
 //! - **Access** is `sim_android::files`': `run-as <package>` for a debuggable app, else root when
 //!   the image has it (adbd root or `su 0`); `adb root` is never run for preferences. A release
