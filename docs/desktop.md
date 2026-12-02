@@ -1286,7 +1286,8 @@ sheet, the Settings window's drawn pages, a pop-out's confirmation) covers the w
 inspector included, and its scrim dims everything beneath it by the scrim's alpha (0.45; 0.35 for
 the palette). In a dark snapshot the dimmed panes' white text still reads as light grey, so judge
 a sheet against the `demo` scene's pixels, not by eye (#1541). `view::sheet_pixels` checks every
-sheet on Rune's CPU painter, and `tests/sheet_snaps.rs` checks them through `--snap` on the GPU.
+sheet on Rune's CPU painter. `tests/sheet_snaps.rs` checks the `new-device`, `tool-confirm`,
+`palette` and `confirm-delete` scenes through `--snap` on the GPU.
 
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as
