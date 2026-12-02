@@ -16,6 +16,9 @@
 //!
 //! - [`ctrl_break`]: Ctrl+Break to a child started with `CREATE_NEW_PROCESS_GROUP`, the clean stop
 //!   before it advertises a console.
+//! - [`Job`]: a child and everything it starts in a Job Object, killed whole by
+//!   [`Job::terminate`] or when the job is dropped: a unix process group's stand-in for a tool's
+//!   deadline.
 //!
 //! Every function returns an `io::Error` built from the failing call's last error.
 
@@ -38,9 +41,17 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+};
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    CREATE_SUSPENDED, GetCurrentProcess, OpenProcess, OpenProcessToken, OpenThread, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, THREAD_SUSPEND_RESUME,
 };
 
 /// `ACE_HEADER.AceType` of an allow entry and a deny entry.
@@ -317,6 +328,104 @@ pub fn ctrl_break(group: u32) -> io::Result<()> {
     if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) } == 0 { Err(last_error()) } else { Ok(()) }
 }
 
+/// A Job Object holding one child and everything it starts: Windows' stand-in for a unix process
+/// group that a deadline or a shutdown kills whole. The job kills what is left in it when it is
+/// dropped (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so a child's helpers never outlive this handle,
+/// even when this process dies without cleaning up.
+#[derive(Debug)]
+pub struct Job(OwnedHandle);
+
+impl Job {
+    /// Starts `command` inside a new job. The child is created suspended, put in the job, then
+    /// resumed, so nothing it starts can run before it is in the job (AssignProcessToJobObject
+    /// after a plain spawn races a child that starts its own children at once). This sets the
+    /// command's creation flags to `CREATE_SUSPENDED`, replacing any set before. Should anything
+    /// fail after the spawn, the child is killed and reaped and the error returned.
+    pub fn spawn(command: &mut std::process::Command) -> io::Result<(std::process::Child, Job)> {
+        use std::os::windows::process::CommandExt;
+        // Made first: a failure here leaves no child behind.
+        let job = Job::new()?;
+        let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
+        match job.assign(&child).and_then(|()| resume(child.id())) {
+            Ok(()) => Ok((child, job)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    }
+
+    fn new() -> io::Result<Job> {
+        // SAFETY: no security attributes and no name: an anonymous job this process owns.
+        let job = Job(unsafe { owned(CreateJobObjectW(null(), null()))? });
+        // SAFETY: all-zero is a valid `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` (no limits).
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `limits` is the structure `JobObjectExtendedLimitInformation` names, with its size.
+        let set = unsafe {
+            SetInformationJobObject(
+                job.0.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set == 0 { Err(last_error()) } else { Ok(job) }
+    }
+
+    fn assign(&self, child: &std::process::Child) -> io::Result<()> {
+        // SAFETY: both handles are open for the call (std's child handle has every access right).
+        if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) } == 0 { Err(last_error()) } else { Ok(()) }
+    }
+
+    /// Kills every process in the job; they exit with code 1. Ok also when the job is empty.
+    pub fn terminate(&self) -> io::Result<()> {
+        // SAFETY: the job handle is open; the call touches no memory of ours.
+        if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 { Err(last_error()) } else { Ok(()) }
+    }
+
+    /// Whether process `pid` is in this job.
+    pub fn contains(&self, pid: u32) -> io::Result<bool> {
+        // SAFETY: plain arguments; a failure returns null, which `owned` turns into the error.
+        let process = unsafe { owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid))? };
+        let mut inside = 0;
+        // SAFETY: both handles are open; `inside` is a valid BOOL to write.
+        if unsafe { IsProcessInJob(process.as_raw_handle(), self.0.as_raw_handle(), &mut inside) } == 0 {
+            return Err(last_error());
+        }
+        Ok(inside != 0)
+    }
+}
+
+/// Resumes the threads of process `pid`, which was created suspended (it has one, its first).
+/// Found through a ToolHelp snapshot, since std doesn't keep the thread handle `CreateProcess`
+/// returned. An error when no thread of `pid` was resumed.
+fn resume(pid: u32) -> io::Result<()> {
+    // SAFETY: plain arguments; on failure the call returns INVALID_HANDLE_VALUE, which `owned` refuses.
+    let snapshot = unsafe { owned(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0))? };
+    // SAFETY: all-zero is a valid `THREADENTRY32`; `dwSize` is set before the first call reads it.
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<THREADENTRY32>() as u32;
+    let mut resumed = 0;
+    // SAFETY: the snapshot is open and `entry` is a `THREADENTRY32` with its size set.
+    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+    while more {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: plain arguments; a failure returns null, which `owned` turns into the error.
+            let thread = unsafe { owned(OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID))? };
+            // SAFETY: the thread handle is open with THREAD_SUSPEND_RESUME.
+            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
+                return Err(last_error());
+            }
+            resumed += 1;
+        }
+        // SAFETY: as for `Thread32First`.
+        more = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
+    }
+    if resumed == 0 { Err(io::Error::other(format!("no thread of process {pid} to resume"))) } else { Ok(()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +501,108 @@ mod tests {
                 assert_eq!(error.raw_os_error(), Some(ERROR_INVALID_HANDLE as i32), "no console expected, got {error}");
             }
         }
+    }
+
+    /// Set in the children the job tests start: `parent` starts a grandchild and prints its PID,
+    /// `grandchild` sleeps.
+    const JOB_ENV: &str = "SIMEE_WINPIPE_JOB_CHILD";
+
+    /// The job tests' child and grandchild. Without `JOB_ENV` it is a test that passes at once.
+    #[test]
+    fn job_child() {
+        match std::env::var(JOB_ENV).as_deref() {
+            Ok("parent") => {
+                let mut grandchild = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                    .args(["--exact", "tests::job_child", "--nocapture", "--test-threads=1"])
+                    .env(JOB_ENV, "grandchild")
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .expect("grandchild");
+                println!("grandchild {}", grandchild.id());
+                let _ = grandchild.wait();
+            }
+            Ok(_) => std::thread::sleep(Duration::from_secs(60)),
+            Err(_) => {}
+        }
+    }
+
+    /// Starts the job tests' child in a job; the child, its job and its grandchild's PID.
+    fn job_with_grandchild() -> (std::process::Child, Job, u32) {
+        use std::io::{BufRead, BufReader};
+        let (mut child, job) = Job::spawn(
+            std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "tests::job_child", "--nocapture", "--test-threads=1"])
+                .env(JOB_ENV, "parent")
+                .stdout(std::process::Stdio::piped()),
+        )
+        .expect("spawn in a job");
+        // The line comes only once the suspended child was resumed and started its own child.
+        let grandchild = BufReader::new(child.stdout.take().expect("stdout"))
+            .lines()
+            .map(|line| line.expect("child output"))
+            .find_map(|line| line.strip_prefix("grandchild ").and_then(|pid| pid.trim().parse().ok()))
+            .expect("the child exited before naming its grandchild");
+        (child, job, grandchild)
+    }
+
+    /// Waits up to 10 s for `child` to end; its exit code.
+    fn exit_code(child: &mut std::process::Child) -> Option<i32> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().expect("wait") {
+                return status.code();
+            }
+            if Instant::now() >= deadline {
+                child.kill().expect("kill");
+                child.wait().expect("reap");
+                panic!("the child outlived its job");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits up to 10 s for process `pid` to end (it can no longer be opened).
+    fn wait_gone(pid: u32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            // SAFETY: plain arguments; a failure returns null, which `owned` turns into the error.
+            let Ok(process) = (unsafe { owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) }) else { return true };
+            let mut code = 0;
+            // SAFETY: the handle is open; `code` is a valid u32 to write.
+            let read = unsafe { windows_sys::Win32::System::Threading::GetExitCodeProcess(process.as_raw_handle(), &mut code) };
+            // STILL_ACTIVE (259): running.
+            if read != 0 && code != 259 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn a_job_holds_its_child_and_what_the_child_starts_and_terminate_ends_both() {
+        let (mut child, job, grandchild) = job_with_grandchild();
+        assert!(job.contains(child.id()).expect("child"), "the child is in the job");
+        assert!(job.contains(grandchild).expect("grandchild"), "the grandchild is in the job");
+        assert!(!job.contains(std::process::id()).expect("this process"), "this process is not");
+        job.terminate().expect("terminate");
+        assert_eq!(exit_code(&mut child), Some(1), "TerminateJobObject's exit code");
+        assert!(wait_gone(grandchild), "the grandchild outlived its job");
+        job.terminate().expect("terminating an empty job is fine");
+    }
+
+    #[test]
+    fn dropping_a_job_ends_what_is_in_it() {
+        let (mut child, job, grandchild) = job_with_grandchild();
+        drop(job);
+        assert!(exit_code(&mut child).is_some());
+        assert!(wait_gone(grandchild), "the grandchild outlived its job");
+    }
+
+    #[test]
+    fn a_job_spawn_that_fails_leaves_nothing() {
+        let error = Job::spawn(&mut std::process::Command::new("simee-winpipe-no-such-program")).expect_err("no program");
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
     }
 
     #[test]

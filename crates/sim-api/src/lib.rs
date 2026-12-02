@@ -64,6 +64,7 @@ mod params;
 mod park;
 mod perf;
 pub mod prefs;
+mod procgroup;
 mod progress;
 mod record;
 pub mod scene;

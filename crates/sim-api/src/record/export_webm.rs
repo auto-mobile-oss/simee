@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use sim_core::ffmpeg;
-use sim_core::hostfs::{CommandExt as _, OpenOptionsExt as _};
+use sim_core::hostfs::OpenOptionsExt as _;
 use sim_core::recording::VideoState;
 use sim_core::webm;
 
@@ -74,15 +74,9 @@ fn copy_timeout(size: u64) -> Duration {
 /// `limit` passes or simee is shutting down, the way the transcode stops its ffmpeg.
 fn run_copy(argv: &[String], limit: Duration, ffmpeg: &Path) -> Result<(), String> {
     let (program, rest) = argv.split_first().ok_or("empty command")?;
-    let mut child = Command::new(program)
-        .args(rest)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| format!("can't run {}: {e}", ffmpeg.display()))?;
-    let group = child.id();
+    let (mut child, group) =
+        crate::procgroup::spawn(Command::new(program).args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()))
+            .map_err(|e| format!("can't run {}: {e}", ffmpeg.display()))?;
     // Drained on its own thread, so a chatty child can't fill the pipe and stall.
     let mut stderr = child.stderr.take().ok_or("can't read ffmpeg's output")?;
     let log = std::thread::spawn(move || {
@@ -106,7 +100,7 @@ fn run_copy(argv: &[String], limit: Duration, ffmpeg: &Path) -> Result<(), Strin
         };
         if let Some(why) = stopped {
             // The group, so the priority wrappers' ffmpeg dies too; the child itself if that fails.
-            if !crate::transcode::kill_group(group) {
+            if !group.kill() {
                 let _ = child.kill();
             }
             let _ = child.wait();

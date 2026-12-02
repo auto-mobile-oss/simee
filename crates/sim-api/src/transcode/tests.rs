@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used)]
+use sim_core::hostfs::CommandExt;
 use sim_core::platform::Platform;
 use sim_core::recording::{Clock, Device, Origin, OriginKind, State, Transcode, Video};
 use std::os::unix::fs::PermissionsExt;
