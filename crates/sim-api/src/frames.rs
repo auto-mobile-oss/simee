@@ -382,6 +382,9 @@ mod tests {
     /// with `fake` standing in for its emulator.
     fn phone(tag: &str, fake: Fake) -> (Session, PathBuf, sim_android::testing::FakeEmulator) {
         let root = PathBuf::from("/tmp").join(format!("sa-frames-{tag}-{}", std::process::id()));
+        // A self-hosted runner keeps /tmp: an earlier run whose process had this pid may have left
+        // its SDK, AVDs and running-instance files here (#1256).
+        let _ = std::fs::remove_dir_all(&root);
         let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
         std::fs::create_dir_all(&image).expect("image dir");
         std::fs::write(image.join("system.img"), b"s").expect("system.img");
@@ -452,7 +455,9 @@ mod tests {
         assert_eq!(record_series(&mut s, 1, 1.0), 0);
         assert!(!fake.console.lock().expect("log").iter().any(|c| c.starts_with("frames stats")));
         let sink = Recorded::default();
-        assert_eq!(record_into(&mut s, 1_700_000_000_000, 1.0, Some(2.5), None, &sink), 1);
+        // Scoped to `phone`: a macOS host's booted simulators are never counted (#1258).
+        let only = ["phone".to_owned()];
+        assert_eq!(record_into(&mut s, 1_700_000_000_000, 1.0, Some(2.5), Some(&only), &sink), 1);
         let got = lock(&sink.0);
         let (device, at, samples) = &got[0];
         assert_eq!((device.as_str(), *at), ("phone", 1_700_000_000_000));
@@ -476,9 +481,11 @@ mod tests {
         let sink = crate::perf::StoreSink::new(sim_core::perf::store::Store::new(&store_dir));
         // A pass during a build (2.5 runnable tasks a CPU), then one on a calm host, a second apart.
         let t0 = 1_700_000_000_000u64;
-        // `phone` has no simulators, so each pass writes the one Android series.
-        assert_eq!(record_into(&mut s, t0, 1.0, Some(2.5), None, &sink), 1);
-        assert_eq!(record_into(&mut s, t0 + 1000, 1.0, Some(0.2), None, &sink), 1);
+        // Each pass writes `phone`'s one series; scoped to it, a macOS host's booted simulators
+        // are neither counted nor watched (#1258).
+        let only = ["phone".to_owned()];
+        assert_eq!(record_into(&mut s, t0, 1.0, Some(2.5), Some(&only), &sink), 1);
+        assert_eq!(record_into(&mut s, t0 + 1000, 1.0, Some(0.2), Some(&only), &sink), 1);
         drop(sink);
         let store = sim_core::perf::store::Store::new(&store_dir);
         let (t0, now) = (t0 as i64, t0 as i64 + 3_600_000);

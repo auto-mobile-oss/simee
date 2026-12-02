@@ -104,17 +104,23 @@ pub fn resolve_selection(devices: &[DeviceInfo], running: &[(String, String)], q
     if query == "booted" {
         return devices.iter().find(|d| d.state == DeviceState::Booted).map(|d| d.udid.clone());
     }
-    if let Some(serial) = sim_core::device::resolve_serial(running, query) {
-        return serial.ok().filter(|avd| devices.iter().any(|d| &d.udid == avd));
+    // A UDID or a name wins over a serial, as in `sim-android` ("a name wins over a serial"): an AVD
+    // named `emulator-5554` is that AVD, not whichever one runs on port 5554.
+    if let Some(d) = devices.iter().find(|d| d.udid == query).or_else(|| devices.iter().find(|d| d.name == query)) {
+        return Some(d.udid.clone());
     }
-    devices.iter().find(|d| d.udid == query).or_else(|| devices.iter().find(|d| d.name == query)).map(|d| d.udid.clone())
+    let serial = sim_core::device::resolve_serial(running, query)?;
+    serial.ok().filter(|avd| devices.iter().any(|d| &d.udid == avd))
 }
 
-/// What the status line says when `SIMEE_DEVICE` names `query` and no listed device matches.
+/// What the status line says when `SIMEE_DEVICE` names `query` and no listed device matches: the
+/// window keeps waiting, and selects it once a scan lists it (a device still booting).
 pub fn not_found(running: &[(String, String)], query: &str) -> String {
     match sim_core::device::resolve_serial(running, query) {
-        Some(Err(e)) => format!("SIMEE_DEVICE: {e}"),
-        _ => format!("SIMEE_DEVICE: no device `{query}` (a UDID, an AVD name or an adb serial)"),
+        Some(Err(e)) => format!("SIMEE_DEVICE: waiting for `{query}` ({e})"),
+        _ => format!(
+            "SIMEE_DEVICE: waiting for `{query}` to be listed (a UDID or an AVD name; of adb serials only a running emulator's `emulator-<port>` is matched)"
+        ),
     }
 }
 
@@ -252,6 +258,22 @@ mod tests {
         assert_eq!(resolve_selection(&all, &run, "emulator-5780"), None, "no emulator has that serial");
         assert!(not_found(&run, "emulator-5780").contains("running: emulator-5554 (mine)"));
         assert!(not_found(&run, "nope").contains("`nope`"));
+        assert!(not_found(&run, "emulator-5780").contains("waiting for `emulator-5780`"), "a booting device is waited for");
+        let hint = not_found(&run, "R58M12345");
+        assert!(hint.contains("waiting for") && hint.contains("emulator-<port>"), "{hint}");
+        assert!(!hint.contains("no device"), "{hint}");
         assert_eq!(resolve_selection(&all, &[], "off name").as_deref(), Some("off"));
+    }
+
+    /// #1489: a name wins over an adb serial: an AVD named like a serial is selected by its name,
+    /// even while another AVD runs on that port, or when it isn't running at all.
+    #[test]
+    fn a_name_wins_over_a_serial() {
+        let mut all = mixed();
+        all.push(dev("emulator-5554", Platform::Android, DeviceState::Shutdown));
+        let run = running();
+        assert_eq!(resolve_selection(&all, &run, "emulator-5554").as_deref(), Some("emulator-5554"));
+        assert_eq!(resolve_selection(&all, &[], "emulator-5554").as_deref(), Some("emulator-5554"));
+        assert_eq!(resolve_selection(&mixed(), &run, "emulator-5554").as_deref(), Some("mine"), "no such name: the serial");
     }
 }

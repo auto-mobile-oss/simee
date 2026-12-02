@@ -351,27 +351,51 @@ pub fn stage(r: &Resolved) -> [f32; 3] {
     [0, 1, 2].map(|i| b[i] + 0.45 * (sky[i] - b[i]))
 }
 
+/// The least the caption gets beside the record bar: narrower, it stacks above the bar instead.
+const HUD_MIN_BESIDE: f32 = 160.0;
+/// The record bar's height (its button and padding) and the gap between it and a stacked caption.
+const BAR_HEIGHT: f32 = 40.0;
+const STACK_GAP: f32 = 6.0;
+
+/// How the HUD sits against the record bar at the stage's bottom center (#1504): its widest, and
+/// whether it stacks above the bar. It stays left of the bar while that leaves it room; on a
+/// narrower stage it takes the stage's width above the bar. Its lines wrap and clip within it.
+/// `room` is the stage's width.
+pub fn hud_layout(room: Option<f32>) -> (f32, bool) {
+    let Some(r) = room else { return (f32::MAX, false) };
+    let beside = r / 2.0 - crate::record::bar_max_width() / 2.0 - HUD_INSET - 8.0;
+    if beside >= HUD_MIN_BESIDE { (beside, false) } else { ((r - 2.0 * HUD_INSET).max(40.0), true) }
+}
+
 /// The frame-time HUD over the stage's bottom-left corner, while an environment is on in the 3D
 /// view: inert, in words and a color that read over any stage.
-pub fn hud(s: &State) -> Option<El> {
+pub fn hud(s: &State, room: Option<f32>) -> Option<El> {
     let line = s.envfx.hud.as_ref()?;
     let r = s.envfx.resolved.as_ref()?;
+    let (max_w, stacked) = hud_layout(room);
+    let bottom = super::hud_bottom(s);
+    let bottom = if stacked { crate::record::INSET.max(bottom) + BAR_HEIGHT + STACK_GAP } else { bottom };
     let tone = if s.envfx.hud_ok { Color::WHITE } else { rune::oklch(0.80, 0.17, 70.0) };
     Some(
         col()
             .key(HUD_KEY)
             .label(format!("Environment {}: {line}", r.name))
-            .pin(Some(HUD_INSET), None, None, Some(super::hud_bottom(s)))
+            .pin(Some(HUD_INSET), None, None, Some(bottom))
             .inert()
+            .max_w(max_w)
+            .clip_rounded(radius::SM)
             .px(8.0)
             .py(4.0)
             .gap(1.0)
             .radius(radius::SM)
             .fill(Color::BLACK.alpha(0.55))
-            .child(text(r.describe()).key("env-hud-scene").font(type_::MONO_CAPTION).color(Color::WHITE))
-            .child(text(line.clone()).key("env-hud-times").font(type_::MONO_CAPTION).color(tone))
+            .child(text(r.describe()).key("env-hud-scene").font(type_::MONO_CAPTION).color(Color::WHITE).wrap())
+            .child(text(line.clone()).key("env-hud-times").font(type_::MONO_CAPTION).color(tone).wrap())
             .children(
-                s.envfx.readout.as_ref().map(|c| text(c.clone()).key("env-hud-contrast").font(type_::MONO_CAPTION).color(Color::WHITE)),
+                s.envfx
+                    .readout
+                    .as_ref()
+                    .map(|c| text(c.clone()).key("env-hud-contrast").font(type_::MONO_CAPTION).color(Color::WHITE).wrap()),
             ),
     )
 }
@@ -719,7 +743,7 @@ mod tests {
         assert!(s.envfx.hud.is_none() && s.envfx.readout.is_some(), "the held readout is kept");
         s.view3d.on = true;
         assert!(sample(&mut s, 12.0) && has(&s), "toggled back on: the contrast line returns");
-        assert!(hud(&s).is_some());
+        assert!(hud(&s, None).is_some());
         // Settings set while the view is off: the readout waits for the view.
         s.view3d.on = false;
         let _ = sample(&mut s, 13.0);

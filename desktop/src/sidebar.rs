@@ -321,6 +321,11 @@ pub fn loading(s: &State) -> Option<PaneId> {
 /// Selects `pane` for `cause` and shows the sidebar. Resource mode, in the device list, stays as
 /// it is.
 pub fn select(s: &mut State, pane: PaneId, cause: Cause) {
+    // A pane this kind of device doesn't have (#1350): say so where it was asked for.
+    if let Some(why) = crate::registry::Context::of_state(s).and_then(|c| c.pane_not_for(pane)) {
+        s.status = Some(format!("{}: not for this device. {why}", pane.name()));
+        return;
+    }
     if !crate::placement::offered(s).contains(&pane) {
         // A pane with a page of its own (Tooling, #1349): open the page, not a tab that isn't there.
         s.layouts.page = Some(pane);

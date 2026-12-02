@@ -19,8 +19,16 @@
 //! on the UI thread, so the [`Hub`] they share is an `Rc`: it lists the open pop-outs (for the
 //! device list's marks and their frames) and carries a device handed back to the main window.
 //!
-//! Pop-outs are flat: the 3D device view (#304) stays in the main window, and a pop-out's 3D
-//! toggle is dimmed with that reason ([`FLAT`]). A pop-out has no device list of its own, so ⌘⌥S
+//! A pop-out holds a split tree as the main window does (#1459, [`crate::split_view::Host`]):
+//! split, resize, close, each pane in 2D or 3D (every 3D pane drawn at once by the window's own
+//! compositor), a first press in a pane focusing it. Panes move between windows by dragging a
+//! pane's title (or a device row from the main window's list) onto another window, or out of every
+//! window into a new one, and by the pane menu's Move to; the device's connection travels with it
+//! through the [`Hub`], so a device streams once however many windows are open. Each pop-out's tree
+//! is saved under its key ([`windows::popout_key`]) and the pop-outs open at quit reopen at launch;
+//! closing one with several panes asks nothing and keeps its devices running. Where the scene's
+//! compositor isn't there (live Rust editing, tests), the 3D toggle is dimmed with that reason
+//! ([`FLAT`]). A pop-out has no device list of its own, so ⌘⌥S
 //! there says it's the main window's. It has a right sidebar of its own (#662, [`crate::sidebar`]):
 //! closed until its user opens it (its toolbar's toggle, ⌘⌥I, ⌘⌥L, ⌘⌥N or ⌘⌥1…⌘⌥9), with the same
 //! tab bar as the main window's; Logs, Network, Storage and Processes load for its own device on
@@ -42,7 +50,9 @@ use sim_core::rotation::Rotation;
 use crate::device::Live;
 use crate::keys::KeyAction;
 use crate::settings::WindowFrame;
-use crate::{Action, Input, State, android, icons, work};
+use crate::split::{Edge, Pane, PaneId, Tree, Zone};
+use crate::split_view::{Host, Source, SplitView};
+use crate::{Action, Input, State, android, icons, windows, work};
 
 /// The narrowest fitted pop-out, and the narrowest with no shape lock; narrower, its toolbar
 /// collapses into the "…" menu.
@@ -150,7 +160,7 @@ fn on_shape(size: (f32, f32), shape: Option<(f32, f32)>) -> (f32, f32) {
 /// What the main window and its pop-outs share (on the UI thread, where they take turns).
 #[derive(Default)]
 pub struct Hub {
-    /// The devices out in a window of their own, in the order they popped out.
+    /// The pop-out windows, in the order they opened, each with the devices its panes show.
     open: Vec<Open>,
     /// Devices handed back, for the main window's next poll.
     returned: Vec<Returned>,
@@ -169,16 +179,52 @@ pub struct Hub {
     main_waker: Option<Waker>,
     /// Pop-outs opened so far, for unique window keys.
     opened: u64,
+    /// Panes on their way to another window (#1459), each with its device's connection when the
+    /// window it left had one, so it moves without reconnecting.
+    transfers: Vec<Transfer>,
+    /// Devices a pop-out's panes show that have no connection yet, by window: the main window
+    /// connects them (it has the simulator service and the Android backend) and hands them over.
+    connects: Vec<(String, String)>,
+    /// Connections the main window made for a pop-out, by window.
+    deliveries: Vec<(String, Popped)>,
+    /// Connections a pop-out let go of (a device left its panes): the main window keeps an Android
+    /// screen paused for a switch back, as it does its own.
+    released: Vec<Popped>,
+    /// Panes a pop-out sends to a window of their own (dropped outside every window, or Move to
+    /// New Window), for the main window to open.
+    new_windows: Vec<NewWindow>,
+    /// Devices wanted out of the pop-out showing them, into another window.
+    recalls: Vec<Recall>,
+    /// What a pop-out's panes asked of the main window (a Boot).
+    actions: Vec<Action>,
+    /// Each pop-out's tree as it changed, by window key, for the settings; `None` once the window
+    /// closed.
+    trees: Vec<(String, Option<Tree>)>,
+    /// The devices as the main window last listed them: pop-outs' pane titles and boot states.
+    pub devices: Vec<DeviceInfo>,
+    /// The main window's place and panes, for drops from a pop-out.
+    main: windows::Window,
+    /// The devices the main window's panes show: a pop-out's new pane takes another.
+    main_devices: Vec<String>,
 }
 
 struct Open {
-    udid: String,
+    /// The window's key ([`windows::popout_key`]): its tree's in the settings.
+    key: String,
+    /// The devices its panes show, focused first.
+    devices: Vec<String>,
+    /// What the main window's menus call it: its focused device's name.
+    title: String,
+    /// Its panes' rectangles (window points), for drops from another window.
+    panes: Vec<(PaneId, [f32; 4])>,
     /// The native window (none in headless runs and tests).
     window: Option<rune::WindowHandle>,
     /// Wakes the pop-out, once it has set up.
     waker: Option<Waker>,
-    /// Its device stopped: the window lets go of it and says so.
-    stopped: bool,
+    /// Its devices that stopped: the window lets go of them and says so.
+    stopped: Vec<String>,
+    /// Where a headless window is (tests).
+    geometry: Option<windows::Geometry>,
 }
 
 /// A device on its way back to the main window, with where its window was.
@@ -187,29 +233,88 @@ pub struct Returned {
     pub frame: Option<WindowFrame>,
 }
 
+/// A connection for a pop-out, by its key.
+type Delivery = (String, Popped);
+
+/// A pane moving to the window `to` names (#1459): dropped on `target` there (a drag), or beside
+/// its focused pane (a menu); its device's connection with it when the window it left had one.
+pub struct Transfer {
+    pub to: String,
+    pub pane: Pane,
+    pub target: Option<(PaneId, Zone)>,
+    pub device: Option<Popped>,
+}
+
+/// A pane for a new window, opened at a desktop point (a drop outside every window).
+pub struct NewWindow {
+    pub pane: Pane,
+    pub device: Option<Popped>,
+    pub at: Option<(i32, i32)>,
+}
+
+/// Device `udid` wanted out of pop-out `from` into the window `to` names (a new one when `None`).
+struct Recall {
+    from: String,
+    udid: String,
+    to: Option<String>,
+    target: Option<(PaneId, Zone)>,
+}
+
+/// A connection taking up residence in another window: its waker becomes the window's, its
+/// screen reads frames while that window shows, and its Android console work reports there.
+fn adopt(p: &mut Popped, waker: Option<&Waker>, outbox: &work::Outbox, visible: bool) {
+    if let Some(w) = waker {
+        p.native.set_waker(w.clone());
+        p.live.iter().for_each(|l| l.shared.set_waker(w.clone()));
+    }
+    p.live.iter().for_each(|l| l.set_visible(visible));
+    if let Some(sc) = &mut p.screen {
+        let find = android::lookup(p.backend.clone().unwrap_or_default(), p.info.udid.clone());
+        sc.set_console(work::Worker::start("simee-android-console", find, outbox.clone()));
+        sc.set_visible(visible);
+    }
+}
+
 impl Hub {
     pub fn is_open(&self, udid: &str) -> bool {
-        self.open.iter().any(|o| o.udid == udid)
+        self.open.iter().any(|o| o.devices.iter().any(|d| d == udid))
     }
 
     pub fn open_udids(&self) -> Vec<String> {
-        self.open.iter().map(|o| o.udid.clone()).collect()
+        self.open.iter().flat_map(|o| o.devices.iter().cloned()).collect()
+    }
+
+    /// The pop-out showing `udid`.
+    fn holder(&self, udid: &str) -> Option<&Open> {
+        self.open.iter().find(|o| o.devices.iter().any(|d| d == udid))
+    }
+
+    fn entry(&self, key: &str) -> Option<&Open> {
+        self.open.iter().find(|o| o.key == key)
+    }
+
+    fn entry_mut(&mut self, key: &str) -> Option<&mut Open> {
+        self.open.iter_mut().find(|o| o.key == key)
     }
 
     fn window(&self, udid: &str) -> Option<&rune::WindowHandle> {
-        self.open.iter().find(|o| o.udid == udid)?.window.as_ref()
+        self.holder(udid)?.window.as_ref()
     }
 
-    /// Where `udid`'s window is now, as the settings keep it. On the UI thread.
-    fn frame(&self, udid: &str) -> Option<WindowFrame> {
-        self.window(udid)?.placement().as_ref().and_then(crate::panes::frame_of)
+    fn window_of(&self, key: &str) -> Option<&rune::WindowHandle> {
+        self.entry(key)?.window.as_ref()
     }
 
-    /// `udid`'s device stopped, shut down here or elsewhere: its window lets go of the
+    /// Where pop-out `key` is now, as the settings keep it. On the UI thread.
+    fn frame_of(&self, key: &str) -> Option<WindowFrame> {
+        self.window_of(key)?.placement().as_ref().and_then(crate::panes::frame_of)
+    }
+
+    /// `udid`'s device stopped, shut down here or elsewhere: the window showing it lets go of the
     /// connection (the capture thread and HID session, or the display stream) and says so.
     pub fn stop(&mut self, udid: &str) {
-        if let Some(o) = self.open.iter_mut().find(|o| o.udid == udid && !o.stopped) {
-            o.stopped = true;
+        if let Some(o) = self.open.iter_mut().find(|o| o.devices.iter().any(|d| d == udid) && !o.stopped.iter().any(|d| d == udid)) {
+            o.stopped.push(udid.to_owned());
             if let Some(wake) = &o.waker {
                 wake();
             }
@@ -217,15 +322,97 @@ impl Hub {
     }
 
     fn stopped(&self, udid: &str) -> bool {
-        self.open.iter().any(|o| o.udid == udid && o.stopped)
+        self.open.iter().any(|o| o.stopped.iter().any(|d| d == udid))
     }
 
     fn give_back(&mut self, returned: Returned) {
         self.returned.push(returned);
+        self.wake_main();
+    }
+
+    fn wake_main(&self) {
         if let Some(wake) = &self.main_waker {
             wake();
         }
     }
+
+    /// Wakes the window `key` names.
+    fn wake(&self, key: &str) {
+        if key == windows::MAIN {
+            return self.wake_main();
+        }
+        if let Some(wake) = self.entry(key).and_then(|o| o.waker.as_ref()) {
+            wake();
+        }
+    }
+
+    /// `udid` is the window `key`'s now: no other pop-out lists it.
+    fn claim(&mut self, key: &str, udid: &str) {
+        for o in &mut self.open {
+            if o.key != key {
+                o.devices.retain(|d| d != udid);
+                o.stopped.retain(|d| d != udid);
+            } else if !o.devices.iter().any(|d| d == udid) {
+                o.devices.push(udid.to_owned());
+            }
+        }
+    }
+
+    /// Sends a pane to another window, which takes it on its next poll.
+    fn send(&mut self, mut t: Transfer) {
+        // A window that isn't open (it closed meanwhile) would park the pane for a window later
+        // opened under its key: the main window takes it, at no pane of this window's tree.
+        if t.to != windows::MAIN && self.entry(&t.to).is_none() {
+            t.to = windows::MAIN.to_owned();
+            t.target = None;
+        }
+        if let Some(udid) = t.pane.device.clone() {
+            self.claim(&t.to, &udid);
+        }
+        let to = t.to.clone();
+        self.transfers.push(t);
+        self.wake(&to);
+    }
+
+    /// Every window as a drop sees it ([`windows::drop_at`]): the pop-outs, front first as far as
+    /// the hub knows (the latest opened), then the main window.
+    fn drop_windows(&self) -> Vec<windows::Window> {
+        let mut out: Vec<windows::Window> = self
+            .open
+            .iter()
+            .rev()
+            .map(|o| {
+                let geometry =
+                    o.geometry.or_else(|| o.window.as_ref().and_then(rune::WindowHandle::placement).as_ref().and_then(geometry_of));
+                windows::Window { key: o.key.clone(), geometry, panes: o.panes.clone() }
+            })
+            .collect();
+        out.push(self.main.clone());
+        out
+    }
+
+    /// The windows a pane in window `from` can move to, by key, with their names.
+    pub fn windows_for(&self, from: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        if from != windows::MAIN {
+            out.push((windows::MAIN.to_owned(), "Main Window".to_owned()));
+        }
+        for o in self.open.iter().filter(|o| o.key != from) {
+            let n = windows::popout_number(&o.key).unwrap_or(0);
+            out.push((o.key.clone(), if o.title.is_empty() { format!("Window {n}") } else { format!("Window {n} · {}", o.title) }));
+        }
+        out
+    }
+
+    /// The keys taken by open windows.
+    fn keys(&self) -> Vec<String> {
+        self.open.iter().map(|o| o.key.clone()).collect()
+    }
+}
+
+/// A window's content place, as [`windows::drop_at`] takes it; none while it's minimized.
+fn geometry_of(p: &rune::WindowPlacement) -> Option<windows::Geometry> {
+    (!p.minimized).then_some(windows::Geometry { position: p.content_position, size: p.content_size, scale: p.scale })
 }
 
 /// The main window's side: the hub, and a device to pop out once it's connected.
@@ -237,6 +424,8 @@ pub struct Popouts {
     pending: Option<Pending>,
     /// Pop-outs made where no window can open (headless runs and tests), for the caller to drive.
     pub unopened: Vec<Window>,
+    /// The saved pop-outs have been reopened (or there were none), once the devices were listed.
+    restored: bool,
 }
 
 impl Popouts {
@@ -272,6 +461,9 @@ pub struct Popped {
     pub backend: Option<sim_android::Android>,
     /// A headless scene's fixed frame rollup, for the framerate HUD.
     pub scene_frames: Option<sim_core::frames::Rollup>,
+    /// The running Android device as the main window read it (its profile and hinge), for a 3D
+    /// pane's body; `None` for iOS and where nothing read it.
+    pub android: Option<sim_android::Device>,
 }
 
 /// A live iOS screen's size upright, as a pop-out's box takes it: the main window's
@@ -414,6 +606,25 @@ pub struct Window {
     /// Its Logs pane's prefs as the hub last heard them.
     logs_synced: Option<crate::logs::LogPrefs>,
     pub hud: crate::hud::Hud,
+    /// Its key among the windows ([`windows::popout_key`]): its tree's in the settings (#1459).
+    pub key: String,
+    /// Its panes (#1459): the focused pane's device is [`Window::device`]; every other device on
+    /// screen has its connection in `split.side`, as the main window's do.
+    pub split: SplitView,
+    /// Devices asked of the main window to connect, and when.
+    asked: Vec<(String, f64)>,
+    /// Its waker, once it has set up: for connections that arrive later.
+    waker: Option<Waker>,
+    /// Its sidebar's API lanes have started (on the first live device it shows).
+    debug_started: bool,
+    /// The tree as the hub last heard it.
+    synced_tree: Option<Tree>,
+    /// The window was last laid out for several panes (not fitted to one screen).
+    fitted_split: bool,
+    /// It had a device in it: once its panes are all gone, it closes.
+    had_device: bool,
+    /// The devices as the main window last listed them (pane titles, boot states).
+    devices: Vec<DeviceInfo>,
     /// Its record button and ring dot (#1053), and the device's "Keep the last 60 s" as this window knows it.
     pub rec: crate::record::Rec,
     keep_ring: bool,
@@ -512,19 +723,306 @@ impl Window {
         if let Some(p) = crate::panes::window_placement() {
             return Some(p);
         }
-        let udid = self.udid()?;
-        self.hub.borrow().window(udid).and_then(rune::WindowHandle::placement)
+        self.hub.borrow().window_of(&self.key).and_then(rune::WindowHandle::placement)
     }
 
-    /// Hands the device back to the main window (once), with where this window is.
+    /// The window closes (once): its focused device goes back to the main window with where this
+    /// window is, the other panes' connections are let go (their devices keep running, #1459), and
+    /// it leaves the hub and the settings.
     fn give_back(&mut self) {
-        let Some(device) = self.device.take() else { return };
-        if let (Some((button, _)), Some(live)) = (self.held.take(), &device.live) {
-            live.button(button, Direction::Up);
+        let mut hub = self.hub.borrow_mut();
+        let frame = hub.frame_of(&self.key);
+        for p in self.split.side.drain(..) {
+            if !p.stopped() {
+                hub.released.push(p);
+            }
+        }
+        if let Some(device) = self.device.take() {
+            if let (Some((button, _)), Some(live)) = (self.held.take(), &device.live) {
+                live.button(button, Direction::Up);
+            }
+            hub.give_back(Returned { device, frame });
+        }
+        // What was on its way to this window lapses, so a window reopened under its key inherits
+        // none of it: connections made for it go back to the main window (an Android screen kept
+        // paused), panes sent to it land in the main window, and asks of it and by it are dropped.
+        let key = self.key.clone();
+        let (late, rest): (Vec<Delivery>, Vec<Delivery>) = std::mem::take(&mut hub.deliveries).into_iter().partition(|(k, _)| *k == key);
+        hub.deliveries = rest;
+        hub.released.extend(late.into_iter().map(|(_, p)| p).filter(|p| !p.stopped()));
+        for t in hub.transfers.iter_mut().filter(|t| t.to == key) {
+            t.to = windows::MAIN.to_owned();
+            // Its pane ids are this window's (they restart at 1 per tree).
+            t.target = None;
+        }
+        hub.recalls.retain(|r| r.from != key);
+        for r in hub.recalls.iter_mut().filter(|r| r.to.as_deref() == Some(key.as_str())) {
+            r.to = Some(windows::MAIN.to_owned());
+            r.target = None;
+        }
+        hub.connects.retain(|(k, _)| *k != key);
+        // Nothing is left to show or to ask for.
+        self.split.tree = Tree::new(None);
+        self.had_device = false;
+        if hub.entry(&self.key).is_some() {
+            hub.open.retain(|o| o.key != self.key);
+            hub.trees.push((self.key.clone(), None));
+        }
+        hub.wake_main();
+    }
+
+    /// Several panes, or a pane in 3D: the window draws its tree, not the one screen fitted to it.
+    pub fn split_mode(&self) -> bool {
+        self.split.tree.is_split() || self.split.tree.focused().view3d
+    }
+
+    /// The connection pane `p` shows: the focused device's, or its side connection.
+    fn connection(&self, udid: &str) -> Option<&Popped> {
+        match &self.device {
+            Some(d) if d.info.udid == udid => Some(d),
+            _ => self.split.side.iter().find(|q| q.info.udid == udid),
+        }
+    }
+
+    /// Takes `udid`'s connection out of the window (it moves to another).
+    fn take_connection(&mut self, udid: &str) -> Option<Popped> {
+        if self.udid() == Some(udid) {
+            if let (Some((button, _)), Some(live)) = (self.held.take(), self.device.as_ref().and_then(|d| d.live.as_ref())) {
+                live.button(button, Direction::Up);
+            }
+            return self.device.take();
+        }
+        let i = self.split.side.iter().position(|p| p.info.udid == udid)?;
+        Some(self.split.side.remove(i))
+    }
+
+    /// Lets go of a connection no pane here needs: the main window keeps an Android screen paused.
+    fn release(&mut self, p: Popped) {
+        if p.stopped() {
+            return;
         }
         let mut hub = self.hub.borrow_mut();
-        let frame = hub.frame(&device.info.udid);
-        hub.give_back(Returned { device, frame });
+        hub.released.push(p);
+        hub.wake_main();
+    }
+
+    /// The window's API lanes for its sidebar, started on the first live device it shows.
+    fn start_debug(&mut self) {
+        if self.debug_started {
+            return;
+        }
+        if let Some(waker) = self.waker.clone() {
+            self.debug.start(waker.clone());
+            self.rec.start(waker);
+            self.debug_started = true;
+        }
+    }
+
+    /// The focused device changed: the title, the fit, and the sidebar follow it.
+    fn device_changed(&mut self) {
+        self.titled = false;
+        self.sized_for = None;
+        let Some(d) = &self.device else { return };
+        let udid = d.info.udid.clone();
+        let live = !d.offline();
+        self.debug.aim(&udid, d.info.platform == sim_core::platform::Platform::Android);
+        self.debug.data_path = d.live.as_ref().map(Live::data_path);
+        if live {
+            self.start_debug();
+            self.debug.reload(&udid);
+        }
+    }
+
+    /// Focuses pane `id`: its device becomes the window's (the toolbar, keys and sidebar follow),
+    /// its side connection moving in and the one the window had moving out, so nothing reconnects.
+    pub fn focus_pane_now(&mut self, id: PaneId) {
+        if !self.split.tree.focus(id) {
+            return;
+        }
+        self.sync_focus();
+    }
+
+    /// The window's device is the focused pane's.
+    fn sync_focus(&mut self) {
+        let want = self.split.tree.focused().device.clone();
+        if self.udid().map(str::to_owned) == want {
+            return;
+        }
+        if let (Some((button, _)), Some(live)) = (self.held.take(), self.device.as_ref().and_then(|d| d.live.as_ref())) {
+            live.button(button, Direction::Up);
+        }
+        let incoming =
+            want.as_ref().and_then(|u| self.split.side.iter().position(|p| &p.info.udid == u)).map(|i| self.split.side.remove(i));
+        if let Some(old) = self.device.take() {
+            self.split.side.push(old);
+        }
+        self.device = incoming;
+        self.device_changed();
+    }
+
+    /// Sends pane `id` to the window `to` names, or to a new one (opened at `at`, a desktop point),
+    /// with its device's connection; every pane here showing that device goes with it.
+    fn send_pane(&mut self, id: PaneId, to: Option<String>, target: Option<(PaneId, Zone)>, at: Option<(i32, i32)>) {
+        let Some(pane) = self.split.tree.pane(id).cloned() else { return };
+        let Some(udid) = pane.device.clone() else { return };
+        if to.as_deref() == Some(self.key.as_str()) {
+            return;
+        }
+        let device = self.take_connection(&udid);
+        self.split.tree.remove_device(&udid);
+        self.split.menu = None;
+        {
+            let mut hub = self.hub.borrow_mut();
+            match to {
+                Some(to) => hub.send(Transfer { to, pane, target, device }),
+                None => {
+                    if let Some(o) = hub.entry_mut(&self.key) {
+                        o.devices.retain(|d| *d != udid);
+                    }
+                    hub.new_windows.push(NewWindow { pane, device, at });
+                    hub.wake_main();
+                }
+            }
+        }
+        self.sync_focus();
+    }
+
+    /// The next running device in no window, for a new pane; else `fallback`.
+    fn free_device(&self, fallback: Option<String>) -> Option<String> {
+        let hub = self.hub.borrow();
+        let shown = self.split.tree.devices();
+        hub.devices
+            .iter()
+            .find(|d| {
+                d.state == DeviceState::Booted && !shown.contains(&d.udid) && !hub.is_open(&d.udid) && !hub.main_devices.contains(&d.udid)
+            })
+            .map(|d| d.udid.clone())
+            .or(fallback)
+    }
+}
+
+impl Host for Window {
+    fn sv(&self) -> &SplitView {
+        &self.split
+    }
+
+    fn sv_mut(&mut self) -> &mut SplitView {
+        &mut self.split
+    }
+
+    fn dark(&self) -> bool {
+        true
+    }
+
+    fn name_of(&self, udid: &str) -> String {
+        self.info_of(udid).map_or_else(|| udid.to_owned(), crate::list::display_name)
+    }
+
+    fn info_of(&self, udid: &str) -> Option<&DeviceInfo> {
+        self.devices.iter().find(|d| d.udid == udid).or_else(|| self.connection(udid).map(|p| &p.info))
+    }
+
+    fn split_pane(&mut self, id: PaneId, edge: Edge) {
+        let fallback = self.split.tree.pane(id).and_then(|p| p.device.clone());
+        let device = self.free_device(fallback);
+        if let Some(new) = self.split.tree.split(id, edge, device, false) {
+            self.focus_pane_now(new);
+        }
+    }
+
+    fn close_pane(&mut self, id: PaneId) {
+        if self.split.tree.close(id) {
+            self.split.menu = None;
+            self.sync_focus();
+        }
+    }
+
+    fn focus_pane(&mut self, id: PaneId) {
+        self.focus_pane_now(id);
+    }
+
+    fn toggle_pane_3d(&mut self, id: PaneId) {
+        if let Some(p) = self.split.tree.pane_mut(id) {
+            p.view3d = !p.view3d;
+        }
+    }
+
+    fn move_pane(&mut self, from: PaneId, to: PaneId, zone: Zone) {
+        self.split.tree.move_pane(from, to, zone);
+        self.sync_focus();
+    }
+
+    fn drop_on(&mut self, source: Source, pane: PaneId, zone: Zone) {
+        if let Source::Pane(from) = source {
+            self.move_pane(from, pane, zone);
+        }
+    }
+
+    fn drop_outside(&mut self, source: Source, at: (i32, i32)) {
+        let Source::Pane(id) = source else { return };
+        let found = windows::drop_at(&self.hub.borrow().drop_windows(), &self.key, at);
+        match found {
+            windows::Drop::Own => {}
+            windows::Drop::Pane { window, pane, zone } => self.send_pane(id, Some(window), Some((pane, zone)), None),
+            windows::Drop::Window(window) => self.send_pane(id, Some(window), None, None),
+            windows::Drop::Outside(at) => self.send_pane(id, None, None, Some(at)),
+        }
+    }
+
+    fn other_windows(&self) -> Vec<(String, String)> {
+        self.hub.borrow().windows_for(&self.key)
+    }
+
+    fn move_to_window(&mut self, id: PaneId, key: Option<String>) {
+        self.send_pane(id, key, None, None);
+    }
+
+    fn queue(&mut self, a: Action) {
+        match a {
+            // A device is booted by the main window's booter.
+            Action::Boot(_) => {
+                let mut hub = self.hub.borrow_mut();
+                hub.actions.push(a);
+                hub.wake_main();
+            }
+            a => self.actions.push(a),
+        }
+    }
+
+    fn pane_view(&self, id: PaneId) -> crate::scene::View {
+        self.split.views.iter().find(|(q, _)| *q == id).map_or_else(Default::default, |(_, v)| *v)
+    }
+
+    fn pane_view_mut(&mut self, id: PaneId) -> &mut crate::scene::View {
+        if !self.split.views.iter().any(|(p, _)| *p == id) {
+            self.split.views.push((id, crate::scene::View::default()));
+        }
+        &mut self.split.views.iter_mut().find(|(p, _)| *p == id).expect("pushed above").1
+    }
+
+    /// A drag on a 3D pane: its press focuses the pane; the drag turns (⇧ pans) its own camera.
+    fn orbit(&mut self, id: PaneId, d: &Drag, tx: &mut Tx) {
+        if d.phase == Phase::Down {
+            self.focus_pane_now(id);
+        }
+        let (mods, now) = (tx.mods(), tx.clock());
+        let view = self.pane_view_mut(id);
+        let size = view.slot;
+        view.drag(d.phase, [d.dx, d.dy], size, mods, now, false);
+        tx.request_poll();
+    }
+
+    /// The panes' shortcuts act on the focused pane wherever the keyboard is; another key focuses
+    /// pane `id` and goes to its device.
+    fn pane_key(&mut self, id: PaneId, k: &KeyEvent, tx: &mut Tx) -> bool {
+        if crate::split_view::on_key(self, k, tx) {
+            return true;
+        }
+        if crate::keys::map(k) == KeyAction::Ignore {
+            return false;
+        }
+        self.focus_pane_now(id);
+        device_key(self, k, tx)
     }
 }
 
@@ -537,7 +1035,15 @@ pub fn perform(s: &mut State, action: &Action, tx: &mut Tx) -> bool {
             true
         }
         Action::PopIn(udid) => {
-            let window = s.popouts.hub.borrow().window(udid).cloned();
+            let (window, shared) = {
+                let hub = s.popouts.hub.borrow();
+                (hub.window(udid).cloned(), hub.holder(udid).is_some_and(|o| o.devices.len() > 1))
+            };
+            if shared {
+                // One device of a split pop-out: its panes come back, the window stays.
+                recall(s, udid, None);
+                return true;
+            }
             match window {
                 Some(w) => w.close(),
                 None => return_unopened(s, udid),
@@ -554,7 +1060,7 @@ pub fn perform(s: &mut State, action: &Action, tx: &mut Tx) -> bool {
 
 /// A headless pop-out closes by handing its device straight back.
 fn return_unopened(s: &mut State, udid: &str) {
-    if let Some(i) = s.popouts.unopened.iter().position(|w| w.udid() == Some(udid)) {
+    if let Some(i) = s.popouts.unopened.iter().position(|w| w.udid() == Some(udid) || w.split.tree.shows(udid)) {
         let mut w = s.popouts.unopened.remove(i);
         w.give_back();
     }
@@ -582,16 +1088,12 @@ fn pop_out(s: &mut State, udid: &str, tx: &mut Tx) {
     }
 }
 
-/// Moves the selected device's connection into a new pop-out window. False when there's none to
-/// move yet (still connecting); a device that isn't running says so on the status line.
-fn move_out(s: &mut State) -> bool {
-    let Some(info) = s.selected_info().cloned() else { return true };
-    if info.state != DeviceState::Booted {
-        s.status = Some(format!("Boot {} to pop it out", info.name));
-        return true;
-    }
+/// The main window's selected device's connection, taken out of it (to pop out, or for a pane
+/// moving to another window): `None` while it's still connecting.
+fn take_selected(s: &mut State) -> Option<Popped> {
+    let info = s.selected_info().cloned()?;
     if s.live.is_none() && s.screen.is_none() && !s.offline_screen {
-        return false;
+        return None;
     }
     if let Some((button, _)) = s.held.take() {
         s.live.iter().for_each(|l| l.button(button, Direction::Up));
@@ -612,6 +1114,7 @@ fn move_out(s: &mut State) -> bool {
         shape: s.shape,
         backend: s.android_backend.clone(),
         scene_frames: s.hud_scene,
+        android: s.android.clone().filter(|a| a.info.udid == info.udid),
         info,
     };
     // The main window's next device presents into a surface of its own.
@@ -619,12 +1122,44 @@ fn move_out(s: &mut State) -> bool {
         s.native.set_waker(w.clone());
     }
     s.sized_for = None;
-    let udid = device.info.udid.clone();
-    let frame = s.prefs.current.popouts.get(&udid).copied().filter(|f| f.width > 0.0 && f.height > 0.0);
-    // Its own sidebar, as it was the last time this device was out (#662).
-    let panel = s.prefs.current.popout_panes.get(&udid).copied().unwrap_or_default();
-    // Its framerate HUD, as it was the last time this device was out (#667).
-    let frame_rate = s.prefs.current.popout_frame_rate.get(&udid).copied().unwrap_or(false);
+    Some(device)
+}
+
+/// `udid`'s connection in the main window, taken out of it: the selection's, or a side pane's.
+fn take_main(s: &mut State, udid: &str) -> Option<Popped> {
+    if s.selected.as_deref() == Some(udid) {
+        return take_selected(s);
+    }
+    let i = s.split.side.iter().position(|p| p.info.udid == udid)?;
+    Some(s.split.side.remove(i))
+}
+
+/// The keys a new pop-out can't take: the open windows' and those saved to reopen.
+fn taken_keys(s: &State) -> Vec<String> {
+    let mut keys = s.popouts.hub.borrow().keys();
+    keys.extend(s.prefs.current.popout_windows.keys().cloned());
+    keys.extend(s.popouts.unopened.iter().map(|w| w.key.clone()));
+    keys
+}
+
+/// The size a pop-out with several panes opens at, before its user resizes it.
+const SPLIT_SIZE: (f32, f32) = (1100.0, 760.0);
+
+/// Opens pop-out `key` on `tree`, with the focused pane's connection (`device`, when it has one)
+/// and the other panes' (`side`), at its saved `frame` or under a desktop point (`at`).
+fn open_window(
+    s: &mut State,
+    key: String,
+    tree: Tree,
+    device: Option<Popped>,
+    side: Vec<Popped>,
+    frame: Option<WindowFrame>,
+    at: Option<(i32, i32)>,
+) {
+    let first = tree.focused().device.clone();
+    // Its own sidebar and framerate HUD, as they were the last time this device was out (#662, #667).
+    let panel = first.as_ref().and_then(|u| s.prefs.current.popout_panes.get(u).copied()).unwrap_or_default();
+    let frame_rate = first.as_ref().and_then(|u| s.prefs.current.popout_frame_rate.get(u).copied()).unwrap_or(false);
     let mut w = Window {
         hub: s.popouts.hub.clone(),
         screenshot_dir: s.prefs.current.screenshot_dir.clone(),
@@ -634,47 +1169,98 @@ fn move_out(s: &mut State) -> bool {
         panel,
         frame_rate,
         frame_rate_synced: Some(frame_rate),
-        keep_ring: crate::record::keeping(s, &udid),
-        logs_synced: Some(s.prefs.current.popout_logs.get(&udid).cloned().unwrap_or_default()),
+        key: key.clone(),
+        devices: s.devices.clone(),
+        keep_ring: first.as_deref().is_some_and(|u| crate::record::keeping(s, u)),
+        logs_synced: first.as_ref().map(|u| s.prefs.current.popout_logs.get(u).cloned().unwrap_or_default()),
         ..Window::default()
     };
-    w.debug.aim(&udid, device.info.platform == sim_core::platform::Platform::Android);
+    w.split.tree = tree;
+    w.split.side = side;
+    w.split.listed = !s.devices.is_empty();
+    w.had_device = !w.split.tree.devices().is_empty();
     // Its Logs pane, as it was the last time this device was out (#1468).
-    w.debug.log_view.prefs = s.prefs.current.popout_logs.get(&udid).cloned().unwrap_or_default();
-    w.debug.log_view.loaded = true;
-    // Storage's "Reveal in Finder" opens the iOS device's data folder.
-    w.debug.data_path = device.live.as_ref().map(Live::data_path);
+    if let Some(u) = &first {
+        w.debug.log_view.prefs = s.prefs.current.popout_logs.get(u).cloned().unwrap_or_default();
+        w.debug.log_view.loaded = true;
+    }
+    if let Some(d) = &device {
+        w.debug.aim(&d.info.udid, d.info.platform == sim_core::platform::Platform::Android);
+        // Storage's "Reveal in Finder" opens the iOS device's data folder.
+        w.debug.data_path = d.live.as_ref().map(Live::data_path);
+    }
     w.debug.pane = w.loading();
     w.fitted_panel = w.panel.open;
-    let fitted = fit_panel(device.screen_size(), w.fitted_panel);
-    w.min_size = min_size_for(aspect_for(device.screen_size(), w.fitted_panel));
-    w.max_size = max_size_for(device.screen_size(), w.fitted_panel, device.is_watch());
-    w.device = Some(device);
+    let split = w.split_mode();
+    let fitted = match &device {
+        Some(d) if !split => {
+            w.min_size = min_size_for(aspect_for(d.screen_size(), w.fitted_panel));
+            w.max_size = max_size_for(d.screen_size(), w.fitted_panel, d.is_watch());
+            fit_panel(d.screen_size(), w.fitted_panel)
+        }
+        _ => {
+            w.min_size = (MIN_W, MIN_H);
+            w.fitted_split = split;
+            SPLIT_SIZE
+        }
+    };
+    w.device = device;
+    let title = first.as_deref().map(|u| w.name_of(u)).unwrap_or_default();
     let n = {
         let mut hub = s.popouts.hub.borrow_mut();
         hub.main_waker = s.waker.clone();
-        if w.keep_ring {
-            hub.kept.insert(udid.clone());
+        let devices = w.split.tree.devices();
+        for d in &devices {
+            hub.claim(&key, d);
         }
-        hub.open.push(Open { udid: udid.clone(), window: None, waker: None, stopped: false });
+        hub.open.push(Open {
+            key: key.clone(),
+            devices,
+            title,
+            panes: Vec::new(),
+            window: None,
+            waker: None,
+            stopped: Vec::new(),
+            geometry: None,
+        });
+        hub.trees.push((key.clone(), Some(w.split.tree.clone())));
+        // The rings kept, before the main window's next poll says so (#1053).
+        hub.kept = s.prefs.current.keep_ring.iter().filter(|(_, on)| **on).map(|(u, _)| u.clone()).collect();
         hub.opened += 1;
         hub.opened
     };
-    // A frame saved on a display that's gone opens on one that's there.
-    w.placed = frame.map(|f| placed(f, &if s.offline { Vec::new() } else { rune::displays() }));
+    w.synced_tree = Some(w.split.tree.clone());
+    // A frame saved on a display that's gone opens on one that's there; a drop opens under the
+    // pointer, its title bar there.
+    w.placed = frame.map(|f| placed(f, &if s.offline { Vec::new() } else { rune::displays() })).or(at.map(|(x, y)| (x - 160, y - 20)));
     // Tests drive the window themselves: they can't open native ones.
     if s.offline || cfg!(test) {
         s.popouts.unopened.push(w);
     } else {
         let size = frame.map_or(fitted, |f| within((f.width, f.height), w.min_size, w.max_size));
-        // Keyed by count too: the device's last window may still be closing this turn.
-        let key = format!("popout-{udid}-{n}");
+        // Keyed by count too: the window's last native window may still be closing this turn.
+        let native_key = format!("{key}-{n}");
         let position = w.placed;
-        let window = rune::open_window(spec(key, w, size, position));
-        if let Some(o) = s.popouts.hub.borrow_mut().open.iter_mut().find(|o| o.udid == udid) {
+        let window = rune::open_window(spec(native_key, w, size, position));
+        if let Some(o) = s.popouts.hub.borrow_mut().entry_mut(&key) {
             o.window = Some(window);
         }
     }
+}
+
+/// Moves the selected device's connection into a new pop-out window. False when there's none to
+/// move yet (still connecting); a device that isn't running says so on the status line.
+fn move_out(s: &mut State) -> bool {
+    let Some(info) = s.selected_info().cloned() else { return true };
+    if info.state != DeviceState::Booted {
+        s.status = Some(format!("Boot {} to pop it out", info.name));
+        return true;
+    }
+    let Some(device) = take_selected(s) else { return false };
+    let udid = device.info.udid.clone();
+    let frame = s.prefs.current.popouts.get(&udid).copied().filter(|f| f.width > 0.0 && f.height > 0.0);
+    let key = windows::next_key(taken_keys(s).iter().map(String::as_str));
+    open_window(s, key, Tree::new(Some(udid.clone())), Some(device), Vec::new(), frame, None);
     // The main window moves on to the next running device that's still in it.
     let next = s.devices.iter().find(|d| d.state == DeviceState::Booted && d.udid != udid && !s.popouts.is_open(&d.udid));
     if let Some(next) = next.map(|d| d.udid.clone()) {
@@ -682,6 +1268,96 @@ fn move_out(s: &mut State) -> bool {
     }
     s.status = Some(format!("{} is in its own window", s.devices.iter().find(|d| d.udid == udid).map_or(udid.as_str(), |d| &d.name)));
     true
+}
+
+/// A device or a pane of the main window, sent to the pop-out `to` names (on `target` there, or
+/// beside its focused pane), or to a new window (under the desktop point `at`), with the device's
+/// connection (#1459). Every pane of the main window showing the device goes with it; a device
+/// already out in another pop-out comes from there.
+pub fn move_from_main(s: &mut State, source: Source, to: Option<String>, target: Option<(PaneId, Zone)>, at: Option<(i32, i32)>) {
+    let (udid, view3d) = match &source {
+        Source::Device(u) => (u.clone(), false),
+        Source::Pane(id) => match s.split.tree.pane(*id) {
+            Some(Pane { device: Some(u), view3d, .. }) => (u.clone(), *view3d),
+            _ => return,
+        },
+    };
+    s.split.menu = None;
+    let from = s.popouts.hub.borrow().holder(&udid).map(|o| o.key.clone());
+    if let Some(from) = from {
+        if to.as_deref() == Some(from.as_str()) {
+            return focus(s, &udid);
+        }
+        return recall_into(s, &udid, &from, to, target);
+    }
+    if s.devices.iter().any(|d| d.udid == udid && d.state != DeviceState::Booted) && to.is_none() {
+        s.status = Some(format!("Boot {} to pop it out", name_of(s, &udid)));
+        return;
+    }
+    let device = take_main(s, &udid);
+    s.split.tree.remove_device(&udid);
+    let pane = Pane { id: 0, device: Some(udid.clone()), view3d };
+    match to {
+        Some(to) => {
+            let mut hub = s.popouts.hub.borrow_mut();
+            hub.main_waker = s.waker.clone();
+            hub.send(Transfer { to, pane, target, device });
+        }
+        None => {
+            let mut tree = Tree::new(Some(udid.clone()));
+            tree.focused_mut().view3d = view3d;
+            let key = windows::next_key(taken_keys(s).iter().map(String::as_str));
+            open_window(s, key, tree, device, Vec::new(), None, at);
+        }
+    }
+    refocus_main(s);
+    s.status = Some(format!("{} moved to another window", name_of(s, &udid)));
+}
+
+/// The main window's focused pane after one of its devices left: the pane beside it, or the next
+/// running device in an empty stage; the window selects it.
+fn refocus_main(s: &mut State) {
+    if s.split.tree.focused().device.is_none()
+        && let Some(next) = crate::split_view::next_device(s, None)
+    {
+        s.split.tree.focused_mut().device = Some(next);
+    }
+    let focus = s.split.tree.focus;
+    crate::split_view::focus_now(s, focus);
+}
+
+/// A device's name, from the main window's list.
+fn name_of(s: &State, udid: &str) -> String {
+    s.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), crate::list::display_name)
+}
+
+/// Brings `udid` from the pop-out showing it into the main window (on `target`, or beside the
+/// focused pane): Pop Back In on one device of a split pop-out, a drop of a device that's out.
+pub fn recall(s: &mut State, udid: &str, target: Option<(PaneId, Zone)>) {
+    let from = s.popouts.hub.borrow().holder(udid).map(|o| o.key.clone());
+    if let Some(from) = from {
+        recall_into(s, udid, &from, Some(windows::MAIN.to_owned()), target);
+    }
+}
+
+/// Asks pop-out `from` to send `udid`'s panes to the window `to` names (a new one when `None`).
+fn recall_into(s: &mut State, udid: &str, from: &str, to: Option<String>, target: Option<(PaneId, Zone)>) {
+    let mut hub = s.popouts.hub.borrow_mut();
+    hub.main_waker = s.waker.clone();
+    hub.recalls.push(Recall { from: from.to_owned(), udid: udid.to_owned(), to, target });
+    hub.wake(from);
+}
+
+/// A drag from the main window (a device row, a pane's title) let go outside it: onto another
+/// window's pane or blank part, or outside every window, which opens a new one there (#1459).
+pub fn drop_outside_main(s: &mut State, source: Source, at: (i32, i32)) {
+    let found = windows::drop_at(&s.popouts.hub.borrow().drop_windows(), windows::MAIN, at);
+    match found {
+        windows::Drop::Own => {}
+        windows::Drop::Pane { window, pane, zone } => move_from_main(s, source, Some(window), Some((pane, zone)), None),
+        windows::Drop::Window(window) => move_from_main(s, source, Some(window), None, None),
+        windows::Drop::Outside(at) => move_from_main(s, source, None, None, Some(at)),
+    }
 }
 
 /// Where a window saved at `frame` opens: there while its title bar is on one of `displays`
@@ -710,7 +1386,7 @@ fn placed(frame: WindowFrame, displays: &[rune::Display]) -> (i32, i32) {
     (clamp(at.0, d.position.0, d.size.0, size(frame.width)), clamp(at.1, d.position.1, d.size.1, size(frame.height)))
 }
 
-/// The pop-out window's spec: its own state, view and hooks, flat (no 3D compositor), at
+/// The pop-out window's spec: its own state, view, hooks and 3D compositor, at
 /// `position` when it has a saved frame.
 fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) -> rune::WindowSpec<Window> {
     let spec = AppSpec::<Window> {
@@ -723,6 +1399,9 @@ fn spec(key: String, w: Window, size: (f32, f32), position: Option<(i32, i32)>) 
     // The main window's seamless frame (#607): content to the top edge, the traffic lights in
     // the toolbar's top area, which moves the window from its empty parts.
     let app = rune::App::new(spec).chrome(crate::panes::CHROME).on_close(on_close).on_quit(on_quit).on_visibility(on_visibility);
+    // Its 3D panes, each its own scene (#1459).
+    #[cfg(not(feature = "hot"))]
+    let app = app.compositor(crate::scene::Scene::default());
     // A menu of its own, so the menu bar is this window's while it has focus: the main window's
     // View items (⌘⌥S, ⌘⌥I, ⌘⌥R) leave with it and can't change the main window's panes from here
     // (#560). An App without items would leave the bar to the main window's.
@@ -804,14 +1483,18 @@ fn poll_hud(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// A pop-out's record button and ring dot (#1053): read from its own device while it is shown.
+/// A pop-out's record button and ring dot (#1053): read from its focused pane's device while it is
+/// shown, with that device's "Keep the last 60 s" as the hub has it now.
 fn poll_record(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     let device = w.device.as_ref().filter(|d| !d.stopped()).map(|d| d.info.udid.clone());
     let on = !w.hidden;
+    let mut changed = false;
     if let Some(udid) = &device {
-        w.keep_ring = w.hub.borrow().kept.contains(udid);
+        let keep = w.hub.borrow().kept.contains(udid);
+        changed |= keep != w.keep_ring;
+        w.keep_ring = keep;
     }
-    let changed = w.rec.poll(on, device.as_deref(), w.keep_ring, t, tx);
+    changed |= w.rec.poll(on, device.as_deref(), w.keep_ring, t, tx);
     if let Some(note) = w.rec.take_note() {
         w.status = Some(note);
         return true;
@@ -863,6 +1546,7 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     for r in returned {
         move_in(s, r);
     }
+    changed |= poll_windows(s, t, tx);
     // A device out in its own window that stopped (here or elsewhere): its window lets go of it.
     // One whose shutdown from here is still under way keeps its connection until the stop is done
     // (a refused one keeps running): its stream ends with the emulator anyway, and the window lets
@@ -873,8 +1557,8 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         let stopped: Vec<String> = hub
             .open
             .iter()
-            .filter(|o| !o.stopped && !in_flight(&o.udid) && s.devices.iter().any(|d| d.udid == o.udid && d.state != DeviceState::Booted))
-            .map(|o| o.udid.clone())
+            .flat_map(|o| o.devices.iter().filter(|u| !o.stopped.contains(u) && !in_flight(u)).cloned().collect::<Vec<_>>())
+            .filter(|u| s.devices.iter().any(|d| d.udid == *u && d.state != DeviceState::Booted))
             .collect();
         stopped.iter().for_each(|udid| hub.stop(udid));
     }
@@ -908,6 +1592,223 @@ pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// The main window's part in the windows' traffic (#1459), every poll: it tells the pop-outs what
+/// it lists and where it is, takes the panes sent to it, connects devices pop-outs ask for, keeps
+/// their let-go screens paused, opens the windows they ask for, saves their trees, and reopens
+/// the saved pop-outs once the devices are listed at launch.
+fn poll_windows(s: &mut State, _t: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let (transfers, connects, released, new_windows, actions, trees) = {
+        let mut hub = s.popouts.hub.borrow_mut();
+        if hub.main_waker.is_none() {
+            hub.main_waker = s.waker.clone();
+        }
+        if hub.devices != s.devices {
+            hub.devices = s.devices.clone();
+            for o in &hub.open {
+                if let Some(wake) = &o.waker {
+                    wake();
+                }
+            }
+        }
+        hub.main_devices = s.split.tree.devices();
+        let panes = if s.split.tree.is_split() {
+            s.split.rects.clone()
+        } else {
+            s.split.stage_rect.map(|r| vec![(s.split.tree.focus, r)]).unwrap_or_default()
+        };
+        let geometry = if s.offline { hub.main.geometry } else { crate::panes::window_placement().as_ref().and_then(geometry_of) };
+        hub.main = windows::Window { key: windows::MAIN.into(), geometry, panes };
+        let (mine, rest): (Vec<Transfer>, Vec<Transfer>) =
+            std::mem::take(&mut hub.transfers).into_iter().partition(|t| t.to == windows::MAIN);
+        hub.transfers = rest;
+        (
+            mine,
+            std::mem::take(&mut hub.connects),
+            std::mem::take(&mut hub.released),
+            std::mem::take(&mut hub.new_windows),
+            std::mem::take(&mut hub.actions),
+            std::mem::take(&mut hub.trees),
+        )
+    };
+    // Trees first: a window that just closed frees its key for one opening now.
+    for (key, tree) in trees {
+        match tree {
+            Some(tree) => {
+                s.prefs.current.stage_splits.insert(key.clone(), tree);
+                s.prefs.current.popout_windows.entry(key).or_insert(None);
+            }
+            None => {
+                s.prefs.current.stage_splits.remove(&key);
+                s.prefs.current.popout_windows.remove(&key);
+            }
+        }
+    }
+    for t in transfers {
+        receive_main(s, t);
+        changed = true;
+    }
+    for (key, udid) in connects {
+        connect_for(s, &key, &udid);
+        changed = true;
+    }
+    for p in released {
+        crate::split_view::release(s, p);
+    }
+    for nw in new_windows {
+        let NewWindow { pane, device, at } = nw;
+        let Some(udid) = pane.device.clone() else { continue };
+        let mut tree = Tree::new(Some(udid));
+        tree.focused_mut().view3d = pane.view3d;
+        let key = windows::next_key(taken_keys(s).iter().map(String::as_str));
+        open_window(s, key, tree, device, Vec::new(), None, at);
+        changed = true;
+    }
+    if !actions.is_empty() {
+        s.actions.extend(actions);
+        tx.request_poll();
+    }
+    if !s.popouts.restored && (s.offline || (!s.devices.is_empty() && s.waker.is_some())) {
+        s.popouts.restored = true;
+        if !s.offline {
+            restore_windows(s);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// A pane sent to the main window by a pop-out: it lands where the drag dropped it, on the pane
+/// already showing its device, in a pane whose device is out in a pop-out, or beside the focused
+/// pane; it takes focus, on the connection it came with.
+fn receive_main(s: &mut State, t: Transfer) {
+    let Transfer { pane, target, device, .. } = t;
+    let Some(udid) = pane.device.clone() else { return };
+    if let Some(mut p) = device {
+        adopt(&mut p, s.waker.as_ref(), &s.outbox, s.visible);
+        if s.selected.as_deref() == Some(udid.as_str()) && !s.showing_screen() {
+            // The main window still selects it (it showed where it went): it is its stage again.
+            s.live = p.live;
+            s.screen = p.screen;
+            s.native = p.native;
+            s.shape = p.shape;
+            s.offline_size = p.size;
+            s.sized_for = None;
+        } else {
+            s.split.side.retain(|q| q.info.udid != udid);
+            s.split.side.push(p);
+        }
+    }
+    let tree = &s.split.tree;
+    let target = target.or_else(|| {
+        if let Some(&p) = tree.panes_of(&udid).first() {
+            return Some((p, Zone::Center));
+        }
+        let f = tree.focused();
+        f.device.as_ref().is_some_and(|d| *d == udid || s.popouts.is_open(d)).then_some((f.id, Zone::Center))
+    });
+    if let Some(id) = s.split.tree.receive(pane, target) {
+        crate::split_view::focus_now(s, id);
+    }
+    s.status = None;
+}
+
+/// A pop-out asks for `udid`'s connection: the main window's own when it still has one (it is
+/// the pop-out's device now), else a new one; a device that isn't running yet is left for the
+/// pop-out to ask again.
+fn connect_for(s: &mut State, key: &str, udid: &str) {
+    if s.popouts.hub.borrow().holder(udid).map(|o| o.key.as_str()) != Some(key) {
+        return;
+    }
+    let p = match take_main(s, udid) {
+        Some(p) => Some(p),
+        // Headless runs connect nothing.
+        None if s.offline => None,
+        None => match s.devices.iter().find(|d| d.udid == udid && d.state == DeviceState::Booted).cloned() {
+            // An Android display is made on a thread of its own and delivered when it's ready.
+            Some(info) => match crate::split_view::connect_for_window(s, &info, key) {
+                Ok(p) => p,
+                Err(e) => {
+                    s.status = Some(format!("{}: {e}", info.name));
+                    None
+                }
+            },
+            None => None,
+        },
+    };
+    if let Some(p) = p {
+        deliver(s, key, p);
+    }
+}
+
+/// A connection the main window made for pop-out `key`, handed over on its next poll.
+pub fn deliver(s: &mut State, key: &str, p: Popped) {
+    // A window that closed (or a new one under its key that doesn't show the device) gets
+    // nothing: the main window keeps it as it does a connection a pop-out let go of.
+    if s.popouts.hub.borrow().holder(&p.info.udid).map(|o| o.key.as_str()) != Some(key) {
+        return crate::split_view::release(s, p);
+    }
+    let mut hub = s.popouts.hub.borrow_mut();
+    hub.deliveries.push((key.to_owned(), p));
+    hub.wake(key);
+}
+
+/// At launch: the pop-outs open when the app last quit reopen with their trees, their devices
+/// connecting as each window asks; a device the main window shows stays there.
+fn restore_windows(s: &mut State) {
+    let open: Vec<String> = s.prefs.current.popout_windows.keys().cloned().collect();
+    let mut trees = s.prefs.current.stage_splits.clone();
+    // The main window's selection is its own even when its stage isn't split.
+    if let Some(sel) = &s.selected {
+        let main = trees.entry(windows::MAIN.into()).or_insert_with(|| Tree::new(None));
+        if !main.devices().contains(sel) {
+            main.split(main.focus, Edge::Right, Some(sel.clone()), false);
+        }
+    }
+    // A device deleted since the app quit doesn't come back as a pane that never connects.
+    // Only a scan that succeeded says what exists, and a scope's own list leaves out devices
+    // that still exist outside it.
+    let trust = !s.scan_error && !crate::scope::Scope::from_env().is_ok_and(|sc| sc.is_scoped());
+    let devices = &s.devices;
+    let plan = windows::restore_plan(&trees, open, |d| !trust || devices.iter().any(|x| x.udid == d));
+    // What doesn't reopen is forgotten.
+    let keys: Vec<String> = s.prefs.current.stage_splits.keys().filter(|k| windows::popout_number(k).is_some()).cloned().collect();
+    for k in keys.iter().chain(s.prefs.current.popout_windows.keys().cloned().collect::<Vec<_>>().iter()) {
+        if !plan.iter().any(|(p, _)| p == k) {
+            s.prefs.current.stage_splits.remove(k);
+            s.prefs.current.popout_windows.remove(k);
+        }
+    }
+    for (key, tree) in plan {
+        let frame = s.prefs.current.popout_windows.get(&key).copied().flatten();
+        open_window(s, key, tree, None, Vec::new(), frame, None);
+    }
+}
+
+/// Notes where each pop-out is and what it shows, for the settings: it reopens there at launch
+/// (#1459); a single device's frame is kept by device too, for popping it out again.
+fn save_windows(s: &mut State) {
+    let mut hub = s.popouts.hub.borrow_mut();
+    for (key, tree) in std::mem::take(&mut hub.trees) {
+        match tree {
+            Some(tree) => {
+                s.prefs.current.stage_splits.insert(key, tree);
+            }
+            None => {
+                s.prefs.current.stage_splits.remove(&key);
+                s.prefs.current.popout_windows.remove(&key);
+            }
+        }
+    }
+    for o in &hub.open {
+        let frame = hub.frame_of(&o.key);
+        s.prefs.current.popout_windows.insert(o.key.clone(), frame);
+        if let ([udid], Some(f)) = (o.devices.as_slice(), frame) {
+            s.prefs.current.popouts.insert(udid.clone(), f);
+        }
+    }
+}
+
 /// Shows a device handed back from its window in the main window again, as its selected device,
 /// on the connection it had: the device the main window showed meanwhile is switched away from.
 fn move_in(s: &mut State, r: Returned) {
@@ -917,7 +1818,6 @@ fn move_in(s: &mut State, r: Returned) {
     if p.stopped() || s.devices.iter().any(|d| d.udid == udid && d.state != DeviceState::Booted) {
         p.let_go();
     }
-    s.popouts.hub.borrow_mut().open.retain(|o| o.udid != udid);
     if let Some(f) = frame {
         s.prefs.current.popouts.insert(udid.clone(), f);
     }
@@ -970,13 +1870,9 @@ fn move_in(s: &mut State, r: Returned) {
 /// `App::on_close` and `App::on_quit` of the main window: notes where each pop-out is for the
 /// settings; closing the main window ends the app, pop-outs included, as it did before them.
 pub fn on_main_close(s: &mut State, tx: &mut Tx) {
+    save_windows(s);
     {
         let hub = s.popouts.hub.borrow();
-        for udid in hub.open_udids() {
-            if let Some(f) = hub.frame(&udid) {
-                s.prefs.current.popouts.insert(udid, f);
-            }
-        }
         if !hub.open.is_empty() && !rune::quitting() {
             tx.quit();
         }
@@ -1011,8 +1907,77 @@ pub fn scene(s: &mut State) {
     s.status = None;
 }
 
+// Headless scenes of a pop-out on its own (#1459): `simee-desktop --snap x.png --scene popout-split`.
+
+/// A pop-out whose panes show the demo's iPhone and Pixel (focused), synthetic screens in place of
+/// connections.
+fn split_window(w: &mut Window) {
+    let mut s = crate::init();
+    crate::demo(&mut s);
+    for d in &mut s.devices {
+        if ["A1", "pixel_9", "D4"].contains(&d.udid.as_str()) {
+            d.state = DeviceState::Booted;
+        }
+    }
+    w.devices = s.devices.clone();
+    w.key = windows::popout_key(1);
+    w.split.listed = true;
+    w.split.tree = Tree::new(Some("A1".into()));
+    w.split.tree.split(1, Edge::Right, Some("pixel_9".into()), false);
+    w.split.tree.focus(2);
+    w.device = crate::split_view::side_device(&s, "pixel_9", (360, 800), Shape::Rounded, [40, 120, 60]);
+    w.split.side.extend(crate::split_view::side_device(&s, "A1", (402, 874), Shape::Rounded, [40, 60, 140]));
+    w.fitted_split = true;
+}
+
+/// `popout-split`: a pop-out split in two, the iPhone beside the Pixel (focused).
+pub fn split_scene(w: &mut Window) {
+    split_window(w);
+}
+
+/// `popout-split-3`: three panes, the iPad below the iPhone in 3D.
+pub fn split_3_scene(w: &mut Window) {
+    split_window(w);
+    let mut s = crate::init();
+    crate::demo(&mut s);
+    s.devices.iter_mut().filter(|d| d.udid == "D4").for_each(|d| d.state = DeviceState::Booted);
+    w.split.tree.split(1, Edge::Bottom, Some("D4".into()), true);
+    w.split.side.extend(crate::split_view::side_device(&s, "D4", (834, 1194), Shape::Rounded, [120, 60, 40]));
+}
+
+/// `popout-split-drop`: a pane of the pop-out dragged over its other pane's left edge.
+pub fn split_drop_scene(w: &mut Window) {
+    split_window(w);
+    w.split.drag =
+        Some(crate::split_view::Dragging { source: Source::Pane(1), at: [700.0, 400.0], target: Some((2, Zone::Edge(Edge::Left))) });
+}
+
+/// The pop-out scenes: a run naming one opens the pop-out as its window ([`run_scene`]).
+/// A pop-out scene: its name and what it sets up.
+type PopScene = (&'static str, fn(&mut Window));
+
+pub static SCENES: [PopScene; 3] =
+    [("popout-split", split_scene), ("popout-split-3", split_3_scene), ("popout-split-drop", split_drop_scene)];
+
+/// Whether `args` name one of [`SCENES`].
+pub fn names_scene(args: &[String]) -> bool {
+    args.windows(2).any(|a| a[0] == "--scene" && SCENES.iter().any(|(n, _)| *n == a[1]))
+}
+
+/// Runs a pop-out scene headless: the pop-out is the app's one window, with its compositor.
+#[cfg(not(feature = "hot"))]
+pub fn run_scene(args: Vec<String>) {
+    let spec = AppSpec::<Window> {
+        scenes: &SCENES,
+        poll: Some(poll_window),
+        on_key: Some(window_key),
+        ..AppSpec::new("simee", SPLIT_SIZE, Window::default, view)
+    };
+    rune::App::new(spec).chrome(crate::panes::CHROME).args(args).compositor(crate::scene::Scene::default()).run();
+}
+
 /// What a pop-out's 3D toggle says: the view is the main window's (#304, #591).
-pub const FLAT: &str = "Pop-outs are flat: pop back in (⌘⇧O) for the 3D view (⌘3)";
+pub const FLAT: &str = "The 3D view needs the scene's compositor, which this run doesn't have";
 
 /// The device list's mark on a device that's out in its own window.
 pub fn row_mark(udid: &str, t: Theme) -> El {
@@ -1046,25 +2011,20 @@ pub fn placeholder(udid: &str, t: Theme) -> El {
 
 fn setup(w: &mut Window, waker: Waker) {
     w.outbox = work::Outbox::new(Some(waker.clone()));
+    w.waker = Some(waker.clone());
     // The sidebar's data, on API lanes of the window's own: for a live device only (a test's or a
     // headless scene's has nothing to list).
     if let Some(udid) = w.device.as_ref().filter(|d| !d.offline()).map(|d| d.info.udid.clone()) {
-        w.debug.start(waker.clone());
-        w.rec.start(waker.clone());
+        w.start_debug();
         w.debug.reload(&udid);
     }
-    let Some(d) = &mut w.device else { return };
-    d.native.set_waker(waker.clone());
-    d.live.iter().for_each(|l| l.shared.set_waker(waker.clone()));
-    // A new window shows: its iOS device presents even if the window it left was hidden.
-    d.live.iter().for_each(|l| l.set_visible(true));
-    if let Some(sc) = &mut d.screen {
-        // Its console work (rotate, fold, screenshots) reports in this window.
-        let find = android::lookup(d.backend.clone().unwrap_or_default(), d.info.udid.clone());
-        sc.set_console(work::Worker::start("simee-popout-console", find, w.outbox.clone()));
+    // A new window shows: its iOS devices present even if the window they left was hidden.
+    let outbox = w.outbox.clone();
+    for d in w.device.iter_mut().chain(w.split.side.iter_mut()) {
+        adopt(d, Some(&waker), &outbox, true);
     }
     let mut hub = w.hub.borrow_mut();
-    if let Some(o) = hub.open.iter_mut().find(|o| o.udid == d.info.udid) {
+    if let Some(o) = hub.entry_mut(&w.key) {
         o.waker = Some(waker);
     }
 }
@@ -1086,11 +2046,9 @@ fn on_visibility(w: &mut Window, visible: bool, tx: &mut Tx) {
         // Its HUD resumes sampling at once.
         tx.wake_after(std::time::Duration::from_millis(1));
     }
-    if let Some(sc) = w.device.as_ref().and_then(|d| d.screen.as_ref()) {
-        sc.set_visible(visible);
-    }
-    if let Some(live) = w.device.as_ref().and_then(|d| d.live.as_ref()) {
-        live.set_visible(visible);
+    for d in w.device.iter().chain(w.split.side.iter()) {
+        d.screen.iter().for_each(|sc| sc.set_visible(visible));
+        d.live.iter().for_each(|l| l.set_visible(visible));
     }
 }
 
@@ -1100,6 +2058,10 @@ fn on_visibility(w: &mut Window, visible: bool, tx: &mut Tx) {
 /// (#560).
 fn window_key(w: &mut Window, k: &KeyEvent, tx: &mut Tx) -> bool {
     use crate::sidebar::Host;
+    // Its panes' keys, as the main window's (#1459): ⌘D, ⌘⇧D, ⌘⌥W, ⌘⌥ and an arrow.
+    if crate::split_view::on_key(w, k, tx) {
+        return true;
+    }
     let pane = match crate::panes::ViewItem::for_key(k) {
         Some(crate::panes::ViewItem::Data(pane)) => Some(pane),
         Some(crate::panes::ViewItem::Inspector) => {
@@ -1178,6 +2140,8 @@ enum Press {
     Sidebar,
     /// Nothing: dimmed, with the reason.
     Dimmed(&'static str),
+    /// The focused pane's 2D/3D choice flips.
+    View3d,
 }
 
 /// A toolbar button and the gap before it, in points: the icon (15) and its padding (7 each
@@ -1206,14 +2170,9 @@ impl Bar {
             for c in controls(&d.info) {
                 tools.push(Tool { key: c.key.into(), glyph: c.icon, label: c.label.into(), press: Press::Action(c.action) });
             }
-            // The 3D toggle is there, dimmed with the reason, so the view stays discoverable: the
-            // scene's compositor draws only in the main window.
-            tools.push(Tool {
-                key: "view3d-button".into(),
-                glyph: &crate::view::CUBE,
-                label: crate::view::VIEW3D_LABEL.into(),
-                press: Press::Dimmed(FLAT),
-            });
+            // The focused pane's 3D toggle (#1459); dimmed with the reason without the compositor.
+            let press = if crate::scene::supported() { Press::View3d } else { Press::Dimmed(FLAT) };
+            tools.push(Tool { key: "view3d-button".into(), glyph: &crate::view::CUBE, label: crate::view::VIEW3D_LABEL.into(), press });
         }
         tools.push(Tool {
             key: "popin-button".into(),
@@ -1235,7 +2194,7 @@ impl Bar {
             Press::Action(Action::PopIn(_)) => 0,
             Press::Sidebar => 1,
             Press::Dimmed(_) => n + 2,
-            Press::Action(_) => 2 + i,
+            Press::Action(_) | Press::View3d => 2 + i,
         };
         let mut order: Vec<usize> = (0..n).collect();
         order.sort_by_key(|&i| rank(i));
@@ -1257,6 +2216,8 @@ impl Bar {
                 Press::Dimmed(why) => crate::view::toggle_button(&c.key, c.glyph, &c.label, false, Some(why), t),
                 Press::Sidebar => crate::panes::glyph_toggle(&c.key, c.glyph, &c.label, "⌘⌥I", w.panel.open, t)
                     .on_press(|w: &mut Window| w.panel.open = !w.panel.open),
+                Press::View3d => crate::view::toggle_button(&c.key, c.glyph, &c.label, w.split.tree.focused().view3d, None, t)
+                    .on_press(|w: &mut Window| w.split.tree.focused_mut().view3d ^= true),
             })
             .collect();
         if !self.more.is_empty() {
@@ -1312,6 +2273,7 @@ impl Bar {
                         match &press {
                             Press::Action(a) => w.actions.push(a.clone()),
                             Press::Sidebar => w.panel.open = !w.panel.open,
+                            Press::View3d => w.split.tree.focused_mut().view3d ^= true,
                             Press::Dimmed(_) => {}
                         }
                     })
@@ -1330,10 +2292,20 @@ impl Bar {
 pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     let t = tok::theme(true);
     let root = col().key("popout-window").w_full().h_full().fill(t.bg);
-    let Some(d) = &w.device else {
-        return root.center().child(text("Back in the main window").key("popout-empty").font(type_::BODY).color(t.text_secondary));
+    let split = w.split_mode();
+    // Waiting for its focused device's connection (a window reopened at launch): its panes say so.
+    let waiting = w.device.is_none() && (split || w.split.tree.focused().device.is_some());
+    let d = match &w.device {
+        Some(d) => Some(d),
+        None if waiting => None,
+        None => {
+            return root.center().child(text("Back in the main window").key("popout-empty").font(type_::BODY).color(t.text_secondary));
+        }
     };
-    let title = format!("{} · {}", d.info.name, d.info.label());
+    let title = match d {
+        Some(d) => format!("{} · {}", d.info.name, d.info.label()),
+        None => w.split.tree.focused().device.as_deref().map_or_else(|| "simee".into(), |u| w.name_of(u)),
+    };
     // The buttons' room is what the layout gave the bar, read back in the same commit (the first
     // frame too), less its leading padding: the last button may take the trailing inset, as it
     // does at a phone's fitted width ([`MIN_W`]).
@@ -1353,10 +2325,18 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     );
     bar = bar.child(text(title).key("popout-title").font(type_::SECTION).color(t.text).grow(1.0).min_w(0.0).truncate());
     bar = bar.children(tools.buttons(w, t));
-    let body = if d.stopped() {
-        col().key("popout-stopped").w_full().grow(1.0).center().child(text("The device stopped").font(type_::BODY).color(t.text_secondary))
-    } else {
-        screen(d)
+    let stopped = d.is_some_and(Popped::stopped);
+    let body = match d {
+        // Several panes, or one in 3D (#1459): the window's tree, each pane its own device.
+        _ if split || waiting => crate::split_view::tree_body(w, &mut |w: &Window, p: &Pane| pane(w, p, t)),
+        Some(d) if d.stopped() => col()
+            .key("popout-stopped")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .child(text("The device stopped").font(type_::BODY).color(t.text_secondary)),
+        Some(d) => screen(d),
+        None => el(),
     };
     // The record bar centers on the stage's width as the last layout gave it.
     let area_w = cx.layout_with("popout-area", |r| r[2].floor());
@@ -1367,11 +2347,15 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            .on_layout(|w: &mut Window, r: [f32; 4]| w.split.stage_rect = Some(r))
             .child(body)
             // Its framerate HUD over the stage's corner (#667): inert.
-            .children((w.frame_rate && !d.stopped()).then(|| crate::hud::overlay(&w.hud.readout())))
-            // Its record button and ring dot (#1053).
-            .children((!d.stopped()).then(|| crate::record::overlay::<Window>(&crate::record::View::of(&w.rec, w.keep_ring), area_w))),
+            .children((w.frame_rate && d.is_some() && !stopped).then(|| crate::hud::overlay(&w.hud.readout())))
+            .children(crate::split_view::stage_highlight(w, t).filter(|_| !split))
+            // Its record button and ring dot (#1053), for the focused pane's device.
+            .children(
+                (d.is_some() && !stopped).then(|| crate::record::overlay::<Window>(&crate::record::View::of(&w.rec, w.keep_ring), area_w)),
+            ),
     );
     if let Some(msg) = &w.status {
         below = below.child(text(msg.clone()).key("popout-status").font(type_::MONO_CAPTION).color(t.text_secondary).truncate());
@@ -1384,6 +2368,92 @@ pub fn view(w: &Window, cx: &mut Cx<Window>) -> El {
         .children(crate::sidebar::tab_menu::<Window>(&crate::sidebar::PaneId::ALL, w.panel.pane, tabs_w, w.menu && w.panel.open, t))
         .children(tools.menu(w, t))
         .children(w.confirm.as_ref().map(|tool| crate::palette::sheet::<Window>(tool, true, t)))
+        .children(crate::split_view::menu(w, t))
+        .children(crate::split_view::ghost(w, t))
+}
+
+/// One of a pop-out's panes (#1459): its title over its device's screen (flat, or in 3D under its
+/// own camera), or why there's nothing to show.
+fn pane(w: &Window, p: &Pane, t: Theme) -> El {
+    let id = p.id;
+    let content = match p.device.as_deref() {
+        None => crate::split_view::empty::<Window>(id, "Drag a pane here from another window".into(), None, t),
+        Some(udid) => match w.connection(udid) {
+            Some(c) if c.stopped() => crate::split_view::empty::<Window>(id, format!("{} stopped", c.info.name), None, t),
+            Some(c) => {
+                let (size, turn) = c.screen_view();
+                let three = pane_body(p, c);
+                let key = format!("pane-screen-{id}");
+                let flat = crate::split_view::screen(key, size, turn, c.shape, (&c.live, &c.screen), &c.native, &c.pixels, three.is_some());
+                match three {
+                    Some((body, size, turn)) => crate::split_view::scene_stage(w, p, flat, body, size, turn),
+                    None => flat
+                        .focusable(true)
+                        .on_key(move |w: &mut Window, k: &KeyEvent, tx: &mut Tx| w.pane_key(id, k, tx))
+                        .on_drag(move |w: &mut Window, d: &mut Drag, tx: &mut Tx| touch(w, id, d, tx)),
+                }
+            }
+            None => crate::split_view::why_not(w, id, udid, t),
+        },
+    };
+    crate::split_view::pane_frame(w, p, crate::split_view::pane_body_el::<Window>(id, content), t)
+}
+
+/// Pane `p`'s body and screen when it shows its device in 3D: where the compositor draws.
+fn pane_body(p: &Pane, c: &Popped) -> Option<(std::sync::Arc<sim_core::body::Body>, (u32, u32), Rotation)> {
+    if !(p.view3d && crate::scene::supported()) {
+        return None;
+    }
+    let (size, turn) = c.screen_view();
+    let body = device_body(c)?;
+    crate::scene::place(&body, size, turn)?;
+    Some((body, size, turn))
+}
+
+/// A connection's device body, as the main window finds its own: an Android device's from its AVD
+/// as read (an unlisted foldable or hinged device's profile and hinge), else its type's.
+fn device_body(c: &Popped) -> Option<std::sync::Arc<sim_core::body::Body>> {
+    crate::scene::body_with(&c.info, c.android.as_ref())
+}
+
+/// The 3D panes a pop-out's compositor draws this frame, each its own scene (#1459).
+pub fn scenes(w: &Window) -> Vec<crate::split_view::PaneScene> {
+    let mut out = Vec::new();
+    // Every frame: no list of the panes, and none of the scenes unless a pane is in 3D.
+    w.split.tree.each_pane(|p| {
+        let Some(c) = p.device.as_deref().and_then(|u| w.connection(u)) else { return };
+        let Some((body, size, turn)) = pane_body(p, c) else { return };
+        out.push(crate::split_view::PaneScene {
+            mark: crate::split_view::SCENE_MARK + p.id,
+            focused: false,
+            body,
+            size,
+            turn,
+            device: c.info.udid.clone(),
+            view: w.pane_view(p.id),
+        });
+    });
+    out
+}
+
+/// A drag on pane `id`'s flat screen: its press focuses the pane (and its device), and every
+/// phase goes to that device, in its pixels.
+fn touch(w: &mut Window, id: PaneId, d: &Drag, tx: &mut Tx) {
+    if d.phase == Phase::Down {
+        w.focus_pane_now(id);
+    }
+    let focused = w.split.tree.focused();
+    if focused.id != id || w.udid() != focused.device.as_deref() {
+        return;
+    }
+    let Some((dw, dh)) = w.device.as_ref().map(Popped::screen_size) else { return };
+    let (x, y) = (d.x / d.w.max(1.0) * dw as f32, d.y / d.h.max(1.0) * dh as f32);
+    w.inputs.push(match d.phase {
+        Phase::Down => Input::Down(x, y),
+        Phase::Move => Input::Move(x, y),
+        Phase::Up => Input::Up(x, y),
+    });
+    tx.request_poll();
 }
 
 /// The pop-out's sidebar (`popout-sidebar`, #662): the main window's tab bar over the selected
@@ -1518,10 +2588,161 @@ fn screen(d: &Popped) -> El {
     col().w_full().grow(1.0).min_h(0.0).center().child(device)
 }
 
+/// Seconds before a pop-out asks again for a connection that didn't come.
+const ASK_AGAIN: f64 = 3.0;
+
+/// A pop-out's panes, every poll (#1459): panes sent here land and take focus with the
+/// connections they came with; connections the main window made arrive; devices wanted elsewhere
+/// leave; the focused pane's device is the window's; connections no pane needs are let go,
+/// missing ones asked of the main window; the hub hears what this window shows and where its
+/// panes are, and the settings its tree. A window whose last pane left closes.
+fn poll_split(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let key = w.key.clone();
+    let (transfers, deliveries, recalls) = {
+        let mut hub = w.hub.borrow_mut();
+        if !hub.devices.is_empty() && hub.devices != w.devices {
+            w.devices = hub.devices.clone();
+            changed = true;
+        }
+        let (mine, rest): (Vec<Transfer>, Vec<Transfer>) = std::mem::take(&mut hub.transfers).into_iter().partition(|t| t.to == key);
+        hub.transfers = rest;
+        let (got, rest): (Vec<Delivery>, Vec<Delivery>) = std::mem::take(&mut hub.deliveries).into_iter().partition(|(k, _)| *k == key);
+        hub.deliveries = rest;
+        let (recalled, rest): (Vec<Recall>, Vec<Recall>) = std::mem::take(&mut hub.recalls).into_iter().partition(|r| r.from == key);
+        hub.recalls = rest;
+        (mine, got, recalled)
+    };
+    w.split.listed = !w.devices.is_empty();
+    let outbox = w.outbox.clone();
+    for tr in transfers {
+        changed = true;
+        let Transfer { pane, target, device, .. } = tr;
+        if let Some(mut p) = device {
+            adopt(&mut p, w.waker.as_ref(), &outbox, !w.hidden);
+            let udid = p.info.udid.clone();
+            if let Some(old) = w.take_connection(&udid) {
+                w.release(old);
+            }
+            w.split.side.push(p);
+        }
+        // A window that was waiting on nothing (it had just one empty pane) takes it whole.
+        if let Some(id) = w.split.tree.receive(pane, target) {
+            w.focus_pane_now(id);
+        }
+        w.had_device = true;
+    }
+    for (_, mut p) in deliveries {
+        changed = true;
+        adopt(&mut p, w.waker.as_ref(), &outbox, !w.hidden);
+        let udid = p.info.udid.clone();
+        w.asked.retain(|(u, _)| *u != udid);
+        if !w.split.tree.shows(&udid) || w.connection(&udid).is_some() {
+            w.release(p);
+        } else if w.split.tree.focused().device.as_deref() == Some(udid.as_str()) && w.device.is_none() {
+            w.device = Some(p);
+            w.device_changed();
+        } else {
+            w.split.side.push(p);
+        }
+    }
+    for r in recalls {
+        if let Some(&id) = w.split.tree.panes_of(&r.udid).first() {
+            w.send_pane(id, r.to, r.target, None);
+            changed = true;
+        }
+    }
+    w.sync_focus();
+    // Side connections no pane needs (and a device's second one) go.
+    let shown = w.split.tree.devices();
+    let focused = w.udid().map(str::to_owned);
+    let mut keep: Vec<Popped> = Vec::new();
+    for p in std::mem::take(&mut w.split.side) {
+        let udid = p.info.udid.clone();
+        let stopped = w.hub.borrow().stopped(&udid);
+        if shown.contains(&udid) && focused.as_ref() != Some(&udid) && !keep.iter().any(|q| q.info.udid == udid) && !stopped {
+            keep.push(p);
+        } else {
+            changed = true;
+            if stopped && let Some(o) = w.hub.borrow_mut().entry_mut(&key) {
+                o.stopped.retain(|u| *u != udid);
+            }
+            w.release(p);
+        }
+    }
+    w.split.side = keep;
+    // Devices on screen with no connection yet: the main window connects them.
+    w.asked.retain(|(u, at)| shown.contains(u) && t - at < ASK_AGAIN);
+    for udid in &shown {
+        let running = w.devices.iter().any(|d| d.udid == *udid && d.state == DeviceState::Booted);
+        if !running || w.connection(udid).is_some() || w.asked.iter().any(|(u, _)| u == udid) {
+            continue;
+        }
+        w.asked.push((udid.clone(), t));
+        let mut hub = w.hub.borrow_mut();
+        hub.claim(&key, udid);
+        hub.connects.push((key.clone(), udid.clone()));
+        hub.wake_main();
+        tx.wake_after(Duration::from_secs_f64(ASK_AGAIN));
+    }
+    // Each unfocused 3D pane's camera: its motion's frames; a closed pane's goes.
+    let tree = &w.split.tree;
+    w.split.views.retain(|(p, _)| tree.has_pane(*p));
+    w.split.rects.retain(|(p, _)| tree.has_pane(*p));
+    for (_, v) in &mut w.split.views {
+        if v.step(t) {
+            changed = true;
+            if v.moving() {
+                tx.wake_after(Duration::ZERO);
+            }
+        }
+    }
+    // What the hub knows of this window: its devices, name and panes.
+    {
+        let title = w.split.tree.focused().device.as_deref().map(|u| w.name_of(u)).unwrap_or_default();
+        let panes = if w.split_mode() {
+            w.split.rects.clone()
+        } else {
+            w.split.stage_rect.map(|r| vec![(w.split.tree.focus, r)]).unwrap_or_default()
+        };
+        let mut hub = w.hub.borrow_mut();
+        for d in &shown {
+            hub.claim(&key, d);
+        }
+        if let Some(o) = hub.entry_mut(&key) {
+            o.devices.retain(|d| shown.contains(d));
+            o.title = title;
+            o.panes = panes;
+        }
+    }
+    if w.synced_tree.as_ref() != Some(&w.split.tree) {
+        w.synced_tree = Some(w.split.tree.clone());
+        let mut hub = w.hub.borrow_mut();
+        if hub.entry(&key).is_some() {
+            hub.trees.push((key.clone(), Some(w.split.tree.clone())));
+            hub.wake_main();
+        }
+        changed = true;
+    }
+    if !shown.is_empty() {
+        w.had_device = true;
+    }
+    // Its last pane left for another window: it closes, asking nothing.
+    if w.had_device && w.split.tree.is_empty() && w.device.is_none() && w.split.side.is_empty() {
+        w.give_back();
+        tx.close_window();
+        return true;
+    }
+    changed
+}
+
 /// Every pop-out poll: the toolbar's actions and the screen's input, on this window's device
 /// only; status lines; the window's title and its fit to the screen.
 pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = poll_split(w, t, tx);
+    if w.device.is_none() && w.had_device && w.split.tree.is_empty() {
+        return true;
+    }
     if !w.titled
         && let Some(d) = &w.device
     {
@@ -1547,6 +2768,11 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     for action in std::mem::take(&mut w.actions) {
         changed = true;
         match action {
+            // One pane of several goes back alone; the window's last closes it (#1459).
+            Action::PopIn(_) if w.split.tree.is_split() => {
+                let focus = w.split.tree.focus;
+                w.send_pane(focus, Some(windows::MAIN.to_owned()), None, None);
+            }
             Action::PopIn(_) => {
                 w.give_back();
                 tx.close_window();
@@ -1567,8 +2793,8 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     }
     let (debug_changed, debug_status) = w.debug.drain();
     changed |= debug_changed;
-    if let Some(msg) = debug_status {
-        w.status = Some(msg);
+    if let Some(note) = debug_status {
+        w.status = Some(note.msg);
     }
     // The pane on screen loads; none does while the sidebar is closed or the window hidden.
     let loading = w.loading();
@@ -1619,7 +2845,30 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     let open = w.panel.open;
-    if let Some(size) = w.device.as_ref().map(Popped::screen_size)
+    // Several panes (#1459): no shape lock, room for them all; back to one, fitted to it again.
+    let split = w.split_mode();
+    if split != w.fitted_split {
+        w.fitted_split = split;
+        changed = true;
+        if split {
+            w.aspect = None;
+            w.min_size = (MIN_W, MIN_H);
+            w.max_size = None;
+            tx.set_window_aspect_ratio(None);
+            tx.set_window_size_limits(Some(w.min_size), None);
+            let placement = w.placement();
+            let room = placement.as_ref().and_then(crate::room_on_display);
+            let now = placement.as_ref().map_or(SPLIT_SIZE, rune::WindowPlacement::logical_content_size);
+            let to = fit_in_room((now.0.max(SPLIT_SIZE.0), now.1.max(SPLIT_SIZE.1 * 0.8)), None, room);
+            if (to.0 - now.0).abs() > 1.0 || (to.1 - now.1).abs() > 1.0 {
+                w.resized_to = Some(to);
+                tx.resize_window(to);
+            }
+        } else {
+            w.sized_for = None;
+        }
+    }
+    if let Some(size) = w.device.as_ref().map(Popped::screen_size).filter(|_| !split)
         && (w.sized_for != Some(size) || (w.sized_for.is_some() && w.fitted_panel != open))
     {
         // Resizes keep the device's shape (#850), which a turn or a fold changes, with a minimum
@@ -2929,6 +4178,7 @@ mod tests {
             shape: Shape::Rounded,
             backend: None,
             scene_frames: None,
+            android: None,
         }
     }
 
@@ -3005,5 +4255,378 @@ mod tests {
         assert_eq!(d.screen_view(), ((h, w), crate::DUO_INNER_TURN), "read together, the same (#957)");
         let r = win.elements().into_iter().find(|e| e.key.as_deref() == Some("popout-screen")).expect("the screen").rect;
         assert!(r[2] > r[3], "landscape: {r:?}");
+    }
+
+    // ----- split pop-outs (#1459) ------------------------------------------------------------------
+
+    /// An Android flip (no row of its own) in a pop-out's 3D pane gets the body its AVD's profile
+    /// and hinge make, as the main window draws it, not its form factor's reference body.
+    #[test]
+    fn a_pop_out_3d_pane_draws_an_unlisted_foldable_from_its_avd() {
+        use sim_core::form_factor::FormFactor;
+        let info = crate::android_info("flip", FormFactor::Foldable, "android-35;google_apis", DeviceState::Booted);
+        let config: std::collections::BTreeMap<String, String> = [
+            ("tag.id", "google_apis"),
+            ("hw.lcd.width", "1080"),
+            ("hw.lcd.height", "2640"),
+            ("hw.lcd.density", "420"),
+            ("hw.sensor.hinge", "yes"),
+            ("hw.sensor.hinge.type", "0"),
+            ("hw.sensor.hinge.sub_type", "0"),
+            ("hw.sensor.hinge.ranges", "0-180"),
+            ("hw.sensor.hinge.defaults", "180"),
+            ("hw.displayRegion.0.1.xOffset", "0"),
+            ("hw.displayRegion.0.1.yOffset", "0"),
+            ("hw.displayRegion.0.1.width", "720"),
+            ("hw.displayRegion.0.1.height", "748"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let dir = std::env::temp_dir();
+        let avd = sim_android::Avd { name: "flip".into(), dir: dir.clone(), config: Arc::new(config), sysdir: dir, sdk_root: None };
+        let device = sim_android::Device { info: info.clone(), avd: Some(avd), running: None };
+        let mut c = popped("pixel_9");
+        c.info = info.clone();
+        let fallback = device_body(&c).expect("the reference body");
+        c.android = Some(device.clone());
+        let body = device_body(&c).expect("its own body");
+        let main = crate::scene::body_with(&info, Some(&device)).expect("the main window's");
+        assert_eq!((body.id.as_str(), body.size), (main.id.as_str(), main.size), "the body the main window draws");
+        assert_ne!(body.size, fallback.size, "not the foldable reference");
+    }
+
+    /// The demo with the iPhone, the Pixel and the iPad running.
+    fn three_running(s: &mut State) {
+        two_running(s);
+        s.devices.iter_mut().filter(|d| d.udid == "D4").for_each(|d| d.state = DeviceState::Booted);
+    }
+
+    /// Pop-out `key`, as a runtime of its own (one with no device yet included).
+    fn take_key(rt: &mut Runtime<State>, key: &str) -> Runtime<Window> {
+        let i = rt.state.popouts.unopened.iter().position(|w| w.key == key).unwrap_or_else(|| panic!("pop-out {key}"));
+        let w = rt.state.popouts.unopened.remove(i);
+        let mut win = Runtime::new(w, view, SPLIT_SIZE, Env::new(true, 2.0));
+        win.poll = Some(poll_window);
+        win.on_key = Some(window_key);
+        win.update(|w, _| setup(w, Arc::new(|| {})));
+        win.frame(0.0);
+        win
+    }
+
+    /// Frames of both windows, each seeing what the other sent.
+    fn both(main: &mut Runtime<State>, win: &mut Runtime<Window>) {
+        for _ in 0..4 {
+            main.frame(1.0 / 60.0);
+            win.frame(1.0 / 60.0);
+        }
+    }
+
+    fn press_in<S: 'static>(rt: &mut Runtime<S>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} on screen"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn pane_devices(w: &Window) -> Vec<Option<String>> {
+        w.split.tree.panes().iter().map(|p| p.device.clone()).collect()
+    }
+
+    /// A pop-out splits like the main window, and panes move between it and the main window on
+    /// their connections: the main window's focused pane to the pop-out (Move to Window), a pane
+    /// back (the pop-out's pane menu), and the pop-out's last pane to a new window, which closes it.
+    #[test]
+    fn a_pop_out_splits_and_panes_move_between_windows() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        assert_eq!(win.state.udid(), Some("A1"));
+        assert!(!win.state.split_mode() && win.find("popout-screen").is_some(), "one pane: the pop-out as it always was");
+        // The main window's focused pane moves to the pop-out with its connection.
+        let moved = main.state.selected.clone().expect("the main window shows the next running device");
+        let other = if moved == "pixel_9" { "D4" } else { "pixel_9" };
+        main.update(|s, _| {
+            let focus = s.split.tree.focus;
+            Host::move_to_window(s, focus, Some("popout-1".into()));
+        });
+        both(&mut main, &mut win);
+        assert_eq!(pane_devices(&win.state), [Some("A1".into()), Some(moved.clone())]);
+        assert_eq!(win.state.udid(), Some(moved.as_str()), "the arrived pane takes focus, on its connection");
+        assert!(win.state.split.side.iter().any(|p| p.info.udid == "A1"), "the iPhone streams on beside it");
+        assert!(main.state.popouts.is_open(&moved) && !main.state.split.tree.shows(&moved));
+        assert_eq!(main.state.selected.as_deref(), Some(other), "the main window moves on to the next running device");
+        assert!(win.find("pane-screen-1").is_some() && win.find("pane-screen-2").is_some(), "both panes draw");
+        // A press on a pane's title focuses it: the window's device follows, nothing reconnects.
+        press_in(&mut win, "pane-name-1");
+        assert_eq!(win.state.udid(), Some("A1"));
+        assert!(win.state.split.side.iter().any(|p| p.info.udid == moved));
+        // The pop-out splits again; its new pane shows the next device in no window (none: the
+        // same device), and ⌘⌥W closes it.
+        win.key(KeyEvent { key: Key::Command('d'), mods: Mods { cmd: true, ..Mods::default() } });
+        both(&mut main, &mut win);
+        assert_eq!(win.state.split.tree.len(), 3);
+        win.key(KeyEvent { key: Key::Command('w'), mods: Mods { cmd: true, alt: true, ..Mods::default() } });
+        both(&mut main, &mut win);
+        assert_eq!(win.state.split.tree.len(), 2);
+        // The Pixel's pane goes back through its menu: the main window shows it, focused.
+        press_in(&mut win, "pane-more-2");
+        press_in(&mut win, "pane-menu-window-main");
+        both(&mut main, &mut win);
+        assert_eq!(pane_devices(&win.state), [Some("A1".into())]);
+        assert!(!main.state.popouts.is_open(&moved));
+        assert!(main.state.split.tree.shows(&moved));
+        assert_eq!(main.state.selected.as_deref(), Some(moved.as_str()), "it arrives focused");
+        // Its last pane to a new window: the pop-out closes, a new one opens with the iPhone.
+        win.update(|w, _| w.send_pane(w.split.tree.focus, None, None, Some((900, 400))));
+        both(&mut main, &mut win);
+        assert!(win.state.device.is_none() && win.find("popout-empty").is_some(), "closed, asking nothing");
+        let opened: Vec<(String, Option<String>)> =
+            main.state.popouts.unopened.iter().map(|w| (w.key.clone(), w.udid().map(str::to_owned))).collect();
+        assert!(opened.iter().any(|(_, u)| u.as_deref() == Some("A1")), "a new window with the iPhone: {opened:?}");
+        assert!(main.state.popouts.is_open("A1"));
+        for d in ["A1", "pixel_9", "D4"] {
+            assert!(main.state.devices.iter().any(|x| x.udid == d && x.state == DeviceState::Booted), "{d} keeps running");
+        }
+    }
+
+    /// A drag let go outside its window lands by desktop point: on another window's pane (at its
+    /// zone), or outside every window, which opens a new one; a device row dragged from the main
+    /// window's list moves the device whole.
+    #[test]
+    fn a_drag_between_windows_lands_by_desktop_point() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        both(&mut main, &mut win);
+        {
+            let mut hub = main.state.popouts.hub.borrow_mut();
+            hub.main.geometry = Some(windows::Geometry { position: (0, 0), size: (2480, 1740), scale: 2.0 });
+            let o = hub.entry_mut("popout-1").unwrap();
+            o.geometry = Some(windows::Geometry { position: (3000, 0), size: (2200, 1520), scale: 2.0 });
+        }
+        let rect = win.state.split.stage_rect.expect("the pop-out's stage laid out");
+        // The iPad's row, dropped on the pop-out's one pane, near its right edge.
+        let at = (3000 + ((rect[0] + rect[2] - 10.0) * 2.0) as i32, ((rect[1] + rect[3] / 2.0) * 2.0) as i32);
+        main.update(|s, _| drop_outside_main(s, Source::Device("D4".into()), at));
+        both(&mut main, &mut win);
+        assert_eq!(pane_devices(&win.state), [Some("A1".into()), Some("D4".into())], "split toward the edge it was dropped on");
+        assert!(main.state.popouts.is_open("D4"));
+        // The pop-out's iPad pane dropped back on the main window's stage.
+        let main_rect = main.state.split.stage_rect.expect("the main stage laid out");
+        let at = (((main_rect[0] + main_rect[2] / 2.0) * 2.0) as i32, ((main_rect[1] + main_rect[3] / 2.0) * 2.0) as i32);
+        let id = win.state.split.tree.panes_of("D4")[0];
+        win.update(|w, _| w.drop_outside(Source::Pane(id), at));
+        both(&mut main, &mut win);
+        assert_eq!(pane_devices(&win.state), [Some("A1".into())]);
+        assert!(main.state.split.tree.shows("D4") && !main.state.popouts.is_open("D4"));
+        // Back over its own window: nothing moves.
+        win.update(|w, _| w.drop_outside(Source::Pane(w.split.tree.focus), (3100, 100)));
+        both(&mut main, &mut win);
+        assert_eq!(pane_devices(&win.state), [Some("A1".into())]);
+        // A main pane dropped outside every window: a window of its own.
+        main.update(|s, _| {
+            let focus = s.split.tree.focus;
+            drop_outside_main(s, Source::Pane(focus), (9000, 9000));
+        });
+        both(&mut main, &mut win);
+        let shown = main.state.selected.clone();
+        assert!(main.state.popouts.unopened.iter().any(|w| w.key == "popout-2"), "a new window: {shown:?}");
+    }
+
+    /// Closing a pop-out with several panes asks nothing: its focused device comes back to the main
+    /// window, the others keep running, and its saved tree goes. While it's open its tree is saved
+    /// under its key, and quitting notes it to reopen.
+    #[test]
+    fn closing_a_split_pop_out_keeps_its_devices_running_and_forgets_it() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        main.update(|s, _| move_from_main(s, Source::Device("D4".into()), Some("popout-1".into()), None, None));
+        both(&mut main, &mut win);
+        assert_eq!(win.state.split.tree.len(), 2);
+        let saved = main.state.prefs.current.stage_splits.get("popout-1").cloned().expect("saved under its key");
+        assert_eq!(saved.devices(), ["A1", "D4"]);
+        main.update(|s, tx| {
+            save_windows(s);
+            let _ = tx;
+        });
+        assert!(main.state.prefs.current.popout_windows.contains_key("popout-1"), "noted to reopen");
+        win.update(|w, _| on_close(w, &mut Tx::default()));
+        both(&mut main, &mut win);
+        assert!(!main.state.popouts.is_open("A1") && !main.state.popouts.is_open("D4"));
+        assert_eq!(main.state.selected.as_deref(), Some("D4"), "its focused device is back in the main window");
+        assert!(main.state.paused.is_empty() || main.state.paused.iter().all(|p| p.screen.udid != "D4"));
+        assert!(
+            !main.state.prefs.current.stage_splits.contains_key("popout-1")
+                && !main.state.prefs.current.popout_windows.contains_key("popout-1")
+        );
+        assert!(main.state.actions.iter().all(|a| !matches!(a, Action::Debug(_))), "nothing shut down: {:?}", main.state.actions);
+        for d in ["A1", "pixel_9", "D4"] {
+            assert!(main.state.devices.iter().any(|x| x.udid == d && x.state == DeviceState::Booted), "{d} keeps running");
+        }
+    }
+
+    /// Closing a pop-out with traffic still on its way to it: a pane sent to it lands in the main
+    /// window with its device, a connection made for it (or made late) goes back to the main
+    /// window, a recall of it lapses, and a new window under its key inherits none of it.
+    #[test]
+    fn closing_a_pop_out_drains_what_was_on_its_way_to_it() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        both(&mut main, &mut win);
+        // In flight, and the window closes before its next poll.
+        main.update(|s, _| {
+            move_from_main(s, Source::Device("D4".into()), Some("popout-1".into()), None, None);
+            deliver(s, "popout-1", popped("A1"));
+            recall(s, "A1", None);
+        });
+        assert_eq!(main.state.popouts.hub.borrow().deliveries.len(), 1, "a connection on its way");
+        win.update(|w, _| on_close(w, &mut Tx::default()));
+        settle(&mut main);
+        {
+            let hub = main.state.popouts.hub.borrow();
+            assert!(hub.deliveries.is_empty() && hub.transfers.is_empty() && hub.recalls.is_empty() && hub.connects.is_empty());
+        }
+        assert!(main.state.split.tree.shows("D4") && !main.state.popouts.is_open("D4"), "the pane sent to it is in the main window");
+        assert!(!main.state.popouts.is_open("A1"));
+        // A connection finishing after the window closed goes nowhere but the main window.
+        main.update(|s, _| deliver(s, "popout-1", popped("A1")));
+        assert!(main.state.popouts.hub.borrow().deliveries.is_empty(), "nothing for a closed window");
+        // A new window takes the key and shows only its own device.
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let mut again = take_key(&mut main, "popout-1");
+        both(&mut main, &mut again);
+        assert_eq!(pane_devices(&again.state), [Some("pixel_9".into())]);
+        assert_eq!(again.state.udid(), Some("pixel_9"));
+        assert!(
+            again.state.split.side.is_empty(),
+            "no stale connection: {:?}",
+            again.state.split.side.iter().map(|p| &p.info.udid).collect::<Vec<_>>()
+        );
+    }
+
+    /// A pane sent to a window that closed lands in the main window, with no stale target pane id
+    /// from the closed window's tree; a recall aimed at it goes to the main window too.
+    #[test]
+    fn panes_for_a_closed_window_land_in_main_without_a_stale_target() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        act(&mut main, Action::PopOut("D4".into()));
+        let mut one = take_key(&mut main, "popout-1");
+        let mut two = take_key(&mut main, "popout-2");
+        both(&mut main, &mut one);
+        both(&mut main, &mut two);
+        two.update(|w, _| on_close(w, &mut Tx::default()));
+        settle(&mut main);
+        // popout-1 sends its pane to the window that is gone.
+        one.update(|w, _| {
+            let id = w.split.tree.panes_of("A1")[0];
+            w.send_pane(id, Some("popout-2".into()), None, None);
+        });
+        assert!(main.state.popouts.hub.borrow().transfers.iter().all(|t| t.to == windows::MAIN), "nothing waits for popout-2");
+        settle(&mut main);
+        assert!(main.state.split.tree.shows("A1") && !main.state.popouts.is_open("A1"), "the device landed in main");
+        assert!(main.state.popouts.hub.borrow().transfers.is_empty());
+    }
+
+    /// What was in flight to a closing window keeps no pane id of its tree.
+    #[test]
+    fn closing_a_window_clears_the_targets_and_recalls_aimed_at_it() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        both(&mut main, &mut win);
+        {
+            let mut hub = main.state.popouts.hub.borrow_mut();
+            hub.transfers.push(Transfer {
+                to: "popout-1".into(),
+                pane: Pane { id: 0, device: Some("D4".into()), view3d: false },
+                target: Some((1, Zone::Center)),
+                device: None,
+            });
+            hub.recalls.push(Recall {
+                from: "popout-9".into(),
+                udid: "x".into(),
+                to: Some("popout-1".into()),
+                target: Some((1, Zone::Center)),
+            });
+        }
+        win.update(|w, _| w.give_back());
+        let hub = main.state.popouts.hub.borrow();
+        assert!(hub.transfers.iter().all(|t| t.to == windows::MAIN && t.target.is_none()));
+        assert!(hub.recalls.iter().all(|r| r.to.as_deref() == Some(windows::MAIN) && r.target.is_none()));
+    }
+
+    /// A scan that failed, or a scope, can't tell a deleted device from one it doesn't list.
+    #[test]
+    fn restore_keeps_windows_when_the_scan_cannot_vouch_for_devices() {
+        let mut s = crate::init();
+        three_running(&mut s);
+        s.scan_error = true;
+        s.prefs.current.stage_splits.insert("popout-3".into(), Tree::new(Some("elsewhere".into())));
+        s.prefs.current.popout_windows.insert("popout-3".into(), None);
+        restore_windows(&mut s);
+        assert_eq!(s.popouts.unopened.len(), 1, "a failed scan doesn't drop the window");
+    }
+
+    /// At launch the pop-outs open at quit reopen with their trees; a device the main window shows
+    /// stays there, and each window asks the main window for its devices' connections.
+    #[test]
+    fn saved_pop_outs_reopen_at_launch() {
+        let mut s = crate::init();
+        three_running(&mut s);
+        s.selected = Some("A1".into());
+        let mut tree = Tree::new(Some("pixel_9".into()));
+        tree.split(1, Edge::Right, Some("D4".into()), true);
+        tree.split(1, Edge::Bottom, Some("A1".into()), false);
+        s.prefs.current.stage_splits.insert("popout-3".into(), tree);
+        s.prefs.current.stage_splits.insert("popout-7".into(), Tree::new(Some("gone".into())));
+        s.prefs.current.popout_windows.insert("popout-3".into(), None);
+        // A window open at quit holding only a device deleted since.
+        s.prefs.current.stage_splits.insert("popout-8".into(), Tree::new(Some("gone".into())));
+        s.prefs.current.popout_windows.insert("popout-8".into(), None);
+        restore_windows(&mut s);
+        assert_eq!(s.popouts.unopened.len(), 1);
+        let w = &s.popouts.unopened[0];
+        assert_eq!(w.key, "popout-3");
+        assert_eq!(w.split.tree.devices(), ["pixel_9", "D4"], "A1 is the main window's");
+        assert!(w.split.tree.pane(w.split.tree.panes_of("D4")[0]).unwrap().view3d, "each pane's view comes back");
+        assert!(s.popouts.is_open("pixel_9") && s.popouts.is_open("D4") && !s.popouts.is_open("A1"));
+        assert!(!s.prefs.current.stage_splits.contains_key("popout-7"), "a window that wasn't open is forgotten");
+        assert!(
+            !s.prefs.current.stage_splits.contains_key("popout-8") && !s.prefs.current.popout_windows.contains_key("popout-8"),
+            "a window holding only a deleted device doesn't reopen"
+        );
+        let mut win = Runtime::new(s.popouts.unopened.remove(0), view, SPLIT_SIZE, Env::new(true, 2.0));
+        win.poll = Some(poll_window);
+        win.update(|w, _| setup(w, Arc::new(|| {})));
+        win.frame(0.0);
+        win.frame(1.0 / 60.0);
+        let asked: Vec<String> = s.popouts.hub.borrow().connects.iter().map(|(_, u)| u.clone()).collect();
+        assert_eq!(asked, ["pixel_9", "D4"], "it asks for its devices' connections");
+        assert!(
+            win.find("pane-title-1").is_some() && win.elements().iter().any(|e| e.key.as_deref() == Some("pane-empty-text-1")),
+            "its panes say they're connecting"
+        );
+    }
+
+    /// Pop Back In on one device of a split pop-out brings that device's pane home; the window stays.
+    #[test]
+    fn popping_one_device_of_a_split_back_in_leaves_the_window() {
+        let mut main = main_window(three_running);
+        act(&mut main, Action::PopOut("A1".into()));
+        let mut win = take_key(&mut main, "popout-1");
+        main.update(|s, _| move_from_main(s, Source::Device("D4".into()), Some("popout-1".into()), None, None));
+        both(&mut main, &mut win);
+        act(&mut main, Action::PopIn("D4".into()));
+        both(&mut main, &mut win);
+        assert_eq!(pane_devices(&win.state), [Some("A1".into())]);
+        assert!(main.state.split.tree.shows("D4") && main.state.popouts.is_open("A1"));
+        // Each pane's 2D/3D is its own in a pop-out too.
+        win.update(|w, _| w.toggle_pane_3d(w.split.tree.focus));
+        win.frame(1.0 / 60.0);
+        assert!(win.state.split_mode() && win.find("pane-title-1").is_some(), "a 3D pane draws as a pane, with its title");
     }
 }

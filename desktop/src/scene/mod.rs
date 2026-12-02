@@ -116,6 +116,17 @@ pub fn set_supported(on: bool) {
     SUPPORTED.store(on, Ordering::Relaxed);
 }
 
+/// Whether this process has the scene's compositor ([`set_supported`]): a pop-out's 3D panes draw
+/// only then (#1459).
+pub fn supported() -> bool {
+    SUPPORTED.load(Ordering::Relaxed)
+}
+
+/// [`detail`] for a window with no detail asked of it (a pop-out's panes, #1459).
+pub fn default_detail(body: &Body) -> Detail {
+    detail_for(None, SOFTWARE.load(Ordering::Relaxed), body)
+}
+
 /// Whether the compositor found it is drawing in software (a CPU adapter: Mesa's lavapipe, WARP),
 /// set when the GPU side starts. Software gets [`Detail::Low`] unless asked otherwise.
 static SOFTWARE: AtomicBool = AtomicBool::new(false);
@@ -435,7 +446,13 @@ pub fn body_for(s: &State) -> Option<Arc<Body>> {
 /// Device `d`'s body, as [`body_for`] finds the selected one's (a split view's other panes draw
 /// theirs, #1457).
 pub fn body_of(s: &State, d: &sim_core::device::DeviceInfo) -> Option<Arc<Body>> {
-    let device = (d.platform == Platform::Android).then(|| s.android.as_ref().filter(|a| a.info.udid == d.udid)).flatten();
+    body_with(d, s.android.as_ref())
+}
+
+/// Device `d`'s body, with the running Android device the window has (its profile and hinge), if
+/// it has one: a pop-out's 3D panes find theirs with none (#1459).
+pub fn body_with(d: &sim_core::device::DeviceInfo, android: Option<&sim_android::Device>) -> Option<Arc<Body>> {
+    let device = (d.platform == Platform::Android).then(|| android.filter(|a| a.info.udid == d.udid)).flatten();
     // An unlisted foldable folds the way its AVD's hinge says (a flip, its angles).
     let hinge = device.and_then(|a| a.avd.as_ref()).and_then(|c| sim_core::fold::Hinge::from_config(|k| c.get(k).map(str::to_owned)));
     let live = device.map(|a| body::Live { profile: a.profile().ok(), hinge });

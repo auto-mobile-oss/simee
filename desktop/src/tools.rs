@@ -242,10 +242,10 @@ impl Facts {
     }
 }
 
-/// Why this device can't use `method`, or `None` when it can (or when the panel can't tell).
+/// Why this device can't use `method` now, or `None` when it can (or when the panel can't tell):
+/// what its image lacks. What its kind can never use isn't offered at all
+/// ([`sim_core::inspector`], applied by [`crate::registry::Registry::tools`]).
 pub fn why_not(method: &str, f: &Facts) -> Option<String> {
-    let ff = f.form_factor;
-    let not = |want: &[FormFactor]| ff.is_some_and(|ff| !want.contains(&ff));
     match method {
         "audio_mute" => {
             f.api.filter(|&api| api < 35).map(|api| format!("Needs API 35 or later (`cmd audio adj-mute`); this image is API {api}"))
@@ -253,12 +253,6 @@ pub fn why_not(method: &str, f: &Facts) -> Option<String> {
         "push" if f.tag.as_deref().is_some_and(|t| t.contains("playstore")) => {
             Some("Needs root (`su 0`) to deliver as Play services does: google_apis images have it, Play Store images don't".into())
         }
-        "fold" if not(&[FormFactor::Foldable]) => Some("For foldables: this device has no hinge".into()),
-        "rotary" if not(&[FormFactor::Watch]) => Some("For Wear OS watches: this device has no rotary input".into()),
-        "xr" if not(&[FormFactor::Vision]) => Some("For Android XR devices".into()),
-        "touchpad" if not(&[FormFactor::Vision]) => Some("For Android XR display glasses (`hw.touchpad0`)".into()),
-        "vehicle" if not(&[FormFactor::Auto]) => Some("For Android Automotive devices (the vehicle HAL)".into()),
-        "car_start" | "car_stop" if not(&[FormFactor::Phone, FormFactor::Foldable]) => Some("Projects Android Auto from a phone".into()),
         _ => None,
     }
 }
@@ -657,6 +651,8 @@ pub fn key(method: &str) -> String {
 pub fn invoke(s: &mut State, tool: &Tool) {
     if let Some(why) = &tool.why_not {
         s.status = Some(why.clone());
+        // What the selected device can't do goes with it (#1504).
+        s.status_device = s.selected.clone().map(|u| (u, why.clone()));
         return;
     }
     if tool.asks_first() {
@@ -1277,8 +1273,11 @@ mod tests {
         let old =
             Context { facts: Facts { api: Some(34), tag: Some("google_apis".into()), form_factor: Some(FormFactor::Phone) }, ..android };
         assert!(tool(&old, "audio_mute").why_not.is_some_and(|w| w.contains("API 35") && w.contains("API 34")));
-        assert!(tool(&old, "fold").why_not.is_some_and(|w| w.contains("foldables")));
         assert_eq!(tool(&old, "push").why_not, None);
+        // #1350: what the phone can never use isn't offered at all.
+        for m in ["fold", "rotary", "xr", "vehicle"] {
+            assert!(!reg.tools(&old).iter().any(|t| t.id == m), "{m} on a phone");
+        }
     }
 
     #[test]
@@ -1309,10 +1308,7 @@ mod tests {
         assert_eq!(why_not("audio_mute", &pixel("android-36;google_apis", FormFactor::Phone)), None);
         assert!(why_not("push", &pixel("android-36;google_apis_playstore", FormFactor::Phone)).is_some());
         assert_eq!(why_not("push", &old), None);
-        assert!(why_not("fold", &old).is_some() && why_not("fold", &pixel("android-36;google_apis", FormFactor::Foldable)).is_none());
-        assert!(why_not("rotary", &old).is_some() && why_not("rotary", &pixel("android-34;android-wear", FormFactor::Watch)).is_none());
-        assert!(why_not("vehicle", &old).is_some() && why_not("car_start", &old).is_none());
-        assert_eq!(why_not("fold", &Facts::default()), None, "no form factor known: not gated");
+        assert_eq!(why_not("fold", &old), None, "a form factor's tools are hidden, not dimmed (#1350)");
     }
 
     /// iOS and Android get the same Tools pane: the palette's button, Customize, a header per

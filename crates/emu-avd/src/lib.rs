@@ -196,11 +196,14 @@ impl Env {
     pub fn content_dir(&self, name: &str) -> Result<PathBuf> {
         let pointer = self.avd_home.join(format!("{name}.ini"));
         Ok(if let Some(p) = cache::ini(&pointer)? {
-            p.get("path")
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
-                .or_else(|| p.get("path.rel").map(|r| self.avd_home.parent().unwrap_or(&self.avd_home).join(r)))
-                .unwrap_or_else(|| self.avd_home.join(format!("{name}.avd")))
+            // The one rule: `storage` judges a dangling `.ini` by it too.
+            sim_core::storage::avd_content_dir(
+                p.get("path").map(String::as_str),
+                p.get("path.rel").map(String::as_str),
+                &self.avd_home,
+                name,
+                &|d| d.is_dir(),
+            )
         } else {
             let d = self.avd_home.join(format!("{name}.avd"));
             if !d.is_dir() {

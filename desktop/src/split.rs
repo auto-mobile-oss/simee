@@ -12,8 +12,9 @@
 //! (#1458). The tree serializes as it is into the settings; [`Tree::repair`] makes a file that was
 //! edited by hand, or written by another build, a tree this one can draw.
 //!
-//! Pop-out windows (#1459) will each own a `Tree` of their own; a pane moving between windows is a
-//! [`Tree::take`] in one and a [`Tree::drop_pane`] in the other. See docs/design/desktop-split-view.md.
+//! Every pop-out window (#1459) owns a `Tree` too; a pane moving between windows is a
+//! [`Tree::lift`] in one and a [`Tree::receive`] in the other ([`crate::windows`] says where a drag
+//! lands). See docs/design/desktop-split-view.md.
 
 use serde::{Deserialize, Serialize};
 
@@ -579,6 +580,48 @@ impl Tree {
         Some(to)
     }
 
+    /// One pane showing nothing: a window with nothing in it.
+    pub fn is_empty(&self) -> bool {
+        !self.is_split() && self.focused().device.is_none()
+    }
+
+    /// Takes pane `id` out to move it to another window (#1459): [`Tree::take`], except that the
+    /// last pane leaves an empty pane behind (the window then has nothing in it, [`Tree::is_empty`]).
+    pub fn lift(&mut self, id: PaneId) -> Option<Pane> {
+        if self.is_split() {
+            return self.take(id);
+        }
+        let pane = self.pane_mut(id)?;
+        let lifted = pane.clone();
+        (pane.device, pane.view3d) = (None, false);
+        lifted.device.is_some().then_some(lifted)
+    }
+
+    /// `device` leaves this window for another (#1459): every pane showing it closes, and the
+    /// last pane, when it showed it, is left empty. True when a pane showed it.
+    pub fn remove_device(&mut self, device: &str) -> bool {
+        let panes = self.panes_of(device);
+        for &id in &panes {
+            if !self.close(id)
+                && let Some(p) = self.pane_mut(id)
+            {
+                (p.device, p.view3d) = (None, false);
+            }
+        }
+        !panes.is_empty()
+    }
+
+    /// A pane arriving from another window (#1459): dropped on `target` when the drag named one;
+    /// from a menu (no target), into the focused pane when it is empty, else beside it on the
+    /// right. Returns the pane that shows it, which takes focus.
+    pub fn receive(&mut self, pane: Pane, target: Option<(PaneId, Zone)>) -> Option<PaneId> {
+        let target = target.filter(|(id, _)| self.pane(*id).is_some()).unwrap_or_else(|| {
+            let focused = self.focused();
+            (focused.id, if focused.device.is_none() { Zone::Center } else { Zone::Edge(Edge::Right) })
+        });
+        self.drop_pane(target.0, target.1, pane)
+    }
+
     /// Makes a tree read from a file one this build draws: every id unique and non-zero, every
     /// ratio a share, focus on a pane that exists.
     pub fn repair(&mut self) {
@@ -814,6 +857,49 @@ mod tests {
         assert_eq!(t.move_pane(a, a, Zone::Center), None);
         assert_eq!(t, before);
         let _ = d;
+    }
+
+    #[test]
+    fn the_last_pane_lifts_out_and_leaves_an_empty_window() {
+        let mut one = Tree::new(Some("A".into()));
+        one.pane_mut(1).unwrap().view3d = true;
+        let pane = one.lift(1).unwrap();
+        assert_eq!((pane.device.as_deref(), pane.view3d), (Some("A"), true));
+        assert!(one.is_empty() && !one.focused().view3d);
+        assert_eq!(one.lift(1), None, "an empty pane has nothing to move");
+        let (mut four, [a, ..]) = four();
+        assert_eq!(four.lift(a).unwrap().device.as_deref(), Some("A"));
+        assert_eq!(four.len(), 3);
+    }
+
+    #[test]
+    fn a_device_leaving_closes_its_panes() {
+        let (mut t, [a, b, ..]) = four();
+        t.pane_mut(b).unwrap().device = Some("A".into());
+        assert!(t.remove_device("A"));
+        assert_eq!(devices(&t), [Some("C"), Some("D")]);
+        assert!(!t.remove_device("A"), "nothing shows it any more");
+        let mut one = Tree::new(Some("C".into()));
+        assert!(one.remove_device("C"));
+        assert!(one.is_empty(), "the last pane is left empty");
+        let _ = a;
+    }
+
+    #[test]
+    fn a_pane_from_another_window_lands_by_the_drag_or_beside_focus() {
+        let pane = |d: &str| Pane { id: 9, device: Some(d.into()), view3d: true };
+        let mut empty = Tree::new(None);
+        let at = empty.receive(pane("A"), None).unwrap();
+        assert_eq!((devices(&empty), empty.len()), (vec![Some("A")], 1), "an empty window takes it in its pane");
+        assert!(empty.pane(at).unwrap().view3d, "its view comes with it");
+        let at = empty.receive(pane("B"), None).unwrap();
+        assert_eq!(devices(&empty), [Some("A"), Some("B")], "beside the focused pane, on the right");
+        assert_eq!(empty.focus, at);
+        let first = empty.panes()[0].id;
+        empty.receive(pane("C"), Some((first, Zone::Edge(Edge::Top))));
+        assert_eq!(devices(&empty), [Some("C"), Some("A"), Some("B")], "where the drag dropped it");
+        empty.receive(pane("D"), Some((99, Zone::Center)));
+        assert_eq!(empty.len(), 4, "a target that's gone falls back to beside the focused pane");
     }
 
     #[test]

@@ -42,7 +42,8 @@ pub fn scope(pane: PaneId) -> Scope {
         | PaneId::Memory
         | PaneId::Camera => Scope::Device,
         // The host's SDKs: Android system images, emulator and platform-tools, their updates and
-        // the cleanup of images no device uses. Xcode runtimes and Apple setup join it (#864, #1357).
+        // the cleanup of images no device uses; Xcodes, simulator runtimes, SDK mismatches and the
+        // simulator cleanup (#1371). Apple setup joins it (#1357).
         PaneId::Tooling => Scope::Host,
         // Every recording on the host, with no device named (#1065).
         PaneId::Recordings => Scope::Host,
@@ -71,10 +72,12 @@ pub fn is_page(s: &State, pane: PaneId) -> bool {
     pages_in(s).contains(&pane)
 }
 
-/// The panes the inspector offers in this window: every pane that isn't a page ([`pages_in`]).
+/// The panes the inspector offers in this window: every pane that isn't a page ([`pages_in`]),
+/// less those that aren't for the selected device's kind (#1350: no Camera for a watch).
 pub fn offered(s: &State) -> Vec<PaneId> {
     let pages = pages_in(s);
-    PaneId::ALL.into_iter().filter(|p| !pages.contains(p)).collect()
+    let ctx = crate::registry::Context::of_state(s);
+    PaneId::ALL.into_iter().filter(|p| !pages.contains(p)).filter(|p| ctx.as_ref().and_then(|c| c.pane_not_for(*p)).is_none()).collect()
 }
 
 /// The page shown in the stage's place, if one is open and is a page in this layout.
@@ -110,17 +113,19 @@ pub fn page(s: &State, pane: PaneId, leading: f32, t: Theme) -> El {
 /// What a page's entry in the left pane's bottom group says on hover.
 pub fn page_help(pane: PaneId) -> &'static str {
     match pane {
-        PaneId::Tooling => "The host's SDKs: Android images, emulator, updates and cleanup",
+        PaneId::Tooling => "The host's SDKs: Android images, emulator, updates and cleanup; Xcodes, simulator runtimes and their cleanup",
         PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
         _ => "",
     }
 }
 
-/// The page's title: the pane's name and what it is about.
+/// The page's title: the pane's name and what it is about. Tooling names its platform sections
+/// (#1371), so the title says which platforms' tools it holds.
 fn page_title(pane: PaneId) -> String {
-    match scope(pane) {
-        Scope::Device => pane.name().to_owned(),
-        Scope::Host => format!("{} · this host", pane.name()),
+    match (scope(pane), pane) {
+        (Scope::Host, PaneId::Tooling) => format!("{} · Android SDK and Xcode", pane.name()),
+        (Scope::Device, _) => pane.name().to_owned(),
+        (Scope::Host, _) => format!("{} · this host", pane.name()),
     }
 }
 
@@ -285,9 +290,10 @@ mod tests {
     }
 
     #[test]
-    fn the_page_says_it_is_about_the_host() {
-        assert_eq!(page_title(PaneId::Tooling), "Tooling · this host");
-        assert!(page_help(PaneId::Tooling).contains("Android"));
+    fn the_page_says_which_platforms_tools_it_holds() {
+        assert_eq!(page_title(PaneId::Tooling), "Tooling · Android SDK and Xcode");
+        let help = page_help(PaneId::Tooling);
+        assert!(help.contains("Android") && help.contains("simulator runtimes"), "{help}");
     }
 
     #[test]
