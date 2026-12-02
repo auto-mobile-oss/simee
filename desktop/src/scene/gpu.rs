@@ -550,8 +550,12 @@ impl Compositor<State> for Scene {
         // With the frame log on (#1384), the window's 3D view is metered with no environment too:
         // the baseline. A pop-out's never is, so its frames don't mix into the window's.
         let lit = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
-        let metering = super::environment::Metering { govern: lit, drawn: super::environment::drawn(&f.rt.state) };
+        let pinned = pinned(job.as_ref().and(env.as_ref()).into_iter().chain(panes.iter().filter_map(|(.., e)| e.as_ref())));
+        let metering = super::environment::Metering { govern: lit && !pinned, drawn: super::environment::drawn(&f.rt.state) };
         let metered = lit || (super::environment::logging() && job.is_some());
+        if !metered {
+            super::environment::unmetered();
+        }
         self.render_jobs(f, job, panes, env, metered, metering);
     }
 
@@ -616,6 +620,12 @@ type Lit = (u32, Job, Option<super::environment::Draw>);
 /// read as its own.
 fn metered(main_window: bool, stage_lit: bool, mut panes_lit: impl Iterator<Item = bool>) -> bool {
     main_window && (stage_lit || panes_lit.any(|lit| lit))
+}
+
+/// Whether a metered frame's lit scenes (`lit`) all pin their quality: then none draws the
+/// governor's choice, and it isn't fed (#1520). One scene at `auto` draws it, so the frame counts.
+fn pinned<'a>(mut lit: impl Iterator<Item = &'a super::environment::Draw>) -> bool {
+    lit.all(|d| d.pinned)
 }
 
 impl Scene {
@@ -1577,6 +1587,17 @@ mod tests {
         // A pop-out's frames would read as the main window's to the governor's meter.
         assert!(!metered(false, false, [true, true].into_iter()));
         assert!(!metered(false, true, none()));
+    }
+
+    /// #1520: the governor is fed unless every lit scene pins its quality.
+    #[test]
+    fn a_frame_feeds_the_governor_unless_every_lit_scene_pins_its_quality() {
+        let draw =
+            |pinned| super::super::environment::Draw { uniform: [0.0; super::super::environment::VEC4 * 4], stage: [0.0; 3], pinned };
+        let (pin, auto) = (draw(true), draw(false));
+        assert!(pinned([&pin, &pin].into_iter()));
+        assert!(!pinned([&pin, &auto].into_iter()), "a pane at auto draws the governor's quality");
+        assert!(!pinned([&auto].into_iter()));
     }
 
     /// A remembered box (#1441) is the box a walk finds: asking again under the same transform

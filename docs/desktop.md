@@ -715,7 +715,11 @@ doubles the calm the next climb waits for (300 frames, up to 2400), so a scene t
 level retries it ever more rarely instead of every ~900 frames, and a climb that holds for 1200
 frames forgets the penalty. The governor starts again at `high`
 when the environment, its on/off state or the device changes. A pinned `render_quality` is never
-moved. A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
+moved, and a frame whose lit scenes all pin theirs doesn't feed the governor. A frame counts when
+the main window asked for it at once after the last one (a sway, a lit split pane's sway, a camera
+move or a hinge's motion: `sim_core::environment::Cadence`), however long the gap, so a software
+renderer a second a frame steps down; a gap of 250 ms or more that nothing asked for is a still
+scene waking and doesn't count, and a frame with nothing lit starts the next run over (#1520). A small HUD in the stage's bottom-left corner, above a foldable's hinge controls when they
 are shown, while an environment is on in the 3D view, shows the frame time (average, p95, fps),
 the quality, the CPU time to encode the scene and, where metered, the scene pass's GPU time. The frame time is the gap between the scene's
 draws, so it reads only while something animates (the hand's sway does); a still scene draws

@@ -2229,6 +2229,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         changed = true;
         if s.view3d.view.moving() {
             tx.wake_after(Duration::ZERO);
+            scene::environment::ask_frame();
         }
     }
     // A foldable's hinge: its motion's frames, and its angle to and from the device (#154).

@@ -1212,6 +1212,7 @@ pub fn poll_hinge(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let moving = s.hinge.track.as_ref().is_some_and(|k| k.moving(t));
     if moving {
         tx.wake_after(std::time::Duration::ZERO);
+        environment::ask_frame();
     }
     changed |= moving || s.hinge.moving;
     s.hinge.moving = moving;
