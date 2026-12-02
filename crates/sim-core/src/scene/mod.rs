@@ -7,12 +7,14 @@
 //!
 //! What a renderer does with the state is here too, so the API and the desktop solve one camera:
 //! [`camera`] (the pose as matrices for a slot), [`frame`] (a device's body placed and framed,
-//! where its screen lands), [`raster`] (a software render of it) and [`describe`] (what
-//! `scene_describe` answers and `scene_render` draws for one device).
+//! where its screen lands), [`pick`] (the screen pixel a point of the slot lands on), [`raster`]
+//! (a software render of it) and [`describe`] (what `scene_describe` answers, `scene_render` draws
+//! and `scene_locate` finds for one device).
 
 pub mod camera;
 pub mod describe;
 pub mod frame;
+pub mod pick;
 pub mod raster;
 
 use std::collections::BTreeMap;

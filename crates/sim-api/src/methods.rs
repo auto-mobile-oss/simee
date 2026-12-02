@@ -342,6 +342,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          only: none of `environment`'s glare or weather, and not the desktop's GPU pixels. Needs no window or GPU",
     ),
     (
+        "scene_locate",
+        "device, x, y, width?(1280), height?(800), hinge?; iOS: set?",
+        "Where a point of `scene_render`'s picture lands on the device's drawn screen (#156): `x` and `y` are pixels of the \
+         `width` x `height` slot from its top-left, cast as a ray through the drawn body as the desktop's pointer is, so a tilted, \
+         turned, spun or half-folded device needs no case of its own. Returns `on_screen`; on it, `uv` (0 to 1 across and down \
+         the upright frame), `x` and `y` (the device's pixels, what `tap` takes) and `screen` (its `width`, `height` and \
+         `display`). Off the screen, or on one turned away, edge on or behind another part of the body: `on_screen` false",
+    ),
+    (
+        "scene_tap",
+        "device, x, y, width?(1280), height?(800), hinge?, hold_ms?; iOS: set?",
+        "Taps the device where a point of `scene_render`'s picture lands on its drawn screen (#156): `scene_locate`'s pixel, \
+         then `tap` there, held `hold_ms`. Returns what `scene_locate` does. A point that isn't on the screen is refused and \
+         taps nothing",
+    ),
+    (
         "farm_status",
         "iOS: set?",
         "The farm on this host, shared by every simee process: `ceiling` (null: none), `running` and `devices` (every simulator and \
@@ -1512,6 +1528,9 @@ const ALL_PLATFORMS: &[&str] = &[
     // One device's 3D scene described and rendered with no window (`scene_view.rs`, #156).
     "scene_describe",
     "scene_render",
+    // A point of that scene as the device pixel it lands on, and a tap there (#156).
+    "scene_locate",
+    "scene_tap",
     "clone",
     "rename",
     // Portable bundles: an AVD's disks, a simulator's data directory (#170, #421).
@@ -3474,6 +3493,58 @@ pub(crate) mod tests {
         assert!(e.contains("doesn't fold"), "{e}");
         let e = call(&mut s, "scene_render", &json!({"device": "p", "platform": "android", "width": 1})).expect_err("too small");
         assert!(e.contains("`width`"), "{e}");
+        call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #156: a point of the scene's picture is located on a running foldable's tilted screen, and
+    /// `scene_tap` taps the device at the pixel `scene_locate` names; a point off the screen, or
+    /// on a screen turned away, taps nothing.
+    #[test]
+    fn scene_tap_taps_the_pixel_a_point_of_the_tilted_scene_lands_on() {
+        use sim_android::testing::wait_for;
+        let _g = crate::scene::TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut s, fake, root) = running_foldable("scenetap", false);
+        *fake.fold_status.lock().expect("status") = Some(
+            "angle: 180\r\nposture: opened (3)\r\nfolded: false\r\nvisible: 2208x1840+0+0\r\nsize: 2208x1840\r\npostures: 1,2,3".into(),
+        );
+        call(&mut s, "scene_set", &json!({"reset": true, "yaw": 30, "pitch": 15})).expect("tilt");
+        let slot = json!({"device": "fold", "width": 640, "height": 400});
+        let d = call(&mut s, "scene_describe", &slot).expect("describe");
+        assert_eq!(d["placement"]["display"], "inner", "unfolded, the frame is on the inner screen");
+        // A point inside the drawn screen: the middle of its corners.
+        let corners: Vec<[f64; 2]> = d["projection"]["screen_corners"]
+            .as_array()
+            .expect("the tilted screen faces the eye")
+            .iter()
+            .map(|c| [c[0].as_f64().expect("x"), c[1].as_f64().expect("y")])
+            .collect();
+        let at = [0, 1].map(|k| corners.iter().map(|c| c[k]).sum::<f64>() / 4.0);
+        let mut ask = slot.clone();
+        (ask["x"], ask["y"]) = (json!(at[0]), json!(at[1]));
+        let located = call(&mut s, "scene_locate", &ask).expect("locate");
+        assert_eq!((located["on_screen"].as_bool(), located["screen"]["width"].as_u64()), (Some(true), Some(2208)), "{located}");
+        let (x, y) = (located["x"].as_f64().expect("x"), located["y"].as_f64().expect("y"));
+        assert!((0.0..2208.0).contains(&x) && (0.0..1840.0).contains(&y), "{located}");
+        ask["hold_ms"] = json!(0);
+        let tapped = call(&mut s, "scene_tap", &ask).expect("tap");
+        assert_eq!(tapped, located, "the tap is where the point was located");
+        let wire = wait_for(&fake.display, 2);
+        for (line, phase) in wire.iter().zip(["down", "up"]) {
+            let parts: Vec<&str> = line.split(' ').collect();
+            let (wx, wy) = (parts[1].parse::<f64>().expect("x"), parts[2].parse::<f64>().expect("y"));
+            assert!((wx - x).abs() <= 1.0 && (wy - y).abs() <= 1.0 && parts[3] == phase, "{line} vs ({x}, {y})");
+        }
+        // The slot's corner is the stage: located nowhere, and a tap there is refused.
+        let off = json!({"device": "fold", "width": 640, "height": 400, "x": 1, "y": 1});
+        assert_eq!(call(&mut s, "scene_locate", &off).expect("locate")["on_screen"], false);
+        assert!(call(&mut s, "scene_tap", &off).expect_err("off the screen").contains("isn't on fold's drawn screen"));
+        // Turned over, the screen faces away: the same point taps nothing.
+        call(&mut s, "scene_set", &json!({"device": "fold", "flip": true})).expect("flip");
+        assert!(call(&mut s, "scene_tap", &ask).expect_err("turned away").contains("turned away"));
+        let outside = json!({"device": "fold", "width": 640, "height": 400, "x": 700, "y": 1});
+        assert!(call(&mut s, "scene_locate", &outside).expect_err("outside").contains("outside the 640x400 slot"));
+        assert_eq!(fake.display.lock().expect("lines").len(), 2, "nothing but the one tap reached the device");
         call(&mut s, "scene_set", &json!({"reset": true})).expect("reset");
         std::fs::remove_dir_all(root).ok();
     }
