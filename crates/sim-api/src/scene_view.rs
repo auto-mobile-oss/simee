@@ -46,7 +46,7 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let o = options(p)?;
     let (platform, device) = crate::methods::resolve(s, p)?;
-    let body = crate::finish::device_body(s, platform, &device, p).ok_or_else(|| format!("no 3D body for `{device}`"))?;
+    let body = crate::finish::device_body(s, platform, &device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?;
     let hinge = describe::hinge(&body, o.hinge)?;
     // The saved case color; one the body is no longer sold in draws as the body's own.
     let choice = crate::finish::store().and_then(|st| st.read(&device)).unwrap_or(Choice::Default);

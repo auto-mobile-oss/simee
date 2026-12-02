@@ -15,6 +15,7 @@ pub mod debug_boot;
 pub mod golden;
 pub mod gpu;
 mod ini;
+pub mod private;
 pub mod sdk_device;
 
 use std::collections::BTreeMap;
@@ -865,7 +866,7 @@ impl Env {
                 clone::clone_file(&boot, &dir.join("boot.prop"))?;
             }
             let disks = state_dir(&dir);
-            std::fs::create_dir_all(&disks).map_err(|e| io(&disks, e))?;
+            private::private_dir(&disks).map_err(|e| io(&disks, e))?;
             for f in CLONED_DISKS {
                 let from = src_disks.join(f);
                 if from.is_file() {

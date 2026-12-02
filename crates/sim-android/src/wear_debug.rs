@@ -143,7 +143,7 @@ pub fn sqlite_for(sysdir: &Path, state: &Path) -> Result<PathBuf, String> {
     let source = emu_avd::debug_boot::userdebug_image(sysdir).map_err(|e| e.to_string())?;
     let bytes =
         emu_avd::debug_boot::system_file(&source.sysdir.join("system.img"), &[emu_avd::debug_boot::SQLITE3]).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    emu_avd::private::private_dir(state).map_err(|e| format!("{}: {e}", state.display()))?;
     let path = state.join("userdebug-sqlite3");
     std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)

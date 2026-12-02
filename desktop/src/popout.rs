@@ -628,6 +628,8 @@ pub struct Window {
     /// Its record button and ring dot (#1053), and the device's "Keep the last 60 s" as this window knows it.
     pub rec: crate::record::Rec,
     keep_ring: bool,
+    /// Its 3D panes' devices' case colors, as this window last read them (#1515).
+    pub finishes: crate::look::Finishes,
     /// Its focused device's head (#1536): Look around, the steps and gaze waiting, a ⌘ look
     /// ([`crate::vision_nav`]), dropped when the window's device changes.
     pub nav: crate::vision_nav::Nav,
@@ -1239,6 +1241,7 @@ fn open_window(
         key: key.clone(),
         devices: s.devices.clone(),
         keep_ring: first.as_deref().is_some_and(|u| crate::record::keeping(s, u)),
+        finishes: crate::look::Finishes::default(),
         logs_synced: first.as_ref().map(|u| s.prefs.current.popout_logs.get(u).cloned().unwrap_or_default()),
         ..Window::default()
     };
@@ -2475,7 +2478,7 @@ fn pane(w: &Window, p: &Pane, t: Theme) -> El {
             Some(c) if c.stopped() => crate::split_view::empty::<Window>(id, format!("{} stopped", c.info.name), None, t),
             Some(c) => {
                 let (size, turn) = c.screen_view();
-                let three = pane_body(p, c);
+                let three = pane_body(w, p, c);
                 let key = format!("pane-screen-{id}");
                 let flat = crate::split_view::screen(key, size, turn, c.shape, (&c.live, &c.screen), &c.native, &c.pixels, three.is_some());
                 match three {
@@ -2489,21 +2492,39 @@ fn pane(w: &Window, p: &Pane, t: Theme) -> El {
     crate::split_view::pane_frame(w, p, crate::split_view::pane_body_el::<Window>(id, content), t)
 }
 
+/// Reads the case colors of the devices its 3D panes show when their files change (#1515).
+fn poll_finishes(w: &mut Window, t: f64) -> bool {
+    let mut devices: Vec<String> = Vec::new();
+    w.split.tree.each_pane(|p| {
+        if let Some(d) = p.device.as_ref().filter(|d| p.view3d && !devices.contains(d)) {
+            devices.push(d.clone());
+        }
+    });
+    crate::look::poll_finishes(&mut w.finishes, &devices, t)
+}
+
 /// Pane `p`'s body and screen when it shows its device in 3D: where the compositor draws.
-fn pane_body(p: &Pane, c: &Popped) -> Option<(std::sync::Arc<sim_core::body::Body>, (u32, u32), Rotation)> {
+fn pane_body(w: &Window, p: &Pane, c: &Popped) -> Option<(std::sync::Arc<sim_core::body::Body>, (u32, u32), Rotation)> {
     if !(p.view3d && crate::scene::supported()) {
         return None;
     }
     let (size, turn) = c.screen_view();
-    let body = device_body(c)?;
+    let body = device_body(&w.devices, c)?;
     crate::scene::place(&body, size, turn)?;
     Some((body, size, turn))
 }
 
-/// A connection's device body, as the main window finds its own: an Android device's from its AVD
-/// as read (an unlisted foldable or hinged device's profile and hinge), else its type's.
-fn device_body(c: &Popped) -> Option<std::sync::Arc<sim_core::body::Body>> {
-    crate::scene::body_with(&c.info, c.android.as_ref())
+/// A connection's device body, as the main window finds its own ([`crate::scene::body_with`]):
+/// decided by the device as the main window last listed it (`listed`; the connection's own copy
+/// while it lists nothing), so a running Android device's comes from its AVD as read.
+fn device_body(listed: &[DeviceInfo], c: &Popped) -> Option<std::sync::Arc<sim_core::body::Body>> {
+    let info = listed.iter().find(|d| d.udid == c.info.udid).unwrap_or(&c.info);
+    crate::scene::body_with(info, c.android.as_ref())
+}
+
+/// The body pop-out pane `p` is drawn as: its device's, in that device's case color (#1515).
+pub fn drawn(w: &Window, p: &crate::split_view::PaneScene) -> std::sync::Arc<sim_core::body::Body> {
+    w.finishes.styled(&p.device, p.body.clone())
 }
 
 /// The 3D panes a pop-out's compositor draws this frame, each its own scene (#1459).
@@ -2512,7 +2533,7 @@ pub fn scenes(w: &Window) -> Vec<crate::split_view::PaneScene> {
     // Every frame: no list of the panes, and none of the scenes unless a pane is in 3D.
     w.split.tree.each_pane(|p| {
         let Some(c) = p.device.as_deref().and_then(|u| w.connection(u)) else { return };
-        let Some((body, size, turn)) = pane_body(p, c) else { return };
+        let Some((body, size, turn)) = pane_body(w, p, c) else { return };
         out.push(crate::split_view::PaneScene {
             mark: crate::split_view::SCENE_MARK + p.id,
             focused: false,
@@ -2853,6 +2874,7 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     if w.device.is_none() && w.had_device && w.split.tree.is_empty() {
         return true;
     }
+    changed |= poll_finishes(w, t);
     if !w.titled
         && let Some(d) = &w.device
     {
@@ -4420,12 +4442,40 @@ mod tests {
         let device = sim_android::Device { info: info.clone(), avd: Some(avd), running: None };
         let mut c = popped("pixel_9");
         c.info = info.clone();
-        let fallback = device_body(&c).expect("the reference body");
+        let fallback = device_body(&[], &c).expect("the reference body, its AVD not read");
         c.android = Some(device.clone());
-        let body = device_body(&c).expect("its own body");
+        let body = device_body(&[], &c).expect("its own body");
         let main = crate::scene::body_with(&info, Some(&device)).expect("the main window's");
         assert_eq!((body.id.as_str(), body.size), (main.id.as_str(), main.size), "the body the main window draws");
         assert_ne!(body.size, fallback.size, "not the foldable reference");
+        // As the main window lists it shut down, the same connection is drawn as the API checks it.
+        let off = sim_core::device::DeviceInfo { state: DeviceState::Shutdown, ..info.clone() };
+        assert_eq!(device_body(std::slice::from_ref(&off), &c).expect("listed").size, fallback.size);
+    }
+
+    /// #1515: a pop-out's 3D pane is drawn in its own device's case color, as the main window's
+    /// panes are; with none chosen, the body's own.
+    #[test]
+    fn a_pop_out_3d_pane_is_drawn_in_its_devices_finish() {
+        use sim_core::finish::{self, Choice};
+        let mut main = main_window(crate::demo);
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let mut win = take_window(&mut main, "pixel_9");
+        let body = sim_core::body::get("pixel_9").expect("a Pixel 9");
+        let scene = |device: &str| crate::split_view::PaneScene {
+            mark: crate::split_view::SCENE_MARK,
+            focused: false,
+            body: body.clone(),
+            size: (1080, 2424),
+            turn: Rotation::Deg0,
+            device: device.into(),
+            view: crate::scene::View::default(),
+        };
+        assert!(Arc::ptr_eq(&drawn(&win.state, &scene("pixel_9")), &body), "none chosen: its own");
+        win.state.finishes.set("pixel_9".into(), Choice::Named("peony".into()));
+        let peony = finish::resolve(&body, &Choice::Named("peony".into())).expect("peony");
+        assert_eq!(drawn(&win.state, &scene("pixel_9")).finish, peony, "its device's color");
+        assert_eq!(drawn(&win.state, &scene("A1")).finish, body.finish, "another device's pane keeps its own");
     }
 
     /// The demo with the iPhone, the Pixel and the iPad running.

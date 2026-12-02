@@ -1461,3 +1461,53 @@ fn every_sculpt_is_closed_and_faces_out() {
         }
     }
 }
+
+fn listed_device(platform: Platform, ty: &str, state: crate::device::DeviceState) -> DeviceInfo {
+    let (sub, runtime) = match platform {
+        Platform::Ios => {
+            (crate::platform::SubPlatform::Apple(crate::platform::AppleOs::Ios), "com.apple.CoreSimulator.SimRuntime.iOS-26-0")
+        }
+        Platform::Android => {
+            (crate::platform::SubPlatform::Android(crate::platform::AndroidOs::Mobile), "system-images;android-36;google_apis;arm64-v8a")
+        }
+    };
+    DeviceInfo {
+        udid: "U".into(),
+        name: "n".into(),
+        state,
+        runtime_id: runtime.into(),
+        device_type_id: ty.into(),
+        available: true,
+        platform,
+        form_factor: Some(FormFactor::Phone),
+        sub_platform: Some(sub),
+        runner: None,
+    }
+}
+
+/// #1515: whether a device's own screen decides its body is one condition on the listed device
+/// (an Android device that runs), not on what the caller happens to hold; the AVD is read only
+/// then, and a running device whose AVD can't be read has no body to guess.
+#[test]
+fn only_a_running_android_device_reads_its_own_screen() {
+    use crate::device::DeviceState::{Booted, Shutdown};
+    // A pixel_9 AVD at a custom resolution (another panel's aspect): its own screen isn't the row's.
+    let custom = || Ok(Live { profile: crate::form_factor::android_profile(avd_config("pixel_9", (1080, 1920), 420, None)), hinge: None });
+    let never = || -> Result<Live, String> { panic!("read a device whose screen doesn't decide") };
+
+    let off = listed_device(Platform::Android, "pixel_9", Shutdown);
+    assert!(!runs_live(&off));
+    assert_eq!(for_listed(&off, never).expect("listed").expect("a body").id, "pixel_9", "not running: the hardware row");
+
+    let on = listed_device(Platform::Android, "pixel_9", Booted);
+    assert!(runs_live(&on));
+    let drawn = for_listed(&on, custom).expect("read").expect("a body");
+    assert!(matches!(drawn.source, Source::Generic(_)), "running: its own screen, not the row");
+
+    let e = for_listed(&on, || Err("pixel_9: its config or system image can't be read".into())).expect_err("unreadable");
+    assert!(e.contains("can't be read"), "{e}");
+
+    let iphone = listed_device(Platform::Ios, "com.apple.CoreSimulator.SimDeviceType.iPhone-17", Booted);
+    assert!(!runs_live(&iphone), "an iOS device's body is its type's");
+    assert_eq!(for_listed(&iphone, never).expect("listed").expect("a body").id, "iPhone-17");
+}
