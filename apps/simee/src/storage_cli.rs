@@ -624,6 +624,59 @@ mod tests {
         assert!(!out.contains("0 B"), "{out}");
     }
 
+    /// The rule `simee reclaim` sends for a command line, read back as `reclaim` reads it.
+    fn rule_sent(command: &str) -> sim_core::storage::Rule {
+        #[derive(clap::Parser)]
+        struct Reclaim {
+            #[command(flatten)]
+            args: ReclaimArgs,
+        }
+        let words = std::iter::once("reclaim").chain(command.split_whitespace());
+        let args = <Reclaim as clap::Parser>::try_parse_from(words).expect("the printed command parses").args;
+        let mut sent = Value::Null;
+        reclaim(
+            args,
+            &mut |_, p| {
+                sent = p;
+                Ok(json!({"count": 0}))
+            },
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut |_| Ok(None),
+        )
+        .expect("plan");
+        let rule: serde_json::Map<String, Value> =
+            sent.as_object().expect("object").iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+        serde_json::from_value(Value::Object(rule)).expect("the CLI sends only rule keys")
+    }
+
+    #[test]
+    fn a_suggestions_printed_command_sends_its_rule_exactly() {
+        use sim_core::platform::Platform;
+        use sim_core::storage::{Kind, Rule};
+        // The rules `storage` suggests, and one with every key.
+        let rules = [
+            Rule { broken: true, ..Rule::default() },
+            Rule { unused_days: Some(14), kinds: vec![Kind::Device], ..Rule::default() },
+            Rule { orphaned: true, kinds: vec![Kind::Image, Kind::Runtime], ..Rule::default() },
+            Rule { orphaned: true, kinds: vec![Kind::Device], ..Rule::default() },
+            Rule {
+                items: vec!["pixel".into(), "/a/stub.avd".into()],
+                unused_days: Some(3),
+                orphaned: true,
+                broken: true,
+                created_by: Some("lane".into()),
+                kinds: vec![Kind::Snapshot],
+                platform: Some(Platform::Android),
+            },
+        ];
+        for rule in rules {
+            let command = flags(&serde_json::to_value(&rule).expect("json"));
+            assert_eq!(rule_sent(&command), rule, "{command}");
+        }
+        assert_eq!(flags(&json!({"unused_days": 14, "kinds": ["device"]})), "--unused 14d --kind device");
+    }
+
     #[test]
     fn mark_sends_keep_and_tags() {
         let mut sent = Value::Null;

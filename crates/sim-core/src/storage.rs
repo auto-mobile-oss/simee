@@ -254,25 +254,38 @@ pub fn protection(item: &Item) -> Option<String> {
     None
 }
 
-/// What a reclaim selects by: named items, or rules (all those given must hold).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a reclaim selects by: named items, or rules (all those given must hold). Its JSON is
+/// `reclaim`'s rule parameters, by these names only: a suggestion's `rule` is this type, and
+/// `reclaim` refuses a key outside [`Rule::KEYS`], so a rule read back selects what it said.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rule {
     /// Ids or paths; with no other rule, exactly these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<String>,
     /// Last used at least this many days ago (an item with no last use never matches).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unused_days: Option<u64>,
     /// An image or runtime nothing uses, or a device or golden whose image or runtime is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub orphaned: bool,
     /// A broken stub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub broken: bool,
     /// Created by this (`test`, `lane`, ...): an AVD's `simee.created_by` or a mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
     /// Only these kinds (empty: all).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<Platform>,
 }
 
 impl Rule {
+    /// The rule's keys, as its JSON names them: the only rule parameters `reclaim` takes.
+    pub const KEYS: [&'static str; 7] = ["items", "unused_days", "orphaned", "broken", "created_by", "kinds", "platform"];
+
     /// Whether it selects anything at all: named items or one rule.
     pub fn names_something(&self) -> bool {
         !self.items.is_empty() || self.unused_days.is_some() || self.orphaned || self.broken || self.created_by.is_some()
@@ -429,11 +442,12 @@ pub fn totals(items: &[Item]) -> BTreeMap<&'static str, Total> {
     out
 }
 
-/// One suggestion a front end can offer in one click: a rule, what it selects and frees.
+/// One suggestion a front end can offer in one click: a rule, what it selects and frees. `rule` is
+/// what `count` and `bytes` were selected by, so passed to `reclaim` it selects the same.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Suggestion {
     pub title: String,
-    pub rule: Value,
+    pub rule: Rule,
     pub count: usize,
     pub bytes: u64,
 }
@@ -442,26 +456,14 @@ pub struct Suggestion {
 /// runtimes nothing uses, devices whose runtime or image is gone. Only those that select something.
 pub fn suggestions(items: &[Item], now_unix: u64) -> Vec<Suggestion> {
     let candidates = [
-        ("broken AVD stubs", serde_json::json!({"broken": true}), Rule { broken: true, ..Rule::default() }),
-        (
-            "devices not used in 2 weeks",
-            serde_json::json!({"unused_days": 14, "kind": ["device"]}),
-            Rule { unused_days: Some(14), kinds: vec![Kind::Device], ..Rule::default() },
-        ),
-        (
-            "images and runtimes no device uses",
-            serde_json::json!({"orphaned": true, "kind": ["image", "runtime"]}),
-            Rule { orphaned: true, kinds: vec![Kind::Image, Kind::Runtime], ..Rule::default() },
-        ),
-        (
-            "devices whose runtime or image is gone",
-            serde_json::json!({"orphaned": true, "kind": ["device"]}),
-            Rule { orphaned: true, kinds: vec![Kind::Device], ..Rule::default() },
-        ),
+        ("broken AVD stubs", Rule { broken: true, ..Rule::default() }),
+        ("devices not used in 2 weeks", Rule { unused_days: Some(14), kinds: vec![Kind::Device], ..Rule::default() }),
+        ("images and runtimes no device uses", Rule { orphaned: true, kinds: vec![Kind::Image, Kind::Runtime], ..Rule::default() }),
+        ("devices whose runtime or image is gone", Rule { orphaned: true, kinds: vec![Kind::Device], ..Rule::default() }),
     ];
     candidates
         .into_iter()
-        .filter_map(|(what, json, rule)| {
+        .filter_map(|(what, rule)| {
             let s = select(items, &rule, now_unix);
             let bytes: u64 = s.selected.iter().map(|&i| items[i].bytes.unwrap_or(0)).sum();
             // A listing without sizes (`storage {sizes: false}`) doesn't claim it frees nothing.
@@ -472,7 +474,7 @@ pub fn suggestions(items: &[Item], now_unix: u64) -> Vec<Suggestion> {
                 } else {
                     format!("Remove {} {what}", s.selected.len())
                 },
-                rule: json,
+                rule,
                 count: s.selected.len(),
                 bytes,
             })
@@ -890,6 +892,32 @@ mod tests {
         let titles: Vec<&str> = s.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles[0], "Remove 1 broken AVD stubs");
         assert!(titles.contains(&"Remove 3 devices not used in 2 weeks"), "{titles:?}");
+    }
+
+    #[test]
+    fn a_rule_round_trips_by_its_keys_and_refuses_others() {
+        let full = Rule {
+            items: vec!["pixel".into()],
+            unused_days: Some(14),
+            orphaned: true,
+            broken: true,
+            created_by: Some("lane".into()),
+            kinds: vec![Kind::Device, Kind::Image],
+            platform: Some(Platform::Android),
+        };
+        let v = serde_json::to_value(&full).expect("json");
+        let keys: Vec<&str> = v.as_object().expect("object").keys().map(String::as_str).collect();
+        let mut want = Rule::KEYS.to_vec();
+        want.sort_unstable();
+        assert_eq!(keys, want, "KEYS names every field");
+        assert_eq!(serde_json::from_value::<Rule>(v).expect("back"), full);
+        assert_eq!(serde_json::to_value(Rule::default()).expect("json"), json!({}), "an absent rule key is omitted");
+        assert!(serde_json::from_value::<Rule>(json!({"unused_days": 14, "kind": ["device"]})).is_err());
+        for s in suggestions(&items(), NOW) {
+            let back: Rule = serde_json::from_value(serde_json::to_value(&s).expect("json")["rule"].clone()).expect("rule");
+            let picked = select(&items(), &back, NOW);
+            assert_eq!(picked.selected.len(), s.count, "{s:?}");
+        }
     }
 
     #[test]

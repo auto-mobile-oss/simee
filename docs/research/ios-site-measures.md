@@ -24,8 +24,10 @@ The README quotes column (b) as Simulator.app.
 
 - **Warm boot.** Headless, `simctl` boots in 2.6 s against 6.6 s with a window. simee matched
   (b), because Simulator.app was already running and opens a window for any device of the default
-  set. Arm (a) used `simctl --set` on a device set of its own, and simee can't target a custom
-  device set yet, so there is no headless simee number to set against 2.6 s.
+  set. Arm (a) used `simctl --set` on a device set of its own. simee couldn't target a custom
+  device set at the time of this run, so there is no headless simee number to set against 2.6 s.
+  It can now (`--set`, [cli.md](../cli.md), #409); the headless simee boot is still to be
+  measured (#452).
 - **Everything else.** Arms (a) and (b) are within the noise of each other.
 
 ## Method
@@ -40,7 +42,7 @@ twice. Idle CPU is the CPU time of the same tree over the window. Simulator.app 
 could not be quit, which is why arm (a) needed a device set of its own.
 
 No script: the measurement was a one-off harness outside the repository. A `scripts/bench/`
-script for it is a follow-up, along with the two below.
+script for it is a follow-up, along with the one below.
 
 ## Not measured
 
@@ -48,5 +50,5 @@ script for it is a follow-up, along with the two below.
 
 ## Follow-ups
 
-- `--set` support in simee, so it can be measured headless the same way as arm (a).
-- A warm-boot comparison with no window on either side.
+- A warm-boot comparison with no window on either side: simee on a device set of its own
+  (`--set`, which landed after this run in #460) against arm (a) (#452).

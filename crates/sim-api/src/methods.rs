@@ -159,7 +159,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          plan's `plan_token` (a selection that changed since runs nothing: `status: replanned`). Devices go through `delete`, \
          stubs are removed after a fresh check, recordings through `recording_delete`, images, runtimes, goldens and caches \
          through `tooling_cleanup` limited to them (its pins, lock file, Xcode pairings and policy still apply). Per item \
-         `status`: `deleted`, `failed`, `kept`, `skipped`, or a `tooling_cleanup` status",
+         `status`: `deleted`, `failed`, `kept`, `skipped`, or a `tooling_cleanup` status. A parameter it doesn't take is refused, \
+         never ignored (`kind` for `kinds` would widen the rule; so is a `set` other than the default set's, as it reads every \
+         set), and `storage`'s suggestions are rules in these keys, so one passed back selects what it counted",
     ),
     (
         "storage_mark",
@@ -1211,9 +1213,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "environment",
-        "device?, name?(daylight|sunlight|forest|highway|night_city|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
+        "device?, name?(daylight|sunlight|forest|highway|night_city|jogging|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
          coating?(glossy|anti_reflective|matte), brightness?(0-1), heading?(-180-180), cloud_cover?(0-1), tilt?(-90-90), roll?(-180-180), polarized?, \
-         render_quality?(low|medium|high|auto)",
+         cadence?(120-220), hold?(hand|wrist), paused?, motion_time?(0-3600), render_quality?(low|medium|high|auto)",
         "The environment the desktop's 3D view lights the device with, saved per device (#1378): glare, reflections and motion over \
          the screen's glass, as it looks outdoors in the sun. With no parameters, reads it. `name` sets a place (`off` clears it) and \
          starts from its own time and weather; the rest override the saved one: `time_of_day` (hours) sets the sun's place and \
@@ -1227,9 +1229,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          the dark unless `brightness` says otherwise, and `surround_ratio`: the screen's white to the street's luminance (IES RP-1 sets 3:1 near, 10:1 remote). \
          `highway` (#1382) rides in a car, for a head unit or a phone in a mount: the road's curves sweep the sun \
          across the glass and its vibration jitters the light, `time_of_day` after dusk dims the screen to night brightness and lights the cabin, \
-         and `weather: rain` puts rain and wipers on the windshield, not on the device's glass. Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
+         and `weather: rain` puts rain and wipers on the windshield, not on the device's glass. \
+         `jogging` (#1383) is a run on a wooded trail: `cadence` (steps a minute, 170 unset) sets the bob and sway, `hold` \
+         carries a phone in the `hand` or a watch on the `wrist` (raised and turned toward the eye for a glance every 8 s; unset, the desktop follows the device: \
+         a watch on the wrist), and the trees' shade passes over the glass. `motion_time` (seconds) freezes any motion at that moment, `paused` true freezes it \
+         (at 0 s unless `motion_time` says) and false runs it again. Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
          `screen_nits`, `contrast_ratio`: the screen's white to black under the glare; under a canopy `shade_contrast_ratio` and \
-         `sunfleck_contrast_ratio`) and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
+         `sunfleck_contrast_ratio`), a runner's `gait` and `paused_at`, and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
          and recordings stay the device's own, and taps and overlays work through the glass",
     ),
     (

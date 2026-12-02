@@ -38,6 +38,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The record bar centers on the stage's width as the last layout gave it.
     let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
     let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
+    // The 3D view's environment holds its motion still under reduced motion (#1383).
+    crate::scene::environment::note_reduced_motion(s, reduced);
     // A page of the left pane's bottom group takes the stage's place (#1348, #1349).
     let stage = match crate::placement::open_page(s) {
         Some(pane) => crate::placement::page(s, pane, leading, t),
@@ -662,8 +664,12 @@ pub fn selection(t: Theme, dark: bool) -> Selection {
 
 /// The device's sub-platform (`iPadOS`, `watchOS`, `Wear OS`), else its platform.
 pub fn platform_badge(d: &DeviceInfo, t: Theme) -> El {
-    let name = d.sub_platform.map_or_else(|| d.platform.label(), |s| s.label());
-    text(name).font(type_::MONO_CAPTION).color(t.text_secondary)
+    text(platform_name(d)).font(type_::MONO_CAPTION).color(t.text_secondary)
+}
+
+/// A device's platform as its badge says it: the sub-platform (`iPadOS`) when it has one.
+pub fn platform_name(d: &DeviceInfo) -> &'static str {
+    d.sub_platform.map_or_else(|| d.platform.label(), |s| s.label())
 }
 
 pub use sim_core::runtime_label::runtime_label;

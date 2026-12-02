@@ -6,7 +6,9 @@
 //! that type by a probe app: the housing is `UIScreen`'s `_exclusionArea` (its `rect`, in points
 //! on the portrait screen, the region the system keeps out and draws the island in) and the insets
 //! are a root view's `safeAreaInsets` with the app full screen, upright and turned to landscape.
-//! Simulator framebuffers don't contain the island (the system draws it over the hardware cutout),
+//! Every row's landscape was measured both ways round (landscape-left and landscape-right, turned
+//! with simee's own `rotate`) and the two are the same on every iPhone and iPad here
+//! (`scripts/ios-safe-areas.sh`, #1511). Simulator framebuffers don't contain the island (the system draws it over the hardware cutout),
 //! so a screenshot can't give it. A type with no row has no measured values; its overlays fall
 //! back to simee's screen model ([`crate::overlay::Keepout::of`]).
 //!
@@ -19,7 +21,7 @@ use crate::overlay::{Insets, Rect};
 use crate::rotation::Rotation;
 
 /// The source of every row.
-pub const SOURCE: &str = "measured on booted simulators (Xcode 26.6; iOS 26.5, the iPhone 17 and iPhone 18 Pro on iOS 27.2): UIScreen._exclusionArea.rect and a full-screen root view's safeAreaInsets, portrait, and iPhone landscape-right; iPad landscape is the iPad Pro 11's reading, applied to every iPad";
+pub const SOURCE: &str = "measured on booted simulators (Xcode 27.2; iOS 26.5, the iPhone 17 also and the iPhone 18 Pro only on iOS 27.2; 2026-12-02, scripts/ios-safe-areas.sh): UIScreen._exclusionArea.rect and a full-screen root view's safeAreaInsets, portrait, landscape-left and landscape-right, on every iPhone and iPad in the table";
 
 /// One device type's display as iOS reports it. Lengths are points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,9 +37,8 @@ pub struct IosDisplay {
     /// The sensor housing as the system keeps it out: left, top, width, height on the portrait
     /// screen.
     pub cutout: Option<(CutoutKind, Rect)>,
-    /// A full-screen app's safe area upright, and turned to landscape. Only landscape-right was
-    /// measured on iPhones (the other way is assumed symmetric); iPad rows carry the iPad Pro 11's
-    /// landscape reading.
+    /// A full-screen app's safe area upright, and turned to landscape: either way round, since
+    /// landscape-left and landscape-right measured the same on every row (#1511).
     pub portrait: Insets,
     pub landscape: Insets,
 }
@@ -50,7 +51,9 @@ const fn island(x: f32, y: f32, w: f32, h: f32) -> Option<(CutoutKind, Rect)> {
     Some((CutoutKind::Island, [x, y, w, h]))
 }
 
-/// One row per measured device type.
+/// One row per measured device type. Every row (cutout, portrait, both landscapes) was measured
+/// again on 2026-12-02 with Xcode 27.2 on iOS 26.5 (the iPhone 18 Pro on iOS 27.2, the iPhone 17
+/// on both) and matched; `measured_on_ios_26_5_and_27_2_both_ways_round` pins the readings.
 pub const TABLE: &[IosDisplay] = &[
     IosDisplay {
         id: "iPhone-17",
@@ -154,7 +157,7 @@ pub const TABLE: &[IosDisplay] = &[
         landscape: insets(0.0, 0.0, 0.0, 0.0),
     },
     // iPads: no cutout; the status bar (32 pt with iPadOS 26's window controls) and the home
-    // indicator keep the same insets either way round.
+    // indicator keep the same insets either way round (measured on each iPad, #1511).
     IosDisplay {
         id: "iPad-Pro-11-inch-M4",
         aliases: &["iPad-Pro-11-inch-M4-8GB", "iPad-Pro-11-inch-M4-16GB"],
@@ -342,6 +345,52 @@ mod tests {
         assert_eq!(get("iPhone-SE-3rd-generation").expect("row").safe_area_pt(Rotation::Deg90), Insets::default());
         let ipad = get("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-11-inch-M4-16GB").expect("an alias");
         assert_eq!(ipad.safe_area_pt(Rotation::Deg90), ipad.safe_area_pt(Rotation::Deg0));
+    }
+
+    /// What iOS reported on 2026-12-02 (Xcode 27.2; iOS 26.5, the iPhone 18 Pro on iOS 27.2, the
+    /// iPhone 17 on both), read by `scripts/ios-safe-areas.sh` after simee's `rotate` turned each
+    /// device: the cutout, then the insets (top, left, bottom, right) portrait, landscape-left and
+    /// landscape-right. The iPads were measured on their 8 GB / base variants.
+    /// A device type, its cutout, and its insets portrait, landscape-left and landscape-right.
+    type Reading = (&'static str, Option<[f32; 4]>, [f32; 4], [f32; 4], [f32; 4]);
+
+    #[rustfmt::skip]
+    const MEASURED: &[Reading] = &[
+        ("iPhone-17", Some([138.333, 14.0, 125.0, 36.667]), [62.0, 0.0, 34.0, 0.0], [0.0, 62.0, 20.0, 62.0], [0.0, 62.0, 20.0, 62.0]),
+        ("iPhone-17-Pro", Some([138.333, 14.0, 125.0, 36.667]), [62.0, 0.0, 34.0, 0.0], [0.0, 62.0, 20.0, 62.0], [0.0, 62.0, 20.0, 62.0]),
+        ("iPhone-17-Pro-Max", Some([157.333, 14.0, 125.333, 36.667]), [62.0, 0.0, 34.0, 0.0], [0.0, 62.0, 20.0, 62.0], [0.0, 62.0, 20.0, 62.0]),
+        ("iPhone-Air", Some([147.333, 20.0, 125.333, 36.667]), [68.0, 0.0, 34.0, 0.0], [0.0, 68.0, 20.0, 68.0], [0.0, 68.0, 20.0, 68.0]),
+        ("iPhone-16e", Some([90.0, 0.0, 210.0, 32.0]), [47.0, 0.0, 34.0, 0.0], [0.0, 47.0, 20.0, 47.0], [0.0, 47.0, 20.0, 47.0]),
+        ("iPhone-16", Some([134.0, 11.333, 125.0, 36.667]), [59.0, 0.0, 34.0, 0.0], [0.0, 59.0, 20.0, 59.0], [0.0, 59.0, 20.0, 59.0]),
+        ("iPhone-16-Plus", Some([152.333, 11.333, 125.333, 36.667]), [59.0, 0.0, 34.0, 0.0], [0.0, 59.0, 20.0, 59.0], [0.0, 59.0, 20.0, 59.0]),
+        ("iPhone-16-Pro", Some([138.333, 14.0, 125.0, 36.667]), [62.0, 0.0, 34.0, 0.0], [0.0, 62.0, 20.0, 62.0], [0.0, 62.0, 20.0, 62.0]),
+        ("iPhone-16-Pro-Max", Some([157.333, 14.0, 125.333, 36.667]), [62.0, 0.0, 34.0, 0.0], [0.0, 62.0, 20.0, 62.0], [0.0, 62.0, 20.0, 62.0]),
+        ("iPhone-18-Pro", Some([153.667, 14.0, 94.667, 36.667]), [62.0, 0.0, 34.0, 0.0], [0.0, 62.0, 20.0, 62.0], [0.0, 62.0, 20.0, 62.0]),
+        ("iPhone-SE-3rd-generation", None, [20.0, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4]),
+        ("iPad-Pro-11-inch-M4-8GB", None, [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0]),
+        ("iPad-Pro-13-inch-M4-8GB", None, [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0]),
+        ("iPad-Air-11-inch-M3", None, [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0]),
+        ("iPad-Air-13-inch-M3", None, [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0]),
+        ("iPad-mini-A17-Pro", None, [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0]),
+        ("iPad-A16", None, [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0], [32.0, 0.0, 25.0, 0.0]),
+    ];
+
+    #[test]
+    fn measured_on_ios_26_5_and_27_2_both_ways_round() {
+        let at = |[top, left, bottom, right]: [f32; 4]| insets(top, left, bottom, right);
+        for &(id, cutout, portrait, left, right) in MEASURED {
+            let d = get(id).unwrap_or_else(|| panic!("{id}: no row"));
+            assert_eq!(d.cutout.map(|(_, r)| r), cutout, "{id}: cutout");
+            assert_eq!(d.safe_area_pt(Rotation::Deg0), at(portrait), "{id}: portrait");
+            // Rotation turns clockwise: a quarter turn shows the device turned right (its top on
+            // the right, landscape-right), three show it turned left.
+            assert_eq!(d.safe_area_pt(Rotation::Deg90), at(right), "{id}: landscape-right");
+            assert_eq!(d.safe_area_pt(Rotation::Deg270), at(left), "{id}: landscape-left");
+        }
+        // Every row was measured.
+        for d in TABLE {
+            assert!(MEASURED.iter().any(|m| get(m.0).map(|r| r.id) == Some(d.id)), "{}: not measured", d.id);
+        }
     }
 
     #[test]

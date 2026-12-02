@@ -629,6 +629,49 @@ a third car, headlight flares and drops blown up the glass. The windshield is th
 before). A phone in a mount gets the drive on its glass but no road behind it: the stage stays a
 color, as with every environment.
 
+**Jogging** (#1383) is the `jogging` environment: a run on a wooded trail on a clear morning, reading
+a phone held at the chest or glancing at a watch. The motion is `sim_core::environment::jog`'s `Gait`:
+- **Cadence** is steps a minute, 170 unset (`cadence`, 120 to 220; recreational runners land near
+  160-170 and trained ones near 180). The device bobs once a step (cadence / 60 Hz, 2.8 Hz at 170)
+  and sways, rolls and yaws once a stride (two steps, half that). The trunk's own vertical
+  oscillation is 6-10 cm a step, but the hand follows the trunk and the eyes stabilize on what they
+  read, so what is left between the eye and a phone is about 12 mm of bob, 8 mm of sway and a few
+  degrees of pitch and roll, round a lean of 35° (held lower than when standing).
+- **Hold** is `hand` or `wrist`; unset, the desktop follows the device (a watch on the wrist,
+  anything else in the hand) and the API's answer assumes the hand. A watch is raised and its wrist
+  turned toward the eye for a 3 s glance every 8 s (half a second each to raise and lower it);
+  between glances the arm swings at the stride with the face turned toward the body, and the bob and
+  sway are several times larger.
+- **Light**: speed is cadence times a 1 m step, and tree crowns about 7 m apart throw shade, so the
+  sun's disk reaches the glass in clearings and not under the trees. The glint and the HUD's
+  contrast line follow it (`sun` or `shade`, and for a watch `glancing` or `arm swinging`).
+- **What moves**: the 3D view rides with the eye held on the screen, as a reader's does. The drawn
+  device stays put, so taps and the dev overlays stay exact, and the trail behind it moves the other
+  way (the device's offset over a 30 cm view, rolled by the gait's few degrees) and streams toward
+  the viewer. Motion blur is the world's streak over a 1/60 s exposure, drawn only on the trail; the
+  screen is never blurred. A device carried through a place stands on no floor, so the floor's shadow
+  isn't drawn. The backdrop is a second pipeline in the scene pass (one triangle over the target,
+  before the body, with no depth): low takes one sharp sample with flat foliage and ground, medium
+  averages 4 samples along the streak and adds their texture and the shade's dapples, and high takes
+  8 and sweeps the shade's edge across the glass. The governor meters it with the rest of the pass.
+- **Pause**: `motion_time` (seconds) freezes any motion at that moment, `paused: true` freezes it (at
+  0 s unless `motion_time` says) and `paused: false` runs it again. The Look panel has a **Pause**
+  button that holds the moment the view shows and a **Cadence** stepper. A paused moment keeps its
+  streak, so a snapshot shows how the trail smears at that phase. Running, the view redraws every
+  frame without rebuilding the window's tree (the HUD's words change once a second).
+- **Reduced motion**: when the system or the app asks for reduced motion, every environment's motion
+  (the run, the forest's walk, the daylight hand's sway) stands still where it is, as a pause holds
+  it, in the window's scene and in every split pane and pop-out lit by its own device's, and carries
+  on from there when it is turned off.
+- **Uniform slots**: jogging's two vec4s follow the night city's block in `fr.env` (`JOGGING_AT`, 22-23;
+  environment.wgsl's `JOG_AT`), before the highway's, and the test that holds every environment's block disjoint and
+  checks that no preset writes another's has its row.
+
+Scenes, each paused at a fixed moment: `jogging` (phone, mid-run in the sun), `jogging-shade` (under
+the trees), `jogging-low` (quality low), `jogging-watch` (an Apple Watch raised for a glance) and
+`jogging-watch-swing` (between glances); `jogging-moving` runs, for `--frames`. The frame time at 60
+fps on an M1 is not measured yet (docs/benchmarks.md "Not yet measured").
+
 **The model** (`sim_core::environment`; the shader is `scene/environment.wgsl`). Light is in
 physical units: the sun in lux (about 100,000 at noon, 400 at sunrise, from the elevation and hour),
 the sky and ground in cd/m², the screen's own light in cd/m² too (2 to 1000 nits by brightness), so
@@ -1178,7 +1221,7 @@ selects or boots the owner's devices (`desktop/src/scope.rs`, #554):
 | `SIMEE_ANDROID_AVDS=a,b` | Lists the AVDs with those names, running or shut down (#659): a lane's window can show its AVD before the first boot. With `SIMEE_ANDROID_SERIALS` too, an AVD is listed when either keeps it. |
 | `SIMEE_EMU_PORTS=5700-5798` | The console ports the window's Android boots pick from (#658): the Boot button and a row click start the AVD on the lowest free even port of the range, and refuse with an error naming the range when it is full. Without it the first free pair from 5554 is used, as stock's `emulator` does, which on a shared host can be the owner's usual `emulator-5554`. The `emu_ports` setting in `desktop.json` (`"emu_ports": "5700-5798"`) is the same, and the variable wins over it; a value that isn't a range (an odd first port, last below first) is refused with a message (the setting is ignored with one warning). Set it for lanes and farms. |
 | `ANDROID_AVD_HOME=<dir>` | The AVD list is that directory's, as for the SDK tools (it needed no new code). |
-| `SIMEE_DEVICE=<udid\|name\|serial\|booted>` | Resolved against the scoped list; a serial (`emulator-5554`) names the running emulator's AVD. A query that matches nothing selects nothing and shows the empty stage and says so in the status line; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. The query is tried in the order UDID, then AVD name, then adb serial (a running emulator's `emulator-<port>`), and the first match wins. While none matches, the status line reads `SIMEE_DEVICE: waiting for <query>` (with the scan's error, or "to be listed"); it clears when the device is listed and selected, or when you select another device. |
+| `SIMEE_DEVICE=<udid\|name\|serial\|booted>` | Resolved against the scoped list by `sim_core::device::select_any`, which takes any identifier a device has. A query that matches nothing selects nothing and shows the empty stage and says so in the status line; it never falls back to a booted device. A name that isn't listed yet (a lane emulator still booting) is selected when a scan lists it, unless something else was selected first. The query is tried in the order UDID (any case; an Android device's is its AVD name), `booted` (the first booted device), display name, then adb serial (a running emulator's `emulator-<port>`, naming its AVD), and the first match wins. A display name several devices share picks the booted one, or none. While none matches, the status line reads `SIMEE_DEVICE: waiting for <query>: <why>`: what was tried, the devices sharing the name, or the running emulators' serials. It clears when the device is listed and selected, or when you select another device. |
 
 The Resources panel lists only the devices the window lists, so it can't stop or shut down others. A scope that can't be used (a relative or missing set) shows its reason on the status line and
 lists no iOS device; it never falls back to the default set. The iOS part is checked by tests

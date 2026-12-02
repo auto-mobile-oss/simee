@@ -31,8 +31,9 @@ pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android 
 command returns on iOS.
 
 On iOS simee is level with Simulator.app, not ahead. Its 6.6 s warm boot matches Simulator.app
-with its window open, but a headless `simctl` boot on a device set of its own takes 2.6 s, and
-simee can't boot a device in a custom device set yet, so it couldn't be timed that way. The iOS
+with its window open, but a headless `simctl` boot on a device set of its own takes 2.6 s. simee
+couldn't use a custom device set when that was measured; it can now (`--set`), and its headless
+boot hasn't been timed yet. The iOS
 idle CPU was measured under high host load (1-minute load 28-60): read it as indicative only. The
 iOS screenshot is `simee screenshot` forwarded to `simee serve`; in its own process it takes
 148 ms, and the p95s are 47 ms against 585 ms.
@@ -178,6 +179,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   arm64 KVM hardware yet, and KVM boots have no host graphics yet
   ([#54](https://github.com/kaeawc/simee/issues/54)).
 - No Android snapshots, so every boot is a full boot.
+- Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/kaeawc/simee/issues/1542)).
 - AutoMobile's Android harness: 38 of 41 tools pass (2026-11-24). Open: network shaping and VM
   snapshots.
 - Automotive and Android XR images have their devices implemented but have not been booted.
