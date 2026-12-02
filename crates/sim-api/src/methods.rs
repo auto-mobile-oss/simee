@@ -132,7 +132,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "storage",
-        "platform?(android|ios), kinds?",
+        "platform?(android|ios), kinds?, sizes?(true)",
         "What devices, Android system images, Apple simulator runtimes, goldens (`snapshot`), recordings and caches (renderer \
          revisions, `.downloads`) take on disk, changing nothing (#1495). Each item: platform, kind, its inventory `source`, id, name, \
          path, allocated `bytes`, `last_used_unix` (simctl's lastBootedAt or the AVD's files, else the directory's mtime: \
@@ -142,7 +142,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `reclaimable` or the `protected` reason. Largest first, with `totals` by kind (count, bytes, reclaimable bytes) and \
          one-click `suggestions` (a `reclaim` rule each, with what it selects and frees). Sizes are per item: APFS clones share \
          blocks, so totals are an upper bound of what deleting frees. `kinds` filters: device, image, runtime, snapshot, \
-         recording, cache",
+         recording, cache. Sizes are walked in parallel, each directory once, only for what is listed (#1546), and the call \
+         reports each item measured as it goes; `sizes: false` lists without measuring (no `bytes`, totals count items only, \
+         `sizes: false` in the reply)",
     ),
     (
         "reclaim",

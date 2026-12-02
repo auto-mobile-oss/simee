@@ -1493,6 +1493,18 @@ comes from it.
 
 Claims that would belong in the README once someone runs them:
 
+- `simee storage` on a Mac with dozens of simulators and AVDs and a few runtimes and Xcodes (#1546):
+  wall time before and after the parallel size walk, cold and warm, under the quiet-host protocol.
+  The issue's report was 18.1 s for about 84 items on a loaded host (load about 5), not a gated run.
+  Only a smoke run of the walk alone exists, which is not publishable: a 4-vCPU Linux VM (Hive
+  worker), no quiet gate, 3 rounds, median, page cache dropped for cold, 8 workers,
+  `SIMEE_SIZER_BENCH_DIR=<dir> cargo test -p simee-api --release --lib sizer::tests::bench -- --ignored --nocapture`.
+  A generated Android lane tree (47 AVDs, 12 images, 2 goldens, 3 renderer revisions, plus the
+  SDK's `emulator` and `platform-tools`, which `storage` no longer walks): 0.152 s to 0.037 s cold,
+  0.086 s to 0.006 s warm. One 200,000-file tree (an Xcode's or a runtime's shape): 1.98 s to
+  0.58 s cold, 0.45 s to 0.12 s warm. On a Mac the Xcode walks `storage` used to make and no longer
+  makes, and the simctl calls now run beside the Android scan, are not in this run.
+
 - The desktop grid's thumbnails at 30 and 100 devices (#1351): the window's resident memory and CPU
   with the grid shown against the rail, on a Mac with that many simulators and AVDs, under the
   quiet-host protocol. By design the cache holds at most 24 MB of thumbnails and the one capture

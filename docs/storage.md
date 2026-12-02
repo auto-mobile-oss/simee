@@ -12,7 +12,19 @@ socket API and the MCP server ([mcp.md](mcp.md)) do the same thing.
 simee storage                       # every item, largest first, then totals by kind and suggestions
 simee storage --platform android --kind device
 simee storage --json                # the method's result, for scripts
+simee storage --no-sizes            # the same list at once, without measuring sizes
 ```
+
+Measuring sizes is most of the time `storage` takes: every file under every item is counted. It is
+walked by several threads at once (twice the host's cores, at most 16) sharing one queue of
+directories, so one large tree (a system image) keeps them all busy; each directory is read once
+per call, and only the items `storage` lists are measured (never an Xcode or the SDK's own
+`emulator` and `platform-tools`, which `tooling_inventory` lists). Nothing is cached between calls:
+the sizes are what is on disk now. On a terminal, `simee storage` shows what it is doing on stderr,
+one line rewritten in place (`simee storage: 31 of 84 measured, ...`), and clears it before the
+table; with `--json`, or when stdout or stderr isn't a terminal, it prints nothing but its output.
+A call a running `simee serve` answers shows only its first line until the reply. The MCP tool is a
+task, and reports the same steps as its status and progress.
 
 Each row is one item: a device (an AVD or a simulator), an Android system image, an Apple
 simulator runtime, a golden (`snapshot`, the base simee clones AVDs from), a recording, or a cache
