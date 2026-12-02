@@ -42,6 +42,13 @@ screenshots are byte-identical to the build without it on both backends.
 The [demos page](https://simee.dev/demos/) shows every body in the 3D view, open, half-open
 and folded for the foldables; `scripts/media/demos.sh` renders those figures from headless scenes.
 
+The scene the view draws belongs to the API (#156): `scene_get` and `scene_set` read and move the
+camera and each device's turn, and the window follows them. The camera, the body's placement and
+the stage layout are `sim_core::scene` (`camera`, `frame`), so `scene_describe` reports the same
+projection with no window open, and `scene_render` (`simee scene render <device> out.png`) draws a
+software preview of the scene with no window and no GPU. That preview has no environment effects
+and is not the window's GPU pixels. See [api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render).
+
 ### What a body looks like
 
 A body is drawn as the hardware is built (#590). Each row of the body table carries the maker's

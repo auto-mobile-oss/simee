@@ -210,6 +210,8 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `farm_ceiling` | Android, iOS | ceiling? | Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process (0 clears it; none is set by default). Admission applies it: a boot past it is held (admission wait waits, refuse fails) with the reason. Returns ceiling |
 | `scene_get` | Android, iOS |  | The 3D device view's scene, which this process owns and the desktop draws (#156): `revision` (rises with every change), `camera` (`yaw` and `pitch` in degrees, `zoom` in stops, `pan_x` and `pan_y` in slot heights, `one_to_one` 0 to 1), `devices` (the turn of each device that isn't upright: `flip`, `spin` in quarter turns clockwise), `duration_ms` (how long the last change should take, null for the view's own) and `views` (the names `scene_set` takes) |
 | `scene_set` | Android, iOS | view?(three_quarter\|front\|side\|back\|face), yaw?, pitch?, zoom?, pan_x?, pan_y?, one_to_one?, device?, flip?, spin?, duration_ms?, reset? | Changes the 3D device view's scene (#156); what isn't given stays, and a value past its limit lands on it (pitch ±80°, zoom ±2 stops, pan_y ±0.5, pan_x ±2, less in a narrow window). `view` sets a saved view first, then `yaw`, `pitch`, `zoom`, `pan_x`, `pan_y` and `one_to_one` override it. `flip` (turned over) and `spin` (absolute quarter turns clockwise, any whole number) are for the device `device` names (resolved like any method's, and it must exist). `duration_ms` (at most 10000) asks the desktop to take that long to get there; `reset` returns the default scene first. Returns the scene as `scene_get`; a change that changes nothing keeps the `revision`. The desktop follows the scene, and its own drags and keys write back to it |
+| `scene_describe` | Android, iOS | device, width?(1280), height?(800), hinge?; iOS: set? | One device's 3D scene as the desktop's 3D view frames it in a slot of `width` x `height` pixels (#156), from the scene `scene_set` keeps: `body` (the type's `id`, `name`, `source` published or generic with its `note`, `size_mm`, `foldable`, `hinge_range`), `finish` (`choice` as `device_finish` saved it, surfaces and colors), `environment` (as `environment` reads it), `camera` and `turn` (as `scene_get`), `placement` (the screen the frame shows on, its face, the body's roll in quarter turns and the hinge angle), `screens` (each screen's pixels, ppi, size and `rect_mm` on the body: left, right, bottom, top, mm from its center, y up) and `projection`: `view_proj` (16 numbers, column-major, world mm to clip space with depth 0 to 1), `eye_mm`, `fovy_deg`, `flat_screen` (where the flat view draws the screen: x, y, w, h) and `screen_corners` (the live screen's corners in the slot, null when it faces away). `hinge` (degrees, within the body's range) draws a foldable's hinge at that angle. A running device's screen size picks the screen (a folded foldable's cover) and the roll (landscape) |
+| `scene_render` | Android, iOS | device, width?(1280), height?(800), hinge?, transparent?, frame?(true), path?; iOS: set? | A software render of `scene_describe`'s scene as PNG (#156): the device's body in its finish under the scene's camera and turn, with the device's screenshot on its screen while it runs (`frame` false, or a device that isn't running: dark glass, and `frame_error` says why). On the stage's color, or `transparent`. PNG to `path`, else base64 in `png`, as `screenshot`; returns `body`, `frame` (whether the screen shows the device's) and `scene_revision`. Studio light only: none of `environment`'s glare or weather, and not the desktop's GPU pixels. Needs no window or GPU |
 | `settle` | Android, iOS | device, cpu_pct?, window_s?, foreground?(true), timeout_s?(600); iOS: set? | Wait until a booted device is quiet: its processes under cpu_pct (10) % of a core for window_s (10) s (foreground, the default: only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server running in place of SpringBoard |
 | `profile` | Android, iOS | device, name(slim\|automobile; automobile: iOS), undo?; iOS: set? | Turn a named set of daemons off on a booted device (iOS: disabled in its launchd database and stopped; Android: packages disabled for user 0, `pm disable-user`; both stay off across reboots), or with undo back on (iOS: from the next boot, except the jobs another applied profile holds or that were disabled before, returned as `kept`; a shut-down device's `create` preset is undone in its overrides file; Android: at once); returns how many changed, those that failed and those that weren't loaded (Android: not on this image). Android's slim: Device Health Services, Digital Wellbeing, Data Restore Tool and Google Partner Setup (savings not yet measured). iOS's automobile: what AutoMobile turns off in every simulator it creates (PosterBoard, chronod, liveactivitiesd) |
 | `clone` | Android, iOS | device, name, admission?(ignore\|refuse); iOS: set? | Create a device as a copy of a shut-down one. iOS: a simulator (data, settings, apps; APFS clones of its files); Android: an AVD from a golden that has booted under simee (copy-on-write clones of its disks). A booted-once template's copies skip the first-boot work. Returns the copy with `admission`, as `create` does |
@@ -1903,7 +1905,7 @@ of a 60 s window, the same verdicts as `perf_check`. Only absolute rules are jud
 baseline rule is `not_evaluated`. The pane checks at most once a second, only while it is on
 screen, on a worker thread of its own. Headless scenes: `perf-breach`, `perf-pass`.
 
-## The 3D view's scene (`scene_get`, `scene_set`)
+## The 3D view's scene (`scene_get`, `scene_set`, `scene_describe`, `scene_render`)
 
 The API owns the desktop's 3D view state (#156): the camera pose and each device's turn live in the
 process that serves the API (the desktop window serves it, so a client's `scene_set` is the window's
@@ -1921,7 +1923,35 @@ scene). The window draws what the scene says, and its own drags and keys write b
   `reset` returns the default scene first.
 - `revision` rises with each change that changes something, so a poller knows when to look again.
 
-Not yet: `view.screenshot` without a window, an animated hinge and a multi-device layout (#156).
+`scene_describe` and `scene_render` answer for one device what the window would draw in a slot of
+`width` x `height` pixels (1280 x 800 by default), with no window and no GPU:
+
+- `scene_describe`: the body the desktop draws for the device (the type's row, or a generic body for
+  a type with no published dimensions; the same rule as `device_finish`), its saved finish and
+  environment, the camera and the device's turn, which screen the frame shows on and how the body
+  rolls, each screen's rect on the body in millimeters, and the projection: the view-projection
+  matrix (column-major, world millimeters to clip space with depth 0 to 1), the eye, the vertical
+  field of view, where the flat view draws the screen (`flat_screen`) and where the live screen's
+  corners land (`screen_corners`, null when the screen faces away). The camera, placement and stage
+  layout are `sim_core::scene`'s, the code the desktop's 3D view draws with, so for a body alone in
+  a window's slot of the same size the numbers are the window's.
+- `scene_render`: that scene as a PNG, written to `path` or returned as base64 `png` like
+  `screenshot`. The device's own screenshot goes on its screen while it runs; otherwise the screen
+  is dark glass and `frame_error` says why. `transparent` leaves the background clear. It is a
+  software render (`sim_core::scene::raster`): the body's own mesh in its finish under a studio
+  light set, with depth testing and 2x2 supersampling. It does not draw the environment's glare,
+  reflections or weather, and its pixels are not the desktop GPU compositor's. Every host draws
+  the same picture (up to the last bit of a host's `sin` and `powf`), so a test can compare a
+  render against a reference image.
+- `hinge` (degrees, within the body's range) draws a foldable's hinge at that angle. A running
+  device's screen size picks the screen (a folded foldable's cover screen) and the roll (a
+  landscape frame).
+
+`simee scene describe <device>` prints the description as JSON; `simee scene render <device>
+<path>` writes the PNG.
+
+Not yet: a render that matches the desktop's GPU pixels, an animated hinge through the scene, and
+a multi-device layout (#156).
 
 ## Deprecated methods
 

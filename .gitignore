@@ -5,6 +5,8 @@ junit.xml
 !docs/**/*.png
 # The brand assets scripts/brand.sh draws.
 !assets/brand/**/*.png
+# Reference images tests compare renders against (`SIMEE_UPDATE_GOLDEN=1` rewrites them).
+!crates/sim-core/testdata/*.png
 /desktop/target
 /scratch
 /bench
