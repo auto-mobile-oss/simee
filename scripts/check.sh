@@ -94,6 +94,8 @@ step "bench-summary test" bash scripts/test-android-bench-summary.sh
 step "environment bench test" bash scripts/bench/test-environment.sh
 step "release-changelog test" bash scripts/test-release-changelog.sh
 step "check-new-crates test" bash scripts/test-check-new-crates.sh
+# The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
+step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
 step "golden-cache test" bash scripts/ci/test-golden-complete.sh
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0
