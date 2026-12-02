@@ -254,7 +254,12 @@ the screen 12° up; the app's own presets are unchanged.
   (`carplay-3d-low`). Whether the adapter is a CPU is read before the first frame builds its mesh,
   so that frame is meshed and shaded like every later one (#1551). Every sculpt of a role is one
   part, so the cabin is 30 draws at High (28 at Low), fewer than the first pass's 67. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
-  build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
+  build does not pass over the High mesh again. The stage's margin (`gpu::bleed`) is measured on the
+  mesh at the detail the body is drawn at, so a head unit drawn Low on a CPU adapter doesn't build
+  its High mesh just to be measured (#1441). One case still does: a process that starts in 3D
+  (`SIMEE_VIEW=3d`, the `carplay-3d` scenes) lays out its first frame before the compositor's first
+  render notes the adapter, and Rune exposes no adapter before that, so that one view build measures
+  the High mesh (#1587). Frame times on an M1 are not measured yet;
   `docs/benchmarks.md` lists them under "Not yet measured".
 - **The flat view has the bezel too** (#1441): a head unit's 2D screen is set in the same even
   glass border (`Body::head_unit_bezel`, a share of the display), scenes `auto` and `carplay`.

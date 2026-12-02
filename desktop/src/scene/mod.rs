@@ -156,8 +156,12 @@ impl Asked {
 }
 
 /// The process's [`Asked`], read once. Kept out of [`State`] so a headless scene that sets its
-/// own [`Toggle`] still draws at what the process asked (#1551).
+/// own [`Toggle`] still draws at what the process asked (#1551). Unit tests ask nothing, whatever
+/// the developer's shell exports (#1587): a test that wants a choice passes its own [`Asked`].
 fn asked() -> Asked {
+    if cfg!(test) {
+        return Asked::default();
+    }
     static ASKED: LazyLock<Asked> = LazyLock::new(|| {
         let var = |k| std::env::var(k).ok();
         Asked::from_vars(var("SIMEE_SCENE_DETAIL").as_deref(), var("SIMEE_SCENE_QUALITY").as_deref())
@@ -870,13 +874,15 @@ pub fn shares([left, right, up]: [f32; 3]) -> [f32; 3] {
 pub fn reach(s: &State) -> [f32; 3] {
     let Some(body) = active(s) else { return [0.0; 3] };
     let Some(placement) = place(&body, s.screen_size(), s.screen_rotation()) else { return [0.0; 3] };
-    gpu::bleed(body, placement, mate(s))
+    let level = detail(s, &body);
+    gpu::bleed(body, placement, level, mate(s))
 }
 
 /// [`reach`] for a body at `placement` in a split view's other 3D panes (#1457): with a
 /// `companion` standing beside it, the box both fill (#1460).
 pub fn reach_of(body: Arc<Body>, placement: Placement, companion: Option<&Companion>) -> [f32; 3] {
-    gpu::bleed(body, placement, companion.and_then(|c| mate_of(c, default_detail)))
+    let level = default_detail(&body);
+    gpu::bleed(body, placement, level, companion.and_then(|c| mate_of(c, default_detail)))
 }
 
 /// [`reach`] as `[across, up]` with the left side across: the one bleed of a body alone (what
@@ -1504,6 +1510,17 @@ mod tests {
         assert_eq!(detail_for(Some(Detail::High), true, &unit), Detail::High);
         let corner = |d| body::cached_mesh_at(&phone, d).positions.len();
         assert_eq!(corner(detail_for(None, true, &phone)), corner(Detail::High), "the phone's mesh is the GPU's");
+    }
+
+    /// What a unit test reads as the process's choices is fixed (#1587): `SIMEE_SCENE_DETAIL` or
+    /// `SIMEE_SCENE_QUALITY` exported in the shell that runs `cargo test` changes no test's result.
+    #[test]
+    fn tests_ask_nothing_whatever_the_shell_exports() {
+        assert_eq!(asked(), Asked::default());
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        let s = crate::init();
+        assert_eq!(detail_with(&s, asked(), false, &unit), Detail::High, "a GPU's choice, not the shell's");
+        assert_eq!(quality_with(&s, asked(), Detail::High, false, &unit), None);
     }
 
     /// A headless scene sets its own [`Toggle`], and still draws at the detail and quality the
