@@ -520,6 +520,7 @@ fn boot(
     for off in android_support(host_macos()).map_err(anyhow::Error::msg)? {
         eprintln!("emu: {off}");
     }
+    profile::hypervisor_boot(opts.profile.as_deref()).map_err(anyhow::Error::msg)?;
     if !instance::allow_old_images()
         && let Some(why) = instance::unsupported(&env.load(name)?)
     {
@@ -555,8 +556,9 @@ fn boot(
                 exit_forced(on_signal::exit_code(sig), &mut Forced(&held));
             }
             if emu_vmm::teardown_status().is_some_and(|(s, _)| exiting(&s)) {
-                // The orderly exit is writing out its logs (a bounded drain) before its `_exit`:
-                // give it that long rather than racing it with a spurious overrun.
+                // The orderly exit is writing out its logs before its `_exit` (a bounded drain,
+                // or a regular file's, which the forced exit's own drain waits behind): give it
+                // that long rather than racing it with a spurious overrun.
                 std::thread::sleep(instance::LOGCAT_DRAIN_LIMIT + EXIT_GRACE);
             }
             let step = emu_vmm::teardown_status();

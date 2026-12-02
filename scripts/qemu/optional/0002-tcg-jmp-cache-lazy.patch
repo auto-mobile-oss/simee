@@ -1,0 +1,173 @@
+A 64K-entry TCG jump cache that a flush clears by bumping a generation.
+
+Research for kaeawc/simee#1654. QEMU 11.1.3's per-vCPU jump cache has 4,096 entries (64 KiB at 16
+bytes each). Raising TB_JMP_CACHE_BITS to 16 makes every
+tcg_flush_jmp_cache() clear 1 MiB, which measured slower (docs/research/software-mode-profile.md).
+Here each entry's tb carries the cache's 16-bit generation in its top bits (host pointers are
+below 2^48) and a flush bumps the generation; the array is cleared only when it wraps.
+
+Independent of 0001: it applies to the stock release and to the PCID patch (the banks' own
+clearing of NULL stays valid, an empty entry is zero in every generation).
+
+---
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index b2f4c80..6264c84 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -239,7 +239,7 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
+     hash = tb_jmp_cache_hash_func(s.pc);
+     jc = cpu->tb_jmp_cache;
+ 
+-    tb = qatomic_read(&jc->array[hash].tb);
++    tb = tb_jmp_cache_get(jc, hash);
+     if (likely(tb &&
+                jc->array[hash].pc == s.pc &&
+                tb->cs_base == s.cs_base &&
+@@ -254,7 +254,7 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
+     }
+ 
+     jc->array[hash].pc = s.pc;
+-    qatomic_set(&jc->array[hash].tb, tb);
++    tb_jmp_cache_put(jc, hash, tb);
+ 
+ hit:
+     /*
+@@ -982,7 +982,7 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
+                 h = tb_jmp_cache_hash_func(s.pc);
+                 jc = cpu->tb_jmp_cache;
+                 jc->array[h].pc = s.pc;
+-                qatomic_set(&jc->array[h].tb, tb);
++                tb_jmp_cache_put(jc, h, tb);
+             }
+ 
+ #ifndef CONFIG_USER_ONLY
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index dc83f3b..be94bc8 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -158,7 +158,7 @@ static void tb_jmp_cache_clear_page(CPUState *cpu, vaddr page_addr)
+ 
+     i0 = tb_jmp_cache_hash_page(page_addr);
+     for (i = 0; i < TB_JMP_PAGE_SIZE; i++) {
+-        qatomic_set(&jc->array[i0 + i].tb, NULL);
++        tb_jmp_cache_clear_entry(jc, i0 + i);
+     }
+ }
+ 
+diff --git a/accel/tcg/tb-jmp-cache.h b/accel/tcg/tb-jmp-cache.h
+index c3a505e..2cf37e1 100644
+--- a/accel/tcg/tb-jmp-cache.h
++++ b/accel/tcg/tb-jmp-cache.h
+@@ -12,9 +12,20 @@
+ #include "qemu/rcu.h"
+ #include "exec/cpu-common.h"
+ 
+-#define TB_JMP_CACHE_BITS 12
++#define TB_JMP_CACHE_BITS 16
+ #define TB_JMP_CACHE_SIZE (1 << TB_JMP_CACHE_BITS)
+ 
++/*
++ * A flush of the whole cache (every guest change of page table root without
++ * PCID) would clear TB_JMP_CACHE_SIZE entries, 1 MiB at 16 bits. Instead each
++ * entry's 'tb' carries the cache's generation in its top 16 bits (host
++ * pointers are below 2^48), and an entry of another generation is empty.
++ * Flushing bumps the generation; only when it wraps is the array cleared.
++ * Always read and write 'tb' through the helpers below.
++ */
++#define TB_JMP_GEN_SHIFT 48
++#define TB_JMP_PTR_MASK ((1ull << TB_JMP_GEN_SHIFT) - 1)
++
+ /*
+  * Invalidated in parallel; all accesses to 'tb' must be atomic.
+  * A valid entry is read/written by a single CPU, therefore there is
+@@ -24,10 +35,38 @@
+  */
+ typedef struct CPUJumpCache {
+     struct rcu_head rcu;
++    uint32_t gen;           /* the low 16 bits tag the entries; see above */
+     struct {
+-        TranslationBlock *tb;
++        TranslationBlock *tb;   /* tagged with the generation: see above */
+         vaddr pc;
+     } array[TB_JMP_CACHE_SIZE];
+ } CPUJumpCache;
+ 
++/* The block cached at @i, or NULL if none or left over from before a flush. */
++static inline TranslationBlock *tb_jmp_cache_get(CPUJumpCache *jc, unsigned i)
++{
++    uintptr_t v = (uintptr_t)qatomic_read(&jc->array[i].tb);
++
++    if ((v >> TB_JMP_GEN_SHIFT) != (uint16_t)qatomic_read(&jc->gen)) {
++        return NULL;
++    }
++    return (TranslationBlock *)(v & TB_JMP_PTR_MASK);
++}
++
++static inline void tb_jmp_cache_put(CPUJumpCache *jc, unsigned i,
++                                    TranslationBlock *tb)
++{
++    uintptr_t v = (uintptr_t)tb;
++    uintptr_t gen = (uint16_t)qatomic_read(&jc->gen);
++
++    assert((v >> TB_JMP_GEN_SHIFT) == 0);
++    qatomic_set(&jc->array[i].tb,
++                (TranslationBlock *)(v | (gen << TB_JMP_GEN_SHIFT)));
++}
++
++static inline void tb_jmp_cache_clear_entry(CPUJumpCache *jc, unsigned i)
++{
++    qatomic_set(&jc->array[i].tb, NULL);
++}
++
+ #endif /* ACCEL_TCG_TB_JMP_CACHE_H */
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index 4313864..639a2c3 100644
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -907,8 +907,8 @@ static void tb_jmp_cache_inval_tb(TranslationBlock *tb)
+         CPU_FOREACH(cpu) {
+             CPUJumpCache *jc = cpu->tb_jmp_cache;
+ 
+-            if (qatomic_read(&jc->array[h].tb) == tb) {
+-                qatomic_set(&jc->array[h].tb, NULL);
++            if (tb_jmp_cache_get(jc, h) == tb) {
++                tb_jmp_cache_clear_entry(jc, h);
+             }
+         }
+     }
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 328d96a..0d593a4 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -623,6 +623,8 @@ void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr)
+  * Called by generic code at e.g. cpu reset after cpu creation,
+  * therefore we must be prepared to allocate the jump cache.
+  */
++static QemuSpin tb_jmp_cache_flush_lock; /* zero is unlocked */
++
+ void tcg_flush_jmp_cache(CPUState *cpu)
+ {
+     CPUJumpCache *jc = cpu->tb_jmp_cache;
+@@ -632,7 +634,20 @@ void tcg_flush_jmp_cache(CPUState *cpu)
+         return;
+     }
+ 
+-    for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+-        qatomic_set(&jc->array[i].tb, NULL);
++    /*
++     * Lazy: entries of the old generation read as empty. Only when the
++     * 16-bit tag comes round to one that old entries may still carry is the
++     * array cleared. Flushes of one cache can come from several threads
++     * (tb_jmp_cache_inval_tb), and a generation must not come back while
++     * entries of its last use are still being cleared, so they take a lock;
++     * the cache's own vCPU only reads the generation.
++     */
++    qemu_spin_lock(&tb_jmp_cache_flush_lock);
++    if ((uint16_t)(qatomic_read(&jc->gen) + 1) == 0) {
++        for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
++            tb_jmp_cache_clear_entry(jc, i);
++        }
+     }
++    qatomic_set(&jc->gen, jc->gen + 1);
++    qemu_spin_unlock(&tb_jmp_cache_flush_lock);
+ }
