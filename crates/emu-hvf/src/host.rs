@@ -57,17 +57,16 @@ thread_local! {
     static SET_HERE: std::cell::Cell<Option<Qos>> = const { std::cell::Cell::new(None) };
 }
 
-/// Readies the calling thread for work a frame waits on: timer latency tier 0
-/// ([`set_timer_latency_tier0`]) and then `USER_INTERACTIVE` ([`set_qos`]), so its wakeups come on
-/// time and ahead of the default-class threads of a busy host. In that order: the kernel drops a
-/// thread's QoS class when a legacy policy (the tier, a real-time policy) is set after it, which
-/// a macOS CI run showed (`thread_policy.c`: "Threads without static_param set reset their QoS
-/// when other policies are applied"). For `display-frames`, `post-ticker`, the vCPUs and the
-/// desktop's frame reader (docs/research/frame-path-qos.md). A no-op off macOS. Unmeasured as a
-/// pair: the class cut the guest's missed frames under load on a Mac, the tier fixed vsync
-/// wakeups (#1619), each on its own.
+/// Readies the calling thread for work a frame waits on: `USER_INTERACTIVE` ([`set_qos`]), so it
+/// runs ahead of the default-class threads of a busy host, and its wakeups come on time: the
+/// class brings timer latency tier 0 with it (`thread_policy.c`'s `qos_latency_qos` table maps
+/// `THREAD_QOS_USER_INTERACTIVE` to `LATENCY_QOS_TIER_0`), the tier [`set_timer_latency_tier0`]
+/// sets on an unclassed thread. Never both: the tier's policy removes the class, and then the
+/// class is refused ([`set_timer_latency_tier0`]). For `display-frames`, `post-ticker`, the
+/// vCPUs and the desktop's frame reader (docs/research/frame-path-qos.md). A no-op off macOS. The
+/// class cut the guest's missed frames under load on a Mac, the tier fixed vsync wakeups (#1619),
+/// each measured on its own.
 pub fn set_frame_thread() {
-    set_timer_latency_tier0();
     set_qos(Qos::UserInteractive);
 }
 
@@ -259,9 +258,12 @@ fn timebase() -> (u32, u32) {
 /// eighth of the wait up to 1 ms. Measured on this host with 16.7 ms waits: tier 1 mean 2.2 ms
 /// late, max 4.2; tier 0 mean 0.9, max 1.0.
 ///
-/// Call it **before** [`set_qos`]: a legacy `thread_policy_set` removes the thread's QoS class
-/// (`thread_policy.c:311-318`; [`qos`] then reads `None`, which macOS CI showed), so after it the
-/// thread runs unclassed. [`set_realtime`] does the same.
+/// It opts the thread out of QoS classes, in either order: a legacy `thread_policy_set` removes
+/// the thread's class (`thread_policy.c`: "Threads without static_param set reset their QoS when
+/// other policies are applied"), and a thread without one can't take one again
+/// (`pthread_workqueue.c`'s `bsdthread_set_self`: "Threads opted out of QoS can't change QoS",
+/// `EPERM`), so [`qos`] reads `None` either way, as macOS CI showed. For a classed thread use the
+/// class's own tier instead ([`set_frame_thread`]). [`set_realtime`] removes the class too.
 pub fn set_timer_latency_tier0() {
     #[cfg(target_os = "macos")]
     {
@@ -385,8 +387,8 @@ mod tests {
         assert_eq!(own.1, cfg!(target_os = "macos").then_some(Qos::UserInitiated));
     }
 
-    /// The frame-thread pair sets the class (and counts as `set_qos` for `set_qos_once`); the timer
-    /// tier has no read-back, so a Mac run of the plan's step 0 is what shows it.
+    /// The frame thread's class holds (and counts as `set_qos` for `set_qos_once`); the tier it
+    /// brings has no read-back, so a Mac run of the plan's step 0 is what shows it.
     #[test]
     fn set_frame_thread_classes_the_thread() {
         let (class, once) = std::thread::spawn(|| {
@@ -399,11 +401,11 @@ mod tests {
         assert!(!once, "set_qos_once leaves a classed thread alone");
     }
 
-    /// The order matters on macOS: a latency tier set after the class drops it (the kernel resets a
-    /// thread's QoS when a legacy policy is applied), set before it the class holds. Pinned from
-    /// what a macOS CI run read back; off macOS both read `None`.
+    /// A latency tier and a class exclude each other on macOS, in either order: the tier's policy
+    /// removes the class, and a thread without one is refused one. What macOS CI read back (#1626's
+    /// runs); off macOS both read `None`. A class alone holds (above).
     #[test]
-    fn a_latency_tier_set_after_the_class_drops_it() {
+    fn a_latency_tier_and_a_class_exclude_each_other() {
         let read = |tier_first: bool| {
             std::thread::spawn(move || {
                 if tier_first {
@@ -418,8 +420,8 @@ mod tests {
             .join()
             .expect("thread")
         };
-        assert_eq!(read(true), cfg!(target_os = "macos").then_some(Qos::UserInteractive));
-        assert_eq!(read(false), None);
+        assert_eq!(read(true), None, "the tier first: the class is refused");
+        assert_eq!(read(false), None, "the class first: the tier removes it");
     }
 
     #[test]
