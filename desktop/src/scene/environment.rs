@@ -644,17 +644,29 @@ mod tests {
     #[test]
     fn the_meter_counts_continuous_frames_and_ignores_a_still_scene_waking() {
         let _turn = serial();
-        let began = frame_begin();
-        std::thread::sleep(Duration::from_millis(5));
-        frame_end(began);
-        let first = meter(|m| m.frames.report().map(|r| r.max_ms));
-        let _ = frame_begin();
-        let second = meter(|m| m.frames.report().map(|r| r.max_ms));
-        assert!(second.is_some() && second >= first, "{first:?} {second:?}");
-        meter(|m| m.last = Instant::now().checked_sub(Duration::from_secs(5)));
-        let before = meter(|m| m.frames.report().map(|r| r.avg_ms));
-        let _ = frame_begin();
-        assert_eq!(meter(|m| m.frames.report().map(|r| r.avg_ms)), before, "a 5 s gap is not a frame time");
+        // Window tests in other modules run beside this one, and a selection change in their poll
+        // resets the shared meter (`reset_meter` bumps the epoch, as a quality step does): a run
+        // that saw the epoch move measured a meter that changed under it, so it starts over.
+        for _ in 0..50 {
+            let epoch = super::epoch();
+            let began = frame_begin();
+            std::thread::sleep(Duration::from_millis(5));
+            frame_end(began);
+            let first = meter(|m| m.frames.report().map(|r| r.max_ms));
+            let _ = frame_begin();
+            let second = meter(|m| m.frames.report().map(|r| r.max_ms));
+            meter(|m| m.last = Instant::now().checked_sub(Duration::from_secs(5)));
+            let before = meter(|m| m.frames.report().map(|r| r.avg_ms));
+            let _ = frame_begin();
+            let after = meter(|m| m.frames.report().map(|r| r.avg_ms));
+            if super::epoch() != epoch {
+                continue;
+            }
+            assert!(second.is_some() && second >= first, "{first:?} {second:?}");
+            assert_eq!(after, before, "a 5 s gap is not a frame time");
+            return;
+        }
+        panic!("the meter was reset during every attempt");
     }
 
     #[test]
