@@ -2082,64 +2082,65 @@ mod events_hook {
     }
 }
 
+#[cfg(unix)]
+/// A source whose lines the test writes; stopping it closes them.
+pub(super) struct Fake {
+    pub writer: Arc<Mutex<Option<std::io::PipeWriter>>>,
+    pub stopped: Arc<AtomicBool>,
+}
+
+impl Fake {
+    pub fn write(&self, line: &str) {
+        std::io::Write::write_all(self.writer.lock().unwrap().as_mut().expect("open"), format!("{line}\n").as_bytes()).unwrap();
+    }
+}
+
+#[cfg(unix)]
+/// Gives every take a logcat in epoch format; how many were started, and the last one.
+pub(super) fn fake_sources(rec: &Recorders) -> (Arc<AtomicUsize>, Arc<Mutex<Option<Fake>>>) {
+    let (started, last) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
+    let (count, slot) = (started.clone(), last.clone());
+    rec.set_log_sources(Arc::new(move |_, _| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let (reader, writer) = std::io::pipe().unwrap();
+        let writer = Arc::new(Mutex::new(Some(writer)));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (w, s) = (writer.clone(), stopped.clone());
+        *slot.lock().unwrap() = Some(Fake { writer, stopped });
+        Ok(vec![super::logs::LogSource {
+            name: "logcat".into(),
+            clock: "host-wall".into(),
+            format: super::logs::Format::Logcat(sim_core::logline::LogcatFormat::Epoch),
+            timebase: None,
+            lines: Box::new(std::io::BufReader::new(reader)),
+            stop: Box::new(move || {
+                s.store(true, Ordering::SeqCst);
+                w.lock().unwrap().take();
+            }),
+        }])
+    }));
+    (started, last)
+}
+
+#[cfg(unix)]
+/// A logcat line in epoch format stamped now.
+pub(super) fn epoch_now() -> String {
+    let ns = wall_ns();
+    format!("{}.{:06}", ns / 1_000_000_000, ns % 1_000_000_000 / 1_000)
+}
+
 /// The log tap in a take (#1042): a fake source's lines into `logs/<source>.jsonl` and the
 /// manifest, and no source at all when the take asks for no logs.
 #[cfg(unix)]
 mod log_tap {
     #![allow(clippy::unwrap_used)]
 
-    use std::io::Write;
-
-    use super::logs::{Format, LogSource};
     use super::*;
-
-    /// A source whose lines the test writes; stopping it closes them.
-    struct Fake {
-        writer: Arc<Mutex<Option<std::io::PipeWriter>>>,
-        stopped: Arc<AtomicBool>,
-    }
-
-    impl Fake {
-        fn write(&self, line: &str) {
-            writeln!(self.writer.lock().unwrap().as_mut().expect("open"), "{line}").unwrap();
-        }
-    }
-
-    /// Gives every take a logcat in epoch format; how many were started, and the last one.
-    fn fake_sources(rig: &Rig) -> (Arc<AtomicUsize>, Arc<Mutex<Option<Fake>>>) {
-        let (started, last) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
-        let (count, slot) = (started.clone(), last.clone());
-        rig.rec.set_log_sources(Arc::new(move |_, _| {
-            count.fetch_add(1, Ordering::SeqCst);
-            let (reader, writer) = std::io::pipe().unwrap();
-            let writer = Arc::new(Mutex::new(Some(writer)));
-            let stopped = Arc::new(AtomicBool::new(false));
-            let (w, s) = (writer.clone(), stopped.clone());
-            *slot.lock().unwrap() = Some(Fake { writer, stopped });
-            Ok(vec![LogSource {
-                name: "logcat".into(),
-                clock: "host-wall".into(),
-                format: Format::Logcat(sim_core::logline::LogcatFormat::Epoch),
-                timebase: None,
-                lines: Box::new(std::io::BufReader::new(reader)),
-                stop: Box::new(move || {
-                    s.store(true, Ordering::SeqCst);
-                    w.lock().unwrap().take();
-                }),
-            }])
-        }));
-        (started, last)
-    }
-
-    fn epoch_now() -> String {
-        let ns = wall_ns();
-        format!("{}.{:06}", ns / 1_000_000_000, ns % 1_000_000_000 / 1_000)
-    }
 
     #[test]
     fn a_takes_log_lines_land_in_its_logs_file_on_the_recording_clock_and_in_the_manifest() {
         let rig = Rig::new();
-        let (started, fake) = fake_sources(&rig);
+        let (started, fake) = fake_sources(&rig.rec);
         let id = id_of(&rig.start(json!({})));
         assert_eq!(started.load(Ordering::SeqCst), 1, "logs are on by default");
         let m = rig.manifest(&id);
@@ -2186,7 +2187,7 @@ mod log_tap {
     #[test]
     fn a_take_without_logs_starts_no_source_and_has_no_logs_track() {
         let rig = Rig::new();
-        let (started, _) = fake_sources(&rig);
+        let (started, _) = fake_sources(&rig.rec);
         let id = id_of(&rig.start(json!({"logs": false})));
         rig.call("record_stop", json!({"id": id})).unwrap();
         assert_eq!(started.load(Ordering::SeqCst), 0);

@@ -240,7 +240,7 @@ Relative `path` arguments (`screenshot`, `install`) are made absolute before the
 | `record_stop` | Android, iOS | id \| device; iOS: set? | Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to disarm its ring |
 | `record_status` | Android, iOS | id \| device, lease_token?; iOS: set? | A recording's state, time on the recording clock, bytes and segments written, frames the shared encoder dropped for it, and the lease left. With id and its lease_token it renews the lease; by device (it answers {ring, takes}) or with an id and no token it only reads, so a poller can't keep an abandoned recording alive. A finished recording answers from its manifest |
 | `record_mark` | Android, iOS | id \| device, label; iOS: set? | Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns |
-| `record_ring` | Android, iOS | device, seconds?, bytes?, logs?; iOS: set? | The device's always-on ring: the last `seconds` (5 to 600) of its screen and events kept in memory, for record_save to keep. seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults (30 fps, max_size 1280, 1 s GOP) |
+| `record_ring` | Android, iOS | device, seconds?, bytes?, logs?; iOS: set? | The device's always-on ring: the last `seconds` (5 to 600) of its screen, events and (with logs, the default) log lines kept in memory, for record_save to keep. seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, the desktop, `simee mcp`), and is gone when that process exits. It shares the device's encoder at the recorder's defaults (30 fps, max_size 1280, 1 s GOP) |
 | `record_save` | Android, iOS | device, seconds?, label?, keep?; iOS: set? | Write what the device's ring holds (its last `seconds`, or all of it) as a new recording (origin ring_save, keep false unless asked; label is the origin's reason) whose clock starts at the oldest segment kept; capture goes on. Refused over the recordings quota or the transcode backlog, as record_start is |
 | `recordings` | Android, iOS | device?, limit?, cursor? | The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, label, span, video and markers each. device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page |
 | `recording` | Android, iOS | id, keep?, label? | A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name) |
@@ -1735,7 +1735,11 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   one-shot CLI call with no owner running is refused ("a ring needs a long-lived process: run
   `simee serve`"), and the ring is gone when its owner exits (nothing is saved on the way out).
   `record_status {device}` answers its state as `ring` (`"off"` when none). On Linux the answer's
-  `note` quotes docs/streaming.md's per-device OpenH264 cost.
+  `note` quotes docs/streaming.md's per-device OpenH264 cost. With `logs` (default true) the ring
+  reads the device's log sources through the take's log tap (the Logs track above) into its logs
+  track, trimmed to its window like the other tracks; `logs: false` starts no source, and turning
+  it off in a resize stops them. With no source to start (none does yet: #1043) the `note` says
+  so, and a source that can't start is in the `note` too.
 - **Saving the ring.** `record_save {device, seconds?, label?, keep?}` writes what the ring holds
   (its last `seconds`, else all of it) as a new recording, `origin.kind: "ring_save"` with `label`
   as `origin.reason`, `keep` false unless asked. Under the ring's lock it takes the sealed
@@ -1743,7 +1747,9 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   capture goes on. The new recording's clock starts at the oldest segment kept: `video/index.jsonl`,
   the events and the flows are on that clock (a flow open at the start begins at 0, `clipped`),
   while the segments' own `tfdt` stay on the ring's clock: `video.tfdt_base_ns` is how far, and
-  `recording_frame` and the other H.264 readers take it off (`video.offset_ns` is 0). It answers
+  `recording_frame` and the other H.264 readers take it off (`video.offset_ns` is 0). The log lines
+  up to the save go to each source's `logs/<source>.jsonl` on that clock, named in `tracks.logs`,
+  and what the ring said of its logs (a skew, a dropped burst) goes in `warnings`. It answers
   `{id, device, dir, origin, keep, span, segments, bytes, tfdt_base_ns, markers}` and queues the
   transcode as a stopped take does; its WebM starts at the saved clock's 0, as a take's does. A save is refused over the quota or the transcode backlog, as
   `record_start` is, and a device with no ring or an empty one says so. A device can have a ring
@@ -1762,9 +1768,7 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   (`transcode_interrupted:<reason>`, failed on the fifth); an ffmpeg a signal ended on its own fails
   it with `transcode_failed:ffmpeg_signal_<n>`. Without ffmpeg (or without libvpx-vp9 or an Opus encoder) the recording stays
   H.264 and `segments`, and a later `simee serve` or desktop with ffmpeg picks it up at startup.
-- **Not yet.** Audio (so the transcode is video only), the live log sources (the log tap writes `logs/<source>.jsonl` from a source, but no device source starts yet: #1043), the network track's bodies (`record_start {network: {bodies}}`) and its fallback of the device's open sockets when no proxy runs (only a proxy's flows are written), and
-  the ring's log lines (`record_ring {logs}` is kept and reported, but the tap doesn't feed the
-  ring yet) are the epic's later issues; today a recording is its video, its markers, its flows
+- **Not yet.** Audio (so the transcode is video only), the live log sources (the log tap writes `logs/<source>.jsonl` from a source, but no device source starts yet: #1043), and the network track's bodies (`record_start {network: {bodies}}`) and its fallback of the device's open sockets when no proxy runs (only a proxy's flows are written) are the epic's later issues; today a recording is its video, its markers, its flows
   and its manifest.
 - **Errors.** A device that isn't booted, an iOS device on a host with no simulators, a build with
   no H.264 encoder (a Linux `simee` without `--features openh264`), another `fps` or `max_size`

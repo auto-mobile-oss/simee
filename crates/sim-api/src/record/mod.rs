@@ -436,6 +436,12 @@ impl Recorders {
         })
     }
 
+    /// Starts `device`'s log sources.
+    fn log_sources_for(&self, device: &str, platform: Platform) -> Result<Vec<logs::LogSource>, String> {
+        let sources = self.log_sources.read().unwrap_or_else(|p| p.into_inner()).clone();
+        sources(device, platform)
+    }
+
     /// Starts a device's log sources from now on (tests: fakes).
     pub(crate) fn set_log_sources(&self, sources: Arc<logs::LogSources>) {
         *self.log_sources.write().unwrap_or_else(|p| p.into_inner()) = sources;
@@ -716,8 +722,7 @@ impl Recorders {
         take.set_lease_until(options.lease.map(|l| self.clock.now() + l));
         self.watch_rotations(&target);
         if options.logs {
-            let sources = self.log_sources.read().unwrap_or_else(|p| p.into_inner()).clone();
-            match sources(&target.udid, target.platform) {
+            match self.log_sources_for(&target.udid, target.platform) {
                 Ok(sources) => take.start_logs(sources),
                 Err(e) => take.warn(format!("error: logs: {e}")),
             }
