@@ -1,6 +1,8 @@
 //! A reader for the parts of a Perfetto trace simee needs, and nothing else: ftrace `print` events
 //! (the lines `android.os.Trace` writes: `B|pid|name`, `E|pid`) and track events (what an app's own
-//! tracing library writes: slices and instants with a name, on a thread's track).
+//! tracing library writes: slices and instants with a name, on a thread's track) and CPU profile
+//! samples (`PerfSample`: what `traced_perf` writes, and what emu's whole-system profiler writes,
+//! `crate::profile::trace`), each with its interned call stack.
 //!
 //! A trace is a protobuf `Trace { repeated TracePacket packet = 1; }`. The reader walks the wire
 //! format by field number and skips every field it has no use for, so it reads traces from any
@@ -152,6 +154,33 @@ pub struct TrackEvent {
     pub stack: Vec<StackFrame>,
 }
 
+/// The mode a CPU was in when it was sampled (`Profiling.CpuMode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuMode {
+    Unknown,
+    Kernel,
+    User,
+    /// Hypervisor or guest modes, which a guest's own profile never has.
+    Other(u64),
+}
+
+/// A CPU profile sample (`PerfSample`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PerfSample {
+    /// Boot-clock nanoseconds.
+    pub ts: u64,
+    pub cpu: u32,
+    pub pid: u32,
+    pub tid: u32,
+    pub mode: CpuMode,
+    /// The call stack's function names, root first; empty for a frame whose name the trace lost.
+    pub frames: Vec<Arc<str>>,
+    /// Each frame's mapping path, as `trace_processor` joins its components (`/system/lib64/libc.so`).
+    pub mappings: Vec<Arc<str>>,
+    /// `Profiling.StackUnwindError`, when the writer says the stack is incomplete.
+    pub unwind_error: Option<u64>,
+}
+
 /// What [`read`] found in a trace.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
@@ -159,6 +188,8 @@ pub struct Trace {
     pub prints: Vec<Print>,
     /// In time order.
     pub track_events: Vec<TrackEvent>,
+    /// In time order.
+    pub perf_samples: Vec<PerfSample>,
     /// The boot-clock time of the tracing service's first clock snapshot: when the capture began
     /// (the service snapshots its clocks as it starts; nothing marks the end). `None` for a trace
     /// an app wrote itself.
@@ -182,6 +213,7 @@ const PACKET_COMPRESSED: u32 = 50;
 const PACKET_TIMESTAMP_CLOCK_ID: u32 = 58;
 const PACKET_DEFAULTS: u32 = 59;
 const PACKET_TRACK_DESCRIPTOR: u32 = 60;
+const PACKET_PERF_SAMPLE: u32 = 66;
 /// `SEQ_INCREMENTAL_STATE_CLEARED`: the sequence's interned names and incremental clocks start over.
 const FLAG_STATE_CLEARED: u64 = 1;
 /// Perfetto's builtin boot clock.
@@ -216,6 +248,21 @@ struct Sequence {
     /// The name of an event that has none, shared by all of them.
     empty: Arc<str>,
     clocks: HashMap<u64, SeqClock>,
+    profile: ProfileInterned,
+}
+
+/// A sequence's interned profile data: `InternedData`'s `function_names = 5`, `frames = 6`,
+/// `callstacks = 7`, `mapping_paths = 17` and `mappings = 19`.
+#[derive(Default)]
+struct ProfileInterned {
+    function_names: HashMap<u64, Arc<str>>,
+    mapping_paths: HashMap<u64, Arc<str>>,
+    /// A mapping's path, its components joined.
+    mappings: HashMap<u64, Arc<str>>,
+    /// A frame's function name and mapping ids.
+    frames: HashMap<u64, (u64, u64)>,
+    /// A callstack's frame ids, root first.
+    callstacks: HashMap<u64, Vec<u64>>,
 }
 
 /// Reads a Perfetto trace. Fails only when `bytes` isn't one at all; a trace cut short gives what
@@ -245,6 +292,7 @@ pub fn read(bytes: &[u8]) -> Result<Trace, String> {
     }
     trace.prints.sort_by_key(|p| p.ts);
     trace.track_events.sort_by_key(|e| e.ts);
+    trace.perf_samples.sort_by_key(|s| s.ts);
     Ok(trace)
 }
 
@@ -274,6 +322,7 @@ fn read_packet(
     if flags & FLAG_STATE_CLEARED != 0 {
         sequence.names.clear();
         sequence.categories.clear();
+        sequence.profile = ProfileInterned::default();
         for c in sequence.clocks.values_mut() {
             c.now = c.at;
         }
@@ -297,6 +346,10 @@ fn read_packet(
             PACKET_TRACK_EVENT => {
                 let Some(ts) = timestamp.and_then(|t| resolve(t, clock.or(sequence.default_clock), sequence)) else { continue };
                 pending.push(read_track_event(body, ts, sequence));
+            }
+            PACKET_PERF_SAMPLE => {
+                let Some(ts) = timestamp.and_then(|t| resolve(t, clock.or(sequence.default_clock), sequence)) else { continue };
+                trace.perf_samples.push(read_perf_sample(body, ts, sequence));
             }
             _ => {}
         }
@@ -339,10 +392,15 @@ fn read_defaults(body: &[u8], sequence: &mut Sequence) {
     }
 }
 
-/// `InternedData { event_categories = 1; event_names = 2 }`, each `{ iid = 1; name = 2 }`.
+/// `InternedData { event_categories = 1; event_names = 2 }`, each `{ iid = 1; name = 2 }`, and
+/// the profile's entries ([`ProfileInterned`]).
 fn read_interned(body: &[u8], sequence: &mut Sequence) {
     for (number, value) in fields(body) {
-        let (1 | 2, Some(entry)) = (number, value.bytes()) else { continue };
+        let Some(entry) = value.bytes() else { continue };
+        if !matches!(number, 1 | 2) {
+            read_profile_interned(number, entry, &mut sequence.profile);
+            continue;
+        }
         let (mut iid, mut name) = (None, None);
         for (n, v) in fields(entry) {
             match n {
@@ -355,6 +413,84 @@ fn read_interned(body: &[u8], sequence: &mut Sequence) {
             if number == 1 { &mut sequence.categories } else { &mut sequence.names }.insert(iid, Arc::from(name));
         }
     }
+}
+
+/// The varints of a repeated field, packed (one bytes field) or not (an int).
+fn repeated(value: Value<'_>, out: &mut Vec<u64>) {
+    match value {
+        Value::Int(v) => out.push(v),
+        Value::Bytes(packed) => {
+            let mut f = fields(packed);
+            while f.at < packed.len() {
+                let Some(v) = f.varint() else { break };
+                out.push(v);
+            }
+        }
+    }
+}
+
+/// One profile entry of `InternedData`: `InternedString { iid = 1; str = 2 }` for names and
+/// paths, `Mapping { iid = 1; path_string_ids = 7 }`, `Frame { iid = 1; function_name_id = 2;
+/// mapping_id = 3 }`, `Callstack { iid = 1; frame_ids = 2 }`.
+fn read_profile_interned(number: u32, entry: &[u8], profile: &mut ProfileInterned) {
+    let (mut iid, mut a, mut b, mut list, mut text) = (None, 0u64, 0u64, Vec::new(), None);
+    for (n, v) in fields(entry) {
+        match (number, n) {
+            (_, 1) => iid = v.int(),
+            (5 | 17, 2) => text = v.text(),
+            (6, 2) => a = v.int().unwrap_or(0),
+            (6, 3) => b = v.int().unwrap_or(0),
+            (7, 2) | (19, 7) => repeated(v, &mut list),
+            _ => {}
+        }
+    }
+    let Some(iid) = iid else { return };
+    match number {
+        5 => drop(profile.function_names.insert(iid, Arc::from(text.unwrap_or_default()))),
+        17 => drop(profile.mapping_paths.insert(iid, Arc::from(text.unwrap_or_default()))),
+        // `trace_processor` joins a mapping's path components each after a `/`.
+        19 => {
+            let path: String = list.iter().map(|id| format!("/{}", profile.mapping_paths.get(id).map_or("", |s| s))).collect();
+            profile.mappings.insert(iid, Arc::from(path));
+        }
+        6 => drop(profile.frames.insert(iid, (a, b))),
+        7 => drop(profile.callstacks.insert(iid, list)),
+        _ => {}
+    }
+}
+
+/// `PerfSample { cpu = 1; pid = 2; tid = 3; callstack_iid = 4; cpu_mode = 5; unwind_error = 16 }`.
+fn read_perf_sample(body: &[u8], ts: u64, sequence: &Sequence) -> PerfSample {
+    let mut sample =
+        PerfSample { ts, cpu: 0, pid: 0, tid: 0, mode: CpuMode::Unknown, frames: Vec::new(), mappings: Vec::new(), unwind_error: None };
+    let small = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+    for (number, value) in fields(body) {
+        let Some(v) = value.int() else { continue };
+        match number {
+            1 => sample.cpu = small(v),
+            2 => sample.pid = small(v),
+            3 => sample.tid = small(v),
+            5 => {
+                sample.mode = match v {
+                    0 => CpuMode::Unknown,
+                    1 => CpuMode::Kernel,
+                    2 => CpuMode::User,
+                    other => CpuMode::Other(other),
+                }
+            }
+            16 => sample.unwind_error = Some(v),
+            4 => {
+                let profile = &sequence.profile;
+                for frame in profile.callstacks.get(&v).into_iter().flatten() {
+                    let (name, mapping) = profile.frames.get(frame).copied().unwrap_or_default();
+                    sample.frames.push(profile.function_names.get(&name).cloned().unwrap_or_else(|| Arc::clone(&sequence.empty)));
+                    sample.mappings.push(profile.mappings.get(&mapping).cloned().unwrap_or_else(|| Arc::clone(&sequence.empty)));
+                }
+            }
+            _ => {}
+        }
+    }
+    sample
 }
 
 /// `ClockSnapshot { clocks = 1 { clock_id = 1; timestamp = 2; is_incremental = 3;
@@ -606,6 +742,33 @@ mod tests {
 
     fn event(sequence: u64, ts: u64, ints: &[(u32, u64)], subs: &[(u32, &[u8])]) -> Vec<u8> {
         message(&[(8, ts), (10, sequence)], &[(11, &message(ints, subs))])
+    }
+
+    #[test]
+    fn perf_samples_resolve_their_interned_callstacks_packed_or_not() {
+        let name = |iid: u64, s: &str| message(&[(1, iid)], &[(2, s.as_bytes())]);
+        let mut interned = Vec::new();
+        bytes(&mut interned, 5, &name(1, "root"));
+        bytes(&mut interned, 5, &name(2, "leaf"));
+        bytes(&mut interned, 17, &name(1, "system"));
+        bytes(&mut interned, 17, &name(2, "libc.so"));
+        bytes(&mut interned, 19, &message(&[(1, 1), (7, 1), (7, 2)], &[]));
+        bytes(&mut interned, 6, &message(&[(1, 1), (2, 1), (3, 1)], &[]));
+        bytes(&mut interned, 6, &message(&[(1, 2), (2, 2), (3, 1)], &[]));
+        // Packed frame ids.
+        bytes(&mut interned, 7, &message(&[(1, 1)], &[(2, &[1, 2])]));
+        let sample = message(&[(1, 3), (2, 10), (3, 11), (4, 1), (5, 2), (16, 6)], &[]);
+        let first = message(&[(8, 50), (10, 1), (13, 3)], &[(12, &interned), (66, &sample)]);
+        let later = message(&[(8, 40), (10, 1), (13, 2)], &[(66, &sample)]);
+        // After a reset the sequence's ids name nothing until it interns them again.
+        let reset = message(&[(8, 60), (10, 1), (13, 1)], &[(66, &sample)]);
+        let t = read(&trace(&[first, later, reset])).expect("trace");
+        let s = &t.perf_samples;
+        assert_eq!(s.iter().map(|s| s.ts).collect::<Vec<_>>(), [40, 50, 60]);
+        assert_eq!((s[0].cpu, s[0].pid, s[0].tid, s[0].mode, s[0].unwind_error), (3, 10, 11, CpuMode::User, Some(6)));
+        assert_eq!(s[1].frames.iter().map(|f| f.to_string()).collect::<Vec<_>>(), ["root", "leaf"]);
+        assert_eq!(&*s[1].mappings[1], "/system/libc.so");
+        assert!(s[2].frames.is_empty());
     }
 
     #[test]

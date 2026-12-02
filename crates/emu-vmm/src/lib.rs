@@ -24,6 +24,7 @@ mod machine;
 pub mod modem;
 pub mod net;
 pub mod pipe;
+pub mod profile;
 #[cfg(target_os = "linux")]
 pub mod soft;
 pub mod telephony;

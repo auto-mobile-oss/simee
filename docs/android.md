@@ -1770,6 +1770,17 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   - Profile apps with `-e cpu-clock` (or `task-clock`) on both emulators. Perfetto's `linux.perf`
     callstack sampling needs the same: a `SW_CPU_CLOCK` timebase, not a hardware counter.
 
+## Whole-system profiler (in progress, #186)
+
+emu can sample its vCPUs from outside the guest: PC, exception level and a frame-pointer stack
+walked through the guest's own page tables, symbolized against the kernel's kallsyms and the
+native libraries' ELF symbols, out as folded stacks (flame graphs) and a Perfetto trace of
+`PerfSample` packets. Nothing runs in the guest, and the guest needs no PMU. The pure core is in
+(`emu_vmm::profile`: the stage-1 walk, the unwinder and the sampler's schedule;
+`sim_core::profile`: symbols and output). The Hypervisor.framework sampler, a `profile_vm`
+method and its measured overhead are not done yet. Design, options compared and limits:
+[research/vm-profiler.md](research/vm-profiler.md).
+
 ## Development
 
 ```bash

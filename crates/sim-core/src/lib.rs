@@ -86,6 +86,7 @@ pub mod perfetto;
 pub mod pipe;
 pub mod pixels;
 pub mod platform;
+pub mod profile;
 // Not on wasm: it reads a recording's files.
 #[cfg(not(target_family = "wasm"))]
 pub mod playback;
