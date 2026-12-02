@@ -104,9 +104,10 @@ pub fn call(method: &str, p: &Value, device: Option<String>) -> Result<Value, St
     }
 }
 
-/// Whether `p` turns a device (`flip` or `spin`): the call then names one, to resolve.
+/// Whether `p` changes a device of its own (`flip`, `spin` or `hinge`): the call then names one,
+/// to resolve.
 pub(crate) fn turns_device(p: &Value) -> bool {
-    ["flip", "spin"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
+    ["flip", "spin", "hinge"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()))
 }
 
 /// A finite number parameter: absent or null is `None`.
@@ -149,6 +150,7 @@ fn edit(p: &Value) -> Result<Edit, String> {
         device: None,
         flip: opt_bool(p, "flip")?,
         spin: whole(p, "spin")?,
+        hinge: num(p, "hinge")?,
         duration_ms,
     })
 }

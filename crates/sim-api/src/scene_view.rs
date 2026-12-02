@@ -58,6 +58,8 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         Err(e) => (body.finish, Some(e)),
     };
     let scene = crate::scene::snapshot();
+    // The call's own angle, else the one `scene_set` keeps for the device (checked when it was set).
+    let hinge = hinge.or_else(|| scene.hinge(&device).and_then(|h| describe::hinge(&body, Some(f64::from(h))).ok().flatten()));
     let ask_of = |shown| Ask { body: body.clone(), finish, pose: scene.camera, turn: scene.turn(&device), size: o.size, shown, hinge };
     let on = json!({"device": device, "platform": platform, "set": p.get("set")});
     match method {
@@ -153,6 +155,33 @@ fn round2(v: f32) -> f64 {
 
 fn round4(v: f32) -> f64 {
     (f64::from(v) * 10_000.0).round() / 10_000.0
+}
+
+/// The angle a `scene_set` asks the device's hinge to be drawn at, checked against the device's
+/// body (a foldable's, within its range); none when it asks none.
+pub(crate) fn hinge_to_set(s: &mut Session, p: &Value) -> Result<Option<f32>, String> {
+    let angle = match p.get("hinge") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v.as_f64().ok_or_else(|| format!("`hinge` must be a number, not {v}"))?,
+    };
+    let (platform, device) = crate::methods::resolve(s, p)?;
+    let body = crate::finish::device_body(s, platform, &device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?;
+    describe::hinge(&body, Some(angle))
+}
+
+/// Folds the device `p` names to `angle` through `fold`, as the window's hinge drag does: `fold`'s
+/// answer goes in `out`, or `fold_error` when the device couldn't (one that isn't running). The
+/// scene keeps the drawn angle either way. `duration_ms` is an iOS fold's sweep.
+pub(crate) fn fold_to(s: &mut Session, p: &Value, angle: f32, out: &mut Value) {
+    let mut ask = json!({"device": p.get("device"), "platform": p.get("platform"), "set": p.get("set"), "angle": angle});
+    let ios = crate::methods::resolve(s, p).is_ok_and(|(platform, _)| platform == Platform::Ios);
+    if let Some(ms) = p.get("duration_ms").and_then(Value::as_u64).filter(|_| ios) {
+        ask["duration"] = json!(ms as f64 / 1000.0);
+    }
+    match crate::methods::dispatch(s, "fold", &ask) {
+        Ok(v) => out["fold"] = v,
+        Err(e) => out["fold_error"] = json!(e),
+    }
 }
 
 /// `width` and `height` of a `screen` or `screenshot` answer.

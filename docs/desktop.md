@@ -333,7 +333,9 @@ selected goes to the device it was meant for. The device's own fold changes swee
 hinge from where it is: an Android foldable's angle is asked for once a second while the 3D view
 shows it in the focused window, and every half second after an angle went out until two answers
 agree, never otherwise (the asks don't hold back typing); an iPhone Duo's screen in use says
-which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, color
+which side of its swap boundary (about 85°) the hinge rests on. An API client's `scene_set
+{device, hinge}` folds the device the same way, so the window follows it as it follows a drag
+(#156). The magnifier, ruler, color
 pick and pop-out read the Duo's inner screen upright too. Scenes `duo`, `duo-half`, `duo-17` and
 `foldable-half` show it headless. The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
 keeps the keyboard on the device. Turning the 3D view off frees its render targets and the

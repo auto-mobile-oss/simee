@@ -67,10 +67,11 @@ const DEFS: &[(&str, &str)] = &[
             memory_used_pct: object|null, memory_available_bytes: object|null, load: object|null}, host_basis?: string}"#,
     ),
     (
-        "scene",
-        r#"{revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
-            devices: {*: {flip: boolean, spin: number}}, duration_ms: number|null, views: [string]}"#,
+        "scene_fields",
+        r#"revision: number, camera: {yaw: number, pitch: number, zoom: number, pan_x: number, pan_y: number, one_to_one: number},
+            devices: {*: {flip: boolean, spin: number, hinge?: number}}, duration_ms: number|null, views: [string]"#,
     ),
+    ("scene", "{...@scene_fields}"),
     (
         "scene_point",
         r#"{device: string, at: [number], on_screen: boolean, scene_revision: number, uv?: [number], x?: number, y?: number,
@@ -317,7 +318,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("farm_ceiling", "{ceiling: number|null}"),
     ("scene_get", "@scene"),
-    ("scene_set", "@scene"),
+    ("scene_set", "{...@scene_fields, fold?: object, fold_error?: string}"),
     (
         "scene_describe",
         r#"{device: string, platform: "ios"|"android", scene_revision: number,
