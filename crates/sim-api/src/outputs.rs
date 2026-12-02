@@ -77,7 +77,7 @@ const DEFS: &[(&str, &str)] = &[
         "usage",
         "{kind?: \"simulator\"|\"emu\"|\"emulator\", id: string, pid?: number, pids: number, cpu_pct: @rate, resident_bytes: number|null,
             footprint_bytes: number|null, guest_ram_resident_bytes?: number|null, disk_read_bytes_per_s: @rate, disk_write_bytes_per_s: @rate, energy_w: @rate|null,
-            name?: string, platform?: string, form_factor?: string|null, sub_platform?: string|null}",
+            name?: string, platform?: string, form_factor?: string|null, sub_platform?: string|null, links?: [string]}",
     ),
     (
         "profile",
@@ -188,7 +188,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{form_factor: string, platform: string, supported: boolean, sub_platform?: string|null, label?: string,
             inputs?: [{input: string, label: string}], profile?: @profile, reason?: string}]",
     ),
-    ("devices", "[{...@device_fields, parked?: boolean, parked_since?: string|null}]"),
+    ("devices", "[{...@device_fields, links?: [object], parked?: boolean, parked_since?: string|null}]"),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string}]"),
     (
         "tooling_inventory",

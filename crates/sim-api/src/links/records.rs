@@ -55,6 +55,17 @@ pub(crate) trait RecordHost {
     fn device(&mut self, platform: Platform, id: &str) -> Result<Option<Dev>, String>;
     /// Every device on both platforms: for `links` without a device.
     fn all(&mut self) -> Result<Vec<Dev>, String>;
+    /// Every device with its copy ([`RecordHost::read`]), for a listing that asks nothing else of
+    /// them ([`views`]); a copy that can't be read is empty, with a warning. A backend that can list
+    /// a device and find its file in one pass does so here.
+    fn listing(&mut self) -> Result<Vec<(Dev, Vec<Record>)>, String> {
+        let mut out = Vec::new();
+        for d in self.all()? {
+            let copy = self.read(&d).unwrap_or_else(|e| skipped(&d, &e));
+            out.push((d, copy));
+        }
+        Ok(out)
+    }
     /// `dev`'s copy as its file has it ([`parse_file`]: only records naming `dev`).
     fn read(&mut self, dev: &Dev) -> Result<Vec<Record>, String>;
     /// Reads `dev`'s copy, applies `change` and writes it back, under the file's lock.
@@ -207,12 +218,15 @@ fn wanted_ports(p: &Value, devs: &[Dev]) -> Result<Option<Vec<(String, u16)>>, S
 fn copies(host: &mut dyn RecordHost, devs: &[Dev]) -> Vec<Record> {
     let mut all = Vec::new();
     for d in devs {
-        match host.read(d) {
-            Ok(copy) => all.extend(copy),
-            Err(e) => eprintln!("simee: {}'s links skipped: {e}", d.name),
-        }
+        all.extend(host.read(d).unwrap_or_else(|e| skipped(d, &e)));
     }
     link::merge(all)
+}
+
+/// No records, for a device whose copy can't be read (`e`), said on stderr.
+pub(crate) fn skipped(d: &Dev, e: &str) -> Vec<Record> {
+    eprintln!("simee: {}'s links skipped: {e}", d.name);
+    Vec::new()
 }
 
 /// The records `dev` is in: its own copy and every peer's, merged. A peer's copy finds a link
@@ -286,24 +300,7 @@ pub(crate) fn link_json_with(
 ) -> Result<Value, String> {
     let mut members = members_of(host, r)?;
     phone_first(&mut members);
-    let states: Vec<Member<'_>> = members
-        .iter()
-        .map(|(m, d)| match d {
-            Some(d) if d.running => Member::Running(&d.name),
-            Some(d) => Member::Stopped(&d.name),
-            None => Member::Missing(&m.device),
-        })
-        .collect();
-    let unforwarded: Vec<String> = r
-        .params
-        .forwards
-        .iter()
-        .filter(|f| f.host_port.is_none())
-        .filter_map(|f| {
-            let d = members.iter().find(|(m, _)| m.device.eq_ignore_ascii_case(&f.device))?.1.as_ref()?;
-            d.running.then(|| format!("{}'s port {}", d.name, f.port))
-        })
-        .collect();
+    let (states, unforwarded) = member_states(r, &members);
     let mut needs = None;
     let (state, reason) = match override_state {
         Some(o) => o,
@@ -360,6 +357,61 @@ pub(crate) fn link_json_with(
         if r.params.direct {
             out["pairing"] = json!("account-free");
         }
+    }
+    Ok(out)
+}
+
+/// Each member as the state rules see it, and the running members' ports no forward was made for
+/// ("`name`'s port 8080").
+fn member_states<'a>(r: &Record, members: &'a [(RecordMember, Option<Dev>)]) -> (Vec<Member<'a>>, Vec<String>) {
+    let states = members
+        .iter()
+        .map(|(m, d)| match d {
+            Some(d) if d.running => Member::Running(&d.name),
+            Some(d) => Member::Stopped(&d.name),
+            None => Member::Missing(&m.device),
+        })
+        .collect();
+    let unforwarded = r
+        .params
+        .forwards
+        .iter()
+        .filter(|f| f.host_port.is_none())
+        .filter_map(|f| {
+            let d = members.iter().find(|(m, _)| m.device.eq_ignore_ascii_case(&f.device))?.1.as_ref()?;
+            d.running.then(|| format!("{}'s port {}", d.name, f.port))
+        })
+        .collect();
+    (states, unforwarded)
+}
+
+/// Every link simee keeps, as `devices` lists it per device: the devices listed once, every copy
+/// read, and each state derived from the members alone, as `links` derives a kept link's. No guest
+/// is asked, so the listing every MCP client polls stays cheap: a Wear OS pair with a device that
+/// isn't running is `broken` by its own rule ([`wear::state`]), one whose devices both run is
+/// `active` here, and `links` or `link_status` read its guests.
+/// `listing` is [`RecordHost::listing`]'s answer.
+pub(crate) fn views(host: &mut dyn RecordHost, listing: Vec<(Dev, Vec<Record>)>) -> Result<Vec<link::LinkView>, String> {
+    let (devs, copies): (Vec<Dev>, Vec<Vec<Record>>) = listing.into_iter().unzip();
+    let mut out = Vec::new();
+    for r in link::merge(copies.into_iter().flatten()).into_iter().filter(|r| !r.is_tombstone()) {
+        let members: Vec<(RecordMember, Option<Dev>)> = r
+            .members
+            .iter()
+            .map(|m| {
+                let platform = Platform::parse(&m.platform);
+                let dev = devs.iter().find(|d| Some(d.platform) == platform && d.id.eq_ignore_ascii_case(&m.device));
+                (m.clone(), dev.cloned())
+            })
+            .collect();
+        let all_run = members.iter().all(|(_, d)| d.as_ref().is_some_and(|d| d.running));
+        let state = if r.mechanism == link::ADB_FORWARD && !all_run {
+            wear::state(host, &r, &members, None).0
+        } else {
+            let (states, unforwarded) = member_states(&r, &members);
+            link::record_state(&states, &unforwarded).0
+        };
+        out.push(link::LinkView { id: r.id.clone(), kind: r.kind.clone(), state, members: r.members.clone() });
     }
     Ok(out)
 }
@@ -993,6 +1045,8 @@ pub(crate) mod fake {
         pub prepare_fail: Option<String>,
         /// Wear OS, Play phones: their facts; phones not here have the watch's companion installed.
         pub play_facts: BTreeMap<String, PlayFacts>,
+        /// Each `wear_observe`: what a guest was asked.
+        pub observed: Vec<String>,
     }
 
     pub(crate) fn key(platform: Platform, id: &str) -> String {
@@ -1197,6 +1251,7 @@ pub(crate) mod fake {
             Ok(DirectRemoved { row_removed: was, flag_reset: false })
         }
         fn wear_observe(&mut self, phone: &Dev, watch: &Dev, port: u16, direct: bool) -> Result<WearSeen, String> {
+            self.observed.push(format!("{} {}", phone.id, watch.id));
             let peers = self
                 .connected
                 .iter()

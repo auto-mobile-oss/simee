@@ -507,8 +507,13 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
 - `link` with members already linked by the same kind returns that link (and re-establishes it if
   broken): repeating it changes nothing more, so `Set` is right. `active: true` on a
   `watch-phone` is `pair_activate`: it makes this one the phone's active watch.
-- `devices` and `info` gain `links: [{id, kind, peer, role, state}]` per device, which #423 asks
-  for ("devices shows each device's pair").
+- `devices` and `info` (its `device`) carry `links: [{id, kind, role, state, peers: [{platform,
+  device, role}]}]` per device, which #423 asks for ("devices shows each device's pair"; built,
+  #427). `peers` is every other member, so a `network` link of several reads the same way as a
+  pair. The state is the members' alone, from the saved copies and CoreSimulator's pairs read once
+  per call (`link::by_device`, `records::views`) with no device I/O: `devices` is what every MCP
+  client polls. So a Wear OS pair whose devices both run says `active` there; `links` and
+  `link_status` ask its guests. Every other state matches `links`.
 - #423 and #424 name the calls `pair`, `unpair` and `pairs`. This design has one set of names for
   every kind; the desktop and docs may say "pair" for `watch-phone`. Open question 1.
 
@@ -586,7 +591,8 @@ A linked group is one unit:
   whole group is admitted, then starts it in boot order; it never starts the phone and leaves the
   watch waiting on the host.
 - In `boot_many`, a group takes one pacing slot and its members' costs together.
-- `devices_usage` gains each device's link ids, so a farm can sum a group's cost.
+- `devices_usage` gives each row `links`, the ids of the links its device is in, so a farm can sum
+  a group's cost (built, #427).
 
 ## MCP
 
