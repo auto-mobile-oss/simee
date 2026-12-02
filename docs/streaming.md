@@ -715,6 +715,24 @@ stop (the CLI has no safe signal hook; the server's lease reaper deletes the res
 `stream_cli.rs` has the tests: argument parsing, the no-server refusal, and the watch loop's
 renew and stop against a fake client.
 
+**Desktop: the Share control.** `desktop/src/share.rs` calls the same methods from the desktop,
+in the desktop's own process, on a thread of its own. The toolbar's Share button (and Share and
+Copy share URL in the Tools pane's "Screen, streaming and logs" section and the palette) is there
+for every iOS and Android device on the main window's stage, at every form factor. It starts a
+`stream_start` of that device to `SIMEE_SHARE_WHIP` (`{device}` stands for the device's name as
+one lowercase path segment) or, when that variable is unset, to
+`http://127.0.0.1:8889/{device}/whip` (a MediaMTX on this host, as `scripts/mediamtx.sh` runs it). A
+plate over the stage, above the record button, shows the state (Starting…, Live, Stopping…, or
+Can't share with the API's reason). While the stream is live it also shows the WHEP URL a viewer
+plays, with Copy and Stop. A second press stops it (`stream_stop`). While a stream runs, the desktop
+renews its lease with `stream_status` every 10 s, and a stream that ended by itself (a peer gone,
+a lapsed lease) shows as failed with the reason. Streams keep running while the stage shows
+another device, and they end with the app. Where the host can't encode (an iOS device on Linux,
+or a Linux build without `openh264`), the start fails and the plate says why. A popped-out device
+doesn't share from its own window yet. The control's states (idle, starting, live, stopping,
+failed) are `share::Machine`, tested on its own and through the worker against a fake API. The
+`share-*` `--snap` scenes draw it.
+
 **Tests.** `cargo test -p simee-api stream::` runs every method on fakes, with no network and no
 device: `simee-encode`'s own loop over a fake source and encoder, a fake WHIP publisher that logs
 each POST and DELETE (and can refuse with a status), a fake device input, and a fake clock for
@@ -852,8 +870,8 @@ observations and not [benchmarks](benchmarks.md) rows):
   the client's `stream_start`.
 - **Stream input gaps.** Multi-touch, key chords (a modifier held while another key is pressed:
   `key` presses one key), and a target orientation on Android aren't wired to devices yet.
-- **The CLI's `simee stream` and the desktop's Share control** (the rest of #266) call these
-  methods; they aren't built yet.
+- **Sharing from a pop-out.** The desktop's Share control is in the main window only; a device
+  in a window of its own is shared after it moves back.
 - **Linux hardware encoders** (VA-API, NVENC, V4L2) and a faster software path: OpenH264 runs one
   thread (one slice) per encoder, a full-size stream tops out near 30 fps on the VM measured, and
   the color conversion is single-threaded. The Linux encoder is behind the `openh264` feature

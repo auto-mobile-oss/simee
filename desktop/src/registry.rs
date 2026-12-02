@@ -160,7 +160,7 @@ pub static SECTIONS: &[SectionSpec] = &[
 /// Where tools come from: each gives the tools it has for a device. A tool listed twice (same id)
 /// keeps its first.
 pub static PROVIDERS: &[fn(&Context) -> Vec<Tool>] =
-    &[crate::tools::curated, crate::tools::from_methods, crate::overlays::tools, crate::record::tools];
+    &[crate::tools::curated, crate::tools::from_methods, crate::overlays::tools, crate::record::tools, crate::share::tools];
 
 /// A section as the pane lists it, in the user's order.
 #[derive(Clone)]

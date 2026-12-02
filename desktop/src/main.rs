@@ -88,6 +88,7 @@ mod scene;
 mod scope;
 mod settings;
 mod settings_window;
+mod share;
 mod shot_preview;
 mod sidebar;
 mod signals;
@@ -168,6 +169,8 @@ pub enum Action {
     ToggleView3d,
     /// The record button, the ring dot and the ring setting ([`record`], #1053).
     Record(record::Op),
+    /// The Share control: start, copy the WHEP URL of, stop a stream ([`share`], #266).
+    Share(share::Op),
     /// A change of the 3D view: face on, a saved view, flip, spin ([`scene::Command`]).
     View3d(scene::Command),
     Debug(debug::DebugAction),
@@ -285,6 +288,8 @@ pub struct State {
     pub rec: record::Rec,
     /// The open recordings, and the one playing on the stage ([`player`], #1054).
     pub player: player::Player,
+    /// The Share control's streams ([`share`], #266).
+    pub share: share::Share,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -845,6 +850,7 @@ fn init() -> State {
         hud: hud::Hud::default(),
         rec: record::Rec::default(),
         player: player::Player::default(),
+        share: share::Share::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scanner: None,
@@ -1733,6 +1739,7 @@ fn setup(s: &mut State, waker: Waker) {
         s.debug.start(w.clone());
         s.rec.start(w.clone());
         s.player.connect(w.clone());
+        s.share.start(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.perf.connect(w.clone());
@@ -1926,6 +1933,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             player::apply(s, op);
             continue;
         }
+        if let Action::Share(op) = action {
+            share::apply_main(s, op, tx);
+            continue;
+        }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Showing(pane)) = action
@@ -2098,7 +2109,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) | Action::Playback(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) | Action::Playback(_) | Action::Share(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
@@ -2297,6 +2308,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
     changed |= player::poll(s, t, tx);
+    changed |= share::poll_main(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed |= split_view::poll(s, t, tx);
@@ -2945,6 +2957,7 @@ fn main() {
                 SCENES,
                 record::SCENES,
                 player::SCENES,
+                share::SCENES,
                 &sidebar::SCENES[..],
                 &layouts::SCENES[..],
                 &tabs::SCENES[..],
