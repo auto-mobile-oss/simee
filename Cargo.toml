@@ -111,6 +111,8 @@ unicode-normalization = { version = "0.1", default-features = false }
 # extended grapheme cluster (UAX #29: a decomposed accent, a keycap, an emoji ZWJ sequence). Pure
 # Rust tables, no dependencies.
 unicode-segmentation = { version = "1", default-features = false }
+# `logview`: the desktop Logs pane's find box and highlight rules (plain text or a regex, case folding).
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl", "perf"] }
 # Host audio for emu's virtio-snd card (CoreAudio on macOS; emu-vmm only, macOS only).
 cpal = { version = "0.18", default-features = false }
 # Linux KVM (emu-kvm only): the rust-vmm ioctl wrappers Firecracker and Cloud Hypervisor use,

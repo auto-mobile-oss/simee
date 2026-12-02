@@ -712,7 +712,8 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
     // #500 took these so that splitting the form factors into modules changed none of them;
     // #590 redrew every body (cover glass, band and back as separate parts, continuous corners,
     // recessed keys, camera housings and lenses, finishes) and took them again; #1355 moved each
-    // Dynamic Island to where iOS reports it (ios_display.rs). A change here is a change to how a
+    // Dynamic Island to where iOS reports it (ios_display.rs); #1469 rebuilt the Pixels (visors, colors from
+    // a table, the Pixel 9 Pro Fold) and the generic Android phone and tablet. A change here is a change to how a
     // device looks: update the values with the change.
     let mut bodies: Vec<Arc<Body>> = all().to_vec();
     bodies.push(for_apple_type(&apple_type("iPhone-19-Pro", "iPhone 19 Pro", "iPhone", (1206, 2622), 3)).expect("generic"));
@@ -727,7 +728,7 @@ fn phone_tablet_and_foldable_bodies_are_pinned() {
 }
 
 #[cfg(target_os = "macos")]
-const PINS: [(&str, u64); 33] = [
+const PINS: [(&str, u64); 34] = [
     ("iPhone-17-Pro", 0x245c282e9d0bb6db),
     ("iPhone-18-Pro", 0xfed94cdcf2ad7797),
     ("iPhone-17-Pro-Max", 0x951235818041c068),
@@ -739,23 +740,24 @@ const PINS: [(&str, u64); 33] = [
     ("iPhone-16-Pro", 0xace4438f358366a),
     ("iPhone-16-Pro-Max", 0x48334c46f91071e9),
     ("iPhone-SE-3rd-generation", 0xe38a1e15b3a700c),
-    ("pixel_9", 0x77bc83484959b510),
-    ("pixel_9_pro", 0xf9a6441e21e4819a),
-    ("pixel_9_pro_xl", 0x1d1e668358c24b54),
-    ("pixel_8", 0xc7817d1d7491113c),
-    ("pixel_8_pro", 0xdb9fe60d4df4b524),
+    ("pixel_9", 0x324aa815ec80bfc2),
+    ("pixel_9_pro", 0x513fe76640883b31),
+    ("pixel_9_pro_xl", 0x9532b80ca3b5320c),
+    ("pixel_8", 0x4fcd605d8a31cd60),
+    ("pixel_8_pro", 0xf17b290d8d8a7694),
     ("iPad-Pro-11-inch-M4", 0x51cab305242ef195),
     ("iPad-Pro-13-inch-M4", 0xa6a0b35719ecef49),
     ("iPad-Air-11-inch-M3", 0x990a5f893eb6ae0e),
     ("iPad-Air-13-inch-M3", 0xb8ec8ed8f6b7e409),
     ("iPad-mini-A17-Pro", 0xda3183231093a469),
     ("iPad-A16", 0x7c4cbd8167aa47af),
-    ("pixel_tablet", 0x266ab649040a3a92),
-    ("pixel_fold", 0xd9c8cb1039eb3f9d),
+    ("pixel_tablet", 0xefab2d7ffa39559c),
+    ("pixel_fold", 0x513d166ee40566dd),
+    ("pixel_9_pro_fold", 0xba825dc287baa3ff),
     ("surface_duo", 0x68c48349d0e94d4c),
     ("iPhone-Duo", 0x3f8bf9031dd5cf46),
-    ("android-phone-720x1280-320dpi-rounded", 0x7e4d111ca1d99be),
-    ("android-tablet-2560x1600-320dpi-rounded", 0xcc8e7334818883c6),
+    ("android-phone-720x1280-320dpi-rounded", 0xc5aa4a6b57cfe7cb),
+    ("android-tablet-2560x1600-320dpi-rounded", 0x2df1b79e4813e424),
     ("android-foldable-2208x1840-420dpi-rectangle-folded-1080x2092", 0x795b5a2a69f93af5),
     ("ios-phone-1206x2622-3x-rounded", 0x58db1bdc0790d36),
     ("android-foldable-1080x2640-420dpi-rectangle-folded-720x748-horizontal-hinge-0-180-gap0", 0x362f1278b2ebbb1b),
@@ -994,7 +996,76 @@ fn a_panels_skin_is_cover_glass_a_band_and_a_back() {
     }
     assert_eq!(get("iPhone-16-Pro").expect("row").finish.frame, Surface::Titanium);
     assert_eq!(get("pixel_9_pro").expect("row").finish.back, Surface::MatteGlass);
-    assert_eq!(get("pixel_9").expect("row").finish.back, Surface::Glass);
+    // #1469: a Pixel 9 is satin aluminum round a matte glass back; a Pro's band is polished.
+    let nine = get("pixel_9").expect("row").finish;
+    assert_eq!((nine.frame, nine.back), (Surface::Aluminum, Surface::Glass));
+    assert_eq!(get("pixel_9_pro").expect("row").finish.frame, Surface::Polished);
+}
+
+/// #1469: each Pixel row is finished in the first of the colors Google sells it in, from one
+/// table a front end can offer the others from (#1471).
+#[test]
+fn pixel_rows_are_finished_from_their_color_table() {
+    let names = |id| colorways(id).iter().map(|c| c.name).collect::<Vec<_>>();
+    assert_eq!(names("pixel_9"), ["Porcelain", "Obsidian", "Wintergreen", "Peony"]);
+    for (id, first) in [
+        ("pixel_9", "Porcelain"),
+        ("pixel_9_pro", "Hazel"),
+        ("pixel_9_pro_xl", "Obsidian"),
+        ("pixel_8", "Obsidian"),
+        ("pixel_8_pro", "Porcelain"),
+        ("pixel_fold", "Porcelain"),
+        ("pixel_9_pro_fold", "Porcelain"),
+        ("pixel_tablet", "Porcelain"),
+    ] {
+        let b = get(id).unwrap_or_else(|| panic!("{id}: a row"));
+        let colors = colorways(id);
+        assert_eq!((colors[0].name, colors[0].finish), (first, b.finish), "{id}");
+        assert!(colors.len() >= 2, "{id}: more than one color");
+        for c in colors {
+            assert!(c.finish.frame_color.iter().chain(&c.finish.back_color).all(|v| (0.0..=1.0).contains(v)), "{id} {}", c.name);
+        }
+        // Every Pixel is drawn whole at any detail: no part a software renderer would shed.
+        assert!(!b.has_small_parts(), "{id}");
+    }
+    assert!(colorways("iPhone-17-Pro").is_empty());
+}
+
+/// #1469: a Pixel's visor is the band's metal with a polished rim round a satin top, its lenses
+/// in dark rings under one black glass window; a generic Android phone wears the same visor.
+#[test]
+fn pixel_visors_have_a_polished_rim_a_satin_top_and_ringed_lenses() {
+    let generic = for_profile(&kind(Platform::Android, FormFactor::Phone).profile()).expect("generic");
+    for b in ["pixel_9", "pixel_9_pro", "pixel_9_pro_xl", "pixel_8", "pixel_8_pro", "pixel_9_pro_fold"]
+        .map(|id| get(id).expect("row"))
+        .iter()
+        .chain([&generic])
+    {
+        let count = |role| b.extras.iter().filter(|x| x.role == role).count();
+        assert_eq!((count(Role::Polish), count(Role::Satin), count(Role::Lens)), (1, 1, 1), "{}", b.id);
+        assert_eq!(count(Role::LensRing), count(Role::Camera), "{}: a ring round each lens", b.id);
+        assert_eq!(count(Role::Flash), 1, "{}", b.id);
+    }
+    // An Apple generic phone keeps its own bar.
+    let apple = for_profile(&kind(Platform::Ios, FormFactor::Phone).profile()).expect("generic");
+    assert!(!apple.extras.iter().any(|x| x.role == Role::Polish), "{}", apple.id);
+}
+
+/// #1469: the Pixel 9 Pro Fold is a row: an AVD made for its definition gets it, with both
+/// screens at Google's sizes and the camera block in the back's top corner.
+#[test]
+fn the_pixel_9_pro_fold_is_a_row() {
+    let mut p = kind(Platform::Android, FormFactor::Foldable).profile().with_screen(2076, 2152, Density::Dpi(390));
+    if let Some(f) = &mut p.fold {
+        (f.folded_width, f.folded_height) = (1080, 2424);
+    }
+    let b = for_android("pixel_9_pro_fold", &p).expect("body");
+    assert_eq!((b.id.as_str(), b.size), ("pixel_9_pro_fold", [150.2, 155.2, 5.1]));
+    assert!(close(b.screen(Display::Inner).expect("inner").diagonal_inches(), 8.0, PUBLISHED));
+    assert!(close(b.screen(Display::Outer).expect("outer").diagonal_inches(), 6.3, PUBLISHED));
+    let block = b.bump.expect("camera block");
+    assert!(block.center[0] > b.size[0] / 4.0 && block.center[1] > 0.3 * b.size[1], "{block:?}");
+    assert_eq!(b.panel_at(block.center), 1, "the block is on the half without the cover screen");
 }
 
 #[test]

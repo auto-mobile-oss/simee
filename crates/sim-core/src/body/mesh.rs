@@ -123,6 +123,12 @@ pub enum Role {
     Screen(Display),
     Cutout,
     Bump,
+    /// A polished face of the frame's metal: the bright rim round a Pixel's camera visor.
+    Polish,
+    /// A satin face of the frame's metal: a Pixel's camera visor's top, whatever the band's finish.
+    Satin,
+    /// A lens's machined ring: dark polished metal round a lens under a black glass window.
+    LensRing,
     Button,
     Crown,
     /// A [`super::Block`] of trim: a headset's light seal, a head unit's dash surround.
@@ -149,6 +155,12 @@ pub enum Role {
     Window,
     /// A small part that [`Detail::Low`] leaves out: a vent's louver, a stitch line, a switch.
     Detail,
+    /// A headset's light seal: a fabric cushion round the eye side (the Vision Pro's Light Seal).
+    Seal,
+    /// A knit head band, ribbed along its length (the Vision Pro's Solo Knit Band).
+    Knit,
+    /// A headset's audio strap: white soft-touch, a speaker pod over the ear.
+    AudioStrap,
 }
 
 /// The mesh for `body`, generated (use [`cached_mesh`] in a frame loop).
@@ -158,6 +170,10 @@ pub fn mesh(body: &Body) -> Mesh {
 
 /// [`mesh`] at a level of [`Detail`].
 pub fn mesh_at(body: &Body, detail: Detail) -> Mesh {
+    // The Vision Pro is curved all over: its own mesh.
+    if super::vision::draws(body) {
+        return super::vision::mesh(body, detail);
+    }
     let mut b = Builder::new(Steps::of(detail));
     let t = body.size[2];
     let panels = body.panels();

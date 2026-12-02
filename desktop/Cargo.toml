@@ -20,6 +20,7 @@ sim-core = { package = "simee-core", path = "../crates/sim-core" }
 sim-coresim = { package = "simee-coresim", path = "../crates/sim-coresim" }
 sim-debug = { package = "simee-debug", path = "../crates/sim-debug" }
 sim-api = { package = "simee-api", path = "../crates/sim-api" }
+sim-hostclock = { package = "simee-hostclock", path = "../crates/sim-hostclock" }
 sim-camera = { package = "simee-camera", path = "../crates/sim-camera" }
 sim-android = { package = "simee-android", path = "../crates/sim-android" }
 sim-netshape = { package = "simee-netshape", path = "../crates/sim-netshape" }
@@ -38,6 +39,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c4
 # builds aws-lc's C. On for every desktop target, Linux included (#714).
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
+
+# Reads the environment scenes' snapshots back (`tests/environment_snaps.rs`); Rune builds it already.
+[dev-dependencies]
+png = { version = "0.17", default-features = false }
 
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).

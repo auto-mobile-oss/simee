@@ -72,6 +72,7 @@ pub fn about(pane: PaneId) -> &'static str {
         PaneId::Memory => "The memory tools",
         PaneId::Camera => "Each camera's linked source, with previews: link a webcam, a virtual camera or a pattern",
         PaneId::Tooling => "The Android SDK: what it takes, updates to stage and apply, and a cleanup plan",
+        PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
     }
 }
 
@@ -133,7 +134,8 @@ pub static SECTIONS: &[SectionSpec] = &[
 
 /// Where tools come from: each gives the tools it has for a device. A tool listed twice (same id)
 /// keeps its first.
-pub static PROVIDERS: &[fn(&Context) -> Vec<Tool>] = &[crate::tools::curated, crate::tools::from_methods, crate::overlays::tools];
+pub static PROVIDERS: &[fn(&Context) -> Vec<Tool>] =
+    &[crate::tools::curated, crate::tools::from_methods, crate::overlays::tools, crate::record::tools];
 
 /// A section as the pane lists it, in the user's order.
 #[derive(Clone)]

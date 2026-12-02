@@ -381,10 +381,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          ({\"<device>\": [8080]}) names the ports members listen on, each forwarded to a host port (`adb forward`) that the other \
          device dials at 10.0.2.2:<host_port> (the host at 127.0.0.1); linking again adds a forward a stopped member lacked and forwards a dropped one (a reboot, an adb server \
          restart) again on its saved host port, never another (the peer dials it): when something else holds the port the link is \
-         broken and `link` says so (`unlink` and `link` again for a new port). Android XR glasses are refused until the Bluetooth bridge (#435); Android Automotive links are not yet (#439). Linking devices that are \
+         broken and `link` says so (`unlink` and `link` again for a new port). Android XR glasses with an Android phone get mechanism bt-netsim: each member's emu bridges its Bluetooth \
+         to the link's own netsimd at boot (a running member restarts to join; pending until both did), then the phone's Glasses app pairs them (needs says how; \
+         bluetooth: group, each member's address, paired). Android Automotive links are not yet (#439). Linking devices that are \
          linked returns their link; link (an id) names an existing one. Returns `link`: id (a pair's UUID, or lnk-…), kind, \
-         mechanism (coresim-pair, network, net-forward, adb-forward), state (active: both booted and, for a pair, connected; pending: a member \
-         is shut down, the pair isn't connected yet or a port isn't forwarded; broken: a member is gone; Wear OS: a member not running or the bridge down) with reason, needs (Wear OS: what a person must do), since, active \
+         mechanism (coresim-pair, network, net-forward, adb-forward, bt-netsim), state (active: both booted and, for a pair, connected; pending: a member \
+         is shut down, the pair isn't connected yet or a port isn't forwarded; broken: a member is gone; Wear OS: a member not running or the bridge down) with reason, needs (Wear OS and bt-netsim: what a person must do), since, active \
          (watch pairs; null otherwise), members (device, name, platform, role, running) and, for net-forward, forwards (device, \
          port, host_port)",
     ),
@@ -569,13 +571,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "recordings",
         "device?, limit?, cursor?",
-        "The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, span, video and markers each. \
+        "The recordings on this host, newest first, as {recordings, next_cursor}: id, device, state, origin, keep, label, span, video and markers each. \
          device is a device id as the perf store names it; with limit, pass next_cursor back as cursor for the next page",
     ),
     (
         "recording",
-        "id, keep?",
-        "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false)",
+        "id, keep?, label?",
+        "A recording's whole manifest (readable while it is written); keep pins it against pruning (true) or unpins it (false); label names it (an empty label clears the name)",
     ),
     (
         "recording_events",
@@ -608,8 +610,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_export",
-        "id, format(har|perfetto|automobile_plan|webm), path, range?, redact?, reveal?",
-        "Write a recording out as a file at path (replacing what is there; readable by its owner only), never changing the recording. `har` is the recording's \
+        "id, format(har|perfetto|automobile_plan|webm), path, range?, redact?, reveal?, replace?",
+        "Write a recording out as a file at path (replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's \
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
          `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network \
@@ -635,30 +637,39 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); iOS: set?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 60)",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
         "Swipe between pixels over duration_ms (default 300); with edge (iOS) the touch starts at that screen edge, as for home, the app switcher or Control Center",
     ),
     (
         "touch",
-        "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?, panel?",
+        "device, x, y, phase(down|move|up), display?(main|outer|inner|carplay), edge?(top|bottom|left|right; iOS); iOS: set?, panel?, repair?",
         "One raw touch sample; iOS panel takes the unturned framebuffer's pixels (swipe too)",
     ),
     (
         "button",
-        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?",
+        "device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; iOS: set?, repair?",
         "Press a hardware button, as the device's form factor has it (Siri Remote, Android TV D-pad; Apple Watch home is the crown). Held hold_ms (default: 10 for home and lock on an iPhone or iPad, else 80)",
     ),
     (
         "type",
-        "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?",
+        "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?",
         "Type on the hardware keyboard (iOS: a key report every 3 ms); other text is pasted, replacing the clipboard (Android) or pasteboard (iOS) unless restore_clipboard. Android: mode keys presses every character, paste pastes all of it, auto (default) presses text the US layout has whole and pastes other text whole but its control keys; clear first empties the focused field (Ctrl+A, Delete; before API 34 Alt+Down, Shift+Alt+Up, Backspace)",
     ),
-    ("key", "device, usage; iOS: set?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
+    ("key", "device, usage; iOS: set?, repair?", "Press a key by HID usage (iOS: down and up 3 ms apart)"),
+    (
+        "repair_input",
+        "device, set?",
+        "Bring back the HID path simee's input uses after the device switched its input to dtuhidd (Xcode 27: Device Hub sets \
+         com.apple.coredevice.dtuhidd.active, and touches and keys are then dropped). iOS input but button refuses with an \
+         error naming dtuhidd while the flag is set; repair?: true on an input call repairs first. Clears and posts the flag, restarts \
+         backboardd (SpringBoard restarts with it, so the app in front goes to the background) and waits for SpringBoard, about \
+         10 s. Returns before and after ({dtuhidd_active, path: legacy|dtuhidd|unknown, note?}) and elapsed_ms",
+    ),
     ("open_url", "device, url; iOS: set?", "Open a URL (Android: `am start -a VIEW`)"),
     (
         "install",
@@ -1127,16 +1138,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "environment",
-        "device?, name?(daylight|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
-         coating?(glossy|anti_reflective|matte), brightness?(0-1), heading?(-180-180), render_quality?(low|medium|high|auto)",
+        "device?, name?(daylight|sunlight|off), time_of_day?(0-24), weather?(clear|overcast|rain), intensity?(0-4), \
+         coating?(glossy|anti_reflective|matte), brightness?(0-1), heading?(-180-180), cloud_cover?(0-1), tilt?(-90-90), roll?(-180-180), polarized?, \
+         render_quality?(low|medium|high|auto)",
         "The environment the desktop's 3D view lights the device with, saved per device (#1378): glare, reflections and motion over \
          the screen's glass, as it looks outdoors in the sun. With no parameters, reads it. `name` sets a place (`off` clears it) and \
          starts from its own time and weather; the rest override the saved one: `time_of_day` (hours) sets the sun's place and \
          light, `weather` the sky and rain on the glass, `intensity` scales every light, `coating` the cover glass (glossy, \
          anti_reflective or matte), `brightness` the screen's own light against it (0-1), `heading` which way the user faces (degrees: the sun moves round the sky), `render_quality` pins the cost \
-         (`auto` follows the frame time). Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
-         `screen_nits`) and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
+         (`auto` follows the frame time). `sunlight` (#1379) is direct sun on the glass: `cloud_cover` (0 clear to 1 overcast) thins the sun, `tilt` leans the \
+         device back (degrees; the glint lands when tilt is about half the sun's elevation), `roll` turns it about its axis and `polarized` puts polarized sunglasses \
+         between the user and the glass. Returns the environment, its settings, what its light comes to (`summary`, `sun_lux`, \
+         `screen_nits`, `contrast_ratio`: the screen's white to black under the glare) and the environments there are. It changes how the device is drawn, never its frames: `screenshot`, streams \
          and recordings stay the device's own, and taps and overlays work through the glass",
+    ),
+    (
+        "device_finish",
+        "device?, finish?, body?; iOS: set?",
+        "The case color the desktop's 3D view draws the device in, saved per device (#1471). With no parameters, reads it: `finish` is \
+         `default` (the body's own), a color's name from the body's list (`deep-blue`, `peony`: an iPhone's, a Pixel's, a watch case's \
+         or an iPad's real colors) or a custom `#rrggbb`. `finish` sets it (`default` clears it). The device's own 3D body decides which colors it may be set to (a color it isn't sold in is refused, listing the ones it is) and its `swatches` (id, label, frame and back colors) come back; `body` (a device type such as `iPhone-17-Pro` or `pixel_9`) names another body instead. A deleted device's saved look (finish and environment) is removed with it. It changes how the device is drawn, never its frames: `screenshot`, streams and recordings stay the \
+         device's own",
     ),
     (
         "camera_links",
@@ -1495,6 +1517,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "camera_links",
     // The 3D view's environment, kept per device (`environment.rs`, #1378).
     "environment",
+    // The 3D view's case color, kept per device (`finish.rs`, #1471).
+    "device_finish",
     // Android: an FCM message, a broadcast and the fingerprint sensor (`android_notify.rs`, #419).
     "push",
     "notify",
@@ -2722,12 +2746,17 @@ fn stepped(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 /// Dispatches one method, past admission. A device that booted owes the saved Wear OS pairs a
 /// rebuilt bridge when its peer already runs, and a headset link its dropped forwards
 /// (`links::reconcile`).
-fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
+    let deleted = (method == "delete").then(|| resolve(s, p).ok().map(|(_, id)| id)).flatten();
     let outcome =
         if method == "delete" { crate::links::delete(s, p, |s| dispatch_method(s, method, p)) } else { dispatch_method(s, method, p) };
+    // Its saved 3D look (case color, environment) goes with it, so a new device of the same id starts plain.
+    if let (Some(id), true) = (deleted, outcome.is_ok()) {
+        crate::finish::forget(&id);
+    }
     if let Some(started) = started {
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
@@ -2748,6 +2777,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
         m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        // The device's own id keys its saved finish: resolved there.
+        m if crate::finish::is_method(m) => crate::finish::call(s, m, p),
         // The device's own id keys its saved environment: resolved there.
         m if crate::environment::is_method(m) => crate::environment::call(s, m, p),
         // Recordings outlive the call: the process's own registry, which resolves `device` itself.

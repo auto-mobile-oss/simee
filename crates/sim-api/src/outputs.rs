@@ -141,7 +141,7 @@ const DEFS: &[(&str, &str)] = &[
     ),
     (
         "recording_summary",
-        r#"{id: string, device: string, name: string, platform: "ios"|"android"|null, state: string, origin: object, keep: boolean,
+        r#"{id: string, device: string, name: string, platform: "ios"|"android"|null, state: string, origin: object, keep: boolean, label: string|null,
             started_unix_ms: number, span: {t0_ns: number, t1_ns: number}, video: object|null, markers: number, warnings: [string]}"#,
     ),
     (
@@ -431,6 +431,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("button", "null"),
     ("type", "null"),
     ("key", "null"),
+    (
+        "repair_input",
+        r#"{before: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string},
+            after: {dtuhidd_active: boolean|null, path: "legacy"|"dtuhidd"|"unknown", note?: string}, elapsed_ms: number}"#,
+    ),
     ("open_url", "null"),
     ("install", "null"),
     ("uninstall", "null"),
@@ -522,7 +527,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "info",
         "{device: @device, data_path?: string, runtime_root?: string|null, avd_dir?: string|null, system_image?: string|null,
-            profile?: @profile|null, running?: object|null}",
+            profile?: @profile|null, running?: object|null, input?: object|null}",
     ),
     (
         "network_shape",
@@ -615,7 +620,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "environment",
         r#"{device: string, environment: string, on: boolean, settings: object, environments: [{name: string, label: string, summary: string}],
-            summary?: string, sun_elevation_deg?: number, sun_lux?: number, screen_nits?: number}"#,
+            summary?: string, sun_elevation_deg?: number, sun_lux?: number, screen_nits?: number, contrast_ratio?: number}"#,
+    ),
+    (
+        "device_finish",
+        "{device: string, finish: string, custom: boolean, swatches?: [{id: string, label: string, frame: string, back: string}]}",
     ),
     ("network_env", "{*: string}"),
     ("console", "[string]"),

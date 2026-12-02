@@ -39,7 +39,10 @@ mod contrast;
 #[cfg(target_os = "macos")]
 mod duo;
 mod environment;
+pub use environment::Store as EnvironmentStore;
+pub use finish::Store as FinishStore;
 mod farm;
+mod finish;
 mod forward;
 pub mod frames;
 mod inspect;

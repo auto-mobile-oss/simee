@@ -24,6 +24,7 @@ pub mod contrast;
 pub mod debug;
 pub mod device;
 pub mod device_icons;
+pub mod dtuhidd;
 pub mod duo;
 pub mod dyld;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
@@ -32,6 +33,7 @@ pub mod entropy;
 pub mod environment;
 pub mod exe;
 pub mod ffmpeg;
+pub mod finish;
 pub mod fmp4;
 pub mod fmp4_read;
 pub mod fold;
@@ -60,12 +62,14 @@ pub mod launchd_profiles;
 pub mod link;
 pub mod logcat;
 pub mod logline;
+pub mod logview;
 pub mod mark;
 // Not on wasm: it builds on the perf store's records.
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
 pub mod memory;
 pub mod net;
+pub mod netsim;
 pub mod network;
 pub mod overlay;
 pub mod pacing;
@@ -95,6 +99,7 @@ pub mod screen_hold;
 pub mod screenshot;
 pub mod segment;
 pub mod shot;
+pub mod stopping;
 pub mod stream;
 pub mod stylus;
 pub mod support;

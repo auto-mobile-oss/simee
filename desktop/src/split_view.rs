@@ -1,0 +1,1983 @@
+//! Split view on the stage (#1457, #1458; epic #1461): the window's side of [`crate::split`].
+//!
+//! The stage is a tree of panes, each showing one device's live screen. The focused pane is the
+//! stage as it always was: the window's selection, its connection (`State::live`, `State::screen`),
+//! the toolbar, keys, the inspector, the Tools pane and the 3D view all follow it. Every other pane
+//! shows its device from a connection of its own ([`SplitView::side`]), a [`Popped`] like a pop-out
+//! window's: focusing that pane moves its connection into the window's place and the one it had out
+//! to the side ([`before_select`]), so nothing reconnects and the last frame stays up.
+//!
+//! Frames: a device streams once however many panes show it (the focused device's panes draw the
+//! window's own surface; another device's panes share its one side connection), and only devices
+//! on screen stream: a device that leaves every pane lets go of its connection (an Android screen is
+//! paused, as a switch away from it always was) on the next poll ([`prune`]).
+//!
+//! Splitting: each pane's title has Split Right, Split Below, its 2D/3D toggle, a menu and Close;
+//! ⌘D and ⌘⇧D split the focused pane, ⌘⌥W closes it, ⌘⌥ and an arrow focuses the pane that way and
+//! ⌘⌥⇧ and an arrow swaps it with that pane. A new pane shows the next running device that isn't on
+//! screen yet (the same device again when every one is). Dividers resize ([`crate::split::clamp_ratio`]).
+//!
+//! Drag and drop (#1458): a device row dragged onto a pane shows it there (the middle) or splits
+//! the pane toward the edge it's near, with the zone highlighted while it's over it; a pane's title
+//! dragged onto another pane swaps the two (the middle) or moves it to that edge. The device menu's
+//! Open In › Split Right / Split Below and the pane menu's Move to Pane do the same from the keyboard.
+//!
+//! Every pane takes the pointer: the first press in a pane that isn't focused focuses it and does
+//! its job in the same gesture (a tap, swipe or drag on its screen goes to its device; in 3D, a
+//! drag beside the device orbits), so the toolbar, inspector and keys follow at once. A ⌘ move of
+//! the mouse over a headset's pane does the same: that pane takes focus and its head turns
+//! ([`look`], `vision_nav`). Plain hover, the stylus and gaze never move focus.
+//!
+//! 3D: each pane keeps its own 2D/3D choice and its own camera ([`SplitView::views`]: orbit, zoom
+//! and pan), and every 3D pane draws at once, each its own scene and GPU job in the compositor
+//! ([`scenes`], `scene::gpu::Scene`). The focused pane's camera is the window's
+//! (`State::view3d.view`); a pane's camera moves there as it takes focus and back as it loses it.
+//!
+//! The tree is kept in the settings ([`crate::settings::Settings::stage_splits`], by window) and
+//! restored on launch; a pane whose device is gone says so and can be closed.
+
+use std::sync::{Arc, Mutex};
+
+use rune::tok::{self, Theme, radius, type_};
+use rune::{
+    Align, Color, Cursor, Drag, El, Icon, Key, KeyEvent, NativeSurface, Phase, Pixels, PointerEvent, Side, SurfaceFit, Tx, col, el, row,
+    text,
+};
+use sim_core::device::{DeviceInfo, DeviceState};
+use sim_core::form_factor::Shape;
+use sim_core::hid::Direction;
+use sim_core::platform::Platform;
+use sim_core::rotation::Rotation;
+
+use crate::popout::Popped;
+use crate::split::{self, Axis, Edge, Node, Pane, PaneId, Tree, Zone};
+use crate::{Action, State, android, icons, work};
+
+/// The main window's tree in the settings (pop-outs will key theirs by device, #1459).
+pub const MAIN: &str = "main";
+
+/// Points a press moves before it's a drag of a device or a pane, not a click.
+const SLOP: f32 = 6.0;
+
+/// Seconds before a side connection that failed is tried again.
+const RETRY: f64 = 3.0;
+
+/// A pane's title bar.
+pub const TITLE_H: f32 = 28.0;
+
+/// What a drag carries.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// A device row from the list.
+    Device(String),
+    /// A pane, by its title.
+    Pane(PaneId),
+}
+
+/// A drag in progress: what it carries, where the pointer is (window points) and the drop it
+/// would make there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dragging {
+    pub source: Source,
+    pub at: [f32; 2],
+    pub target: Option<(PaneId, Zone)>,
+}
+
+/// The stage's panes and the connections of the devices in the ones that aren't focused.
+#[derive(Default)]
+pub struct SplitView {
+    pub tree: Tree,
+    /// One connection per device on screen that isn't the window's selection.
+    pub side: Vec<Popped>,
+    /// Each pane's rectangle as laid out, window points: where drops land.
+    pub rects: Vec<(PaneId, [f32; 4])>,
+    /// The stage's rectangle with one pane: a drop near its edge splits it.
+    pub stage_rect: Option<[f32; 4]>,
+    /// Each split's rectangle, by its path: a divider's drag is a share of it.
+    rooms: Vec<(String, [f32; 4])>,
+    pub drag: Option<Dragging>,
+    /// The pane whose menu is open.
+    pub menu: Option<PaneId>,
+    /// The pane whose 2D/3D choice the window's 3D view was last set from.
+    synced_focus: Option<PaneId>,
+    /// Devices whose side connection failed, and when.
+    failed: Vec<(String, f64)>,
+    /// What the side screens were last drawn at: a change (a first frame, a turn) redraws.
+    drawn: Vec<(String, (u32, u32), Rotation)>,
+    /// Each unfocused pane's 3D camera (the focused pane's is `State::view3d.view`).
+    pub views: Vec<(PaneId, crate::scene::View)>,
+    /// The pane a press began in while it wasn't the focused stage: it keeps drawing as it was
+    /// until the gesture ends, so the press keeps its element.
+    pub gesture: Option<PaneId>,
+    /// Android devices being connected on a thread of their own: resolving the AVD and opening
+    /// its display read files and sockets, which the UI thread never waits on.
+    connecting: Vec<Connecting>,
+}
+
+/// An Android side connection in the making: the device and where its thread leaves the result.
+struct Connecting {
+    info: DeviceInfo,
+    slot: Arc<Mutex<Option<Result<Linked, String>>>>,
+}
+
+/// What the connecting thread made: the display, and the device's shape and screen size.
+struct Linked {
+    screen: android::Screen,
+    shape: Shape,
+    size: (u32, u32),
+}
+
+/// The first effect mark of a pane's 3D slot: the pane's id is added.
+const SCENE_MARK: u32 = 0x1457_0000;
+
+// ----- state ------------------------------------------------------------------------------------
+
+/// The saved tree, at launch: its focused pane's device is the selection (unless `SIMEE_DEVICE`
+/// named one). With none saved, one pane showing the selection.
+pub fn restore(s: &mut State) {
+    match s.prefs.current.stage_splits.get(MAIN).cloned() {
+        Some(mut tree) => {
+            tree.repair();
+            if std::env::var_os("SIMEE_DEVICE").is_none()
+                && let Some(d) = tree.focused().device.clone()
+            {
+                s.selected = Some(d);
+            }
+            s.split.tree = tree;
+        }
+        None => s.split.tree = Tree::new(s.selected.clone()),
+    }
+}
+
+/// A device's name for a pane (its UDID or AVD name when it's not listed).
+fn name_of(s: &State, udid: &str) -> String {
+    s.devices.iter().find(|d| d.udid == udid).map_or_else(|| udid.to_owned(), crate::list::display_name)
+}
+
+/// The device a new pane shows: the next running device that isn't on screen or out in a window
+/// of its own, in the list's order; else `fallback` (the pane split's own device).
+fn next_device(s: &State, fallback: Option<String>) -> Option<String> {
+    let shown = s.split.tree.devices();
+    let order = crate::list::order(s);
+    order
+        .into_iter()
+        .map(|i| &s.devices[i])
+        .find(|d| d.state == DeviceState::Booted && !shown.contains(&d.udid) && !s.popouts.is_open(&d.udid))
+        .map(|d| d.udid.clone())
+        .or(fallback)
+}
+
+/// Splits pane `id` toward `edge` with the next device in the new pane, and focuses it.
+pub fn split_pane(s: &mut State, id: PaneId, edge: Edge) {
+    let fallback = s.split.tree.pane(id).and_then(|p| p.device.clone());
+    let device = next_device(s, fallback);
+    if let Some(new) = s.split.tree.split(id, edge, device, false) {
+        focus_pane(s, new);
+    }
+}
+
+/// Opens `udid` in a new pane beside the focused one (the device menu's Open In › Split Right or
+/// Split Below).
+pub fn open_in_split(s: &mut State, udid: &str, edge: Edge) {
+    if s.popouts.is_open(udid) {
+        s.status = Some(format!("{} is in its own window: pop it back in to show it in a pane", name_of(s, udid)));
+        return;
+    }
+    let focus = s.split.tree.focus;
+    if let Some(new) = s.split.tree.split(focus, edge, Some(udid.to_owned()), false) {
+        s.split.tree.focus(new);
+        after_tree_change(s);
+    }
+}
+
+/// Closes pane `id`; the pane beside it takes the room (and focus).
+pub fn close_pane(s: &mut State, id: PaneId) {
+    if s.split.tree.close(id) {
+        s.split.menu = None;
+        after_tree_change(s);
+    }
+}
+
+/// Focuses pane `id`: the window's selection becomes its device, whose connection moves in from
+/// the side ([`before_select`]).
+pub fn focus_pane(s: &mut State, id: PaneId) {
+    if !s.split.tree.focus(id) {
+        return;
+    }
+    after_tree_change(s);
+}
+
+/// The focused pane changed or shows another device: the window selects that device.
+fn after_tree_change(s: &mut State) {
+    // A closed pane's place is nobody's: a drop there must find the pane that grew into it.
+    let tree = &s.split.tree;
+    s.split.rects.retain(|(p, _)| tree.has_pane(*p));
+    // A move that left focus on the same pane put another pane's view in it: the window's 3D
+    // toggle follows, or the poll would copy the old choice back onto the arrived pane.
+    if s.split.synced_focus == Some(tree.focus) {
+        s.view3d.on = tree.focused().view3d && s.view3d.supported;
+    }
+    if let Some(d) = s.split.tree.focused().device.clone()
+        && s.selected.as_ref() != Some(&d)
+    {
+        s.actions.push(Action::Select(d));
+    }
+}
+
+/// A key on an unfocused pane's screen (reached with Tab): the pane takes focus first, so the key
+/// goes to its device and not the focused pane's.
+fn pane_key(s: &mut State, id: PaneId, k: &KeyEvent, tx: &mut Tx) -> bool {
+    // The panes' own shortcuts act on the focused pane, wherever the keyboard's focus is.
+    if on_key(s, k, tx) {
+        return true;
+    }
+    if crate::keys::map(k) == crate::keys::KeyAction::Ignore {
+        return false;
+    }
+    if id != s.split.tree.focus && !focus_now(s, id) {
+        return false;
+    }
+    crate::view::device_key(s, k, tx)
+}
+
+/// Pane `id`'s 2D/3D choice flips: the focused pane's through ⌘3's action; another pane's on its
+/// own (it draws its own scene).
+pub fn toggle_pane_3d(s: &mut State, id: PaneId) {
+    if id == s.split.tree.focus {
+        s.actions.push(Action::ToggleView3d);
+        return;
+    }
+    if let Some(p) = s.split.tree.pane_mut(id) {
+        p.view3d = !p.view3d;
+    }
+}
+
+/// Focus moved from pane `old` to the focused one: the old pane keeps its camera, the new one's
+/// becomes the window's, and the window's 3D view is the new pane's choice.
+fn focus_moved(s: &mut State, old: Option<PaneId>) {
+    let new = s.split.tree.focus;
+    s.split.synced_focus = Some(new);
+    if let Some(old) = old.filter(|&o| o != new) {
+        s.split.views.retain(|(p, _)| *p != old);
+        s.split.views.push((old, s.view3d.view));
+        let at = s.split.views.iter().position(|(p, _)| *p == new);
+        s.view3d.view = at.map(|i| s.split.views.remove(i).1).unwrap_or_default();
+    }
+    s.view3d.on = s.split.tree.focused().view3d && s.view3d.supported;
+}
+
+/// Focuses pane `id` now, within the press that asked (a touch on its screen, a drag beside its
+/// body): the window selects its device and takes its connection before the press's input is
+/// queued. False when the pane has no device.
+pub fn focus_now(s: &mut State, id: PaneId) -> bool {
+    let Some(dev) = s.split.tree.pane(id).and_then(|p| p.device.clone()) else { return false };
+    let old = s.split.tree.focus;
+    if old != id {
+        s.split.tree.focus(id);
+        focus_moved(s, Some(old));
+    }
+    if s.selected.as_ref() != Some(&dev) {
+        s.debug.logs.clear();
+        before_select(s, &dev);
+        s.selected = Some(dev.clone());
+        s.actions.push(Action::Select(dev));
+    }
+    true
+}
+
+/// Pane `id`'s 3D camera: the window's while it's focused, else its own.
+fn view_mut(s: &mut State, id: PaneId) -> &mut crate::scene::View {
+    if id == s.split.tree.focus {
+        return &mut s.view3d.view;
+    }
+    if !s.split.views.iter().any(|(p, _)| *p == id) {
+        s.split.views.push((id, crate::scene::View::default()));
+    }
+    &mut s.split.views.iter_mut().find(|(p, _)| *p == id).expect("pushed above").1
+}
+
+/// A drag on pane `id`'s flat screen: its press focuses the pane (and its device) and every phase
+/// goes to that device, in its pixels.
+fn touch(s: &mut State, id: PaneId, d: &Drag, tx: &mut Tx) {
+    match d.phase {
+        Phase::Down => {
+            if !focus_now(s, id) {
+                return;
+            }
+            s.split.gesture = Some(id);
+        }
+        _ if s.split.gesture != Some(id) => return,
+        _ => {}
+    }
+    let (w, h) = s.screen_size();
+    let (x, y) = (d.x / d.w.max(1.0) * w as f32, d.y / d.h.max(1.0) * h as f32);
+    s.inputs.push(match d.phase {
+        Phase::Down => crate::Input::Down(x, y),
+        Phase::Move => crate::Input::Move(x, y),
+        Phase::Up => crate::Input::Up(x, y),
+    });
+    if d.phase == Phase::Up {
+        s.split.gesture = None;
+        // The pane is the window's stage again: keys go to its screen.
+        tx.focus_when_shown("device-screen", false);
+    }
+    tx.request_poll();
+}
+
+/// The headset pane `id` shows, if it shows one (`vision_nav::is_headset`).
+fn pane_headset(s: &State, id: PaneId) -> bool {
+    let Some(udid) = s.split.tree.pane(id).and_then(|p| p.device.as_deref()) else { return false };
+    s.devices.iter().find(|d| d.udid == udid).is_some_and(crate::vision_nav::is_headset)
+}
+
+/// The pointer moving over pane `id`'s flat screen while the pane isn't the window's stage: with
+/// ⌘ held over a headset, the pane takes focus, as a touch's press does, and the move turns that
+/// device's head (`vision_nav::command_move`; from then on the pane is the stage's own screen,
+/// which takes the moves that follow). Without ⌘ nothing happens here: hover and gaze never move
+/// focus, and a gaze goes only to the focused pane's Vision Pro.
+fn look(s: &mut State, id: PaneId, p: &PointerEvent, tx: &mut Tx) {
+    if p.pressing || !look_at(s, id, (p.x / p.w.max(1.0), p.y / p.h.max(1.0)), tx.mods().cmd) {
+        return;
+    }
+    // The pane is the window's stage now: keys go to its screen.
+    tx.focus_when_shown("device-screen", false);
+    tx.request_poll();
+}
+
+/// [`look`]'s decision, the pointer at `frac` of pane `id`'s screen across and down: true when
+/// the pane took focus for a ⌘ move over its headset and the move went to that head.
+fn look_at(s: &mut State, id: PaneId, (fx, fy): (f32, f32), command: bool) -> bool {
+    if !command || !pane_headset(s, id) || !focus_now(s, id) {
+        return false;
+    }
+    let (w, h) = s.screen_size();
+    crate::vision_nav::command_move(s, (fx * w as f32, fy * h as f32), true);
+    true
+}
+
+/// The pointer coming over or leaving pane `id`'s flat screen while it isn't the stage: over a
+/// headset the status line says how to look around; leaving ends a ⌘ look.
+fn hovered(s: &mut State, id: PaneId, inside: bool) {
+    if !inside {
+        crate::vision_nav::left(s);
+    } else if pane_headset(s, id) && s.status.is_none() {
+        s.status = Some(crate::vision_nav::MOUSE_LOOK_HINT.into());
+    }
+}
+
+/// A drag on pane `id`'s 3D slot: its press focuses the pane, then it is the 3D view's drag (a
+/// touch on the drawn screen, else the camera's orbit or pan).
+fn orbit(s: &mut State, id: PaneId, d: &Drag, tx: &mut Tx) {
+    match d.phase {
+        Phase::Down => {
+            if !focus_now(s, id) {
+                return;
+            }
+            s.split.gesture = Some(id);
+        }
+        _ if s.split.gesture != Some(id) => return,
+        _ => {}
+    }
+    crate::scene::on_drag(s, d, tx.mods(), tx.clock());
+    if d.phase == Phase::Up {
+        s.split.gesture = None;
+        tx.focus_when_shown("scene-3d", false);
+    }
+    tx.request_poll();
+}
+
+/// A 3D pane drawn by its own scene: what the compositor needs of it ([`scenes`]).
+pub struct PaneScene {
+    pub mark: u32,
+    /// It is the focused pane mid-gesture: the window's own scene.
+    pub focused: bool,
+    pub body: std::sync::Arc<sim_core::body::Body>,
+    pub size: (u32, u32),
+    pub turn: Rotation,
+    pub device: String,
+    pub view: crate::scene::View,
+}
+
+/// Pane `p`'s body and screen, when it draws a scene of its own: a 3D pane, split, that isn't the
+/// window's stage (unfocused, or focused mid-gesture), whose device is connected and has a body.
+fn pane_body(s: &State, p: &Pane) -> Option<(std::sync::Arc<sim_core::body::Body>, (u32, u32), Rotation)> {
+    let own = p.id != s.split.tree.focus || s.split.gesture == Some(p.id);
+    if !(s.split.tree.is_split() && p.view3d && own && s.view3d.supported) {
+        return None;
+    }
+    let udid = p.device.as_deref()?;
+    let info = s.devices.iter().find(|d| d.udid == udid)?;
+    let (size, turn) = match s.split.side.iter().find(|q| q.info.udid == udid) {
+        Some(q) => q.screen_view(),
+        None if s.selected.as_deref() == Some(udid) && s.showing_screen() => s.screen_view(),
+        None => return None,
+    };
+    let body = crate::scene::body_of(s, info)?;
+    crate::scene::place(&body, size, turn)?;
+    Some((body, size, turn))
+}
+
+/// The 3D panes that draw scenes of their own this frame.
+pub fn scenes(s: &State) -> Vec<PaneScene> {
+    let mut out = Vec::new();
+    for p in s.split.tree.panes() {
+        let Some((body, size, turn)) = pane_body(s, p) else { continue };
+        let focused = p.id == s.split.tree.focus;
+        let view =
+            if focused { s.view3d.view } else { s.split.views.iter().find(|(q, _)| *q == p.id).map_or_else(Default::default, |(_, v)| *v) };
+        let device = p.device.clone().unwrap_or_default();
+        out.push(PaneScene { mark: SCENE_MARK + p.id, focused, body, size, turn, device, view });
+    }
+    out
+}
+
+/// The window is about to select `new` (a list click, a pane focused, a drop): the focused pane
+/// shows it (or the pane already showing it takes focus), the device it had moves its connection
+/// to the side when a pane still shows it, and `new`'s side connection, when it has one, moves in.
+pub fn before_select(s: &mut State, new: &str) {
+    let old = s.selected.clone();
+    let tree = &mut s.split.tree;
+    if tree.focused().device.as_deref() != Some(new) {
+        let focus = tree.focus;
+        match tree.panes_of(new).into_iter().find(|&p| p != focus) {
+            Some(p) => {
+                tree.focus(p);
+            }
+            None => tree.focused_mut().device = Some(new.to_owned()),
+        }
+    }
+    if old.as_deref() == Some(new) {
+        return;
+    }
+    if let Some(old) = old
+        && !s.split.tree.panes_of(&old).is_empty()
+        && !s.popouts.is_open(&old)
+    {
+        park(s);
+    }
+    if let Some(i) = s.split.side.iter().position(|p| p.info.udid == new) {
+        let p = s.split.side.remove(i);
+        unpark(s, p);
+    }
+}
+
+/// Moves the window's connection (its selected device's) to the side, for a pane that isn't
+/// focused to keep showing.
+fn park(s: &mut State) {
+    let Some(info) = s.selected_info().cloned() else { return };
+    if s.live.is_none() && s.screen.is_none() && !s.offline_screen {
+        return;
+    }
+    if let Some((button, _)) = s.held.take() {
+        s.live.iter().for_each(|l| l.button(button, Direction::Up));
+    }
+    crate::stylus_off(s);
+    s.live.iter().for_each(|l| {
+        l.shared.leave_carplay();
+    });
+    let size = s.screen_size();
+    let p = Popped {
+        live: s.live.take(),
+        screen: s.screen.take(),
+        native: std::mem::take(&mut s.native),
+        pixels: s.pixels.clone(),
+        size,
+        turn: s.screen_rotation(),
+        shape: s.shape,
+        backend: s.android_backend.clone(),
+        scene_frames: s.hud_scene,
+        info,
+    };
+    // The next device presents into a surface of its own.
+    if let Some(w) = &s.waker {
+        s.native.set_waker(w.clone());
+    }
+    s.sized_for = None;
+    s.split.side.retain(|q| q.info.udid != p.info.udid);
+    s.split.side.push(p);
+}
+
+/// Makes a side connection the window's: the focused pane's device, connected already.
+fn unpark(s: &mut State, mut p: Popped) {
+    let udid = p.info.udid.clone();
+    if p.stopped() {
+        p.let_go();
+    }
+    if !s.offline {
+        if let Some((button, _)) = s.held.take() {
+            s.live.iter().for_each(|l| l.button(button, Direction::Up));
+        }
+        crate::stylus_off(s);
+        // What the window showed and no pane does: paused (Android) or closed (iOS), as a
+        // switch away always does.
+        s.pause_screen();
+        s.live = None;
+        if let Some(live) = &p.live {
+            s.debug.data_path = Some(live.data_path());
+            s.debug.aim(&udid, false);
+            s.debug.reload(&udid);
+        } else if p.screen.is_some() {
+            s.debug.aim(&udid, true);
+            s.debug.reload(&udid);
+        }
+    } else {
+        s.pixels = p.pixels.clone();
+        s.offline_turn = p.turn;
+    }
+    s.live = p.live;
+    s.screen = p.screen;
+    s.native = p.native;
+    s.shape = p.shape;
+    s.offline_size = p.size;
+    s.sized_for = None;
+}
+
+/// Lets go of a side connection no pane shows: an Android screen is paused (kept for a switch
+/// back, as the window's own are), an iOS connection closes.
+fn release(s: &mut State, mut p: Popped) {
+    if let Some(mut screen) = p.screen.take()
+        && screen.alive()
+    {
+        screen.pause();
+        s.paused.retain(|q| q.screen.udid != screen.udid);
+        s.paused.push(crate::Paused { screen, shape: p.shape, size: p.size });
+        if s.paused.len() > crate::PAUSED_LIMIT {
+            s.paused.remove(0);
+        }
+    }
+}
+
+/// Drops the side connections no unfocused pane needs: a device off screen, the window's own
+/// selection, one out in its own window, one that stopped.
+fn prune(s: &mut State) -> bool {
+    let wanted = |s: &State, udid: &str| s.split.tree.shows(udid) && s.selected.as_deref() != Some(udid) && !s.popouts.is_open(udid);
+    s.split.connecting.retain(|c| s.split.tree.shows(&c.info.udid) && s.selected.as_deref() != Some(c.info.udid.as_str()));
+    if s.split.side.is_empty() {
+        return false;
+    }
+    let listed = !s.devices.is_empty();
+    let mut keep = Vec::new();
+    let mut changed = false;
+    for p in std::mem::take(&mut s.split.side) {
+        let udid = p.info.udid.clone();
+        let running = !listed || s.devices.iter().any(|d| d.udid == udid && d.state == DeviceState::Booted);
+        if wanted(s, &udid) && running && !p.stopped() && !keep.iter().any(|q: &Popped| q.info.udid == udid) {
+            keep.push(p);
+        } else {
+            changed = true;
+            release(s, p);
+        }
+    }
+    s.split.side = keep;
+    changed
+}
+
+/// Connects a device an unfocused pane shows: an iOS device's capture into a surface of its own, an
+/// Android device's display stream (resumed when it was paused).
+fn connect_side(s: &mut State, info: &DeviceInfo) -> Result<Option<Popped>, String> {
+    let waker = s.waker.clone().ok_or("the window hasn't set up")?;
+    let shape = info.kind().map_or(Shape::Rounded, |k| k.profile().shape);
+    let backend = s.android_backend.clone();
+    let (p_shape, p_size) = (shape, (1206, 2622));
+    let mut p = Popped {
+        info: info.clone(),
+        live: None,
+        screen: None,
+        native: NativeSurface::new(),
+        pixels: Pixels::new(),
+        size: (1206, 2622),
+        turn: Rotation::Deg0,
+        shape,
+        backend: backend.clone(),
+        scene_frames: None,
+    };
+    match info.platform {
+        Platform::Ios => {
+            if s.ctx.is_none() {
+                s.ctx = Some(crate::device::open_context());
+            }
+            let ctx = match &s.ctx {
+                Some(Ok(ctx)) => ctx,
+                Some(Err(e)) => return Err(e.clone()),
+                None => return Err("no simulator service".into()),
+            };
+            p.native.set_waker(waker.clone());
+            let live = crate::device::Live::connect(ctx, &info.udid, p.native.clone(), waker)?;
+            live.set_visible(s.visible);
+            p.live = Some(live);
+        }
+        Platform::Android => {
+            let backend = backend.ok_or("no Android backend")?;
+            let console =
+                work::Worker::start("simee-android-console", android::lookup(backend.clone(), info.udid.clone()), s.outbox.clone());
+            if let Some(i) = s.paused.iter().position(|q| q.screen.udid == info.udid) {
+                let mut q = s.paused.remove(i);
+                q.screen.resume(console, s.visible);
+                if q.screen.alive() {
+                    (p.shape, p.size) = (q.shape, q.size);
+                    p.screen = Some(q.screen);
+                    return Ok(Some(p));
+                }
+                return Err(format!("{} stopped", info.name));
+            }
+            // The AVD's config and its display socket are read off the UI thread, as the main
+            // window's own connection reads them on the scanner's.
+            let slot: Arc<Mutex<Option<Result<Linked, String>>>> = Arc::default();
+            let (out, udid, name, wake) = (slot.clone(), info.udid.clone(), info.name.clone(), s.waker.clone());
+            let spawned = std::thread::Builder::new().name("simee-split-connect".into()).spawn(move || {
+                let linked = (|| {
+                    let device = backend.device(&udid)?;
+                    let mut shape = p_shape;
+                    if let Ok(profile) = device.profile() {
+                        shape = profile.shape;
+                    }
+                    let size = device.screen_size().unwrap_or(p_size);
+                    let dir = device.avd.as_ref().map(|a| a.dir.clone()).ok_or_else(|| format!("{name} has no AVD folder"))?;
+                    let screen = android::Screen::connect(&udid, dir, android::stream_max_width(size), console)?;
+                    Ok(Linked { screen, shape, size })
+                })();
+                if let Ok(mut o) = out.lock() {
+                    *o = Some(linked);
+                }
+                if let Some(w) = wake {
+                    w();
+                }
+            });
+            if let Err(e) = spawned {
+                return Err(format!("{}: {e}", info.name));
+            }
+            s.split.connecting.push(Connecting { info: info.clone(), slot });
+            return Ok(None);
+        }
+    }
+    Ok(Some(p))
+}
+
+/// Connects the devices unfocused panes show that have no connection yet, and takes in the ones
+/// whose threads are done.
+fn connect_missing(s: &mut State, t: f64) -> bool {
+    let mut changed = take_connected(s, t);
+    s.split.failed.retain(|(_, at)| t - at < RETRY);
+    if !s.split.tree.is_split() {
+        return changed;
+    }
+    // Only a device still to connect is cloned out: a settled stage allocates nothing here.
+    let mut missing: Vec<DeviceInfo> = Vec::new();
+    s.split.tree.each_pane(|p| {
+        let Some(udid) = p.device.as_deref() else { return };
+        if s.selected.as_deref() == Some(udid)
+            || s.split.side.iter().any(|q| q.info.udid == udid)
+            || s.split.connecting.iter().any(|c| c.info.udid == udid)
+            || s.popouts.is_open(udid)
+            || s.split.failed.iter().any(|(u, _)| u == udid)
+            || missing.iter().any(|d| d.udid == udid)
+        {
+            return;
+        }
+        if let Some(info) = s.devices.iter().find(|d| d.udid == udid && d.state == DeviceState::Booted) {
+            missing.push(info.clone());
+        }
+    });
+    for info in missing {
+        match connect_side(s, &info) {
+            Ok(Some(p)) => {
+                s.split.side.push(p);
+                changed = true;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                s.split.failed.push((info.udid.clone(), t));
+                s.status = Some(format!("{}: {e}", info.name));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Android connections their threads finished: a screen joins the side connections, a failure is
+/// retried after [`RETRY`] like any other.
+fn take_connected(s: &mut State, t: f64) -> bool {
+    if s.split.connecting.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let mut waiting = Vec::new();
+    for c in std::mem::take(&mut s.split.connecting) {
+        let done = c.slot.lock().ok().and_then(|mut o| o.take());
+        let Some(done) = done else {
+            waiting.push(c);
+            continue;
+        };
+        changed = true;
+        match done {
+            Ok(link) => {
+                link.screen.set_visible(s.visible);
+                s.split.side.push(Popped {
+                    info: c.info,
+                    live: None,
+                    screen: Some(link.screen),
+                    native: NativeSurface::new(),
+                    pixels: Pixels::new(),
+                    size: link.size,
+                    turn: Rotation::Deg0,
+                    shape: link.shape,
+                    backend: s.android_backend.clone(),
+                    scene_frames: None,
+                });
+            }
+            Err(e) => {
+                s.split.failed.push((c.info.udid.clone(), t));
+                s.status = Some(format!("{}: {e}", c.info.name));
+            }
+        }
+    }
+    s.split.connecting = waiting;
+    changed
+}
+
+/// The window was hidden or shown: side screens read frames only while it shows.
+pub fn set_visible(s: &State, visible: bool) {
+    for p in &s.split.side {
+        p.live.iter().for_each(|l| l.set_visible(visible));
+        p.screen.iter().for_each(|sc| sc.set_visible(visible));
+    }
+}
+
+/// Every poll, after the actions: the focused pane follows the selection, the window's 3D view
+/// follows the focused pane, side connections are made and let go, and the tree is saved.
+pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    // A selection made elsewhere (a scan resolving it, a pop-out moving on): the focused pane
+    // shows it, or the pane already showing it takes focus. An empty pane focused in a split
+    // stays empty.
+    if let Some(sel) = s.selected.clone() {
+        let focused = s.split.tree.focused().device.clone();
+        if focused.as_ref() != Some(&sel) && (focused.is_some() || !s.split.tree.is_split()) {
+            let tree = &mut s.split.tree;
+            match tree.panes_of(&sel).first() {
+                Some(&p) => {
+                    tree.focus(p);
+                }
+                None => tree.focused_mut().device = Some(sel),
+            }
+            changed = true;
+        }
+    }
+    // Each pane's 2D or 3D: a pane taking focus sets the window's view; then the view's toggle
+    // (⌘3, the toolbar) is the focused pane's.
+    let focus = s.split.tree.focus;
+    if s.split.synced_focus != Some(focus) {
+        let old = s.split.synced_focus;
+        if old.is_none() && !s.split.tree.is_split() {
+            s.split.synced_focus = Some(focus);
+            s.split.tree.focused_mut().view3d = s.view3d.on;
+        } else {
+            focus_moved(s, old);
+            tx.instant();
+            changed = true;
+        }
+    } else if s.split.tree.focused().view3d != s.view3d.on {
+        s.split.tree.focused_mut().view3d = s.view3d.on;
+    }
+    // Each pane's own camera: its motion's frames, then nothing; a closed pane's goes. The
+    // rectangle of a pane that closed goes with it.
+    let tree = &s.split.tree;
+    s.split.views.retain(|(p, _)| tree.has_pane(*p) && *p != focus);
+    s.split.rects.retain(|(p, _)| tree.has_pane(*p));
+    for (_, v) in &mut s.split.views {
+        if v.step(t) {
+            changed = true;
+            if v.moving() {
+                tx.wake_after(std::time::Duration::ZERO);
+            }
+        }
+    }
+    changed |= prune(s);
+    if !s.offline {
+        changed |= connect_missing(s, t);
+        if !s.split.failed.is_empty() {
+            tx.wake_after(std::time::Duration::from_secs_f64(RETRY));
+        }
+    }
+    // A side screen's first frame or turn changes its box. Compared in place: nothing is
+    // allocated unless one did change.
+    let unchanged = s.split.drawn.len() == s.split.side.len()
+        && s.split.side.iter().zip(&s.split.drawn).all(|(p, (udid, size, turn))| {
+            let (now_size, now_turn) = p.screen_view();
+            p.info.udid == *udid && now_size == *size && now_turn == *turn
+        });
+    if !unchanged {
+        s.split.drawn = s
+            .split
+            .side
+            .iter()
+            .map(|p| {
+                let (size, turn) = p.screen_view();
+                (p.info.udid.clone(), size, turn)
+            })
+            .collect();
+        changed = true;
+    }
+    // Saved while split; one pane is the window as it always was. Compared with the saved tree
+    // where it lies: the tree is cloned only when it differs.
+    if s.split.tree.is_split() {
+        if s.prefs.current.stage_splits.get(MAIN) != Some(&s.split.tree) {
+            s.prefs.current.stage_splits.insert(MAIN.into(), s.split.tree.clone());
+        }
+    } else if s.prefs.current.stage_splits.contains_key(MAIN) {
+        s.prefs.current.stage_splits.remove(MAIN);
+    }
+    changed
+}
+
+// ----- keys ---------------------------------------------------------------------------------------
+
+/// The arrow key's edge.
+fn arrow(k: &Key) -> Option<Edge> {
+    match k {
+        Key::Left => Some(Edge::Left),
+        Key::Right => Some(Edge::Right),
+        Key::Up => Some(Edge::Top),
+        Key::Down => Some(Edge::Bottom),
+        _ => None,
+    }
+}
+
+/// The room the tree is laid out in, for moving focus: the stage as last laid out.
+fn room(s: &State) -> [f32; 4] {
+    s.split.stage_rect.unwrap_or([0.0, 0.0, 1000.0, 800.0])
+}
+
+/// ⌘D splits right, ⌘⇧D below; ⌘⌥W closes the focused pane; ⌘⌥ and an arrow focuses the pane that
+/// way, with ⇧ swaps with it.
+pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = k.mods;
+    let done = match &k.key {
+        Key::Command('d') if !m.alt && !m.ctrl => {
+            let focus = s.split.tree.focus;
+            split_pane(s, focus, if m.shift { Edge::Bottom } else { Edge::Right });
+            true
+        }
+        Key::Command('w') if m.alt && !m.shift && s.split.tree.is_split() => {
+            let focus = s.split.tree.focus;
+            close_pane(s, focus);
+            true
+        }
+        key if m.cmd && m.alt && !m.ctrl && s.split.tree.is_split() => {
+            let Some(edge) = arrow(key) else { return false };
+            let focus = s.split.tree.focus;
+            if let Some(to) = s.split.tree.neighbor(focus, edge, room(s)) {
+                if m.shift {
+                    s.split.tree.move_pane(focus, to, Zone::Center);
+                    after_tree_change(s);
+                } else {
+                    focus_pane(s, to);
+                }
+            }
+            true
+        }
+        _ => false,
+    };
+    if done {
+        tx.request_poll();
+    }
+    done
+}
+
+// ----- drag and drop ----------------------------------------------------------------------------
+
+/// The pane and zone under `at` (window points): any pane's while split; the stage's one pane
+/// otherwise.
+pub fn target_at(s: &State, at: [f32; 2]) -> Option<(PaneId, Zone)> {
+    if s.split.tree.is_split() {
+        return s.split.rects.iter().find_map(|&(id, r)| split::zone_at(r, at).map(|z| (id, z)));
+    }
+    s.split.stage_rect.and_then(|r| split::zone_at(r, at)).map(|z| (s.split.tree.focus, z))
+}
+
+/// A drag of `source`: past [`SLOP`] it carries it, its target following the pointer; letting go
+/// over a pane drops it there ([`drop_on`]). Escape cancels.
+pub fn drag(s: &mut State, source: Source, d: &Drag) {
+    match d.phase {
+        Phase::Down => {}
+        Phase::Move => {
+            if s.split.drag.is_none() && d.dx.abs().max(d.dy.abs()) < SLOP {
+                return;
+            }
+            let at = d.window_point();
+            let target = target_at(s, at).filter(|t| !is_noop(s, &source, *t));
+            s.split.drag = Some(Dragging { source, at, target });
+        }
+        Phase::Up => {
+            let Some(g) = s.split.drag.take() else { return };
+            if d.cancelled() {
+                return;
+            }
+            if let Some((pane, zone)) = target_at(s, d.window_point()).or(g.target) {
+                drop_on(s, g.source, pane, zone);
+            }
+        }
+    }
+}
+
+/// A drop that would change nothing: a pane onto itself.
+fn is_noop(s: &State, source: &Source, (pane, _): (PaneId, Zone)) -> bool {
+    match source {
+        Source::Pane(from) => *from == pane || !s.split.tree.is_split(),
+        Source::Device(_) => false,
+    }
+}
+
+/// Drops `source` on `pane` at `zone` ([`Tree::drop_device`], [`Tree::move_pane`]).
+pub fn drop_on(s: &mut State, source: Source, pane: PaneId, zone: Zone) {
+    match source {
+        Source::Device(udid) => {
+            if s.popouts.is_open(&udid) {
+                s.status = Some(format!("{} is in its own window: pop it back in to show it in a pane", name_of(s, &udid)));
+                return;
+            }
+            s.split.tree.drop_device(pane, zone, &udid);
+        }
+        Source::Pane(from) => {
+            s.split.tree.move_pane(from, pane, zone);
+        }
+    }
+    after_tree_change(s);
+}
+
+/// The drop highlight over the one-pane stage, while a drag is over it.
+pub fn stage_highlight(s: &State, t: Theme) -> Option<El> {
+    if s.split.tree.is_split() {
+        return None;
+    }
+    let [x, y, w, h] = s.split.stage_rect?;
+    highlight(s, s.split.tree.focus, [x, y, w, h], t)
+}
+
+/// The highlight of the zone a drag would drop in, over pane `id` at `rect` (window points),
+/// pinned inside it.
+fn highlight(s: &State, id: PaneId, [_, _, w, h]: [f32; 4], t: Theme) -> Option<El> {
+    let (pane, zone) = s.split.drag.as_ref()?.target?;
+    if pane != id {
+        return None;
+    }
+    let [zx, zy, zw, zh] = split::zone_rect([0.0, 0.0, w, h], zone);
+    let accent = tok::accent(0, s.dark);
+    let label = match zone {
+        Zone::Center => "Show here".to_owned(),
+        Zone::Edge(e) => format!("Split {}", e.label()),
+    };
+    Some(
+        col()
+            .key(format!("pane-drop-{id}"))
+            .pin(Some(zx), Some(zy), Some((w - zx - zw).max(0.0)), Some((h - zy - zh).max(0.0)))
+            .radius(radius::MD)
+            .fill(accent.alpha(0.18))
+            .border(2.0, accent)
+            .center()
+            .child(text(label).font(type_::LABEL).color(t.text)),
+    )
+}
+
+/// What follows the pointer during a drag: the device's or the pane's name.
+pub fn ghost(s: &State, t: Theme) -> Option<El> {
+    let g = s.split.drag.as_ref()?;
+    let name = match &g.source {
+        Source::Device(udid) => name_of(s, udid),
+        Source::Pane(id) => s.split.tree.pane(*id).and_then(|p| p.device.as_deref()).map_or_else(|| "Empty pane".into(), |u| name_of(s, u)),
+    };
+    Some(
+        row()
+            .key("split-drag-ghost")
+            .absolute(g.at[0] + 14.0, g.at[1] + 10.0)
+            .h(24.0)
+            .px(10.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .child(text(name).font(type_::LABEL).color(t.text)),
+    )
+}
+
+// ----- view ---------------------------------------------------------------------------------------
+
+/// The stage's body: `focused` (the stage as it always was) alone with one pane; the tree of
+/// panes, `focused` in the focused one, while split.
+pub fn stage_body(s: &State, focused: El, t: Theme) -> El {
+    if !s.split.tree.is_split() {
+        return focused;
+    }
+    let mut focused = Some(focused);
+    node(s, &s.split.tree.root, String::new(), &mut focused, t).key("split-root").w_full().grow(1.0).min_h(0.0).min_w(0.0)
+}
+
+fn node(s: &State, n: &Node, path: String, focused: &mut Option<El>, t: Theme) -> El {
+    match n {
+        Node::Pane(p) => pane(s, p, focused, t),
+        Node::Split(sp) => {
+            let first = node(s, &sp.first, format!("{path}0"), focused, t);
+            let second = node(s, &sp.second, format!("{path}1"), focused, t);
+            let axis = sp.axis;
+            let (container, first, second, divider) = match axis {
+                Axis::Row => (
+                    row(),
+                    first.w(0.0).grow(sp.ratio).min_w(0.0).h_full(),
+                    second.w(0.0).grow(1.0 - sp.ratio).min_w(0.0).h_full(),
+                    el().w(split::DIVIDER).h_full().cursor(Cursor::ResizeColumn),
+                ),
+                Axis::Column => (
+                    col(),
+                    first.h(0.0).grow(sp.ratio).min_h(0.0).w_full(),
+                    second.h(0.0).grow(1.0 - sp.ratio).min_h(0.0).w_full(),
+                    el().h(split::DIVIDER).w_full().cursor(Cursor::ResizeRow),
+                ),
+            };
+            let (on_drag, on_layout) = (path.clone(), path.clone());
+            let divider = divider
+                .key(format!("split-divider-{path}"))
+                .role("separator")
+                .label("Pane divider")
+                .help("Drag to resize the panes")
+                .hit()
+                .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| resize(s, &on_drag, axis, d));
+            container
+                .key(format!("split-{path}"))
+                .on_layout(move |s: &mut State, r: [f32; 4]| {
+                    s.split.rooms.retain(|(p, _)| *p != on_layout);
+                    s.split.rooms.push((on_layout.clone(), r));
+                })
+                .child(first)
+                .child(divider)
+                .child(second)
+        }
+    }
+}
+
+/// A divider's drag: the split's share follows the pointer, held by [`split::clamp_ratio`];
+/// Escape puts it back.
+fn resize(s: &mut State, path: &str, axis: Axis, d: &mut Drag) {
+    let Some(room) = s.split.rooms.iter().find(|(p, _)| p == path).map(|(_, r)| *r) else { return };
+    let extent = if axis == Axis::Row { room[2] } else { room[3] };
+    match d.phase {
+        Phase::Down => d.data = s.split.tree.split_at(path).map_or(0.5, |sp| sp.ratio),
+        Phase::Up if d.cancelled() => {
+            s.split.tree.resize(path, d.data, extent);
+        }
+        Phase::Move | Phase::Up => {
+            let along = if axis == Axis::Row { d.dx } else { d.dy };
+            s.split.tree.resize(path, d.data + along / (extent - split::DIVIDER).max(1.0), extent);
+        }
+    }
+}
+
+/// A small icon button in a pane's title.
+fn title_button(key: String, glyph: &'static Icon, label: &str, on: bool, t: Theme, press: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .checked(on)
+        .h(22.0)
+        .px(5.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(if on { tok::accent(0, true) } else { Color::TRANSPARENT })
+        .hover(t.hover)
+        .on_press(press)
+        .child(rune::icon(glyph, 13.0).color(t.text))
+}
+
+/// A pane's title: its device's name (a press focuses it, a drag moves it), its 2D/3D toggle, the
+/// split buttons, its menu and Close.
+fn title(s: &State, p: &Pane, t: Theme) -> El {
+    let id = p.id;
+    let focused = id == s.split.tree.focus;
+    let name = p.device.as_deref().map_or_else(|| "Empty pane".to_owned(), |u| name_of(s, u));
+    let platform = p.device.as_deref().and_then(|u| s.devices.iter().find(|d| d.udid == u)).map(|d| crate::view::platform_badge(d, t));
+    let label3d = if p.view3d { "Show in 2D" } else { "Show in 3D" };
+    let help3d = if p.view3d && !focused { "3D: shown in 3D while this pane is focused" } else { label3d };
+    let view3d =
+        title_button(format!("pane-3d-{id}"), &crate::view::CUBE, label3d, p.view3d, t, move |s: &mut State| toggle_pane_3d(s, id))
+            .help(help3d.to_owned());
+    row()
+        .key(format!("pane-title-{id}"))
+        .w_full()
+        .h(TITLE_H)
+        .min_h(TITLE_H)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(4.0)
+        .center_y()
+        .cursor(Cursor::Grab)
+        .help("Drag to move this pane onto another, or to an edge")
+        .on_press(move |s: &mut State| focus_pane(s, id))
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            drag(s, Source::Pane(id), d);
+            tx.request_poll();
+        })
+        .child(
+            text(name)
+                .key(format!("pane-name-{id}"))
+                .font(type_::LABEL)
+                .color(if focused { t.text } else { t.text_secondary })
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .children(platform)
+        .child(view3d)
+        .child(title_button(format!("pane-split-right-{id}"), &icons::SPLIT_RIGHT, "Split Right (⌘D)", false, t, move |s: &mut State| {
+            split_pane(s, id, Edge::Right)
+        }))
+        .child(title_button(
+            format!("pane-split-down-{id}"),
+            &icons::SPLIT_DOWN,
+            "Split Below (⌘⇧D)",
+            false,
+            t,
+            move |s: &mut State| split_pane(s, id, Edge::Bottom),
+        ))
+        .child(title_button(
+            format!("pane-more-{id}"),
+            &crate::view::MORE,
+            "Pane menu",
+            s.split.menu == Some(id),
+            t,
+            move |s: &mut State| s.split.menu = if s.split.menu == Some(id) { None } else { Some(id) },
+        ))
+        .child(title_button(format!("pane-close-{id}"), &icons::CLOSE, "Close Pane (⌘⌥W)", false, t, move |s: &mut State| {
+            close_pane(s, id)
+        }))
+}
+
+/// One pane: its title over its screen, framed in the accent while it's focused.
+fn pane(s: &State, p: &Pane, focused: &mut Option<El>, t: Theme) -> El {
+    let id = p.id;
+    let is_focus = id == s.split.tree.focus;
+    let own = is_focus && p.device.is_some() && p.device == s.selected && s.split.gesture != Some(id);
+    let content = match focused.take_if(|_| own) {
+        Some(body) => body,
+        None => {
+            let shown = mirror(s, p, t);
+            col()
+                .key(format!("pane-body-{id}"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .center()
+                .on_press(move |s: &mut State| focus_pane(s, id))
+                .child(shown)
+        }
+    };
+    let accent = tok::accent(0, s.dark);
+    let rect = s.split.rects.iter().find(|(p, _)| *p == id).map(|(_, r)| *r);
+    col()
+        .key(format!("pane-{id}"))
+        .role("group")
+        .label(format!("Pane {}", s.split.tree.panes().iter().position(|q| q.id == id).map_or(0, |i| i + 1)))
+        .radius(radius::MD)
+        .border(if is_focus { 1.5 } else { 1.0 }, if is_focus { accent } else { t.separator })
+        .on_layout(move |s: &mut State, r: [f32; 4]| {
+            s.split.rects.retain(|(p, _)| *p != id);
+            s.split.rects.push((id, r));
+        })
+        .child(title(s, p, t))
+        .child(col().w_full().grow(1.0).min_h(0.0).px(8.0).pb(8.0).child(content))
+        .children(rect.and_then(|r| highlight(s, id, r, t)))
+}
+
+/// What a pane that isn't the window's focused screen shows: its device's side connection, the
+/// window's own surface when it shows the selected device too, or why there's nothing.
+fn mirror(s: &State, p: &Pane, t: Theme) -> El {
+    let id = p.id;
+    let Some(udid) = p.device.as_deref() else {
+        return empty(id, "Drag a device here from the list".into(), None, t);
+    };
+    if s.popouts.is_open(udid) {
+        return empty(id, format!("{} is in its own window", name_of(s, udid)), None, t);
+    }
+    let key = format!("pane-screen-{id}");
+    let three = pane_body(s, p);
+    let shown = match s.split.side.iter().find(|q| q.info.udid == udid) {
+        Some(side) => {
+            let (size, turn) = side.screen_view();
+            Some(screen(key, size, turn, side.shape, (&side.live, &side.screen), &side.native, &side.pixels, three.is_some()))
+        }
+        None if s.selected.as_deref() == Some(udid) && s.showing_screen() => {
+            let (size, turn) = s.screen_view();
+            Some(screen(key, size, turn, s.shape, (&s.live, &s.screen), &s.native, &s.pixels, three.is_some()))
+        }
+        None => None,
+    };
+    if let Some(flat) = shown {
+        return match three {
+            Some((body, size, turn)) => scene_stage(s, p, flat, body, size, turn),
+            None => flat
+                .focusable(true)
+                .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| pane_key(s, id, k, tx))
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| touch(s, id, d, tx))
+                .on_pointer_move_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| look(s, id, &p, tx))
+                .on_hover_change(move |s: &mut State, inside: bool, _: &mut Tx| hovered(s, id, inside)),
+        };
+    }
+    match s.devices.iter().find(|d| d.udid == udid) {
+        None if !s.devices.is_empty() => {
+            let close = (format!("pane-empty-close-{id}"), "Close Pane", Action::Refresh);
+            empty(id, format!("{udid} isn't on this Mac any more"), Some(close), t)
+        }
+        None => empty(id, format!("Looking for {udid}…"), None, t),
+        Some(d) if d.state == DeviceState::Booted => empty(id, format!("Connecting to {}…", crate::list::display_name(d)), None, t),
+        Some(d) => {
+            let boot = (format!("pane-boot-{id}"), "Boot", Action::Boot(d.udid.clone()));
+            empty(id, format!("{} isn't running", crate::list::display_name(d)), Some(boot), t)
+        }
+    }
+}
+
+/// A pane's 3D stage, as the window's 3D stage is laid out (`view::screen`): the flat screen in
+/// margins the body's bleed takes, and over it the pane's own slot, drawn by its own scene.
+fn scene_stage(s: &State, p: &Pane, flat: El, body: std::sync::Arc<sim_core::body::Body>, size: (u32, u32), turn: Rotation) -> El {
+    let id = p.id;
+    let ratio = size.0 as f32 / size.1.max(1) as f32;
+    let placement = crate::scene::place(&body, size, turn).expect("pane_body placed it");
+    let reach = crate::scene::reach_of(body, placement);
+    let [ml, mr, my] = crate::scene::shares(reach);
+    let bezel = p.device.as_deref().and_then(|u| s.devices.iter().find(|d| d.udid == u)).and_then(crate::controls::bezel).is_some();
+    let inset = if bezel { crate::bezel::BAND } else { 0.0 };
+    let across = |share| el().w_frac(share).min_w(inset);
+    let down = || el().h_frac(my).min_h(inset);
+    let view = if id == s.split.tree.focus {
+        s.view3d.view
+    } else {
+        s.split.views.iter().find(|(q, _)| *q == id).map_or_else(Default::default, |(_, v)| *v)
+    };
+    let slot = rune::effect(SCENE_MARK + id)
+        .key(format!("pane-scene-{id}"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .effect_backdrop(true)
+        .effect_data([inset, ratio, reach[0], reach[2]])
+        .cursor(if view.grabbing() { Cursor::Grabbing } else { Cursor::Grab })
+        .focusable(true)
+        .on_key(move |s: &mut State, k: &KeyEvent, tx: &mut Tx| pane_key(s, id, k, tx))
+        .on_layout(move |s: &mut State, r: [f32; 4]| view_mut(s, id).slot = [r[2], r[3]])
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| orbit(s, id, d, tx))
+        .on_wheel(move |s: &mut State, e: rune::WheelEvent, tx: &mut Tx| {
+            view_mut(s, id).wheel(&e, tx.clock());
+            tx.request_poll();
+            true
+        })
+        .on_magnify(move |s: &mut State, e: rune::MagnifyEvent, tx: &mut Tx| {
+            view_mut(s, id).magnify(&e, tx.clock());
+            tx.request_poll();
+            true
+        })
+        .on_rotate(move |s: &mut State, e: rune::RotateEvent, tx: &mut Tx| {
+            view_mut(s, id).rotate(&e, tx.clock());
+            tx.request_poll();
+            true
+        });
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .center()
+        .child(down())
+        .child(row().w_full().grow(1.0).min_h(0.0).center().child(across(ml)).child(flat).child(across(mr)))
+        .child(down())
+        .child(slot)
+}
+
+/// A live screen drawn upright in a pane, as a pop-out draws its device's; square under a 3D
+/// pane's scene (the scene's texture).
+#[allow(clippy::too_many_arguments)]
+fn screen(
+    key: String,
+    (w, h): (u32, u32),
+    turn: Rotation,
+    shape: Shape,
+    (live, sc): (&Option<crate::device::Live>, &Option<android::Screen>),
+    native: &NativeSurface,
+    pixels: &Pixels,
+    scene: bool,
+) -> El {
+    let ratio = w as f32 / h.max(1) as f32;
+    let corners = if scene { 0.0 } else { crate::view::screen_radius(shape, 10_000.0) };
+    let device = el().key(key.clone()).aspect_fit(ratio).radius(corners);
+    let inner = format!("{key}-pixels");
+    match (live, sc) {
+        (Some(_), _) => crate::view::live_surface(device, native, turn, ratio, corners, &inner),
+        (None, Some(sc)) if turn != Rotation::Deg0 => crate::view::turned(device, &sc.pixels, turn, ratio, corners),
+        (None, Some(sc)) => device.pixels_fit(&sc.pixels, SurfaceFit::Fill),
+        (None, None) if turn != Rotation::Deg0 => crate::view::turned(device, pixels, turn, ratio, corners),
+        (None, None) => device.pixels(pixels),
+    }
+}
+
+/// An empty pane: what it's waiting for, and the one thing to do about it. "Close Pane" closes it;
+/// any other button queues its action.
+fn empty(id: PaneId, message: String, button: Option<(String, &'static str, Action)>, t: Theme) -> El {
+    let body = col()
+        .key(format!("pane-empty-{id}"))
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(12.0)
+        .child(text(message).key(format!("pane-empty-text-{id}")).font(type_::BODY).color(t.text_secondary).wrap().max_w(320.0));
+    match button {
+        Some((key, label, action)) => body.child(
+            row()
+                .key(key)
+                .role("button")
+                .label(label)
+                .h(28.0)
+                .px(12.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(t.control_off)
+                .hover(t.hover)
+                .child(text(label).font(type_::LABEL).color(t.text))
+                .on_press(move |s: &mut State| {
+                    if label == "Close Pane" {
+                        close_pane(s, id);
+                    } else {
+                        s.actions.push(action.clone());
+                    }
+                }),
+        ),
+        None => body,
+    }
+}
+
+/// The pane menu: split, 2D/3D, Move to Pane (swap with another), Close. Over the window,
+/// under the pane's … button.
+pub fn menu(s: &State, t: Theme) -> Option<El> {
+    let id = s.split.menu?;
+    let p = s.split.tree.pane(id)?.clone();
+    let item = |key: String, label: String, enabled: bool, press: Box<dyn Fn(&mut State)>| {
+        row()
+            .key(key)
+            .role("menuitem")
+            .label(label.clone())
+            .disabled(!enabled)
+            .w_full()
+            .h(26.0)
+            .px(10.0)
+            .center_y()
+            .radius(radius::SM)
+            .hover(t.hover)
+            .on_press(move |s: &mut State| {
+                s.split.menu = None;
+                press(s);
+            })
+            .child(text(label).font(type_::LABEL).color(if enabled { t.text } else { t.text_secondary.alpha(0.55) }))
+    };
+    let mut card = col()
+        .key("pane-menu")
+        .role("menu")
+        .label("Pane")
+        .min_w(220.0)
+        .padding(4.0)
+        .gap(1.0)
+        .radius(radius::MD)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .shadow(6.0, 18.0, Color::BLACK.alpha(0.45))
+        .anchored(format!("pane-more-{id}"), Side::Bottom, Align::End, 4.0)
+        .modal(true, |s: &mut State| s.split.menu = None)
+        .child(item("pane-menu-split-right".into(), "Split Right  ⌘D".into(), true, Box::new(move |s| split_pane(s, id, Edge::Right))))
+        .child(item("pane-menu-split-down".into(), "Split Below  ⌘⇧D".into(), true, Box::new(move |s| split_pane(s, id, Edge::Bottom))))
+        .child(item(
+            "pane-menu-3d".into(),
+            if p.view3d { "Show in 2D".into() } else { "Show in 3D".into() },
+            true,
+            Box::new(move |s| toggle_pane_3d(s, id)),
+        ));
+    let others: Vec<(PaneId, String)> = s
+        .split
+        .tree
+        .panes()
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| q.id != id)
+        .map(|(i, q)| (q.id, format!("Move to Pane {} · {}", i + 1, q.device.as_deref().map_or_else(|| "empty".into(), |u| name_of(s, u)))))
+        .collect();
+    if !others.is_empty() {
+        card = card.child(el().w_full().h(1.0).my(3.0).fill(t.separator));
+        for (to, label) in others {
+            card = card.child(item(
+                format!("pane-menu-move-{to}"),
+                label,
+                true,
+                Box::new(move |s| {
+                    s.split.tree.move_pane(id, to, Zone::Center);
+                    after_tree_change(s);
+                }),
+            ));
+        }
+    }
+    let can_close = s.split.tree.is_split();
+    Some(card.child(el().w_full().h(1.0).my(3.0).fill(t.separator)).child(item(
+        "pane-menu-close".into(),
+        "Close Pane  ⌘⌥W".into(),
+        can_close,
+        Box::new(move |s| close_pane(s, id)),
+    )))
+}
+
+// ----- headless scenes ----------------------------------------------------------------------------
+
+/// A synthetic screen for a scene's side pane, in `color`.
+fn side_device(s: &State, udid: &str, (w, h): (u32, u32), shape: Shape, tint: [u8; 3]) -> Option<Popped> {
+    let info = s.devices.iter().find(|d| d.udid == udid)?.clone();
+    let pixels = Pixels::new();
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let a = (x * 255 / w) as u8 / 2;
+            let b = (y * 255 / h) as u8 / 2;
+            rgba.extend_from_slice(&[tint[0].saturating_add(a), tint[1].saturating_add(b), tint[2], 255]);
+        }
+    }
+    pixels.set(w, h, rgba);
+    Some(Popped {
+        info,
+        live: None,
+        screen: None,
+        native: NativeSurface::new(),
+        pixels,
+        size: (w, h),
+        turn: Rotation::Deg0,
+        shape,
+        backend: None,
+        scene_frames: None,
+    })
+}
+
+/// The demo's devices, running: the iPhone (selected), the Pixel, the Pixel Tablet and the iPad.
+fn running(s: &mut State) {
+    crate::demo(s);
+    for d in &mut s.devices {
+        if ["A1", "pixel_9", "pixel_tablet", "D4"].contains(&d.udid.as_str()) {
+            d.state = DeviceState::Booted;
+        }
+    }
+}
+
+fn add_side(s: &mut State, udid: &str, size: (u32, u32), tint: [u8; 3]) {
+    if let Some(p) = side_device(s, udid, size, Shape::Rounded, tint) {
+        s.split.side.push(p);
+    }
+}
+
+/// `split-2`: the iPhone and the Pixel side by side, the iPhone focused.
+pub fn split_2_scene(s: &mut State) {
+    running(s);
+    s.split.tree = Tree::new(Some("A1".into()));
+    s.split.tree.split(1, Edge::Right, Some("pixel_9".into()), false);
+    add_side(s, "pixel_9", (360, 800), [40, 120, 60]);
+}
+
+/// `split-3`: the iPhone, then the Pixel over the iPad.
+pub fn split_3_scene(s: &mut State) {
+    split_2_scene(s);
+    s.split.tree.split(2, Edge::Bottom, Some("D4".into()), false);
+    add_side(s, "D4", (834, 1194), [120, 60, 40]);
+}
+
+/// `split-4`: four panes, two by two, the Pixel Tablet's pane empty of a device not running and
+/// one gone from this Mac.
+pub fn split_4_scene(s: &mut State) {
+    split_2_scene(s);
+    s.split.tree.split(1, Edge::Bottom, Some("pixel_tablet".into()), false);
+    s.split.tree.split(2, Edge::Bottom, Some("gone_avd".into()), false);
+    if let Some(d) = s.devices.iter_mut().find(|d| d.udid == "pixel_tablet") {
+        d.state = DeviceState::Shutdown;
+    }
+}
+
+/// `split-mixed`: 2D and 3D side by side: the iPhone focused in 3D beside the Pixel flat, and the
+/// iPad in 3D under its own camera.
+pub fn split_mixed_scene(s: &mut State) {
+    split_3_scene(s);
+    s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+    if let Some(p) = s.split.tree.pane_mut(1) {
+        p.view3d = true;
+    }
+    if let Some(p) = s.split.tree.pane_mut(3) {
+        p.view3d = true;
+    }
+    s.split.synced_focus = Some(1);
+}
+
+/// `split-3d`: the iPhone and the Pixel side by side, both in 3D at once, each its own scene, the
+/// Pixel's camera turned on its own.
+pub fn split_3d_scene(s: &mut State) {
+    split_2_scene(s);
+    s.view3d = crate::scene::Toggle { on: true, supported: true, ..Default::default() };
+    for id in [1, 2] {
+        if let Some(p) = s.split.tree.pane_mut(id) {
+            p.view3d = true;
+        }
+    }
+    s.split.synced_focus = Some(1);
+    let mut view = crate::scene::View::default();
+    view.command(crate::scene::Command::Spin(1), 0.0);
+    view.step(10.0);
+    s.split.views.push((2, view));
+}
+
+/// `split-drop`: a device dragged over the Pixel's pane's right edge, its zone lit.
+pub fn split_drop_scene(s: &mut State) {
+    split_2_scene(s);
+    s.split.drag = Some(Dragging { source: Source::Device("D4".into()), at: [1000.0, 400.0], target: Some((2, Zone::Edge(Edge::Right))) });
+}
+
+/// The split scenes (`--scene split-2`, …).
+pub static SCENES: [crate::Scene; 6] = [
+    ("split-2", split_2_scene),
+    ("split-3d", split_3d_scene),
+    ("split-3", split_3_scene),
+    ("split-4", split_4_scene),
+    ("split-mixed", split_mixed_scene),
+    ("split-drop", split_drop_scene),
+];
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, KeyEvent, Mods, Runtime};
+
+    use super::*;
+
+    fn runtime(scene: fn(&mut State)) -> Runtime<State> {
+        let mut s = crate::init();
+        scene(&mut s);
+        let mut rt = Runtime::new(s, crate::view::view, (1500.0, 900.0), Env::new(true, 2.0));
+        rt.poll = Some(crate::poll);
+        rt.on_key = Some(crate::on_key);
+        rt.frame(0.0);
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<State>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn element(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+    }
+
+    fn text_of(rt: &Runtime<State>, key: &str) -> String {
+        element(rt, key).and_then(|e| e.text.or(e.label)).unwrap_or_default()
+    }
+
+    fn press(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} on screen"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn drag_to(rt: &mut Runtime<State>, (x0, y0): (f32, f32), (x1, y1): (f32, f32)) {
+        rt.pointer_down(x0, y0);
+        for i in 1..=8 {
+            let f = i as f32 / 8.0;
+            rt.pointer_move(x0 + (x1 - x0) * f, y0 + (y1 - y0) * f);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(x1, y1);
+        settle(rt);
+    }
+
+    fn key(rt: &mut Runtime<State>, key: Key, shift: bool, alt: bool) {
+        rt.key(KeyEvent { key, mods: Mods { cmd: true, shift, alt, ..Mods::default() } });
+        settle(rt);
+    }
+
+    fn devices(rt: &Runtime<State>) -> Vec<Option<String>> {
+        rt.state.split.tree.panes().iter().map(|p| p.device.clone()).collect()
+    }
+
+    #[test]
+    fn each_split_scene_draws_every_pane() {
+        for (name, scene) in SCENES {
+            let rt = runtime(scene);
+            for p in rt.state.split.tree.panes() {
+                let e = element(&rt, &format!("pane-{}", p.id)).unwrap_or_else(|| panic!("{name}: pane {}", p.id));
+                assert!(e.rect[2] > 100.0 && e.rect[3] > 100.0, "{name}: pane {} laid out: {:?}", p.id, e.rect);
+            }
+            assert!(element(&rt, "device-screen").is_some(), "{name}: the focused pane is the stage's screen");
+        }
+    }
+
+    #[test]
+    fn unfocused_panes_show_their_device_or_why_not() {
+        let rt = runtime(split_4_scene);
+        assert!(element(&rt, "pane-screen-2").is_some(), "the Pixel's side screen");
+        let text = |id: u32| text_of(&rt, &format!("pane-empty-text-{id}"));
+        assert!(text(3).contains("isn't running"), "{}", text(3));
+        assert!(element(&rt, "pane-boot-3").is_some(), "a Boot button");
+        assert!(text(4).contains("isn't on this Mac"), "{}", text(4));
+    }
+
+    #[test]
+    fn a_split_and_a_close_from_the_keyboard() {
+        let mut rt = runtime(|s| {
+            running(s);
+            s.split.tree = Tree::new(Some("A1".into()));
+        });
+        assert!(element(&rt, "split-root").is_none(), "one pane is the stage as it was");
+        key(&mut rt, Key::Command('d'), false, false);
+        assert_eq!(rt.state.split.tree.len(), 2);
+        assert!(element(&rt, "split-root").is_some());
+        let new = rt.state.split.tree.focus;
+        assert_ne!(new, 1, "the new pane is focused");
+        let shown = rt.state.split.tree.focused().device.clone().unwrap();
+        assert_ne!(shown, "A1", "it shows the next running device");
+        assert_eq!(rt.state.selected.as_deref(), Some(shown.as_str()), "the window selects it");
+        key(&mut rt, Key::Command('d'), true, false);
+        assert_eq!(rt.state.split.tree.len(), 3, "⌘⇧D splits below");
+        key(&mut rt, Key::Command('w'), false, true);
+        assert_eq!(rt.state.split.tree.len(), 2, "⌘⌥W closes the focused pane");
+        assert!(rt.state.prefs.current.stage_splits.contains_key(MAIN), "a split is saved");
+        key(&mut rt, Key::Command('w'), false, true);
+        assert_eq!(rt.state.split.tree.len(), 1);
+        assert!(!rt.state.prefs.current.stage_splits.contains_key(MAIN), "one pane is the default, not saved");
+    }
+
+    /// A ⌘ move over a headset's pane that isn't focused focuses it, as a touch's press does, and
+    /// its head takes the moves; a plain move, or ⌘ over a phone's pane, moves no focus.
+    #[test]
+    fn a_command_move_over_a_headsets_pane_focuses_it_and_turns_its_head() {
+        let mut rt = runtime(|s| {
+            split_2_scene(s);
+            if let Some(d) = s.devices.iter_mut().find(|d| d.udid == "G7") {
+                d.state = DeviceState::Booted;
+            }
+            s.split.tree.split(2, Edge::Bottom, Some("G7".into()), false);
+            add_side(s, "G7", (1366, 1024), [60, 60, 120]);
+        });
+        let s = &mut rt.state;
+        assert_eq!(s.split.tree.focus, 1);
+        assert!(!look_at(s, 3, (0.5, 0.5), false), "hover alone never moves focus");
+        assert!(!look_at(s, 2, (0.5, 0.5), true), "a phone's pane has no head");
+        assert_eq!((s.split.tree.focus, s.selected.as_deref()), (1, Some("A1")));
+        assert!(look_at(s, 3, (0.0, 0.5), true), "the anchor, in the headset's pane");
+        assert_eq!((s.split.tree.focus, s.selected.as_deref()), (3, Some("G7")), "the pane and its device take focus");
+        assert!(crate::vision_nav::head_tracked(s));
+        // From here the pane is the stage's own screen, whose moves go to `command_move`.
+        assert!(crate::vision_nav::command_move(s, (136.6, 512.0), true));
+        assert!(!s.head.is_empty(), "the move turned the headset's head");
+    }
+
+    #[test]
+    fn focus_follows_a_press_and_the_arrows_and_the_selection_with_it() {
+        let mut rt = runtime(split_3_scene);
+        assert_eq!(rt.state.selected.as_deref(), Some("A1"));
+        press(&mut rt, "pane-body-2");
+        assert_eq!(rt.state.split.tree.focus, 2);
+        assert_eq!(rt.state.selected.as_deref(), Some("pixel_9"), "the window selects the pane's device");
+        assert!(rt.state.split.side.iter().any(|p| p.info.udid == "A1"), "the iPhone's screen moved to the side");
+        assert!(!rt.state.split.side.iter().any(|p| p.info.udid == "pixel_9"), "the Pixel's moved in");
+        key(&mut rt, Key::Down, false, true);
+        assert_eq!(rt.state.split.tree.focus, 3, "⌘⌥↓");
+        assert_eq!(rt.state.selected.as_deref(), Some("D4"));
+        key(&mut rt, Key::Left, false, true);
+        assert_eq!(rt.state.split.tree.focus, 1, "⌘⌥←");
+        assert_eq!(rt.state.selected.as_deref(), Some("A1"));
+        key(&mut rt, Key::Right, true, true);
+        assert_eq!(devices(&rt)[..2], [Some("pixel_9".into()), Some("A1".into())], "⌘⌥⇧→ swaps");
+        assert_eq!(rt.state.selected.as_deref(), Some("A1"), "the moved device keeps focus");
+    }
+
+    #[test]
+    fn a_list_selection_shows_in_the_focused_pane_or_focuses_the_pane_showing_it() {
+        let mut rt = runtime(split_3_scene);
+        rt.update(|s, _| s.actions.push(Action::Select("D4".into())));
+        settle(&mut rt);
+        assert_eq!(rt.state.split.tree.focus, 3, "the iPad's pane takes focus");
+        assert_eq!(devices(&rt), [Some("A1".into()), Some("pixel_9".into()), Some("D4".into())], "nothing shows twice");
+        rt.update(|s, _| s.actions.push(Action::Select("pixel_tablet".into())));
+        settle(&mut rt);
+        assert_eq!(devices(&rt)[2], Some("pixel_tablet".into()), "a device on no pane replaces the focused one's");
+    }
+
+    #[test]
+    fn each_pane_keeps_its_own_view() {
+        let mut rt = runtime(split_mixed_scene);
+        assert!(rt.state.view3d.on, "the focused pane is 3D");
+        press(&mut rt, "pane-screen-2");
+        assert_eq!(rt.state.split.tree.focus, 2);
+        assert!(!rt.state.view3d.on, "the Pixel's pane is flat");
+        press(&mut rt, "pane-title-1");
+        assert!(rt.state.view3d.on, "back to the iPhone's 3D");
+        press(&mut rt, "pane-3d-1");
+        assert!(!rt.state.view3d.on && !rt.state.split.tree.pane(1).unwrap().view3d, "its toggle is ⌘3's");
+        press(&mut rt, "pane-3d-2");
+        assert_eq!(rt.state.split.tree.focus, 1, "another pane's toggle leaves focus alone");
+        assert!(rt.state.split.tree.pane(2).unwrap().view3d);
+    }
+
+    #[test]
+    fn every_3d_pane_draws_its_own_scene_with_its_own_camera() {
+        let mut rt = runtime(split_3d_scene);
+        let marks: Vec<u32> = scenes(&rt.state).iter().map(|p| p.mark).collect();
+        assert_eq!(marks, [SCENE_MARK + 2], "the unfocused 3D pane has a scene of its own beside the window's");
+        assert!(element(&rt, "scene-3d").is_some(), "the focused pane's scene");
+        assert!(element(&rt, "pane-scene-2").is_some(), "the Pixel's own scene at the same time");
+        let pixel = rt.state.split.views.iter().find(|(p, _)| *p == 2).unwrap().1;
+        assert_ne!(pixel.turn_now(), rt.state.view3d.view.turn_now(), "each pane has its own camera");
+        // A wheel over the Pixel's scene zooms its camera, not the iPhone's, and moves no focus.
+        let window = rt.state.view3d.view;
+        rt.update(|s, tx| view_mut(s, 2).command(crate::scene::Command::Spin(1), tx.clock()));
+        settle(&mut rt);
+        assert_eq!(rt.state.view3d.view.turn_now(), window.turn_now());
+        assert_eq!(rt.state.split.tree.focus, 1);
+        // Focus swaps the cameras: each pane keeps its own.
+        let before = rt.state.split.views.iter().find(|(p, _)| *p == 2).unwrap().1.turn_now();
+        rt.update(|s, _| {
+            focus_now(s, 2);
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.view3d.view.turn_now(), before, "the Pixel's camera is the window's now");
+        assert!(rt.state.split.views.iter().any(|(p, _)| *p == 1), "the iPhone's is kept");
+        assert_eq!(scenes(&rt.state).iter().map(|p| p.mark).collect::<Vec<_>>(), [SCENE_MARK + 1]);
+    }
+
+    #[test]
+    fn one_press_in_an_unfocused_pane_touches_its_device_and_focuses_it() {
+        let mut s = crate::init();
+        split_2_scene(&mut s);
+        // As the app runs, minus the poll: what the press queued stays to be read.
+        let mut rt = Runtime::new(s, crate::view::view, (1500.0, 900.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        let (x, y) = rt.find("pane-screen-2").expect("the Pixel's screen");
+        rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.split.tree.focus, 2, "focus moves on the press, not after");
+        assert_eq!(rt.state.selected.as_deref(), Some("pixel_9"), "the toolbar, inspector and keys follow at once");
+        let down = rt.state.inputs.iter().find_map(|i| match i {
+            crate::Input::Down(x, y) => Some((*x, *y)),
+            _ => None,
+        });
+        let (dx, dy) = down.expect("the press is a touch on the Pixel");
+        assert!((dx - 180.0).abs() < 4.0 && (dy - 400.0).abs() < 4.0, "in the Pixel's pixels, its middle: {dx},{dy}");
+        rt.pointer_move(x + 30.0, y);
+        rt.pointer_up(x + 30.0, y);
+        rt.frame(1.0 / 60.0);
+        let phases: Vec<&str> = rt
+            .state
+            .inputs
+            .iter()
+            .filter_map(|i| match i {
+                crate::Input::Down(..) => Some("down"),
+                crate::Input::Move(..) => Some("move"),
+                crate::Input::Up(..) => Some("up"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(phases.first(), Some(&"down"));
+        assert_eq!(phases.last(), Some(&"up"), "the whole swipe, nothing swallowed: {phases:?}");
+        assert!(rt.state.split.gesture.is_none());
+        // Hover moves no focus.
+        let (ax, ay) = rt.find("pane-screen-1").expect("the iPhone's pane, now unfocused");
+        rt.pointer_move(ax, ay);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.split.tree.focus, 2);
+    }
+
+    #[test]
+    fn frames_stream_once_per_device_and_only_on_screen() {
+        let mut rt = runtime(split_3_scene);
+        // The iPhone in a second pane draws the window's own surface: no second connection.
+        rt.update(|s, _| {
+            s.split.tree.pane_mut(3).unwrap().device = Some("A1".into());
+        });
+        settle(&mut rt);
+        let side: Vec<String> = rt.state.split.side.iter().map(|p| p.info.udid.clone()).collect();
+        assert_eq!(side, ["pixel_9"], "the iPad left the screen and its connection went");
+        assert!(element(&rt, "pane-screen-3").is_some(), "the iPhone's second pane mirrors the stage");
+        rt.update(|s, _| s.split.tree.pane_mut(2).unwrap().device = Some("A1".into()));
+        settle(&mut rt);
+        assert!(rt.state.split.side.is_empty(), "one device on screen, one connection: the window's");
+    }
+
+    #[test]
+    fn a_divider_drag_resizes_and_holds_the_minimum() {
+        let mut rt = runtime(split_2_scene);
+        let d = element(&rt, "split-divider-").expect("the divider");
+        let (x, y) = (d.rect[0] + d.rect[2] / 2.0, d.rect[1] + d.rect[3] / 2.0);
+        drag_to(&mut rt, (x, y), (x + 100.0, y));
+        let r = rt.state.split.tree.clone().split_at("").unwrap().ratio;
+        assert!(r > 0.55, "{r}");
+        let d = element(&rt, "split-divider-").expect("the divider");
+        let (x, y) = (d.rect[0] + d.rect[2] / 2.0, d.rect[1] + d.rect[3] / 2.0);
+        drag_to(&mut rt, (x, y), (x - 2000.0, y));
+        let w = element(&rt, "pane-1").unwrap().rect[2];
+        assert!(w >= split::MIN_PANE - 1.0, "{w}");
+    }
+
+    fn center(rt: &Runtime<State>, key: &str) -> (f32, f32) {
+        let r = element(rt, key).unwrap_or_else(|| panic!("{key}")).rect;
+        (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    }
+
+    #[test]
+    fn a_device_row_dropped_in_each_zone() {
+        // The middle of a pane shows it there.
+        let mut rt = runtime(split_2_scene);
+        let from = center(&rt, &crate::view::row_key("device-row", "D4"));
+        let to = center(&rt, "pane-2");
+        drag_to(&mut rt, from, to);
+        assert_eq!(devices(&rt), [Some("A1".into()), Some("D4".into())]);
+        assert_eq!(rt.state.selected.as_deref(), Some("D4"), "the drop is focused");
+        assert!(rt.state.split.drag.is_none());
+        // Near an edge it splits that way.
+        for (edge, want) in [
+            (Edge::Right, vec![Some("A1"), Some("pixel_9"), Some("D4")]),
+            (Edge::Left, vec![Some("A1"), Some("D4"), Some("pixel_9")]),
+            (Edge::Top, vec![Some("A1"), Some("D4"), Some("pixel_9")]),
+            (Edge::Bottom, vec![Some("A1"), Some("pixel_9"), Some("D4")]),
+        ] {
+            let mut rt = runtime(split_2_scene);
+            let from = center(&rt, &crate::view::row_key("device-row", "D4"));
+            let [x, y, w, h] = element(&rt, "pane-2").unwrap().rect;
+            let at = match edge {
+                Edge::Left => (x + 6.0, y + h / 2.0),
+                Edge::Right => (x + w - 6.0, y + h / 2.0),
+                Edge::Top => (x + w / 2.0, y + 6.0),
+                Edge::Bottom => (x + w / 2.0, y + h - 6.0),
+            };
+            drag_to(&mut rt, from, at);
+            let got: Vec<Option<String>> = devices(&rt);
+            let want: Vec<Option<String>> = want.into_iter().map(|d| d.map(String::from)).collect();
+            assert_eq!(got, want, "{edge:?}");
+            let Node::Split(root) = &rt.state.split.tree.root else { panic!() };
+            let Node::Split(inner) = root.second.as_ref() else { panic!("{edge:?}: the Pixel's pane split") };
+            assert_eq!(inner.axis, edge.axis(), "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn a_device_dropped_on_the_one_pane_stage_edge_splits_it() {
+        let mut rt = runtime(|s| {
+            running(s);
+            s.split.tree = Tree::new(Some("A1".into()));
+        });
+        let from = center(&rt, &crate::view::row_key("device-row", "pixel_9"));
+        let [x, y, w, h] = rt.state.split.stage_rect.expect("the stage laid out");
+        drag_to(&mut rt, from, (x + w - 8.0, y + h / 2.0));
+        assert_eq!(devices(&rt), [Some("A1".into()), Some("pixel_9".into())]);
+    }
+
+    #[test]
+    fn a_pane_title_dragged_swaps_or_moves() {
+        let mut rt = runtime(split_3_scene);
+        let from = center(&rt, "pane-name-1");
+        let to = center(&rt, "pane-3");
+        drag_to(&mut rt, from, to);
+        assert_eq!(devices(&rt), [Some("D4".into()), Some("pixel_9".into()), Some("A1".into())], "the middle swaps");
+        let mut rt = runtime(split_3_scene);
+        let from = center(&rt, "pane-name-3");
+        let [x, y, _, h] = element(&rt, "pane-1").unwrap().rect;
+        drag_to(&mut rt, from, (x + 6.0, y + h / 2.0));
+        assert_eq!(devices(&rt), [Some("D4".into()), Some("A1".into()), Some("pixel_9".into())], "an edge moves it there");
+        assert_eq!(rt.state.split.tree.len(), 3);
+    }
+
+    #[test]
+    fn the_menus_split_and_move() {
+        let mut rt = runtime(split_2_scene);
+        press(&mut rt, "pane-more-2");
+        assert!(element(&rt, "pane-menu").is_some());
+        press(&mut rt, "pane-menu-move-1");
+        assert_eq!(devices(&rt), [Some("pixel_9".into()), Some("A1".into())], "Move to Pane 1 swaps");
+        let mut rt = runtime(split_2_scene);
+        rt.update(|s, tx| crate::device_menu::pick(s, "D4", crate::device_menu::Pick::SplitBelow, tx));
+        settle(&mut rt);
+        assert_eq!(devices(&rt), [Some("A1".into()), Some("D4".into()), Some("pixel_9".into())], "Open In › Split Below");
+        assert_eq!(rt.state.selected.as_deref(), Some("D4"));
+    }
+
+    #[test]
+    fn the_layout_survives_a_relaunch() {
+        let mut rt = runtime(split_3_scene);
+        settle(&mut rt);
+        let saved = rt.state.prefs.current.stage_splits.get(MAIN).cloned().expect("saved");
+        let json = serde_json::to_string(&rt.state.prefs.current).unwrap();
+        let back: crate::settings::Settings = serde_json::from_str(&json).unwrap();
+        let mut s = crate::init();
+        s.prefs.current = back;
+        restore(&mut s);
+        assert_eq!(s.split.tree, saved);
+        assert_eq!(s.selected.as_deref(), Some("A1"), "the focused pane's device is selected");
+    }
+    #[test]
+    fn a_closed_panes_old_area_drops_into_the_pane_that_grew() {
+        let mut rt = runtime(|s| {
+            split_2_scene(s);
+            s.split.tree.split(2, Edge::Right, Some("D4".into()), false);
+            add_side(s, "D4", (834, 1194), [120, 60, 40]);
+        });
+        let ids: Vec<PaneId> = rt.state.split.tree.panes().iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), 3);
+        let [x, y, w, h] = element(&rt, &format!("pane-{}", ids[1])).expect("the middle pane").rect;
+        let at = [x + w / 2.0, y + h / 2.0];
+        assert_eq!(target_at(&rt.state, at).map(|(p, _)| p), Some(ids[1]));
+        rt.update(|s, _| close_pane(s, ids[1]));
+        settle(&mut rt);
+        let (pane, _) = target_at(&rt.state, at).expect("something is there");
+        assert_ne!(pane, ids[1]);
+        assert!(rt.state.split.tree.has_pane(pane), "the drop lands in a pane that exists");
+        assert!(rt.state.split.rects.iter().all(|(p, _)| rt.state.split.tree.has_pane(*p)));
+    }
+
+    #[test]
+    fn a_3d_pane_moved_onto_the_focused_flat_pane_arrives_3d() {
+        let mut rt = runtime(split_2_scene);
+        rt.update(|s, _| {
+            s.view3d = crate::scene::Toggle { on: false, supported: true, ..Default::default() };
+            s.split.tree.pane_mut(2).unwrap().view3d = true;
+            drop_on(s, Source::Pane(2), 1, Zone::Center);
+        });
+        settle(&mut rt);
+        let t = &rt.state.split.tree;
+        assert_eq!(t.focus, 1);
+        assert_eq!(t.pane(1).unwrap().device.as_deref(), Some("pixel_9"));
+        assert!(t.pane(1).unwrap().view3d, "the 3D pane's choice arrived with it");
+        assert!(rt.state.view3d.on, "the window's view follows the focused pane");
+        assert!(!t.pane(2).unwrap().view3d);
+    }
+
+    #[test]
+    fn keys_on_an_unfocused_panes_screen_focus_it_first() {
+        let mut rt = runtime(split_2_scene);
+        assert_eq!(rt.state.split.tree.focus, 1);
+        rt.update(|s, tx| {
+            let k = KeyEvent::from(Key::Text("a".into()));
+            assert!(pane_key(s, 2, &k, tx));
+        });
+        assert_eq!(rt.state.split.tree.focus, 2, "the pane took focus");
+        assert_eq!(rt.state.selected.as_deref(), Some("pixel_9"), "and its device the window's selection");
+        assert!(rt.state.inputs.iter().any(|i| matches!(i, crate::Input::Key(_))));
+    }
+
+    #[test]
+    fn an_unsplit_poll_leaves_the_saved_tree_alone() {
+        let mut rt = runtime(|s| {
+            running(s);
+            s.split.tree = Tree::new(Some("A1".into()));
+        });
+        rt.update(|s, tx| {
+            assert!(!poll(s, 1.0, tx) || s.split.side.is_empty());
+        });
+        assert!(!rt.state.prefs.current.stage_splits.contains_key(MAIN));
+        assert!(rt.state.split.connecting.is_empty() && rt.state.split.side.is_empty());
+    }
+}

@@ -15,7 +15,7 @@
 //!   reference-body test checks that size only when true; a TV or headset sized another way says false).
 
 use super::*;
-use super::{car, headset, tv, watch};
+use super::{car, colors, headset, tv, watch};
 use crate::duo;
 use crate::fold;
 use crate::form_factor::Kind;
@@ -23,6 +23,7 @@ use crate::form_factor::Kind;
 const APPLE: &str = "Apple tech specs (apple.com/iphone/compare, apple.com/ipad/compare): outer size, display diagonal and pixel density; corner radii, frame edge, camera housing, lenses and button positions estimated";
 const PIXEL: &str = "Google Pixel tech specs (store.google.com, each phone's Tech Specs): outer size, display diagonal, resolution and pixel density; corner radii, frame edge, camera bar, lenses, punch hole and button positions estimated";
 const PIXEL_TABLET: &str = "Google Pixel Tablet tech specs (store.google.com): outer size, display diagonal, resolution and pixel density; corner radii, camera and button positions estimated";
+const PIXEL_9_PRO_FOLD: &str = "Google Pixel 9 Pro Fold tech specs (store.google.com): unfolded size, both displays' diagonals, resolutions and pixel densities; corner radii, camera block, lenses and buttons estimated";
 const PIXEL_FOLD: &str = "Google Pixel Fold tech specs: unfolded size, both displays' diagonals and pixel densities; corner radii, camera bar and buttons estimated";
 const SURFACE_DUO: &str =
     "Microsoft Surface Duo tech specs: open size, display diagonal and pixel density; corner radii and buttons estimated";
@@ -44,6 +45,7 @@ pub(super) fn rows() -> Vec<Body> {
         out.extend(watch::rows());
     }
     out.push(pixel_fold());
+    out.push(pixel_9_pro_fold());
     out.push(surface_duo());
     out.push(iphone_duo());
     if tv::ENABLED {
@@ -77,10 +79,6 @@ const fn finish(frame: Surface, frame_color: [f32; 3], back: Surface, back_color
 const SILVER: Finish = finish(Surface::Aluminum, [0.74, 0.74, 0.75], Surface::Aluminum, [0.74, 0.74, 0.75]);
 /// Dark anodized aluminum, back and band.
 const SPACE_BLACK: Finish = finish(Surface::Aluminum, [0.055, 0.055, 0.06], Surface::Aluminum, [0.055, 0.055, 0.06]);
-/// A warm white glass back in a pale satin band.
-const PORCELAIN: Finish = finish(Surface::Aluminum, [0.62, 0.58, 0.52], Surface::Glass, [0.72, 0.69, 0.63]);
-/// A black glass back in a dark band.
-const OBSIDIAN: Finish = finish(Surface::Aluminum, [0.06, 0.06, 0.065], Surface::Glass, [0.016, 0.017, 0.02]);
 
 // --- Camera parts ---
 
@@ -359,7 +357,7 @@ fn iphone(p: &Phone) -> Body {
 
 // --- Pixel ---
 
-/// A Pixel phone: Google's published size and display, and its camera bar.
+/// A Pixel phone: Google's published size and display, its camera visor and its colors.
 struct Pixel {
     id: &'static str,
     name: &'static str,
@@ -368,11 +366,12 @@ struct Pixel {
     px: (u32, u32),
     ppi: f32,
     inches: f32,
-    /// The camera bar: `true` a pill that floats clear of the sides (Pixel 9), else a visor that
+    /// The camera visor: `true` a pill that floats clear of the sides (Pixel 9), else a bar that
     /// runs into the band on both sides (Pixel 8).
     island: bool,
     lenses: u8,
-    finish: Finish,
+    /// What it is sold in, its finish first ([`colors::colorways`]).
+    colors: &'static [Colorway],
 }
 
 /// The ids are the SDK's hardware profile names (`hw.device.name` in an AVD made for the device).
@@ -386,9 +385,8 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.3,
         island: true,
         lenses: 2,
-        finish: PORCELAIN,
+        colors: &colors::PIXEL_9,
     },
-    // Hazel: matte glass in a polished band.
     Pixel {
         id: "pixel_9_pro",
         name: "Pixel 9 Pro",
@@ -398,7 +396,7 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.3,
         island: true,
         lenses: 3,
-        finish: finish(Surface::Polished, [0.42, 0.44, 0.41], Surface::MatteGlass, [0.20, 0.23, 0.21]),
+        colors: &colors::PIXEL_9_PRO,
     },
     Pixel {
         id: "pixel_9_pro_xl",
@@ -409,7 +407,7 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.8,
         island: true,
         lenses: 3,
-        finish: finish(Surface::Polished, [0.10, 0.10, 0.105], Surface::MatteGlass, [0.022, 0.023, 0.026]),
+        colors: &colors::PIXEL_9_PRO_XL,
     },
     Pixel {
         id: "pixel_8",
@@ -420,7 +418,7 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.2,
         island: false,
         lenses: 2,
-        finish: OBSIDIAN,
+        colors: &colors::PIXEL_8,
     },
     Pixel {
         id: "pixel_8_pro",
@@ -431,11 +429,59 @@ const PIXELS: [Pixel; 5] = [
         inches: 6.7,
         island: false,
         lenses: 3,
-        finish: finish(Surface::Polished, [0.66, 0.64, 0.60], Surface::MatteGlass, [0.70, 0.67, 0.61]),
+        colors: &colors::PIXEL_8_PRO,
     },
 ];
 
-/// A Pixel-style camera bar across the back of a phone `w` wide whose back is at `back` (z): the
+/// The Pixel camera visor across the back of a phone `w` wide whose back is at `back` (z), its
+/// center line at `cy`. As seen from the front, so the lenses (the back's left) are at +x.
+///
+/// A visor (`island`, Pixel 9) is a pill of the band's metal floating clear of the sides; a bar
+/// (Pixel 8) runs into the band on both sides. Either way it stands `height` proud with a polished
+/// rim round a satin top ([`Role::Polish`], [`Role::Satin`]); one black glass window
+/// ([`Role::Lens`]) holds the `lenses` lenses, each in a dark machined ring ([`Role::LensRing`]),
+/// and the flash, the mic and (with three lenses) the temperature sensor (dark [`Role::Trim`] dots)
+/// sit on the metal beside it.
+fn pixel_visor(w: f32, cy: f32, back: f32, island: bool, lenses: u8, height: f32) -> (Bump, Vec<Block>) {
+    let (bw, bh) = if island { (w - 15.0, 19.0) } else { (w - 1.2, 18.0) };
+    let n = f32::from(lenses.max(1));
+    let top = back - height;
+    // A rounded outline inset `inset` from the visor's.
+    let outline = |inset: f32| if island { Corner::round(bh / 2.0 - inset) } else { Corner::round((3.0 - inset).max(0.6)) };
+    // A layer of the visor's top: inset, standing `proud` above the top, sunk 0.2 mm into it.
+    let layer = |role, inset: f32, proud: f32, bevel| {
+        Block::new(role, [0.0, cy, top + (0.2 - proud) / 2.0], [bw - 2.0 * inset, bh - 2.0 * inset, proud + 0.2], outline(inset), bevel)
+    };
+    let mut parts = vec![layer(Role::Polish, 0.35, 0.22, 0.2), layer(Role::Satin, 1.15, 0.27, 0.06)];
+    let face = top - 0.27;
+    // The black glass window, its round ends on the first and last lens.
+    let gh = bh - 5.0;
+    let (ring, pitch) = (gh - 1.8, gh - 0.4);
+    let gw = gh + (n - 1.0) * pitch;
+    let margin = if island { (bh - gh) / 2.0 } else { 4.0 };
+    let gx = bw / 2.0 - margin - gw / 2.0;
+    parts.push(Block::new(Role::Lens, [gx, cy, face + (0.2 - 0.12) / 2.0], [gw, gh, 0.32], Corner::round(gh / 2.0), 0.08));
+    let glass = face - 0.12;
+    for i in 0..lenses.max(1) {
+        let at = [gx + gw / 2.0 - gh / 2.0 - f32::from(i) * pitch, cy];
+        parts.push(Block::on_back(Role::LensRing, at, glass, ring, 0.3, 0.2));
+        parts.push(Block::on_back(Role::Camera, at, glass - 0.3, ring - 1.7, 0.06, 0.2));
+    }
+    // The flash, the mic and the sensor on the metal between the window and the visor's far end.
+    let (left, right) = (-bw / 2.0 + margin.max(bh / 2.0 - 2.0), gx - gw / 2.0 - 1.0);
+    let fx = (left + right) / 2.0;
+    if lenses >= 3 {
+        parts.push(flash([fx, cy + 2.8], face, 4.4));
+        parts.push(Block::on_back(Role::Trim, [fx, cy - 2.0], face, 2.4, 0.04, 0.2));
+        parts.push(Block::on_back(Role::Trim, [fx, cy - 5.0], face, 1.1, 0.04, 0.2));
+    } else {
+        parts.push(flash([fx - 2.2, cy], face, 4.6));
+        parts.push(Block::on_back(Role::Trim, [fx + 2.6, cy], face, 1.2, 0.04, 0.2));
+    }
+    (Bump { center: [0.0, cy], size: [bw, bh], corner: outline(0.0), height }, parts)
+}
+
+/// A generic camera bar (an Apple generic phone's) across the back of a phone `w` wide whose back is at `back` (z): the
 /// bar, its black cover glass, `lenses` lenses under it and a flash beside it. `cy` is the bar's
 /// center line. As seen from the front, so the lenses (the back's left) are at +x.
 fn camera_bar(w: f32, cy: f32, back: f32, island: bool, lenses: u8) -> (Bump, Vec<Block>) {
@@ -459,26 +505,24 @@ fn camera_bar(w: f32, cy: f32, back: f32, island: bool, lenses: u8) -> (Bump, Ve
     (Bump { center: [0.0, cy], size: [bw, bh], corner, height }, parts)
 }
 
+/// A Pixel phone's front: the screen under flat cover glass, its punch hole centered near the top.
+fn pixel_screen(px: (u32, u32), ppi: f32, published: Option<Published>, shape: Shape, corner_radius: f32) -> Screen {
+    let mut screen =
+        Screen { display: Display::Main, face: Face::Front, px, ppi, center: [0.0, 0.0], shape, corner_radius, cutout: None, published };
+    let [_, sh] = screen.size();
+    screen.cutout = Some(Cutout { kind: CutoutKind::PunchHole, center: [0.0, sh / 2.0 - 4.4], size: [3.7, 3.7] });
+    screen
+}
+
 fn pixel(p: &Pixel) -> Body {
     let [w, h, t] = p.size;
-    let mut screen = Screen {
-        display: Display::Main,
-        face: Face::Front,
-        px: p.px,
-        ppi: p.ppi,
-        center: [0.0, 0.0],
-        shape: reference_shape(Platform::Android, FormFactor::Phone),
-        corner_radius: 8.6,
-        cutout: None,
-        published: Some(Published::Diagonal(p.inches)),
-    };
+    let screen = pixel_screen(p.px, p.ppi, Some(Published::Diagonal(p.inches)), reference_shape(Platform::Android, FormFactor::Phone), 8.6);
     let [sw, sh] = screen.size();
-    // The front camera's punch hole, centered near the top.
-    screen.cutout = Some(Cutout { kind: CutoutKind::PunchHole, center: [0.0, sh / 2.0 - 4.4], size: [3.7, 3.7] });
     let bezel = ((w - sw) / 2.0).min((h - sh) / 2.0);
-    let (bump, extras) = camera_bar(w, h / 2.0 - 23.5, -t / 2.0, p.island, p.lenses);
+    // The visor's top edge about 10 mm below the top.
+    let (bump, extras) = pixel_visor(w, h / 2.0 - 19.5, -t / 2.0, p.island, p.lenses, if p.island { 2.8 } else { 2.6 });
     // Power above volume on the right side.
-    let key = |name, from_top: f32, length| Button { name, side: Side::Right, at: h / 2.0 - from_top, length, depth: 0.4, width: 2.5 };
+    let key = |name, from_top: f32, length| Button { name, side: Side::Right, at: h / 2.0 - from_top, length, depth: 0.5, width: 2.6 };
     Body {
         id: p.id.to_owned(),
         aliases: Vec::new(),
@@ -491,12 +535,12 @@ fn pixel(p: &Pixel) -> Body {
         bevel: 1.5,
         screens: vec![screen],
         bump: Some(bump),
-        buttons: vec![key("power", 45.0, 10.5), key("volume", 68.0, 21.0)],
+        buttons: vec![key("power", 42.0, 11.0), key("volume", 66.0, 23.0)],
         crown: None,
         fold: None,
         extras,
         rings: Vec::new(),
-        finish: p.finish,
+        finish: p.colors[0].finish,
     }
 }
 
@@ -690,11 +734,24 @@ fn pixel_tablet() -> Body {
         buttons: vec![key("power", Side::Top, -w / 2.0 + 24.0, 16.0), key("volume", Side::Left, h / 2.0 - 32.0, 26.0)],
         crown: None,
         fold: None,
-        extras: vec![Block::on_back(Role::Camera, c, -t / 2.0 - 0.5, 7.4, 0.1, 0.3)],
+        extras: tablet_back(c, w, h, t),
         rings: Vec::new(),
-        // Porcelain: a matte coated aluminum shell.
-        finish: finish(Surface::MatteGlass, [0.66, 0.63, 0.57], Surface::MatteGlass, [0.70, 0.67, 0.61]),
+        // Porcelain: a matte nano-ceramic coated aluminum shell.
+        finish: colors::PIXEL_TABLET[0].finish,
     }
+}
+
+/// What sits on the Pixel Tablet's back: the camera at `c`, its lens in a dark machined ring on a
+/// low boss, and the four pogo pins of the dock's connector in a dark slot near the bottom edge.
+fn tablet_back(c: [f32; 2], _w: f32, h: f32, t: f32) -> Vec<Block> {
+    let (back, top) = (-t / 2.0, -t / 2.0 - 0.5);
+    let mut parts = vec![Block::on_back(Role::LensRing, c, top, 7.6, 0.2, 0.2), Block::on_back(Role::Camera, c, top - 0.2, 5.4, 0.06, 0.2)];
+    let y = -h / 2.0 + 20.0;
+    parts.push(Block::new(Role::Trim, [0.0, y, back - 0.02], [17.0, 4.2, 0.24], Corner::round(2.1), 0.04));
+    for i in 0..4 {
+        parts.push(Block::on_back(Role::Polish, [-5.4 + 3.6 * i as f32, y], back - 0.1, 2.0, 0.1, 0.2));
+    }
+    parts
 }
 
 // --- Foldables ---
@@ -836,20 +893,92 @@ fn pixel_fold() -> Body {
     // The camera bar across the top of the other panel's back: a visor that floats clear of the
     // panel's edges, three lenses under one cover glass.
     let half = w / 2.0;
-    let (mut bump, mut extras) = camera_bar(half + 11.0, h / 2.0 - 15.0, -t / 2.0, true, 3);
+    let (mut bump, mut extras) = pixel_visor(half + 3.0, h / 2.0 - 15.5, -t / 2.0, true, 3, 2.4);
     bump.center[0] = w / 4.0;
-    bump.height = 2.6;
     for x in &mut extras {
         x.center[0] += w / 4.0;
-        x.center[2] += 0.4;
     }
     b.bump = Some(bump);
     b.extras = extras;
     let key = |name, at, length| Button { name, side: Side::Right, at, length, depth: 0.4, width: 2.4 };
     b.buttons = vec![key("power", h / 2.0 - 28.0, 12.0), key("volume", h / 2.0 - 52.0, 21.0)];
     // Porcelain: matte glass in a polished band.
-    b.finish = finish(Surface::Polished, [0.66, 0.64, 0.60], Surface::MatteGlass, [0.70, 0.67, 0.61]);
+    b.finish = colors::PIXEL_FOLD[0].finish;
     b
+}
+
+/// The Pixel 9 Pro Fold: 150.2 x 155.2 x 5.1 mm unfolded round its 8.0 inch 2076x2152 inner
+/// display at 373 ppi, the 6.3 inch 1080x2424 outer display at 422 ppi on the back of one half,
+/// and the camera block in the other half's top corner (the back's top left, as it is held
+/// folded): a rounded rectangle of the band's metal, one black glass window over the three lenses,
+/// the flash and the mic.
+fn pixel_9_pro_fold() -> Body {
+    let (w, h, t) = (150.2, 155.2, 5.1);
+    let shape = reference_shape(Platform::Android, FormFactor::Foldable);
+    let mut inner = Screen {
+        published: Some(Published::Diagonal(8.0)),
+        ..foldable_screen(Display::Inner, Face::Front, (2076, 2152), 373.0, [0.0, 0.0], shape, 4.0)
+    };
+    inner.cutout =
+        Some(Cutout { kind: CutoutKind::PunchHole, center: [inner.size()[0] / 4.0, inner.size()[1] / 2.0 - 4.0], size: [3.0, 3.0] });
+    let mut outer = Screen {
+        published: Some(Published::Diagonal(6.3)),
+        ..foldable_screen(Display::Outer, Face::Back, (1080, 2424), 422.0, [-w / 4.0, 0.0], Shape::Rounded, 7.0)
+    };
+    outer.cutout = Some(Cutout { kind: CutoutKind::PunchHole, center: [0.0, outer.size()[1] / 2.0 - 4.2], size: [3.2, 3.2] });
+    let mut b = book(
+        "pixel_9_pro_fold",
+        "Pixel 9 Pro Fold",
+        Platform::Android,
+        Source::Published(PIXEL_9_PRO_FOLD),
+        [w, h, t],
+        Corner::continuous(9.0),
+        0.8,
+        inner,
+        Some(outer),
+        HingeSpec::default(),
+    );
+    let (bump, extras) = fold_camera_block([w / 2.0 - 4.6, h / 2.0 - 4.6], -t / 2.0);
+    b.bump = Some(bump);
+    b.extras = extras;
+    let key = |name, at, length| Button { name, side: Side::Right, at, length, depth: 0.45, width: 2.2 };
+    b.buttons = vec![key("power", h / 2.0 - 30.0, 13.0), key("volume", h / 2.0 - 55.0, 22.0)];
+    b.finish = colors::PIXEL_9_PRO_FOLD[0].finish;
+    b
+}
+
+/// The Pixel 9 Pro Fold's camera block, its outer corner at `corner` (as seen from the front: the
+/// top right, which is the back's top left), on a back at `back` (z).
+fn fold_camera_block(corner: [f32; 2], back: f32) -> (Bump, Vec<Block>) {
+    let (bw, bh, height) = (30.0, 24.0, 2.6);
+    let c = [corner[0] - bw / 2.0, corner[1] - bh / 2.0];
+    let top = back - height;
+    let layer = |role, inset: f32, proud: f32, bevel, radius: f32| {
+        Block::new(
+            role,
+            [c[0], c[1], top + (0.2 - proud) / 2.0],
+            [bw - 2.0 * inset, bh - 2.0 * inset, proud + 0.2],
+            Corner::round(radius - inset),
+            bevel,
+        )
+    };
+    let radius = 7.5;
+    let mut parts = vec![layer(Role::Polish, 0.35, 0.22, 0.2, radius), layer(Role::Satin, 1.15, 0.27, 0.06, radius)];
+    let face = top - 0.27;
+    // The window over the lenses: two side by side along the top, the telephoto below the outer one.
+    let (gw, gh) = (bw - 4.4, bh - 4.4);
+    parts.push(Block::new(Role::Lens, [c[0], c[1], face + (0.2 - 0.12) / 2.0], [gw, gh, 0.32], Corner::round(radius - 2.2), 0.08));
+    let glass = face - 0.12;
+    let ring = 8.6;
+    let (dx, dy) = (gw / 2.0 - ring / 2.0 - 1.0, gh / 2.0 - ring / 2.0 - 0.9);
+    // Lenses toward the back's left (+x as seen from the front).
+    for at in [[c[0] + dx, c[1] + dy], [c[0] - dx + 2.6, c[1] + dy], [c[0] + dx, c[1] - dy]] {
+        parts.push(Block::on_back(Role::LensRing, at, glass, ring, 0.3, 0.2));
+        parts.push(Block::on_back(Role::Camera, at, glass - 0.3, ring - 1.7, 0.06, 0.2));
+    }
+    parts.push(flash([c[0] - dx + 2.0, c[1] - dy + 0.8], glass, 4.0));
+    parts.push(Block::on_back(Role::Trim, [c[0] - dx + 5.4, c[1] - dy - 1.6], glass, 1.1, 0.04, 0.2));
+    (Bump { center: c, size: [bw, bh], corner: Corner::round(radius), height }, parts)
 }
 
 fn surface_duo() -> Body {
@@ -1110,7 +1239,12 @@ fn generic_slab(g: &Spec) -> Body {
             // A camera bar where the phone is wide enough for one, else one lens in a round bump.
             let keys = vec![key("power", Side::Right, 0.21 * h, 10.5), key("volume", Side::Right, 0.05 * h, 21.0)];
             if w >= 56.0 && h >= 90.0 {
-                let (bump, extras) = camera_bar(w, h / 2.0 - 23.5, -t / 2.0, true, 2);
+                // An Android phone wears a Pixel's visor; any other a generic bar.
+                let (bump, extras) = if g.platform == Platform::Android {
+                    pixel_visor(w, h / 2.0 - 19.5, -t / 2.0, true, 2, 2.8)
+                } else {
+                    camera_bar(w, h / 2.0 - 23.5, -t / 2.0, true, 2)
+                };
                 (bump, extras, keys)
             } else {
                 let d = (0.3 * w.min(h)).clamp(4.0, 12.0);
@@ -1137,6 +1271,16 @@ fn generic_slab(g: &Spec) -> Body {
         fold: None,
         extras,
         rings: Vec::new(),
-        finish: Finish::GRAPHITE,
+        finish: generic_finish(g.platform, g.form_factor),
+    }
+}
+
+/// A generic body's finish: an Android phone is a Pixel 9's (Porcelain) and an Android tablet a
+/// Pixel Tablet's in Hazel; anything else neutral graphite.
+fn generic_finish(platform: Platform, form_factor: FormFactor) -> Finish {
+    match (platform, form_factor) {
+        (Platform::Android, FormFactor::Phone) => colors::PIXEL_9[0].finish,
+        (Platform::Android, FormFactor::Tablet) => colors::PIXEL_TABLET[1].finish,
+        _ => Finish::GRAPHITE,
     }
 }

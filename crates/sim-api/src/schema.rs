@@ -77,6 +77,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ui_trace" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
         "restore_clipboard" | "clear" => Bool,
+        // iOS input (#1177): repair a dtuhidd input switch before sending.
+        "repair" => Bool,
         // select (#1120): what to extend the selection over, and by how many steps.
         "extent" => Str,
         // camera_* and boot's camera links (#323)
@@ -130,6 +132,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // recording_export (#1069): `range` is {from_ns?, to_ns?}.
         "range" => Obj,
         "redact" => Bool,
+        // recording_export: false refuses a file already at `path`.
+        "replace" => Bool,
         // stream_* (#266)
         "whip_url" | "token" | "stream_id" => Str,
         "fps" | "max_size" | "bitrate" => Int,
@@ -210,8 +214,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "target_mib" => Int,
         "intensity" => Num,
         // environment (#1378)
-        "time_of_day" | "brightness" | "heading" => Num,
+        "time_of_day" | "brightness" | "heading" | "cloud_cover" | "tilt" | "roll" => Num,
         "weather" | "coating" | "render_quality" => Str,
+        // device_finish (#1471)
+        "finish" | "body" => Str,
+        "polarized" => Bool,
         "values" => Numbers,
         // network_mock's compare-and-set (#1209): the rules the new list was built from.
         "rules" | "expect" => Objects,

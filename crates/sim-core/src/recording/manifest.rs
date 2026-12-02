@@ -312,6 +312,9 @@ pub struct Manifest {
     /// Whether quota pruning leaves it alone: true for takes, false for ring saves and triggers.
     #[serde(default)]
     pub keep: bool,
+    /// A name the person gave it (`recording {id, label}`); listings show it before the device's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// The recording was made with `transcode: "off"`: its video stays segments for good.
     #[serde(default)]
     pub transcode_off: bool,
@@ -349,6 +352,7 @@ impl Manifest {
             state: State::Recording,
             keep: origin.kind == OriginKind::Manual,
             origin,
+            label: None,
             transcode_off: false,
             span: Span::default(),
             clock,

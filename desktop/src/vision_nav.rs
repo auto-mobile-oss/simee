@@ -13,7 +13,7 @@
 
 use rune::{Key, KeyEvent};
 use serde_json::json;
-use sim_core::device::DeviceState;
+use sim_core::device::{DeviceInfo, DeviceState};
 use sim_core::form_factor::FormFactor;
 use sim_core::gesture::Phase;
 use sim_core::headnav::{self, NavKey, Step};
@@ -44,6 +44,13 @@ fn head(s: &State) -> Option<Head> {
         Platform::Android if s.screen.is_some() => Some(Head::Xr),
         _ => None,
     }
+}
+
+/// Whether `d` has a head ⌘ and the mouse could turn once it is the window's device: a running
+/// Vision Pro, or an Android XR headset or pair of glasses (whose screen a pane shows). A split
+/// pane asks before it takes focus for a ⌘ move (`split_view`), as a touch's press takes it.
+pub fn is_headset(d: &DeviceInfo) -> bool {
+    d.form_factor == Some(FormFactor::Vision) && (d.platform == Platform::Android || d.state == DeviceState::Booted)
 }
 
 /// Whether the selected device's head turns with ⌘ and the mouse.

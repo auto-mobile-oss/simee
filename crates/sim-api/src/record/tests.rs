@@ -749,6 +749,29 @@ fn recordings_page_newest_first_and_keep_is_set_through_recording() {
 }
 
 #[test]
+fn recording_label_names_and_clears_and_lists() {
+    let rig = Rig::new();
+    let id = id_of(&rig.start(json!({})));
+    rig.call("record_stop", json!({"id": id})).unwrap();
+    assert_eq!(rig.call("recordings", json!({})).unwrap()["recordings"][0]["label"], Value::Null);
+    let named = rig.call("recording", json!({"id": id, "label": "  checkout crash  "})).unwrap();
+    assert_eq!(named["label"], "checkout crash", "trimmed");
+    assert_eq!(rig.manifest(&id).label.as_deref(), Some("checkout crash"));
+    assert_eq!(rig.call("recordings", json!({})).unwrap()["recordings"][0]["label"], "checkout crash");
+    assert!(rig.manifest(&id).keep, "naming leaves the pin alone");
+    let padded = format!("  {}  ", "y".repeat(1000));
+    assert!(rig.call("recording", json!({"id": id, "label": padded})).is_ok(), "the limit counts the trimmed text");
+    rig.call("recording", json!({"id": id, "label": "checkout crash"})).unwrap();
+    let err = rig.call("recording", json!({"id": id, "label": "x".repeat(1001)})).unwrap_err();
+    assert!(err.contains("at most 1000"), "{err}");
+    assert_eq!(rig.manifest(&id).label.as_deref(), Some("checkout crash"), "a refused label changes nothing");
+    let cleared = rig.call("recording", json!({"id": id, "label": ""})).unwrap();
+    assert_eq!(cleared["label"], Value::Null);
+    assert_eq!(rig.manifest(&id).label, None);
+    rig.rec.stop_all();
+}
+
+#[test]
 fn what_cannot_be_recorded_says_why_and_leaves_nothing_behind() {
     let rig = Rig::new();
     let nothing_left = |rig: &Rig| assert_eq!(rig.call("recordings", json!({})).unwrap()["recordings"], json!([]));

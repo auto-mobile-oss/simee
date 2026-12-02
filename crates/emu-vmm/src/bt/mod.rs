@@ -9,12 +9,17 @@
 //!   `vendor.qemu.vport.uwb` is set, so the port is a named console port (the guest's third,
 //!   hvc2). It carries UCI ([`uwb`]). Stock serves it from netsim (pica).
 //!
-//! Neither radio has peers yet: discovery finds nothing and ranging is refused.
+//! By default neither radio has peers: discovery finds nothing and ranging is refused. With a
+//! netsim group (`-bt-netsim`, or a `bt-netsim` link) the `bluetooth` port is bridged to a
+//! netsimd instead ([`netsim`]), and devices in the group see and pair with each other.
 
 pub mod controller;
 pub mod h4;
 pub mod hci;
+pub mod netsim;
 pub mod uwb;
+
+use std::sync::Arc;
 
 use crate::virtio::console::PortBackend;
 
@@ -83,6 +88,20 @@ impl PortBackend for UwbPort {
     fn console(&self) -> bool {
         true
     }
+}
+
+/// The `bluetooth` port's backend: the bridge to netsimd when there is a link, else the built-in
+/// controller at `addr`.
+pub fn bluetooth_backend(link: Option<&Arc<netsim::Link>>, addr: [u8; 6]) -> Box<dyn PortBackend> {
+    match link {
+        Some(l) => Box::new(l.port()),
+        None => Box::new(BluetoothPort::new(addr)),
+    }
+}
+
+/// [`address_for`] an AVD's disks, as emu seeds it: their paths, joined.
+pub fn address_for_disks<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> [u8; 6] {
+    address_for(&paths.into_iter().map(|p| p.as_os_str().as_encoded_bytes()).collect::<Vec<_>>().concat())
 }
 
 /// A public Bluetooth address that is stable for `seed` (the AVD's disk paths): `BB:BB:BB` (the

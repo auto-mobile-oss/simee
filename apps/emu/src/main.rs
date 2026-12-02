@@ -21,6 +21,8 @@ mod grpc;
 #[cfg(windows)]
 mod host_windows;
 mod instance;
+#[cfg_attr(not(boots), allow(dead_code))]
+mod netsim;
 mod on_signal;
 mod provision;
 #[cfg(soft)]

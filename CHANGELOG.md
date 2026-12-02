@@ -24,6 +24,9 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
   `coating`, `brightness` and `render_quality`) that the glass over the live screen reflects with
   Fresnel, sun glare that washes out contrast, rain and the hand's sway, at three quality levels
   with a frame-time HUD and a governor that holds 60 fps. The device's own frames are untouched.
+- Direct sunlight on the glass (#1379): the `sunlight` environment adds `cloud_cover`, `tilt`, `roll`
+  and `polarized` to `environment`, a screen contrast ratio under the glare (in the API's answer and
+  the 3D view's HUD), and polarized sunglasses that cut glare and dim the screen by its roll.
 
 ### Changed
 

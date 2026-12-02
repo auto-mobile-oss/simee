@@ -469,6 +469,16 @@ enum Cmd {
     },
     /// Set light or dark appearance.
     Appearance { device: String, mode: String },
+    /// Show or choose the case color the desktop's 3D view draws a device in: `default`, a color's
+    /// name (`deep-blue`) or `#rrggbb`. `--body` (a device type) lists that body's colors.
+    Finish {
+        device: String,
+        finish: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
     Location { device: String, latitude: f64, longitude: f64 },
@@ -476,6 +486,10 @@ enum Cmd {
     Privacy { device: String, action: String, service: String, bundle_id: String },
     /// Simulate a memory warning.
     MemoryWarning { device: String },
+    /// iOS: bring back the input path simee uses after the device switched its input to dtuhidd
+    /// (Xcode 27's Device Hub does; touches and keys are dropped until then). Restarts backboardd
+    /// and SpringBoard, about 10 s.
+    RepairInput { device: String },
     /// Rotate a device 90° clockwise, or (iOS) to an orientation. Without one, iOS turns one step from
     /// the orientation the device reports now, so a turn made elsewhere counts.
     Rotate {
@@ -581,7 +595,8 @@ enum Cmd {
     /// An Apple Watch hand gesture: double-tap or wrist-flick.
     WatchGesture { device: String, gesture: String },
     /// Link devices that work together: a watch and its phone (Wear OS or Apple Watch), an Android
-    /// XR headset and a phone. The kind comes from the form factors. A Wear OS pair needs both
+    /// XR headset or pair of glasses and a phone (glasses share Bluetooth through the link's own
+    /// netsimd; both restart to join). The kind comes from the form factors. A Wear OS pair needs both
     /// devices running (the phone first) and may stay pending on a consent screen on the phone.
     Link(Box<LinkArgs>),
     /// Remove a link by id, or every link of a device (of a kind).
@@ -1658,6 +1673,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             lines(out, &call("apps", params)?)?
         }
+        Cmd::Finish { device, finish, body, json } => {
+            let mut params = json!({"device": device});
+            if let Some(f) = finish {
+                params["finish"] = f.into();
+            }
+            if let Some(b) = body {
+                params["body"] = b.into();
+            }
+            let r = call("device_finish", params)?;
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                return Ok(());
+            }
+            writeln!(out, "{}: {}", text(&r["device"]), text(&r["finish"]))?;
+            for sw in items(&r["swatches"]) {
+                writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
+            }
+        }
         Cmd::Appearance { device, mode } => drop(call("appearance", json!({"device": device, "mode": mode}))?),
         Cmd::Location { device, latitude, longitude } => {
             drop(call("location", json!({"device": device, "latitude": latitude, "longitude": longitude}))?)
@@ -1666,6 +1699,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             drop(call("privacy", json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id}))?)
         }
         Cmd::MemoryWarning { device } => drop(call("memory_warning", json!({"device": device}))?),
+        Cmd::RepairInput { device } => {
+            let r = call("repair_input", json!({"device": device}))?;
+            let path = |v: &Value| v["path"].as_str().unwrap_or("unknown").to_owned();
+            let ms = r["elapsed_ms"].as_u64().unwrap_or(0);
+            writeln!(out, "input path: {} before, {} after ({ms} ms)", path(&r["before"]), path(&r["after"]))?;
+            if let Some(note) = r["after"]["note"].as_str() {
+                writeln!(out, "{note}")?;
+            }
+        }
         Cmd::Rotate { device, orientation } => {
             let r = call("rotate", json!({"device": device, "orientation": orientation}))?;
             if let Some(o) = r["orientation"].as_str() {
@@ -2573,6 +2615,7 @@ mod tests {
             "location",
             "privacy",
             "memory_warning",
+            "repair_input",
             "exec",
             "rotate",
             "fold",
