@@ -345,7 +345,7 @@ pub fn run(call: Call, session: &mut Session, job: &Job, now: i64) -> Snapshot {
     }
     let check = call(session, "perf_check", &p);
     let series =
-        call(session, "perf_series", &json!({"device": job.device, "metrics": chart_metrics(&rules), "last_s": SPAN_S, "step_s": 1}));
+        call(session, "perf_series", &json!({"device": job.device, "metrics": chart_metrics(&rules), "last_s": SPAN_S + WINDOW_S, "step_s": 1}));
     Snapshot::build(&job.device, name, &rules, job.platform, &check, &series, now)
 }
 

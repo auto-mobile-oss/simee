@@ -96,6 +96,36 @@ fn a_breach_is_marked_on_its_metrics_chart_where_it_happened() {
 }
 
 #[test]
+fn a_breach_only_in_the_minute_before_the_left_edge_is_judged_on_a_full_window() {
+    // 10 slow seconds with long frames, ending exactly at the chart's left edge; everything after
+    // is smooth. The window before the edge is fetched, so the first step sees all of them.
+    let from = NOW - SPAN_S * 1000;
+    let (mut fps, mut long, mut cpu) = (Vec::new(), Vec::new(), Vec::new());
+    let mut t = from - WINDOW_S * 1000;
+    while t <= NOW {
+        let janky = t > from - 10_000 && t <= from;
+        let p = |v: f64| json!({"t": t, "min": v, "max": v, "mean": v, "p95": v, "count": 1});
+        fps.push(p(if janky { 40.0 } else { 60.0 }));
+        long.push(p(if janky { 1.0 } else { 0.0 }));
+        cpu.push(p(35.0));
+        t += 1000;
+    }
+    let series = json!({"device": "fixture", "from": from - WINDOW_S * 1000, "to": NOW, "records": [], "series": [
+        {"metric": "frames.fps", "unit": "frames/s", "points": fps},
+        {"metric": "frames.long", "unit": "frames", "points": long},
+        {"metric": "cpu.pct", "unit": "%", "points": cpu},
+    ]});
+    let snap = Snapshot::build("pixel", "Default budget".into(), &rules(), Platform::Android, &check_ok(), &Ok(series), NOW);
+    // 10 slow seconds of a 60 s window leave the median at 60: no fps breach at the edge.
+    assert!(snap.charts[0].bands.is_empty(), "{:?}", snap.charts[0].bands);
+    // 10 long frames in the window breach the per-minute warning from the edge itself.
+    let long = &snap.charts[1];
+    assert_eq!(long.bands.len(), 1, "{:?}", long.bands);
+    assert_eq!(long.bands[0].x0, 0.0, "the band opens at the left edge");
+    assert!(long.bands[0].x1 > 0.05, "{}", long.bands[0].x1);
+}
+
+#[test]
 fn a_smooth_window_has_no_markers() {
     let snap = Snapshot::build("pixel", "Default budget".into(), &rules(), Platform::Android, &check_ok(), &Ok(fixture(NOW, 0, 0)), NOW);
     assert!(snap.charts.iter().all(|c| c.bands.is_empty() && c.records.is_empty()), "{:?}", snap.charts);
@@ -160,7 +190,7 @@ fn a_check_asks_never_to_record_and_reads_the_budgets_metrics() {
             }
             "perf_series" => {
                 assert_eq!(p["metrics"], json!(["frames.fps", "frames.long", "cpu.pct"]));
-                assert_eq!((p["last_s"].as_i64(), p["step_s"].as_i64()), (Some(SPAN_S), Some(1)), "raw samples, a second apart");
+                assert_eq!((p["last_s"].as_i64(), p["step_s"].as_i64()), (Some(SPAN_S + WINDOW_S), Some(1)), "the chart's span and the window before it, a second apart");
                 Ok(fixture(NOW, 0, 0))
             }
             m => Err(format!("unexpected {m}")),
