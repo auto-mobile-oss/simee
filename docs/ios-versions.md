@@ -96,6 +96,21 @@ speedup.
    dashboard renders, a tap opens Settings, and on, off, on again renders. The other iOS 27
    runtimes take the same path but weren't run.
 
+## Safe areas and the sensor housing (#1511)
+
+`sim_core::ios_display`'s table holds what iOS reports for each iPhone and iPad device type: a
+full-screen app's `safeAreaInsets` upright and turned, and `UIScreen`'s `_exclusionArea` (the
+Dynamic Island or notch the system keeps out). `scripts/ios-safe-areas.sh` measures one type: it
+creates a throwaway simulator in a private device set, installs a small probe app
+(`shims/ios-safe-area`, built with the installed Xcode's simulator SDK; nothing is downloaded),
+turns the device with simee's own `rotate` to portrait, landscape-left and landscape-right, prints
+one JSON line per orientation, then deletes the simulator it created.
+
+```bash
+scripts/ios-safe-areas.sh iPhone-17 iOS-26-5
+scripts/ios-safe-areas.sh iPad-Pro-11-inch-M4-8GB iOS-26-5
+```
+
 ## CarPlay, per Xcode release
 
 On Xcode 27 CarPlay moved to Device Hub, whose documentation asks for an iPhone connected over USB
