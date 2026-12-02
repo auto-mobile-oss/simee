@@ -1336,16 +1336,16 @@ mod tests {
         };
         let mut good = authed(&srv);
         // Reconnecting without the token only ever replaces the oldest connection without it.
-        let mut first = Client::connect(srv.port);
-        let mut second = Client::connect(srv.port);
+        let mut first = Client::connect_maybe_refused(srv.port);
+        let mut second = Client::connect_maybe_refused(srv.port);
         assert!(first.closed(), "the oldest unauthenticated connection made room");
-        let _third = Client::connect(srv.port);
+        let _third = Client::connect_maybe_refused(srv.port);
         assert!(second.closed(), "and then the next");
         let id = good.call("getScreenshot", &srv.token, true);
         assert_eq!(good.read(id, |r| r.ended).status(), Some("12"), "the authenticated one is untouched");
         // With every slot authenticated, a newcomer is the one refused.
         let mut other = authed(&srv);
-        let mut late = Client::connect(srv.port);
+        let mut late = Client::connect_maybe_refused(srv.port);
         assert!(late.closed(), "refused");
         let id = other.call("getScreenshot", &srv.token, true);
         assert_eq!(other.read(id, |r| r.ended).status(), Some("12"));
