@@ -22,11 +22,6 @@ use crate::State;
 
 /// vec4s the environment adds to the frame uniform (`fr.env` in scene.wgsl).
 pub const VEC4: usize = 26;
-/// The slots of `fr.env` past the shared ones (0-13) that each environment owns, by preset name:
-/// no two overlap, so a shader gate on one environment's slot never fires for another's. The
-/// night city (#1380) and jogging (#1383) hold theirs reserved until they land.
-pub const SLOTS: &[(&str, std::ops::Range<usize>)] =
-    &[("forest", 14..15), ("city", 15..22), ("jogging", 22..24), ("highway", 24..26)];
 /// How often the settings file is looked at.
 const CHECK: f64 = 0.5;
 /// The HUD samples this often.
@@ -983,8 +978,14 @@ mod tests {
         assert!(elsewhere.uniform[96..104].iter().all(|v| *v == 0.0));
     }
 
+    /// The slots of `fr.env` past the shared ones (0-13) that each environment owns, by preset name:
+    /// no two overlap, so a shader gate on one environment's slot never fires for another's. The
+    /// night city (#1380) and jogging (#1383) hold theirs reserved until they land.
+    const SLOTS: &[(&str, std::ops::Range<usize>)] = &[("forest", 14..15), ("city", 15..22), ("jogging", 22..24), ("highway", 24..26)];
+
     /// #1382 review: each environment writes only its own slots past the shared ones, and no two
-    /// environments' slots overlap (a forest's canopy cover once read as the highway's switch).
+    /// environments' slots overlap (on a shared slot, a forest's canopy cover would read as the
+    /// highway's switch).
     #[test]
     fn each_environment_writes_only_its_own_slots_and_none_overlap() {
         let mut owned = vec![None; VEC4];
@@ -998,9 +999,9 @@ mod tests {
             for hours in [3.0, 16.5, 22.0] {
                 let r = resolved(Settings { name: p.name.into(), time_of_day: Some(hours), ..Settings::default() });
                 let d = pack(&r, Quality::High, 3.0);
-                for slot in 14..VEC4 {
+                for (slot, owner) in owned.iter().enumerate().skip(14) {
                     if d.uniform[slot * 4..slot * 4 + 4].iter().any(|v| *v != 0.0) {
-                        assert_eq!(owned[slot], Some(p.name), "{} at {hours} writes slot {slot}", p.name);
+                        assert_eq!(*owner, Some(p.name), "{} at {hours} writes slot {slot}", p.name);
                     }
                 }
             }
