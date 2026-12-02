@@ -24,7 +24,7 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
-//! network-inspected, network-replay, network-replay-confirm, network-mocks,
+//! network-inspected, network-replay, network-replay-confirm, network-mocks, network-paused, network-paused-light,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
@@ -49,6 +49,7 @@
 mod admission;
 mod android;
 mod bezel;
+mod breakpoints;
 mod camera_tool;
 mod controls;
 mod data;
@@ -1645,6 +1646,37 @@ fn network_mocks_scene(s: &mut State) {
     let _ = st.mocks.take_list_request();
 }
 
+/// `network-paused`: two exchanges held by breakpoints (#709), a request and a response, with
+/// the form open on the response: its status changed and a body typed.
+fn network_paused_scene(s: &mut State) {
+    network_inspected_scene(s);
+    let st = &mut s.debug.requests;
+    st.paused.listed(&serde_json::json!({
+        "paused": [
+            {"id": "p1", "breakpoint": "pay", "stage": "request", "method": "POST", "host": "api.example.com", "path": "/v1/pay",
+             "request_headers": [["content-type", "application/json"], ["authorization", "[redacted]"], ["content-length", "58"]],
+             "held_ms": 6000, "timeout_ms": 30000, "remaining_ms": 24000},
+            {"id": "p2", "breakpoint": "me", "stage": "response", "method": "GET", "host": "api.example.com", "path": "/v1/me",
+             "request_headers": [["accept", "application/json"]], "status": 200,
+             "response_headers": [["content-type", "application/json"], ["cache-control", "no-store"], ["content-length", "112"]],
+             "held_ms": 1500, "timeout_ms": 30000, "remaining_ms": 28500},
+        ],
+        "breakpoints": [{"id": "pay", "match": {"method": "POST", "path": "/v1/pay"}}, {"id": "me", "on": "response"}],
+        "inspecting": true,
+    }));
+    st.paused.edit("p2");
+    if let Some(e) = st.paused.editor.as_mut() {
+        e.status = rune::TextEdit::new("401");
+        e.body = rune::TextEdit::new(r#"{"error":"session expired"}"#);
+    }
+}
+
+/// `network-paused-light`: `network-paused` in the light theme.
+fn network_paused_light_scene(s: &mut State) {
+    network_paused_scene(s);
+    s.dark = false;
+}
+
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
 fn android_light_scene(s: &mut State) {
     android_scene(s);
@@ -2815,6 +2847,11 @@ static SCENES: &[Scene] = &[
         s.dark = false;
     }),
     ("perf-pass", perf_pane::pass_scene),
+    ("perf-records", perf_pane::records_scene),
+    ("perf-records-light", |s| {
+        perf_pane::records_scene(s);
+        s.dark = false;
+    }),
     ("resources-memory", resources::memory_scene),
     ("popped", popout::scene),
     ("admission", admission::scene),
@@ -2840,6 +2877,8 @@ static SCENES: &[Scene] = &[
     ("network-replay", network_replay_scene),
     ("network-replay-confirm", network_replay_confirm_scene),
     ("network-mocks", network_mocks_scene),
+    ("network-paused", network_paused_scene),
+    ("network-paused-light", network_paused_light_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),

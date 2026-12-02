@@ -76,6 +76,10 @@ pub enum Tag {
     Mocks,
     /// `network_mock`: the rules the editor set.
     MockSet,
+    /// `network_paused`: what the device's breakpoints hold, for the Network pane (#709).
+    Paused,
+    /// `network_release`: a held request or response let go.
+    Release,
     /// `recordings`: the Recordings pane's list. Host-wide, so it names no device.
     Recordings,
     /// A command; the label goes to the status line.
@@ -278,6 +282,7 @@ impl Tag {
             Tag::RecordStarted => "recording",
             Tag::Replay(_) => "Replay",
             Tag::Mocks | Tag::MockSet => "Network mocks",
+            Tag::Paused | Tag::Release => "Paused requests",
             Tag::Recordings => "Recordings",
         }
     }
@@ -292,6 +297,8 @@ impl Tag {
             | Tag::Har
             | Tag::Mocks
             | Tag::MockSet
+            | Tag::Paused
+            | Tag::Release
             | Tag::Recordings
             | Tag::Done(_)
             | Tag::PrefsWatch
@@ -739,7 +746,24 @@ impl Debug {
                 if self.requests.mocks.take_list_request() {
                     self.submit(udid, Tag::Mocks, "network_mocks", json!({}));
                 }
+                // What breakpoints hold (#709): only an inspecting proxy holds anything.
+                let inspecting = self.net_state["inspecting"] == true;
+                if let Some((id, edit)) = self.requests.paused.take_release_request() {
+                    let mut params = json!({"id": id});
+                    if let Some(edit) = edit {
+                        params["edit"] = edit;
+                    }
+                    self.submit(udid, Tag::Release, "network_release", params);
+                }
+                if !inspecting {
+                    self.requests.paused.off();
+                } else if self.requests.paused.take_list_request() && now < self.next_stream {
+                    self.submit(udid, Tag::Paused, "network_paused", json!({}));
+                }
                 if now >= self.next_stream {
+                    if inspecting {
+                        self.submit(udid, Tag::Paused, "network_paused", json!({}));
+                    }
                     if self.sockets_pending == 0 {
                         self.list_requests(udid);
                     }
@@ -930,7 +954,9 @@ impl Debug {
         // of the same tag has already replaced.
         done.sort_by_key(|&(_, seq, ..)| seq);
         let mut status = None;
-        let changed = !done.is_empty();
+        let mut changed = !done.is_empty();
+        // Results that changed nothing on screen (a log read that found the same lines).
+        let (total, mut unchanged) = (done.len(), 0);
         for (tag, seq, device, app, result) in done {
             if tag == Tag::Tail {
                 self.tail_pending = self.tail_pending.saturating_sub(1);
@@ -1046,6 +1072,14 @@ impl Debug {
                     self.requests.mocks.failed(e);
                     continue;
                 }
+                Err(e) if tag == Tag::Paused => {
+                    self.requests.paused.failed(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::Release => {
+                    self.requests.paused.release_failed(e);
+                    continue;
+                }
                 Err(e) if tag == Tag::Recordings => {
                     self.recordings.failed(e);
                     continue;
@@ -1100,7 +1134,14 @@ impl Debug {
                 Tag::Containers => self.containers = parse(value),
                 Tag::Logs | Tag::Tail => {
                     let lines: Vec<String> = parse(value);
-                    self.logs = lines.into_iter().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
+                    let skip = lines.len().saturating_sub(300);
+                    let lines: Vec<String> = lines.into_iter().skip(skip).collect();
+                    // The same lines again (a quiet device): no new rows and no redraw.
+                    if lines == self.logs {
+                        unchanged += 1;
+                    } else {
+                        self.logs = lines;
+                    }
                 }
                 Tag::NetState => self.net_state = value,
                 Tag::RecordStarted => {
@@ -1148,6 +1189,8 @@ impl Debug {
                 Tag::Recordings => self.recordings.listed(&value),
                 Tag::Mocks => self.requests.mocks.listed(&value),
                 Tag::MockSet => self.requests.mocks.applied(&value),
+                Tag::Paused => self.requests.paused.listed(&value),
+                Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
                 Tag::CertChange => {
                     let what = if value.get("removed").is_some() {
@@ -1178,6 +1221,7 @@ impl Debug {
                 }
             }
         }
+        changed &= unchanged < total || status.is_some();
         (changed, status)
     }
 }
@@ -2383,6 +2427,57 @@ mod tests {
         assert_eq!(d.requests.mocks.rules[0]["id"], "theirs", "and shows what the other client set");
     }
 
+    static PAUSED_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    fn paused_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        match method {
+            "network_paused" => {
+                PAUSED_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+                Ok(json!({"paused": [{"id": "p1", "breakpoint": "b", "stage": "response", "method": "GET", "host": "h.com",
+                                      "path": "/x", "request_headers": [], "status": 200, "response_headers": [], "remaining_ms": 9000}],
+                          "breakpoints": [{"id": "b"}], "inspecting": true}))
+            }
+            "network_release" => {
+                PAUSED_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+                Ok(json!({"released": params["id"], "stage": "response", "edited": params.get("edit").is_some()}))
+            }
+            _ => Ok(json!([])),
+        }
+    }
+
+    /// #709: with inspection on, the Network pane lists what breakpoints hold (`network_paused`);
+    /// Drop sends `network_release` with the 502 edit, and its answer lists again. With
+    /// inspection off nothing is asked and nothing shows.
+    #[test]
+    fn paused_requests_are_listed_and_released_through_the_worker() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), paused_call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Network)));
+        wait_idle(&mut d);
+        d.net_state = json!({"inspecting": false});
+        d.due("A", 1000.0);
+        wait_idle(&mut d);
+        assert!(PAUSED_CALLS.lock().expect("calls").is_empty(), "no proxy inspecting: nothing held");
+        d.net_state = json!({"inspecting": true});
+        d.due("A", 2000.0);
+        wait_idle(&mut d);
+        assert_eq!(d.requests.paused.holds.len(), 1);
+        d.requests.paused.drop_hold("p1");
+        d.due("A", 2000.5);
+        wait_idle(&mut d);
+        let calls = PAUSED_CALLS.lock().expect("calls").clone();
+        let release = calls.iter().find(|(m, _)| m == "network_release").map(|(_, p)| p.clone()).expect("released");
+        assert_eq!((release["id"].as_str(), release["edit"]["rewrite_response"]["status"].as_u64()), (Some("p1"), Some(502)));
+        assert_eq!(d.requests.paused.notice.as_deref(), Some("p1 let go, edited"));
+        d.due("A", 2001.0);
+        wait_idle(&mut d);
+        assert!(PAUSED_CALLS.lock().expect("calls").iter().filter(|(m, _)| m == "network_paused").count() >= 2, "listed again at once");
+        d.net_state = json!({"inspecting": false});
+        d.due("A", 2001.5);
+        assert!(d.requests.paused.holds.is_empty(), "inspection off: nothing can be held");
+    }
+
     /// #708: opening the mock section lists the rules (`network_mocks`); a confirmed save sets
     /// them (`network_mock {rules}`), and its answer closes the form and lists again.
     #[test]
@@ -2574,6 +2669,26 @@ mod tests {
         d.aim(device, android);
         d.pane = pane;
         d
+    }
+
+    /// #1618: a log read that finds the same lines is no change: the window isn't redrawn for it.
+    #[test]
+    fn a_log_read_of_the_same_lines_changes_nothing() {
+        let mut d = logging("log-same", true, Some(PaneId::Logs));
+        d.due("log-same", 0.0);
+        let mut seen = false;
+        let start = std::time::Instant::now();
+        while !seen {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "the read");
+            seen = d.drain().0;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(d.logs, ["log-same line"]);
+        d.due("log-same", 100.0);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (changed, _) = d.drain();
+        assert!(!changed, "the same lines redrew the window");
+        assert_eq!(d.logs, ["log-same line"]);
     }
 
     /// #656: two windows, each with its own Debug and API lanes, read the guest log of the device

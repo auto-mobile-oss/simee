@@ -108,6 +108,58 @@ fn now_ms() -> u64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
+/// Frames between two read by more than one client that still count as one client's pace: a
+/// second client slower than every 8th frame (7.5 fps of a 60 Hz guest) shares only the frames it
+/// reads.
+const MAX_SHARED_GAP: u64 = 8;
+
+/// The whole-frame readers of the latest frames, as [`FrameStore::read_into`] counts them: which
+/// frames more than one client read, and how far apart, keyed by frame number rather than by who
+/// read last, so clients reading at different rates still share.
+#[derive(Default)]
+struct WholeReaders {
+    /// The newest frame (number, width, height) a reader asked for.
+    frame: (u64, u32, u32),
+    /// Readers of that frame so far.
+    count: u32,
+    /// The last frame more than one reader asked for.
+    shared: Option<(u64, u32, u32)>,
+    /// Frames between the last few such frames, newest first (0: none yet): the slower client's
+    /// pace.
+    gaps: [u64; 4],
+}
+
+impl WholeReaders {
+    /// Counts one more reader of `frame`; whether reads of it now go through the capture: while
+    /// another client read a frame of this size no more than its usual gap ago, the next of its
+    /// reads is expected, and a lone client reads straight into its buffer.
+    fn arrive(&mut self, frame: (u64, u32, u32)) -> bool {
+        let same_size = |a: (u64, u32, u32), b: (u64, u32, u32)| (a.1, a.2) == (b.1, b.2);
+        if frame == self.frame || (same_size(frame, self.frame) && frame.0 < self.frame.0) {
+            // A reader of the newest frame, or one late for an older frame (it asked for the
+            // geometry before a post): another client either way.
+            self.count += 1;
+        } else {
+            (self.frame, self.count) = (frame, 1);
+        }
+        let newest = self.frame;
+        if self.count == 2 {
+            match self.shared {
+                Some(last) if same_size(last, newest) => {
+                    self.gaps.rotate_right(1);
+                    self.gaps[0] = newest.0.saturating_sub(last.0);
+                }
+                _ => self.gaps = [0; 4],
+            }
+            self.shared = Some(newest);
+        }
+        // Expect the other client within the longest recent gap it kept (one frame before it has
+        // shown a pace: a client that stops costs one frame through the capture).
+        let pace = self.gaps.iter().copied().filter(|&g| g <= MAX_SHARED_GAP).max().unwrap_or(0).max(1);
+        self.count >= 2 || self.shared.is_some_and(|last| same_size(last, newest) && newest.0.saturating_sub(last.0) <= pace)
+    }
+}
+
 /// Keeps the latest frame (for screenshots and the desktop app) and counts frames.
 pub struct FrameStore {
     inner: Mutex<FrameState>,
@@ -116,9 +168,14 @@ pub struct FrameStore {
     readback: OnceLock<Readback>,
     /// The last frame read back or converted, shared by every reader.
     capture: Mutex<Capture>,
+    /// Who asked [`FrameStore::read_into`] for the latest frame: decides whether a whole-frame
+    /// read goes straight into the caller's buffer or through the shared capture.
+    whole: Mutex<WholeReaders>,
     /// The buffer the next guest-composed frame is read into while the last one stays
     /// readable (double buffering for [`DisplaySink::present_with`]).
     spare: Mutex<Vec<u8>>,
+    /// Bytes [`FrameStore::read_into`] copied out of the capture, for tests and diagnostics.
+    copied: AtomicU64,
     /// When a reader last asked for pixels ([`now_ms`]; 0: never).
     last_read: AtomicU64,
     /// How long unread before the buffers go ([`IDLE`]; shorter in tests).
@@ -209,7 +266,9 @@ impl FrameStore {
             posted: Condvar::new(),
             readback: OnceLock::new(),
             capture: Mutex::default(),
+            whole: Mutex::default(),
             spare: Mutex::default(),
+            copied: AtomicU64::new(0),
             last_read: AtomicU64::new(0),
             idle_ms: idle.as_millis() as u64,
             view: Mutex::new(None),
@@ -316,6 +375,13 @@ impl FrameStore {
         }
     }
 
+    /// The latest frame's whole size, ignoring any view: the most any view of it (a fold's
+    /// posture, a turned screen) can hold, so a ring made for it never needs resizing.
+    pub fn full_size(&self) -> (u32, u32) {
+        let (w, h, _) = self.full_geometry();
+        (w, h)
+    }
+
     fn full_geometry(&self) -> (u32, u32, u64) {
         let s = lock(&self.inner);
         (s.width, s.height, s.frames)
@@ -414,6 +480,11 @@ impl FrameStore {
         pixels + lock(&self.capture).rgba.capacity() + lock(&self.spare).capacity() + lock(&self.upright).0.rgba.capacity()
     }
 
+    /// Bytes [`FrameStore::read_into`] has copied out of the capture into its callers' buffers.
+    pub fn copied_bytes(&self) -> u64 {
+        self.copied.load(Ordering::Relaxed)
+    }
+
     pub fn frames(&self) -> u64 {
         lock(&self.inner).frames
     }
@@ -485,30 +556,38 @@ impl FrameStore {
     /// `dst` (`width * height * 4` bytes), for a consumer that wants the whole frame and nothing
     /// else, like a full-size stream writing into shared memory: copied from the capture if it
     /// holds that frame, else read back from the renderer straight into `dst`, skipping the
-    /// capture (a later [`FrameStore::latest`] reads the frame back again). False when the frame
+    /// capture (a lone client pays one copy). When a second client asks for the same frame at
+    /// the same size, that read goes through the capture, and while two keep asking, even at
+    /// different rates (the desktop every frame, a recorder every other one), the first of each
+    /// frame fills it and the others copy: one readback a frame, not one a client. Sharing is
+    /// kept for as many frames as the slower client's recent gaps (up to 8 frames);
+    /// past that, a client reading alone goes back to reading straight in. False when the frame
     /// can't be read.
     pub fn read_into(&self, width: u32, height: u32, frame: u64, dst: &mut [u8]) -> bool {
         if dst.len() != width as usize * height as usize * 4 || frame == 0 {
             return false;
         }
         self.mark_read();
+        let shared = lock(&self.whole).arrive((frame, width, height));
         {
             let cap = lock(&self.capture);
             if (cap.frame, cap.width, cap.height) == (frame, width, height) {
                 dst.copy_from_slice(&cap.rgba);
+                self.copied.fetch_add(dst.len() as u64, Ordering::Relaxed);
                 return true;
             }
         }
         let (full_w, full_h, _, posted) = self.state();
         // A view is cut from the whole frame, which the capture reads.
         let viewed = clip_view(*lock(&self.view), full_w, full_h).is_some();
-        if posted && !viewed {
+        if posted && !viewed && !shared {
             return self.readback.get().is_some_and(|r| r(width, height, dst));
         }
         let copied = self.latest(|c| {
             let same = (c.width, c.height) == (width, height);
             if same {
                 dst.copy_from_slice(&c.rgba);
+                self.copied.fetch_add(dst.len() as u64, Ordering::Relaxed);
             }
             same
         });
@@ -719,7 +798,14 @@ impl PostTicker {
         });
         let t = ticker.clone();
         let pace = Pace { interval, tail, probe };
-        let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || t.run(&*sink, width, height, &pace));
+        let spawned = std::thread::Builder::new().name("post-ticker".into()).spawn(move || {
+            // It decides when a post is noticed: its wakeups are the frame's first hop, and
+            // macOS's default timer leeway (a quarter of a wait, up to 5 ms) would push a sleep
+            // past the next frame's post (#1619). The class, and with it latency tier 0, before
+            // `run`, which sets neither (`set_frame_thread`).
+            emu_hvf::host::set_frame_thread();
+            t.run(&*sink, width, height, &pace)
+        });
         match spawned {
             Ok(h) => *ticker.thread.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(h),
             Err(e) => eprintln!("emu: post-ticker: {e}; host frames won't update"),
@@ -846,18 +932,28 @@ struct Pace {
     probe: Option<(PostProbe, Duration)>,
 }
 
-/// How often a probed ticker asks for a new post once a burst's first post was noticed: the
-/// rest of an animation's posts come a display frame apart, so a coarser poll still notices each
-/// within it, for a quarter of the wakeups (see [`Pacer`]).
-const SETTLED_POLL: Duration = Duration::from_millis(4);
+/// Once a burst's first post was noticed, a probed ticker sleeps until this long before the next
+/// guest frame is due and polls from there: the rest of an animation's posts come a frame apart,
+/// so each is still noticed within a poll of its post, for about a quarter of the wakeups of
+/// polling all the time (see [`Pacer`]). Covers a vsync firing up to this early.
+const SETTLED_LEAD: Duration = Duration::from_millis(2);
+
+/// How long past a due frame a probed ticker keeps polling for its post before it sleeps until
+/// the next frame's [`SETTLED_LEAD`]: a frame the guest skipped costs this many polls, not a
+/// frame's worth.
+const SETTLED_LAG: Duration = Duration::from_millis(3);
 
 /// A [`PostTicker`]'s decisions, apart from its thread, locks and clock, so tests can drive them
 /// on a fake clock. A burst is the ticker's time awake: from the fence that wakes it to a tail
 /// with none.
 ///
 /// Probed, a burst polls every `poll` until its first new post is noticed (a tap's frame on a
-/// quiet screen comes within `poll`), then every [`SETTLED_POLL`] for the rest of it: a steady
-/// 60 Hz animation wakes the ticker about 250 times a second instead of 1000. The handle can't
+/// quiet screen comes within `poll`). For the rest of it the ticker sleeps until [`SETTLED_LEAD`]
+/// before each frame (`interval` apart, from the last notice) and polls every `poll` from there
+/// until the post comes or [`SETTLED_LAG`] has passed: a steady 60 Hz animation wakes the ticker
+/// about 250 times a second instead of 1000, and every post is noticed within a poll. (Polling
+/// every 4 ms instead, which macOS's timer leeway stretched to 5, noticed 60 Hz posts 15 or 20 ms
+/// apart: visible judder, #1619.) The handle can't
 /// tell every post: a compositor with a single target keeps it, three posts between two polls
 /// cycle back to it, reallocated targets reuse it, and it may be set before its frame is
 /// composed. So when the tail runs out, one more notice is given if a fence came since the last
@@ -871,8 +967,11 @@ struct Pacer {
     seen: Option<u32>,
     /// When the last notice was given.
     noticed: Option<Instant>,
-    /// This burst's first new post was noticed: poll every [`SETTLED_POLL`].
-    settled: bool,
+    /// Notices of a probed post this burst. From the second on the ticker polls only around each
+    /// frame ([`SETTLED_LEAD`]): the burst's first notice may be of the frame already on screen,
+    /// read when the first fence woke it, so it can't say when the guest's frames come; the
+    /// second was polled for, within a poll of its post.
+    probed: u32,
 }
 
 /// What the ticker does on one wakeup: give a notice (unless held), then sleep for `next`, or go
@@ -885,7 +984,7 @@ struct Step {
 
 impl Pacer {
     fn new(interval: Duration, tail: Duration, poll: Option<Duration>) -> Pacer {
-        Pacer { interval, tail, poll, seen: None, noticed: None, settled: false }
+        Pacer { interval, tail, poll, seen: None, noticed: None, probed: 0 }
     }
 
     /// The step at `now`, the last fence having come at `last` and the probe reading `post`.
@@ -900,23 +999,45 @@ impl Pacer {
         }
         let notice = post.is_none() || post != self.seen || held;
         let next = match (self.poll, post) {
-            (Some(poll), Some(_)) if self.settled => poll.max(SETTLED_POLL),
+            // Not past the tail's end by more than a poll: its notice stays on time.
+            (Some(poll), Some(_)) if self.probed >= 2 => {
+                let tail_end = (last + self.tail).saturating_duration_since(now) + poll;
+                self.settled_next(now, poll).min(tail_end)
+            }
             (Some(poll), Some(_)) => poll,
             _ => self.interval,
         };
         Step { notice, next: Some(next) }
     }
 
+    /// The wait after a settled poll at `now`: `poll` from [`SETTLED_LEAD`] before a frame is due
+    /// (a whole number of `interval`s after the last notice) to [`SETTLED_LAG`] after it,
+    /// otherwise until the next frame's lead.
+    fn settled_next(&self, now: Instant, poll: Duration) -> Duration {
+        // An interval longer than any display's frame (a test's minute) is no frame to wait for.
+        let Some(noticed) = self.noticed.filter(|_| self.interval <= Duration::from_millis(100)) else { return poll };
+        let frame = self.interval.max(SETTLED_LEAD + SETTLED_LAG + poll);
+        let since = now.saturating_duration_since(noticed);
+        let open = frame - SETTLED_LEAD;
+        if since < open {
+            return open - since;
+        }
+        let phase = Duration::from_nanos((since.as_nanos() % frame.as_nanos()) as u64);
+        if phase >= open || phase < SETTLED_LAG { poll } else { open - phase }
+    }
+
     /// A notice was given at `now` for `post`.
     fn noticed(&mut self, now: Instant, post: Option<u32>) {
         self.seen = post;
         self.noticed = Some(now);
-        self.settled |= post.is_some();
+        if post.is_some() {
+            self.probed = self.probed.saturating_add(1);
+        }
     }
 
     /// The burst ended (the ticker went idle): the next one polls every `poll` again.
     fn quiet(&mut self) {
-        self.settled = false;
+        self.probed = 0;
     }
 }
 
@@ -1137,6 +1258,17 @@ mod tests {
     /// ms (sorted), `posts` the times the handle changes to a value (sorted), `start` the handle
     /// before the first. Returns the wakeups and the notices' times.
     fn simulate(pacer: &mut Pacer, fences: &[f64], posts: &[(f64, u32)], start: u32) -> (usize, Vec<f64>) {
+        simulate_late(pacer, fences, posts, start, |_| Duration::ZERO)
+    }
+
+    /// [`simulate`], each sleep of `d` waking `late(d)` after it (the host's timer leeway).
+    fn simulate_late(
+        pacer: &mut Pacer,
+        fences: &[f64],
+        posts: &[(f64, u32)],
+        start: u32,
+        late: impl Fn(Duration) -> Duration,
+    ) -> (usize, Vec<f64>) {
         let t0 = Instant::now();
         let at = |ms: f64| t0 + Duration::from_secs_f64(ms / 1000.0);
         let since = |t: Instant| t.duration_since(t0).as_secs_f64() * 1000.0;
@@ -1157,7 +1289,7 @@ mod tests {
                 notices.push(since(now));
             }
             match step.next {
-                Some(d) => now += d,
+                Some(d) => now += d + late(d),
                 None => {
                     pacer.quiet();
                     awake = false;
@@ -1166,9 +1298,9 @@ mod tests {
         }
     }
 
-    /// The machine's pacer (16 ms interval, 50 ms tail, 1 ms poll).
+    /// The machine's pacer for a 60 Hz guest (a frame's interval, 50 ms tail, 1 ms poll).
     fn machine_pacer() -> Pacer {
-        Pacer::new(Duration::from_millis(16), Duration::from_millis(50), Some(Duration::from_millis(1)))
+        Pacer::new(Duration::from_secs_f64(1.0 / 60.0), Duration::from_millis(50), Some(Duration::from_millis(1)))
     }
 
     #[test]
@@ -1206,11 +1338,46 @@ mod tests {
         // The frame on screen when it starts, every post once, and the tail's notice after the
         // last.
         assert!((61..=62).contains(&notices.len()), "{} notices of 60 posts", notices.len());
-        // The coarse poll still follows each post within a poll of its own.
-        let settled = SETTLED_POLL.as_secs_f64() * 1000.0 + 1e-6;
+        // Each post still noticed within a poll of it.
         for (i, &(t, _)) in posts.iter().enumerate() {
             let n = notices[i + 1];
-            assert!(n >= t && n - t <= settled, "post {i} at {t:.1} noticed at {n:.1}");
+            assert!(n >= t && n - t <= 1.0 + 1e-6, "post {i} at {t:.1} noticed at {n:.1}");
+        }
+    }
+
+    /// The gaps between consecutive notices of `posts`' posts, in ms (`notices[0]` is the frame on
+    /// screen when the burst starts).
+    fn notice_gaps(notices: &[f64], posts: usize) -> Vec<f64> {
+        notices[1..=posts].windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    /// #1619: with timers firing up to 1 ms late (latency tier 0, which the ticker's thread asks
+    /// for), 60 Hz posts are noticed a frame apart, not in the 15/20 ms rhythm of a coarse poll.
+    #[test]
+    fn a_steady_animation_is_noticed_a_frame_apart_with_timer_leeway() {
+        let mut pacer = machine_pacer();
+        let (fences, posts) = animation(1.0, 3);
+        let tier0 = |d: Duration| (d / 8).min(Duration::from_millis(1));
+        let (wakeups, notices) = simulate_late(&mut pacer, &fences, &posts, 1, tier0);
+        assert!(wakeups <= 300, "{wakeups} wakeups for a second of 60 Hz");
+        let gaps = notice_gaps(&notices, posts.len());
+        let frame = 1000.0 / 60.0;
+        for (i, g) in gaps.iter().enumerate() {
+            assert!((g - frame).abs() <= 1.5, "posts {i} and {} noticed {g:.2} ms apart: {gaps:.1?}", i + 1);
+        }
+    }
+
+    /// A skipped frame (a post two frames after the last) is noticed within a poll of its post
+    /// too, and the frames after it a frame apart again.
+    #[test]
+    fn a_skipped_frame_is_noticed_on_time() {
+        let mut pacer = machine_pacer();
+        let (fences, mut posts) = animation(0.5, 3);
+        posts.remove(10);
+        let (_, notices) = simulate(&mut pacer, &fences, &posts, 1);
+        for (i, &(t, _)) in posts.iter().enumerate() {
+            let n = notices[i + 1];
+            assert!(n >= t && n - t <= 1.0 + 1e-6, "post {i} at {t:.1} noticed at {n:.1}");
         }
     }
 
@@ -1236,7 +1403,7 @@ mod tests {
         let (_, notices) = simulate(&mut pacer, &fences, &posts, 1);
         let last = *fences.last().expect("fences");
         assert_eq!(notices.len(), 2, "the first post and the tail's notice: {notices:?}");
-        let end = last + 50.0 + SETTLED_POLL.as_secs_f64() * 1000.0;
+        let end = last + 50.0 + 1.0 + 1e-6;
         assert!(notices[1] > last + 50.0 && notices[1] <= end, "the tail's notice at {:.1}, last fence {last:.1}", notices[1]);
 
         // Three posts between two polls: the cycle lands on the noticed handle.
@@ -1890,6 +2057,165 @@ mod tests {
         assert_eq!(store.latest(|c| c.rgba[0]), Some(4), "the capture wasn't updated: read again");
         assert!(!store.read_into(2, 1, 3, &mut [0; 7]), "wrong size");
         assert!(!store.read_into(2, 1, 0, &mut dst), "no frame");
+    }
+
+    /// A store whose renderer fills `n` for the n-th readback, counting fills and the bytes it wrote.
+    fn counting_store() -> (FrameStore, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let store = FrameStore::default();
+        let (fills, bytes) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (f, b) = (fills.clone(), bytes.clone());
+        store.set_readback(Box::new(move |_, _, buf| {
+            let n = f.fetch_add(1, Ordering::Relaxed) as u8 + 1;
+            b.fetch_add(buf.len(), Ordering::Relaxed);
+            buf.fill(n);
+            true
+        }));
+        (store, fills, bytes)
+    }
+
+    #[test]
+    fn one_client_reads_straight_into_its_buffer_every_frame() {
+        let (store, fills, bytes) = counting_store();
+        let mut dst = [0u8; 8];
+        for n in 1..=5u64 {
+            store.posted(2, 1);
+            assert!(store.read_into(2, 1, n, &mut dst));
+            assert_eq!(dst, [n as u8; 8]);
+        }
+        // One readback a frame, each straight into dst: no capture was filled, nothing copied.
+        assert_eq!((fills.load(Ordering::Relaxed), bytes.load(Ordering::Relaxed)), (5, 5 * 8));
+        assert_eq!(store.buffered_bytes(), 0, "the capture never held a frame");
+    }
+
+    #[test]
+    fn two_clients_of_a_frame_share_one_readback() {
+        let (store, fills, bytes) = counting_store();
+        let (mut a, mut b) = ([0u8; 8], [0u8; 8]);
+        // The first frame both ask for is read twice: the second client is how the store learns
+        // there is one.
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 1, &mut a) && store.read_into(2, 1, 1, &mut b));
+        assert_eq!(fills.load(Ordering::Relaxed), 2);
+        // From then on a frame is read back once, into the capture, and copied to each.
+        for n in 2..=5u64 {
+            store.posted(2, 1);
+            assert!(store.read_into(2, 1, n, &mut a));
+            assert!(store.read_into(2, 1, n, &mut b));
+            assert_eq!((a, b), ([n as u8 + 1; 8], [n as u8 + 1; 8]), "same pixels: the second read was a copy");
+        }
+        assert_eq!(fills.load(Ordering::Relaxed), 2 + 4, "one readback a frame");
+        assert_eq!(bytes.load(Ordering::Relaxed), 6 * 8, "the renderer wrote each readback once");
+        // Others of the frame (a screenshot) take the capture too.
+        assert_eq!(store.latest(|c| c.rgba[0]), Some(6));
+        assert_eq!(fills.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn a_client_alone_again_goes_back_to_reading_straight_in() {
+        let (store, fills, _) = counting_store();
+        let (mut a, mut b) = ([0u8; 8], [0u8; 8]);
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 1, &mut a) && store.read_into(2, 1, 1, &mut b));
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 2, &mut a) && store.read_into(2, 1, 2, &mut b));
+        assert_eq!(fills.load(Ordering::Relaxed), 3, "shared");
+        // The other client stops: one frame through the capture, then straight in again.
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 3, &mut a));
+        store.posted(2, 1);
+        assert!(store.read_into(2, 1, 4, &mut a));
+        assert_eq!(store.latest(|c| c.rgba[0]), Some(6), "frame 4 wasn't captured: read again");
+    }
+
+    /// Posts frames `1..=last` and has client A read each and client B read those `b_reads` says,
+    /// A first; the fills of frames `from..=last`, and the bytes copied out of the capture then.
+    /// With `shared`, both clients' reads of a frame from `from` on must be one readback.
+    fn two_rates(last: u64, from: u64, shared: bool, b_reads: impl Fn(u64) -> bool) -> (usize, u64) {
+        let (store, fills, _) = counting_store();
+        let (mut a, mut b) = ([0u8; 8], [0u8; 8]);
+        let (mut fills_before, mut copied_before) = (0, 0);
+        for n in 1..=last {
+            if n == from {
+                (fills_before, copied_before) = (fills.load(Ordering::Relaxed), store.copied_bytes());
+            }
+            store.posted(2, 1);
+            assert!(store.read_into(2, 1, n, &mut a));
+            if b_reads(n) {
+                assert!(store.read_into(2, 1, n, &mut b));
+                // A second readback gives other pixels in the fake (each fill writes its count).
+                assert!(!shared || n < from || a == b, "frame {n}: one readback for both clients");
+            }
+        }
+        (fills.load(Ordering::Relaxed) - fills_before, store.copied_bytes() - copied_before)
+    }
+
+    #[test]
+    fn clients_at_different_rates_share_one_readback_a_frame() {
+        // The desktop reads every frame, a recorder every other one (#1673). Once the store has
+        // seen the recorder twice, every frame is read back once.
+        let (fills, copied) = two_rates(40, 5, true, |n| n % 2 == 0);
+        assert_eq!(fills, 36, "one readback a frame, frames 5 to 40");
+        // A copies each frame out of the capture, B each of its 18.
+        assert_eq!(copied, (36 + 18) * 8);
+    }
+
+    #[test]
+    fn a_client_that_skips_frames_forces_no_extra_readbacks() {
+        // B reads with gaps of 1 to 3 frames, as a recorder behind a busy encoder does.
+        let b_frames = [2u64, 3, 5, 8, 9, 11, 14, 15, 17, 20, 21, 23, 26, 27, 29, 32];
+        let (fills, _) = two_rates(32, 9, true, |n| b_frames.contains(&n));
+        assert_eq!(fills, 24, "one readback a frame, frames 9 to 32");
+        // Far apart (a client reading every 20th frame), the lone client goes back to reading
+        // straight in: one readback each for the frames only it read.
+        let (fills, copied) = two_rates(80, 1, false, |n| n % 20 == 0);
+        assert!(fills <= 80 + 4, "{fills} readbacks for 80 frames");
+        assert!(copied <= 4 * 2 * 8, "{copied} bytes copied");
+    }
+
+    #[test]
+    fn one_client_never_copies_whatever_frames_it_reads() {
+        let (store, fills, bytes) = counting_store();
+        let mut dst = [0u8; 8];
+        // Every frame, then every third.
+        for n in 1..=30u64 {
+            store.posted(2, 1);
+            if n <= 10 || n % 3 == 0 {
+                assert!(store.read_into(2, 1, n, &mut dst));
+            }
+        }
+        let reads = 10 + (11..=30).filter(|n| n % 3 == 0).count();
+        assert_eq!((fills.load(Ordering::Relaxed), bytes.load(Ordering::Relaxed)), (reads, reads * 8));
+        assert_eq!(store.copied_bytes(), 0, "nothing copied");
+        assert_eq!(store.buffered_bytes(), 0, "the capture never held a frame");
+    }
+
+    #[test]
+    fn two_threads_reading_each_frame_at_once_share_one_readback() {
+        use std::sync::Barrier;
+        let (store, fills, _) = counting_store();
+        let (store, gate) = (Arc::new(store), Arc::new(Barrier::new(3)));
+        let frames = 20u64;
+        let clients: Vec<_> = (0..2)
+            .map(|_| {
+                let (store, gate) = (store.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    let mut dst = [0u8; 8];
+                    for n in 1..=frames {
+                        gate.wait(); // posted
+                        assert!(store.read_into(2, 1, n, &mut dst));
+                        gate.wait(); // read
+                    }
+                })
+            })
+            .collect();
+        for _ in 1..=frames {
+            store.posted(2, 1);
+            gate.wait();
+            gate.wait();
+        }
+        clients.into_iter().for_each(|c| c.join().expect("client"));
+        // The first frame is read twice (the store learns of the second client); then once.
+        assert_eq!(fills.load(Ordering::Relaxed), frames as usize + 1);
     }
 
     #[test]

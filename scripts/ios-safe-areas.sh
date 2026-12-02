@@ -6,10 +6,12 @@
 #   scripts/ios-safe-areas.sh DEVICE_TYPE RUNTIME [SET_DIR]
 #   scripts/ios-safe-areas.sh iPhone-17 iOS-26-5
 #
-# Creates a throwaway simulator named `safe-area-<type>` (prefix: $SAFE_AREA_NAME_PREFIX) in a private device set (default:
-# target/ios-safe-area/set, so no Simulator.app window), boots it, installs and runs the probe
-# (shims/ios-safe-area, built here with the installed Xcode; nothing is downloaded), turns it, prints
-# one JSON line per orientation, then shuts down and deletes the simulator it created, and only it.
+# Creates a throwaway simulator named `safe-area-<type>` (prefix: $SAFE_AREA_NAME_PREFIX) in a
+# private device set (default: target/ios-safe-area/set, so no Simulator.app window), boots it,
+# installs and runs the probe (shims/ios-safe-area, built here with the installed Xcode, or
+# $SAFE_AREA_APP when it names one already built; nothing is downloaded), turns it, prints one JSON
+# line per orientation, then shuts down and deletes the simulator it created, and only it. It exits
+# nonzero when any orientation has no reading (scripts/test-ios-safe-areas.sh).
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -22,12 +24,13 @@ mkdir -p -- "$set_dir"
 . "$here/xcode-env.sh"
 simee=${SIMEE:-$root/target/debug/simee}
 [ -x "$simee" ] || cargo build -q -p simee --manifest-path "$root/Cargo.toml"
-app=$("$root/shims/ios-safe-area/build.sh" | tail -n 1)
+app=${SAFE_AREA_APP:-$("$root/shims/ios-safe-area/build.sh" | tail -n 1)}
 bundle=dev.simee.safeareaprobe
 s() { "$simee" "$@" --set "$set_dir"; }
 
-udid=$(s create "${SAFE_AREA_NAME_PREFIX:-safe-area-}$type" "com.apple.CoreSimulator.SimDeviceType.$type" \
-  "com.apple.CoreSimulator.SimRuntime.$runtime" | tail -n 1)
+udid=$(s create "${SAFE_AREA_NAME_PREFIX:-safe-area-}$type" \
+  "com.apple.CoreSimulator.SimDeviceType.$type" "com.apple.CoreSimulator.SimRuntime.$runtime" |
+  tail -n 1)
 echo "created $udid ($type, $runtime)" >&2
 cleanup() {
   s shutdown "$udid" >/dev/null 2>&1 || true
@@ -56,9 +59,16 @@ reading() {
     sleep 0.5
   done
   echo "{\"orientation\":\"$want\",\"error\":\"no reading\"}"
+  return 1
 }
 
+missing=()
 for o in portrait landscape-left landscape-right portrait; do
   s rotate "$udid" --orientation "$o" >/dev/null
-  printf '{"type":"%s","runtime":"%s","reading":%s}\n' "$type" "$runtime" "$(reading "$o")"
+  line=$(reading "$o") || missing+=("$o")
+  printf '{"type":"%s","runtime":"%s","reading":%s}\n' "$type" "$runtime" "$line"
 done
+if [ "${#missing[@]}" -gt 0 ]; then
+  echo "ios-safe-areas: no reading for $type ($runtime) in: ${missing[*]}" >&2
+  exit 1
+fi

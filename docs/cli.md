@@ -142,7 +142,7 @@ simee storage [--platform ios] [--kind device]  # disk used by devices, images, 
 simee reclaim --unused 14d [--kind device]   # a plan: what it would delete and free; deletes nothing
 simee reclaim --broken --run                 # plan, ask once, delete (docs/storage.md)
 simee storage-mark <id> --keep               # never reclaimed
-simee create <name> ... --created-by lane    # tagged for reclaim --created-by (or SIMEE_CREATED_BY)
+simee create|clone|import ... --created-by lane  # tagged for reclaim --created-by (or SIMEE_CREATED_BY)
 ```
 
 `<device>` is a UDID (an Android device's is its AVD name), an exact name, an Android adb serial (`emulator-5554`, the running AVD on that console port) or `booted`.

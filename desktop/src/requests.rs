@@ -379,6 +379,8 @@ pub struct Stream {
     want_replay: Option<u64>,
     /// The device's mock rules and their editor (#708).
     pub mocks: crate::mocks::Mocks,
+    /// What the device's breakpoints hold now, and the form on one (#709).
+    pub paused: crate::breakpoints::Paused,
 }
 
 /// A Run of a captured request, shown under the original in its detail.
@@ -494,6 +496,7 @@ impl Stream {
         self.replay = None;
         self.want_replay = None;
         self.mocks = crate::mocks::Mocks::default();
+        self.paused = crate::breakpoints::Paused::default();
     }
 
     fn next(&mut self) -> u64 {
@@ -1363,6 +1366,9 @@ pub fn view<S: Streams>(st: &Stream, android: bool, width: f32, t: Theme) -> El 
         );
     if st.mocks.open {
         c = c.child(crate::mocks::view::<S>(&st.mocks, t));
+    }
+    if st.paused.shown() {
+        c = c.child(crate::breakpoints::view::<S>(&st.paused, t));
     }
     if let Some(e) = &st.error {
         return c.child(
@@ -2666,6 +2672,27 @@ mod tests {
             assert!(rule["respond"]["body"].as_str().is_some_and(|b| b.contains("Ferry times")), "{rule}");
             assert!(rt.find("mock-form").is_some() && rt.find("mock-field-status").is_some());
             assert!(rt.state.debug.requests.mocks.take_list_request(), "opening lists the rules");
+        }
+
+        /// #709: what breakpoints hold shows above the table, each with Edit, Continue and Drop;
+        /// Continue queues a release as it was, and the form on a held request says its body
+        /// can't be edited.
+        #[test]
+        fn paused_requests_show_with_continue_drop_and_the_form() {
+            let mut rt = runtime(crate::network_paused_scene);
+            rt.poll = None;
+            assert!(rt.find("paused").is_some() && rt.find("paused-hold-0").is_some() && rt.find("paused-hold-1").is_some());
+            assert!(rt.find("paused-form").is_some(), "the scene opens the form on the response");
+            assert!(rt.find("paused-response-body-note").is_some());
+            assert!(help(&rt, "paused-drop-0").is_some_and(|h| h.contains("502")), "Drop says what it does");
+            press(&mut rt, "paused-edit-0");
+            assert!(rt.find("paused-no-request-body").is_some(), "a request's body can't be edited, and it says so");
+            assert!(rt.find("paused-field-path").is_some());
+            press(&mut rt, "paused-mode-answer");
+            assert!(rt.find("paused-field-body").is_some() && rt.find("paused-field-path").is_none());
+            press(&mut rt, "paused-continue-0");
+            assert_eq!(rt.state.debug.requests.paused.take_release_request(), Some(("p1".into(), None)));
+            assert!(rt.find("paused-continue-0").is_none(), "a hold being let go has no buttons");
         }
 
         /// A tunnel can't be mocked from: Mock stays dimmed and says why.

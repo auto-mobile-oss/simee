@@ -24,11 +24,11 @@ pinned at `7a70745`, the same rev sim-rs uses.
    straight into its ring slot (`FrameStore::read_into`).
 3. **Scale.** `sim_core::pixels::downscale_into` box-filters straight into the destination,
    in vectorizable row passes, in bands across up to 4 threads for large frames.
-4. **Transport.** A client that sends `shm` gets a ring file (`<avd>/simee/frames-<pid>-<n>.ring`,
+4. **Transport.** A client that sends `shm` gets a ring (POSIX shared memory `/simee-<pid>-<n>`, announced by that name, mapped by the client; a file `<avd>/simee/frames-<pid>-<n>.ring`, announced by its path, where the host has no shared memory;
    3 page-aligned slots, a seqlock per slot): each frame is written into a slot and announced with
-   a 32-byte `EMUS` record; the client `pread`s the slot (no mapping, no `unsafe` on its side) and
+   a 32-byte `EMUS` record; the client reads the slot (`pread` for a file; for shared memory a read-only `SharedView`, since macOS can't `pread` it) and
    checks the slot's sequence number; one that can't open the ring sends `socket` and gets socket
-   frames. A ring is announced with the first frame sent from it, written out in full when made,
+   frames. A ring is announced with the first frame sent from it, sized for the screen's whole size and written out in full when made,
    and removed with its stream or when the emulator exits. Other clients get `EMUF` frames on the
    socket as before.
 5. **Pacing.** At most one frame per interval in the long run, kept as a GCRA (a token bucket

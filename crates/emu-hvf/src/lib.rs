@@ -7,7 +7,9 @@
 //! - `VcpuHandle`: a sendable token used to kick a vCPU out of the guest,
 //! - [`host`]: host thread and process calls std doesn't wrap (QoS classes, process liveness, and
 //!   `exit_now`: `_exit` with no static destructors),
-//! - [`SharedMap`]: a file mapped shared, which the display server's frame ring lives in.
+//! - [`SharedMap`]: a file mapped shared, which the display server's frame ring lives in, and
+//!   [`SharedView`], a client's read-only mapping of one, and [`shm`], POSIX shared memory objects
+//!   to map instead of a file.
 //!
 //! Guest RAM, [`host`] and [`SharedMap`] build on every host (mmap on unix, `VirtualAlloc` and
 //! file mappings on Windows), so the device models above them build and test on Linux and
@@ -19,6 +21,7 @@ pub mod host;
 mod hv;
 mod ram;
 mod shared;
+pub mod shm;
 #[cfg(windows)]
 mod win;
 
@@ -26,6 +29,8 @@ mod win;
 pub use hv::*;
 pub use ram::{DISCARD_GRANULE, GuestRam, HostRange, MemError, phys_footprint};
 pub use shared::SharedMap;
+#[cfg(unix)]
+pub use shared::SharedView;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

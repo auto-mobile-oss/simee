@@ -76,15 +76,16 @@ getrandom = { version = "0.4", default-features = false }
 libc = { version = "0.2", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
-rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "param", "process", "std", "thread", "time"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "param", "process", "shm", "std", "thread", "time"] }
 # Windows named pipes for the device API (sim-api's `transport`, #246): safe, blocking pipes and
 # the SDDL parser that gives a pipe an owner-only access list. Windows only, no async runtime.
 interprocess = { version = "2", default-features = false }
 widestring = { version = "1", default-features = false, features = ["std"] }
 # The Win32 calls `sim-winpipe` and `emu-whpx` make (the only unsafe on Windows): token and pipe
-# identity, the client open's security level, a pipe's access list; the Windows Hypervisor
+# identity, the client open's security level, a pipe's access list, Job Objects for a child's
+# whole tree (with ToolHelp to resume a child created suspended); the Windows Hypervisor
 # Platform (`Win32_System_Hypervisor`). Raw bindings, no runtime.
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Hypervisor", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
 # SIGINT/SIGTERM for `simee serve` and `simee mcp` (sim-api's `shutdown`, #388): its iterator's
 # handler only writes to a self-pipe; a thread of the server's own does the shutdown.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
@@ -167,7 +168,7 @@ allocation-counter = { version = "0.8", default-features = false }
 # unsafe is forbidden everywhere except the FFI crates, which set their own lints: sim-coresim
 # (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-whpx (the Windows
 # Hypervisor Platform), emu-gfxstream (the renderer),
-# sim-winpipe (Windows named-pipe identity and access lists),
+# sim-winpipe (Windows named-pipe identity and access lists, Ctrl+Break, Job Objects),
 # sim-encode (one OpenH264 call, `deny` and allowed on that function), emu-sparse (one
 # `fcntl(F_PUNCHHOLE)` call on macOS, the same way), sim-hostclock (one `clock_gettime(CLOCK_UPTIME_RAW)`
 # call on macOS, the same way) and

@@ -86,7 +86,11 @@ pub fn boot(
     signals: std::sync::mpsc::Receiver<i32>,
     _launched: std::time::Instant,
 ) -> Result<ExitCode> {
-    let avd = env.load(name)?;
+    let mut avd = env.load(name)?;
+    // The display this boot gives the guest, in this process's copy of the config only.
+    let display = crate::profile::for_boot(&avd, opts.profile.as_deref(), opts.no_window);
+    crate::profile::apply(&mut avd, &display);
+    eprintln!("{}", display.banner());
     // Before anything is created or started, as on a Mac: refusing takes milliseconds.
     if !instance::allow_old_images()
         && let Some(why) = instance::unsupported(&avd)
