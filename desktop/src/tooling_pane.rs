@@ -654,7 +654,7 @@ pub fn apply_enabled(m: &Tooling) -> bool {
 pub fn showing(s: &State) -> bool {
     s.visible
         && (crate::sidebar::on_screen(s) == Some(PaneId::Tooling)
-            || (s.layout == crate::layouts::Layout::Placed && s.layouts.page == Some(PaneId::Tooling)))
+            || (s.layout.places_host_panes() && s.layouts.page == Some(PaneId::Tooling)))
 }
 
 /// The main window's poll step; returns whether something on screen changed.

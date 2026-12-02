@@ -1038,7 +1038,8 @@ screen at least 420), double-click it for the default width. To hide and show th
   faint neutral highlight under the pointer and a stronger one while pressed, never the accent;
 - the View menu on macOS: Show/Hide Device List (⌘⌥S), Show/Hide Panel (⌘⌥I), Resources (⌘⌥R),
   checked while it shows, the sidebar's Logs (⌘⌥L) and Network (⌘⌥N) panes, checked while on
-  screen, and [Frame Rate](#frame-rate) (⌘⌥F), checked while on;
+  screen, [Frame Rate](#frame-rate) (⌘⌥F), checked while on, and [Tabs Layout](#tabs-layout)
+  (⌘⌥T), checked while the tabs show;
 - the shortcuts alone on every platform.
 
 A pane slides in and out through its outer edge while the stage widens or narrows with it, on
@@ -1078,11 +1079,42 @@ in the light theme. `toolbar-crowded` (use with `--size 1000x560`) and `toolbar-
 stage toolbar's overflow menu and its empty state. Add `--chrome` to see where macOS draws the
 traffic lights.
 
+### Tabs layout
+
+Two layouts are supported (#281): the rail, the default, and tabs (#1352, `desktop/src/tabs.rs`).
+The View menu's Tabs Layout (⌘⌥T) and the switch in the left pane's top area (at the tab strip's
+end once the tabs show) move between them, and the settings keep the choice; `SIMEE_LAYOUT`
+overrides it for one run.
+
+A tab strip runs across the window's top, past the traffic lights, and its blank parts move the
+window. Each tab is a group of devices with its count; the list beside the stage holds only the
+open tab's devices, in the list's sort.
+
+- **Groups.** Your own groups come first (a farm, a project, a test run), in the order you made
+  them, then one tab per runtime for the devices in none, the most devices first. Every device is
+  in exactly one tab.
+- **Booted** at the strip's end is a filter, not a tab: on, each tab lists only its devices that
+  are up, and runtime tabs left empty go (your groups stay, to drag into).
+- **Making and filling groups.** `+` makes a group, opens it and selects its name to type over.
+  Drag a device row onto a group's tab to move it there (the tab lights while it would take it),
+  and onto its own runtime's tab to take it out of its group. Right-click a group's tab to Rename
+  or Delete Group; deleting a group deletes no device, they go back to their runtimes' tabs.
+- **Overflow.** Tabs that don't fit go, from the end, into a More menu (… and how many) at the
+  strip's end, each with its count. The open tab always stays in the strip: when it would not
+  fit, the tabs before it make room. A pick in More opens that tab in the strip.
+- **The host's panes** follow #1348's placement: Tooling is a page from the list's bottom group
+  (beside Resources and API), shown in the stage's place, and the inspector holds the device's
+  panes only.
+
+The grouping, order, filter and overflow are `sim_core::device_groups` with unit tests; the
+headless scenes `tabs-5`, `tabs-30`, `tabs-100`, `tabs-overflow`, `tabs-more`, `tabs-booted`,
+`tabs-menu`, `tabs-light` and `tabs-tooling` render it.
+
 The window keeps its layout in a small versioned JSON file (`desktop/src/settings.rs`):
 `~/Library/Application Support/simee/desktop.json` on macOS, `$XDG_CONFIG_HOME/simee/` (or
 `~/.config/simee/`) on Linux, `%APPDATA%\simee\` on Windows; `SIMEE_DESKTOP_SETTINGS` names
 another file. It holds the panes' widths and visibility, the last selected device, the panel's
-sidebar's pane (`pane`) and each pop-out's sidebar (`popout_panes`), the window's size and position, the Tools pane's section order, collapsed and hidden sections and pinned tools (`tool_layout`), the screenshot folder (`screenshot_dir`; the Desktop when unset
+sidebar's pane (`pane`) and each pop-out's sidebar (`popout_panes`), the layout (`layout`: `rail` or `tabs`) with the tabs layout's groups (`device_groups`, by UDID or AVD name; a device the scan no longer lists leaves its group), Booted filter (`tabs_booted`) and open tab (`open_tab`), the window's size and position, the Tools pane's section order, collapsed and hidden sections and pinned tools (`tool_layout`), the screenshot folder (`screenshot_dir`; the Desktop when unset
 or missing), and the device list's collapsed and hidden groups, hidden devices, sort and focus
 history, and the hidden tools, order and favorites for the organization work that follows. It is read at start and written half a second
 after changes stop, and again as the window closes, through a temporary file renamed over it.

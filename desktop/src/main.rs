@@ -90,6 +90,7 @@ mod split_view;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
+mod tabs;
 mod tooling_pane;
 mod tools;
 mod view;
@@ -377,6 +378,8 @@ pub struct State {
     pub layout: layouts::Layout,
     /// What the prototype layouts keep.
     pub layouts: layouts::Ui,
+    /// The tabs layout's strip, menus and group rename ([`tabs`], #1352).
+    pub tabs: tabs::Ui,
     /// The stage's panes ([`split_view`], #1457).
     pub split: split_view::SplitView,
 }
@@ -830,6 +833,7 @@ fn init() -> State {
         tool_ui: registry::Ui::default(),
         layout: layouts::Layout::default(),
         layouts: layouts::Ui::default(),
+        tabs: tabs::Ui::default(),
         split: split_view::SplitView::default(),
     }
 }
@@ -888,16 +892,19 @@ impl State {
 /// read `SIMEE_LAYOUT`, so tests don't see the host's.
 fn init_startup() -> State {
     let mut s = init();
-    s.layout = layouts::Layout::from_env();
+    if let Some(layout) = layouts::Layout::from_env() {
+        s.layout = layout;
+    }
     s
 }
 
-/// The window's state from its saved settings.
+/// The window's state from its saved settings, in `layout` (`SIMEE_LAYOUT`'s) or else the saved one.
 #[cfg_attr(feature = "hot", allow(dead_code))]
-fn init_with(store: settings::Store, layout: layouts::Layout) -> State {
+fn init_with(store: settings::Store, layout: Option<layouts::Layout>) -> State {
     let mut s = init();
-    s.layout = layout;
     panes::restore(&mut s, store);
+    s.layout = layout.unwrap_or_else(|| layouts::Layout::saved(&s.prefs.current.layout));
+    sim_core::device_groups::tidy(&mut s.prefs.current.device_groups);
     split_view::restore(&mut s);
     s.prefs.current.tool_layout.tidy();
     s
@@ -2667,6 +2674,7 @@ fn main() {
                 record::SCENES,
                 &sidebar::SCENES[..],
                 &layouts::SCENES[..],
+                &tabs::SCENES[..],
                 &placement::SCENES[..],
                 &split_view::SCENES[..],
                 &look::SCENES[..],

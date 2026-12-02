@@ -942,6 +942,11 @@ pub trait Host: Sized + 'static {
     fn drop_on(&mut self, source: Source, pane: PaneId, zone: Zone);
     /// A drag let go outside this window, at a desktop point (#1459).
     fn drop_outside(&mut self, source: Source, at: (i32, i32));
+    /// A drag let go at `at` (window points) over one of the window's device-group tabs (#1352):
+    /// whether a tab took it. Only the main window has tabs.
+    fn drop_on_tab(&mut self, _source: &Source, _at: [f32; 2]) -> bool {
+        false
+    }
     /// The other windows a pane can move to, by key, with their names (the pane menu's Move to).
     fn other_windows(&self) -> Vec<(String, String)>;
     /// Moves pane `id` to the window `key` names, or a new one (#1459).
@@ -1007,6 +1012,13 @@ impl Host for State {
         crate::popout::drop_outside_main(self, source, at);
     }
 
+    fn drop_on_tab(&mut self, source: &Source, at: [f32; 2]) -> bool {
+        match source {
+            Source::Device(udid) => crate::tabs::drop(self, udid, at),
+            Source::Pane(_) => false,
+        }
+    }
+
     fn other_windows(&self) -> Vec<(String, String)> {
         self.popouts.hub.borrow().windows_for(crate::windows::MAIN)
     }
@@ -1068,6 +1080,10 @@ pub fn drag<S: Host>(s: &mut S, source: Source, d: &Drag) {
         Phase::Up => {
             let Some(g) = s.sv_mut().drag.take() else { return };
             if d.cancelled() {
+                return;
+            }
+            // Onto a group's tab, the device moves into that group (#1352).
+            if s.drop_on_tab(&g.source, d.window_point()) {
                 return;
             }
             match target_at(s, d.window_point()).or(g.target) {
