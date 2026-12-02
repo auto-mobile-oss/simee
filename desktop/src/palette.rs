@@ -285,6 +285,9 @@ pub fn confirm(s: &mut State, tool: &Tool) {
 }
 
 fn answer(s: &mut State, yes: bool) {
+    if crate::settings_window::answer(s, yes) {
+        return;
+    }
     if let Some(tool) = s.palette.pending.take()
         && yes
     {

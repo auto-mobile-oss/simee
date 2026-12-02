@@ -267,8 +267,24 @@ fn pane_defaults_reset_widths_sections_and_hidden_devices() {
     press(&mut rt, "settings-tab-layout");
     assert_eq!(info(&rt, "settings-show-hidden").and_then(|e| e.label).as_deref(), Some("Show 2 hidden in the list"));
     press(&mut rt, "settings-reset-widths");
+    // Resetting the sections and showing the hidden devices ask first; Cancel changes nothing.
     press(&mut rt, "settings-reset-sections");
+    assert!(info(&rt, "tool-confirm-sheet").is_some(), "the reset asks");
+    press(&mut rt, "tool-confirm-cancel");
+    assert!(info(&rt, "tool-confirm-sheet").is_none() && info(&rt, "settings-frame").is_some(), "Cancel keeps the window");
+    assert!(!rt.state.prefs.current.tool_layout.hidden.is_empty(), "Cancel resets nothing");
+    press(&mut rt, "settings-reset-sections");
+    press(&mut rt, "tool-confirm-yes");
     press(&mut rt, "settings-show-hidden");
+    let body = info(&rt, "tool-confirm-body").and_then(|e| e.text).expect("the question");
+    assert!(body.contains("hidden device"), "{body}");
+    // Escape cancels the question, not the window.
+    rt.key(KeyEvent::from(Key::Escape));
+    settle(&mut rt);
+    assert!(info(&rt, "tool-confirm-sheet").is_none() && info(&rt, "settings-frame").is_some());
+    assert_eq!(rt.state.prefs.current.hidden_devices, ["A2"], "Escape shows nothing");
+    press(&mut rt, "settings-show-hidden");
+    press(&mut rt, "tool-confirm-yes");
     let c = &rt.state.prefs.current;
     assert_eq!((c.sidebar.width, c.inspector.width), (0.0, 0.0), "default widths");
     assert!(c.tool_layout.collapsed.is_empty() && c.tool_layout.hidden.is_empty() && c.tool_layout.order.is_empty());
@@ -326,6 +342,94 @@ fn the_tooling_policy_is_read_and_set_through_the_api() {
     assert!(info(&rt, "settings-policy-error").is_none(), "a call that worked clears the refusal");
     press_seen(&mut rt, "settings-policy-window-clear");
     assert_eq!(calls().last(), Some(&("tooling_policy".to_owned(), json!({"window": "none"}))));
+}
+
+#[test]
+fn deleting_automatically_asks_first_and_the_other_classes_dont() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = demo_window();
+    rt.update(|s, _| s.prefs.current.settings_page = "tooling".into());
+    cmd(&mut rt, ',');
+    press(&mut rt, "settings-policy-download-auto");
+    assert!(info(&rt, "tool-confirm-sheet").is_none(), "download: auto is made at once");
+    assert_eq!(calls().last(), Some(&("tooling_policy".to_owned(), json!({"download": "auto"}))));
+    press_seen(&mut rt, "settings-policy-delete-auto");
+    assert!(info(&rt, "tool-confirm-sheet").is_some(), "delete: auto asks");
+    assert_eq!(calls().last(), Some(&("tooling_policy".to_owned(), json!({"download": "auto"}))), "nothing sent yet");
+    press(&mut rt, "tool-confirm-cancel");
+    assert!(has(&rt, "settings-policy-delete-ask", "checked"), "Cancel keeps ask");
+    press_seen(&mut rt, "settings-policy-delete-auto");
+    press(&mut rt, "tool-confirm-yes");
+    assert_eq!(calls().last(), Some(&("tooling_policy".to_owned(), json!({"delete": "auto"}))));
+    assert!(has(&rt, "settings-policy-delete-auto", "checked"));
+    // Back to ask or never doesn't ask.
+    press_seen(&mut rt, "settings-policy-delete-never");
+    assert!(info(&rt, "tool-confirm-sheet").is_none());
+    assert_eq!(calls().last(), Some(&("tooling_policy".to_owned(), json!({"delete": "never"}))));
+}
+
+/// Opening on the Tooling page queues the policy read for the window's worker: `tooling_policy`
+/// scans the SDK and every AVD, so `open` never calls it on the UI thread.
+#[test]
+fn open_makes_no_api_call_and_the_read_waits_for_the_worker() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = demo_window();
+    rt.update(|s, _| s.prefs.current.settings_page = "tooling".into());
+    rt.update(open);
+    assert!(calls().is_empty(), "open called the API inline: {:?}", calls());
+    assert_eq!(model(&rt).policy.queued, [("tooling_policy".to_owned(), json!({}))], "queued");
+    assert!(model(&rt).policy.busy(), "the page shows it reading");
+    // With no worker (a test has no waker), the main window's poll makes it.
+    settle(&mut rt);
+    assert_eq!(calls(), [("tooling_policy".to_owned(), json!({}))]);
+    assert!(has(&rt, "settings-policy-download-ask", "checked"));
+}
+
+/// The thread each call ran on.
+static THREADS: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+
+fn on_thread(_: &mut Session, _: &str, _: &Value) -> Result<Value, String> {
+    THREADS.lock().expect("threads").push(std::thread::current().name().map(str::to_owned));
+    Ok(fresh_policy())
+}
+
+#[test]
+fn calls_made_before_the_worker_starts_run_on_it() {
+    THREADS.lock().expect("threads").clear();
+    let mut p = Policy::with_call(on_thread);
+    p.read();
+    assert!(THREADS.lock().expect("threads").is_empty(), "queued, not called");
+    let (tx, rx) = mpsc::channel();
+    p.connect(Arc::new(move || {
+        let _ = tx.send(());
+    }));
+    rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the worker ran it and woke the window");
+    assert_eq!(*THREADS.lock().expect("threads"), [Some("simee-settings".to_owned())]);
+    assert!(p.tick() && p.report.is_some() && !p.busy());
+    assert!(p.queued.is_empty());
+}
+
+/// The Settings window isn't a window panes move to (#1459): pop-outs list the main window and
+/// each other, and a drop finds only those.
+#[test]
+fn the_settings_window_is_no_pop_out_target() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = demo_window();
+    cmd(&mut rt, ',');
+    assert!(rt.state.settings_ui.is_open());
+    let hub = rt.state.popouts.hub.borrow();
+    assert!(hub.windows_for(crate::windows::MAIN).is_empty(), "{:?}", hub.windows_for(crate::windows::MAIN));
+    assert_eq!(hub.windows_for("popout-1"), [(crate::windows::MAIN.to_owned(), "Main Window".to_owned())]);
+}
+
+#[test]
+fn closing_the_main_window_closes_the_settings_window() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rt = demo_window();
+    cmd(&mut rt, ',');
+    rt.state.settings_ui.hub.borrow_mut().open = true;
+    rt.update(crate::popout::on_main_close);
+    assert!(!rt.state.settings_ui.is_open());
 }
 
 #[test]
@@ -414,6 +518,21 @@ fn the_native_window_and_the_main_window_trade_edits_and_facts() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(rt.state.model.facts.settings.device_sort, "platform");
+    // A change that asks first asks in this window, and Run makes it.
+    rt.update(|w, _| w.model.page = Page::Layout);
+    rt.frame(1.0 / 60.0);
+    rt.update(|w, _| w.model.press(Ask::Change(Change::ResetToolSections)));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (x, y) = rt.find("tool-confirm-yes").expect("the question, in the window");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.model.confirm.is_none());
+    assert_eq!(std::mem::take(&mut hub.borrow_mut().changes), [Change::ResetToolSections]);
     // Closing it hands over what was still waiting and forgets the window.
     rt.update(|w, _| w.model.outbox.push(Change::ShowHiddenDevices));
     rt.update(on_window_close);

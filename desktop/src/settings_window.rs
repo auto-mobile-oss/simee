@@ -5,6 +5,9 @@
 //! Settings… in the app menu, and the Settings entry in the left pane's bottom group) opens it or
 //! brings it forward; a toolbar of pages that always shows which one is open; the title names the page; it
 //! reopens on the page last left; there is no OK or Cancel, each change takes effect as it is made.
+//! The few that are hard to take back (resetting the Tools sections, showing every hidden device,
+//! letting cleanup delete without asking) ask first with the confirmation sheet
+//! ([`crate::palette::sheet`]) in whichever window draws the pages.
 //!
 //! The pages ([`Page`]):
 //!
@@ -273,8 +276,12 @@ type Landed = (String, Result<Value, String>);
 /// The Tooling page's state: the last `tooling_policy` report, and the calls in flight.
 pub struct Policy {
     call: Call,
-    /// The worker's queue; `None` before [`Policy::connect`] (tests run calls inline).
+    /// The worker's queue; `None` before [`Policy::connect`].
     jobs: Option<mpsc::Sender<(String, Value)>>,
+    /// Calls made before the worker started: [`Policy::connect`] hands them to it, or, where
+    /// there is no worker (tests, headless scenes), [`Policy::run_queued`] makes them. Never made
+    /// on the UI thread from [`open`]: `tooling_policy` scans the SDK and every AVD.
+    queued: Vec<(String, Value)>,
     results: Arc<Mutex<Vec<Landed>>>,
     /// Calls sent and not back yet.
     pending: usize,
@@ -298,7 +305,7 @@ impl std::fmt::Debug for Policy {
 
 impl Policy {
     pub fn with_call(call: Call) -> Policy {
-        Policy { call, jobs: None, results: Arc::default(), pending: 0, report: None, error: None }
+        Policy { call, jobs: None, queued: Vec::new(), results: Arc::default(), pending: 0, report: None, error: None }
     }
 
     /// Starts the worker thread; `waker` wakes the window each call lands in.
@@ -319,22 +326,45 @@ impl Policy {
             }
         });
         if spawned.is_ok() {
+            for job in self.queued.drain(..) {
+                // The worker holds the receiver for as long as `tx` lives.
+                let _ = tx.send(job);
+            }
             self.jobs = Some(tx);
         }
     }
 
-    /// Calls `method`: on the worker once connected, inline before (tests, headless scenes).
+    pub fn connected(&self) -> bool {
+        self.jobs.is_some()
+    }
+
+    /// Calls `method` on the worker, or queues it until there is one ([`Policy::connect`]).
     fn send(&mut self, method: &str, params: Value) {
         self.pending += 1;
-        match &self.jobs {
-            Some(jobs) if jobs.send((method.to_owned(), params.clone())).is_ok() => {}
-            _ => {
-                let result = (self.call)(&mut Session::default(), method, &params);
-                if let Ok(mut r) = self.results.lock() {
-                    r.push((method.to_owned(), result));
-                }
+        let job = (method.to_owned(), params);
+        let Some(jobs) = &self.jobs else {
+            self.queued.push(job);
+            return;
+        };
+        if let Err(mpsc::SendError((method, _))) = jobs.send(job)
+            && let Ok(mut r) = self.results.lock()
+        {
+            // The worker is gone (its thread ended): the call fails as the API would.
+            r.push((method, Err("the settings worker stopped".to_owned())));
+        }
+    }
+
+    /// Makes the queued calls here, where no worker will (tests, headless scenes); true when one ran.
+    pub fn run_queued(&mut self) -> bool {
+        let jobs = std::mem::take(&mut self.queued);
+        let ran = !jobs.is_empty();
+        for (method, params) in jobs {
+            let result = (self.call)(&mut Session::default(), &method, &params);
+            if let Ok(mut r) = self.results.lock() {
+                r.push((method, result));
             }
         }
+        ran
     }
 
     /// Reads the policy: what each class is set to and does now, the lock, the pins.
@@ -387,8 +417,6 @@ impl Policy {
                 Err(e) => self.error = Some(e),
             }
         }
-        // A re-read sent inline has landed already.
-        self.tick();
         true
     }
 
@@ -428,6 +456,44 @@ pub struct Model {
     pub policy: Policy,
     /// Edits for the main window, taken by its poll.
     pub outbox: Vec<Change>,
+    /// A change that asks first, waiting on its answer ([`crate::palette::sheet`]).
+    pub confirm: Option<(crate::tools::Tool, Ask)>,
+}
+
+/// What a confirmed question does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Change(Change),
+    /// Sets a tooling policy class to a mode.
+    Policy(&'static str, &'static str),
+}
+
+/// The question a change that is hard to take back asks ([`Model::press`]), or `None` to make it at once.
+fn question(ask: &Ask) -> Option<crate::tools::Tool> {
+    let (id, label, about, consequence) = match ask {
+        Ask::Change(Change::ResetToolSections) => (
+            "reset-sections",
+            "Reset Tools sections",
+            "Put the Tools pane's sections back in their order, open and shown, on iOS and Android",
+            "Pinned tools stay; the order, collapsed and hidden sections you chose are lost.",
+        ),
+        Ask::Change(Change::ShowHiddenDevices) => (
+            "show-hidden",
+            "Show hidden devices",
+            "Show every hidden device and group in the device list again",
+            "Hiding them again is one at a time.",
+        ),
+        Ask::Policy("delete", "auto") => (
+            "policy-delete-auto",
+            "Delete automatically",
+            "Let cleanup delete what it finds without asking, for every device on this host, from the desktop, the CLI and MCP clients",
+            "Deleted images, AVDs and caches can't be brought back.",
+        ),
+        _ => return None,
+    };
+    let mut t = crate::tools::Tool::new(id, format!("settings-confirm-{id}"), label).about(about);
+    (t.destructive, t.consequence) = (true, consequence);
+    Some(t)
 }
 
 impl Model {
@@ -443,6 +509,7 @@ impl Model {
             pin: TextEdit::new(""),
             policy: Policy::default(),
             outbox: Vec::new(),
+            confirm: None,
             facts: Facts::default(),
         };
         m.refresh(facts);
@@ -461,6 +528,30 @@ impl Model {
             self.ports = TextEdit::new(ports(&facts));
         }
         self.facts = facts;
+    }
+
+    /// A press that makes `ask`: at once, or after a question when it is hard to take back.
+    pub fn press(&mut self, ask: Ask) {
+        match question(&ask) {
+            Some(tool) => self.confirm = Some((tool, ask)),
+            None => self.make(ask),
+        }
+    }
+
+    /// Cancel (`false`) or Run (`true`) on the waiting question.
+    pub fn answer(&mut self, yes: bool) {
+        if let Some((_, ask)) = self.confirm.take()
+            && yes
+        {
+            self.make(ask);
+        }
+    }
+
+    fn make(&mut self, ask: Ask) {
+        match ask {
+            Ask::Change(c) => self.outbox.push(c),
+            Ask::Policy(class, mode) => self.policy.set(class, mode),
+        }
     }
 
     pub fn go(&mut self, page: Page) {
@@ -508,8 +599,9 @@ impl Model {
 }
 
 /// Who holds a [`Model`]: the window's own state, or the main window while it draws the pages.
-/// Every element's handler reaches the model through it, so one set of pages serves both.
-pub trait Host: 'static {
+/// Every element's handler reaches the model through it, so one set of pages serves both; its
+/// confirmation sheet answers [`Model::answer`] ([`crate::palette::Asks`]).
+pub trait Host: crate::palette::Asks + 'static {
     fn model(&mut self) -> Option<&mut Model>;
 
     /// The text a field edits: the model's (`at`), or a scratch one when no model is held (a
@@ -609,9 +701,13 @@ pub fn open(s: &mut State, tx: &mut Tx) {
         model.policy.read();
     }
     s.settings_ui.sent = Some(now);
-    // Tests and headless runs can't open native windows (#1362): the main window draws the pages.
+    // Tests and headless runs can't open native windows (#1362): the main window draws the pages,
+    // its policy calls on a worker woken through the main window when it has a waker, else made
+    // by the main window's poll (tests), never here.
     if s.offline || cfg!(test) {
-        model.policy.tick();
+        if let Some(waker) = s.waker.clone() {
+            model.policy.connect(waker);
+        }
         s.settings_ui.inline = Some(model);
         return;
     }
@@ -626,6 +722,18 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     hub.open = true;
     hub.handle = Some(handle);
     tx.request_poll();
+}
+
+/// The confirmation sheet's answer in the main window while it draws the pages: true when the
+/// question was the pages' ([`crate::palette::Asks`] for [`State`] asks here first).
+pub fn answer(s: &mut State, yes: bool) -> bool {
+    match &mut s.settings_ui.inline {
+        Some(m) if m.confirm.is_some() => {
+            m.answer(yes);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Closes the window.
@@ -647,6 +755,10 @@ pub fn poll(s: &mut State) -> bool {
     let mut changed = false;
     if let Some(m) = &mut s.settings_ui.inline {
         changes.append(&mut m.outbox);
+        // A pin's answer queues a re-read: run until nothing is left (once more at most).
+        while !m.policy.connected() && m.policy.run_queued() {
+            changed |= m.policy.tick();
+        }
         changed |= m.policy.tick();
     }
     changed |= !changes.is_empty();
@@ -682,6 +794,9 @@ pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
         tx.request_poll();
         return true;
     }
+    if k.key == Key::Escape && answer(s, false) {
+        return true;
+    }
     if s.settings_ui.inline.is_some() && (k.key == Key::Escape || is_close_key(k)) {
         close(s);
         return true;
@@ -708,6 +823,12 @@ pub struct Window {
 impl Default for Window {
     fn default() -> Self {
         Window { hub: Rc::default(), model: Model::new(Facts::default()) }
+    }
+}
+
+impl crate::palette::Asks for Window {
+    fn answer(&mut self, yes: bool) {
+        self.model.answer(yes);
     }
 }
 
@@ -764,8 +885,12 @@ fn poll_window(w: &mut Window, _: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// ⌘W closes the window; ⌘, keeps it (it's already here).
+/// ⌘W closes the window; ⌘, keeps it (it's already here); Escape cancels a question.
 fn window_key(w: &mut Window, k: &KeyEvent, _: &mut Tx) -> bool {
+    if k.key == Key::Escape && w.model.confirm.is_some() {
+        w.model.answer(false);
+        return true;
+    }
     if is_close_key(k) {
         let handle = w.hub.borrow().handle.clone();
         if let Some(h) = handle {
@@ -786,7 +911,13 @@ fn on_window_close(w: &mut Window, _: &mut Tx) {
 
 fn window_view(w: &Window, _: &mut Cx<Window>) -> El {
     let t = tok::theme(w.model.facts.dark);
-    col().key("settings-window").w_full().h_full().fill(t.bg).child(content::<Window>(&w.model, t))
+    col()
+        .key("settings-window")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(content::<Window>(&w.model, t))
+        .children(w.model.confirm.as_ref().map(|(tool, _)| crate::palette::sheet::<Window>(tool, w.model.facts.dark, t)))
 }
 
 /// The pages drawn over the main window where there are no native windows: the window's own
@@ -811,14 +942,19 @@ pub fn overlay(s: &State, t: Theme) -> Option<El> {
         .shadow(8.0, 24.0, Color::BLACK.alpha(0.5))
         .clip_rounded(radius::LG)
         .child(title)
-        .child(content::<State>(m, t));
+        .child(content::<State>(m, t))
+        .children(m.confirm.as_ref().map(|(tool, _)| crate::palette::sheet::<State>(tool, m.facts.dark, t)));
     Some(
         col()
             .key("settings-scrim")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .fill(Color::BLACK.alpha(0.45))
             .center()
-            .modal(false, |s: &mut State| close(s))
+            .modal(false, |s: &mut State| {
+                if !answer(s, false) {
+                    close(s);
+                }
+            })
             .child(frame),
     )
 }
@@ -1008,13 +1144,13 @@ fn layout<W: Host>(m: &Model, t: Theme) -> El {
         row()
             .gap(8.0)
             .child(button::<W>("reset-widths", "Reset pane widths", widths, t, |m| m.outbox.push(Change::ResetPaneWidths)))
-            .child(button::<W>("reset-sections", "Reset Tools sections", tools, t, |m| m.outbox.push(Change::ResetToolSections))),
+            .child(button::<W>("reset-sections", "Reset Tools sections", tools, t, |m| m.press(Ask::Change(Change::ResetToolSections)))),
         row().gap(8.0).child(button::<W>(
             "show-hidden",
             &if hidden == 0 { "No hidden devices".to_owned() } else { format!("Show {hidden} hidden in the list") },
             hidden > 0,
             t,
-            |m| m.outbox.push(Change::ShowHiddenDevices),
+            |m| m.press(Ask::Change(Change::ShowHiddenDevices)),
         )),
         note(
             "defaults-note",
@@ -1054,7 +1190,7 @@ fn tooling<W: Host>(m: &Model, t: Theme) -> El {
             let (set, now) = p.mode(class);
             let modes = row().gap(6.0).children(MODES.iter().map(|&(mode, name)| {
                 segment::<W>(format!("settings-policy-{class}-{mode}"), name, set == Some(mode), !busy && p.report.is_some(), t, move |m| {
-                    m.policy.set(class, mode);
+                    m.press(Ask::Policy(class, mode));
                 })
             }));
             let effect = match (set, now) {
@@ -1235,6 +1371,7 @@ fn scene_on(s: &mut State, page: Page, dark: bool) {
     let mut m = Model::new(facts(s));
     m.policy = Policy::with_call(scene_call);
     m.policy.read();
+    m.policy.run_queued();
     m.policy.tick();
     s.settings_ui.sent = Some(facts(s));
     s.settings_ui.inline = Some(m);
@@ -1276,12 +1413,20 @@ pub fn tooling_light_scene(s: &mut State) {
     scene_on(s, Page::Tooling, false);
 }
 
+/// `settings-confirm`: the Tooling page asking before cleanup may delete without asking.
+pub fn confirm_scene(s: &mut State) {
+    scene_on(s, Page::Tooling, true);
+    if let Some(m) = &mut s.settings_ui.inline {
+        m.press(Ask::Policy("delete", "auto"));
+    }
+}
+
 /// `settings-api`: the API and MCP page.
 pub fn api_scene(s: &mut State) {
     scene_on(s, Page::Api, true);
 }
 
-pub const SCENES: [crate::Scene; 7] = [
+pub const SCENES: [crate::Scene; 8] = [
     ("settings", scene),
     ("settings-light", light_scene),
     ("settings-layout", layout_scene),
@@ -1289,6 +1434,7 @@ pub const SCENES: [crate::Scene; 7] = [
     ("settings-tooling", tooling_scene),
     ("settings-tooling-light", tooling_light_scene),
     ("settings-api", api_scene),
+    ("settings-confirm", confirm_scene),
 ];
 
 #[cfg(test)]
