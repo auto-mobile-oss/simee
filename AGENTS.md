@@ -11,7 +11,7 @@ for both is to match the stock tools exactly and then exceed them.
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only
   the features used; crates reference them with `{ workspace = true }`.
 - `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
-  `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-whpx` (the Windows Hypervisor Platform), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, Job Objects),
+  `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-whpx` (the Windows Hypervisor Platform), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects),
   `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/linux.rs` (one OpenH264
   `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (one `clock_gettime(CLOCK_UPTIME_RAW)` call on macOS), `crates/emu-sparse`'s `src/macos.rs` (one
   `fcntl(F_PUNCHHOLE)` call; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
@@ -327,7 +327,7 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 - `crates/emu-ext4` — the native ext4 formatter for first-boot userdata, and `read.rs` (one file
   out of an ext4 image: extents, hashed directories, bounds-checked). `crates/emu-fdt` — the
   device tree writer.
-- `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle), `ctrl_break` (Ctrl+Break to a child started with `CREATE_NEW_PROCESS_GROUP`, how `sim-android` asks it to stop), `Job` (a child and what it starts in a Job Object, killed whole: `sim-api`'s `procgroup`, the Windows side of a unix process group). `sim-api`'s `transport.rs` uses it.
+- `crates/sim-winpipe` — Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `server_user_sid` and `owner_sid` (the account behind a token, behind a pipe's server, and owning a pipe), `connect` (a pipe's client end at `SECURITY_IDENTIFICATION`), `dacl` (a pipe's access list from its handle) and `path_dacl` (a file's or directory's, by path), `create_dir_with_sddl` (a directory made with its own access list: unix's 0700 as `sim_core::hostfs::PRIVATE_DIR_SDDL`, used by `emu_avd::private::private_dir` and `sim-api`'s `private_state_dir`), `ctrl_break` (Ctrl+Break to a child started with `CREATE_NEW_PROCESS_GROUP`, how `sim-android` asks it to stop), `Job` (a child and what it starts in a Job Object, killed whole: `sim-api`'s `procgroup`, the Windows side of a unix process group). `sim-api`'s `transport.rs` uses it.
 - `crates/sim-api` — the JSON-lines unix socket API:
   - `METHODS` table and dispatcher (`methods.rs`),
   - parameter parsing (`params.rs`),

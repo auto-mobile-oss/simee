@@ -16,8 +16,8 @@ use sim_core::net::UnixStream;
 use sim_core::rotation::Rotation;
 use sim_core::stream::{FrameHeader, HEADER_LEN, Input, Record, ring};
 
-/// Readies the calling thread to read a device's frames: `USER_INTERACTIVE` and timer latency
-/// tier 0 on macOS, nothing elsewhere. The desktop's frame reader calls it first, so a host
+/// Readies the calling thread to read a device's frames: `USER_INTERACTIVE` (which brings timer
+/// latency tier 0) on macOS, nothing elsewhere. The desktop's frame reader calls it first, so a host
 /// compiling doesn't queue it behind default-class work. A safe wrapper over `emu_hvf::host`, whose
 /// `unsafe` stays there (docs/research/frame-path-qos.md).
 pub fn prioritize_frame_thread() {

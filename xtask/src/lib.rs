@@ -179,7 +179,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 18] = [
+pub const SHARED_LABELS: [&str; 19] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -187,6 +187,7 @@ pub const SHARED_LABELS: [&str; 18] = [
     "environment bench test",
     "release-changelog test",
     "check-new-crates test",
+    "qemu-build test",
     "ios-safe-areas test",
     "golden-cache test",
     "fmt",
@@ -239,6 +240,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("environment bench test", "bash not installed"));
         steps.push(skip("release-changelog test", "bash not installed"));
         steps.push(skip("check-new-crates test", "bash not installed"));
+        steps.push(skip("qemu-build test", "bash not installed"));
         steps.push(skip("ios-safe-areas test", "bash not installed"));
         steps.push(skip("golden-cache test", "bash not installed"));
     } else {
@@ -258,6 +260,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("environment bench test", "bash", &["scripts/bench/test-environment.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
+        steps.push(step("qemu-build test", "bash", &["scripts/test-qemu-build.sh"]));
         steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
     }
@@ -577,6 +580,7 @@ mod tests {
                 "environment bench test",
                 "release-changelog test",
                 "check-new-crates test",
+                "qemu-build test",
                 "ios-safe-areas test",
                 "golden-cache test",
                 "build",

@@ -16,7 +16,7 @@ use sim_core::hostfs::OpenOptionsExt as _;
 use sim_core::platform::Platform;
 
 use crate::methods::Session;
-use crate::params::str_param;
+use crate::params::{opt_bool, opt_form_factor, opt_platform, str_param};
 
 pub const METHODS: &[&str] = &["device_finish"];
 
@@ -108,11 +108,14 @@ pub(crate) fn store() -> Result<Store, String> {
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "device_finish" => {
-            let (platform, device) = crate::methods::resolve(s, p)?;
+            if let Some(listed) = deviceless(p)? {
+                return Ok(listed);
+            }
             let named = match str_param(p, "body") {
-                Some(id) => Some(body::get(id).ok_or_else(|| format!("no 3D body for device type `{id}`"))?),
+                Some(id) => Some(named_body(id)?),
                 None => None,
             };
+            let (platform, device) = crate::methods::resolve(s, p)?;
             let store = store()?;
             run(&store, &device, named, || device_body(s, platform, &device, p), p)
         }
@@ -174,13 +177,54 @@ pub(crate) fn run(
     // Listing needs no check: a device that can't be read lists nothing.
     let listed = named.or(checked).or_else(|| own.take().and_then(|f| f().ok().flatten()));
     if let Some(b) = listed {
-        out["swatches"] = swatches(&b)
-            .iter()
-            .map(|s| json!({"id": s.id, "label": s.label, "frame": hex(s.frame), "back": hex(s.back)}))
-            .collect::<Vec<_>>()
-            .into();
+        out["swatches"] = swatch_list(&b);
     }
     Ok(out)
+}
+
+/// What needs no device (#1567): `bodies: true` lists every body's id, and `body` with no `device`
+/// lists that body's swatches. None when the call is about a device.
+fn deviceless(p: &Value) -> Result<Option<Value>, String> {
+    if opt_bool(p, "bodies")? == Some(true) {
+        return Ok(Some(bodies(opt_platform(p)?, opt_form_factor(p)?)));
+    }
+    let Some(id) = str_param(p, "body").filter(|_| p.get("device").is_none_or(Value::is_null)) else { return Ok(None) };
+    let b = named_body(id)?;
+    if str_param(p, "finish").is_some() {
+        return Err("`finish` sets a device's case color: name the device (and leave out `body`: a finish is checked against \
+                    the device's own 3D body)"
+            .to_owned());
+    }
+    Ok(Some(json!({"body": b.id, "name": b.name, "swatches": swatch_list(&b)})))
+}
+
+/// The table's body for a device type id, or an error naming the nearest ids and how to list
+/// them all (#1567).
+fn named_body(id: &str) -> Result<Arc<Body>, String> {
+    body::get(id).ok_or_else(|| {
+        let near = body::nearest(id, 3);
+        let hint = if near.is_empty() {
+            String::new()
+        } else {
+            format!("; nearest: {}", near.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>().join(", "))
+        };
+        format!("no 3D body for device type `{id}`{hint}; list every body with `bodies: true` (`simee finish --bodies`)")
+    })
+}
+
+/// Every body in the table, by id (#1567): what `body` accepts. `platform` and `form_factor`
+/// narrow the list.
+fn bodies(platform: Option<Platform>, form_factor: Option<sim_core::form_factor::FormFactor>) -> Value {
+    let rows: Vec<Value> = body::all()
+        .iter()
+        .filter(|b| platform.is_none_or(|p| b.platform == p) && form_factor.is_none_or(|f| b.form_factor == f))
+        .map(|b| json!({"id": b.id, "name": b.name, "platform": b.platform, "form_factor": b.form_factor}))
+        .collect();
+    json!({"bodies": rows})
+}
+
+fn swatch_list(b: &Body) -> Value {
+    swatches(b).iter().map(|s| json!({"id": s.id, "label": s.label, "frame": hex(s.frame), "back": hex(s.back)})).collect::<Vec<_>>().into()
 }
 
 fn hex([r, g, b]: [u8; 3]) -> String {
@@ -340,6 +384,57 @@ mod tests {
         let r = run(&st, "A1", body::get("iPhone-17-Pro"), pro(), &json!({"finish": "cosmic-orange"})).expect("its own body");
         assert_eq!(r["finish"], "cosmic-orange");
         assert_eq!(store_finish(&st, "A1"), "cosmic-orange");
+    }
+
+    /// A session with no devices: a call that tried to resolve one would fail.
+    fn deviceless_session(name: &str) -> Session {
+        let root = std::env::temp_dir().join(format!("simee-finish-none-{name}-{}", std::process::id()));
+        Session::with_android(sim_android::Android::new(emu_avd::Env { sdk_root: None, avd_home: root.join("avd") }))
+    }
+
+    /// #1567: `body` with no device lists that body's colors through the dispatcher, without
+    /// resolving a device; a finish needs one.
+    #[test]
+    fn a_body_lists_its_colors_without_a_device() {
+        let mut s = deviceless_session("body");
+        let r = crate::methods::dispatch(&mut s, "device_finish", &json!({"body": "iPhone-17-Pro"})).expect("listed");
+        assert_eq!((r["body"].as_str(), r.get("device")), (Some("iPhone-17-Pro"), None), "{r}");
+        assert!(r["swatches"].as_array().expect("swatches").iter().any(|s| s["id"] == "cosmic-orange"), "{r}");
+        let r = crate::methods::dispatch(&mut s, "device_finish", &json!({"body": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"}))
+            .expect("the full identifier");
+        assert_eq!(r["body"], "iPhone-17-Pro");
+        let e = crate::methods::dispatch(&mut s, "device_finish", &json!({"body": "pixel_9", "finish": "peony"})).expect_err("no device");
+        assert!(e.contains("name the device"), "{e}");
+    }
+
+    /// #1567: an unknown body names the nearest ids and how to list them all, with or without a
+    /// device, before any device is read.
+    #[test]
+    fn an_unknown_body_names_the_nearest_and_how_to_list_them() {
+        let mut s = deviceless_session("unknown");
+        for p in [json!({"body": "iphone-17-pro"}), json!({"body": "iphone-17-pro", "device": "nope"})] {
+            let e = crate::methods::dispatch(&mut s, "device_finish", &p).expect_err("unknown");
+            assert!(e.contains("no 3D body for device type `iphone-17-pro`") && e.contains("nearest: `iPhone-17-Pro`"), "{e}");
+            assert!(e.contains("`bodies: true`") && e.contains("simee finish --bodies"), "{e}");
+        }
+        let e = named_body("toaster").expect_err("unknown");
+        assert!(!e.contains("nearest") && e.contains("--bodies"), "nothing close: {e}");
+    }
+
+    /// #1567: `bodies` lists every id `body` accepts, narrowed by platform and form factor.
+    #[test]
+    fn bodies_lists_every_id_body_accepts() {
+        let mut s = deviceless_session("bodies");
+        let r = crate::methods::dispatch(&mut s, "device_finish", &json!({"bodies": true})).expect("bodies");
+        let rows = r["bodies"].as_array().expect("bodies");
+        assert_eq!(rows.len(), body::all().len());
+        assert!(rows.iter().all(|b| named_body(b["id"].as_str().expect("id")).is_ok()), "every id is accepted");
+        assert!(rows.iter().any(|b| b["id"] == "pixel_9") && rows.iter().any(|b| b["id"] == "iPhone-17-Pro"));
+        let r = crate::methods::dispatch(&mut s, "device_finish", &json!({"bodies": true, "platform": "android", "form_factor": "phone"}))
+            .expect("narrowed");
+        let rows = r["bodies"].as_array().expect("bodies");
+        assert!(!rows.is_empty() && rows.iter().all(|b| b["platform"] == "android" && b["form_factor"] == "phone"), "{r}");
+        assert!(rows.iter().any(|b| b["id"] == "pixel_9"));
     }
 
     fn store_finish(st: &Store, device: &str) -> String {
