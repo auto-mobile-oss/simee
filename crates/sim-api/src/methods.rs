@@ -654,7 +654,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "record_ring",
         "device, seconds?, bytes?, logs?; iOS: set?",
-        "The device's always-on ring: the last `seconds` (5 to 600) of its screen and events kept in memory, for record_save to keep. \
+        "The device's always-on ring: the last `seconds` (5 to 600) of its screen, events and (with logs, the default) log lines kept in memory, for record_save to keep. \
          seconds arms the ring (again: resizes it; nothing arms one implicitly), 0 disarms it, and without it the call reads \
          {armed, seconds, bytes, fill, owner, note?}. bytes is its memory budget (default 48 MiB, video plus tracks), which admission \
          counts. No lease and no id: it lives in memory in the device's recorder owner, which must be a long-lived process (`simee serve`, \

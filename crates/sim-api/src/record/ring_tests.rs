@@ -490,3 +490,140 @@ fn a_ring_saves_webm_starts_at_zero_and_has_the_saves_duration() {
     let span = m.span.t1_ns;
     assert!(last < span && last + 2 * 1_000_000_000 / 30 >= span, "the last frame ends the span: {last} of {span}");
 }
+
+impl Rig {
+    fn with_limits(limits: sim_core::recording::queue::Limits) -> Rig {
+        let rig = Rig::new();
+        let rec = Recorders::with_limits(
+            rig.root.join("recordings"),
+            Arc::new(crate::stream::SystemClock),
+            Arc::new(CountingMedia::default()),
+            Arc::new(Hubs::new()),
+            Arc::new(devices),
+            Ok(limits),
+        );
+        Rig { rec, root: rig.root.clone() }
+    }
+
+    /// The recording directories of `pixel` on disk.
+    fn recording_dirs(&self) -> usize {
+        let Ok(dirs) = std::fs::read_dir(self.root.join("recordings/pixel")) else { return 0 };
+        dirs.filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().starts_with("rec-"))).count()
+    }
+
+    /// A finished recording of `pixel` with `bytes` of video in the given state.
+    fn seed(&self, bytes: usize, video: VideoState) -> String {
+        let device = Device { id: "pixel".into(), name: "pixel".into(), platform: Some(Platform::Android), ..Default::default() };
+        let clock = RecordingClock::start("CLOCK_MONOTONIC", 1_000, 1_795_000_000_000_000_000);
+        let r = self.rec.store.create(device, Origin { kind: OriginKind::Manual, reason: None }, clock).unwrap();
+        std::fs::create_dir_all(r.dir.join("video")).unwrap();
+        std::fs::write(r.dir.join("video/seg-0.m4s"), vec![0u8; bytes]).unwrap();
+        let id = r.manifest.id.clone();
+        self.rec
+            .store
+            .update("pixel", &id, |m| {
+                m.state = State::Complete;
+                m.keep = true;
+                m.video = Some(sim_core::recording::Video { state: video, codec: "h264".into(), ..Default::default() });
+            })
+            .unwrap();
+        id
+    }
+}
+
+#[test]
+fn a_save_over_the_quota_is_refused_with_the_numbers_and_leaves_no_recording() {
+    let rig = Rig::with_limits(sim_core::recording::queue::Limits { quota: 2_048, backlog: 1 << 30 });
+    rig.arm(10);
+    rig.wait_segments(1);
+    // Kept, so nothing can be pruned to make room.
+    rig.seed(3_072, VideoState::Webm);
+    let before = rig.recording_dirs();
+    let err = rig.call("record_save", json!({"device": "pixel"})).unwrap_err();
+    assert!(err.starts_with("quota: ") && err.ends_with(" KiB of 2.0 KiB; delete a recording or raise SIMEE_RECORDINGS_QUOTA"), "{err}");
+    assert_eq!(rig.recording_dirs(), before, "no directory was left behind");
+    assert_eq!(rig.call("record_ring", json!({"device": "pixel"})).unwrap()["saves"], 0);
+}
+
+#[test]
+fn a_save_over_the_transcode_backlog_is_refused_and_leaves_no_recording() {
+    let rig = Rig::with_limits(sim_core::recording::queue::Limits { quota: 1 << 30, backlog: 4_096 });
+    rig.arm(10);
+    rig.wait_segments(1);
+    rig.seed(3_000, VideoState::Segments);
+    rig.seed(3_000, VideoState::Transcoding);
+    let before = rig.recording_dirs();
+    let err = rig.call("record_save", json!({"device": "pixel"})).unwrap_err();
+    assert!(
+        err.starts_with("transcode backlog: 2 recordings (") && err.ends_with("waiting; the worker runs at background priority"),
+        "{err}"
+    );
+    assert_eq!(rig.recording_dirs(), before, "no directory was left behind");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ring_without_logs_starts_no_source_and_one_with_logs_saves_its_lines_rebased() {
+    let rig = Rig::new();
+    let (started, fake) = super::tests::fake_sources(&rig.rec);
+    let armed = rig.call("record_ring", json!({"device": "pixel", "seconds": 10, "logs": false})).unwrap();
+    assert_eq!(started.load(Ordering::SeqCst), 0, "logs: false starts no source");
+    assert!(!armed["note"].as_str().unwrap_or("").contains("logs"), "{armed}");
+    rig.wait_segments(1);
+    // Turning logs on in a resize starts the device's source.
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 10, "logs": true})).unwrap();
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    {
+        let guard = fake.lock().unwrap();
+        let fake = guard.as_ref().unwrap();
+        let now = super::tests::epoch_now();
+        fake.write(&format!("{now}  10  11 E Crash: boom"));
+        fake.write(&format!("{now}  10  11 E Crash: \tat Foo.bar(Foo.java:1)"));
+        fake.write(&format!("{now}  10  12 I Net: ok"));
+        // The joiner holds the newest message until the next one starts: this one isn't saved.
+        fake.write(&format!("{now}  10  13 I Tail: still open"));
+    }
+    rig.wait_for_lines("logs", 2);
+    let saved = rig.call("record_save", json!({"device": "pixel"})).unwrap();
+    let (m, _) = check_saved(&rig, &saved);
+    let dir = PathBuf::from(saved["dir"].as_str().unwrap());
+    let raw = std::fs::read_to_string(dir.join("logs/logcat.jsonl")).unwrap();
+    let rows: Vec<Value> = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(rows.len(), 2, "{raw}");
+    assert!(raw.lines().all(|l| l.starts_with("{\"t\":")), "t is the first key: {raw}");
+    assert!(rows.iter().all(|r| r.get("source").is_none()), "the ring's tag is gone: {raw}");
+    assert_eq!(rows[0]["msg"], "boom\n\tat Foo.bar(Foo.java:1)");
+    assert_eq!(rows[1]["tag"], "Net");
+    for row in &rows {
+        // Rebased onto the saved clock, and up to the save (a line may follow the last frame).
+        assert!(row["t"].as_u64().unwrap() <= m.span.t1_ns + 2_000_000_000, "{row} in {:?}", m.span);
+    }
+    let track = &m.tracks.logs;
+    assert_eq!(track.len(), 1);
+    assert_eq!(
+        (track[0].source.as_str(), track[0].file.as_str(), track[0].count, track[0].clock.as_str()),
+        ("logcat", "logs/logcat.jsonl", 2, "host-wall")
+    );
+    // Turning logs off stops the source.
+    rig.call("record_ring", json!({"device": "pixel", "seconds": 10, "logs": false})).unwrap();
+    assert!(fake.lock().unwrap().as_ref().unwrap().stopped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn a_ring_with_logs_and_no_source_says_so() {
+    let rig = Rig::new();
+    let armed = rig.arm(10);
+    assert!(armed["note"].as_str().unwrap().contains("logs: no log source runs for this device"), "{armed}");
+}
+
+#[cfg(unix)]
+impl Rig {
+    /// Waits until the ring holds `n` lines of `track`.
+    fn wait_for_lines(&self, track: &str, n: u64) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.call("record_ring", json!({"device": "pixel"})).unwrap()["lines"][track].as_u64().unwrap_or(0) < n {
+            assert!(Instant::now() < deadline, "timed out waiting for {n} {track} lines");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
