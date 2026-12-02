@@ -68,6 +68,8 @@ pub enum PaneId {
     /// The host's camera sources: the permission, every source's preview and which devices use
     /// it (#1372, [`crate::camera_tool::sources_page`]). The Camera pane links the device's.
     CameraSources,
+    /// The playing recording's input, device, app and marker events (#1056, [`crate::events`]).
+    Events,
 }
 
 impl PaneId {
@@ -77,7 +79,7 @@ impl PaneId {
     }
 
     /// Every pane, in the tab bar's order.
-    pub const ALL: [PaneId; 14] = [
+    pub const ALL: [PaneId; 15] = [
         PaneId::Tools,
         PaneId::Logs,
         PaneId::Network,
@@ -92,6 +94,7 @@ impl PaneId {
         PaneId::Recordings,
         PaneId::Performance,
         PaneId::CameraSources,
+        PaneId::Events,
     ];
 
     /// Its registration in [`PANES`].
@@ -176,7 +179,7 @@ pub struct Pane {
 }
 
 /// Every pane, in [`PaneId::ALL`]'s order (a test checks).
-pub static PANES: [Pane; 14] = [
+pub static PANES: [Pane; 15] = [
     Pane { pane: PaneId::Tools, id: "tools", name: "Tools", icon: &icons::WRENCH, body: tools_body, popout: None },
     Pane { pane: PaneId::Logs, id: "logs", name: "Logs", icon: &icons::TERMINAL, body: logs_body, popout: Some(crate::popout::logs_body) },
     Pane {
@@ -240,6 +243,7 @@ pub static PANES: [Pane; 14] = [
         body: camera_sources_body,
         popout: None,
     },
+    Pane { pane: PaneId::Events, id: "events", name: "Events", icon: &icons::EVENTS, body: crate::events::events_body, popout: None },
 ];
 
 // ----- settings ---------------------------------------------------------------------------------
@@ -729,6 +733,10 @@ fn logs_body(s: &State, t: Theme) -> El {
     if let Some(why) = why_empty(s, PaneId::Logs) {
         return no_device(PaneId::Logs, &why, t);
     }
+    // A playing recording's lines, the cursor's highlighted (#1056).
+    if let Some(body) = crate::events::playing_body(s, crate::events::Which::Logs, t) {
+        return body;
+    }
     if android(s) {
         return col().w_full().h_full().gap(6.0).child(header(PaneId::Logs, Vec::new(), t)).child(crate::logs::pane::<State>(
             &s.debug,
@@ -749,6 +757,10 @@ fn logs_body(s: &State, t: Theme) -> El {
 fn network_body(s: &State, t: Theme) -> El {
     if let Some(why) = why_empty(s, PaneId::Network) {
         return no_device(PaneId::Network, &why, t);
+    }
+    // A playing recording's flows, the cursor's highlighted (#1056).
+    if let Some(body) = crate::events::playing_body(s, crate::events::Which::Network, t) {
+        return body;
     }
     crate::debug::network_pane::<State>(&s.debug, pane_width(s), t)
 }
@@ -880,7 +892,7 @@ macro_rules! pane_scenes {
 }
 
 /// Each pane's headless scenes: iOS and Android, dark and light (`pane-network-android-light`).
-pub static SCENES: [crate::Scene; 56] = pane_scenes![
+pub static SCENES: [crate::Scene; 60] = pane_scenes![
     Tools "tools",
     Logs "logs",
     Network "network",
@@ -895,6 +907,7 @@ pub static SCENES: [crate::Scene; 56] = pane_scenes![
     Recordings "recordings",
     Performance "performance",
     CameraSources "camera-sources",
+    Events "events",
 ];
 
 /// `sidebar-narrow`: the sidebar at its narrowest, its tabs overflowing into the … menu.

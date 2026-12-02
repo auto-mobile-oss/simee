@@ -1561,8 +1561,32 @@ canvas that a hover or a cursor move doesn't rebuild. The cursor is the playback
 timeline, the scrubber and the transport all move the same one. Scenes: `timeline`,
 `timeline-light`.
 
-Not yet: filmstrip thumbnails (the player supplies them), and the Logs, Network and Events panes
-following the cursor (#1056).
+Not yet: filmstrip thumbnails (the player supplies them).
+
+## Events, Logs and Network while a recording plays (#1056)
+
+While a recording plays, the inspector's **Events** pane lists its input, device, app and marker
+events (time, lane, type and arguments, duration), and the **Logs** and **Network** panes list its
+log lines (every source, by time) and its flows instead of the live device's. Each list reads the
+recording once, on a thread of its own, through `recording_events` pages (redacted, as the API pages
+them); the Logs and Network searches are the query's `q`, so a filtered row still seeks. A list keeps
+at most 200,000 rows and says so past them.
+
+- **The playback session's cursor** lights a row in each list: the row a click anchored while the
+  cursor is still at its time, else the last row at or before it. Rows that share a time keep the
+  one you chose lit.
+- **Click** a row to move the cursor there: the screen, the timeline and the other lists follow.
+  After a click, **↑** and **↓** step that list's rows.
+- **Follow.** While the cursor moves, each list keeps its lit row centered, until the wheel scrolls
+  it by hand; then a **Follow** chip brings it back (so does a click in the list).
+- **Network** shows the lit flow's request, status, timing, sizes, protocol and headers under the
+  list.
+
+With no recording playing, the Events pane says how to open or make one. Scenes:
+`playback-events`, `playback-logs`, `playback-network` and their `-light`.
+
+Not yet: the recorder's live events in the Events pane while a take or ring runs, and a pop-out of
+the same recording sharing its session.
 
 ## Admission before a boot
 

@@ -148,42 +148,48 @@ pub fn read(call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>, id: &st
         data.push_attachment(a);
     }
     if manifest.tracks.events.is_some() {
-        pages(call, id, "events", None, &mut |row| {
+        pages(call, id, "events", None, None, &mut |row| {
             if let Ok(e) = serde_json::from_value::<Event>(row) {
                 data.push_event(&e);
             }
+            true
         })?;
     }
     for log in &manifest.tracks.logs {
-        pages(call, id, "logs", Some(&log.source), &mut |row| {
+        pages(call, id, "logs", Some(&log.source), None, &mut |row| {
             data.push_log(row["t"].as_i64().unwrap_or(0), row["lvl"].as_str().unwrap_or(""));
+            true
         })?;
     }
     if manifest.tracks.network.is_some() {
-        pages(call, id, "network", None, &mut |row| {
+        pages(call, id, "network", None, None, &mut |row| {
             if let Ok(f) = serde_json::from_value::<Flow>(row) {
                 data.push_flow(&f);
             }
+            true
         })?;
     }
     if manifest.tracks.perf.is_some() {
-        pages(call, id, "perf", None, &mut |row| {
+        pages(call, id, "perf", None, None, &mut |row| {
             if let Ok(s) = serde_json::from_value::<Sample>(row) {
                 data.push_sample(&s);
             }
+            true
         })?;
     }
     data.finish();
     Ok((manifest, data))
 }
 
-/// Every page of one track, oldest first.
-fn pages(
+/// Every page of one track, oldest first, the rows matching `q` when it is given (the API's
+/// filter), until `each` says to stop (false).
+pub fn pages(
     call: &mut dyn FnMut(&str, &Value) -> Result<Value, String>,
     id: &str,
     track: &str,
     source: Option<&str>,
-    each: &mut dyn FnMut(Value),
+    q: Option<&str>,
+    each: &mut dyn FnMut(Value) -> bool,
 ) -> Result<(), String> {
     let mut cursor: Option<String> = None;
     loop {
@@ -191,12 +197,19 @@ fn pages(
         if let Some(s) = source {
             p["source"] = json!(s);
         }
+        if let Some(q) = q.filter(|q| !q.is_empty()) {
+            p["q"] = json!(q);
+        }
         if let Some(c) = &cursor {
             p["cursor"] = json!(c);
         }
         let mut page = call("recording_events", &p)?;
         if let Value::Array(rows) = page["rows"].take() {
-            rows.into_iter().for_each(&mut *each);
+            for row in rows {
+                if !each(row) {
+                    return Ok(());
+                }
+            }
         }
         match page["next_cursor"].as_str() {
             // A cursor that doesn't move on would read the same page forever.

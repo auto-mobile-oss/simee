@@ -718,6 +718,12 @@ selected as the other panes follow.
   summary, duration), the track nothing in the live desktop shows today, in `PaneId` and
   `registry.rs`. In live mode it shows the recorder's own events as they happen when a recording or
   ring is on, and is otherwise empty with a line saying how to start one.
+- **Built** (#1056, `desktop/src/events.rs`): the Events pane and the Logs and Network panes in
+  playback, each a list of the session's rows read with `recording_events` (searches as `q`),
+  lighting the cursor's row (`Cursor::highlighted_among` for the Events pane's several tracks),
+  seeking and anchoring on a click, stepping on ↑/↓, and following until the wheel detaches it (a
+  Follow chip re-attaches). The live Events pane (the recorder's own events as they happen) and a
+  pop-out sharing the session are still to come.
 - **A frame the decoder has not caught up with** shows the nearest earlier decoded frame and the
   requested time; the cursor is the truth, the picture follows.
 

@@ -494,7 +494,8 @@ impl Debug {
             PaneId::Recordings => self.list_recordings(),
             PaneId::CameraSources => self.reload_camera_host(),
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
-            PaneId::Database | PaneId::Memory | PaneId::Tooling | PaneId::Performance => {}
+            // The Events pane reads the playing recording through its session ([`crate::events`]).
+            PaneId::Database | PaneId::Memory | PaneId::Tooling | PaneId::Performance | PaneId::Events => {}
         }
     }
 
