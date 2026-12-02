@@ -1500,7 +1500,11 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
   `-logcat TAGS` or `-logcat-output FILE` is given (through a bounded queue that drops rather
-  than stall the console worker; FILE rolls over at 4 MiB). sim-android starts emu with
+  than stall the console worker; FILE rolls over at 4 MiB). Before an exit, emu waits up to
+  500 ms for that queue's writer thread; for a regular FILE the exit writes the queue itself
+  whenever the writer thread isn't mid-write, so a utility-priority thread that gets no turn on a
+  loaded host doesn't lose the last lines (#1592). It never does that for stdout or a FIFO,
+  where a reader that stopped would leave the exit stuck. sim-android starts emu with
   `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which `logs` answers from when adb can't
   read the device.
 - **Giving guest memory back to the host.** `GuestRam::discard` uses `hv_vm_unmap`, then
