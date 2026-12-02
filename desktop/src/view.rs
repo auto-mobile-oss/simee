@@ -37,8 +37,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // The record bar centers on the stage's width as the last layout gave it.
     let stage_w = cx.layout_with("stage-area", |r| r[2].floor());
     let (reduced, stage) = (cx.is_reduced_motion(), stage(s, &tools, t, clock, leading, stage_w));
-    // A page of the left pane's bottom group takes the stage's place (#1348, `SIMEE_LAYOUT=placed`).
-    let stage = match s.layouts.page.filter(|_| s.layout == Layout::Placed) {
+    // A page of the left pane's bottom group takes the stage's place (#1348, #1349).
+    let stage = match crate::placement::open_page(s) {
         Some(pane) => crate::placement::page(s, pane, leading, t),
         None => stage,
     };
@@ -480,26 +480,27 @@ pub fn sidebar_bottom(s: &State, t: Theme) -> El {
         .child(text("API").font(type_::BODY).color(t.text).grow(1.0))
         .child(el().key("api-status-dot").size(7.0, 7.0).radius(3.5).fill(dot))
         .child(text(word).key("api-status-word").font(type_::MONO_CAPTION).color(t.text_secondary));
-    // The pages of what isn't about one device either (#1348): Tooling, the host's SDKs.
-    let pages: Vec<El> = if s.layout == Layout::Placed {
-        crate::placement::pages()
-            .into_iter()
-            .map(|pane| {
-                let open = s.layouts.page == Some(pane);
-                let key = format!("{}-toggle", pane.id());
-                nav_item(
-                    NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint: None, help: crate::placement::page_help(pane) },
-                    open,
-                    s,
-                    t,
-                )
-                .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).child(resources).children(pages).child(api)
+    col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).child(resources).children(page_entries(s, t)).child(api)
+}
+
+/// The entries of the pages of what isn't about one device (#1348, #1349): Tooling, the host's
+/// SDKs, in every layout with a left pane ([`crate::placement::pages_in`]). A press opens or
+/// closes the page in the stage's place.
+pub fn page_entries(s: &State, t: Theme) -> Vec<El> {
+    crate::placement::pages_in(s)
+        .into_iter()
+        .map(|pane| {
+            let open = s.layouts.page == Some(pane);
+            let key = format!("{}-toggle", pane.id());
+            nav_item(
+                NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint: None, help: crate::placement::page_help(pane) },
+                open,
+                s,
+                t,
+            )
+            .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
+        })
+        .collect()
 }
 
 /// One device's row: its state mark (booting while a boot from here runs), name and platform. A

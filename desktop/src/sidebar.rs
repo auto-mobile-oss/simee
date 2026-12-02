@@ -300,7 +300,7 @@ pub struct Live {
 }
 
 /// The main window's selected pane.
-/// Under `placed` a saved pane the inspector doesn't offer (Tooling is a page) is the default.
+/// A saved pane the inspector doesn't offer (Tooling is a page, #1349) is the default.
 pub fn selected(s: &State) -> PaneId {
     let pane = s.prefs.current.pane.unwrap_or_default();
     if crate::placement::offered(s).contains(&pane) { pane } else { PaneId::default() }
@@ -322,7 +322,7 @@ pub fn loading(s: &State) -> Option<PaneId> {
 /// it is.
 pub fn select(s: &mut State, pane: PaneId, cause: Cause) {
     if !crate::placement::offered(s).contains(&pane) {
-        // A pane with a page of its own (`placed`): open the page, not a tab that isn't there.
+        // A pane with a page of its own (Tooling, #1349): open the page, not a tab that isn't there.
         s.layouts.page = Some(pane);
         return;
     }
@@ -822,6 +822,13 @@ pub fn scene(s: &mut State, pane: PaneId, on_android: bool, dark: bool) {
     crate::data::demo(&mut s.debug, pane, on_android);
     if pane == PaneId::Tooling {
         crate::tooling_pane::demo(&mut s.tooling);
+    }
+    if crate::placement::is_page(s, pane) {
+        // Not an inspector pane (#1349): its page is open in the stage's place, and the inspector
+        // shows the device's Tools.
+        s.layouts.page = Some(pane);
+        s.prefs.current.pane = Some(PaneId::Tools);
+        s.debug.pane = Some(PaneId::Tools);
     }
     if pane == PaneId::Recordings {
         crate::recordings::demo(&mut s.debug.recordings);

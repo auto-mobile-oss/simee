@@ -189,6 +189,17 @@ fn every_pane_builds_on_both_platforms() {
                 settle(&mut rt);
                 let what = format!("{pane:?} on {}", if android { "Android" } else { "iOS" });
                 let host = info(&rt, "pane-host").unwrap_or_else(|| panic!("{what}: the sidebar")).rect;
+                if crate::placement::is_page(&rt.state, pane) {
+                    // A page of the left pane's bottom group (#1349): in the stage's place, left
+                    // of the inspector, which has no tab for it.
+                    assert!(rt.find("fleet-page-title").is_some(), "{what}: the page");
+                    assert!(rt.find(&format!("sidebar-tab-{}", pane.id())).is_none(), "{what}: no tab");
+                    for key in expect(pane, android) {
+                        let e = info(&rt, key).unwrap_or_else(|| panic!("{what}: {key}"));
+                        assert!(e.rect[0] < host[0], "{what}: {key} is in the page, not the inspector");
+                    }
+                    continue;
+                }
                 for key in expect(pane, android) {
                     let e = info(&rt, key).unwrap_or_else(|| panic!("{what}: {key}"));
                     assert!(e.rect[0] >= host[0] - 0.5, "{what}: {key} is in the sidebar");
@@ -226,6 +237,11 @@ fn the_canvas_never_hosts_data_views() {
         let mut sizes = Vec::new();
         for pane in PaneId::ALL {
             let mut s = crate::init();
+            if crate::placement::is_page(&s, pane) {
+                // A host page (Tooling, #1349) takes the stage's place on purpose, and no
+                // inspector pane is a page: its own tests cover it.
+                continue;
+            }
             scene(&mut s, pane, android, true);
             let mut rt = Runtime::new(s, crate::view::view, (1340.0, 870.0), Env::new(true, 2.0));
             settle(&mut rt);

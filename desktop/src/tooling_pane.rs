@@ -490,9 +490,7 @@ pub fn apply_enabled(m: &Tooling) -> bool {
 
 /// Whether the pane's data is on screen: chosen, in a visible window.
 pub fn showing(s: &State) -> bool {
-    s.visible
-        && (crate::sidebar::on_screen(s) == Some(PaneId::Tooling)
-            || (s.layout == crate::layouts::Layout::Placed && s.layouts.page == Some(PaneId::Tooling)))
+    s.visible && (crate::sidebar::on_screen(s) == Some(PaneId::Tooling) || crate::placement::open_page(s) == Some(PaneId::Tooling))
 }
 
 /// The main window's poll step; returns whether something on screen changed.

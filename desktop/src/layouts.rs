@@ -312,6 +312,8 @@ fn group_list(s: &State, group: Option<&Group>, t: Theme, clock: Option<f32>, le
                 .child(text(title).key("group-title").font(type_::LABEL).color(t.text_secondary).truncate().min_w(0.0)),
         )
         .child(col().w_full().child(rows).scroll(ScrollSpec { stick_bottom: false }).shrink().grow(1.0).min_h(0.0))
+        // The host's pages, pinned below the list as in the panes' left pane (#1349).
+        .child(col().key("sidebar-bottom").w_full().px(8.0).pt(4.0).pb(10.0).gap(2.0).children(crate::view::page_entries(s, t)))
 }
 
 /// The tabbed window: the tab strip over today's panes, whose list holds the open tab.
