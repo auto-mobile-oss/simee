@@ -55,6 +55,7 @@ use rune::{
     row, text,
 };
 use sim_core::body::{self, Body, Detail, Display};
+use sim_core::environment::Quality;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_core::rotation::Rotation;
@@ -154,6 +155,30 @@ fn detail_for(asked: Option<Detail>, software: bool, body: &Body) -> Detail {
     asked.unwrap_or(if software && body.has_small_parts() { Detail::Low } else { Detail::High })
 }
 
+/// The quality a body's materials draw at when it isn't the environment's (the shader's
+/// `quality`; `None` follows the environment, high without one): what was asked for
+/// (`SIMEE_SCENE_QUALITY`), else low with the low mesh, or on a CPU adapter for a body with small
+/// parts even when the High mesh was asked for (`SIMEE_SCENE_DETAIL=high` asks for the mesh, not
+/// for the leather's grain and the cabin's glow at a CPU's frame rate, #1532).
+pub fn quality(s: &State, body: &Body, detail: Detail) -> Option<Quality> {
+    quality_for(s.view3d.quality, detail, SOFTWARE.load(Ordering::Relaxed), body)
+}
+
+/// [`quality`] for a window with no quality asked of it (a pop-out's panes).
+pub fn default_quality(body: &Body, detail: Detail) -> Option<Quality> {
+    quality_for(None, detail, SOFTWARE.load(Ordering::Relaxed), body)
+}
+
+/// [`quality`] with its inputs: what was asked for, the mesh's detail and whether the renderer is a CPU.
+fn quality_for(asked: Option<Quality>, detail: Detail, software: bool, body: &Body) -> Option<Quality> {
+    asked.or((detail == Detail::Low || (software && body.has_small_parts())).then_some(Quality::Low))
+}
+
+/// `SIMEE_SCENE_QUALITY`: `low`, `medium` or `high`; anything else leaves it to the renderer.
+pub fn parse_quality(v: Option<&str>) -> Option<Quality> {
+    Quality::parse(v?).ok()
+}
+
 /// `SIMEE_SCENE_DETAIL`: `low` or `high`; anything else leaves it to the renderer.
 pub fn parse_detail(v: Option<&str>) -> Option<Detail> {
     match v?.trim().to_ascii_lowercase().as_str() {
@@ -176,6 +201,8 @@ pub struct Toggle {
     pub view: View,
     /// How finely bodies are meshed, when asked for (`SIMEE_SCENE_DETAIL`); else [`detail`] chooses.
     pub detail: Option<Detail>,
+    /// The quality bodies' materials draw at, when asked for (`SIMEE_SCENE_QUALITY`); else [`quality`] chooses.
+    pub quality: Option<Quality>,
     /// ⌘3 asked for the 3D view while a headset (a Vision Pro, Android XR) was on screen. Until
     /// then a headset shows flat even with the view on: its screen is what matters, and ⌘ with the
     /// mouse turns its head there (`crate::vision_nav`).
@@ -187,7 +214,7 @@ impl Toggle {
     pub fn from_env(view: Option<&str>, camera: Option<&str>, supported: bool) -> (Toggle, Option<String>) {
         let asked = view.is_some_and(|v| v.trim().eq_ignore_ascii_case("3d"));
         let preset = camera::preset_from_env(camera);
-        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None, headsets: false };
+        let t = Toggle { on: asked && supported, supported, preset, view: View::new(preset), detail: None, quality: None, headsets: false };
         (t, (asked && !supported).then(|| UNAVAILABLE.to_string()))
     }
 
@@ -196,7 +223,8 @@ impl Toggle {
         let var = |k| std::env::var(k).ok();
         let (toggle, status) =
             Toggle::from_env(var("SIMEE_VIEW").as_deref(), var("SIMEE_SCENE_CAMERA").as_deref(), SUPPORTED.load(Ordering::Relaxed));
-        (Toggle { detail: parse_detail(var("SIMEE_SCENE_DETAIL").as_deref()), ..toggle }, status)
+        let detail = parse_detail(var("SIMEE_SCENE_DETAIL").as_deref());
+        (Toggle { detail, quality: parse_quality(var("SIMEE_SCENE_QUALITY").as_deref()), ..toggle }, status)
     }
 
     /// ⌘3: turns it on or off, or says why it can't.
@@ -1401,6 +1429,24 @@ mod tests {
         assert_eq!(corner(detail_for(None, true, &phone)), corner(Detail::High), "the phone's mesh is the GPU's");
     }
 
+    /// A CPU adapter draws a body with small parts' materials at low quality even with the High
+    /// mesh asked for (#1532); a phone there, and any body on a GPU, follows the environment (high
+    /// without one); the low mesh is always low; `SIMEE_SCENE_QUALITY` wins over all of it.
+    #[test]
+    fn software_caps_quality_unless_it_is_asked_for() {
+        let phone = body::get("iPhone-17-Pro").expect("a phone");
+        let unit = body::get("CarPlay-800x480").expect("a head unit");
+        assert_eq!(quality_for(None, Detail::High, true, &unit), Some(Quality::Low), "SIMEE_SCENE_DETAIL=high on lavapipe");
+        assert_eq!(quality_for(None, Detail::High, true, &phone), None);
+        assert_eq!(quality_for(None, Detail::High, false, &unit), None);
+        assert_eq!(quality_for(None, Detail::Low, false, &phone), Some(Quality::Low));
+        assert_eq!(quality_for(Some(Quality::High), Detail::High, true, &unit), Some(Quality::High));
+        assert_eq!(quality_for(Some(Quality::Medium), Detail::Low, false, &unit), Some(Quality::Medium));
+        assert_eq!(parse_quality(Some(" High")), Some(Quality::High));
+        assert_eq!(parse_quality(Some("ultra")), None);
+        assert_eq!(parse_quality(None), None);
+    }
+
     #[test]
     fn toggle_starts_from_the_environment_and_explains_a_missing_compositor() {
         let still = |p| View::new(p);
@@ -1413,6 +1459,7 @@ mod tests {
                     preset: Preset::ThreeQuarter,
                     view: still(Preset::ThreeQuarter),
                     detail: None,
+                    quality: None,
                     headsets: false
                 },
                 None

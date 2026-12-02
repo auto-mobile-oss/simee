@@ -1446,6 +1446,49 @@ Reproduce, in `desktop/`: `cargo build --release --features tooling`, then for e
 `SIMEE_VIEW=3d target/release/simee-desktop --snap /tmp/a.png --scene <scene> --frames 20 --out /tmp/frames`
 and read the "frames at 60 fps" line (delete `/tmp/frames` after: it holds a PNG per frame).
 
+### The environment benchmark (#1384)
+
+`scripts/bench/environment.sh` measures what the table above could not: the GPU's own time for
+the scene, per environment and quality level. It renders the desktop's headless
+`environment-bench` scene with the frame log on (`SIMEE_FRAME_LOG`,
+[desktop.md](desktop.md#environment-effects)) for every environment the desktop knows, `off` (the
+studio's glass, the baseline) and each of `low`, `medium`, `high` and `auto` (the governor's
+choice), and records per arm: the scene passes' GPU time p50 and p95 from timestamp queries (what
+the governor meters; summed over the panes with more than one device), the frame's CPU time, the
+frame interval, the share of frames whose GPU time is over the 60 fps budget, the governor's steps
+and the quality it ended at. It follows the quiet-host protocol (`scripts/bench/quiet.sh`, a host
+record, `summarize.py check`), and keeps every run's frame log beside the result
+(`python3 -I scripts/bench/environment.py steps <log>` lists the governor's steps). A new
+environment (#1380-#1383) is picked up with no change to the script.
+
+**The publishable row** is an Apple silicon Mac's (the requirement is an M1, one device, the
+default window). On the Mac, with the desktop's other windows closed, no simulator booted, no
+build running and the Mac on power:
+
+```bash
+(cd desktop && cargo build --release --features tooling)   # the build before the gate
+scripts/bench/environment.sh --bin desktop/target/release/simee-desktop            # 3 rounds, 600 frames
+scripts/bench/environment.sh --bin desktop/target/release/simee-desktop --devices "4 9"   # more devices
+python3 -I scripts/bench/summarize.py check bench/results/environment-*.host.json
+```
+
+Run it as root or with passwordless `sudo` so the gate can read `powermetrics` (bench-protocol.md).
+Check the note under the table: it names the adapter, and must say `timestamps` (without timestamp
+queries there is no GPU time). The desktop's default macOS backend is native Metal; run it again
+with `SIMEE_GPU_BACKEND=wgpu` in the environment for the wgpu row. A publishable result's GPU time
+p50 and p95 per quality level replace "Environment effects at 60 fps or more" under "Not yet
+measured", with the date, the Mac and the command.
+
+**A software rasterizer's run is a smoke run.** On the Linux VM above (Mesa 23.2.1 lavapipe,
+2026-12-02, `--no-quiet-gate --rounds 3 --frames 40 --warmup 5 --devices "1 4"`) the script runs
+end to end, and `summarize.py check` calls the result not publishable: the gate did not run, and
+the rounds disagree by more than any level differs (the scene pass took 186 to 202 ms a frame for
+every daylight level and `off` in the first round, and 287 to 407 ms in the third, with nothing
+else running on the VM; the GPU time p50's IQR/p50 reached 0.35 against a budget of 0.10). The quality levels cost
+almost nothing next to lavapipe's rasterizing of the 3D scene itself, and frames there are about a
+second apart, so the interval is empty and the governor is never fed (#1520). That is why no row
+comes from it.
+
 ## Not yet measured
 
 Claims that would belong in the README once someone runs them:
@@ -1482,11 +1525,14 @@ Claims that would belong in the README once someone runs them:
 
 - Medium against high in daylight (#1480): high adds the sun's scatter halo, a few ALU ops per glass
   pixel; its GPU time against medium's is unmeasured (the HUD's new `gpu` figure, from timestamp
-  queries, #1479, is how to read it) under the quiet-host protocol.
+  queries, #1479, is how to read it; `scripts/bench/environment.sh` measures both) under the
+  quiet-host protocol.
 - Environment effects at 60 fps or more (#1378, #1384): the 3D view with one device and an
   environment on, at the default window on an Apple M1, frame time p50 and p95 at each quality
-  level with the frame-time HUD and the governor's steps, under the quiet-host protocol. Only the
-  Linux lavapipe smoke run above exists, and it can't show a shader's cost (see its note).
+  level with the frame-time HUD and the governor's steps, under the quiet-host protocol. The
+  benchmark exists (`scripts/bench/environment.sh`, "The environment benchmark" above) and has not
+  been run on a Mac; only the Linux lavapipe smoke runs above exist, and they can't show a
+  shader's cost (see their notes). 4 and 9 devices (`--devices "4 9"`) are unmeasured too.
 - Head-unit 3D view frame time on an Apple M1 (#1376, #1441): the `carplay-3d` and `android-auto-3d`
   scenes at High detail, p50 and p95 with the per-view bounds cache, against before it. Not run on
   a Mac yet.
