@@ -97,22 +97,38 @@ pub fn fake_exiting_emulator(android: &Android, avd: &str) -> FakeEmulator {
 
 /// A process whose command line reads as a stock qemu for `avd`
 /// (`/bin/sh -c <loop> qemu-system-aarch64-headless -avd <avd>`): it lives until the test process
-/// that started it has gone, checking once a second, so it needs no stopping. Returns once the
-/// host reads that command line: right after `exec` the kernel can still show an empty one, and
-/// a lookup in that window finds no qemu and so no running device.
+/// that started it has gone, checking once a second, so it needs no stopping. Returns once its
+/// script runs, which it says on a pipe: right after an `exec` the kernel can show an empty
+/// command line, and a lookup in that window finds no qemu and so no running device. Polling the
+/// host until it shows the command line isn't enough: macOS's `/bin/sh` is a shim that execs the
+/// shell `/private/var/select/sh` names, so the line shows once before that second exec too
+/// (#1578). Once the script runs, every exec is behind it and the command line stays as it is.
 fn stock_stand_in(avd: &str) -> u32 {
-    let pid = std::process::Command::new("/bin/sh")
-        .args(["-c", "while kill -0 $PPID 2>/dev/null; do sleep 1; done", "qemu-system-aarch64-headless", "-avd", avd])
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .expect("stand-in qemu")
-        .id();
-    // Bounded only to catch a real hang.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !emu_avd::process_runs_avd(i32::try_from(pid).expect("pid"), avd) {
-        assert!(std::time::Instant::now() < deadline, "the stand-in qemu (PID {pid}) never showed `-avd {avd}` in its command line");
-        std::thread::yield_now();
-    }
+    stand_in_under(std::path::Path::new("/bin/sh"), avd)
+}
+
+/// [`stock_stand_in`] run by `shell`.
+fn stand_in_under(shell: &std::path::Path, avd: &str) -> u32 {
+    use std::process::Stdio;
+    ready(
+        std::process::Command::new(shell)
+            .args(["-c", "echo ready; while kill -0 $PPID 2>/dev/null; do sleep 1; done", "qemu-system-aarch64-headless", "-avd", avd])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("stand-in qemu"),
+    )
+}
+
+/// The PID of a stand-in `child`, once its script has said `ready`. It is never waited for: it
+/// ends after the test process does.
+fn ready(mut child: std::process::Child) -> u32 {
+    let pid = child.id();
+    let mut line = String::new();
+    // The pipe's end is dropped here: the script writes nothing after `ready`.
+    let _ = BufReader::new(child.stdout.take().expect("stdout")).read_line(&mut line);
+    assert_eq!(line.trim_end(), "ready", "the stand-in qemu (PID {pid}) ended before its script ran");
     pid
 }
 
@@ -1593,5 +1609,45 @@ pub fn compose_guest(platform_tools: &std::path::Path, flags: &[&str]) {
         let body =
             if *flag == "pushed" { crate::compose_inspector::agent_name(crate::compose_inspector::Abi::Arm64) } else { String::new() };
         std::fs::write(platform_tools.join(flag), body).expect("flag");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::listing::Host as _;
+
+    /// A shell that execs another before running the script (macOS's `/bin/sh` is such a shim:
+    /// it execs the shell `/private/var/select/sh` names) has the qemu's command line before that
+    /// exec too; a lookup in the exec's window reads none, and the device reads as not running
+    /// (#1578). So the stand-in is ready only once the final shell runs its script: this shim
+    /// waits to exec until the stand-in has been asked for, and the command line read after
+    /// `stand_in_under` returns is the final shell's, not the shim's.
+    #[test]
+    fn a_stock_stand_in_is_ready_only_once_its_final_shell_runs_the_script() {
+        let dir = std::env::temp_dir().join(format!("sa-standin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (waiting, go, shim) = (dir.join("waiting"), dir.join("go"), dir.join("sh-shim"));
+        write_script(
+            &shim,
+            &format!("touch '{}'\nwhile [ ! -e '{}' ]; do :; done\nexec /bin/sh \"$@\"\n", waiting.display(), go.display()),
+        );
+        // Lets the shim exec a while after it starts waiting. The pause only holds the window open
+        // long enough that a stand-in returning on the shim's command line is caught; one that
+        // waits for its script passes whatever the timing.
+        let opener = std::thread::spawn(move || {
+            while !waiting.exists() {
+                std::thread::yield_now();
+            }
+            sleep(Duration::from_millis(200));
+            std::fs::write(go, "").expect("go");
+        });
+        let pid = stand_in_under(&shim, "standin");
+        let args = crate::host::Native.args(i32::try_from(pid).expect("pid")).expect("its command line");
+        opener.join().expect("opener");
+        assert!(!args.contains("sh-shim"), "returned while the shim still ran, before its exec: {args}");
+        assert!(emu_avd::qemu_args_run_avd(&args, "standin"), "{args}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
