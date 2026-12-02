@@ -4896,10 +4896,54 @@ mod tests {
         Ok(serde_json::Value::Null)
     }
 
-    /// Frames of `win` until `rec` holds `n` calls and the window's line is idle; the calls.
+    /// Frames of `win` until `rec` holds `n` calls, the window's line is idle and nothing waits to
+    /// go out (a head step or gaze queued while a call was in flight goes on a later frame, #1564);
+    /// the calls.
     fn nav_calls(win: &mut Runtime<Window>, rec: &'static Mutex<Vec<serde_json::Value>>, n: usize) -> Vec<serde_json::Value> {
-        until(win, &format!("{n} calls"), |w| rec.lock().expect("calls").len() >= n && !w.state.line.busy());
+        let drained = |w: &Runtime<Window>| !w.state.line.busy() && w.state.nav.head.is_empty() && w.state.nav.gaze.is_none();
+        until(win, &format!("{n} calls"), |w| rec.lock().expect("calls").len() >= n && drained(w));
         rec.lock().expect("calls").clone()
+    }
+
+    static GATED_NAV: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
+    static NAV_GATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// A device that answers only once [`NAV_GATE`] opens: a call stays in flight as long as the
+    /// test wants.
+    fn gated_nav_call(_: &mut sim_api::Session, _: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        while !NAV_GATE.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        GATED_NAV.lock().map_err(|e| e.to_string())?.push(params.clone());
+        Ok(serde_json::Value::Null)
+    }
+
+    /// #1564: a turn made while another is in flight waits in the window; [`nav_calls`] counts it
+    /// gone only once it is sent, so the next key's call can't land behind it. The line goes idle
+    /// with no frame between (the moment a loaded CI runner hit), and the turn still goes first.
+    #[test]
+    fn nav_calls_waits_for_a_turn_queued_behind_a_call_in_flight() {
+        use sim_core::headnav::Step;
+        let mut main = main_window(crate::vision_pro_scene);
+        act(&mut main, Action::PopOut("G7".into()));
+        let mut win = take_window(&mut main, "G7");
+        win.state.line = crate::bezel::Bezel::with_call(gated_nav_call);
+        let turn = |yaw: f32| Step { yaw, ..Step::default() };
+        win.update(|w, _| crate::vision_nav::step(w, turn(5.0)));
+        win.frame(1.0 / 60.0);
+        assert!(win.state.line.busy(), "the first turn is in flight");
+        win.update(|w, _| crate::vision_nav::step(w, turn(7.0)));
+        win.frame(1.0 / 60.0);
+        assert!(!win.state.nav.head.is_empty(), "the second waits for the line");
+        NAV_GATE.store(true, std::sync::atomic::Ordering::Release);
+        let start = std::time::Instant::now();
+        while GATED_NAV.lock().expect("calls").is_empty() || win.state.line.busy() {
+            assert!(start.elapsed() < Duration::from_secs(5), "the first turn lands");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let calls = nav_calls(&mut win, &GATED_NAV, 1);
+        let yaws: Vec<f64> = calls.iter().filter_map(|c| c["yaw"].as_f64()).collect();
+        assert_eq!(yaws, [5.0, 7.0], "both turns, in order, before it returns: {calls:?}");
     }
 
     /// A popped-out Vision Pro moves its head as the main window's does (#1536): its toolbar has

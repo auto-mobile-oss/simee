@@ -159,11 +159,11 @@ fn chosen(s: &State) -> Choice {
 }
 
 fn finish_store() -> Option<FinishStore> {
-    sim_api::state_dir().map(|d| FinishStore::at(d.join("finish")))
+    crate::state_dir::get().map(|d| FinishStore::at(d.join("finish")))
 }
 
 fn env_store() -> Option<EnvironmentStore> {
-    sim_api::state_dir().map(|d| EnvironmentStore::at(d.join("environment")))
+    crate::state_dir::get().map(|d| EnvironmentStore::at(d.join("environment")))
 }
 
 /// The selected device's body in its chosen finish.
@@ -728,6 +728,34 @@ mod tests {
         press(&mut rt, "env-off");
         assert!(rt.state.look.env.is_none() && rt.find("env-time").is_none());
         assert!(rt.state.envfx.resolved().is_none());
+    }
+
+    /// #1566: a Look click on a panel that isn't pinned (a headless scene that doesn't fix it, or
+    /// the live window) saves into the state directory the window resolves and nowhere else: with
+    /// none resolved (every test's default) it is refused and nothing is written, not even into
+    /// the test process's private folder; with a folder named, both files land there.
+    #[test]
+    fn a_look_click_saves_only_into_the_state_dir_the_window_resolves() {
+        let mut rt = window(black);
+        rt.state.look.fixed = false;
+        let device = rt.state.selected.clone().expect("a selected device");
+        let private = sim_api::EnvironmentStore::at(crate::state_dir::tests::api_dir().join("environment"));
+        press(&mut rt, "env-sunlight");
+        assert!(rt.state.look.error.as_deref().is_some_and(|e| e.contains("no state directory")), "{:?}", rt.state.look.error);
+        assert_eq!(private.read(&device).expect("read"), None, "nothing written for the API either");
+
+        let dir = std::env::temp_dir().join(format!("simee-desktop-look-writes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = crate::state_dir::for_test(&dir);
+        press(&mut rt, "env-sunlight");
+        press(&mut rt, "finish-lavender");
+        assert_eq!(rt.state.look.error, None);
+        let saved = sim_api::EnvironmentStore::at(dir.join("environment")).read(&device).expect("read");
+        assert_eq!(saved.map(|e| e.name), Some("sunlight".into()));
+        assert_eq!(FinishStore::at(dir.join("finish")).read(&device).expect("read"), Choice::Named("lavender".into()));
+        assert_eq!(private.read(&device).expect("read"), None, "only the named folder");
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Jogging (#1383) adds a cadence and a pause; the pause holds the moment the view shows and Run

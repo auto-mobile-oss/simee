@@ -155,4 +155,31 @@ mod tests {
         assert!(decode(&json!({"path": "/tmp/x.png"})).expect_err("no png").contains("without a PNG"));
         assert!(decode(&json!({"png": "!!"})).is_err());
     }
+
+    /// A running AVD whose config can't be read has no body to guess (#1515): both methods return
+    /// the read error, not a generic body or "no 3D body".
+    #[cfg(unix)]
+    #[test]
+    fn a_running_avd_that_cant_be_read_answers_the_read_error() {
+        let root = std::path::PathBuf::from("/tmp").join(format!("sa-scene-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let image = root.join("sdk/system-images/android-36/google_apis/arm64-v8a");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let mut s = Session::with_android(android.clone());
+        let _adb = sim_android::testing::fake_adb(&android);
+        let _emulator = sim_android::testing::fake_emulator(&android, "phone");
+        std::fs::write(root.join("avd/phone.avd/config.ini"), "not = an [avd").expect("garble");
+        std::fs::remove_file(image.join("system.img")).expect("no image");
+        let p = json!({"device": "phone", "platform": "android", "frame": false});
+        for method in METHODS {
+            let e = call(&mut s, method, &p).expect_err("unreadable");
+            assert!(e.contains("can't be read") && !e.contains("no 3D body"), "{method}: {e}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

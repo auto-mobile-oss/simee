@@ -66,7 +66,7 @@ impl PaneEnvs {
     /// changes (a pop-out's: all its 3D panes), and asks for frames while one's pose moves.
     /// Returns whether the window needs a redraw.
     pub fn poll(&mut self, tree: &Tree, lit: impl Fn(&Pane) -> bool, t: f64, tx: &mut Tx) -> bool {
-        let store = || sim_api::state_dir().map(|d| Store::at(d.join("environment")));
+        let store = || crate::state_dir::get().map(|d| Store::at(d.join("environment")));
         let changed = self.poll_with(tree, lit, t, store, environment::reset_meter);
         self.hold_for_reduced_motion();
         if self.held_at.is_none() && self.devices.iter().any(|l| l.resolved.as_ref().is_some_and(|r| r.motion.moves())) {

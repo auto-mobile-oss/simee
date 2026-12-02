@@ -89,6 +89,7 @@ mod sidebar;
 mod signals;
 mod split;
 mod split_view;
+mod state_dir;
 mod stylus;
 #[cfg(target_os = "macos")]
 mod surface;
@@ -792,6 +793,9 @@ impl State {
 }
 
 fn init() -> State {
+    // Every test window's API calls resolve the test process's private state directory (#1565).
+    #[cfg(test)]
+    state_dir::tests::isolate();
     let (view3d, view3d_status) = scene::Toggle::from_process();
     State {
         companion: None,
@@ -2853,6 +2857,22 @@ fn main() {
         sim_core::environment::PRESETS.iter().for_each(|p| println!("{}", p.name));
         return;
     }
+    // A headless run reads and writes a private state directory, never the user's saved looks
+    // (#1566); before anything resolves it, the pop-out scenes included.
+    // The guard removes the folder if the run returns here; a run Rune ends with `_exit` leaves
+    // it for the next private folder's maker to remove.
+    let _state = match state_dir::isolate_headless(headless(), std::env::var_os("SIMEE_STATE_DIR")) {
+        Ok(dir) => {
+            if let Some(d) = &dir {
+                eprintln!("simee-desktop: state: {} (private to this headless run)", d.path().display());
+            }
+            dir
+        }
+        Err(e) => {
+            eprintln!("simee-desktop: no private state directory for a headless run: {e}; set SIMEE_STATE_DIR to choose one");
+            std::process::exit(1);
+        }
+    };
     // The window outlives a call, so a pinch held by `vision` can be let go by the next one.
     sim_api::set_long_lived();
     // Live Rust editing runs the spec as it is: no saved window frame.
@@ -5050,6 +5070,23 @@ mod tests {
         rt.state.offline_turn = Rotation::Deg270;
         assert!(rt.update_if(|s, tx| poll(s, 1.0, tx)), "the poll redraws");
         assert_eq!((rt.state.drawn_turn, rt.state.screen_size()), (Rotation::Deg270, size));
+    }
+
+    /// The poll reads the selected device's saved environment from the state directory the window
+    /// resolves (#1565): here a folder of the test's own holding a forest for `pixel_9`. Every other
+    /// test resolves none, so a developer's saved environments never reach them.
+    #[test]
+    fn a_saved_environment_is_read_from_the_state_dir_the_window_resolves() {
+        let dir = std::env::temp_dir().join(format!("simee-desktop-saved-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let forest = sim_core::environment::Settings { name: "forest".into(), ..Default::default() };
+        sim_api::EnvironmentStore::at(dir.join("environment")).write("pixel_9", &forest).expect("saved");
+        let state = state_dir::for_test(&dir);
+        let mut rt = polled_runtime(turned_scene);
+        assert!(rt.update_if(|s, tx| poll(s, 1.0, tx)), "the saved forest redraws");
+        assert_eq!(rt.state.envfx.resolved().map(|r| r.name), Some("forest"));
+        drop(state);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A drag that starts just below an iPad's screen is a touch from its bottom edge, from the
