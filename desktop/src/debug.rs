@@ -74,6 +74,8 @@ pub enum Tag {
     Mocks,
     /// `network_mock`: the rules the editor set.
     MockSet,
+    /// `recordings`: the Recordings pane's list. Host-wide, so it names no device.
+    Recordings,
     /// A command; the label goes to the status line.
     Done(&'static str),
 }
@@ -127,6 +129,8 @@ pub enum DebugAction {
     /// Sets the device's mock rules (`network_mock`, #708) once the person said yes: it changes what
     /// the device's apps are answered.
     MockSet(Vec<Value>, Vec<Value>),
+    /// A change from the Recordings pane ([`crate::recordings::Op`]); host-wide, so it needs no device.
+    Recordings(crate::recordings::Op),
 }
 
 /// Everything the device panes show.
@@ -154,6 +158,8 @@ pub struct Debug {
     pub camera: crate::camera_tool::Model,
     /// The Certificates pane ([`crate::data`]).
     pub certs: crate::data::Certs,
+    /// The Recordings pane ([`crate::recordings`]).
+    pub recordings: crate::recordings::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
     sockets_pending: usize,
     /// `logs` reads of an Android device submitted and not yet back: no more are asked for meanwhile.
@@ -266,6 +272,7 @@ impl Tag {
             Tag::RecordStarted => "recording",
             Tag::Replay(_) => "Replay",
             Tag::Mocks | Tag::MockSet => "Network mocks",
+            Tag::Recordings => "Recordings",
         }
     }
 
@@ -279,6 +286,7 @@ impl Tag {
             | Tag::Har
             | Tag::Mocks
             | Tag::MockSet
+            | Tag::Recordings
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
@@ -313,7 +321,7 @@ fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> O
         for (tag, seq, method, params) in rx {
             let device = params["device"].as_str().unwrap_or_default().to_owned();
             let app = params["bundle_id"].as_str().map(str::to_owned);
-            let result = call(&mut session, method, &params);
+            let result = crate::recordings::call(&mut |p| call(&mut session, method, p), method, &params);
             if let Ok(mut r) = results.lock() {
                 r.push((tag, seq, device, app, result));
             }
@@ -349,8 +357,18 @@ impl Debug {
     }
 
     fn submit_on(&mut self, lane: Lane, udid: &str, tag: Tag, method: &'static str, mut params: Value) {
-        let Some(w) = &self.worker else { return };
         params["device"] = json!(udid);
+        self.enqueue(lane, tag, method, params);
+    }
+
+    /// A job that is the host's, not a device's (the recordings): no `device` goes with it, and its
+    /// answer is applied whichever device the panes show.
+    fn submit_host(&mut self, tag: Tag, method: &'static str, params: Value) {
+        self.enqueue(tag.lane(), tag, method, params);
+    }
+
+    fn enqueue(&mut self, lane: Lane, tag: Tag, method: &'static str, params: Value) {
+        let Some(w) = &self.worker else { return };
         let jobs = match lane {
             Lane::Quick => &w.quick,
             Lane::Slow => &w.slow,
@@ -459,8 +477,49 @@ impl Debug {
             }
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
+            PaneId::Recordings => self.list_recordings(),
             PaneId::Database | PaneId::Memory | PaneId::Tooling => {}
         }
+    }
+
+    /// Reads the recordings again: the Recordings pane's listing, for every device on the host.
+    fn list_recordings(&mut self) {
+        self.submit_host(Tag::Recordings, "recordings", json!({}));
+    }
+
+    /// Reads the recordings again for the palette, which lists them by name wherever the window is.
+    pub fn refresh_recordings(&mut self) {
+        self.list_recordings();
+    }
+
+    /// The pane on screen's load with no device on the stage: the recordings are the host's, so
+    /// their pane needs none.
+    pub fn load_host(&mut self) {
+        if self.pane == Some(PaneId::Recordings) {
+            self.list_recordings();
+        }
+    }
+
+    /// A Recordings pane change, then the listing again behind it (same lane, so in order).
+    pub fn recordings_do(&mut self, op: crate::recordings::Op) {
+        let (label, method, params) = op.call();
+        self.recordings.did(&op);
+        self.submit_host(Tag::Done(label), method, params);
+        self.list_recordings();
+    }
+
+    /// The Recordings pane reads again every couple of seconds while a recording is being written
+    /// or transcoded, so its state and progress move; otherwise once, when it opens. Returns the
+    /// seconds until the next read, for the window's wake.
+    pub fn due_host(&mut self, now: f64) -> Option<f64> {
+        if self.pane != Some(PaneId::Recordings) || self.worker.is_none() {
+            return None;
+        }
+        let (now_due, wake) = self.recordings.due(now, self.busy == 0)?;
+        if now_due {
+            self.list_recordings();
+        }
+        Some(wake)
     }
 
     /// The Camera pane's catalog and the device's links.
@@ -667,6 +726,7 @@ impl Debug {
                 self.reload(udid);
             }
             DebugAction::Reload => self.reload(udid),
+            DebugAction::Recordings(op) => self.recordings_do(op),
             DebugAction::Camera(op) => return self.camera_do(udid, op),
             DebugAction::Api { method: "network_inspect", params, .. } if params["on"] == true && !self.known_off() => {
                 // The device's proxy is the user's to change: turn inspection on only from a
@@ -842,7 +902,7 @@ impl Debug {
             }
             // A listing asked for another device (the selection moved while it ran) would show
             // its rows, and put their pids and paths behind this device's buttons.
-            if !matches!(tag, Tag::Done(_)) && self.for_udid.as_deref().is_some_and(|u| u != device) {
+            if !matches!(tag, Tag::Done(_) | Tag::Recordings) && self.for_udid.as_deref().is_some_and(|u| u != device) {
                 continue;
             }
             if !self.newest(tag, seq) {
@@ -913,6 +973,10 @@ impl Debug {
                 }
                 Err(e) if tag == Tag::Mocks => {
                     self.requests.mocks.failed(e);
+                    continue;
+                }
+                Err(e) if tag == Tag::Recordings => {
+                    self.recordings.failed(e);
                     continue;
                 }
                 Err(e) if tag == Tag::Har => {
@@ -1009,6 +1073,7 @@ impl Debug {
                 }
                 Tag::Har => status = Some(crate::requests::har_saved(&value)),
                 Tag::Replay(seq) => self.requests.attach_replay(seq, Ok(value)),
+                Tag::Recordings => self.recordings.listed(&value),
                 Tag::Mocks => self.requests.mocks.listed(&value),
                 Tag::MockSet => self.requests.mocks.applied(&value),
                 Tag::Certs => self.certs.listed(&value),
@@ -1033,7 +1098,11 @@ impl Debug {
                     {
                         self.inspect_refusal = None;
                     }
-                    status = Some(format!("{label}: done"));
+                    // An export says which file it wrote: a taken name got a -N suffix.
+                    status = Some(match value["path"].as_str() {
+                        Some(path) if label == crate::recordings::EXPORT_LABEL => format!("{label}: saved {path}"),
+                        _ => format!("{label}: done"),
+                    });
                 }
             }
         }
