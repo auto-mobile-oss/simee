@@ -484,8 +484,17 @@ emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM 
   The two halves do not add: 30 Hz is what lowers the idle cost and the smaller screen is what
   lowers the swiping cost and frame times, and the profile gets about a tenth less idle CPU and
   about 17% less swiping CPU, with no more frames and no faster boot or less memory. It is
-  opt-in because apps see the smaller, slower display; a default AVD stays 720x1280 at 60 Hz. It
-  applies to phone images only (the other form factors have screens of their own and are refused),
+  a created AVD stays 720x1280 at 60 Hz because apps see the smaller, slower display. **A
+  headless software-mode boot defaults to it** (#1655): with `-no-window`, `CI` set in the
+  environment, or no `DISPLAY`/`WAYLAND_DISPLAY`, `emu -avd NAME` boots the guest at 540x960 and
+  30 Hz for that boot only and prints which display it chose (`emu: display profile
+  software-lite (...): headless software mode by default (-no-window); -profile full keeps the
+  AVD's own display`). `-profile full` keeps the AVD's own display, `-profile software-lite`
+  forces the profile on a boot with a window, and an AVD that sets its own `hw.lcd.vsync` keeps
+  its refresh rate and one whose screen isn't the created 720x1280@320 keeps its screen. Only
+  phone images are shrunk. The AVD's files are not touched, so an existing AVD boots at the
+  smaller size over user data settled at its own (the guest re-lays out its density; boot a fresh
+  AVD from `-create-avd -profile software-lite` for a settled golden). It applies to phone images only (the other form factors have screens of their own and are refused),
   RAM and vCPUs stay as `-memory` and `-cores` say, and an explicit `-lcd` wins over its screen. An image's
   golden user data is keyed by screen size, so the first software-lite AVD of an image boots once
   to settle its own golden. `scripts/bench/software-profile.sh --arms "default lcd540 vsync30 lite shipped"` reproduces the table (the software-lite column is its `shipped` arm).
@@ -1504,7 +1513,11 @@ What has mattered so far, measured with `sample` and the `-verbose` exit counter
   backend, so logcat restarted every ~5 s. The virtio-console's third port (unnamed, so a console
   port, which makes it hvc1) now backs it. Its output is discarded with filter `*:S` unless
   `-logcat TAGS` or `-logcat-output FILE` is given (through a bounded queue that drops rather
-  than stall the console worker; FILE rolls over at 4 MiB). sim-android starts emu with
+  than stall the console worker; FILE rolls over at 4 MiB). Before an exit, emu waits up to
+  500 ms for that queue's writer thread; for a regular FILE the exit writes the queue itself
+  whenever the writer thread isn't mid-write, so a utility-priority thread that gets no turn on a
+  loaded host doesn't lose the last lines (#1592). It never does that for stdout or a FIFO,
+  where a reader that stopped would leave the exit stuck. sim-android starts emu with
   `-logcat '*:I' -logcat-output <avd>/simee/logcat.txt`, which `logs` answers from when adb can't
   read the device.
 - **Giving guest memory back to the host.** `GuestRam::discard` uses `hv_vm_unmap`, then

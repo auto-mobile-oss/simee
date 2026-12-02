@@ -36,9 +36,13 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
                     an app that bundles Compose's runtime-tracing without it; the app's answer names
                     the version (requiredVersion)
   -no-renderer      with -provision: skip the renderer (emu then boots without graphics)
-  -profile NAME     with -create-avd: software-lite makes a phone for software mode (x86_64 Linux
-                    without KVM): 540x960 at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a
-                    quieter host (docs/android.md, Software mode); an explicit -lcd wins
+  -profile NAME     software-lite: a phone for software mode (x86_64 Linux without KVM), 540x960
+                    at 240 dpi and a 30 Hz display (hw.lcd.vsync=30), for a quieter host
+                    (docs/android.md, Software mode). With -create-avd it makes such an AVD (an
+                    explicit -lcd wins). At boot in software mode it is already the default when
+                    headless (-no-window, CI set, or no display), unless the AVD sets its own
+                    hw.lcd.vsync or screen; the AVD's files are never changed. -profile software-lite
+                    forces it, -profile full keeps the AVD's own display
   -no-golden        with -create-avd: don't boot the image once to keep a settled golden user data
                     (the new AVD first-boots fresh, as stock's does)
   -tag TAG          default, google_apis (default), google_apis_playstore, android-wear, ...
@@ -212,7 +216,8 @@ pub struct Opts {
     /// `-disk-cache unsafe|fsync`: whether guest disk flushes fsync on the host.
     pub disk_fsync: bool,
     pub create_avd: Option<String>,
-    /// `-profile NAME` (one of `emu_avd::PROFILES`): what `-create-avd` makes.
+    /// `-profile NAME`: with `-create-avd` one of `emu_avd::PROFILES`, what it makes; at boot that or
+    /// `full`, the display a software-mode boot gives the guest (`profile.rs`).
     pub profile: Option<String>,
     /// `-clone-avd NAME -from GOLDEN`.
     pub clone_avd: Option<String>,
@@ -347,8 +352,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             "create-avd" => o.create_avd = Some(value(flag)?),
             "profile" => {
                 let name = value(flag)?;
-                if !emu_avd::PROFILES.contains(&name.as_str()) {
-                    bail!("-profile takes {}, not '{name}'", emu_avd::PROFILES.join(" or "));
+                if name != crate::profile::FULL && !emu_avd::PROFILES.contains(&name.as_str()) {
+                    bail!("-profile takes {} or {}, not '{name}'", emu_avd::PROFILES.join(" or "), crate::profile::FULL);
                 }
                 o.profile = Some(name);
             }
@@ -389,8 +394,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Opts> {
             f => o.ignored.push(format!("-{f}")),
         }
     }
-    if o.profile.is_some() && o.create_avd.is_none() {
-        bail!("-profile goes with -create-avd (it shapes the AVD that makes)");
+    if o.profile.as_deref() == Some(crate::profile::FULL) && o.create_avd.is_some() {
+        bail!("-profile full chooses a boot's display; -create-avd makes a full-screen AVD without -profile");
     }
     Ok(o)
 }
@@ -570,10 +575,13 @@ mod tests {
         assert_eq!(p("-create-avd lite -sysdir x -profile software-lite").profile.as_deref(), Some("software-lite"));
         assert_eq!(p("-provision 36 -create-avd lite -profile software-lite").profile.as_deref(), Some("software-lite"));
         assert_eq!(p("-create-avd plain -sysdir x").profile, None);
-        let err = parse("-avd pixel -profile software-lite".split(' ').map(String::from)).expect_err("no -create-avd").to_string();
-        assert!(err.contains("-create-avd"), "{err}");
+        // At boot it names the display a software-mode boot gives the guest.
+        assert_eq!(p("-avd pixel -profile software-lite").profile.as_deref(), Some("software-lite"));
+        assert_eq!(p("-avd pixel -profile full").profile.as_deref(), Some("full"));
+        let err = parse("-create-avd x -profile full".split(' ').map(String::from)).expect_err("full at create").to_string();
+        assert!(err.contains("full"), "{err}");
         let err = parse("-create-avd lite -profile fast".split(' ').map(String::from)).expect_err("unknown profile").to_string();
-        assert!(err.contains("software-lite") && err.contains("fast"), "{err}");
+        assert!(err.contains("software-lite") && err.contains("full") && err.contains("fast"), "{err}");
     }
 
     #[test]

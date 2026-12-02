@@ -184,7 +184,15 @@ fn ffmpeg_is_reported_found_or_missing_and_never_managed() {
     let note = i["note"].as_str().expect("note");
     assert!(note.contains("isn't installed") && note.contains("SIMEE_FFMPEG") && note.contains("kept as H.264"), "{note}");
 
-    let report = |audio| Report { path: "/usr/bin/ffmpeg".into(), origin: Origin::Path, version: "7.1.1".into(), video: true, audio };
+    let report = |audio| Report {
+        path: "/usr/bin/ffmpeg".into(),
+        origin: Origin::Path,
+        version: "7.1.1".into(),
+        video: true,
+        audio,
+        sync: Some("-fps_mode"),
+        unknown_options: Vec::new(),
+    };
     let found = Scan { ffmpeg: Status::Found(report(Some("libopus"))), ..f.scan(false) };
     let i = item(&inventory(&found, Some("ffmpeg")).expect("inventory"), "ffmpeg", "ffmpeg").clone();
     assert_eq!(i["found"], true);
@@ -199,6 +207,14 @@ fn ffmpeg_is_reported_found_or_missing_and_never_managed() {
     let i = item(&inventory(&lacking, Some("ffmpeg")).expect("inventory"), "ffmpeg", "ffmpeg").clone();
     assert_eq!((i["found"].clone(), i["usable"].clone()), (true.into(), false.into()));
     assert!(i["note"].as_str().expect("note").contains("lacks libopus or opus"));
+
+    // #1617: the encoders, but an ffmpeg too old for an option the transcode sets.
+    let old = Report { sync: None, ..report(Some("libopus")) };
+    let i = item(&inventory(&Scan { ffmpeg: Status::Found(old), ..f.scan(false) }, Some("ffmpeg")).expect("inventory"), "ffmpeg", "ffmpeg")
+        .clone();
+    assert_eq!(i["usable"], false);
+    let note = i["note"].as_str().expect("note");
+    assert!(note.contains("-fps_mode or -vsync") && note.contains("too old") && !note.contains("lacks"), "{note}");
 }
 
 #[test]

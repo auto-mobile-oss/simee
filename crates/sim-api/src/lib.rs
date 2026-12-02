@@ -51,6 +51,9 @@ mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+// Which iOS methods connect to the simulator service: test lists every host checks (#1612).
+#[cfg(test)]
+mod ios_service;
 mod launchd_env;
 mod links;
 mod mem_artifacts;
@@ -64,6 +67,7 @@ mod params;
 mod park;
 mod perf;
 pub mod prefs;
+mod procgroup;
 mod progress;
 mod record;
 pub mod scene;
