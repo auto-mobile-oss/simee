@@ -22,7 +22,7 @@ and the desktop HUD reports heavy jank, more under host CPU load.
    the image's software Codec2 components (`c2.android.*` in `media.swcodec`), or in Chrome's own
    software decoders. emu registers no media pipe service, and its goldfish address-space device
    answers only the two host-memory-allocator context types; the media context type gets an error.
-3. **Load sensitivity is the guest's CPU, not the display path.** A 1080p VP9 or AV1 software decode
+3. **Load sensitivity is most likely the guest's CPU, not the display path *(inference, not measured: B tests it)*.** A 1080p VP9 or AV1 software decode
    competes with the guest's UI and Chrome for 4 vCPUs that compete with the host's other work.
    When a decode misses a frame time the video repeats a frame (a 66 or 83 ms gap). What decides
    it is whether Chrome decodes in MediaCodec or in its own libvpx/dav1d/FFmpeg (to measure).
@@ -61,10 +61,12 @@ and I have no source on the current state.
 
 ### What emu does
 
-- `crates/emu-vmm/src/machine.rs` (the pipe registry, ~765-807) registers `qemud:*`, `opengles`,
-  `GLProcessPipe`, `refcount`, `QemuMiscPipe`, `clipboard`, `multidisplay` (silent), `logcat`
-  and the camera, car, XR and GSM services. **There is no `mediacodec`-like service**, and none in
-  `soft.rs` (software mode) or `goldfish_pipe.rs`.
+- `crates/emu-vmm/src/machine.rs` (the pipe registry, :768-810) registers `qemud:adb`,
+  `qemud:boot-properties`, `refcount`, `QemuMiscPipe`, `qemud:sensors`, `clipboard`,
+  `qemud:fingerprintlisten`, `qemud:gps`, `multidisplay` (silent), `qemud:camera`, `opengles`,
+  `GLProcessPipe`, `qemud:gsm` and `logcat`, and `qemud:xr_service` and `qemud:car` when configured.
+  **There is no `mediacodec`-like service**, and none in `soft.rs` (software mode) or in
+  `crates/emu-vmm/src/devices/goldfish_pipe.rs` (the pipe device itself, not in `pipe/`).
 - `crates/emu-vmm/src/devices/goldfish_as.rs` implements the address-space device, but only the
   context types `HOST_MEMORY_ALLOCATOR` (5) and `SHARED_SLOTS_HOST_MEMORY_ALLOCATOR` (6), which
   gralloc needs. Every other type, including the media type, falls into
@@ -92,9 +94,9 @@ otherwise with its own software decoders in the GPU or renderer process (libvpx 
 AV1, FFmpeg for H.264 where its build includes it). It may also skip `c2.android.*`/OMX
 software components as "software" and use its own. YouTube picks the codec from
 `MediaSource.isTypeSupported` / `MediaCapabilities`: with no hardware decoder it still offers VP9
-and often AV1 and asks for 720p or 1080p. So the same device can show: AV1 1080p in dav1d (very
-heavy on 4 vCPUs), or VP9 in libvpx, or H.264 in `c2.android.avc.decoder`. These differ by an order
-of magnitude in guest CPU and take different frame paths (below). Chrome's decoder and the
+and often AV1 and asks for 720p or 1080p. So the same device can show: AV1 1080p in dav1d (expected to
+be the heaviest on 4 vCPUs; not measured here), or VP9 in libvpx, or H.264 in `c2.android.avc.decoder`. These probably differ by a large
+factor in guest CPU (an inference from the codecs' known complexity, not a measurement) and take different frame paths (below). Chrome's decoder and the
 codec/resolution YouTube chose are the first facts to pin (section 4, B).
 
 ## 2. How a frame gets from the decoder to the host window
@@ -124,8 +126,10 @@ Host side (`docs/android.md` "Vulkan-only renderer"; `docs/research/input-latenc
 5. gfxstream's host composition posts the frame. In the default Vulkan-only renderer
    (`GuestVulkanOnly`, no GL) there is **no post callback**, so `PostTicker`
    (`crates/emu-vmm/src/display.rs`) stands in: each renderer fence pokes it, and it polls
-   `Renderer::note_post` (the posted color buffer's handle) every `POST_PROBE_INTERVAL`, then every
-   `SETTLED_POLL` (4 ms) once a burst has begun, giving one notice per new post. A post is a
+   `Renderer::note_post` (the posted color buffer's handle) every `POST_PROBE_INTERVAL`
+   (`machine.rs` :71, 1 ms). Once a burst has begun it sleeps until `SETTLED_LEAD` (2 ms) before
+   each frame is due and polls until the post comes or `SETTLED_LAG` (3 ms) has passed
+   (`display.rs` :856, :861), giving one notice per new post. A post is a
    notice only; pixels are read back by the direct Vulkan readback (once per frame, shared) into
    the display store, then into the shared frame ring `<avd>/simee/frames-<pid>-<n>.ring`.
 6. `display_server.rs` stamps each frame at the host with `now_ns()` (the `FrameMonitor`
@@ -138,7 +142,7 @@ Consequences for video:
 - A new decoded frame costs one SurfaceFlinger composition and one post, so a 24 fps video is
   24 notices a second with the 3:2 gap pattern the guest's 60 Hz vsync imposes. **The host cannot
   make that even; only the guest's refresh rate can** (section 4, C).
-- Notice time jitter (the ticker polls every 1 to 4 ms, readback ~1 ms median, 3.35 ms max in
+- Notice time jitter (the ticker polls every 1 ms, and in a settled burst only within 2 ms before to 3 ms after each due frame, readback ~1 ms median, 3.35 ms max in
   `docs/research/input-latency.md`) adds a few ms to each gap; under host load the ticker thread, the
   render thread or the desktop's reader can be scheduled late and a gap stretches or two frames
   arrive back to back. That is the load sensitivity the display path contributes, and it is
@@ -176,6 +180,9 @@ Each: expected effect, risk, files, what to measure.
   sleep 15
   adb shell dumpsys SurfaceFlinger --list                       # find the video layer name
   adb shell dumpsys SurfaceFlinger --latency '<layer name>'     # 128 rows: desired, actual, fence times
+  # Unconfirmed on BLAST layers (API 31+): if the rows are empty or all zero, record a Perfetto
+  # trace instead (`adb shell perfetto -c - --txt -o /data/misc/perfetto-traces/t.pftrace`, with the
+  # `gfx`/`view` categories and the SurfaceFlinger frame timeline) and read the layer's present times there.
   adb shell dumpsys SurfaceFlinger | grep -iE 'refresh|vsync|Display.*mode'   # the guest's actual rate
   adb shell dumpsys gfxinfo com.android.chrome framestats        # Chrome's UI side
   ```
@@ -192,8 +199,11 @@ Each: expected effect, risk, files, what to measure.
   # What Chrome decodes with (Chrome's own page): chrome://media-internals in a tab, or
   adb forward tcp:9222 localabstract:chrome_devtools_remote   # then DevTools Media panel
   # YouTube: long-press the video > "Stats for nerds": codec (avc1 / vp09 / av01), resolution, dropped frames
-  adb shell dumpsys media.codec | grep -iE 'name|goldfish|c2\.|omx'     # which components are registered and running
-  adb shell ls /vendor/etc/ | grep -i media_codecs; adb shell cat /vendor/etc/media_codecs*.xml | grep -i -B1 -A3 goldfish
+  # `dumpsys media.codec` is likely missing on API 36 (unconfirmed): use the resource manager and logcat
+  adb shell dumpsys media.resource_manager                              # which codec sessions are open, by process
+  adb shell 'ls /vendor/etc/ /apex/com.android.media.swcodec/etc/ | grep -i media_codecs'
+  adb shell 'cat /vendor/etc/media_codecs*.xml /apex/com.android.media.swcodec/etc/media_codecs*.xml' | grep -i -B1 -A3 goldfish
+  # (quote the remote command: an unquoted glob expands on the host, in zsh an error)
   adb shell getprop | grep -iE 'qemu|media|codec'
   adb logcat -d | grep -iE 'Codec2|MediaCodec|goldfish|VpxDecoder|dav1d'  # the component chosen for each session
   # Who burns the CPU, per thread, over the guest's 4 vCPUs
@@ -204,14 +214,14 @@ Each: expected effect, risk, files, what to measure.
   On the host at the same time: `sample <emu pid> 5` (host time per thread: vCPU threads vs
   render/post/display threads) and `emu -verbose` per-vCPU exit counts (`docs/android.md`
   performance notes). A decode that keeps `media.swcodec` or Chrome's decoder thread at ~100% of
-  a vCPU while the vCPUs total >300% explains the load sensitivity; free vCPUs and a still-bad
-  cadence point back to the display path.
+  a vCPU while the vCPUs total >300% would explain the load sensitivity (that reading is an
+  inference to test, not a result); free vCPUs and a still-bad cadence point back to the display path.
   Add one control: **the same 1080p clip in H.264, VP9 and AV1** (YouTube's test-pattern videos, or
   local files played with the image's player through `scripts/android-decode-check.sh`'s approach),
   each 30 s, and the guest's dropped-frame count per codec. If only VP9/AV1 stutter, forcing
   H.264 (the `h264ify` approach, a Chrome flag, or choosing 720p) is a user-side mitigation to
   document.
-- Decision rule: if decode is >70% of one vCPU for H.264 720p/1080p at 24-30 fps, the vCPU and
+- Decision rule *(a proposed threshold, not derived from a measurement: revise it with the first results)*: if decode is >70% of one vCPU for H.264 720p/1080p at 24-30 fps, the vCPU and
   host-decode options matter; if not, A, C and D are the whole answer.
 
 ### C. Cadence experiments: a refresh rate that content divides evenly
@@ -222,7 +232,7 @@ Each: expected effect, risk, files, what to measure.
 - **Risk:** the guest's vsync thread costs more at 120 Hz; `docs/research/idle-vsync.md` measured
   about 0.01 host core for an idle 60 Hz guest, so 120 Hz is probably small on HVF but untested
   here, and gfxstream composites twice as often during any animation (host readback per frame,
-  ~1 ms median, so under a core more). The display ring, `PostTicker` poll (`SETTLED_POLL` 4 ms)
+  ~1 ms median, so under a core more). The display ring, `PostTicker` poll windows (`SETTLED_LEAD` 2 ms, `SETTLED_LAG` 3 ms)
   and `FrameMonitor`'s `DEFAULT_VSYNC_HZ` assume 60: at 120 the HUD's long-frame threshold (1.5
   vsyncs) is 12.5 ms, so the monitor must be given the real rate. Also 25 fps content (PAL) and
   30 fps on 120 Hz is fine (4:4) but 25 on 120 Hz is 5:5:5:5:4 style judder again.
@@ -254,7 +264,8 @@ Each: expected effect, risk, files, what to measure.
   ticker's thread), `crates/emu-vmm/src/hv/hvf.rs` (the vCPU loops), `apps/emu/src/instance.rs`
   (`cores`, default from the AVD's `hw.cpu.ncore`; stock phone AVDs use 4).
 - **Measure:** `ps -M -p <emu pid>` (priority per thread: expect 31 vs 37+ if the ceiling lifts),
-  `taskpolicy -p <pid>` / the same under a synthetic load (`yes > /dev/null` x the P-core count),
+  `ps -M` again after `taskpolicy -p <pid> -B` (`taskpolicy -p <pid>` with no option only
+  names the process and prints nothing, so it can't read a policy) / the same under a synthetic load (`yes > /dev/null` x the P-core count),
   with emu started from Terminal vs from an agent shell; the video test of B at `-cores 2/4/6`;
   `sample <pid> 5` under load to see which thread waits. The jank row of `scripts/android-jank.sh`
   is the only existing load-sensitive metric (host load 5-11 in `docs/android.md`; 2-66% janky
@@ -299,13 +310,13 @@ Each: expected effect, risk, files, what to measure.
   `crates/sim-coresim/src/videotoolbox.rs` (decode output), `crates/sim-encode`, `docs/android.md`.
 - **Measure before starting (does the image even ask for it?):**
   ```bash
-  adb shell dumpsys media.codec | grep -i goldfish          # is a goldfish decoder registered at all on API 36?
+  adb shell dumpsys media.resource_manager; adb logcat -d | grep -i goldfish   # is a goldfish decoder registered at all on API 36? (`media.codec` is likely missing there)
   adb shell ls /vendor/lib64 /vendor/lib64/hw 2>/dev/null | grep -iE 'goldfish|c2|media'
   adb shell ls -l /dev/goldfish_address_space                # the node the transport opens
   # On the Mac, what stock does: run the stock emulator (same AVD) and compare decoders in use
   strings "$ANDROID_HOME/emulator/lib64/libandroid-emu"*.dylib 2>/dev/null | grep -iE 'VideoToolBox|MediaH264|MediaHevc|mediacodec' | head
   # stock vs emu on the same clip with the same four commands as B; the difference is the target
-  adb shell dumpsys media.codec | grep -A6 -i 'goldfish'
+  adb shell 'cat /vendor/etc/media_codecs*.xml' | grep -B1 -A6 -i goldfish
   ```
   If stock plays the clip on a goldfish decoder and emu on `c2.android.*` with a clear CPU gap
   (B), E is justified. If stock is also on `c2.android.*` (likely if no goldfish components are

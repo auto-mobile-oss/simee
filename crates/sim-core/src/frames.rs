@@ -17,6 +17,16 @@
 //! and so is the wait before the first frame after a tap. The [`Jank`] levels that color it are
 //! shared by the framerate HUD (#667) and the budgets (#670).
 //!
+//! **Video cadence.** A video's own frame rate on a 60 Hz panel is steady, not jank: 24 fps is
+//! 2:3 pulldown (33 and 50 ms intervals alternating), 25 fps is 2,3,2,2,3, 30 fps is 2:2. Intervals
+//! of two or three vsyncs that repeat with a period of up to [`CADENCE_PERIOD_MAX`] intervals, for at
+//! least [`CADENCE_RUN_MS`], are on the cadence and not long frames; a frame that breaks it (a
+//! dropped frame, a late one, a freeze) still is. Runs a few intervals apart (the hitch itself)
+//! join. Without a hint only a *mixed* 2,3 pattern is taken for video: a UI never produces
+//! pulldown, but a steady 30 fps UI scroll is the same 2:2 stream as 30 fps video and must still
+//! count. A caller that knows the content is video says so with [`Content::Video`]
+//! ([`FrameMonitor::rollup_with`]), which recognizes uniform cadences too, after [`HINTED_RUN_MS`].
+//!
 //! **Idle.** A screen that animated nothing in the last second reads [`Rollup::idle`], not
 //! `0 fps`: nothing presented, or only a slow steady tick (iOS 26.5's 10 Hz still-screen
 //! callback, a caret) with no interval within [`BURST_GAP_MS`]; `idle_s` is the window's time outside animations.
@@ -43,8 +53,23 @@ pub const LONG_FACTOR: f64 = 1.5;
 /// frame inside one were moving. Under iOS 26.5's 10 Hz still-screen callback (100 ms), so a
 /// still screen's ticks are neither animation nor long frames; an animation runs at 20 fps or more.
 pub const BURST_GAP_MS: f64 = 50.0;
+/// Slack on [`BURST_GAP_MS`]: three 60 Hz vsyncs are 50.000001 ms in nanoseconds, and a 24 fps
+/// video's 2:3 cadence is made of them, so a drop beside one is still inside the animation.
+const BURST_SLACK_MS: f64 = 1.0;
 /// The longest interval that still counts as a (very) long frame; longer is a still screen.
 pub const STALL_MAX_MS: f64 = 1000.0;
+/// How many intervals a repeating video cadence may take to repeat: 25 fps on 60 Hz is 2,3,2,2,3.
+pub const CADENCE_PERIOD_MAX: usize = 5;
+/// How long a cadence must hold, unhinted, to be taken for video: 3 s, 72 frames at 24 fps. A chosen
+/// bound, not a measurement: long enough that a few intervals which happen to alternate are not
+/// a cadence, short enough that a clip is recognized within the HUD's 5 s window.
+pub const CADENCE_RUN_MS: f64 = 3000.0;
+/// The same when the caller says the content is video: only enough to know the cadence is steady.
+pub const HINTED_RUN_MS: f64 = 1000.0;
+/// How far an interval may be from a whole number of vsyncs and still be on a cadence, in vsyncs.
+const CADENCE_TOL: f64 = 0.3;
+/// How many off-cadence intervals may sit between two cadence runs of one clip.
+const CADENCE_GAP_MAX: usize = 2;
 /// The refresh rate assumed when the device doesn't say (both platforms' default).
 pub const DEFAULT_VSYNC_HZ: f64 = 60.0;
 /// The HUD turns amber at this many long frames in its window (#667, shared with #670's budgets).
@@ -68,6 +93,89 @@ const NS_PER_MS: f64 = 1e6;
 pub fn now_ns() -> u64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+/// What the caller knows of the content on screen, for judging cadences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Content {
+    /// Nothing: only a mixed 2,3 pulldown cadence is taken for video.
+    #[default]
+    Auto,
+    /// Video is playing (say, a guest video layer): uniform cadences, 30 fps 2:2 too, are steady.
+    Video,
+    /// A UI: no cadence excuses a long frame.
+    Ui,
+}
+
+/// Marks in `out[i]` (a bitmask: 1 for two vsyncs, 2 for three; 0 not steady) the intervals of
+/// `all` (oldest first, ms) that sit on a video cadence of at least `min_run_ms`; see the module
+/// docs. `require_mixed`: only runs holding both two- and three-vsync intervals.
+fn mark_cadence(all: &[f64], vsync_ms: f64, require_mixed: bool, min_run_ms: f64, out: &mut [u8]) {
+    let n = all.len();
+    let mut m = [0u8; RING];
+    for (i, &iv) in all.iter().enumerate() {
+        let q = (iv / vsync_ms).round();
+        if (q == 2.0 || q == 3.0) && (iv - q * vsync_ms).abs() <= CADENCE_TOL * vsync_ms {
+            m[i] = q as u8;
+        }
+    }
+    let mut cand = [false; RING];
+    for p in 1..=CADENCE_PERIOD_MAX {
+        let mut start = 0;
+        for i in 0..=n {
+            let broke = i == n || m[i] == 0 || (i >= start + p && m[i] != m[i - p]);
+            if !broke {
+                continue;
+            }
+            let run = &m[start.min(i)..i];
+            let mixed = run.contains(&2) && run.contains(&3);
+            if run.len() >= 2 * p && (mixed || !require_mixed) {
+                cand[start..i].fill(true);
+            }
+            start = if i < n && m[i] != 0 { i } else { i + 1 };
+        }
+    }
+    // Runs a few intervals apart are one clip; it counts when the runs add up to `min_run_ms`.
+    let bit = |v: u8| 1u8 << (v - 2);
+    let mut i = 0;
+    while i < n {
+        if !cand[i] {
+            i += 1;
+            continue;
+        }
+        let (first, mut last, mut dur, mut mask) = (i, i, 0.0, 0u8);
+        let mut j = i;
+        while j < n && j <= last + CADENCE_GAP_MAX {
+            if cand[j] {
+                last = j;
+                dur += all[j];
+                mask |= bit(m[j]);
+            }
+            j += 1;
+        }
+        if dur >= min_run_ms {
+            for k in first..=last {
+                if cand[k] {
+                    out[k] = mask;
+                }
+            }
+        }
+        i = last + 1;
+    }
+    // A cadence's first and last intervals, which no full period vouches for, and a frame the
+    // cadence itself may hold (a 3 in 2:3), follow their steady neighbor; a value the clip
+    // never had (a 3 in 30 fps) does not.
+    let ok = |k: usize, mask: u8| m[k] != 0 && mask & bit(m[k]) != 0;
+    for k in 1..n {
+        if out[k] == 0 && out[k - 1] != 0 && ok(k, out[k - 1]) {
+            out[k] = out[k - 1];
+        }
+    }
+    for k in (0..n.saturating_sub(1)).rev() {
+        if out[k] == 0 && out[k + 1] != 0 && ok(k, out[k + 1]) {
+            out[k] = out[k + 1];
+        }
+    }
 }
 
 /// The last [`RING`] presentation times of one display, oldest overwritten first.
@@ -192,6 +300,11 @@ impl FrameMonitor {
     /// The frames of the last `window_s` seconds (clamped to (0, [`MAX_WINDOW_S`]]) at `now_ns`.
     /// Allocates nothing: the intervals are sorted on the stack.
     pub fn rollup(&self, now_ns: u64, window_s: f64) -> Rollup {
+        self.rollup_with(now_ns, window_s, Content::Auto)
+    }
+
+    /// [`FrameMonitor::rollup`], told what the content is (see [`Content`]).
+    pub fn rollup_with(&self, now_ns: u64, window_s: f64, content: Content) -> Rollup {
         let window_s = if window_s.is_finite() && window_s > 0.0 { window_s.min(MAX_WINDOW_S) } else { DEFAULT_WINDOW_S };
         let since = now_ns.saturating_sub(self.started);
         let span = ((window_s * NS_PER_S) as u64).min(since);
@@ -218,18 +331,33 @@ impl FrameMonitor {
         }
         let ivs = &ivs[..count];
         // Idle: no interval in the last second was within an animation.
-        let moving = (0..last_second as usize)
-            .any(|i| i + 1 < self.len && self.newest(i).saturating_sub(self.newest(i + 1)) as f64 / NS_PER_MS <= BURST_GAP_MS);
+        let moving = (0..last_second as usize).any(|i| {
+            i + 1 < self.len && self.newest(i).saturating_sub(self.newest(i + 1)) as f64 / NS_PER_MS <= BURST_GAP_MS + BURST_SLACK_MS
+        });
         let long_ms = LONG_FACTOR * 1000.0 / self.vsync_hz;
+        // Which of the window's intervals sit on a video cadence: found over the whole ring, since
+        // a cadence is judged by how long it has held. Interval `k` of the window is `len - first + k`
+        // there. Skipped when nothing in the window is long.
+        let mut steady = [0u8; RING];
+        let off = self.len.saturating_sub(first);
+        if content != Content::Ui && self.len >= 2 && ivs.iter().any(|&iv| iv > long_ms) {
+            let mut all = [0f64; RING];
+            let total = self.len - 1;
+            for (i, iv) in all.iter_mut().take(total).enumerate() {
+                *iv = self.newest(self.len - 2 - i).saturating_sub(self.newest(self.len - 1 - i)) as f64 / NS_PER_MS;
+            }
+            let (mixed, run) = if content == Content::Video { (false, HINTED_RUN_MS) } else { (true, CADENCE_RUN_MS) };
+            mark_cadence(&all[..total], 1000.0 / self.vsync_hz, mixed, run, &mut steady[..total]);
+        }
         let mut active = [0f64; RING];
         let (mut na, mut long, mut busy_ms) = (0usize, 0u32, 0f64);
         for (k, &iv) in ivs.iter().enumerate() {
-            let near = |j: Option<usize>| j.and_then(|j| ivs.get(j)).is_some_and(|&x| x <= BURST_GAP_MS);
-            let animating = iv <= BURST_GAP_MS || (iv <= STALL_MAX_MS && (near(k.checked_sub(1)) && near(Some(k + 1))));
+            let near = |j: Option<usize>| j.and_then(|j| ivs.get(j)).is_some_and(|&x| x <= BURST_GAP_MS + BURST_SLACK_MS);
+            let animating = iv <= BURST_GAP_MS + BURST_SLACK_MS || (iv <= STALL_MAX_MS && (near(k.checked_sub(1)) && near(Some(k + 1))));
             if !animating {
                 continue;
             }
-            if iv > long_ms {
+            if iv > long_ms && steady[off + k] == 0 {
                 long += 1;
             }
             // Only the part of an interval inside the window is busy time.
@@ -420,6 +548,89 @@ mod tests {
         assert_eq!(r.jank(), Jank::Smooth);
         assert_eq!(r.total, 600);
         assert!(close(r.window_s, 5.0, 1e-9));
+    }
+
+    /// Frames from `gaps` (vsyncs between frames), starting at 1 s.
+    fn cadence(gaps: &[u64]) -> Vec<u64> {
+        let mut t = S;
+        let mut v = vec![t];
+        for &g in gaps {
+            t += g * VSYNC;
+            v.push(t);
+        }
+        v
+    }
+
+    fn read(times: &[u64], content: Content) -> Rollup {
+        fed(times.iter().copied()).rollup_with(*times.last().expect("frames"), 5.0, content)
+    }
+
+    #[test]
+    fn a_24_fps_video_on_60_hz_is_steady_not_jank() {
+        let gaps: Vec<u64> = (0..120).map(|i| if i % 2 == 0 { 2 } else { 3 }).collect();
+        let times = cadence(&gaps);
+        for content in [Content::Auto, Content::Video] {
+            let r = read(&times, content);
+            assert_eq!(r.long, 0, "{content:?}: {r:?}");
+            assert_eq!(r.jank(), Jank::Smooth);
+            assert!(close(r.fps, 24.0, 1.5), "{r:?}");
+        }
+        // A UI hint turns the excuse off: the 50 ms intervals count again.
+        assert!(read(&times, Content::Ui).long >= 59);
+        // 25 fps is 2,3,2,2,3.
+        let gaps: Vec<u64> = (0..125).map(|i| [2, 3, 2, 2, 3][i % 5]).collect();
+        assert_eq!(read(&cadence(&gaps), Content::Auto).long, 0);
+    }
+
+    #[test]
+    fn a_dropped_or_late_frame_inside_a_24_fps_cadence_still_counts() {
+        let mut gaps: Vec<u64> = (0..120).map(|i| if i % 2 == 0 { 2 } else { 3 }).collect();
+        gaps[60] = 6; // a dropped frame: 100 ms
+        gaps[90] = 4; // a late one: 67 ms
+        let r = read(&cadence(&gaps), Content::Auto);
+        assert_eq!(r.long, 2, "{r:?}");
+        assert_eq!(r.jank(), Jank::Some);
+    }
+
+    #[test]
+    fn a_30_fps_video_is_steady_with_the_hint_and_a_late_frame_in_it_counts() {
+        let times = cadence(&[2; 120]);
+        let r = read(&times, Content::Video);
+        assert_eq!(r.long, 0, "{r:?}");
+        let mut gaps = [2u64; 120];
+        gaps[70] = 3;
+        gaps[100] = 5;
+        let r = read(&cadence(&gaps), Content::Video);
+        assert_eq!(r.long, 2, "{r:?}");
+    }
+
+    #[test]
+    fn a_steady_30_fps_scroll_without_the_hint_is_still_jank() {
+        let times = cadence(&[2; 150]);
+        for content in [Content::Auto, Content::Ui] {
+            let r = read(&times, content);
+            assert!(r.long >= 140, "{content:?}: {r:?}");
+            assert_eq!(r.jank(), Jank::Bad);
+        }
+    }
+
+    #[test]
+    fn a_60_fps_animation_with_one_long_frame_has_one_long_frame_in_every_mode() {
+        let mut gaps = [1u64; 300];
+        gaps[150] = 3;
+        let times = cadence(&gaps);
+        for content in [Content::Auto, Content::Video, Content::Ui] {
+            assert_eq!(read(&times, content).long, 1, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_alternation_is_not_a_cadence() {
+        // 10 intervals of 2,3 (about 0.4 s) in a 60 fps animation: not video.
+        let mut gaps = vec![1u64; 60];
+        gaps.extend((0..10).map(|i| if i % 2 == 0 { 2 } else { 3 }));
+        gaps.extend([1u64; 60]);
+        assert_eq!(read(&cadence(&gaps), Content::Auto).long, 10);
     }
 
     #[test]
