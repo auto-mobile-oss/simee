@@ -15,6 +15,10 @@
 //! - **Layout**: the window's layout (rail or tabs, the supported ones, #1348's owner decision) and
 //!   the panes' defaults: their widths, the Tools pane's sections, the devices hidden from the list.
 //! - **Android**: the console ports simee's boots pick from (`emu_ports`, #658).
+//! - **Network**: the host's half of HTTPS inspection (#1372): simee's inspection CA and every
+//!   device given it, with its proxy's port, read through the API's `inspect_ca` (no device). Each
+//!   device's half (Inspect HTTPS, its trust store) stays in its Network and Certificates panes,
+//!   and the Certificates pane links here ([`open_on`]).
 //! - **Tooling**: the tooling approval policy and pins (#863), through the API's `tooling_policy` and
 //!   `tooling_pin` on a worker thread of the window's own, as the CLI and MCP set them.
 //! - **API & MCP**: where this window serves simee's API and how MCP clients reach the host; these
@@ -81,12 +85,13 @@ pub enum Page {
     General,
     Layout,
     Android,
+    Network,
     Tooling,
     Api,
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [Page::General, Page::Layout, Page::Android, Page::Tooling, Page::Api];
+    pub const ALL: [Page; 6] = [Page::General, Page::Layout, Page::Android, Page::Network, Page::Tooling, Page::Api];
 
     /// Its id in keys and the settings' `settings_page`.
     pub fn id(self) -> &'static str {
@@ -94,6 +99,7 @@ impl Page {
             Page::General => "general",
             Page::Layout => "layout",
             Page::Android => "android",
+            Page::Network => "network",
             Page::Tooling => "tooling",
             Page::Api => "api",
         }
@@ -104,6 +110,7 @@ impl Page {
             Page::General => "General",
             Page::Layout => "Layout",
             Page::Android => "Android",
+            Page::Network => "Network",
             Page::Tooling => "Tooling",
             Page::Api => "API & MCP",
         }
@@ -114,6 +121,7 @@ impl Page {
             Page::General => &icons::SLIDERS,
             Page::Layout => &icons::SIDEBAR_LEFT,
             Page::Android => &icons::CPU,
+            Page::Network => &icons::GLOBE,
             Page::Tooling => &icons::WRENCH,
             Page::Api => &icons::TERMINAL,
         }
@@ -291,6 +299,12 @@ pub struct Policy {
     pub report: Option<Value>,
     /// The last call's refusal, as the API said it.
     pub error: Option<String>,
+    /// The Network page's last `inspect_ca` report: the host's inspection CA and the devices given it.
+    pub ca: Option<Value>,
+    /// Why the last `inspect_ca` failed, as the API said it.
+    pub ca_error: Option<String>,
+    /// An `inspect_ca` is on its way.
+    pub ca_reading: bool,
 }
 
 impl Default for Policy {
@@ -307,7 +321,18 @@ impl std::fmt::Debug for Policy {
 
 impl Policy {
     pub fn with_call(call: Call) -> Policy {
-        Policy { call, jobs: None, queued: Vec::new(), results: Arc::default(), pending: 0, report: None, error: None }
+        Policy {
+            call,
+            jobs: None,
+            queued: Vec::new(),
+            results: Arc::default(),
+            pending: 0,
+            report: None,
+            error: None,
+            ca: None,
+            ca_error: None,
+            ca_reading: false,
+        }
     }
 
     /// Starts the worker thread; `waker` wakes the window each call lands in.
@@ -390,6 +415,12 @@ impl Policy {
         self.send("tooling_policy", json!({"snapshot_lock": true}));
     }
 
+    /// Reads the host's inspection CA and the devices given it (`inspect_ca` names no device).
+    pub fn read_ca(&mut self) {
+        self.ca_reading = true;
+        self.send("inspect_ca", json!({}));
+    }
+
     pub fn pin(&mut self, item: &str, unpin: bool) {
         self.send("tooling_pin", json!({"item": item.trim(), "unpin": unpin}));
     }
@@ -408,6 +439,10 @@ impl Policy {
         for (method, result) in landed {
             self.pending = self.pending.saturating_sub(1);
             match result {
+                Ok(v) if method == "inspect_ca" => {
+                    (self.ca, self.ca_error, self.ca_reading) = (Some(v), None, false);
+                }
+                Err(e) if method == "inspect_ca" => (self.ca_error, self.ca_reading) = (Some(e), false),
                 Ok(v) if method == "tooling_policy" => {
                     self.report = Some(v);
                     self.error = None;
@@ -571,6 +606,9 @@ impl Model {
         if page == Page::Tooling && self.policy.report.is_none() && !self.policy.busy() {
             self.policy.read();
         }
+        if page == Page::Network && self.policy.ca.is_none() && !self.policy.ca_reading {
+            self.policy.read_ca();
+        }
     }
 
     /// The screenshot folder as typed: empty is the Desktop, a path must be absolute.
@@ -653,6 +691,8 @@ pub struct Hub {
     /// Wakes the window (a fact changed) and the main window (an edit is waiting).
     waker: Option<Waker>,
     main_waker: Option<Waker>,
+    /// The page the main window asked the open window to turn to ([`open_on`]).
+    go: Option<Page>,
 }
 
 /// The main window's side: the window it opened, or the pages it draws itself, and the facts only
@@ -705,8 +745,10 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     let now = facts(s);
     let mut model = Model::new(now.clone());
     model.policy = Policy::with_call(s.settings_ui.call.unwrap_or(sim_api::call_method));
-    if model.page == Page::Tooling {
-        model.policy.read();
+    match model.page {
+        Page::Tooling => model.policy.read(),
+        Page::Network => model.policy.read_ca(),
+        _ => {}
     }
     s.settings_ui.sent = Some(now);
     // Tests and headless runs can't open native windows (#1362): the main window draws the pages,
@@ -730,6 +772,23 @@ pub fn open(s: &mut State, tx: &mut Tx) {
     hub.open = true;
     hub.handle = Some(handle);
     tx.request_poll();
+}
+
+/// Opens the window on `page`, or turns the open window to it and brings it forward: a pane's link
+/// to the host's half of what it shows (the Certificates pane's to the Network page).
+pub fn open_on(s: &mut State, tx: &mut Tx, page: Page) {
+    if let Some(m) = &mut s.settings_ui.inline {
+        m.go(page);
+    } else if s.settings_ui.hub.borrow().open {
+        let mut hub = s.settings_ui.hub.borrow_mut();
+        hub.go = Some(page);
+        if let Some(w) = &hub.waker {
+            w();
+        }
+    } else {
+        apply(s, Change::Page(page));
+    }
+    open(s, tx);
 }
 
 /// The confirmation sheet's answer in the main window while it draws the pages: true when the
@@ -875,6 +934,11 @@ fn setup_window(w: &mut Window, waker: Waker) {
 /// and keeps its title on the page.
 fn poll_window(w: &mut Window, _: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
+    let go = w.hub.borrow_mut().go.take();
+    if let Some(page) = go {
+        w.model.go(page);
+        changed = true;
+    }
     let facts = w.hub.borrow_mut().facts.take();
     if let Some(f) = facts {
         w.model.refresh(f);
@@ -975,6 +1039,7 @@ fn content<W: Host>(m: &Model, t: Theme) -> El {
         Page::General => general::<W>(m, t),
         Page::Layout => layout::<W>(m, t),
         Page::Android => android::<W>(m, t),
+        Page::Network => network::<W>(m, t),
         Page::Tooling => tooling::<W>(m, t),
         Page::Api => api(m, t),
     };
@@ -1311,6 +1376,100 @@ fn tooling<W: Host>(m: &Model, t: Theme) -> El {
     out
 }
 
+/// A SHA-256 as certificate viewers write it: colon-separated uppercase pairs, in two halves of
+/// 16 so the line wraps between them in the page's width.
+fn fingerprint(sha: &str) -> String {
+    let pairs: Vec<String> = sha.as_bytes().chunks(2).map(|p| String::from_utf8_lossy(p).to_uppercase()).collect();
+    pairs.chunks(16).map(|h| h.join(":")).collect::<Vec<_>>().join(" ")
+}
+
+/// One device's line on the Network page: inspecting through its proxy, or left over by a simee
+/// that exited, and whether it was given an older CA than the one on disk.
+fn device_state(d: &Value) -> String {
+    let line = match (d["inspecting"] == true, d["proxy_port"].as_u64()) {
+        (true, Some(port)) => format!("Inspecting through its proxy on 127.0.0.1:{port}"),
+        (true, None) => "Inspecting".to_owned(),
+        (false, _) => "Left over by a simee that exited: Clean up in its Network pane removes the CA and its proxy setting".to_owned(),
+    };
+    if d["current"] == true { line } else { format!("{line}. It was given an older CA.") }
+}
+
+fn network<W: Host>(m: &Model, t: Theme) -> El {
+    let p = &m.policy;
+    let report = p.ca.as_ref();
+    let mut ca: Vec<El> = match report.map(|r| &r["ca"]) {
+        None if p.ca_reading => vec![note("ca-reading", "Reading…", t)],
+        None => Vec::new(),
+        Some(c) if !c.is_object() => vec![note(
+            "ca-none",
+            "No simee inspection CA on this host yet. Inspect HTTPS, in a device's Network pane, makes one; every device inspected after that is given the same CA.",
+            t,
+        )],
+        Some(c) => {
+            let expires = c["expires"].as_str().unwrap_or_default();
+            vec![
+                text(c["label"].as_str().unwrap_or("simee inspection CA").to_owned())
+                    .key("settings-ca-name")
+                    .font(type_::BODY)
+                    .color(t.text),
+                text(format!("SHA-256 {}", fingerprint(c["sha256"].as_str().unwrap_or_default())))
+                    .key("settings-ca-sha256")
+                    .font(type_::MONO_CAPTION)
+                    .color(t.text_secondary)
+                    .wrap(),
+                if c["expired"] == true {
+                    error("ca-expires", &format!("Expired {expires}: the next Inspect HTTPS makes a new one"))
+                } else {
+                    note("ca-expires", format!("Expires {expires}"), t)
+                },
+                note(
+                    "ca-file",
+                    format!(
+                        "Its certificate is {}; the key beside it never leaves this host.",
+                        c["certificate"].as_str().unwrap_or_default()
+                    ),
+                    t,
+                ),
+            ]
+        }
+    };
+    ca.push(row().gap(8.0).child(button::<W>("ca-refresh", "Refresh", !p.ca_reading, t, |m| m.policy.read_ca())));
+    if let Some(e) = &p.ca_error {
+        ca.push(error("ca-error", e));
+    }
+    let devices = report.and_then(|r| r["devices"].as_array()).map(Vec::as_slice).unwrap_or_default();
+    let mut rows: Vec<El> = devices
+        .iter()
+        .map(|d| {
+            let (platform, device) = (d["platform"].as_str().unwrap_or_default(), d["device"].as_str().unwrap_or_default());
+            let key = format!("ca-device-{platform}-{device}");
+            let name = match platform {
+                "android" => "Android",
+                "ios" => "iOS",
+                other => other,
+            };
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(text(format!("{device} ({name})")).key(format!("settings-{key}")).font(type_::BODY).color(t.text))
+                .child(note(&format!("{key}-state"), device_state(d), t))
+        })
+        .collect();
+    if report.is_some() && devices.is_empty() {
+        rows.push(note("ca-devices-none", "No device has been given a simee CA.", t));
+    }
+    col()
+        .w_full()
+        .gap(18.0)
+        .child(note(
+            "ca-about",
+            "Inspect HTTPS decrypts a device's traffic through a proxy on this host, with one CA this host makes and every inspected device trusts. A device's own Inspect HTTPS and trust store are in its Network and Certificates panes.",
+            t,
+        ))
+        .child(group("ca", "Inspection CA", ca, t))
+        .child(group("ca-devices", "Devices given it", rows, t))
+}
+
 fn api(m: &Model, t: Theme) -> El {
     let f = &m.facts;
     let (state, line) = match (&f.socket, &f.socket_error) {
@@ -1363,6 +1522,16 @@ fn scene_call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String>
             "pins": ["platform-tools", "system-images;android-36;google_apis;arm64-v8a"],
             "note": "`auto` needs a lock file that names the exact revisions: until one reads, those classes ask",
         })),
+        "inspect_ca" => Ok(json!({
+            "ca": {"label": "simee inspection CA 1a2b3c4d", "subject": "CN=simee inspection CA 1a2b3c4d, O=simee",
+                "sha256": "f17c965e96132e569f8973da929c0c14380c63753a5c579dc1f9d0b03c614bf0",
+                "expires": "2027-12-31", "expired": false, "certificate": "~/.simee/inspect/ca.pem"},
+            "directory": "~/.simee/inspect",
+            "devices": [
+                {"platform": "ios", "device": "iPhone-17", "inspecting": true, "proxy_port": 50123, "current": true},
+                {"platform": "android", "device": "pixel_9", "inspecting": false, "proxy_port": 50200, "current": false},
+            ],
+        })),
         other => Err(format!("{other} isn't in the scene")),
     }
 }
@@ -1379,6 +1548,7 @@ fn scene_on(s: &mut State, page: Page, dark: bool) {
     let mut m = Model::new(facts(s));
     m.policy = Policy::with_call(scene_call);
     m.policy.read();
+    m.policy.read_ca();
     m.policy.run_queued();
     m.policy.tick();
     s.settings_ui.sent = Some(facts(s));
@@ -1429,16 +1599,28 @@ pub fn confirm_scene(s: &mut State) {
     }
 }
 
+/// `settings-network`: the host's inspection CA, one device inspecting and one left over.
+pub fn network_scene(s: &mut State) {
+    scene_on(s, Page::Network, true);
+}
+
+/// `settings-network-light`: the same in the light theme.
+pub fn network_light_scene(s: &mut State) {
+    scene_on(s, Page::Network, false);
+}
+
 /// `settings-api`: the API and MCP page.
 pub fn api_scene(s: &mut State) {
     scene_on(s, Page::Api, true);
 }
 
-pub const SCENES: [crate::Scene; 8] = [
+pub const SCENES: [crate::Scene; 10] = [
     ("settings", scene),
     ("settings-light", light_scene),
     ("settings-layout", layout_scene),
     ("settings-android", android_scene),
+    ("settings-network", network_scene),
+    ("settings-network-light", network_light_scene),
     ("settings-tooling", tooling_scene),
     ("settings-tooling-light", tooling_light_scene),
     ("settings-api", api_scene),

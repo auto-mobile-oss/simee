@@ -31,7 +31,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use sim_core::ffmpeg::{self, Report};
-use sim_core::hostfs::CommandExt;
 use sim_core::recording::queue::{self, TranscodeLock};
 use sim_core::recording::{Manifest, RecordingStore, Transcode, VideoState};
 use sim_core::webm;
@@ -180,6 +179,9 @@ pub(crate) struct Plan<'a> {
     pub out: &'a Path,
     pub pass_log: &'a Path,
     pub audio: Option<&'a [&'a str]>,
+    /// The option that keeps each frame's own time, the one the probed ffmpeg knows: `-fps_mode`,
+    /// or `-vsync` on an ffmpeg older than 5.1 (#1617).
+    pub sync: &'a str,
 }
 
 /// What ffmpeg reads.
@@ -202,7 +204,7 @@ pub(crate) fn args(plan: &Plan<'_>, pass: u32) -> Vec<String> {
     let (crf, cpu) = if plan.preset == Preset::Fast { ("38", "5") } else { ("36", "2") };
     a.extend(["-map", "0:v:0", "-c:v", ffmpeg::VIDEO_ENCODER, "-b:v", "0", "-crf", crf].map(String::from));
     a.extend(["-deadline", "good", "-cpu-used", cpu, "-row-mt", "1", "-tune-content", "screen"].map(String::from));
-    a.extend(["-g", "60", "-auto-alt-ref", "0", "-fps_mode", "vfr"].map(String::from));
+    a.extend(["-g", "60", "-auto-alt-ref", "0", plan.sync, "vfr"].map(String::from));
     let last = pass >= plan.preset.passes();
     if plan.preset.passes() > 1 {
         a.extend(["-pass".into(), pass.to_string(), "-passlogfile".into(), plan.pass_log.display().to_string()]);
@@ -500,7 +502,9 @@ fn encode(env: &Env, dir: &Path, m: &Manifest, preset: Preset, id: &str) -> Resu
     };
     let out = dir.join(PART);
     let log = work.join("pass");
-    let plan = Plan { preset, input, out: &out, pass_log: &log, audio: None };
+    // `require` gave a usable report, which has one; the newer name is the default.
+    let sync = env.ffmpeg.sync.unwrap_or(ffmpeg::SYNC_OPTIONS[0]);
+    let plan = Plan { preset, input, out: &out, pass_log: &log, audio: None, sync };
     let span_ns = m.span.t1_ns.saturating_sub(m.span.t0_ns).max(1);
     for pass in 1..=preset.passes() {
         let argv = command_line(env, args(&plan, pass));
@@ -570,18 +574,13 @@ fn run_ffmpeg(argv: &[String], work: &Path, stop: fn() -> bool, progress: impl F
     let (program, rest) = argv.split_first().ok_or_else(|| Stop::Failed("empty command".into()))?;
     let stderr_log = work.join("stderr.log");
     let stderr = File::create(&stderr_log).map_err(|e| format!("stderr.log: {e}"))?;
-    let mut child = Command::new(program)
-        .args(rest)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(stderr)
-        // Its own group: a Ctrl-C at the terminal reaches simee, not this child, and the whole
-        // group (the priority wrappers, ffmpeg's helpers) can be stopped at once.
-        .process_group(0)
-        .spawn()
-        .map_err(|e| format!("ffmpeg_spawn: {e}"))?;
-    let group = child.id();
-    let _ = fs::write(work.join(PGID_FILE), group.to_string());
+    // Its own group: a Ctrl-C at the terminal reaches simee, not this child, and the whole group
+    // (the priority wrappers, ffmpeg's helpers) can be stopped at once. On Windows a job, which
+    // also ends ffmpeg should this worker die without stopping it.
+    let (mut child, group) =
+        crate::procgroup::spawn(Command::new(program).args(rest).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(stderr))
+            .map_err(|e| format!("ffmpeg_spawn: {e}"))?;
+    let _ = fs::write(work.join(PGID_FILE), group.id().to_string());
     // Whether the child has been reaped. The watcher signals the group only under this lock and
     // only while the child is still unreaped, so the id (a zombie holds it) can't have been reused.
     let reaped = Mutex::new(false);
@@ -596,7 +595,7 @@ fn run_ffmpeg(argv: &[String], work: &Path, stop: fn() -> bool, progress: impl F
                 }
                 // Asked again until the signal is delivered: the group may not exist yet in the
                 // instant after the spawn.
-                if stop() && kill_group(group) {
+                if stop() && group.kill() {
                     killed.store(true, Ordering::Release);
                     return;
                 }
@@ -653,21 +652,6 @@ fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-/// Kills the process group `group` (an ffmpeg started with `process_group(0)`: its id is its pid);
-/// whether the signal was delivered.
-#[cfg(unix)]
-pub(crate) fn kill_group(group: u32) -> bool {
-    i32::try_from(group)
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-        .is_some_and(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::KILL).is_ok())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn kill_group(_: u32) -> bool {
-    false
-}
-
 /// Stops an ffmpeg a worker that was killed without a shutdown left running in this job's
 /// [`WORK`], so it doesn't keep encoding beside this one. The group id is only trusted while the
 /// process still has this recording's directory on its command line (an id can be reused); `-ww`,
@@ -682,7 +666,7 @@ fn reap_stale(dir: &Path) {
         return;
     };
     if String::from_utf8_lossy(&ps.stdout).contains(&dir.display().to_string()) {
-        let _ = kill_group(group);
+        let _ = crate::procgroup::kill_id(group);
     }
 }
 

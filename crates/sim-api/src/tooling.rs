@@ -916,9 +916,13 @@ fn ffmpeg(status: &sim_core::ffmpeg::Status) -> Option<Item> {
                     "has ffmpeg's own opus encoder, which is experimental (encoded with -strict experimental); libopus is better".into(),
                 );
             }
-            if !r.usable() {
+            if !r.usable() && !r.missing().is_empty() {
                 let need = format!("{VIDEO_ENCODER} and {}", AUDIO_ENCODERS.join(" or "));
                 item.note = Some(format!("lacks {} (the transcode needs {need}); recordings stay H.264", r.missing().join(", ")));
+            } else if !r.usable() {
+                // An older ffmpeg: the encoders, but not every option the transcode sets (#1617).
+                let options = r.missing_options().join(", ");
+                item.note = Some(format!("doesn't know the transcode's {options} option(s), so it is too old; recordings stay H.264"));
             }
         }
         Status::Missing { why } => {

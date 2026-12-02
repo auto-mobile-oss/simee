@@ -795,7 +795,25 @@ pub fn certificates(d: &Debug, t: Theme) -> El {
             .gap(6.0)
             .center_y()
             .child(el().size(7.0, 7.0).radius(3.5).fill(dot))
-            .child(text(line).font(type_::LABEL).color(t.text_secondary).grow(1.0).min_w(0.0).wrap()),
+            .child(text(line).font(type_::LABEL).color(t.text_secondary).grow(1.0).min_w(0.0).wrap())
+            // The CA itself is the host's, not this device's: Settings' Network page (#1372).
+            .child(
+                row()
+                    .key("certs-ca-settings")
+                    .role("button")
+                    .label("simee's inspection CA in Settings")
+                    .help("The host's inspection CA and every device given it: Settings, Network")
+                    .h(18.0)
+                    .px(6.0)
+                    .center_y()
+                    .radius(radius::SM)
+                    .fill(t.control_off)
+                    .hover(t.hover)
+                    .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+                        crate::settings_window::open_on(s, tx, crate::settings_window::Page::Network);
+                    })
+                    .child(text("CA in Settings").font(type_::LABEL).color(t.text)),
+            ),
     );
     // Install: a file's path, the scope on Android, and the button.
     let mut install = row().key("certs-install").w_full().gap(6.0).center_y().child(

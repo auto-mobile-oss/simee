@@ -30,6 +30,10 @@ tls = ["sim-mcp/tls"]
 # (needs a C++ compiler; `nasm` makes it several times faster on x86_64). Off by default; macOS
 # uses VideoToolbox and AVFoundation without it.
 openh264 = ["sim-api/openh264"]
+# HEVC, VP9 and AV1 `video:` camera sources on Linux: pure-Rust decoders. Off by default.
+hevc = ["sim-api/hevc"]
+vp9 = ["sim-api/vp9"]
+av1 = ["sim-api/av1"]
 # HTTPS inspection (`network_inspect`, #182): the shaping proxy decrypts with a per-host simee CA.
 inspect = ["sim-api/inspect"]
 

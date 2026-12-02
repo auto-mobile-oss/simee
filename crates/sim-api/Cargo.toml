@@ -20,6 +20,11 @@ doctest = false
 # C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
 # Off by default; macOS has VideoToolbox and AVFoundation without it.
 openh264 = ["sim-encode/openh264", "sim-camera/openh264"]
+# HEVC, VP9 and AV1 decoders for `video:` camera sources on Linux (`simee-camera`'s, pure Rust).
+# Off by default.
+hevc = ["sim-camera/hevc"]
+vp9 = ["sim-camera/vp9"]
+av1 = ["sim-camera/av1"]
 # HTTPS inspection (`network_inspect`, #182): sim-netshape's `inspect` (aws-lc's C). `simee` and the
 # desktop turn it on (#714); the cross-target clippy from macOS builds without.
 inspect = ["sim-netshape/inspect"]

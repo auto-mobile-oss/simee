@@ -56,6 +56,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // A device's trusted CAs (#685): installing one changes what the device trusts, as
         // `network_inspect` does; removing one takes trust away.
         "certs" => Read,
+        // The host's inspection CA and the devices given it (#1372): files read, nothing made.
+        "inspect_ca" => Read,
         "cert_install" => Danger,
         "cert_remove" => Destroy,
         // Read a corpse of the app: nothing on the device changes.
@@ -101,7 +103,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         "scene_get" => Read,
         "scene_set" => Set,
         // Like `screenshot`: reads the device and the scene; `scene_render` may write its PNG to `path`.
-        "scene_describe" | "scene_render" => Read,
+        "scene_describe" | "scene_render" | "scene_locate" => Read,
+        // A tap on the device, where a point of the scene lands.
+        "scene_tap" => Act,
         // A check reads the store and keeps a failure as a budget_breach record of simee's own (the
         // store's, retention-capped), as `mem_heap` keeps a dump: it changes nothing else. Recording a
         // baseline overwrites one of the same name.
@@ -319,8 +323,9 @@ pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
         "help" | "identity" | "host" | "devices_usage" | "farm_status" | "farm_ceiling" | "scene_get" | "scene_set" | "scene_describe"
-        | "scene_render" | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_apply"
-        | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "scene_render" | "scene_locate" | "scene_tap" | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin"
+        | "tooling_stage" | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup"
+        | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "info" | "park" | "unpark" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
@@ -353,7 +358,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "network_clear"
         | "network_env"
         | "cellular" => Network,
-        "certs" | "cert_install" | "cert_remove" => Network,
+        "certs" | "cert_install" | "cert_remove" | "inspect_ca" => Network,
         "audio_state" | "audio_volume" | "audio_route" | "audio_capture_start" | "audio_capture_stop" | "audio_mute" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,

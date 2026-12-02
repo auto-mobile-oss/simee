@@ -1700,6 +1700,44 @@ mod tests {
         assert_eq!(percentile([3.0, 1.0, 2.0].into_iter(), 0.5), 2.0, "unsorted input");
     }
 
+    /// #1440: metering runs every frame of a lit scene, so once its rings are full it allocates
+    /// nothing: not taking a window's p95, not stepping down or up, not reporting the frame times.
+    /// Counted on this thread by the test binaries' allocator (`allocation-counter`).
+    #[test]
+    fn metering_a_frame_allocates_nothing_once_warm() {
+        let mut g = Governor::new(Quality::High, BUDGET_MS);
+        let mut times = FrameTimes::default();
+        let mut cadence = Cadence::default();
+        let t0 = Instant::now();
+        // Warm: the rings reach their window once (a step clears the governor's, keeping its room).
+        for _ in 0..WINDOW {
+            g.push(5.0);
+            times.push(5.0);
+        }
+        let mut steps = Vec::with_capacity(16);
+        let counted = allocation_counter::measure(|| {
+            for i in 0..4000u32 {
+                // Slow, then fast for long enough to climb back, then one hitch in a hundred.
+                let ms = match i {
+                    0..200 => 25.0,
+                    _ if i % 100 == 0 => 40.0,
+                    _ => 5.0,
+                };
+                cadence.ask();
+                std::hint::black_box(cadence.begin(t0 + Duration::from_micros(u64::from(i) * 16_700)));
+                if let Some(q) = g.push(ms) {
+                    steps.push(q);
+                }
+                times.push(ms);
+                std::hint::black_box(times.report());
+                std::hint::black_box(percentile(times.ms.iter().copied(), 0.95));
+            }
+        });
+        assert_eq!(steps.first(), Some(&Quality::Medium), "it stepped down: {steps:?}");
+        assert_eq!(g.quality(), Quality::High, "and back up: {steps:?}");
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+    }
+
     #[test]
     fn frame_times_report_the_tail_and_the_budget() {
         let mut t = FrameTimes::default();

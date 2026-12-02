@@ -434,6 +434,16 @@ Mechanisms, in order of work:
    emu's `redir` once it exists) and saves the host port. Peers connect to 10.0.2.2:<port> from
    Android and 127.0.0.1:<port> from iOS. `link_status` lists each forward and whether it
    listens. No discovery: an app has to be told the address.
+
+   Built (#427, `records::link`, `link::network_mechanism`): `link {devices, kind: "network",
+   ports?}` makes a record in every member's `links.json`, each member a `peer`, 2 to 16 of them on
+   either platform. With an Android member the mechanism is `net-forward`, the same forwards,
+   reconciler and `link_status` probes as an Android XR headset's; between simulators alone it is
+   `network` and nothing is forwarded. `ports` names Android members only: a simulator already
+   listens on the host's network (127.0.0.1:<port> to simulators, 10.0.2.2:<port> to Android
+   guests), so a port named for one is refused with that address. The kind is never inferred: a
+   pair of devices whose form factors name no pair kind, or three or more, needs `kind:
+   "network"`.
 2. **`net-segment`** (follow-up): a second virtio-net NIC on each Android member on a link subnet,
    whose frames emu relays to the other members' emu processes over Unix datagram sockets in a
    per-link directory: one L2 segment with multicast, so mDNS and Nearby work between Android
@@ -507,8 +517,13 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
 - `link` with members already linked by the same kind returns that link (and re-establishes it if
   broken): repeating it changes nothing more, so `Set` is right. `active: true` on a
   `watch-phone` is `pair_activate`: it makes this one the phone's active watch.
-- `devices` and `info` gain `links: [{id, kind, peer, role, state}]` per device, which #423 asks
-  for ("devices shows each device's pair").
+- `devices` and `info` (its `device`) carry `links: [{id, kind, role, state, peers: [{platform,
+  device, role}]}]` per device, which #423 asks for ("devices shows each device's pair"; built,
+  #427). `peers` is every other member, so a `network` link of several reads the same way as a
+  pair. The state is the members' alone, from the saved copies and CoreSimulator's pairs read once
+  per call (`link::by_device`, `records::views`) with no device I/O: `devices` is what every MCP
+  client polls. So a Wear OS pair whose devices both run says `active` there; `links` and
+  `link_status` ask its guests. Every other state matches `links`.
 - #423 and #424 name the calls `pair`, `unpair` and `pairs`. This design has one set of names for
   every kind; the desktop and docs may say "pair" for `watch-phone`. Open question 1.
 
@@ -520,16 +535,17 @@ in `sim-mcp`, as AGENTS.md says. Every link object has one shape:
   runs inside `link`, after the create: the new device's form factor is known only then (a
   `create` may leave it to the device type or system image). If `link` fails, the new device is
   deleted again, as a canceled `create` already is, and the error says so. The result is the
-  device with its `link`. Not yet: the new device and its companion are not admitted as one
-  group (below).
+  device with its `link`. `create` starts neither device, so its admission stays the new
+  device's own: there is no group to admit.
 - `boot {device, companions?: bool}` (built, #1190): `true` boots the device and every device it is
   linked to (kept links and iOS watch pairs), the phone first, then the device, then its watches and
   headsets, each through `boot` with the call's timeout and admission. A companion that fails is
   reported in `companions` (`booted`, `error`) and doesn't fail the boot; none boots after a device
   that failed. The default is `false` (open question 2): a boot never starts devices the caller
-  didn't name. Not yet: the group isn't admitted as one unit (each boot is judged alone).
+  didn't name. With `admission` refuse or wait the group is admitted as one unit first (built,
+  #427; below), and each member then boots without being judged again.
 - `boot_many` takes linked devices as they are listed; when a group's members are all in the list,
-  it orders and admits them as one unit (below).
+  it orders and admits them as one unit (built, #427; below).
 
 ### Boot order
 
@@ -566,10 +582,18 @@ phone's error as its reason.
 - `export` (Android only today, `ANDROID_ONLY` in `methods.rs`) packs only `config.ini`,
   `boot.prop` and the cloned disks (`allowed_path` in `crates/emu-avd/src/bundle.rs`), so
   `links.json` doesn't travel, and it shouldn't by itself: its peer may not exist on the receiver.
-  The manifest gains `links: [{kind, role, peer: {platform, form factor, system image or runtime
-  identity}, params}]`, informational, so an import can say "this was paired with a Pixel 9 on
-  API 36" and the receiver can link it again.
-- `import` makes no links. It returns the bundle's `links` as `relink_hints`.
+  Built (#427): the manifest has `links: [{kind, role, mechanism, peers: [{platform, name, role,
+  form_factor, runtime}]}]` (`sim_bundle::LinkHint`), informational, so an import can say "this
+  was paired with a Pixel 9 on API 36" and the receiver can link it again. `runtime` is the
+  peer's system image package or simulator runtime identifier. The hints are the device's links
+  as `devices` lists them, each peer read when the export runs; `export` returns them as `links`,
+  and a caller can't supply its own. No `params`: forwarded host ports and bridge ports are this
+  host's, and a re-link on the receiver picks its own. A bundle with no links has no `links`
+  key, so format 1 stays (an old reader ignores the key). A reader checks the hints (at most 64,
+  each with a peer, every string under 256 bytes with no control or ignorable characters), since
+  an import hands them back as they are.
+- `import` makes no links. It returns the bundle's `links` as `relink_hints`, and `simee import`
+  prints each with the `simee link` call that links it again.
 - Exporting a whole group (every member in one bundle, the link recreated on import between the
   new devices, the saved Bluetooth addresses kept so bonds hold) is a follow-up for #169
   (open question 10).
@@ -578,15 +602,29 @@ phone's error as its reason.
 
 A linked group is one unit:
 
-- `boot` with `companions: true`, `create` with a companion, and `boot_many` over a whole group
-  pass every member that isn't running to `admitted` as one list of `Item`s, with the group's
-  size as its concurrency (`judge_now` already takes a list), so the cost judged is the group's
-  sum.
-- `admission: "refuse"` refuses the whole group or none of it. `admission: "wait"` waits until the
-  whole group is admitted, then starts it in boot order; it never starts the phone and leaves the
-  watch waiting on the host.
-- In `boot_many`, a group takes one pacing slot and its members' costs together.
-- `devices_usage` gains each device's link ids, so a farm can sum a group's cost.
+Built (#427):
+
+- `boot` with `companions: true` judges every member that isn't running (the phone, the device,
+  its watches and headsets) once, as one list of `Item`s with the group's size as its concurrency,
+  so the cost judged is the group's sum (`SetHost::admit`). `admission: "refuse"` refuses the
+  whole group or none of it. `admission: "wait"` waits until the whole group is admitted (an
+  admission short of all of it counts as none), holding one place in the farm's queue until every
+  member has booted, then starts it in boot order with no further judgment; it never starts the
+  phone and leaves the watch waiting on the host. A wait that times out or is canceled boots
+  nothing. The result's `admission` (and `pacing`) is the group's; its `companions` carry none.
+  `ignore` judges nothing up front, as before.
+- `boot_many`: the devices of one call that are linked to each other make one unit
+  (`link::boot_units`, from the same per-device links `devices` lists), kept side by side with
+  the phone first and standing where its first device was listed. `refuse` already judged the
+  whole list at once. `wait` paces units: the host's admissible count becomes the number of whole
+  units that fit in it (`link::whole_units`), so a group takes one pacing slot and its members'
+  costs together, and a unit that never fits is reported `not started` for each member ("the host
+  didn't admit it and the devices linked to it"). Within a started chunk the members boot through
+  the usual window: with `concurrency` above 1 the watch may start before its phone has finished
+  booting (the reconciler re-bridges afterwards); boot order inside a chunk is not enforced yet.
+- `create` with a companion boots nothing, so it has no group to admit.
+- `devices_usage` gives each row `links`, the ids of the links its device is in, so a farm can sum
+  a group's cost (built, #427).
 
 ## MCP
 
@@ -653,9 +691,11 @@ Device checks after merge, each with the result expected:
   use: both are read from #424's notes, not from a guest's output here.
 - Wear OS, Play Store phone (#424): pairing and a normal reboot verified on a device (see "Play
   Store phones"); a Data Layer round trip, as for the account-free check above, is still owed.
-- Network: two Android AVDs and one iPhone simulator in one `network` link with a listener on one
-  AVD: the other AVD connects to 10.0.2.2:<port> and the iPhone to 127.0.0.1:<port>.
-- Farm: `boot_many` over two watch pairs with `admission: "wait"`: each group starts whole.
+- Network (built with fakes, #427; needs a device): two Android AVDs and one iPhone simulator in one
+  `network` link with a listener on one AVD: the other AVD connects to 10.0.2.2:<port> and the
+  iPhone to 127.0.0.1:<port>; a listener on the iPhone is reached from an AVD at 10.0.2.2:<port>.
+- Farm: `boot_many` over two watch pairs with `admission: "wait"` on a host with room for two:
+  each group starts whole, one after the other.
 - Each run in the AutoMobile harness on every device type touched, as for any change.
 
 ## Open questions and owner decisions

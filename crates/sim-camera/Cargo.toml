@@ -21,6 +21,12 @@ doctest = false
 # movies, and says so for anything else. macOS decodes with AVFoundation and needs neither.
 [features]
 openh264 = ["dep:openh264"]
+# `video:` files of HEVC, VP9 and AV1 on Linux, each a pure-Rust decoder (no C, no system
+# library), off by default like `openh264`: each adds to the binary, and HEVC carries patent
+# terms of its own. Without one, a file of that codec is refused at open, naming the feature.
+hevc = ["dep:rust_h265"]
+vp9 = ["dep:rusty_vp9"]
+av1 = ["dep:re_rav1d"]
 
 # No Android or iOS stack here, behind a feature or not: emu links this crate for its camera HAL,
 # and a feature simee enabled would reach emu too when both build in one cargo invocation (features
@@ -46,6 +52,9 @@ objc2-foundation.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
 openh264 = { workspace = true, optional = true }
+re_rav1d = { workspace = true, optional = true }
+rust_h265 = { workspace = true, optional = true }
+rusty_vp9 = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

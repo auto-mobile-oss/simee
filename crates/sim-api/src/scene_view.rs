@@ -1,19 +1,22 @@
-//! `scene_describe` and `scene_render` (#156): one device's 3D scene as the desktop's view would
-//! frame it, for a client with no window. They read what the scene is made of (the device's body
+//! `scene_describe`, `scene_render`, `scene_locate` and `scene_tap` (#156): one device's 3D scene
+//! as the desktop's view would frame it, for a client with no window, and a point of its picture
+//! as the device pixel it lands on. They read what the scene is made of (the device's body
 //! as `device_finish` resolves it, its saved finish and environment, this process's scene: the
 //! camera and the device's turn, and the device's screen when it runs) and hand the rest to
-//! `sim_core::scene::describe`, which places and solves it with the desktop's own camera.
+//! `sim_core::scene::describe`, which places and solves it with the desktop's own camera and casts
+//! a point through the desktop's own picker.
 
 use serde_json::{Value, json};
 use sim_core::finish::{self, Choice};
 use sim_core::frame::Frame;
 use sim_core::platform::Platform;
 use sim_core::scene::describe::{self, Ask};
+use sim_core::scene::pick;
 
 use crate::methods::Session;
-use crate::params::{opt_bool, opt_u64, png_result};
+use crate::params::{need_f64, opt_bool, opt_u64, png_result};
 
-pub const METHODS: &[&str] = &["scene_describe", "scene_render"];
+pub const METHODS: &[&str] = &["scene_describe", "scene_render", "scene_locate", "scene_tap"];
 
 pub fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -55,13 +58,13 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         Err(e) => (body.finish, Some(e)),
     };
     let scene = crate::scene::snapshot();
+    // The call's own angle, else the one `scene_set` keeps for the device (checked when it was set).
+    let hinge = hinge.or_else(|| scene.hinge(&device).and_then(|h| describe::hinge(&body, Some(f64::from(h))).ok().flatten()));
     let ask_of = |shown| Ask { body: body.clone(), finish, pose: scene.camera, turn: scene.turn(&device), size: o.size, shown, hinge };
     let on = json!({"device": device, "platform": platform, "set": p.get("set")});
     match method {
         "scene_describe" => {
-            // The frame's size as the device shows it (a folded foldable's cover screen, a landscape
-            // frame): which screen it goes on. A device that isn't running shows its first screen.
-            let shown = crate::methods::dispatch(s, "screen", &on).ok().and_then(|v| size_of(&v));
+            let shown = shown(s, &on);
             let a = ask_of(shown);
             let solved = describe::solve(&a)?;
             let mut out = describe::describe(&a, &solved);
@@ -91,7 +94,93 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             out["scene_revision"] = json!(scene.revision);
             Ok(out)
         }
+        "scene_locate" | "scene_tap" => {
+            let at = point(p, o.size)?;
+            let shown = shown(s, &on);
+            let a = ask_of(shown);
+            let solved = describe::solve(&a)?;
+            let live =
+                a.body.screen(solved.placement.display).ok_or_else(|| format!("{} has no screen to show a frame on", a.body.name))?;
+            // The device's pixels: its frame's as `screen` reports them, else the screen's own.
+            let px = shown.unwrap_or(live.px);
+            let mut out = json!({"device": device, "at": at, "on_screen": false, "scene_revision": scene.revision});
+            let Some(uv) = describe::locate(&a, &solved, at) else {
+                if method == "scene_tap" {
+                    return Err(format!(
+                        "({}, {}) of the {}x{} slot isn't on {device}'s drawn screen: it is off it, or the screen is turned away, \
+                         edge on or behind another part of the body (scene_render draws the slot; scene_locate checks a point)",
+                        at[0], at[1], o.size.0, o.size.1
+                    ));
+                }
+                return Ok(out);
+            };
+            let (x, y) = pick::pixel(uv, px);
+            let (x, y) = (round2(x), round2(y));
+            out["on_screen"] = json!(true);
+            out["uv"] = json!([round4(uv[0]), round4(uv[1])]);
+            out["x"] = json!(x);
+            out["y"] = json!(y);
+            out["screen"] = json!({"width": px.0, "height": px.1, "display": describe::display_name(solved.placement.display)});
+            if method == "scene_tap" {
+                let mut tap = json!({"device": device, "platform": platform, "set": p.get("set"), "x": x, "y": y});
+                if let Some(hold) = p.get("hold_ms").filter(|v| !v.is_null()) {
+                    tap["hold_ms"] = hold.clone();
+                }
+                crate::methods::dispatch(s, "tap", &tap)?;
+            }
+            Ok(out)
+        }
         other => Err(format!("unknown scene method `{other}`")),
+    }
+}
+
+/// The frame's size as the device shows it (a folded foldable's cover screen, a landscape frame):
+/// which screen it goes on. None for a device that isn't running, which shows its first screen.
+fn shown(s: &mut Session, on: &Value) -> Option<(u32, u32)> {
+    crate::methods::dispatch(s, "screen", on).ok().and_then(|v| size_of(&v))
+}
+
+/// `x` and `y`: a point of the slot, pixels from its top-left (`scene_render`'s picture).
+fn point(p: &Value, (w, h): (u32, u32)) -> Result<[f32; 2], String> {
+    let (x, y) = (need_f64(p, "x")?, need_f64(p, "y")?);
+    if !(x.is_finite() && y.is_finite() && (0.0..=f64::from(w)).contains(&x) && (0.0..=f64::from(h)).contains(&y)) {
+        return Err(format!("({x}, {y}) is outside the {w}x{h} slot: `x` is 0 to {w} and `y` 0 to {h}, the slot's pixels"));
+    }
+    Ok([x as f32, y as f32])
+}
+
+fn round2(v: f32) -> f64 {
+    (f64::from(v) * 100.0).round() / 100.0
+}
+
+fn round4(v: f32) -> f64 {
+    (f64::from(v) * 10_000.0).round() / 10_000.0
+}
+
+/// The angle a `scene_set` asks the device's hinge to be drawn at, checked against the device's
+/// body (a foldable's, within its range); none when it asks none.
+pub(crate) fn hinge_to_set(s: &mut Session, p: &Value) -> Result<Option<f32>, String> {
+    let angle = match p.get("hinge") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v.as_f64().ok_or_else(|| format!("`hinge` must be a number, not {v}"))?,
+    };
+    let (platform, device) = crate::methods::resolve(s, p)?;
+    let body = crate::finish::device_body(s, platform, &device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?;
+    describe::hinge(&body, Some(angle))
+}
+
+/// Folds the device `p` names to `angle` through `fold`, as the window's hinge drag does: `fold`'s
+/// answer goes in `out`, or `fold_error` when the device couldn't (one that isn't running). The
+/// scene keeps the drawn angle either way. `duration_ms` is an iOS fold's sweep.
+pub(crate) fn fold_to(s: &mut Session, p: &Value, angle: f32, out: &mut Value) {
+    let mut ask = json!({"device": p.get("device"), "platform": p.get("platform"), "set": p.get("set"), "angle": angle});
+    let ios = crate::methods::resolve(s, p).is_ok_and(|(platform, _)| platform == Platform::Ios);
+    if let Some(ms) = p.get("duration_ms").and_then(Value::as_u64).filter(|_| ios) {
+        ask["duration"] = json!(ms as f64 / 1000.0);
+    }
+    match crate::methods::dispatch(s, "fold", &ask) {
+        Ok(v) => out["fold"] = v,
+        Err(e) => out["fold_error"] = json!(e),
     }
 }
 

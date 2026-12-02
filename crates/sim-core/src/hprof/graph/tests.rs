@@ -85,7 +85,7 @@ fn dump() -> Dump {
 }
 
 fn run(d: Dump) -> Retained {
-    analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top: 10, path_to: None }).expect("analysis")
+    analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top: 10, ..Default::default() }).expect("analysis")
 }
 
 fn retained_of(r: &Retained, id: u64) -> u64 {
@@ -227,7 +227,7 @@ fn only_the_biggest_dominators_are_listed() {
     node(&mut d, 0x1008, 10, &[0, 0]);
     node(&mut d, 0x1010, 10, &[0, 0]);
     root(&mut d, 0x1000);
-    let r = analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top: 2, path_to: None }).expect("analysis");
+    let r = analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top: 2, ..Default::default() }).expect("analysis");
     assert_eq!(r.dominators.iter().map(|x| x.id).collect::<Vec<_>>(), [0x1000, 0x1008], "ties by id");
 }
 
@@ -248,7 +248,7 @@ fn a_heap_over_the_budget_is_refused_with_the_size() {
     let mut d = dump();
     node(&mut d, 0x1000, 10, &[0, 0]);
     root(&mut d, 0x1000);
-    let e = analyze(Cursor::new(d.finish()), &Options { max_bytes: 100, top: 1, path_to: None }).expect_err("too big");
+    let e = analyze(Cursor::new(d.finish()), &Options { max_bytes: 100, top: 1, ..Default::default() }).expect_err("too big");
     assert!(e.contains("100 allowed") && e.contains("smaller heap"), "{e}");
 }
 
@@ -330,12 +330,15 @@ fn a_long_chain_does_not_overflow_the_stack() {
 
 /// `cargo test -p simee-core --release --lib hprof::graph::tests::scale -- --ignored --nocapture`:
 /// a synthetic heap of `OBJECTS` nodes (a tree of lists with cross links and shared tails, the shape
-/// of an app's heap), timed. A smoke bench: the numbers are for this machine only.
+/// of an app's heap, one in 1000 a destroyed Activity), written to a file and read from it, timed.
+/// On Linux the process's peak RSS is reset after the dump is built and read after the analysis. A
+/// smoke bench: the numbers are for this machine only.
 #[test]
 #[ignore = "a bench: run it by name"]
 fn scale() {
     let objects: u64 = std::env::var("OBJECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(2_000_000);
-    let mut d = dump();
+    let mut d = leak_dump();
+    activity_classes(&mut d, 0, 0);
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let mut next = move |m: u64| {
         state ^= state << 13;
@@ -354,23 +357,47 @@ fn scale() {
         } else {
             0
         };
-        node(&mut d, at(i), 10, &[a, b]);
+        if i % 1000 == 999 {
+            instance(&mut d, at(i), MAIN, &[V::Ref(a), V::Bool(true)]);
+        } else {
+            node(&mut d, at(i), 10, &[a, b]);
+        }
     }
     root(&mut d, at(0));
-    let dump = d.finish();
+    let file = std::env::temp_dir().join(format!("simee-hprof-scale-{}.hprof", std::process::id()));
+    let size = {
+        let dump = d.finish();
+        std::fs::write(&file, &dump).expect("write the dump");
+        dump.len()
+    };
+    let peak_kb = |reset: bool| -> Option<u64> {
+        if reset {
+            std::fs::write("/proc/self/clear_refs", "5").ok()?;
+        }
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        status.lines().find_map(|l| l.strip_prefix("VmHWM:"))?.trim().trim_end_matches(" kB").trim().parse().ok()
+    };
+    let before = peak_kb(true);
     let start = std::time::Instant::now();
-    let r = analyze(Cursor::new(&dump), &Options::default()).expect("analysis");
+    let input = std::io::BufReader::new(std::fs::File::open(&file).expect("open the dump"));
+    let r = analyze(input, &Options::default()).expect("analysis");
     let took = start.elapsed();
+    let after = peak_kb(false);
+    std::fs::remove_file(&file).ok();
     eprintln!(
-        "{} objects, {} references, {:.0} MB dump: {:.2} s, estimated peak {:.0} MB, {} reachable",
+        "{} objects, {} references, {:.0} MB dump: {:.2} s, estimated peak {:.0} MB, peak RSS {} (before {}), {} reachable, {} leaks ({} listed)",
         r.objects,
         r.edges,
-        dump.len() as f64 / 1e6,
+        size as f64 / 1e6,
         took.as_secs_f64(),
         r.peak_bytes as f64 / 1e6,
-        r.reachable
+        after.map_or("unknown".to_owned(), |k| format!("{:.0} MB", k as f64 / 1e3)),
+        before.map_or("unknown".to_owned(), |k| format!("{:.0} MB", k as f64 / 1e3)),
+        r.reachable,
+        r.leak_count,
+        r.leaks.len()
     );
-    assert!(r.reachable > 0);
+    assert!(r.reachable > 0 && r.leak_count > 0);
 }
 
 fn path_of(d: Dump, to: u64) -> LeakPath {
@@ -426,6 +453,12 @@ fn a_very_long_path_lists_its_two_ends_and_counts_the_middle() {
     assert_eq!((p.hops, p.steps.len() as u64, p.elided), (n, PATH_STEPS as u64, n - PATH_STEPS as u64));
     assert_eq!((p.steps[0].id, p.steps[PATH_STEPS / 2 - 1].id), (0x1000, 0x1000 + (PATH_STEPS as u64 / 2 - 1) * 8));
     assert_eq!(p.steps[PATH_STEPS - 1].id, 0x1000 + (n - 1) * 8, "the target ends it");
+    let after_cut = &p.steps[PATH_STEPS / 2];
+    assert_eq!(
+        (after_cut.id, after_cut.reference.as_deref()),
+        (0x1000 + (n - PATH_STEPS as u64 / 2) * 8, Some("next")),
+        "held by an elided step"
+    );
     let p = path_of(
         {
             let mut d = dump();
@@ -446,4 +479,278 @@ fn a_cycle_does_not_loop_the_search() {
     root(&mut d, 0x1000);
     let p = path_of(d, 0x1008);
     assert_eq!(p.steps.iter().map(|s| s.id).collect::<Vec<_>>(), [0x1000, 0x1008]);
+}
+
+// Leaks (#700): the platform's classes, hand-built with the fields `leaks.rs` reads.
+
+const OBJ: u8 = 2;
+const BOOL: u8 = 4;
+
+/// String ids of the names the leak fixtures use.
+const LEAK_NAMES: &[(u64, &str)] = &[
+    (200, "android.app.Activity"),
+    (201, "com.example.MainActivity"),
+    (202, "android.view.View"),
+    (203, "android.content.ContextWrapper"),
+    (204, "com.example.Holder"),
+    (205, "androidx.fragment.app.Fragment"),
+    (206, "androidx.lifecycle.ViewModel"),
+    (207, "androidx.lifecycle.viewmodel.internal.ViewModelImpl"),
+    (208, "com.example.Manager"),
+    (220, "mDestroyed"),
+    (221, "mView"),
+    (222, "mContext"),
+    (223, "mBase"),
+    (224, "sInstance"),
+    (225, "sView"),
+    (226, "mFragmentManager"),
+    (227, "impl"),
+    (228, "isCleared"),
+    (229, "mCleared"),
+];
+
+/// Class ids, each loaded under its name above.
+const ACTIVITY: u64 = 0x300;
+const MAIN: u64 = 0x301;
+const VIEW: u64 = 0x302;
+const WRAPPER: u64 = 0x303;
+const HOLDER: u64 = 0x304;
+const FRAGMENT: u64 = 0x305;
+const VIEW_MODEL: u64 = 0x306;
+const VM_IMPL: u64 = 0x307;
+const MANAGER: u64 = 0x308;
+
+fn leak_dump() -> Dump {
+    let mut d = dump();
+    for (id, s) in LEAK_NAMES {
+        d.string(*id, s);
+    }
+    for (class, name) in [
+        (ACTIVITY, 200),
+        (MAIN, 201),
+        (VIEW, 202),
+        (WRAPPER, 203),
+        (HOLDER, 204),
+        (FRAGMENT, 205),
+        (VIEW_MODEL, 206),
+        (VM_IMPL, 207),
+        (MANAGER, 208),
+    ] {
+        d.load_class(class, name);
+    }
+    d
+}
+
+/// A class with instance `fields` and named object `statics` (name id, value).
+fn class_with(d: &mut Dump, id: u64, super_id: u64, size: u32, fields: &[(u64, u8)], statics: &[(u64, u64)]) {
+    let mut b = d.id(id);
+    b.extend(0u32.to_be_bytes());
+    b.extend(d.id(super_id));
+    for _ in 0..5 {
+        b.extend(d.id(0));
+    }
+    b.extend(size.to_be_bytes());
+    b.extend(0u16.to_be_bytes());
+    b.extend((statics.len() as u16).to_be_bytes());
+    for (name, value) in statics {
+        b.extend(d.id(*name));
+        b.push(OBJ);
+        b.extend(d.id(*value));
+    }
+    b.extend((fields.len() as u16).to_be_bytes());
+    for (name, ty) in fields {
+        b.extend(d.id(*name));
+        b.push(*ty);
+    }
+    d.sub(0x20, b);
+}
+
+/// One field's value in an instance's data.
+enum V {
+    Ref(u64),
+    Bool(bool),
+}
+
+fn instance(d: &mut Dump, id: u64, class: u64, values: &[V]) {
+    let mut data = Vec::new();
+    for v in values {
+        match v {
+            V::Ref(r) => data.extend(d.id(*r)),
+            V::Bool(b) => data.push(u8::from(*b)),
+        }
+    }
+    let mut b = d.id(id);
+    b.extend(0u32.to_be_bytes());
+    b.extend(d.id(class));
+    b.extend((data.len() as u32).to_be_bytes());
+    b.extend(data);
+    d.sub(0x21, b);
+}
+
+/// A root of sub-record `tag` (JNI global 0x01, thread object 0x08).
+fn root_of(d: &mut Dump, tag: u8, id: u64) {
+    let mut b = d.id(id);
+    b.extend(if tag == 0x01 { d.id(0) } else { vec![0; 8] });
+    d.sub(tag, b);
+}
+
+fn leaks_of(d: Dump, top: usize, path_to: Option<u64>) -> Retained {
+    analyze(Cursor::new(d.finish()), &Options { max_bytes: 1 << 30, top, path_to }).expect("analysis")
+}
+
+/// Activity { mDestroyed }, MainActivity extends Activity { mView }, View { mContext },
+/// ContextWrapper { mBase }; Holder (a sticky class) has statics sInstance and sView.
+fn activity_classes(d: &mut Dump, instance: u64, view: u64) {
+    class_with(d, ACTIVITY, 0, 16, &[(220, BOOL)], &[]);
+    class_with(d, MAIN, ACTIVITY, 20, &[(221, OBJ)], &[]);
+    class_with(d, VIEW, 0, 30, &[(222, OBJ)], &[]);
+    class_with(d, WRAPPER, 0, 12, &[(223, OBJ)], &[]);
+    class_with(d, HOLDER, 0, 8, &[], &[(224, instance), (225, view)]);
+    root(d, HOLDER);
+}
+
+#[test]
+fn a_destroyed_activity_held_by_a_static_is_a_leak_with_its_path_and_what_it_holds() {
+    // Holder.sInstance → A (destroyed) → mView → V (its view: held by A).
+    // Holder.sView → W → mContext → C (a ContextWrapper) → mBase → A: W leaks A's context.
+    // B is a live activity on a thread; L is destroyed but nothing reaches it.
+    let mut d = leak_dump();
+    activity_classes(&mut d, 0x1000, 0x1020);
+    instance(&mut d, 0x1000, MAIN, &[V::Ref(0x1008), V::Bool(true)]);
+    instance(&mut d, 0x1008, VIEW, &[V::Ref(0x1000)]);
+    instance(&mut d, 0x1010, MAIN, &[V::Ref(0), V::Bool(false)]);
+    root_of(&mut d, 0x08, 0x1010);
+    instance(&mut d, 0x1018, WRAPPER, &[V::Ref(0x1000)]);
+    instance(&mut d, 0x1020, VIEW, &[V::Ref(0x1018)]);
+    instance(&mut d, 0x1028, MAIN, &[V::Ref(0), V::Bool(true)]);
+    let r = leaks_of(d, 10, None);
+    assert_eq!(r.leak_count, 3, "A, its view V and W; not the live B or the unreachable L: {:?}", r.leaks);
+    let got: Vec<(u64, LeakKind, u64, u64)> = r.leaks.iter().map(|l| (l.id, l.kind, l.retained_bytes, l.holds)).collect();
+    // A keeps itself (20) and V (30); W keeps itself (30) and C (12). A is reached from Holder first.
+    assert_eq!(got, [(0x1000, LeakKind::Activity, 50, 1), (0x1020, LeakKind::View, 42, 0)]);
+    let a = &r.leaks[0];
+    assert_eq!((a.class.as_str(), a.reason.as_str()), ("com.example.MainActivity", "mDestroyed is true"));
+    assert_eq!(a.path.root.as_deref(), Some("sticky class"));
+    let steps: Vec<(&str, Option<&str>)> = a.path.steps.iter().map(|s| (s.class.as_str(), s.reference.as_deref())).collect();
+    assert_eq!(steps, [("class com.example.Holder", None), ("com.example.MainActivity", Some("static sInstance"))]);
+    let w = &r.leaks[1];
+    assert_eq!(w.reason, "mContext is a destroyed activity (0x1000)");
+    assert_eq!(w.path.steps.iter().map(|s| s.reference.as_deref()).collect::<Vec<_>>(), [None, Some("static sView")]);
+}
+
+#[test]
+fn path_steps_name_the_field_and_the_array_slot_that_hold_them() {
+    let mut d = leak_dump();
+    activity_classes(&mut d, 0x1000, 0);
+    instance(&mut d, 0x1000, MAIN, &[V::Ref(0x1008), V::Bool(false)]);
+    instance(&mut d, 0x1008, VIEW, &[V::Ref(0)]);
+    // A thread's array holds n1 in slot 2; n1.other → n2.
+    array(&mut d, 0x2000, &[0, 0, 0x2008]);
+    node(&mut d, 0x2008, 10, &[0, 0x2010]);
+    node(&mut d, 0x2010, 10, &[0, 0]);
+    root_of(&mut d, 0x08, 0x2000);
+    let r = leaks_of(d, 10, Some(0x1008));
+    let p = r.path.expect("asked for");
+    assert_eq!(p.steps.iter().map(|s| s.reference.as_deref()).collect::<Vec<_>>(), [None, Some("static sInstance"), Some("mView")]);
+    assert_eq!(r.leak_count, 0, "a live activity's view is no leak");
+    let r = leaks_of(
+        {
+            let mut d = leak_dump();
+            array(&mut d, 0x2000, &[0, 0, 0x2008]);
+            node(&mut d, 0x2008, 10, &[0, 0x2010]);
+            node(&mut d, 0x2010, 10, &[0, 0]);
+            root_of(&mut d, 0x01, 0x2000);
+            d
+        },
+        10,
+        Some(0x2010),
+    );
+    let p = r.path.expect("asked for");
+    assert_eq!(p.root.as_deref(), Some("JNI global"));
+    assert_eq!(p.steps.iter().map(|s| s.reference.as_deref()).collect::<Vec<_>>(), [None, Some("[2]"), Some("other")]);
+}
+
+#[test]
+fn a_removed_fragment_and_a_cleared_view_model_are_leaks_and_live_ones_are_not() {
+    // Fragment { mFragmentManager }: F1's is null, F2's is M. ViewModel { impl } → ViewModelImpl { isCleared }.
+    let mut d = leak_dump();
+    class_with(&mut d, FRAGMENT, 0, 24, &[(226, OBJ)], &[]);
+    class_with(&mut d, MANAGER, 0, 40, &[], &[]);
+    class_with(&mut d, VIEW_MODEL, 0, 12, &[(227, OBJ)], &[]);
+    class_with(&mut d, VM_IMPL, 0, 16, &[(228, BOOL)], &[]);
+    instance(&mut d, 0x1000, FRAGMENT, &[V::Ref(0)]);
+    instance(&mut d, 0x1008, FRAGMENT, &[V::Ref(0x1010)]);
+    instance(&mut d, 0x1010, MANAGER, &[]);
+    instance(&mut d, 0x1018, VIEW_MODEL, &[V::Ref(0x1020)]);
+    instance(&mut d, 0x1020, VM_IMPL, &[V::Bool(true)]);
+    instance(&mut d, 0x1028, VIEW_MODEL, &[V::Ref(0x1030)]);
+    instance(&mut d, 0x1030, VM_IMPL, &[V::Bool(false)]);
+    array(&mut d, 0x2000, &[0x1000, 0x1008, 0x1018, 0x1028]);
+    root_of(&mut d, 0x01, 0x2000);
+    let r = leaks_of(d, 10, None);
+    let got: Vec<(u64, LeakKind, &str, u64)> = r.leaks.iter().map(|l| (l.id, l.kind, l.reason.as_str(), l.retained_bytes)).collect();
+    assert_eq!(
+        got,
+        [(0x1018, LeakKind::ViewModel, "impl.isCleared is true", 28), (0x1000, LeakKind::Fragment, "mFragmentManager is null", 24)]
+    );
+    assert_eq!(r.leaks[1].path.steps.last().and_then(|s| s.reference.as_deref()), Some("[0]"));
+    // An older ViewModel: its own mCleared.
+    let mut d = leak_dump();
+    class_with(&mut d, VIEW_MODEL, 0, 12, &[(229, BOOL)], &[]);
+    instance(&mut d, 0x1000, VIEW_MODEL, &[V::Bool(true)]);
+    root_of(&mut d, 0x01, 0x1000);
+    let r = leaks_of(d, 10, None);
+    assert_eq!(r.leaks.iter().map(|l| l.reason.as_str()).collect::<Vec<_>>(), ["mCleared is true"]);
+}
+
+#[test]
+fn a_weakly_held_destroyed_activity_is_no_leak_and_top_bounds_the_list() {
+    // Reference { referent }, Weak extends Reference { x }: a WeakReference to a destroyed activity.
+    let mut d = leak_dump();
+    class(&mut d, 11, 0, 16, &[(102, 2)], &[]);
+    class(&mut d, 12, 11, 24, &[(103, 2)], &[]);
+    root(&mut d, 11);
+    root(&mut d, 12);
+    activity_classes(&mut d, 0, 0);
+    node(&mut d, 0x1000, 12, &[0, 0x1008]);
+    instance(&mut d, 0x1008, MAIN, &[V::Ref(0), V::Bool(true)]);
+    root_of(&mut d, 0x01, 0x1000);
+    let r = leaks_of(d, 10, None);
+    assert_eq!((r.leak_count, r.leaks.len()), (0, 0));
+    // Three destroyed activities on a thread's array; top 2 lists two, the count says three.
+    let mut d = leak_dump();
+    activity_classes(&mut d, 0, 0);
+    for id in [0x1000, 0x1008, 0x1010] {
+        instance(&mut d, id, MAIN, &[V::Ref(0), V::Bool(true)]);
+    }
+    array(&mut d, 0x2000, &[0x1000, 0x1008, 0x1010]);
+    root_of(&mut d, 0x08, 0x2000);
+    let r = leaks_of(d, 2, None);
+    assert_eq!((r.leak_count, r.leaks.iter().map(|l| l.id).collect::<Vec<_>>()), (3, vec![0x1000, 0x1008]), "ties by id");
+}
+
+#[test]
+fn a_leak_deep_in_a_long_chain_is_held_by_the_one_nearest_the_root() {
+    // A chain of 1000 from a JNI global: object 400 and object 999 are destroyed activities whose
+    // mView is the next link. 999's path is 1000 long, its middle elided, and runs through 400.
+    let n = 1000u64;
+    let mut d = leak_dump();
+    activity_classes(&mut d, 0, 0);
+    let at = |i: u64| 0x10_000 + i * 8;
+    for i in 0..n {
+        let next = if i + 1 < n { at(i + 1) } else { 0 };
+        if i == 400 || i == n - 1 {
+            instance(&mut d, at(i), MAIN, &[V::Ref(next), V::Bool(true)]);
+        } else {
+            node(&mut d, at(i), 10, &[next, 0]);
+        }
+    }
+    root_of(&mut d, 0x01, at(0));
+    let r = leaks_of(d, 10, Some(at(n - 1)));
+    assert_eq!(r.leak_count, 2);
+    let got: Vec<(u64, u64, u64)> = r.leaks.iter().map(|l| (l.id, l.holds, l.path.hops)).collect();
+    assert_eq!(got, [(at(400), 1, 401)], "400 holds 999");
+    let p = r.path.expect("asked for");
+    assert_eq!((p.hops, p.elided, p.steps.len()), (n, n - PATH_STEPS as u64, PATH_STEPS));
+    assert_eq!(p.steps[PATH_STEPS / 2].reference.as_deref(), Some("next"), "an elided Node holds it");
 }

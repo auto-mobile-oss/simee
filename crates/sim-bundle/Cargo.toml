@@ -28,5 +28,11 @@ unicode-normalization.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+# The macOS cross-lint from a host with no Apple SDK (`--cfg simee_no_apple_sdk`): blake3's Rust
+# code alone, since its build script compiles NEON C with Apple's `-arch` flags. Shipped builds
+# keep the C.
+[target.'cfg(simee_no_apple_sdk)'.dependencies]
+blake3 = { workspace = true, features = ["pure"] }
+
 [lints]
 workspace = true

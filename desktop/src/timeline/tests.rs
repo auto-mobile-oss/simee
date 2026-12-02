@@ -1,0 +1,330 @@
+use rune::{Cx, Env, Runtime};
+use serde_json::{Value, json};
+use sim_core::timeline::lanes::{self, RULER_H};
+use sim_core::timeline::{Anchor, Cursor, Track};
+
+use super::*;
+
+const S: u64 = 1_000_000_000;
+
+/// A window with a timeline and nothing else: the host the hooks reach.
+struct Host {
+    tl: Timeline,
+    cursor: Cursor,
+    hidden: Vec<Track>,
+    opened: Vec<String>,
+}
+
+fn at(h: &mut Host) -> Option<(&mut Timeline, &mut Cursor)> {
+    Some((&mut h.tl, &mut h.cursor))
+}
+
+fn hide(h: &mut Host, track: Track, on: bool) {
+    h.hidden.retain(|t| *t != track);
+    if on {
+        h.hidden.push(track);
+    }
+}
+
+fn open(h: &mut Host, record: &str) {
+    h.opened.push(record.to_owned());
+}
+
+const HOOKS: Hooks<Host> = Hooks { at, hide, open };
+
+fn host_view(h: &Host, _: &mut Cx<Host>) -> El {
+    col().px(16.0).py(16.0).child(view(&h.tl, &h.cursor, &h.hidden, tok::theme(true), true, HOOKS))
+}
+
+fn window() -> Runtime<Host> {
+    let (duration, data) = fixture();
+    let host =
+        Host { tl: Timeline::new("r1", duration, data, 600.0), cursor: Cursor::new(duration), hidden: Vec::new(), opened: Vec::new() };
+    let mut rt = Runtime::new(host, host_view, (1000.0, 600.0), Env::new(true, 2.0));
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<Host>) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn rect(rt: &Runtime<Host>, key: &str) -> [f32; 4] {
+    rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("{key} is on screen")).rect
+}
+
+/// The window point of time `t` in the middle of `track`'s lane (or the ruler with `None`).
+fn point(rt: &Runtime<Host>, t: u64, track: Option<Track>) -> (f32, f32) {
+    let [x, y, ..] = rect(rt, LANES_KEY);
+    let tl = &rt.state.tl;
+    let ly = match track {
+        Some(track) => {
+            let lane = lanes::layout(&rt.state.hidden, GAP).into_iter().find(|l| l.track == track).unwrap();
+            RULER_H + lane.y + lane.h / 2.0
+        }
+        None => RULER_H / 2.0,
+    };
+    (x + tl.view.x_of(t), y + ly)
+}
+
+#[test]
+fn the_lanes_fill_the_width_beside_their_names() {
+    let rt = window();
+    let [_, _, w, h] = rect(&rt, LANES_KEY);
+    assert_eq!(rt.state.tl.view.width(), w, "the view is as wide as the lanes are laid out");
+    assert!(w > 800.0 && w < 1000.0 - LABEL_W, "{w}");
+    assert_eq!(h, RULER_H + lanes::layout(&[], GAP).last().map(|l| l.y + l.h).unwrap());
+    for track in Track::ALL {
+        assert!(rt.find(&label_key(track)).is_some(), "{track:?} has its name");
+    }
+}
+
+#[test]
+fn a_click_on_a_lane_seeks_and_clears_the_anchor() {
+    let mut rt = window();
+    rt.state.cursor.seek_row(Track::Logs, &[S], 0);
+    assert_eq!(rt.state.cursor.anchor, Some(Anchor { track: Track::Logs, line: 0 }));
+    let (x, y) = point(&rt, 30 * S, Some(Track::Logs));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    let t = rt.state.cursor.t_ns;
+    assert!(t.abs_diff(30 * S) < 100_000_000, "{t}");
+    assert_eq!(rt.state.cursor.anchor, None);
+    assert_eq!(rt.state.cursor.range, None, "a click selects nothing");
+}
+
+#[test]
+fn a_drag_on_a_lane_selects_a_range_and_the_ruler_scrubs() {
+    let mut rt = window();
+    let (x0, y) = point(&rt, 10 * S, Some(Track::Network));
+    let (x1, _) = point(&rt, 20 * S, Some(Track::Network));
+    rt.pointer_down(x0, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x0 + 10.0, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x1, y);
+    rt.frame(1.0 / 60.0);
+    let (a, b) = rt.state.cursor.range.expect("selecting while it moves");
+    assert!(a.abs_diff(10 * S) < 100_000_000 && b.abs_diff(20 * S) < 100_000_000, "{a} {b}");
+    rt.pointer_up(x1, y);
+    settle(&mut rt);
+    assert!(rt.state.cursor.range.is_some());
+    assert_eq!(rt.state.cursor.t_ns, 0, "a range doesn't move the cursor");
+    let (r0, ry) = point(&rt, 5 * S, None);
+    let (r1, _) = point(&rt, 40 * S, None);
+    rt.pointer_down(r0, ry);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.cursor.t_ns.abs_diff(5 * S) < 100_000_000);
+    rt.pointer_move(r1, ry);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.cursor.t_ns.abs_diff(40 * S) < 100_000_000, "the ruler scrubs while it moves");
+    rt.pointer_up(r1, ry);
+    settle(&mut rt);
+    assert!(rt.state.cursor.range.is_some(), "scrubbing keeps the range");
+}
+
+#[test]
+fn hovering_an_item_names_it_in_a_tooltip() {
+    let mut rt = window();
+    assert!(rt.find(HOVER_KEY).is_none());
+    let (x, y) = point(&rt, 47 * S, Some(Track::App));
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    let hover = rt.state.tl.hover.clone().expect("hovering");
+    assert!(hover.hit.text.starts_with("crash bundle=com.example.shop"), "{}", hover.hit.text);
+    assert!(rt.find(HOVER_KEY).is_some());
+    let (x, y) = point(&rt, 45 * S, Some(Track::Attachments));
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    assert!(rt.state.tl.hover.as_ref().unwrap().hit.text.contains("checkout.perfetto-trace"));
+}
+
+#[test]
+fn the_wheel_zooms_about_the_pointer_and_fit_shows_it_all() {
+    let mut rt = window();
+    assert!(rt.find(FIT_KEY).is_none(), "the whole recording is shown");
+    let (x, y) = point(&rt, 30 * S, Some(Track::Logs));
+    rt.wheel_xy(x, y, 0.0, lanes::WHEEL_POINTS as f32);
+    settle(&mut rt);
+    let v = rt.state.tl.view;
+    assert_eq!(v.span(), 30 * S);
+    assert!(v.t0() > 0 && v.t_at(x - rect(&rt, LANES_KEY)[0]).abs_diff(30 * S) < 100_000_000, "{v:?}");
+    let (fx, fy) = rt.find(FIT_KEY).expect("zoomed in, Fit shows");
+    rt.pointer_down(fx, fy);
+    rt.pointer_up(fx, fy);
+    settle(&mut rt);
+    assert!(rt.state.tl.view.is_whole());
+}
+
+#[test]
+fn pressing_a_lane_name_hides_it_and_its_chip_shows_it_again() {
+    let mut rt = window();
+    let (x, y) = rt.find(&label_key(Track::Perf)).unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(rt.state.hidden, [Track::Perf]);
+    assert!(rt.find(&label_key(Track::Perf)).is_none());
+    let h = rect(&rt, LANES_KEY)[3];
+    assert_eq!(h, RULER_H + lanes::layout(&[Track::Perf], GAP).last().map(|l| l.y + l.h).unwrap());
+    let (x, y) = rt.find(&hidden_key(Track::Perf)).expect("its chip");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(rt.state.hidden.is_empty());
+    assert!(rt.find(&hidden_key(Track::Perf)).is_none());
+}
+
+#[test]
+fn a_double_click_on_an_attachment_opens_its_perf_record() {
+    let mut rt = window();
+    let (x, y) = point(&rt, 45 * S, Some(Track::Attachments));
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    settle(&mut rt);
+    assert_eq!(rt.state.opened, ["r-checkout"]);
+    let (x, y) = point(&rt, 20 * S, Some(Track::Attachments));
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    settle(&mut rt);
+    assert_eq!(rt.state.opened.len(), 1, "no attachment there");
+}
+
+/// `recording` and `recording_events` as the API answers them, logs in pages of two.
+fn fake(calls: &mut Vec<Value>, method: &str, p: &Value) -> Result<Value, String> {
+    calls.push(json!({"method": method, "p": p}));
+    let rows = |track: &str| -> Vec<Value> {
+        match track {
+            "events" => vec![json!({"t": 5, "track": "input", "type": "tap", "src": "api", "args": {}})],
+            "logs" => {
+                (0..5).map(|i| json!({"t": i * 10, "lvl": if i == 3 { "E" } else { "I" }, "tag": "x", "pid": 1, "msg": "m"})).collect()
+            }
+            "network" => vec![json!({"t": 10, "end": 20, "method": "GET", "url": "u", "status": 404})],
+            "perf" => vec![json!({"t": 0, "m": "cpu.pct", "v": 12.0})],
+            _ => Vec::new(),
+        }
+    };
+    match method {
+        "recording" => {
+            use sim_core::recording::manifest::{Attachment, Clock, Device, EventsTrack, LogTrack, NetworkTrack, Origin, PerfTrack, Span};
+            let device = Device { id: "d".into(), ..Default::default() };
+            let mut m = Manifest::new("r1".into(), device, Origin::default(), Clock::start("CLOCK_MONOTONIC", 0, 0));
+            m.span = Span { t0_ns: 0, t1_ns: 100 };
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count: 1 });
+            m.tracks.logs = vec![LogTrack { source: "logcat".into(), file: "logs/logcat.jsonl".into(), ..Default::default() }];
+            m.tracks.network = Some(NetworkTrack { file: "network/flows.jsonl".into(), ..Default::default() });
+            m.tracks.perf = Some(PerfTrack { file: "perf/samples.jsonl".into(), metrics: vec!["cpu.pct".into()] });
+            m.attachments = vec![Attachment {
+                name: "a.trace".into(),
+                path: "attachments/a.trace".into(),
+                kind: "perfetto".into(),
+                t0_ns: 10,
+                t1_ns: 50,
+                record_id: Some("r9".into()),
+                extra: Default::default(),
+            }];
+            serde_json::to_value(m).map_err(|e| e.to_string())
+        }
+        "recording_events" => {
+            let all = rows(p["track"].as_str().unwrap());
+            if p["track"] == "logs" {
+                let from: usize = p["cursor"].as_str().map_or(0, |c| c.parse().unwrap());
+                let next = (from + 2 < all.len()).then(|| (from + 2).to_string());
+                Ok(json!({"rows": all[from..(from + 2).min(all.len())], "next_cursor": next}))
+            } else {
+                Ok(json!({"rows": all, "next_cursor": null}))
+            }
+        }
+        m => Err(format!("unexpected {m}")),
+    }
+}
+
+#[test]
+fn read_pages_every_track_into_the_lanes() {
+    let mut calls = Vec::new();
+    let (manifest, data) = read(&mut |m: &str, p: &Value| fake(&mut calls, m, p), "r1").unwrap();
+    assert_eq!(manifest.span.t1_ns, 100);
+    assert_eq!((data.input.len(), data.logs.len(), data.log_errors, data.flows.len()), (1, 5, vec![30], 1));
+    assert_eq!(data.perf["cpu.pct"], [(0, 12.0)]);
+    assert_eq!(data.attachments[0].record_id.as_deref(), Some("r9"));
+    let logs: Vec<_> = calls.iter().filter(|c| c["p"]["track"] == "logs").map(|c| c["p"].clone()).collect();
+    assert_eq!(logs.len(), 3, "three pages of two");
+    assert!(logs.iter().all(|p| p["source"] == "logcat" && p["limit"] == 1000));
+    assert_eq!(logs[2]["cursor"], "4");
+}
+
+#[test]
+fn a_read_whose_cursor_doesnt_move_ends() {
+    let mut n = 0;
+    let mut call = |m: &str, p: &Value| -> Result<Value, String> {
+        n += 1;
+        assert!(n < 50, "stuck");
+        match m {
+            "recording" => fake(&mut Vec::new(), m, p),
+            _ => Ok(json!({"rows": [], "next_cursor": "same"})),
+        }
+    };
+    assert!(read(&mut call, "r1").is_ok());
+}
+
+#[test]
+fn a_timeline_opened_on_a_thread_takes_its_data_at_the_next_poll() {
+    fn api(_: &mut Session, m: &str, p: &Value) -> Result<Value, String> {
+        fake(&mut Vec::new(), m, p)
+    }
+    fn broken(_: &mut Session, _: &str, _: &Value) -> Result<Value, String> {
+        Err("no such recording\nmore".into())
+    }
+    let mut tl = Timeline::open("r1", 1, api, None);
+    assert!(tl.status.is_some());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !tl.poll() {
+        assert!(std::time::Instant::now() < deadline, "read");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!((tl.status.clone(), tl.data.logs.len(), tl.view.duration_ns()), (None, 5, 100));
+    let mut bad = Timeline::open("r1", 1, broken, None);
+    while !bad.poll() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(bad.status.as_deref(), Some("Can't read the recording's tracks: no such recording"));
+}
+
+/// The main window: the `timeline` scene's lanes move the playing recording's session cursor.
+#[test]
+fn in_the_window_the_lanes_move_the_playback_sessions_cursor() {
+    use crate::registry::testing::{info, settle, window};
+    let mut rt = window(super::scene);
+    let [x, y, ..] = info(&rt, LANES_KEY).expect("the timeline is under the transport").rect;
+    let p = rt.state.player.shown().unwrap();
+    assert_eq!(p.cursor.t_ns, 47 * S);
+    let (tl, cursor_range) = (p.timeline.as_ref().unwrap(), p.cursor.range);
+    let lane = lanes::layout(&[], GAP).into_iter().find(|l| l.track == Track::Logs).unwrap();
+    let (cx, cy) = (x + tl.view.x_of(10 * S), y + RULER_H + lane.y + lane.h / 2.0);
+    assert!(cursor_range.is_some());
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    settle(&mut rt);
+    let t = rt.state.player.shown().unwrap().cursor.t_ns;
+    assert!(t.abs_diff(10 * S) < 200_000_000, "{t}");
+    assert_eq!(
+        info(&rt, "playback-time").and_then(|e| e.text).as_deref().map(|s| s.starts_with("0:10")),
+        Some(true),
+        "the transport reads the same cursor"
+    );
+    // Hiding a lane keeps it in the settings.
+    let (hx, hy) = rt.find(&label_key(Track::Video)).unwrap();
+    rt.pointer_down(hx, hy);
+    rt.pointer_up(hx, hy);
+    settle(&mut rt);
+    assert_eq!(rt.state.prefs.current.tool_layout.hidden_lanes(), [Track::Video]);
+    assert!(rt.find(&hidden_key(Track::Video)).is_some());
+}

@@ -38,13 +38,18 @@ wgpu = { version = "30.0.2", default-features = false, features = ["std", "wgsl"
 rune = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c47ad71128a3109956df9" }
 
 # HTTPS inspection (#182) behind the Network section's Inspect HTTPS: sim-api's `inspect`, which
-# builds aws-lc's C. On for every desktop target, Linux included (#714).
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# builds aws-lc's C. On for every desktop target, Linux included (#714), but the macOS cross-lint
+# from a host with no Apple SDK (`--cfg simee_no_apple_sdk`, docs/development.md "Linting macOS
+# code from Linux"), which has no C compiler for it.
+[target.'cfg(any(target_os = "linux", all(target_os = "macos", not(simee_no_apple_sdk))))'.dependencies]
 sim-api = { package = "simee-api", path = "../crates/sim-api", features = ["inspect"] }
 
 # Reads the environment scenes' snapshots back (`tests/environment_snaps.rs`); Rune builds it already.
 [dev-dependencies]
 png = { version = "0.17", default-features = false }
+# The environment's per-frame tests count the allocations a frame makes (none, #1440): a global
+# allocator counting this thread's, installed in the test binaries only.
+allocation-counter = { version = "0.8", default-features = false }
 
 [features]
 # Live Rust editing through Rune's devserver (`scripts/rune-dev` in the Rune repo).

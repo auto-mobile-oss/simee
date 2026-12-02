@@ -713,7 +713,7 @@ pub(super) fn fingerprint(b: &Body) -> u64 {
 /// The grid a fingerprint puts positions on: 1/64 mm, far under anything drawn.
 const MM: f32 = 64.0;
 /// The grid for normals, UVs and a body's fields.
-const FINE: f32 = 1024.0;
+pub(super) const FINE: f32 = 1024.0;
 
 /// `x` as a whole number of `1/scale` steps. `scale` is a power of two, so the multiply is exact
 /// and only the rounding decides. A pin hashes these rather than raw bits: `sin` and `cos` can
@@ -726,7 +726,7 @@ fn on_grid(x: f32, scale: f32) -> i64 {
 
 /// `text` (a `Debug`) with each float in it (a number with a `.` or an exponent) replaced by its
 /// [`on_grid`] step; names, integers and everything else as they were.
-fn floats_on_grid(text: &str, scale: f32) -> String {
+pub(super) fn floats_on_grid(text: &str, scale: f32) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(c) = rest.chars().next() {

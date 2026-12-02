@@ -371,9 +371,15 @@ impl Android {
 
     /// Every AVD, labeled with its form factor; running ones (simee or stock) are `Booted`.
     pub fn devices(&self) -> Vec<DeviceInfo> {
+        self.listed_devices().into_iter().map(|d| d.info).collect()
+    }
+
+    /// [`Android::devices`] with each one's AVD: every AVD resolved and described once, for a
+    /// listing that reads more of each than its `DeviceInfo` (its state directory).
+    pub fn listed_devices(&self) -> Vec<Device> {
         let avds = self.listed();
         let running = self.running_among(&avds);
-        avds.iter().map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running).info).collect()
+        avds.iter().map(|(name, dir)| self.describe_in(name, dir.as_deref(), &running)).collect()
     }
 
     /// AVD `name` as a booted device, from its config alone (no emulator lookup: the caller saw
@@ -498,18 +504,24 @@ impl Android {
     /// image's own kind: a phone for mobile images, a watch for Wear OS, ...). Rejects a form
     /// factor the image can't boot, such as a tablet from a Wear OS image.
     pub fn create(&self, name: &str, system_image: &str, form_factor: Option<FormFactor>) -> Result<DeviceInfo, String> {
-        self.create_device(name, system_image, form_factor, None)
+        self.create_device(name, system_image, form_factor, None, None)
     }
 
     /// [`Android::create`] following a hardware definition, as avdmanager's `-d` does: a
     /// foldable's (`pixel_fold`, `surface_duo`; [`sim_core::fold::devices`]) screen and hinge.
+    /// `created_by` tags the AVD with who made it (`config.ini`'s
+    /// [`sim_core::storage::CREATED_BY_KEY`], what `reclaim {created_by}` selects; #1495).
     pub fn create_device(
         &self,
         name: &str,
         system_image: &str,
         form_factor: Option<FormFactor>,
         device: Option<&str>,
+        created_by: Option<&str>,
     ) -> Result<DeviceInfo, String> {
+        if let Some(tag) = created_by.filter(|t| !sim_core::storage::valid_tag(t)) {
+            return Err(format!("`created_by` '{tag}' isn't a tag (lowercase letters, digits, - and _, at most 32)"));
+        }
         let hardware = match device {
             None => None,
             Some(d) => Some(sim_core::fold::device(d).ok_or_else(|| {
@@ -544,7 +556,11 @@ impl Android {
                 }
             }
         }
-        self.env.create_avd(&NewAvd::for_profile(name, &sysdir, &profile)).map_err(|e| e.to_string())?;
+        let mut new = NewAvd::for_profile(name, &sysdir, &profile);
+        if let Some(tag) = created_by {
+            new.extra.push((sim_core::storage::CREATED_BY_KEY.to_owned(), tag.to_owned()));
+        }
+        self.env.create_avd(&new).map_err(|e| e.to_string())?;
         Ok(self.describe(name, &[]).info)
     }
 
@@ -572,11 +588,11 @@ impl Android {
 
     /// Exports `device`, which must be shut down, to a bundle at `to` (`emu_avd::Env::export_avd`):
     /// a `.tar` file, else a new directory.
-    pub fn export_avd(&self, device: &Device, to: &Path) -> Result<emu_avd::bundle::Exported, String> {
+    pub fn export_avd(&self, device: &Device, to: &Path, opts: &emu_avd::bundle::Options) -> Result<emu_avd::bundle::Exported, String> {
         if device.running.is_some() {
             return Err(format!("{} must be shut down to export it", device.info.name));
         }
-        self.env.export_avd(&device.info.udid, to, &emu_avd::bundle::Options::default()).map_err(|e| e.to_string())
+        self.env.export_avd(&device.info.udid, to, opts).map_err(|e| e.to_string())
     }
 
     /// Imports the bundle at `from` as a new AVD `name` (`emu_avd::Env::import_avd`; with
@@ -2982,16 +2998,16 @@ mod tests {
     fn foldables_follow_their_hardware_definition() {
         let f = fixture("foldables");
         let image = "system-images;android-36;google_apis;arm64-v8a";
-        let duo = f.android.create_device("duo", image, None, Some("duo")).expect("duo");
+        let duo = f.android.create_device("duo", image, None, Some("duo"), None).expect("duo");
         assert_eq!(duo.form_factor, Some(FormFactor::Foldable), "a foldable without being told");
         let avd = f.android.env.load("duo").expect("load");
         assert_eq!((avd.lcd(), avd.get("hw.device.name")), ((2784, 1800, 401), Some("surface_duo")));
         assert_eq!(avd.profile().fold.map(|f| (f.folded_width, f.folded_height)), Some((1350, 1800)));
-        f.android.create_device("pf", image, Some(FormFactor::Foldable), Some("pixel_fold")).expect("pixel fold");
+        f.android.create_device("pf", image, Some(FormFactor::Foldable), Some("pixel_fold"), None).expect("pixel fold");
         assert_eq!(f.android.env.load("pf").expect("load").get("hw.displayRegion.0.1.height"), Some("2092"));
-        let err = f.android.create_device("x", image, Some(FormFactor::Tablet), Some("duo")).expect_err("not a tablet");
+        let err = f.android.create_device("x", image, Some(FormFactor::Tablet), Some("duo"), None).expect_err("not a tablet");
         assert_eq!(err, "Dual-screen (Surface Duo-style) is a foldable, not tablet");
-        let err = f.android.create_device("x", image, None, Some("pixel_9")).expect_err("unknown");
+        let err = f.android.create_device("x", image, None, Some("pixel_9"), None).expect_err("unknown");
         assert_eq!(err, "unknown device `pixel_9` (foldables: pixel_fold, surface_duo)");
     }
 

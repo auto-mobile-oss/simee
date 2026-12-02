@@ -49,7 +49,9 @@ camera and each device's turn, and the window follows them. The camera, the body
 the stage layout are `sim_core::scene` (`camera`, `frame`), so `scene_describe` reports the same
 projection with no window open, and `scene_render` (`simee scene render <device> out.png`) draws a
 software preview of the scene with no window and no GPU. That preview has no environment effects
-and is not the window's GPU pixels. See [api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render).
+and is not the window's GPU pixels. A press on the drawn screen is cast through
+`sim_core::scene::pick`, as `scene_locate` and `scene_tap` cast a point of the render. See
+[api.md](api.md#the-3d-views-scene-scene_get-scene_set-scene_describe-scene_render-scene_tap).
 
 ### What a body looks like
 
@@ -252,7 +254,12 @@ the screen 12° up; the app's own presets are unchanged.
   (`carplay-3d-low`). Whether the adapter is a CPU is read before the first frame builds its mesh,
   so that frame is meshed and shaded like every later one (#1551). Every sculpt of a role is one
   part, so the cabin is 30 draws at High (28 at Low), fewer than the first pass's 67. Bounds are walked once per mesh and transform and remembered (`Item::bounds`), so a view
-  build does not pass over the High mesh again. Frame times on an M1 are not measured yet;
+  build does not pass over the High mesh again. The stage's margin (`gpu::bleed`) is measured on the
+  mesh at the detail the body is drawn at, so a head unit drawn Low on a CPU adapter doesn't build
+  its High mesh just to be measured (#1441). One case still does: a process that starts in 3D
+  (`SIMEE_VIEW=3d`, the `carplay-3d` scenes) lays out its first frame before the compositor's first
+  render notes the adapter, and Rune exposes no adapter before that, so that one view build measures
+  the High mesh (#1587). Frame times on an M1 are not measured yet;
   `docs/benchmarks.md` lists them under "Not yet measured".
 - **The flat view has the bezel too** (#1441): a head unit's 2D screen is set in the same even
   glass border (`Body::head_unit_bezel`, a share of the display), scenes `auto` and `carplay`.
@@ -331,7 +338,9 @@ selected goes to the device it was meant for. The device's own fold changes swee
 hinge from where it is: an Android foldable's angle is asked for once a second while the 3D view
 shows it in the focused window, and every half second after an angle went out until two answers
 agree, never otherwise (the asks don't hold back typing); an iPhone Duo's screen in use says
-which side of its swap boundary (about 85°) the hinge rests on. The magnifier, ruler, color
+which side of its swap boundary (about 85°) the hinge rests on. An API client's `scene_set
+{device, hinge}` folds the device the same way, so the window follows it as it follows a drag
+(#156). The magnifier, ruler, color
 pick and pop-out read the Duo's inner screen upright too. Scenes `duo`, `duo-half`, `duo-17` and
 `foldable-half` show it headless. The toolbar, the keyboard and the panel work as usual, and clicking the 3D view
 keeps the keyboard on the device. Turning the 3D view off frees its render targets and the
@@ -725,7 +734,11 @@ are shown, while an environment is on in the 3D view, shows the frame time (aver
 the quality, the CPU time to encode the scene and, where metered, the scene pass's GPU time. The frame time is the gap between the scene's
 draws, so it reads only while something animates (the hand's sway does); a still scene draws
 nothing. The sway redraws the scene from a timer without rebuilding the window's UI, and the
-HUD's words change once a second. The saved settings' file is `sim-api`'s `EnvironmentStore`:
+HUD's words change once a second. Between those samples a frame allocates nothing: metering it
+(the governor, the frame-time rings, the p95, sorted on the stack) and the window's poll, apart
+from the wake list Rune's own `Tx` allocates. Two tests count every allocation on their thread
+(`allocation-counter`, a test-only global allocator), so a change that adds one fails (#1440).
+The saved settings' file is `sim-api`'s `EnvironmentStore`:
 `sim-core` does no file I/O. Measurements: [benchmarks.md](benchmarks.md#desktop-environment-effects).
 
 **The frame log** (#1384). `SIMEE_FRAME_LOG=<file>` makes the window (live or headless) append a
@@ -796,7 +809,7 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Processes | ⌘⌥5 | CPU and memory, with terminate | | |
 | Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | empty: the API's Android backend is #179 |
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
-| Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA, the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
+| Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA (**CA in Settings** opens the Settings window's Network page, where the CA itself is), the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
 | Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
 | Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front independently | back and front independently |
 
@@ -968,6 +981,24 @@ Its rows and columns follow AutoMobile's desktop network table:
   with the CLI keeps them; a rules file the proxy follows is named in the section, and saving replaces
   it with simee's own. A flow a rule decided shows "N mock" in its Status cell and "Mocked by"
   in its Overview. The scene `network-mocks` shows the form.
+- **Paused requests** (#709): while Inspect HTTPS is on, the pane reads `network_paused` every two
+  seconds, and what the device's breakpoints (set with `network_breakpoints` from the CLI, the API
+  or MCP) hold shows in a section above the table: each hold's id, whether it is a request or a
+  response, the request (and a response's status), the seconds left before it goes on by itself,
+  and Edit, Continue and Drop. Continue lets it go as it was (`network_release {id}`). Drop
+  answers in its place, since the proxy can't close a held connection: a held request gets a `502`
+  the server never hears of, and a held response is replaced by one. Edit opens a form: a held
+  request is sent to the server with the path and headers it says (`rewrite_request`), or
+  answered here with a status, headers and body (`respond`); a held response takes a status,
+  headers and body (`rewrite_response`). A request's body can't be edited, and the form says so; a
+  held response's body isn't listed while held, so Body starts empty and replaces the server's only
+  when something is typed. Headers are `Name: value` lines sent as the change from what was held
+  (`set_headers`, `remove_headers`), so an untouched `[redacted]` credential goes on as sent; the
+  framing headers the proxy sets (length, transfer encoding, Host, connection) aren't shown.
+  Releasing asks nothing first: the hold runs out while a question waits. A form whose hold ran
+  out, or was let go by another client, closes and says so; a refused release keeps the form as
+  typed with the reason. The scene `network-paused` shows a held request and a held response, the
+  form open on the response.
 - **Inspect HTTPS** (#182) is a chip at the top of the Network pane, beside the shaping presets (its help says
   whether it is on and how many hosts are pinned; while on, or when left over, a line under the
   presets says so). It calls `network_inspect`: the device
@@ -999,6 +1030,7 @@ field simee can't fill: "—", with a tooltip saying why. What fills each row:
 | Headers, bodies | a decrypted request's, bodies cut at 1 MiB each; — for a pinned or passed-through tunnel | the same (needs a google_apis image) |
 | Run (replay) | a decrypted or plain HTTP request, sent again from the host through the device's proxy (`network_replay`); dimmed for a tunnel or a socket | the same |
 | Mock rules | the editor over `network_mock` and `network_mocks`; Mock in a decrypted request's detail (live check on a device: follow-up) | the same |
+| Paused requests | what breakpoints hold (`network_paused`), with Continue, Drop and an editor over `network_release` (live check on a device: follow-up) | the same |
 
 A pinned host's tunnel shows its refusal in Error and "pinned" in the detail's Inspection line.
 Listening sockets aren't rows. The headless scenes `network` and `network-light` (proxied and
@@ -1303,6 +1335,14 @@ change, the stage follows the curve of the pane that was asked for; a toggle pre
 mid-slide turns the pane back from where it is. Under Reduce Motion a pane lands at once, with no
 slide and no fade; dragging a pane's edge follows the pointer.
 
+A sheet (New device, a tool's or a device action's confirmation, the palette, the admission
+sheet, the Settings window's drawn pages, a pop-out's confirmation) covers the whole window, the
+inspector included, and its scrim dims everything beneath it by the scrim's alpha (0.45; 0.35 for
+the palette). In a dark snapshot the dimmed panes' white text still reads as light grey, so judge
+a sheet against the `demo` scene's pixels, not by eye (#1541). `view::sheet_pixels` checks every
+sheet on Rune's CPU painter. `tests/sheet_snaps.rs` checks the `new-device`, `tool-confirm`,
+`palette` and `confirm-delete` scenes through `--snap` on the GPU.
+
 A pane changes only on one of those (#559, #560, #561). A rescan, a selection, a boot finishing,
 an admission check or popping a device out or back in leaves both panes and the panel's mode as
 they are; with no device on screen the panel stays and says so. A pop-out window has no panes of
@@ -1354,7 +1394,8 @@ open tab's devices, in the list's sort.
   fit, the tabs before it make room. A pick in More opens that tab in the strip.
 - **The host's panes** follow #1348's placement: Tooling is a page from the list's bottom group
   (beside Resources and API), shown in the stage's place, and the inspector holds the device's
-  panes only.
+  panes only. The Tooling page opens with Disk use: what devices, images and
+  runtimes take and the one-click cleanups, each previewed and confirmed ([storage.md](storage.md)).
 
 The grouping, order, filter and overflow are `sim_core::device_groups` with unit tests; the
 headless scenes `tabs-5`, `tabs-30`, `tabs-100`, `tabs-overflow`, `tabs-more`, `tabs-booted`,
@@ -1389,6 +1430,7 @@ reopens on the page last left (`settings_page`). ⌘W closes it, and it closes w
 | General | The screenshot folder (an absolute path; empty is the Desktop) and the device list's sort | `screenshot_dir`, `device_sort` |
 | Layout | The window's layout, rail (the default) or tabs, applied at once; resetting the panes' widths and the Tools pane's sections (pinned tools stay), and showing every hidden device and group | `layout`, `sidebar`, `inspector`, `tool_layout`, `hidden_devices`, `hidden_groups` |
 | Android | The console ports the window's boots pick from, checked as `emu` checks `SIMEE_EMU_PORTS`; it takes effect at the next start | `emu_ports` |
+| Network | Read only, the host's half of HTTPS inspection (#1372): simee's inspection CA (name, SHA-256, expiry, its file) and each device given it, inspecting through its proxy's port or left over by a simee that exited, and whether it holds an older CA; Refresh reads it again. A device's Inspect HTTPS and trust store stay in its Network and Certificates panes | `inspect_ca`, read when the page opens |
 | Tooling | The tooling approval policy per class (ask, auto, never), the maintenance window, a lock file from what is installed, and pins | `tooling_policy` and `tooling_pin`, the same state the CLI and MCP use |
 | API & MCP | Where the window serves the API (or why it doesn't), how MCP clients reach the host, and the settings file in use | Read only: `SIMEE_SOCKET` and `simee mcp`'s flags set them |
 
@@ -1396,8 +1438,9 @@ reopens on the page last left (`settings_page`). ⌘W closes it, and it closes w
 set, and keep the choice for when they are unset. An edit made in the window goes to the main
 window's settings, which write it as they write any change. A field saves on Return or when it
 loses focus; one that doesn't parse says why under it and saves nothing. The headless scenes
-`settings`, `settings-light`, `settings-layout`, `settings-android`, `settings-tooling`,
-`settings-tooling-light` and `settings-api` draw its pages over the main window, because headless
+`settings`, `settings-light`, `settings-layout`, `settings-android`, `settings-network`,
+`settings-network-light`, `settings-tooling`, `settings-tooling-light`, `settings-api` and
+`settings-confirm` draw its pages over the main window, because headless
 runs open no native windows (#1362); the pages' elements are the same either way.
 
 ## Resource mode
@@ -1490,6 +1533,37 @@ and `-light`.
 Not yet: shift-click to record with audio (`record_start` has no audio option), and the question
 on quit whether to save a ring that holds data.
 
+
+## Recording timeline (#1066)
+
+A recording playing on the stage (the player, #1054) has its timeline under the transport: one
+lane per track, in the design's order (docs/design/record-playback.md section 7): the video (a
+band where the player's filmstrip goes), input (taps as dots, swipes as bars), device events, app events (a crash in
+purple, a failed call in red), network flows (bars colored by status as the Network pane colors
+them, overlapping flows in three rows), logs (density on a log scale, an error or fatal line as a
+red tick), perf sparklines (`frames.fps`, `frames.long`, `cpu.pct`, `mem.footprint`, each scaled to
+the values on screen), attachments (bars) and markers.
+
+- **The pointer's item** is named in a tooltip: an event's type and arguments, a flow's method, URL
+  and status, the lines and errors under the pointer, a sample's value, an attachment's span.
+- **Click** a lane to move the cursor there; **drag** across lanes to select a range; press or drag
+  on the **ruler** to scrub. Both clear the cursor's anchor (`Cursor::seek`).
+- **The wheel** zooms about the pointer (down to 1 ms across the lanes) and pans sideways; **Fit**
+  shows the whole recording again.
+- **Double-click** an attachment with a perf record to open it with `perf_record_open`.
+- **Press a lane's name** to hide it; the hidden lanes are chips under the lanes that bring them
+  back. They are kept in the settings (`tool_layout.timeline_hidden`).
+
+The tracks are read once, on a thread of their own, through `recording` and `recording_events`
+pages (redacted, as the API pages them). Drawing then costs the width, not the row count
+(`sim_core::timeline::lanes`): a lane is at most a few primitives per pixel column for the span on
+screen, logs are counted with two binary searches per column edge, and the lanes are one memoized
+canvas that a hover or a cursor move doesn't rebuild. The cursor is the playback session's own: the
+timeline, the scrubber and the transport all move the same one. Scenes: `timeline`,
+`timeline-light`.
+
+Not yet: filmstrip thumbnails (the player supplies them), and the Logs, Network and Events panes
+following the cursor (#1056).
 
 ## Admission before a boot
 

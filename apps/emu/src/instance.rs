@@ -414,6 +414,7 @@ impl Instance {
             pipe_gles: pipe_gles(&self.avd),
             image_features: image_renderer_features(&self.avd),
             metal_present: opts.metal_present,
+            vsync_hz: self.avd.vsync_hz(),
         })
     }
 

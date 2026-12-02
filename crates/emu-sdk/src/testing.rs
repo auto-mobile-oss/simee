@@ -50,3 +50,24 @@ pub fn stored_zip_modes(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
     out.extend(0u16.to_le_bytes());
     out
 }
+
+/// Whether every host tool a test shells out to is present (an absolute path, or a name looked up
+/// on `PATH` by the host's rules: `.exe` and `PATHEXT` on Windows). A missing tool in CI panics,
+/// since CI images have them and a broken image must not read as a pass; elsewhere it prints a
+/// `SKIP` line to stderr and returns false. Here so every crate whose tests provision skips alike:
+/// the installer unpacks with the host's `unzip` (#1583).
+pub fn have_tools(test: &str, tools: &[&str]) -> bool {
+    let found = |tool: &str| {
+        let path = std::path::Path::new(tool);
+        if path.is_absolute() {
+            return path.is_file();
+        }
+        sim_core::exe::find(tool).is_some()
+    };
+    let Some(missing) = tools.iter().find(|tool| !found(tool)) else { return true };
+    let name = std::path::Path::new(missing).file_name().and_then(|n| n.to_str()).unwrap_or(missing);
+    let shown = if std::path::Path::new(missing).is_absolute() { missing.to_string() } else { name.to_string() };
+    assert!(std::env::var_os("CI").is_none(), "{test}: {shown} missing on a CI host (install {name} in the CI image)");
+    eprintln!("SKIP {test}: {shown} missing (apt-get install {name})");
+    false
+}

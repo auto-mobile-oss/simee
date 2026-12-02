@@ -239,7 +239,12 @@ impl Toolbar {
                 why: None,
             });
         }
-        let view3d = device.is_some();
+        // A recording on the stage (#1054): the live device's controls stay where they were,
+        // dimmed with the reason, and the 3D view waits for the live screen.
+        if s.player.showing() {
+            tools.iter_mut().for_each(|t| t.why = Some(crate::player::LIVE_OFF.into()));
+        }
+        let view3d = device.is_some() && !s.player.showing();
         // What's left of the toolbar's row for buttons: the title's minimum, the Boot button or the
         // job, and the 3D toggle first.
         let room = room.map(|w| w - TITLE_MIN - lead_width(s) - if view3d { TOOL_W } else { 0.0 });
@@ -693,11 +698,15 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
         controls = controls.child(button("boot-button", &icons::PLAY, "Boot", Action::Boot(udid.clone()), true, t));
     }
     controls = controls.children(tools.buttons(s, t));
-    let body = match popped {
-        Some(udid) => crate::popout::placeholder(udid, t),
-        None if s.showing_screen() => screen(s),
-        None => placeholder(s, t, clock),
+    // An opened recording plays where the device's screen was (#1054).
+    let playback = s.player.shown();
+    let body = match (popped, playback) {
+        (Some(udid), _) => crate::popout::placeholder(udid, t),
+        (None, Some(p)) => crate::player::canvas(p, &s.prefs.current.tool_layout.hidden_lanes(), s.dark, t),
+        (None, None) if s.showing_screen() => screen(s),
+        (None, None) => placeholder(s, t, clock),
     };
+    let live = playback.is_none();
     // Split into panes (#1457), the stage as it was is the focused pane's.
     let body = crate::split_view::stage_body(s, body, t);
     // The canvas is the device's alone (#662): no data view ever shares it. `stage-area` is the
@@ -713,11 +722,11 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
             .child(body)
             .children(crate::split_view::stage_highlight(s, t))
             // The framerate HUD (#667), over the stage's corner in screen space (in 3D too): inert.
-            .children((!s.media).then(|| crate::hud::main_overlay(s)).flatten())
+            .children((!s.media && live).then(|| crate::hud::main_overlay(s)).flatten())
             // The record button and the ring dot (#1053), over the bottom center.
-            .children(crate::record::main_overlay(s, stage_w))
+            .children(live.then(|| crate::record::main_overlay(s, stage_w)).flatten())
             // A foldable's hinge controls in 3D (#154), over the bottom-left corner.
-            .children((!s.media).then(|| crate::scene::hinge_controls(s)).flatten())
+            .children((!s.media && live).then(|| crate::scene::hinge_controls(s)).flatten())
             // The environment's frame-time HUD (#1378), over the bottom-left corner.
             .children((!s.media && s.view3d.on).then(|| crate::scene::environment::hud(s, stage_w)).flatten())
             // The 3D view's case color and environment pickers (#1471), over the bottom-right corner.
@@ -1132,10 +1141,129 @@ pub fn empty_toolbar_scene(s: &mut State) {
     s.selected = None;
 }
 
+/// Test support (#1541): what a full-window sheet looks like in pixels, painted from the frame's
+/// instances by Rune's CPU painter. The instance order alone (`panes`'
+/// `a_modal_scrim_dims_the_toggles`) doesn't say what reaches the screen; this does.
+#[cfg(test)]
+pub(crate) mod sheet_pixels {
+    use rune::Runtime;
+    use rune::render::cpu_boot::{Scene, Target, paint};
+    use rune::render::{KIND_LAYER, KIND_LAYER_END};
+
+    /// Paints `rt`'s instances in `range` over the window's clear color into a `size` target. The
+    /// rest are blanked, not dropped: a layer's records (its opening and closing) stay paired.
+    fn painted<S>(rt: &Runtime<S>, range: std::ops::Range<usize>, size: (u32, u32)) -> Vec<u8> {
+        let mut instances = rt.instances.clone();
+        for (k, i) in instances.iter_mut().enumerate() {
+            if !range.contains(&k) && i.params[1] != KIND_LAYER && i.params[1] != KIND_LAYER_END {
+                (i.rect, i.fill, i.border) = ([0.0; 4], [0.0; 4], [0.0; 4]);
+            }
+        }
+        let mut px = vec![0u8; size.0 as usize * size.1 as usize * 4];
+        let scene = Scene::new(&instances, &rt.text.atlas, &rt.images, size, rt.clear_color());
+        paint(&scene, &mut Target::new(&mut px, size.0, size.1), 1).unwrap_or_else(|why| panic!("the CPU painter can't: {why:?}"));
+        px
+    }
+
+    fn rect<S>(rt: &Runtime<S>, key: &str) -> [f32; 4] {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect).unwrap_or_else(|| panic!("{key} is on screen"))
+    }
+
+    /// Checks the sheet `card` on its scrim in `rt` (a `window` points wide and tall, `scale`
+    /// device pixels a point): every pixel of each of `panes` outside the card and its shadow is
+    /// what was beneath the scrim, dimmed; every pixel inside the card is the sheet's own, whatever
+    /// was beneath. Returns how many of the card's pixels lie over each pane.
+    pub(crate) fn check<S>(rt: &Runtime<S>, what: &str, card: &str, panes: &[&str], window: (f32, f32), scale: f32) -> Vec<usize> {
+        let size = ((window.0 * scale) as u32, (window.1 * scale) as u32);
+        let full = |r: [f32; 4]| r[0] <= 0.5 && r[1] <= 0.5 && r[2] >= size.0 as f32 - 1.0 && r[3] >= size.1 as f32 - 1.0;
+        let scrim = rt
+            .instances
+            .iter()
+            .rposition(|i| full(i.rect) && i.fill[3] > 0.0 && i.fill[3] < 1.0)
+            .unwrap_or_else(|| panic!("{what}: a translucent scrim over the whole window"));
+        // A black scrim: what is beneath shows through by what the scrim doesn't cover.
+        let through = 1.0 - rt.instances[scrim].fill[3];
+        let n = rt.instances.len();
+        let (shown, beneath, sheet) = (painted(rt, 0..n, size), painted(rt, 0..scrim, size), painted(rt, scrim..n, size));
+        let to_px = |r: [f32; 4]| r.map(|v| v * scale);
+        let [cx, cy, cw, ch] = to_px(rect(rt, card));
+        let areas: Vec<[f32; 4]> = panes.iter().map(|p| to_px(rect(rt, p))).collect();
+        // The card's border and rounded corners blend with what is beneath; its shadow
+        // (24-point blur, 8 down) darkens the pane next to it.
+        let (inset, shadow) = (12.0 * scale, 40.0 * scale);
+        let inside = |x: f32, y: f32| x >= cx + inset && x < cx + cw - inset && y >= cy + inset && y < cy + ch - inset;
+        let near = |x: f32, y: f32| x >= cx - shadow && x < cx + cw + shadow && y >= cy - shadow && y < cy + ch + shadow;
+        let (mut dimmed, mut covered, mut over) = (vec![0; panes.len()], 0, vec![0; panes.len()]);
+        let step = 3;
+        for y in (0..size.1).step_by(step) {
+            for x in (0..size.0).step_by(step) {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let i = (y as usize * size.0 as usize + x as usize) * 4;
+                let pane = areas.iter().position(|&[px, py, pw, ph]| fx >= px && fx < px + pw && fy >= py && fy < py + ph);
+                if inside(fx, fy) {
+                    // The card is opaque: nothing drawn before its scrim (the pane included) shows.
+                    let (got, own) = (&shown[i..i + 3], &sheet[i..i + 3]);
+                    assert!(
+                        got.iter().zip(own).all(|(a, b)| a.abs_diff(*b) <= 1),
+                        "{what}: at ({x}, {y}) the window shows {got:?} where its sheet {card} draws {own:?}"
+                    );
+                    covered += 1;
+                    if let Some(p) = pane {
+                        over[p] += 1;
+                    }
+                } else if let Some(p) = pane.filter(|_| !near(fx, fy)) {
+                    let (got, under) = (&shown[i..i + 3], &beneath[i..i + 3]);
+                    let want = under.iter().map(|&c| (f32::from(c) * through).round() as u8);
+                    assert!(
+                        got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 2),
+                        "{what}: at ({x}, {y}) {} shows {got:?} under the scrim, not {under:?} dimmed",
+                        panes[p]
+                    );
+                    dimmed[p] += 1;
+                }
+            }
+        }
+        assert!(covered > 0, "{what}: {card} has an inside");
+        for (pane, n) in panes.iter().zip(&dimmed) {
+            assert!(*n > 0, "{what}: some of {pane} is outside {card}");
+        }
+        over
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rune::{Env, Key, KeyEvent, Runtime};
+
+    /// #1541: every full-window sheet covers the inspector where they overlap and dims it, and
+    /// the device list, elsewhere: the sheet is drawn after the panes, and its scrim over them.
+    #[test]
+    fn sheets_cover_and_dim_the_panes() {
+        type Scene = fn(&mut State);
+        let window = (1240.0, 870.0);
+        // (scene, the sheet's card, whether the app's poll runs, whether the card reaches over the inspector)
+        let scenes: [(&str, Scene, &str, bool, bool); 7] = [
+            ("new-device", crate::new_device::scene, "new-device-sheet", true, true),
+            ("tool-confirm", crate::palette::confirm_scene, "tool-confirm-sheet", true, false),
+            ("palette", crate::palette::scene, "palette", true, true),
+            ("confirm-delete", crate::device_menu::confirm_scene, "confirm-sheet", true, false),
+            ("settings-light", crate::settings_window::light_scene, "settings-frame", true, true),
+            ("settings-confirm", crate::settings_window::confirm_scene, "settings-frame", true, true),
+            ("admission", crate::admission::scene, "admission-sheet", false, true),
+        ];
+        for (what, scene, card, polled, reaches) in scenes {
+            let mut s = crate::init();
+            scene(&mut s);
+            let mut rt = Runtime::new(s, crate::admission::view, window, Env::new(true, 1.0));
+            if polled {
+                rt.poll = Some(crate::poll);
+            }
+            settle(&mut rt);
+            let over = sheet_pixels::check(&rt, what, card, &["pane-host", "sidebar"], window, 1.0);
+            assert!(over[0] > 0 || !reaches, "{what}: {card} reaches over the inspector, which it is drawn over");
+        }
+    }
 
     fn runtime(scene: fn(&mut State), size: (f32, f32)) -> Runtime<State> {
         let mut s = crate::init();

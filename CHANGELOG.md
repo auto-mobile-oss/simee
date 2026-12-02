@@ -8,6 +8,17 @@ and versions follow [Semantic Versioning](https://semver.org/). Add entries unde
 
 ### Added
 
+- `network` links (#427): `link {devices, kind: "network", ports?}` joins 2 to 16 devices of
+  either platform. Android members' named ports are forwarded to the host (`net-forward`), and
+  simulators, already on the host's network, need nothing.
+- `export` records the device's links in the bundle's manifest as hints (kind, role, each peer's
+  platform, name, form factor and system image or runtime), and `import` returns them as
+  `relink_hints` without linking anything; `simee import` prints how to link again (#427).
+- Linked devices are admitted as one unit (#427): `boot {companions}` with `admission` refuse or
+  wait judges the whole group once and starts all of it or none, and `boot_many` keeps linked
+  devices it lists together, phone first, and paces them as one unit.
+- `devices` and `info` list each device's `links` (id, kind, its role, state and peers), and
+  `devices_usage` rows carry their device's link ids, so a farm can sum a linked group (#427).
 - Memory tools keep reports and graphs as artifacts: `save: true` on `mem_leaks`, `mem_vmmap`, `mem_meminfo` and iOS `mem_heap`, with `mem_artifacts`, `mem_artifact` and `mem_artifact_delete` to list, fetch and delete them (#686). All memory artifacts share one budget, `SIMEE_MEM_ARTIFACTS_GB` (4 GiB by default), and the oldest go first: hprof and memgraph dumps kept before this release count toward it, so the first save after upgrading can delete old dumps.
 - Intel macOS builds (#240): the workspace compiles for `x86_64-apple-darwin`, CI lints it and
   links `simee` and `emu` on a hosted Intel runner (`lint-intel`), and releases carry an

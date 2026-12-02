@@ -370,16 +370,30 @@ struct Parser<R> {
     info: Info,
     /// The video track's number, once Tracks has been read.
     video_number: Option<u64>,
+    /// Each video block's presentation time and keyframe flag, when asked for ([`video_frames`]).
+    blocks: Option<Vec<(u64, bool)>>,
 }
 
 /// Reads a file's structure: see the module comment.
 pub fn parse<R: Read + Seek>(mut r: R) -> Result<Info> {
     let len = r.seek(SeekFrom::End(0))?;
     r.seek(SeekFrom::Start(0))?;
-    let mut p = Parser { r, len, info: Info { timecode_scale_ns: DEFAULT_TIMECODE_SCALE, ..Info::default() }, video_number: None };
+    let mut p =
+        Parser { r, len, info: Info { timecode_scale_ns: DEFAULT_TIMECODE_SCALE, ..Info::default() }, video_number: None, blocks: None };
     p.run()?;
     p.info.cues.sort_by_key(|c| c.time_ns);
     Ok(p.info)
+}
+
+/// Every video frame's presentation time and whether it is a keyframe, in file order (the
+/// player's frame index, #1054): the same walk as [`parse`], keeping each block.
+pub fn video_frames<R: Read + Seek>(mut r: R) -> Result<Vec<(u64, bool)>> {
+    let len = r.seek(SeekFrom::End(0))?;
+    r.seek(SeekFrom::Start(0))?;
+    let info = Info { timecode_scale_ns: DEFAULT_TIMECODE_SCALE, ..Info::default() };
+    let mut p = Parser { r, len, info, video_number: None, blocks: Some(Vec::new()) };
+    p.run()?;
+    Ok(p.blocks.unwrap_or_default())
 }
 
 impl<R: Read + Seek> Parser<R> {
@@ -679,6 +693,9 @@ impl<R: Read + Seek> Parser<R> {
         info.last_pts_ns = Some(info.last_pts_ns.map_or(pts, |l| l.max(pts)));
         info.frames += 1;
         info.keyframes += u64::from(keyframe);
+        if let Some(blocks) = &mut self.blocks {
+            blocks.push((pts, keyframe));
+        }
         Ok(())
     }
 
@@ -698,7 +715,7 @@ fn is_top_level(id: u32) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use io::Cursor;
@@ -793,8 +810,9 @@ mod tests {
             .collect()
     }
 
-    /// A whole file: header, Segment(Info, Tracks, Clusters, Cues).
-    fn file() -> Vec<u8> {
+    /// A whole file: header, Segment(Info, Tracks, Clusters, Cues). Also the player's WebM
+    /// fixture (`playback`'s tests).
+    pub(crate) fn file() -> Vec<u8> {
         let cl = clusters();
         let mut seg = cat(&[info_el(2000.0), tracks()]);
         let mut offsets = Vec::new();
@@ -842,6 +860,15 @@ mod tests {
         assert_eq!(info.last_pts_ns, Some(1_750_000_000));
         assert_eq!(info.clusters.len(), 2);
         assert_eq!(info.cues.len(), 2);
+    }
+
+    #[test]
+    fn video_frames_lists_each_video_blocks_time_and_kind() {
+        let frames = video_frames(Cursor::new(file())).unwrap();
+        let ms = |t: u64| t * 1_000_000;
+        let want: Vec<(u64, bool)> = (0..8).map(|n| (ms(n * 250), n % 4 == 0)).collect();
+        // The audio blocks are not frames.
+        assert_eq!(frames, want);
     }
 
     #[test]

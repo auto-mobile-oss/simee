@@ -94,6 +94,44 @@ pub struct Sample {
     pub v: f64,
 }
 
+/// The longest [`Event::summary`], in characters, before it is cut with `…`.
+pub const SUMMARY_MAX: usize = 80;
+
+impl Event {
+    /// One line saying what happened: the type and the arguments as `key=value` (strings
+    /// unquoted), a marker's label alone, and `failed` for a call that failed. At most
+    /// [`SUMMARY_MAX`] characters.
+    pub fn summary(&self) -> String {
+        let mut out = self.kind.clone();
+        let label = (self.track == "marker").then(|| self.args.get("label").and_then(Value::as_str)).flatten();
+        let scalar = |v: &Value| match v {
+            Value::String(s) => s.clone(),
+            v => v.to_string(),
+        };
+        match (&self.args, label) {
+            (_, Some(l)) => out = l.to_owned(),
+            (Value::Object(m), None) => {
+                for (k, v) in m {
+                    out.push_str(&format!(" {k}={}", scalar(v)));
+                }
+            }
+            (Value::Null, None) => {}
+            (v, None) => out.push_str(&format!(" {}", scalar(v))),
+        }
+        if self.ok == Some(false) {
+            out.push_str(" · failed");
+        }
+        match out.char_indices().nth(SUMMARY_MAX - 1) {
+            Some((cut, _)) if out.chars().count() > SUMMARY_MAX => {
+                out.truncate(cut);
+                out.push('…');
+                out
+            }
+            _ => out,
+        }
+    }
+}
+
 macro_rules! timed {
     ($($ty:ty),*) => {$(impl Line for $ty { fn t_ns(&self) -> i64 { self.t } })*};
 }
@@ -137,6 +175,26 @@ mod tests {
         };
         assert_eq!(serde_json::from_slice::<Flow>(&encode(&f).unwrap()).unwrap(), f);
         assert_eq!(f.t_ns(), 1);
+    }
+
+    fn event(track: &str, kind: &str, args: Value, ok: Option<bool>) -> Event {
+        Event { t: 0, d_ns: None, track: track.into(), kind: kind.into(), src: "api".into(), args, ok }
+    }
+
+    #[test]
+    fn a_summary_says_the_type_and_its_arguments_in_one_line() {
+        let tap = event("input", "tap", serde_json::json!({"x": 10, "y": 20.5}), Some(true));
+        assert_eq!(tap.summary(), "tap x=10 y=20.5");
+        let launch = event("app", "launch", serde_json::json!({"bundle": "com.example"}), Some(false));
+        assert_eq!(launch.summary(), "launch bundle=com.example · failed");
+        let mark = event("marker", "marker", serde_json::json!({"label": "checkout"}), None);
+        assert_eq!(mark.summary(), "checkout");
+        assert_eq!(event("device", "shake", Value::Null, None).summary(), "shake");
+        assert_eq!(event("input", "key", serde_json::json!("enter"), None).summary(), "key enter");
+        let long = event("input", "type", serde_json::json!({"text": "é".repeat(200)}), None);
+        let s = long.summary();
+        assert_eq!(s.chars().count(), SUMMARY_MAX);
+        assert!(s.ends_with('…') && s.starts_with("type text=é"));
     }
 
     #[test]

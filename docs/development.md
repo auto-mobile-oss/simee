@@ -16,11 +16,59 @@
   on the aws-lc-rs provider, whose aws-lc-sys builds C (cmake or NASM on some targets). The Linux
   cross-clippy from macOS has no cross C compiler, so `scripts/check.sh` and `cargo xtask check` run
   it, the macOS one from Linux and the Windows one from any host, with `--no-default-features` and say so; CI's Linux and
-  Windows jobs build the default features.
+  Windows jobs build the default features. The macOS one from Linux also sets `simee_no_apple_sdk`
+  ([Linting macOS code from Linux](#linting-macos-code-from-linux)).
 - On Linux the shared core, the API, the CLI and the desktop window build and test (CI runs them
   there); there are no devices to run, since both runtimes need macOS.
 - On Windows (`x86_64-pc-windows-msvc`) the workspace builds, lints and runs its device-free tests;
   see [Windows](#windows).
+
+## Linting macOS code from Linux
+
+A Linux host has no Apple SDK, so it can't build the macOS target's C or Swift, but clippy only
+type-checks: it needs the target's std (`rustup target add aarch64-apple-darwin`) and build
+scripts that don't call Apple's tools. Two dependencies do (#1523): blake3 compiles its NEON C with
+`-arch arm64`, and str0m-apple-crypto runs `xcrun` to build its CryptoKit shim. The custom cfg
+`simee_no_apple_sdk` swaps both out for the lint: `sim-bundle` turns on blake3's `pure` feature
+(its Rust code alone) and `sim-rtc` leaves out `str0m/apple-crypto` (the build with no DTLS
+backend, where `Publisher::connect` answers `Unsupported`). Shipped builds never set it, so they
+keep the C and CryptoKit, and CI's macOS jobs lint those builds. The workspace:
+
+```bash
+cargo clippy --target aarch64-apple-darwin --no-default-features \
+  --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' \
+  --all-targets -- -D warnings
+```
+
+Cargo matches `[target.'cfg(...)']` tables against rustc's `--cfg` flags as well as the target's
+own, so the cfg picks the dependencies. A `RUSTFLAGS` in the environment takes precedence over
+`target.<triple>.rustflags`, so unset it (or add the `--cfg` to it). With `--target`, the flags
+reach only the target's crates, not build scripts. `--no-default-features` also leaves out
+aws-lc's C (HTTPS inspection and the MCP server's TLS).
+The desktop takes the same cfg (its `inspect` is off under it, for the same reason), and its
+macOS-only code needs clang (`apt install clang`) to assemble psm's `.s` file (Rune's stacker),
+which needs no SDK either:
+
+```bash
+cd desktop && cargo clippy --target aarch64-apple-darwin \
+  --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' \
+  --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets -- -D warnings
+```
+
+`scripts/check.sh` and `cargo xtask check` run both from Linux (the desktop's when it changed)
+and print a `skipped:` line saying what to install when the target or clang is missing.
+
+These lint the code but don't run it. The desktop builds the menu bar's items as data on every host
+(`panes::MenuEntry`, the pop-out's menu), and the watch bodies' pins hash their fields on the
+shared fingerprint's grid, so those tests run on Linux too (#1557). What still runs only on a Mac,
+in CI's `emu-desktop` job and on macOS hosts:
+
+| Test | Why it needs macOS |
+| --- | --- |
+| `panes::tests::a_press_on_a_toggle_never_drags_the_window`, `new_device`'s `the_window_drags_under_the_sheet`, `admission`'s `the_window_still_drags_and_zooms_under_the_sheet`, and the drag half of `panes::assert_top_area_moves_window` | Only macOS draws the window's top area itself (`panes::drag_band`, a transparent titlebar). Linux and Windows keep the native frame's caption, so there is no drag to test there. |
+| Installing the menus (`panes::sync_menu`, the pop-out's `set_menu`) | Rune has a menu bar only on macOS. The items' contents and actions are tested everywhere. |
+| `camera_tool`'s movie decoding | Movies decode with AVFoundation; elsewhere the same test checks that a movie is refused. |
+| The live iOS device, IOSurface and capture (`ios.rs`, `surface.rs`) | CoreSimulator and IOSurface exist only on macOS. `device.rs`'s stub stands in, and its press-and-settle logic is compiled for tests everywhere. |
 
 ## Windows
 
@@ -54,7 +102,7 @@ equal to the script's.
 | `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-vmm` | the device models build and test; the NAT (`net::Nat::new`) and the adb bridge (`pipe::adb`) answer `Unsupported`, and no machine runs | [#247](https://github.com/kaeawc/simee/issues/247), [#248](https://github.com/kaeawc/simee/issues/248) |
 | `emu-avd` | builds and tests; the SDK and AVD homes follow Android Studio's Windows defaults (`%USERPROFILE%`, then `HOME`, for the home; `%LOCALAPPDATA%\Android\Sdk` for the SDK; `ANDROID_AVD_HOME`, `ANDROID_EMULATOR_HOME` and `ANDROID_USER_HOME` as on any host), and the SDK's `adb` is `platform-tools\adb.exe`; `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/kaeawc/simee/issues/245) |
-| `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`), so the display stream and the camera feeds don't connect, and the tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace (`CREATE_NEW_PROCESS_GROUP` also turns off Ctrl+C for that child, unlike unix: only the parent stops it); the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A process group for a tool's deadline is still a no-op there (no Job Object) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
+| `sim-api`, `simee`, `sim-android` | build; the API (`simee serve`, the CLI's forwarding, `simee call`) runs over a named pipe, `\\.\pipe\simee-<sid>`, open to its owner only, whose server a client checks before it sends anything (`sim-api`'s `transport.rs`, `sim-winpipe`; [docs/api.md](api.md#transport)); `simee mcp` over stdio runs methods in its own process; `serve` and `mcp --http` have no orderly shutdown on Ctrl-C. `sim_core::net`'s `UnixStream` and `UnixListener` there can't be built (`ErrorKind::Unsupported`), so the display stream and the camera feeds don't connect, and the tests that use a fake emulator (a Unix socket, `/bin/sh` scripts) are compiled out. Programs on the `PATH` (QEMU, `bundletool`, `adb`) are found by `sim_core::exe`: `;`-separated, with `.exe` and `PATHEXT`. A child `sim-android` started is stopped through its console's `kill` once it has advertised its port, else Ctrl+Break to its own console process group (`CREATE_NEW_PROCESS_GROUP`, `sim-winpipe`'s `ctrl_break`), then `TerminateProcess` after the grace (`CREATE_NEW_PROCESS_GROUP` also turns off Ctrl+C for that child, unlike unix: only the parent stops it); the DHU is stopped with `taskkill` (`/F` after the grace), as `sim_core::exe::terminate_command` spells it; the stock emulator is stopped through its console too (with the user's console token). A tool that a deadline or a shutdown stops with everything it started (the recording's ffmpeg transcode and WebM export) runs in a Job Object there, `sim-winpipe`'s `Job`: created suspended, put in the job, then resumed, and killed whole by `TerminateJobObject` or when its handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so it also dies with a worker that exits without stopping it; unix uses a process group (`sim-api`'s `procgroup`). Files made with a unix mode (`0o600`, `0o700`) get no ACL of their own: they rely on the per-user directory they are made in | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu` | builds; lists, creates and provisions AVDs like on any host that can't boot; the stop request is the console's control events (`apps/emu/src/host_windows.rs`, in place of `on_signal.rs`'s `sigwait`; `tests/signals` sends real signals and is unix only) | [#245](https://github.com/kaeawc/simee/issues/245), [#247](https://github.com/kaeawc/simee/issues/247) |
 | `emu-container` | empty: the container backend needs a Linux host (the crate is `cfg(unix)`) | |
 | `sim-winpipe` | the Win32 calls behind the pipe transport (token and pipe identity, the client open's security level, a pipe's access list); Windows only, empty elsewhere | |
@@ -168,6 +216,12 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e` | simee commands on a real device; identity matches `simctl` |
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
 | `scripts/automobile-harness.sh <udid>` | auto-mobile acquires, observes and drives a simee-booted device (private daemon; touches no other daemon) |
+
+Unit tests never read or write the developer's state, and run on a host with no `HOME` (some CI
+shells and process runners start without one, #1580): a sim-api test that drives methods keeping
+state (tooling plans, perf records, recordings, finishes, environments) calls
+`crate::isolate_for_tests()` first, which gives the test process a private state directory and,
+in it, a private performance store; the desktop's tests do the same through `state_dir.rs` (#1565).
 
 Android checks (Apple silicon): `cargo run -p simee-emu -- -avd <name> -show-kernel -verbose`, then
 `adb -s emulator-5554 shell getprop sys.boot_completed`;

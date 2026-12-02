@@ -53,6 +53,8 @@ struct Cli {
 enum SceneAction {
     Describe,
     Render,
+    Locate,
+    Tap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -227,6 +229,10 @@ enum Cmd {
         /// The link's kind with --companion (watch-phone, headset-phone, ...), inferred when left out.
         #[arg(long, requires = "companion")]
         kind: Option<String>,
+        /// Tag the device as made by this (`test`, `lane`), so `simee reclaim --created-by` can tell
+        /// it from your own devices. Scripts set `SIMEE_CREATED_BY` once instead.
+        #[arg(long, env = "SIMEE_CREATED_BY")]
+        created_by: Option<String>,
     },
     /// Delete a device and its data, unlinking it from every device it is linked to first.
     Delete { device: String },
@@ -516,7 +522,9 @@ enum Cmd {
     },
     /// A device's 3D scene as the desktop's 3D view frames it, from the scene `scene_set` keeps:
     /// `describe` prints the body, finish, camera and projection as JSON; `render <path>` writes a
-    /// software render of it as PNG (the device's screen on it while it runs).
+    /// software render of it as PNG (the device's screen on it while it runs); `locate --x X --y Y`
+    /// prints the device pixel a point of that picture lands on, and `tap --x X --y Y` taps there.
+    #[command(allow_negative_numbers = true)]
     Scene {
         action: SceneAction,
         device: String,
@@ -537,6 +545,12 @@ enum Cmd {
         /// `render`: draw the screen as dark glass, without the device's screenshot.
         #[arg(long)]
         no_frame: bool,
+        /// `locate`, `tap`: the point of the picture, pixels from its left.
+        #[arg(long)]
+        x: Option<f64>,
+        /// `locate`, `tap`: the point of the picture, pixels from its top.
+        #[arg(long)]
+        y: Option<f64>,
     },
     /// Set the simulated location.
     #[command(allow_negative_numbers = true)]
@@ -898,6 +912,13 @@ enum CertsCmd {
         path: std::path::PathBuf,
         #[arg(long)]
         scope: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// This host's simee inspection CA (never made here: `network_inspect` makes it) and each device
+    /// inspection gave a simee CA: platform, device, on or stale, its proxy's port, and whether it holds an
+    /// older CA. Names no device.
+    Ca {
         #[arg(long)]
         json: bool,
     },
@@ -1431,7 +1452,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind } => {
+        Cmd::Create { name, device_type, runtime, platform, system_image, form_factor, device, profile, companion, kind, created_by } => {
             let mut params = json!({"name": name, "device_type": device_type, "runtime": runtime, "platform": platform,
                 "system_image": system_image, "form_factor": form_factor});
             if let Some(device) = device {
@@ -1443,6 +1464,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if let Some(companion) = companion {
                 params["companion"] = json!(companion);
                 params["kind"] = json!(kind);
+            }
+            if let Some(tag) = created_by.filter(|t| !t.is_empty()) {
+                params["created_by"] = json!(tag);
             }
             let d = call("create", params)?;
             writeln!(out, "{}", text(&d["udid"]))?;
@@ -1669,6 +1693,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             for d in items(&r["dropped"]) {
                 writeln!(err, "simee: left out {}", text(d))?;
             }
+            for line in relink_lines(&r["relink_hints"], &name) {
+                writeln!(err, "simee: {line}")?;
+            }
         }
         Cmd::Shutdown { device } => drop(call("shutdown", json!({"device": device}))?),
         Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
@@ -1778,7 +1805,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "  {} ({}) {}", text(&sw["id"]), text(&sw["label"]), text(&sw["frame"]))?;
             }
         }
-        Cmd::Scene { action, device, path, width, height, hinge, transparent, no_frame } => {
+        Cmd::Scene { action, device, path, width, height, hinge, transparent, no_frame, x, y } => {
             let mut params = json!({"device": device});
             for (key, value) in [("width", json!(width)), ("height", json!(height)), ("hinge", json!(hinge))] {
                 if !value.is_null() {
@@ -1797,6 +1824,16 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                         writeln!(err, "simee: drew the screen as dark glass: {why}")?;
                     }
                     writeln!(out, "{}", text(&r["path"]))?;
+                }
+                SceneAction::Locate | SceneAction::Tap => {
+                    let (Some(x), Some(y)) = (x, y) else { anyhow::bail!("`simee scene locate` and `tap` need --x and --y") };
+                    (params["x"], params["y"]) = (json!(x), json!(y));
+                    let method = if action == SceneAction::Tap { "scene_tap" } else { "scene_locate" };
+                    let r = call(method, params)?;
+                    match r["on_screen"].as_bool() {
+                        Some(true) => writeln!(out, "{} {}", r["x"], r["y"])?,
+                        _ => writeln!(out, "not on the screen")?,
+                    }
                 }
             }
         }
@@ -2008,6 +2045,42 @@ fn certs(command: CertsCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, 
             }
             let verb = if r["already"] == true { "already trusted" } else { "installed" };
             writeln!(out, "{verb}: {} ({}, sha256 {})", text(&r["label"]), text(&r["store"]), text(&r["sha256"]))?;
+            if let Some(note) = r["note"].as_str() {
+                writeln!(err, "simee: {note}")?;
+            }
+        }
+        CertsCmd::Ca { json } => {
+            let r = call("inspect_ca", json!({}))?;
+            if json {
+                return print_json(out, &r);
+            }
+            let ca = &r["ca"];
+            if ca.is_object() {
+                let sha = text(&ca["sha256"]);
+                writeln!(
+                    out,
+                    "simee inspection CA: {}, expires {}, sha256 {}",
+                    text(&ca["label"]),
+                    text(&ca["expires"]),
+                    &sha[..sha.len().min(16)]
+                )?;
+                writeln!(out, "file: {}", text(&ca["certificate"]))?;
+            } else {
+                writeln!(out, "simee inspection CA: none")?;
+            }
+            let devices = items(&r["devices"]);
+            let width = devices.iter().map(|d| text(&d["device"]).len()).max().unwrap_or(0);
+            for d in devices {
+                let state = if d["inspecting"] == true { "on" } else { "stale" };
+                let mut line = format!("{:<7} {:<width$} {state:<5}", text(&d["platform"]), text(&d["device"]));
+                if let Some(port) = d["proxy_port"].as_u64() {
+                    line.push_str(&format!(" proxy 127.0.0.1:{port}"));
+                }
+                if d["current"] != true {
+                    line.push_str(" (an older CA)");
+                }
+                writeln!(out, "{}", line.trim_end())?;
+            }
             if let Some(note) = r["note"].as_str() {
                 writeln!(err, "simee: {note}")?;
             }
@@ -2373,6 +2446,36 @@ fn items(v: &Value) -> &[Value] {
 }
 
 /// A JSON string's contents; other values print as JSON.
+/// What an import's `relink_hints` say: each link the exported device was in, and the call that
+/// links the new device `name` again (#427). Nothing was linked.
+fn relink_lines(hints: &Value, name: &str) -> Vec<String> {
+    items(hints)
+        .iter()
+        .map(|h| {
+            let peers: Vec<String> = items(&h["peers"])
+                .iter()
+                .map(|p| {
+                    // `android phone, system-images;...`: what it is, then what it runs.
+                    let mut what = text(&p["platform"]);
+                    if p["form_factor"].is_string() {
+                        what = format!("{what} {}", text(&p["form_factor"]));
+                    }
+                    if p["runtime"].is_string() {
+                        what = format!("{what}, {}", text(&p["runtime"]));
+                    }
+                    format!("{} ({what})", text(&p["name"]))
+                })
+                .collect();
+            let kind = text(&h["kind"]);
+            format!(
+                "was linked ({kind}, as its {}) to {}; not linked here: `simee link {name} <device> --kind {kind}` links it again",
+                text(&h["role"]),
+                peers.join(" and ")
+            )
+        })
+        .collect()
+}
+
 fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
@@ -2537,6 +2640,26 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_import_says_what_the_device_was_linked_to_and_how_to_link_it_again() {
+        let hints = json!([{"kind": "headset-phone", "role": "headset", "mechanism": "net-forward",
+            "peers": [{"platform": "android", "name": "Pixel 9", "role": "phone", "form_factor": "phone",
+                       "runtime": "system-images;android-36;google_apis;arm64-v8a"}]}]);
+        assert_eq!(
+            relink_lines(&hints, "visor2"),
+            ["was linked (headset-phone, as its headset) to Pixel 9 (android phone, system-images;android-36;google_apis;arm64-v8a); \
+              not linked here: `simee link visor2 <device> --kind headset-phone` links it again"]
+        );
+        let bare = json!([{"kind": "network", "role": "peer", "peers": [{"platform": "ios", "name": "U", "role": "peer"}, {"platform": "android", "name": "a", "role": "peer"}]}]);
+        assert_eq!(
+            relink_lines(&bare, "n"),
+            [
+                "was linked (network, as its peer) to U (ios) and a (android); not linked here: `simee link n <device> --kind network` links it again"
+            ]
+        );
+        assert!(relink_lines(&Value::Null, "n").is_empty(), "no hints, nothing said");
+    }
 
     /// #1276: a worker thread writing to stderr while the command runs must not wait on the main
     /// thread. Written through `Stderr` directly: `eprintln!` is captured by the test harness.
@@ -2708,6 +2831,17 @@ mod tests {
     }
 
     #[test]
+    fn scene_points_parse() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let tap = parse(&["scene", "tap", "Pixel", "--x", "612.5", "--y", "-3", "--width", "640"]);
+        assert!(
+            matches!(tap, Ok(Cmd::Scene { action: SceneAction::Tap, x: Some(612.5), y: Some(-3.0), width: Some(640), .. })),
+            "a point of the picture, a negative one too (the API says it is outside)"
+        );
+        assert!(matches!(parse(&["scene", "locate", "Pixel"]), Ok(Cmd::Scene { action: SceneAction::Locate, x: None, .. })));
+    }
+
+    #[test]
     fn the_other_link_commands_parse() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         assert!(matches!(parse(&["unlink", "--device", "Wear"]), Ok(Cmd::Unlink(ref a)) if a.device.is_some()));
@@ -2779,6 +2913,7 @@ mod tests {
             "certs",
             "cert_install",
             "cert_remove",
+            "inspect_ca",
             "link",
             "unlink",
             "links",
@@ -2951,6 +3086,23 @@ mod tests {
         let e = e.expect("unknown");
         assert!(e.contains("nearest: `iPhone-17-Pro`") && e.contains("simee finish --bodies"), "{e}");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// `create --created-by` tags the device for `reclaim --created-by` (#1495); a bad tag
+    /// creates nothing.
+    #[test]
+    fn create_tags_the_device_it_makes() {
+        let root = android_root("created-by");
+        let mut local = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let image = "system-images;android-36;google_apis;arm64-v8a";
+        let made = outputs(&mut local, &["create", "scratch", "--platform", "android", "--system-image", image, "--created-by", "lane"]);
+        assert_eq!((made.0.as_str(), made.2), ("scratch\n", None));
+        let config = std::fs::read_to_string(root.join("avd/scratch.avd/config.ini")).expect("config");
+        assert!(config.lines().any(|l| l == "simee.created_by=lane"), "{config}");
+        let bad = outputs(&mut local, &["create", "bad", "--platform", "android", "--system-image", image, "--created-by", "Lane"]);
+        assert!(bad.2.as_deref().is_some_and(|e| e.contains("isn't a tag")), "{bad:?}");
+        assert!(!root.join("avd/bad.avd").exists());
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[cfg(unix)]
@@ -3501,6 +3653,43 @@ mod tests {
              system 2036-01-01 dddddddddddddddd dddddddddddddddddd\n\
              simee inspection CA: not trusted\n"
         );
+    }
+
+    /// `certs ca` calls `inspect_ca` with no device: the CA, then a line per device given one.
+    #[test]
+    fn certs_ca_prints_the_host_ca_and_its_devices() {
+        let report = json!({
+            "ca": {"label": "simee inspection CA 1a2b", "sha256": "f17c965e96132e569f89", "expires": "2027-12-31", "certificate": "/s/inspect/ca.pem"},
+            "devices": [
+                {"platform": "android", "device": "pixel", "inspecting": true, "proxy_port": 50123, "current": true},
+                {"platform": "ios", "device": "ABCD", "inspecting": false, "proxy_port": null, "current": false},
+            ],
+        });
+        let mut called = Vec::new();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        certs(
+            CertsCmd::Ca { json: false },
+            &mut |m, p| {
+                called.push((m.to_owned(), p));
+                Ok(report.clone())
+            },
+            &mut out,
+            &mut err,
+        )
+        .expect("ca");
+        assert_eq!(called, [("inspect_ca".to_owned(), json!({}))]);
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "simee inspection CA: simee inspection CA 1a2b, expires 2027-12-31, sha256 f17c965e96132e56\n\
+             file: /s/inspect/ca.pem\n\
+             android pixel on    proxy 127.0.0.1:50123\n\
+             ios     ABCD  stale (an older CA)\n"
+        );
+        let none = json!({"ca": null, "devices": [], "note": "no simee inspection CA on this host yet"});
+        let mut out = Vec::new();
+        certs(CertsCmd::Ca { json: false }, &mut |_, _| Ok(none.clone()), &mut out, &mut err).expect("none");
+        assert_eq!(String::from_utf8(out).expect("utf8"), "simee inspection CA: none\n");
+        assert_eq!(String::from_utf8(err).expect("utf8"), "simee: no simee inspection CA on this host yet\n");
     }
 
     /// `simee certs` installs a PEM file, lists it beside the image's CAs, and removes it.

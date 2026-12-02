@@ -214,6 +214,8 @@ impl VcpuThread<'_> {
         // The guest waits on this thread: keep it eligible for performance cores even when emu's
         // parent runs at a low QoS. Not inherited by threads it spawns (see `set_qos`).
         emu_hvf::host::set_qos(emu_hvf::host::Qos::UserInitiated);
+        // The framework waits out an idle guest's timer on this thread: fire it on time (#1619).
+        emu_hvf::host::set_timer_latency_tier0();
         let vcpu = Vcpu::new()?;
         vcpu.set_sys_reg(SysReg::MPIDR_EL1, idx as u64)?;
         vcpu.set_vtimer_offset(self.vtimer_offset)?;

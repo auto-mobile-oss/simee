@@ -1,5 +1,6 @@
-//! Retained sizes and dominators of an hprof heap dump (#700): what each object keeps alive, by
-//! class and for the biggest single objects.
+//! Retained sizes, dominators and leaks of an hprof heap dump (#700): what each object keeps alive,
+//! by class and for the biggest single objects, why an object is alive (its shortest path from a GC
+//! root) and which Activities, Fragments, Views and ViewModels are leaked (`leaks.rs`).
 //!
 //! Two streaming passes over a seekable dump, with compact state:
 //!
@@ -54,6 +55,8 @@ impl Default for Options {
     }
 }
 
+pub use leaks::{Leak, LeakKind};
+
 /// One class's row: what its instances hold and keep alive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedClass {
@@ -90,6 +93,9 @@ pub struct PathStep {
     pub class: String,
     pub heap: String,
     pub shallow_bytes: u64,
+    /// The reference in the step before that holds this object: a field (`mContext`, or `static
+    /// sInstance` in a class), an array slot (`[3]`) or `superclass`; `None` on the root.
+    pub reference: Option<String>,
 }
 
 /// What `Options::path_to` found.
@@ -100,6 +106,8 @@ pub struct LeakPath {
     pub found: bool,
     /// Some GC root reaches it (through strong references).
     pub reachable: bool,
+    /// What kind of GC root starts the path (`sticky class`, `thread object`, `JNI global`, ...).
+    pub root: Option<String>,
     /// Objects on the whole path, root and target included; 0 unless reachable.
     pub hops: u64,
     /// The shortest path, the GC root first and the target last, empty unless reachable. A path of
@@ -124,6 +132,10 @@ pub struct Retained {
     pub dominators: Vec<Dominator>,
     /// The shortest GC-root path to `Options::path_to`.
     pub path: Option<LeakPath>,
+    /// Leaked objects of every kind, those held by another leak included.
+    pub leak_count: u64,
+    /// The leaked objects no other leak holds, most retained first, `top` of them (see `leaks.rs`).
+    pub leaks: Vec<Leak>,
     /// What the graph needed at its biggest (an estimate).
     pub peak_bytes: u64,
 }
@@ -135,6 +147,8 @@ struct Class {
     /// Instance fields as `(name id, type)`, this class's own, in order.
     fields: Vec<(u64, u8)>,
     size: u32,
+    /// Where its class dump's body starts in the file.
+    at: u64,
     /// ART's static overhead bytes.
     extra: u64,
     defined: bool,
@@ -150,6 +164,8 @@ struct Obj {
     class: u32,
     heap: u8,
     kind: Kind,
+    /// Where its sub-record's body starts in the file, so it can be read again (`leaks.rs`).
+    at: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,7 +190,8 @@ struct Index {
     dense: HashMap<u64, u32>,
     keys: Vec<u64>,
     objs: Vec<Obj>,
-    roots: Vec<u64>,
+    /// GC roots as (object id, root sub-record tag).
+    roots: Vec<(u64, u8)>,
 }
 
 impl Index {
@@ -214,10 +231,10 @@ struct Edges {
     max_bytes: u64,
 }
 
-/// What the graph needs at its biggest: the object index and ids, the edges as pairs, then the
-/// compressed rows and the per-node arrays of the dominator pass.
+/// What the graph needs at its biggest: the object index (with each object's file offset) and ids,
+/// the edges as pairs, then the compressed rows and the per-node arrays of the dominator pass.
 fn estimate(nodes: u64, edges: u64) -> u64 {
-    nodes.saturating_mul(80).saturating_add(edges.saturating_mul(12))
+    nodes.saturating_mul(88).saturating_add(edges.saturating_mul(12))
 }
 
 impl Edges {
@@ -248,10 +265,11 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
     let mut idx = Index::default();
     let header = walk(&mut input, Pass::Index, &mut idx, None, None)?;
     // Class objects: one per class dump, added to the objects here so ids are sorted together.
-    let defined: Vec<(u64, u64)> = idx.classes.iter().filter(|(_, c)| c.defined).map(|(id, c)| (*id, c.extra)).collect();
+    let defined: Vec<(u64, u64, u64)> = idx.classes.iter().filter(|(_, c)| c.defined).map(|(id, c)| (*id, c.extra, c.at)).collect();
     let class_key = idx.dense(CLASS_OBJECT);
-    for (id, extra) in defined {
-        idx.objs.push(Obj { id, size: u32::try_from(extra).unwrap_or(u32::MAX), class: class_key, heap: u8::MAX, kind: Kind::Class });
+    for (id, extra, at) in defined {
+        let size = u32::try_from(extra).unwrap_or(u32::MAX);
+        idx.objs.push(Obj { id, size, class: class_key, heap: u8::MAX, kind: Kind::Class, at });
     }
     // Shallow sizes: an instance is its class's size when the dump has it, else its data.
     for o in idx.objs.iter_mut().filter(|o| o.kind == Kind::Instance) {
@@ -280,9 +298,12 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
     let mut edges = Edges { list: Vec::new(), nodes, max_bytes: opts.max_bytes };
     input.seek(SeekFrom::Start(0)).map_err(|e| format!("reading the dump again: {e}"))?;
     walk(&mut input, Pass::Edges, &mut idx, Some(&ids), Some(&mut edges))?;
-    for root in std::mem::take(&mut idx.roots) {
+    // The first root record naming an object says what kind of root it is.
+    let mut root_kind: HashMap<Node, u8> = HashMap::new();
+    for (root, tag) in std::mem::take(&mut idx.roots) {
         if let Some(to) = find(&ids, root) {
             edges.push(0, to)?;
+            root_kind.entry(to).or_insert(tag);
         }
     }
     edges.check()?;
@@ -295,7 +316,24 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
     let pred = Csr::build(nodes as usize, &edges.list, true);
     drop(edges);
 
-    let path_nodes = opts.path_to.map(|id| (id, find(&ids, id).map(|t| shortest_path(&succ, t))));
+    // Leaked objects by the platform's own fields, then one breadth-first search for every path asked
+    // for: `path_to`'s and each leak's.
+    let mut peek = leaks::Peek::new(&mut input, &idx, &ids, u64::from(header.id_size));
+    let found_leaks = leaks::find_leaks(&mut peek)?;
+    let (path_nodes, leak_nodes) = if opts.path_to.is_some() || !found_leaks.is_empty() {
+        let parent = bfs_parents(&succ);
+        let leaked: std::collections::HashSet<Node> = found_leaks.iter().map(|f| f.node).collect();
+        let leak_nodes: Vec<(leaks::Found, Trail)> = found_leaks
+            .into_iter()
+            .filter_map(|f| {
+                let t = trail(&parent, f.node, &leaked);
+                (t.hops > 0).then_some((f, t))
+            })
+            .collect();
+        (opts.path_to.map(|id| (id, find(&ids, id).map(|t| trail(&parent, t, &leaked)))), leak_nodes)
+    } else {
+        (None, Vec::new())
+    };
     let order = postorder(&succ);
     let idom = dominators(&pred, &order);
     let nodes_n = nodes as usize;
@@ -402,20 +440,16 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
         })
         .collect();
 
-    let describe = |v: Node| -> PathStep {
-        let o = &idx.objs[v as usize - 1];
-        let name = idx.name_of(idx.keys[o.class as usize]);
-        let class = if o.kind == Kind::Class { format!("class {}", idx.name_of(o.id)) } else { name };
-        let heap = idx.heap_names.get(&u32::from(o.heap)).and_then(|n| idx.strings.get(n)).cloned().unwrap_or_else(|| "default".to_owned());
-        PathStep { id: o.id, class, heap, shallow_bytes: u64::from(o.size) }
+    let path = match path_nodes {
+        Some((target, found)) => {
+            let found_it = found.is_some();
+            let t = found.unwrap_or_default();
+            Some(LeakPath { found: found_it, ..leaks::describe_path(&mut peek, &root_kind, target, &t)? })
+        }
+        None => None,
     };
-    let path = path_nodes.map(|(target, found)| {
-        let nodes = found.clone().unwrap_or_default();
-        let hops = nodes.len();
-        let (head, tail) = if hops > PATH_STEPS { (PATH_STEPS / 2, PATH_STEPS / 2) } else { (hops, 0) };
-        let steps = nodes[..head].iter().chain(&nodes[hops - tail..]).map(|&v| describe(v)).collect();
-        LeakPath { target, found: found.is_some(), reachable: hops > 0, hops: hops as u64, steps, elided: (hops - head - tail) as u64 }
-    });
+    let leak_count = leak_nodes.len() as u64;
+    let leaks = leaks::report(&mut peek, &root_kind, leak_nodes, &retained, opts.top)?;
 
     let total_bytes: u64 = idx.objs.iter().map(|o| u64::from(o.size)).sum();
     Ok(Retained {
@@ -429,6 +463,8 @@ pub fn analyze<R: Read + Seek>(mut input: R, opts: &Options) -> Result<Retained,
         classes,
         dominators,
         path,
+        leak_count,
+        leaks,
         peak_bytes,
     })
 }
@@ -480,18 +516,15 @@ impl Csr {
     }
 }
 
-/// The fewest-references path from a GC root to `target`, root first (empty when none reaches it):
-/// a breadth-first search from the virtual root with a parent per node and a queue, at most 8 bytes
-/// per object, freed before the dominators' arrays exist.
-fn shortest_path(g: &Csr, target: Node) -> Vec<Node> {
+/// Each node's parent on a fewest-references path from the virtual root (`NONE` when no root
+/// reaches it): a breadth-first search with a parent per node and a queue, at most 8 bytes per
+/// object, freed before the dominators' arrays exist.
+fn bfs_parents(g: &Csr) -> Vec<Node> {
     let n = g.at.len() - 1;
     let mut parent = vec![NONE; n];
     parent[0] = 0;
     let mut queue = std::collections::VecDeque::from([0 as Node]);
     while let Some(v) = queue.pop_front() {
-        if v == target {
-            break;
-        }
         for &w in g.row(v as usize) {
             if parent[w as usize] == NONE {
                 parent[w as usize] = v;
@@ -499,17 +532,64 @@ fn shortest_path(g: &Csr, target: Node) -> Vec<Node> {
             }
         }
     }
+    parent
+}
+
+/// A fewest-references path from a GC root, kept to what is listed: a path of a million objects
+/// costs [`PATH_STEPS`] nodes, however many leaks it leads to.
+#[derive(Default)]
+pub(super) struct Trail {
+    /// Objects on the whole path, 0 when no root reaches the target.
+    pub(super) hops: usize,
+    /// The root's end then the target's, root first: all of it unless `hops` is over `PATH_STEPS`.
+    pub(super) nodes: Vec<Node>,
+    /// Where the elided middle was cut out of `nodes`, and the elided object just before the cut
+    /// (it holds `nodes[cut]`); `NONE` when nothing is elided.
+    pub(super) cut: usize,
+    pub(super) before_cut: Node,
+    /// The leak in `leaked` nearest the root on the way, the target itself left out.
+    pub(super) held_by: Option<Node>,
+}
+
+/// The path from a GC root to `target` through `parent`, in one walk up from the target that keeps
+/// its last `PATH_STEPS / 2` objects, the one before them and a ring of the latest `PATH_STEPS / 2`.
+fn trail(parent: &[Node], target: Node, leaked: &std::collections::HashSet<Node>) -> Trail {
     if parent[target as usize] == NONE {
-        return Vec::new();
+        return Trail { before_cut: NONE, ..Trail::default() };
     }
-    let mut path = Vec::new();
+    let half = PATH_STEPS / 2;
+    // The target's end in walk order, with one more: the elided object that holds the first of them.
+    let mut near: Vec<Node> = Vec::with_capacity(half + 1);
+    let mut far: std::collections::VecDeque<Node> = std::collections::VecDeque::with_capacity(half);
+    let mut hops = 0;
+    let mut held_by = None;
     let mut v = target;
     while v != 0 {
-        path.push(v);
+        if v != target && leaked.contains(&v) {
+            held_by = Some(v);
+        }
+        if near.len() <= half {
+            near.push(v);
+        } else {
+            if far.len() == half {
+                far.pop_front();
+            }
+            far.push_back(v);
+        }
+        hops += 1;
         v = parent[v as usize];
     }
-    path.reverse();
-    path
+    let (nodes, cut, before_cut) = if hops > PATH_STEPS {
+        let before = near.pop().unwrap_or(NONE);
+        let nodes: Vec<Node> = far.iter().rev().chain(near.iter().rev()).copied().collect();
+        (nodes, half, before)
+    } else {
+        let mut all: Vec<Node> = near.into_iter().chain(far).collect();
+        all.reverse();
+        let n = all.len();
+        (all, n, NONE)
+    };
+    Trail { hops, nodes, cut, before_cut, held_by }
 }
 
 /// The nodes reachable from node 0 in depth-first postorder (iterative: a linked list of a million
@@ -656,7 +736,7 @@ fn walk<R: Read>(
                         0xFF | 0x05 | 0x07 | 0x89 | 0x8A | 0x8B | 0x8D => {
                             let id = r.id(ids)?;
                             if pass == Pass::Index {
-                                idx.roots.push(id);
+                                idx.roots.push((id, sub));
                             }
                         }
                         0x90 => r.skip(ids)?,
@@ -665,7 +745,7 @@ fn walk<R: Read>(
                             let id = r.id(ids)?;
                             r.skip(ids)?;
                             if pass == Pass::Index {
-                                idx.roots.push(id);
+                                idx.roots.push((id, sub));
                             }
                         }
                         // JNI local, java frame, thread object, JNI monitor: object, thread, frame or depth.
@@ -673,7 +753,7 @@ fn walk<R: Read>(
                             let id = r.id(ids)?;
                             r.skip(8)?;
                             if pass == Pass::Index {
-                                idx.roots.push(id);
+                                idx.roots.push((id, sub));
                             }
                         }
                         // Native stack, thread block: object and thread.
@@ -681,7 +761,7 @@ fn walk<R: Read>(
                             let id = r.id(ids)?;
                             r.skip(4)?;
                             if pass == Pass::Index {
-                                idx.roots.push(id);
+                                idx.roots.push((id, sub));
                             }
                         }
                         0xFE => {
@@ -692,6 +772,7 @@ fn walk<R: Read>(
                             }
                         }
                         0x20 => {
+                            let at = r.pos;
                             let class = r.id(ids)?;
                             r.skip(4)?;
                             let super_id = r.id(ids)?;
@@ -733,10 +814,12 @@ fn walk<R: Read>(
                                 c.super_id = super_id;
                                 c.fields = fields;
                                 c.size = size;
+                                c.at = at;
                                 c.defined = true;
                             }
                         }
                         0x21 => {
+                            let at = r.pos;
                             let id = r.id(ids)?;
                             r.skip(4)?;
                             let class = r.id(ids)?;
@@ -750,6 +833,7 @@ fn walk<R: Read>(
                                     class: dense,
                                     heap: heap as u8,
                                     kind: Kind::Instance,
+                                    at,
                                 });
                             } else if let (Some(e), Some(from)) = (edges.as_deref_mut(), node(id)) {
                                 layouts.entry(class).or_insert_with(|| layout_of(idx, class, ids));
@@ -774,6 +858,7 @@ fn walk<R: Read>(
                             }
                         }
                         0x22 => {
+                            let at = r.pos;
                             let id = r.id(ids)?;
                             r.skip(4)?;
                             let n = u64::from(r.u32()?);
@@ -782,7 +867,7 @@ fn walk<R: Read>(
                                 r.skip(n * ids)?;
                                 let dense = idx.dense(class);
                                 let size = u32::try_from(n * ids).unwrap_or(u32::MAX);
-                                idx.objs.push(Obj { id, size, class: dense, heap: heap as u8, kind: Kind::Array });
+                                idx.objs.push(Obj { id, size, class: dense, heap: heap as u8, kind: Kind::Array, at });
                             } else if let (Some(e), Some(from)) = (edges.as_deref_mut(), node(id)) {
                                 buf.resize((n * ids) as usize, 0);
                                 r.read_into(&mut buf)?;
@@ -816,7 +901,7 @@ fn walk<R: Read>(
                                 } else {
                                     let dense = idx.dense(PRIMITIVE_KEY - u64::from(ty));
                                     let bytes = u32::try_from(n * size).unwrap_or(u32::MAX);
-                                    idx.objs.push(Obj { id, size: bytes, class: dense, heap: heap as u8, kind: Kind::Array });
+                                    idx.objs.push(Obj { id, size: bytes, class: dense, heap: heap as u8, kind: Kind::Array, at: 0 });
                                 }
                             }
                         }
@@ -836,5 +921,6 @@ fn walk<R: Read>(
     Ok(header)
 }
 
+mod leaks;
 #[cfg(test)]
 mod tests;

@@ -120,8 +120,9 @@ mod windows {
         }
     }
 
-    /// Process groups don't exist on Windows (a job object would stand in): `process_group` is
-    /// accepted and ignored.
+    /// Process groups don't exist on Windows: `process_group` is accepted and ignored. A child
+    /// that must be killed with everything it starts goes in a Job Object instead
+    /// (`sim_winpipe::Job`, which `sim-api`'s `procgroup` picks per host).
     pub trait CommandExt {
         fn process_group(&mut self, pgroup: i32) -> &mut Command;
     }

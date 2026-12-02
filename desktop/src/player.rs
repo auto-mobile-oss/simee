@@ -1,0 +1,1159 @@
+//! Playback mode for an opened recording (#1054, docs/design/record-playback.md "The player"):
+//! one [`PlaybackSession`] per open recording, holding its [`Cursor`] (the only place its time
+//! lives), the transport ([`sim_core::playback`]) and a decoder thread that hands frames to the
+//! canvas. While a session is shown the stage draws its frame where the device's screen was, the
+//! live controls are dimmed with the reason ([`LIVE_OFF`]), and the transport sits under the frame.
+//!
+//! The decoder thread is persistent: it opens the recording (its frame index, events and markers),
+//! then decodes what the cursor asks for, the newest request first, and keeps the decoded GOP
+//! ([`GopCache`]) so scrubbing within it is a copy and a step forward decodes one frame. What
+//! decodes is a [`Source`]: in the window [`ApiSource`], the API's own `recording_frame` (segments
+//! through OpenH264 or the host's ffmpeg, the WebM through ffmpeg); in tests a fake.
+//!
+//! A frame the decoder hasn't caught up with yet leaves the last one on screen, and the transport
+//! says which time is coming: the cursor is the truth, the picture follows.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use rune::tok::{self, Theme, radius, type_};
+use rune::{Drag, El, Key, KeyEvent, Pixels, SurfaceFit, Tx, col, el, row, text};
+use serde_json::json;
+use sim_core::form_factor::{Kind, Shape};
+use sim_core::frame::Frame;
+use sim_core::playback::{self, Command, FrameIndex, GopCache, Plan, Rows};
+use sim_core::timeline::{Cursor, Dir};
+
+use crate::{Action, State, icons};
+
+/// Why the live controls are off while a recording plays.
+pub const LIVE_OFF: &str = "Playing a recording: live controls are off";
+
+/// What the transport buttons and keys ask for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    Command(Command),
+    /// Leave playback: the stage shows the live device again. The session closes.
+    Close,
+}
+
+/// What the player needs before its first frame.
+#[derive(Clone, Debug, Default)]
+pub struct Opened {
+    /// The recording's label, else its device's name.
+    pub title: String,
+    /// The recorded device's kind: the screen's outline.
+    pub kind: Option<Kind>,
+    pub duration_ns: u64,
+    pub index: FrameIndex,
+    /// The events track's rows (input, device, app) and its markers, as times.
+    pub events: Vec<u64>,
+    pub markers: Vec<u64>,
+}
+
+/// Where a session's frames come from.
+pub trait Source: Send + 'static {
+    /// Opens the recording. Runs on the decoder thread, before anything is decoded.
+    fn open(&mut self) -> Result<Opened, String>;
+    /// Decodes frames `from..=to` of `index` (`fresh`: from a keyframe with the decoder reset)
+    /// and gives back those it decoded, in order, `to`'s among them: a one-shot decoder gives only
+    /// that one.
+    fn decode(&mut self, index: &FrameIndex, from: usize, to: usize, fresh: bool) -> Result<Vec<(usize, Frame)>, String>;
+}
+
+/// A recording's frames through the API in this process: `open_recording` and the frame index
+/// read from its files, the events through `recording_events`, each frame through
+/// `recording_frame` (whose own cache holds the GOP it decoded last).
+pub struct ApiSource {
+    id: String,
+}
+
+/// Pages of `recording_events` read when a recording opens: 100,000 rows at most.
+const EVENT_PAGES: usize = 100;
+
+impl ApiSource {
+    pub fn new(id: &str) -> ApiSource {
+        ApiSource { id: id.to_owned() }
+    }
+}
+
+impl Source for ApiSource {
+    fn open(&mut self) -> Result<Opened, String> {
+        let (dir, manifest) = sim_api::open_recording(&self.id)?;
+        let video = manifest.video.as_ref().ok_or("the recording has no video")?;
+        let index = playback::read_index(&dir, video)?;
+        let (mut events, mut markers) = (Vec::new(), Vec::new());
+        let mut cursor: Option<String> = None;
+        for _ in 0..EVENT_PAGES {
+            let mut p = json!({"id": self.id, "track": "events", "limit": 1000});
+            if let Some(c) = &cursor {
+                p["cursor"] = json!(c);
+            }
+            // A recording with no events track plays without event steps.
+            let Ok(page) = sim_api::call_method(&mut sim_api::Session::default(), "recording_events", &p) else { break };
+            playback::event_times(page["rows"].as_array().map_or(&[][..], Vec::as_slice), &mut events, &mut markers);
+            cursor = page["next_cursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        let kind = manifest.device.platform.zip(manifest.device.form_factor).and_then(|(p, f)| Kind::new(p, f).ok());
+        let last = index.times().last().copied().unwrap_or(0);
+        Ok(Opened {
+            title: manifest.label.clone().unwrap_or_else(|| manifest.device.name.clone()),
+            kind,
+            duration_ns: manifest.span.t1_ns.max(last),
+            index,
+            events,
+            markers,
+        })
+    }
+
+    fn decode(&mut self, index: &FrameIndex, _: usize, to: usize, _: bool) -> Result<Vec<(usize, Frame)>, String> {
+        let t_ns = index.get(to).ok_or("no such frame")?.t_ns;
+        let answer = sim_api::call_method(&mut sim_api::Session::default(), "recording_frame", &json!({"id": self.id, "t_ns": t_ns}))?;
+        let png = answer["png"].as_str().ok_or("recording_frame gave no image")?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("recording_frame's image: {e}"))?;
+        Ok(vec![(to, sim_core::frame::decode_png(&bytes)?)])
+    }
+}
+
+// ----- the decoder thread ---------------------------------------------------------------------
+
+/// What the decoder thread tells the window.
+enum Event {
+    Opened(Result<Opened, String>),
+    Frame { index: usize, frame: Arc<Frame> },
+    Failed { index: usize, error: String },
+}
+
+#[derive(Default)]
+struct Inbox {
+    /// The newest frame asked for: an older one not yet started is dropped.
+    want: Option<usize>,
+    quit: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    inbox: Mutex<Inbox>,
+    ask: Condvar,
+    events: Mutex<Vec<Event>>,
+    /// Signaled with each event (the tests wait on it; the window is woken instead).
+    told: Condvar,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+impl Shared {
+    fn post(&self, event: Event, wake: &dyn Fn()) {
+        lock(&self.events).push(event);
+        self.told.notify_all();
+        wake();
+    }
+}
+
+/// The handle on a session's decoder thread. Dropping it ends the thread once its decode in
+/// progress (if any) finishes.
+struct Decoder {
+    shared: Arc<Shared>,
+}
+
+impl Decoder {
+    fn spawn(mut source: Box<dyn Source>, wake: Box<dyn Fn() + Send>) -> Decoder {
+        let shared = Arc::new(Shared::default());
+        let inner = shared.clone();
+        let spawned = std::thread::Builder::new().name("simee-player".into()).spawn(move || run(&mut *source, &inner, &*wake));
+        if let Err(e) = spawned {
+            shared.post(Event::Opened(Err(format!("the decoder thread: {e}"))), &|| {});
+        }
+        Decoder { shared }
+    }
+
+    fn want(&self, index: usize) {
+        lock(&self.shared.inbox).want = Some(index);
+        self.shared.ask.notify_one();
+    }
+
+    fn take(&self) -> Vec<Event> {
+        std::mem::take(&mut *lock(&self.shared.events))
+    }
+
+    /// Waits up to `timeout` for an event: for tests, which have no window to wake.
+    #[cfg(test)]
+    fn wait(&self, timeout: Duration) {
+        let events = lock(&self.shared.events);
+        if events.is_empty() {
+            let _ = self.shared.told.wait_timeout(events, timeout);
+        }
+    }
+}
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        lock(&self.shared.inbox).quit = true;
+        self.shared.ask.notify_one();
+    }
+}
+
+/// The decoder thread: opens the recording, then serves the newest frame asked for until quit.
+fn run(source: &mut dyn Source, shared: &Shared, wake: &dyn Fn()) {
+    let opened = source.open();
+    let index = opened.as_ref().ok().map(|o| o.index.clone());
+    shared.post(Event::Opened(opened), wake);
+    let Some(index) = index else { return };
+    let mut cache: GopCache<Arc<Frame>> = GopCache::new(playback::MAX_HELD_FRAMES);
+    loop {
+        let target = {
+            let mut inbox = lock(&shared.inbox);
+            loop {
+                if inbox.quit {
+                    return;
+                }
+                if let Some(t) = inbox.want.take() {
+                    break t;
+                }
+                inbox = shared.ask.wait(inbox).unwrap_or_else(|p| p.into_inner());
+            }
+        };
+        let event = match serve(source, &index, &mut cache, target) {
+            Ok(frame) => Event::Frame { index: target, frame },
+            Err(error) => {
+                cache.reset_decoder();
+                Event::Failed { index: target, error }
+            }
+        };
+        shared.post(event, wake);
+    }
+}
+
+/// Frame `target`, from the cache or decoded into it.
+fn serve(source: &mut dyn Source, index: &FrameIndex, cache: &mut GopCache<Arc<Frame>>, target: usize) -> Result<Arc<Frame>, String> {
+    let (from, fresh) = match cache.plan(index, target) {
+        Plan::Copy(i) => return cache.get(i).cloned().ok_or_else(|| "the held frame went".to_owned()),
+        Plan::Decode { from, fresh, .. } => (from, fresh),
+    };
+    let mut got = None;
+    for (i, frame) in source.decode(index, from, target, fresh)? {
+        cache.set_max_held(playback::held_frames(frame.width, frame.height));
+        let frame = Arc::new(frame);
+        cache.put(index, i, frame.clone());
+        if i == target {
+            got = Some(frame);
+        }
+    }
+    got.ok_or_else(|| "the decoder gave no frame for that time".to_owned())
+}
+
+// ----- one open recording ---------------------------------------------------------------------
+
+/// One open recording.
+pub struct PlaybackSession {
+    pub id: String,
+    /// `None` until the decoder thread has opened the recording.
+    pub opened: Option<Opened>,
+    /// Why it didn't open, or why the last frame asked for didn't decode.
+    pub error: Option<String>,
+    pub cursor: Cursor,
+    /// The frame on screen, and its place in the frame index.
+    pub pixels: Pixels,
+    pub shown: Option<usize>,
+    /// The frame last asked of the decoder, and when.
+    asked: Option<(usize, Instant)>,
+    decoder: Option<Decoder>,
+    /// The window's time at the last tick while playing.
+    played_at: Option<f64>,
+    /// How long each frame asked for took to reach the session: the click-to-frame latency.
+    pub frame_times: Vec<Duration>,
+    /// The recording's timeline under the transport (#1066): its lanes move this session's cursor.
+    pub timeline: Option<crate::timeline::Timeline>,
+}
+
+impl PlaybackSession {
+    /// Opens recording `id` from `source` on a new decoder thread; `wake` wakes the window when
+    /// the thread has something.
+    pub fn open(id: &str, source: Box<dyn Source>, wake: Box<dyn Fn() + Send>) -> PlaybackSession {
+        PlaybackSession { decoder: Some(Decoder::spawn(source, wake)), ..PlaybackSession::empty(id) }
+    }
+
+    fn empty(id: &str) -> PlaybackSession {
+        PlaybackSession {
+            id: id.to_owned(),
+            opened: None,
+            error: None,
+            cursor: Cursor::new(0),
+            pixels: Pixels::new(),
+            shown: None,
+            asked: None,
+            decoder: None,
+            played_at: None,
+            frame_times: Vec::new(),
+            timeline: None,
+        }
+    }
+
+    /// A headless scene's session: opened, `frame` on screen at `t_ns`, no decoder.
+    pub fn fixed(id: &str, opened: Opened, frame: &Frame, t_ns: u64) -> PlaybackSession {
+        let mut s = PlaybackSession::empty(id);
+        s.cursor = Cursor::new(opened.duration_ns);
+        s.cursor.seek(t_ns);
+        s.shown = opened.index.frame_at(t_ns);
+        s.pixels.set(frame.width, frame.height, frame.rgba.clone());
+        s.opened = Some(opened);
+        s
+    }
+
+    /// Applies a transport command. Returns whether anything changed.
+    pub fn command(&mut self, command: Command) -> bool {
+        let Some(o) = &self.opened else { return false };
+        let rows = Rows { frames: o.index.times(), events: &o.events, markers: &o.markers };
+        playback::apply(&mut self.cursor, command, rows)
+    }
+
+    /// The frame the cursor is on.
+    pub fn wanted(&self) -> Option<usize> {
+        self.opened.as_ref().and_then(|o| o.index.frame_at(self.cursor.t_ns))
+    }
+
+    /// The time of the frame the cursor wants while the one on screen isn't it yet.
+    pub fn behind(&self) -> Option<u64> {
+        let want = self.wanted()?;
+        (self.shown != Some(want)).then(|| self.opened.as_ref().and_then(|o| o.index.get(want)).map_or(0, |f| f.t_ns))
+    }
+
+    /// One window poll at `t` seconds: takes what the decoder gave, moves a playing cursor on by
+    /// the time since the last tick, and asks for the frame at the cursor. Returns whether
+    /// anything drawn changed.
+    pub fn tick(&mut self, t: f64) -> bool {
+        let mut changed = false;
+        for event in self.decoder.as_ref().map(Decoder::take).unwrap_or_default() {
+            changed = true;
+            match event {
+                Event::Opened(Ok(o)) => {
+                    self.cursor = Cursor::new(o.duration_ns);
+                    self.opened = Some(o);
+                }
+                Event::Opened(Err(e)) => self.error = Some(format!("Can't open the recording: {e}")),
+                Event::Frame { index, frame } => {
+                    self.pixels.set(frame.width, frame.height, frame.rgba.clone());
+                    self.shown = Some(index);
+                    self.error = None;
+                    if let Some((asked, at)) = self.asked.filter(|(i, _)| *i == index) {
+                        self.frame_times.push(at.elapsed());
+                        self.asked = self.asked.filter(|_| asked != index);
+                    }
+                }
+                Event::Failed { index, error } => {
+                    self.error = Some(format!("Can't show that frame: {error}"));
+                    if self.asked.is_some_and(|(i, _)| i == index) {
+                        self.asked = None;
+                    }
+                }
+            }
+        }
+        if self.cursor.playing {
+            if let Some(before) = self.played_at {
+                changed |= self.cursor.advance(((t - before).max(0.0) * 1e9) as u64);
+            }
+            self.played_at = Some(t);
+        } else {
+            self.played_at = None;
+        }
+        self.request();
+        changed
+    }
+
+    /// Asks the decoder for the frame at the cursor, unless it is on screen or already asked for.
+    fn request(&mut self) {
+        let (Some(want), Some(decoder)) = (self.wanted(), &self.decoder) else { return };
+        if self.shown == Some(want) || self.asked.is_some_and(|(i, _)| i == want) {
+            return;
+        }
+        decoder.want(want);
+        self.asked = Some((want, Instant::now()));
+    }
+
+    /// Whether the window should keep ticking on its own: while playing. (A decode in flight
+    /// wakes the window when it lands.)
+    pub fn playing(&self) -> bool {
+        self.cursor.playing
+    }
+
+    /// The screen's outline: the recorded device's.
+    pub fn shape(&self) -> Shape {
+        self.opened.as_ref().and_then(|o| o.kind).map_or(Shape::Rounded, |k| k.profile().shape)
+    }
+
+    #[cfg(test)]
+    fn wait(&self, timeout: Duration) {
+        if let Some(d) = &self.decoder {
+            d.wait(timeout);
+        }
+    }
+}
+
+// ----- the window's sessions ------------------------------------------------------------------
+
+/// What makes a recording's source.
+pub type Opener = fn(&str) -> Box<dyn Source>;
+
+/// The window's open recordings, one session each, and the one the stage shows.
+#[derive(Default)]
+pub struct Player {
+    sessions: BTreeMap<String, PlaybackSession>,
+    shown: Option<String>,
+    /// The API in the window, a fake in tests; none in headless scenes, where nothing opens.
+    opener: Option<Opener>,
+    waker: Option<rune::Waker>,
+}
+
+impl Player {
+    /// The live window's player: recordings open through the API, and the decoder threads wake it.
+    pub fn connect(&mut self, waker: rune::Waker) {
+        self.connect_with(|id| Box::new(ApiSource::new(id)), Some(waker));
+    }
+
+    pub(crate) fn connect_with(&mut self, opener: Opener, waker: Option<rune::Waker>) {
+        self.opener = Some(opener);
+        self.waker = waker;
+    }
+
+    /// Opens recording `id` (or shows it, when it is open already) on the stage. False when
+    /// nothing can open it (a headless scene).
+    pub fn open(&mut self, id: &str) -> bool {
+        if !self.sessions.contains_key(id) {
+            let Some(opener) = self.opener else { return false };
+            let waker = self.waker.clone();
+            let wake: Box<dyn Fn() + Send> = Box::new(move || waker.iter().for_each(|w| w()));
+            self.sessions.insert(id.to_owned(), PlaybackSession::open(id, opener(id), wake));
+        }
+        self.shown = Some(id.to_owned());
+        true
+    }
+
+    /// Puts a session in the window and shows it (headless scenes).
+    pub fn show(&mut self, session: PlaybackSession) {
+        self.shown = Some(session.id.clone());
+        self.sessions.insert(session.id.clone(), session);
+    }
+
+    /// Closes the session shown: its decoder thread ends.
+    pub fn close(&mut self) {
+        if let Some(id) = self.shown.take() {
+            self.sessions.remove(&id);
+        }
+    }
+
+    pub fn shown(&self) -> Option<&PlaybackSession> {
+        self.shown.as_ref().and_then(|id| self.sessions.get(id))
+    }
+
+    pub fn shown_mut(&mut self) -> Option<&mut PlaybackSession> {
+        self.shown.as_ref().and_then(|id| self.sessions.get_mut(id))
+    }
+
+    /// Whether a recording can open here: not in a headless scene.
+    pub fn can_open(&self) -> bool {
+        self.opener.is_some()
+    }
+
+    /// Whether the stage shows a recording.
+    pub fn showing(&self) -> bool {
+        self.shown().is_some()
+    }
+}
+
+/// `Action::OpenRecording`: the Recordings pane's row is selected and the recording plays on the
+/// stage.
+pub fn open(s: &mut State, id: &str) {
+    s.debug.recordings.select(id);
+    if s.player.open(id)
+        && let Some(p) = s.player.shown_mut()
+        && p.timeline.is_none()
+    {
+        p.timeline = Some(crate::timeline::Timeline::open(id, 0, s.api, s.waker.clone()));
+    }
+}
+
+/// `Action::Playback`.
+pub fn apply(s: &mut State, op: Op) {
+    match op {
+        Op::Close => s.player.close(),
+        Op::Command(c) => {
+            if let Some(p) = s.player.shown_mut() {
+                p.command(c);
+            }
+        }
+    }
+}
+
+/// One window poll: the shown session ticks; a playing one asks for the next tick.
+pub fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let Some(p) = s.player.shown_mut() else { return false };
+    let changed = p.tick(t);
+    if p.playing() {
+        tx.wake_after(Duration::from_millis(16));
+    }
+    changed
+}
+
+/// The transport's keys while a recording is shown (Escape leaves playback). Shortcuts with ⌘,
+/// ⌥ or Ctrl are the window's.
+pub fn on_key(s: &mut State, k: &KeyEvent, tx: &mut Tx) -> bool {
+    if !s.player.showing() || s.palette.open || k.mods.cmd || k.mods.alt || k.mods.ctrl {
+        return false;
+    }
+    let key = match &k.key {
+        Key::Escape => {
+            s.actions.push(Action::Playback(Op::Close));
+            tx.request_poll();
+            return true;
+        }
+        Key::Left => playback::Key::Left,
+        Key::Right => playback::Key::Right,
+        Key::Home => playback::Key::Home,
+        Key::End => playback::Key::End,
+        Key::Text(t) if t == " " => playback::Key::Space,
+        Key::Text(t) => {
+            let mut chars = t.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => playback::Key::Char(c),
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    let Some(command) = playback::command_for(key, k.mods.shift) else { return false };
+    s.actions.push(Action::Playback(Op::Command(command)));
+    tx.request_poll();
+    true
+}
+
+// ----- the canvas -----------------------------------------------------------------------------
+
+fn push(op: Op) -> impl Fn(&mut State) + 'static {
+    move |s: &mut State| s.actions.push(Action::Playback(op.clone()))
+}
+
+fn command(c: Command) -> impl Fn(&mut State) + 'static {
+    push(Op::Command(c))
+}
+
+/// The stage in playback: what plays and that the live controls are off, the frame at the
+/// cursor, the transport, and the timeline with its `hidden` lanes left out.
+pub fn canvas(p: &PlaybackSession, hidden: &[sim_core::timeline::Track], dark: bool, t: Theme) -> El {
+    let title = p.opened.as_ref().map_or_else(|| p.id.clone(), |o| o.title.clone());
+    let banner = row()
+        .key("playback-banner")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            row()
+                .key("playback-badge")
+                .px(8.0)
+                .h(22.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(tok::accent(0, true))
+                .child(text("Playback").font(type_::LABEL).color(rune::Color::WHITE)),
+        )
+        .child(text(title).key("playback-title").font(type_::TITLE).color(t.text).truncate())
+        .child(el().grow(1.0))
+        .child(text(LIVE_OFF).key("playback-live-off").font(type_::LABEL).color(t.text_secondary).truncate())
+        .child(crate::debug::icon_button("playback-close", &icons::CLOSE, "Back to the live device (Esc)", false, t, push(Op::Close)));
+    let frame = match (&p.error, p.shown) {
+        (_, Some(_)) => {
+            let (w, h) = p.pixels.size();
+            let ratio = w as f32 / h.max(1) as f32;
+            el().key("playback-frame")
+                .aspect_fit(ratio)
+                .radius(crate::view::screen_radius(p.shape(), 10_000.0))
+                .pixels_fit(&p.pixels, SurfaceFit::Fill)
+        }
+        (Some(e), None) => text(e.clone()).key("playback-error").font(type_::BODY).color(t.text_secondary).wrap(),
+        (None, None) => text("Opening the recording…").key("playback-opening").font(type_::BODY).color(t.text_secondary),
+    };
+    let stage = col().key("playback-stage").w_full().grow(1.0).min_h(0.0).center().child(frame);
+    let mut out = col().key("playback").w_full().grow(1.0).min_h(0.0).gap(10.0).child(banner).child(stage);
+    if let Some(e) = p.error.as_ref().filter(|_| p.shown.is_some()) {
+        out = out.child(text(e.clone()).key("playback-error").font(type_::LABEL).color(t.text_secondary).truncate());
+    }
+    out = out.child(transport(p, t));
+    match &p.timeline {
+        Some(tl) => out.child(crate::timeline::view(tl, &p.cursor, hidden, t, dark, crate::timeline::WINDOW)),
+        None => out,
+    }
+}
+
+/// Play and pause, frame steps, speed, loop, the scrubber and the time.
+fn transport(p: &PlaybackSession, t: Theme) -> El {
+    let c = &p.cursor;
+    let ready = p.opened.is_some();
+    let button = |key: &str, glyph: &'static rune::Icon, label: &str, cmd: Command| match ready {
+        true => crate::debug::icon_button(key, glyph, label, false, t, command(cmd)),
+        false => crate::view::toggle_button(key, glyph, label, false, Some("Opening the recording…"), t),
+    };
+    let (play_glyph, play_label) = if c.playing { (&icons::PAUSE, "Pause (Space)") } else { (&icons::PLAY, "Play (Space)") };
+    let looping = crate::view::toggle_button(
+        "playback-loop",
+        &icons::LOOP,
+        "Loop the range (L)",
+        c.loop_range,
+        (!ready).then_some("Opening the recording…"),
+        t,
+    );
+    let looping = if ready { looping.on_press(command(Command::ToggleLoop)) } else { looping };
+    let mut time = format!("{} / {}", playback::clock(c.t_ns), playback::clock(c.duration_ns()));
+    if let Some(next) = p.behind().filter(|_| p.shown.is_some()) {
+        time.push_str(&format!(" · decoding {}", playback::clock(next)));
+    }
+    let controls = row()
+        .key("transport")
+        .gap(6.0)
+        .center_y()
+        .child(button("playback-step-back", &icons::CHEVRON_LEFT, "Previous frame (←)", Command::Frame(Dir::Back)))
+        .child(button("playback-play", play_glyph, play_label, Command::Toggle))
+        .child(button("playback-step-forward", &icons::CHEVRON_RIGHT, "Next frame (→)", Command::Frame(Dir::Forward)))
+        .child(el().w(8.0))
+        .child(button("playback-slower", &icons::MINUS, "Slower ([)", Command::Slower))
+        .child(text(playback::speed_label(c.speed)).key("playback-speed").font(type_::MONO_CAPTION).color(t.text).min_w(40.0))
+        .child(button("playback-faster", &icons::PLUS, "Faster (])", Command::Faster))
+        .child(el().w(8.0))
+        .child(looping)
+        .child(el().grow(1.0))
+        .child(text(time).key("playback-time").font(type_::MONO_CAPTION).color(t.text_secondary));
+    col().key("playback-transport").w_full().gap(6.0).child(scrubber(p, t)).children(range_track(p, t)).child(controls)
+}
+
+/// Where `ns` is along the recording, from 0 to 1.
+fn along(c: &Cursor, ns: u64) -> f32 {
+    (ns as f32 / c.duration_ns().max(1) as f32).clamp(0.0, 1.0)
+}
+
+/// The recording's length as a bar, the played part filled. A press or drag seeks.
+fn scrubber(p: &PlaybackSession, t: Theme) -> El {
+    let c = &p.cursor;
+    row()
+        .key("playback-scrubber")
+        .role("slider")
+        .label("Playhead")
+        .w_full()
+        .h(6.0)
+        .radius(3.0)
+        .fill(t.control_track)
+        .child(el().key("playback-played").h_full().w_frac(along(c, c.t_ns)).radius(3.0).fill(tok::accent(0, true)))
+        .on_drag(|s: &mut State, d: &mut Drag, _: &mut Tx| {
+            let Some(p) = s.player.shown() else { return };
+            let at = (d.x / d.w.max(1.0)).clamp(0.0, 1.0) as f64 * p.cursor.duration_ns() as f64;
+            s.actions.push(Action::Playback(Op::Command(Command::Seek(at as u64))));
+        })
+}
+
+/// The selected range under the scrubber, looped or not.
+fn range_track(p: &PlaybackSession, t: Theme) -> Option<El> {
+    let c = &p.cursor;
+    let (start, end) = c.range?;
+    let label = format!("Range {} to {}{}", playback::clock(start), playback::clock(end), if c.loop_range { ", looped" } else { "" });
+    Some(
+        row()
+            .key("playback-range-track")
+            .w_full()
+            .h(3.0)
+            .child(el().w_frac(along(c, start)))
+            .child(el().key("playback-range").label(label).h_full().w_frac(along(c, end) - along(c, start)).radius(1.5).fill(t.indicator)),
+    )
+}
+
+// ----- headless scenes ------------------------------------------------------------------------
+
+/// A synthetic recorded screen: a gradient with frame `n`'s counter as a bar of `n` light cells
+/// along the top, so a capture shows which frame is on screen.
+pub fn counter_frame(width: u32, height: u32, n: usize) -> Frame {
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    let cell = (width / 64).max(2);
+    for y in 0..height {
+        for x in 0..width {
+            let lit = y < cell && (x / cell) < n as u32 && x % cell != 0;
+            let px = if lit { [255, 255, 255, 255] } else { [(x * 255 / width) as u8, 60, (y * 255 / height) as u8, 255] };
+            rgba.extend_from_slice(&px);
+        }
+    }
+    // The counter as data too: the first pixel's red and green are `n`.
+    rgba[0] = (n & 0xff) as u8;
+    rgba[1] = (n >> 8 & 0xff) as u8;
+    Frame { width, height, rgba }
+}
+
+/// The counter [`counter_frame`] wrote into a frame.
+#[cfg(test)]
+pub fn counter_of(rgba: &[u8]) -> usize {
+    usize::from(rgba[0]) | usize::from(rgba[1]) << 8
+}
+
+/// A recording 12 s long at 10 fps, a keyframe every 2 s, a few events and two markers.
+fn scene_opened(kind: Option<Kind>) -> Opened {
+    let frames = (0..120u64)
+        .map(|n| playback::FrameRef { t_ns: n * 100_000_000, keyframe: n % 20 == 0, loc: playback::Loc::Webm { pts_ns: n * 100_000_000 } })
+        .collect();
+    Opened {
+        title: "Checkout crash".into(),
+        kind,
+        duration_ns: 12_000_000_000,
+        index: FrameIndex::new(frames),
+        events: vec![1_200_000_000, 3_400_000_000, 3_400_000_000, 7_800_000_000],
+        markers: vec![4_000_000_000, 9_500_000_000],
+    }
+}
+
+/// The scene's session on the device a scene selected, the cursor at 4.3 s with a range looped.
+fn scene_state(s: &mut State) {
+    let (w, h) = s.offline_size;
+    let kind = s.selected_info().and_then(|d| d.kind());
+    let opened = scene_opened(kind);
+    let mut session = PlaybackSession::fixed("20261202-101500", opened, &counter_frame(w, h, 43), 4_300_000_000);
+    session.cursor.select_range(3_000_000_000, 6_000_000_000);
+    session.cursor.loop_range = true;
+    s.player.show(session);
+}
+
+macro_rules! scenes {
+    ($($name:literal => $platform:ident, $light:literal;)*) => {
+        /// The playback scenes: an Android phone, a foldable and a watch, dark and light.
+        pub static SCENES: &[(&str, fn(&mut State))] = &[$(($name, |s| {
+            crate::$platform(s);
+            s.dark = !$light;
+            scene_state(s);
+        }),)*];
+    };
+}
+
+scenes! {
+    "playback" => android_scene, false;
+    "playback-light" => android_scene, true;
+    "playback-foldable" => foldable_scene, false;
+    "playback-foldable-light" => foldable_scene, true;
+    "playback-watch" => watch_scene, false;
+    "playback-watch-light" => watch_scene, true;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use rune::{Env, Mods, Runtime};
+
+    use super::*;
+
+    /// A recording of `frames` frames 100 ms apart, a keyframe every `gop`, decoded by drawing
+    /// each frame's counter; it counts what it was asked to decode.
+    struct Fake {
+        opened: Opened,
+        decoded: Arc<AtomicUsize>,
+        fail: bool,
+    }
+
+    fn opened(frames: u64, gop: u64) -> Opened {
+        let refs = (0..frames)
+            .map(|n| playback::FrameRef {
+                t_ns: n * 100_000_000,
+                keyframe: n % gop == 0,
+                loc: playback::Loc::Webm { pts_ns: n * 100_000_000 },
+            })
+            .collect();
+        Opened {
+            title: "fake".into(),
+            kind: None,
+            duration_ns: frames * 100_000_000,
+            index: FrameIndex::new(refs),
+            events: vec![250_000_000, 650_000_000],
+            markers: vec![900_000_000],
+        }
+    }
+
+    impl Source for Fake {
+        fn open(&mut self) -> Result<Opened, String> {
+            if self.fail {
+                return Err("no such recording".into());
+            }
+            Ok(self.opened.clone())
+        }
+
+        fn decode(&mut self, _: &FrameIndex, from: usize, to: usize, _: bool) -> Result<Vec<(usize, Frame)>, String> {
+            self.decoded.fetch_add(to + 1 - from, Ordering::SeqCst);
+            Ok((from..=to).map(|i| (i, counter_frame(8, 8, i))).collect())
+        }
+    }
+
+    fn session(opened: Opened) -> (PlaybackSession, Arc<AtomicUsize>) {
+        let decoded = Arc::new(AtomicUsize::new(0));
+        let fake = Fake { opened, decoded: decoded.clone(), fail: false };
+        (PlaybackSession::open("rec", Box::new(fake), Box::new(|| {})), decoded)
+    }
+
+    /// Ticks until the frame at the cursor is on screen.
+    fn settle(p: &mut PlaybackSession) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        p.tick(0.0);
+        while (p.opened.is_none() || p.shown != p.wanted()) && p.error.is_none() {
+            assert!(Instant::now() < deadline, "the decoder answered");
+            p.wait(Duration::from_millis(50));
+            p.tick(0.0);
+        }
+    }
+
+    #[test]
+    fn the_decoder_opens_the_recording_and_hands_over_its_first_frame() {
+        let (mut p, decoded) = session(opened(30, 10));
+        settle(&mut p);
+        assert_eq!(p.cursor.duration_ns(), 3_000_000_000);
+        assert_eq!(p.shown, Some(0));
+        assert_eq!(p.pixels.size(), (8, 8));
+        assert_eq!(counter_of(&p.pixels.rgba()), 0);
+        assert_eq!(decoded.load(Ordering::SeqCst), 1);
+        assert_eq!(p.frame_times.len(), 1, "the frame's time to the canvas is measured");
+    }
+
+    /// The scripted seek (#1054): whatever moves the cursor, the frame on screen is the one at
+    /// the cursor, by its counter.
+    #[test]
+    fn after_every_seek_the_frame_on_screen_is_the_one_at_the_cursor() {
+        let (mut p, _) = session(opened(60, 10));
+        settle(&mut p);
+        let script = [
+            Command::Seek(1_234_000_000),
+            Command::Frame(Dir::Forward),
+            Command::Frame(Dir::Forward),
+            Command::Frame(Dir::Back),
+            Command::Event(Dir::Forward),
+            Command::Event(Dir::Back),
+            Command::Marker(Dir::Forward),
+            Command::Seek(5_950_000_000),
+            Command::End,
+            Command::Start,
+            Command::Seek(3_000_000_000),
+        ];
+        for c in script {
+            p.command(c);
+            settle(&mut p);
+            let want = p.opened.as_ref().unwrap().index.frame_at(p.cursor.t_ns).unwrap();
+            assert_eq!(counter_of(&p.pixels.rgba()), want, "after {c:?} the cursor is at {} ns", p.cursor.t_ns);
+            assert_eq!(p.behind(), None);
+        }
+    }
+
+    #[test]
+    fn scrubbing_within_the_decoded_gop_is_a_copy_and_a_step_decodes_one_frame() {
+        let (mut p, decoded) = session(opened(40, 20));
+        settle(&mut p);
+        p.command(Command::Seek(1_500_000_000));
+        settle(&mut p);
+        assert_eq!(decoded.load(Ordering::SeqCst), 1 + 15, "carrying on from frame 0 to frame 15");
+        for t in [200_000_000, 1_100_000_000, 0] {
+            p.command(Command::Seek(t));
+            settle(&mut p);
+        }
+        assert_eq!(decoded.load(Ordering::SeqCst), 16, "frames of the decoded GOP are copies");
+        p.command(Command::Seek(1_500_000_000));
+        settle(&mut p);
+        p.command(Command::Frame(Dir::Forward));
+        settle(&mut p);
+        assert_eq!(decoded.load(Ordering::SeqCst), 17, "the next frame is one more decode");
+        assert_eq!(counter_of(&p.pixels.rgba()), 16);
+    }
+
+    #[test]
+    fn playing_moves_the_cursor_by_the_windows_time_and_the_frames_follow() {
+        let (mut p, _) = session(opened(30, 10));
+        settle(&mut p);
+        p.command(Command::Faster);
+        p.command(Command::Toggle);
+        p.tick(10.0);
+        p.tick(10.5);
+        assert_eq!(p.cursor.t_ns, 750_000_000, "half a second at 1.5x");
+        settle(&mut p);
+        assert_eq!(p.shown, Some(7));
+        p.tick(20.0);
+        assert!(!p.playing(), "the end pauses");
+        assert_eq!(p.cursor.t_ns, 3_000_000_000);
+    }
+
+    #[test]
+    fn a_recording_that_cant_open_says_why() {
+        let fake = Fake { opened: Opened::default(), decoded: Arc::default(), fail: true };
+        let mut p = PlaybackSession::open("gone", Box::new(fake), Box::new(|| {}));
+        settle(&mut p);
+        assert_eq!(p.error.as_deref(), Some("Can't open the recording: no such recording"));
+        assert!(!p.command(Command::Toggle), "nothing to play");
+    }
+
+    /// A ring save keeps the GOP before its origin (#1049): its frames are all at 0, and the
+    /// screen at 0 is the last of them, decoded from the IDR before the origin.
+    #[test]
+    fn a_ring_saved_recording_opens_on_the_last_frame_before_its_origin() {
+        let mut o = opened(10, 10);
+        let refs: Vec<_> = (0..10u64)
+            .map(|n| playback::FrameRef {
+                t_ns: (n * 100_000_000).saturating_sub(250_000_000),
+                keyframe: n == 0,
+                loc: playback::Loc::Segment { seq: 1, sample: n as usize },
+            })
+            .collect();
+        o.index = FrameIndex::new(refs);
+        let (mut p, decoded) = session(o);
+        settle(&mut p);
+        assert_eq!((p.shown, counter_of(&p.pixels.rgba())), (Some(2), 2));
+        assert_eq!(decoded.load(Ordering::SeqCst), 3, "decoded from the IDR before the origin");
+    }
+
+    // ----- in the window
+
+    fn fake_opener(_: &str) -> Box<dyn Source> {
+        Box::new(Fake { opened: opened(30, 10), decoded: Arc::default(), fail: false })
+    }
+
+    fn runtime(scene: fn(&mut State)) -> Runtime<State> {
+        let mut s = crate::init();
+        scene(&mut s);
+        let mut rt = Runtime::new(s, crate::view::view, (1240.0, 870.0), Env::new(true, 2.0));
+        rt.poll = Some(crate::poll);
+        rt.on_key = Some(crate::on_key);
+        frames(&mut rt);
+        rt
+    }
+
+    fn frames(rt: &mut Runtime<State>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// The keys of the stage toolbar's device buttons.
+    fn toolbar(rt: &Runtime<State>) -> Vec<String> {
+        let all = rt.elements();
+        let Some(controls) = all.iter().position(|e| e.key.as_deref() == Some("controls")) else { return Vec::new() };
+        all.iter()
+            .filter(|e| e.parent == Some(controls) && e.role == "button")
+            .filter_map(|e| e.key.clone())
+            .filter(|k| k.ends_with("-button") && k != "boot-button" && k != "view3d-button")
+            .collect()
+    }
+
+    /// An element on screen (not one playing its exit).
+    fn info(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+    }
+
+    /// Frames until the shown session's frame is the cursor's.
+    fn until_shown(rt: &mut Runtime<State>) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            rt.frame(1.0 / 60.0);
+            let p = rt.state.player.shown().expect("a session is shown");
+            if p.opened.is_some() && p.shown == p.wanted() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the frame came");
+            p.wait(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn opening_a_recording_puts_the_stage_in_playback_with_the_live_controls_off() {
+        let mut rt = runtime(crate::android_scene);
+        assert!(info(&rt, "device-screen").is_some(), "the live screen first");
+        let live = toolbar(&rt);
+        rt.update(|s, _| {
+            s.player.connect_with(fake_opener, None);
+            s.actions.push(Action::OpenRecording("20261202-101500".into()));
+        });
+        until_shown(&mut rt);
+        assert!(info(&rt, "device-screen").is_none(), "the recording's frame takes the screen's place");
+        assert!(info(&rt, "playback-frame").is_some());
+        assert_eq!(info(&rt, "playback-live-off").and_then(|e| e.text).as_deref(), Some(LIVE_OFF));
+        // Every live control still there is dimmed with the reason.
+        let mut dimmed = 0;
+        for key in &live {
+            if let Some(b) = info(&rt, key) {
+                assert_eq!(b.help.as_deref(), Some(LIVE_OFF), "{key}");
+                dimmed += 1;
+            }
+        }
+        assert!(dimmed > 0, "the toolbar's controls are shown, dimmed: {live:?}");
+        assert!(info(&rt, crate::record::BAR_KEY).is_none(), "no record button over a recording");
+        // Escape goes back to the live device.
+        rt.key(KeyEvent::from(Key::Escape));
+        frames(&mut rt);
+        assert!(!rt.state.player.showing());
+        assert!(info(&rt, "device-screen").is_some());
+    }
+
+    #[test]
+    fn transport_keys_and_buttons_drive_the_cursor() {
+        let mut rt = runtime(crate::android_scene);
+        rt.update(|s, _| {
+            s.player.connect_with(fake_opener, None);
+            s.actions.push(Action::OpenRecording("r".into()));
+        });
+        until_shown(&mut rt);
+        let t = |rt: &Runtime<State>| rt.state.player.shown().unwrap().cursor.t_ns;
+        rt.key(KeyEvent::from(Key::Right));
+        until_shown(&mut rt);
+        assert_eq!(t(&rt), 100_000_000);
+        rt.key(KeyEvent { key: Key::Right, mods: Mods { shift: true, ..Mods::default() } });
+        until_shown(&mut rt);
+        assert_eq!(t(&rt), 250_000_000, "⇧→ is the next event");
+        rt.key(KeyEvent::from(Key::Text("m".into())));
+        until_shown(&mut rt);
+        assert_eq!(t(&rt), 900_000_000, "M is the next marker");
+        rt.key(KeyEvent::from(Key::Text("]".into())));
+        frames(&mut rt);
+        assert_eq!(info(&rt, "playback-speed").and_then(|e| e.text).as_deref(), Some("1.5×"));
+        let (x, y) = rt.find("playback-step-back").expect("the step button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        until_shown(&mut rt);
+        assert_eq!(t(&rt), 800_000_000);
+        rt.key(KeyEvent::from(Key::Text(" ".into())));
+        frames(&mut rt);
+        assert!(rt.state.player.shown().unwrap().playing(), "Space plays");
+        assert_eq!(info(&rt, "playback-play").and_then(|e| e.label).as_deref(), Some("Pause (Space)"));
+        // A press on the scrubber seeks.
+        let bar = info(&rt, "playback-scrubber").expect("the scrubber").rect;
+        rt.key(KeyEvent::from(Key::Text(" ".into())));
+        rt.pointer_down(bar[0] + bar[2] * 0.5, bar[1] + bar[3] / 2.0);
+        rt.pointer_up(bar[0] + bar[2] * 0.5, bar[1] + bar[3] / 2.0);
+        until_shown(&mut rt);
+        let half = t(&rt);
+        assert!((1_400_000_000..=1_600_000_000).contains(&half), "{half}");
+    }
+
+    #[test]
+    fn without_an_opener_nothing_plays() {
+        let mut rt = runtime(crate::android_scene);
+        rt.update(|s, _| s.actions.push(Action::OpenRecording("r".into())));
+        frames(&mut rt);
+        assert!(!rt.state.player.showing());
+        assert!(info(&rt, "device-screen").is_some());
+    }
+
+    #[test]
+    fn the_playback_scenes_show_the_frame_and_the_transport() {
+        for (name, scene) in SCENES {
+            let rt = runtime(*scene);
+            for key in ["playback-frame", "playback-transport", "playback-live-off", "playback-scrubber", "playback-range"] {
+                assert!(info(&rt, key).is_some(), "{name}: {key}");
+            }
+            assert_eq!(info(&rt, "playback-time").and_then(|e| e.text).as_deref(), Some("0:04.30 / 0:12.00"), "{name}");
+        }
+    }
+
+    /// Click-to-frame seek latency through the window's real source (#1054): a recording made from
+    /// an H.264 stream (`SIMEE_BENCH_H264`, Annex B with access unit delimiters, e.g. ffmpeg's
+    /// `-x264-params aud=1:keyint=60`) cut into 2 s segments under `SIMEE_PERF_DIR`, then random
+    /// seeks and frame steps timed from the command to the frame on screen. Decodes through the
+    /// API's `recording_frame` (OpenH264 or the host's ffmpeg).
+    /// `cargo test --release seek_latency -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn seek_latency() {
+        let Ok(h264) = std::env::var("SIMEE_BENCH_H264") else {
+            eprintln!("SKIP: set SIMEE_BENCH_H264 and SIMEE_PERF_DIR");
+            return;
+        };
+        let perf = std::path::PathBuf::from(std::env::var("SIMEE_PERF_DIR").expect("SIMEE_PERF_DIR"));
+        let id = bench_recording(&std::fs::read(h264).expect("the stream"), &perf.join("recordings"));
+        let mut p = PlaybackSession::open(&id, Box::new(ApiSource::new(&id)), Box::new(|| {}));
+        settle(&mut p);
+        assert!(p.error.is_none(), "{:?}", p.error);
+        let duration = p.cursor.duration_ns();
+        let timed = |p: &mut PlaybackSession, c: Command| {
+            let start = Instant::now();
+            p.command(c);
+            settle(p);
+            assert!(p.error.is_none(), "{:?}", p.error);
+            start.elapsed()
+        };
+        let (mut seeks, mut steps) = (Vec::new(), Vec::new());
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..40 {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            seeks.push(timed(&mut p, Command::Seek((x >> 11) % duration.max(1))));
+            steps.push(timed(&mut p, Command::Frame(Dir::Forward)));
+        }
+        let ms = |mut v: Vec<Duration>, q: f64| {
+            v.sort();
+            v[((v.len() - 1) as f64 * q).round() as usize].as_secs_f64() * 1000.0
+        };
+        let (w, h) = p.pixels.size();
+        println!("recording {id}: {} frames, {w}x{h}, {:.1} s", p.opened.as_ref().unwrap().index.len(), duration as f64 / 1e9);
+        println!("seek (random time): p50 {:.1} ms, p95 {:.1} ms, n={}", ms(seeks.clone(), 0.5), ms(seeks, 0.95), 40);
+        println!("step (next frame):  p50 {:.1} ms, p95 {:.1} ms, n={}", ms(steps.clone(), 0.5), ms(steps, 0.95), 40);
+    }
+
+    /// A finished recording of `stream`'s access units at 30 fps, cut at an IDR every 2 s or more.
+    fn bench_recording(stream: &[u8], root: &std::path::Path) -> String {
+        use sim_core::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
+        use sim_core::recording::{Clock, Device, Origin, RecordingStore, State as RecState, Video};
+        // Access units start at an access unit delimiter (NAL type 9).
+        let starts: Vec<usize> =
+            (0..stream.len().saturating_sub(4)).filter(|&i| stream[i..i + 4] == [0, 0, 0, 1] && stream[i + 4] & 0x1f == 9).collect();
+        let aus: Vec<&[u8]> = starts.iter().zip(starts.iter().skip(1).chain([&stream.len()])).map(|(&a, &b)| &stream[a..b]).collect();
+        let nals = |au: &[u8]| -> Vec<Vec<u8>> {
+            let at: Vec<usize> = (0..au.len().saturating_sub(3)).filter(|&i| au[i..i + 3] == [0, 0, 1]).map(|i| i + 3).collect();
+            at.iter()
+                .zip(at.iter().skip(1).map(|&e| e - 3).chain([au.len()]))
+                .map(|(&a, b)| au[a..b].strip_suffix(&[0]).unwrap_or(&au[a..b]).to_vec())
+                .collect()
+        };
+        let idr = |au: &[u8]| nals(au).iter().any(|n| n[0] & 0x1f == 5);
+        let first = nals(aus[0]);
+        let sps = first.iter().find(|n| n[0] & 0x1f == 7).expect("an SPS").clone();
+        let pps = first.iter().find(|n| n[0] & 0x1f == 8).expect("a PPS").clone();
+        let (w, h) = sim_core::fmp4::sps_size(&sps).expect("the SPS's size");
+        let clock = Clock::start("CLOCK_MONOTONIC", 1_000_000_000, 1_700_000_000_000_000_000);
+        let device =
+            serde_json::from_value::<Device>(json!({"id": "bench", "name": "Bench", "platform": "android", "form_factor": "phone"}))
+                .unwrap();
+        let store = RecordingStore::new(root);
+        let made = store.create(device, Origin::default(), clock).expect("a recording");
+        let id = made.manifest.id.clone();
+        let video_dir = made.dir.join("video");
+        std::fs::create_dir_all(&video_dir).unwrap();
+        let mut mux = Fmp4Muxer::new(w as u16, h as u16, TIMESCALE);
+        std::fs::write(video_dir.join("init.mp4"), mux.init(&sps, &pps).unwrap()).unwrap();
+        let at = |n: usize| n as u64 * 1_000_000_000 / 30;
+        let (mut index, mut seq, mut start) = (String::new(), 1u32, 0usize);
+        for end in 1..=aus.len() {
+            if end < aus.len() && !(idr(aus[end]) && end - start >= 60) {
+                continue;
+            }
+            let samples: Vec<Sample<'_>> = (start..end).map(|n| Sample { annexb: aus[n], pts_ns: at(n), keyframe: idr(aus[n]) }).collect();
+            std::fs::write(video_dir.join(format!("seg-{seq:06}.m4s")), mux.segment(&samples, seq).unwrap().media).unwrap();
+            index.push_str(&format!("{}\n", json!({"seq": seq, "t_ns": at(start)})));
+            (seq, start) = (seq + 1, end);
+        }
+        std::fs::write(video_dir.join("index.jsonl"), index).unwrap();
+        store
+            .update("bench", &id, |m| {
+                let mut v: Video = serde_json::from_value(json!({"state": "segments", "codec": "h264"})).unwrap();
+                (v.width, v.height) = (w, h);
+                m.video = Some(v);
+                m.span.t1_ns = at(aus.len());
+                m.state = RecState::Complete;
+            })
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn the_counter_survives_a_round_trip() {
+        for n in [0, 7, 255, 256, 1234] {
+            assert_eq!(counter_of(&counter_frame(40, 20, n).rgba), n);
+        }
+    }
+}

@@ -82,9 +82,10 @@ rustix = { version = "1", default-features = false, features = ["event", "fs", "
 interprocess = { version = "2", default-features = false }
 widestring = { version = "1", default-features = false, features = ["std"] }
 # The Win32 calls `sim-winpipe` and `emu-whpx` make (the only unsafe on Windows): token and pipe
-# identity, the client open's security level, a pipe's access list; the Windows Hypervisor
+# identity, the client open's security level, a pipe's access list, Job Objects for a child's
+# whole tree (with ToolHelp to resume a child created suspended); the Windows Hypervisor
 # Platform (`Win32_System_Hypervisor`). Raw bindings, no runtime.
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Hypervisor", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Hypervisor", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
 # SIGINT/SIGTERM for `simee serve` and `simee mcp` (sim-api's `shutdown`, #388): its iterator's
 # handler only writes to a self-pipe; a thread of the server's own does the shutdown.
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
@@ -126,6 +127,14 @@ vmm-sys-util = { version = "0.15", default-features = false }
 # safe crate lacks (a runtime bitrate change).
 openh264 = { version = "0.9", default-features = false, features = ["source"] }
 openh264-sys2 = { version = "0.9", default-features = false }
+# Pure-Rust decoders for `video:` files on Linux (sim-camera's `hevc`, `vp9` and `av1` features;
+# docs/camera.md "Video files (Linux)"), opt-in like `openh264`. No C and no build script:
+# rust_h265 (HEVC Main and Main 10), rusty_vp9 (profiles 0-3), and re_rav1d, Rerun's fork of the
+# rav1d port of dav1d with a safe Rust API (upstream rav1d has only the C one), its assembly left
+# out so no `nasm` is needed.
+rust_h265 = { version = "0.4", default-features = false }
+rusty_vp9 = { version = "0.3", default-features = false }
+re_rav1d = { version = "0.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
 # WebRTC for the WHIP publisher (sim-rtc): sans-IO, no async runtime (webrtc-rs needs tokio). No
 # crypto backend here: sim-rtc picks CryptoKit on Apple targets and opts into RustCrypto on Linux
 # (whose certificate generation builds aws-lc's C, which would break cross-target clippy).
@@ -151,11 +160,15 @@ objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
 # Objective-C blocks, for the simulator service's completion handlers (sim-coresim only).
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+# Tests only (sim-core's dev-dependencies): a global allocator that counts the allocations of the
+# current thread, so a test proves a per-frame path allocates nothing (#1440) without `unsafe` of
+# ours, and parallel tests don't count each other's. Linking it installs it, so never a dependency.
+allocation-counter = { version = "0.8", default-features = false }
 
 # unsafe is forbidden everywhere except the FFI crates, which set their own lints: sim-coresim
 # (Objective-C), emu-hvf (Hypervisor.framework, guest RAM), emu-kvm (Linux KVM), emu-whpx (the Windows
 # Hypervisor Platform), emu-gfxstream (the renderer),
-# sim-winpipe (Windows named-pipe identity and access lists),
+# sim-winpipe (Windows named-pipe identity and access lists, Ctrl+Break, Job Objects),
 # sim-encode (one OpenH264 call, `deny` and allowed on that function), emu-sparse (one
 # `fcntl(F_PUNCHHOLE)` call on macOS, the same way), sim-hostclock (one `clock_gettime(CLOCK_UPTIME_RAW)`
 # call on macOS, the same way) and
@@ -163,6 +176,11 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
+# `simee_no_apple_sdk`: the macOS cross-lint from a host with no Apple SDK (`scripts/check.sh`,
+# `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
+# dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
+# shim); nothing shipped sets it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"

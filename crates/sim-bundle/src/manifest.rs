@@ -52,7 +52,49 @@ pub struct Manifest {
     /// what `disks` and `files` don't say. Empty for a bundle of disk images.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tree: Vec<Entry>,
+    /// The links the device was in where it was exported (docs/design/device-links.md, "Snapshots,
+    /// export and import"): informational, so an import can say what it was paired with. Nothing
+    /// links on import. An addition format 1 readers ignore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<LinkHint>,
 }
+
+/// One link of the exported device, as a hint to link the import again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkHint {
+    /// `watch-phone`, `car-phone`, `headset-phone` or `network`.
+    pub kind: String,
+    /// The exported device's role in it.
+    pub role: String,
+    /// What carried it on the exporting host (`coresim-pair`, `adb-forward`, `net-forward`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanism: Option<String>,
+    /// The other members, as they were.
+    pub peers: Vec<PeerHint>,
+}
+
+/// A device the exported one was linked to: what it was, not where it is (it may not exist on the
+/// receiving host).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerHint {
+    /// `ios` or `android`.
+    pub platform: String,
+    /// Its name on the exporting host.
+    pub name: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form_factor: Option<String>,
+    /// Its system image package (`system-images;android-36;google_apis;arm64-v8a`) or simulator
+    /// runtime identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+}
+
+/// The most link hints a manifest carries.
+pub const MAX_LINK_HINTS: usize = 64;
+
+/// The most bytes in one of a link hint's strings.
+pub const MAX_HINT_BYTES: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
@@ -334,6 +376,7 @@ impl Manifest {
         if !self.chunk_size.is_power_of_two() || !(4096..=64 << 20).contains(&self.chunk_size) {
             return bad(format!("chunk_size {} is not a power of two from 4 KiB to 64 MiB", self.chunk_size));
         }
+        self.validate_links()?;
         let mut seen = BTreeSet::new();
         let mut folded = BTreeMap::new();
         for path in self.disks.iter().map(|d| &d.path).chain(self.files.iter().map(|f| &f.path)) {
@@ -394,6 +437,29 @@ impl Manifest {
     /// of the bundle and no other entry is; a symlink has a target and no mode, and nothing lies
     /// under one in any spelling that folds alike (extracting through a link would write outside
     /// the destination, and on such a volume `data/l/x` goes through a link `data/L`).
+    /// The link hints are what an import hands back to its caller as they are: at most
+    /// [`MAX_LINK_HINTS`], each with a peer, and every string short and free of control
+    /// characters.
+    fn validate_links(&self) -> Result<()> {
+        let bad = |s: String| Err(Error::Manifest(s));
+        if self.links.len() > MAX_LINK_HINTS {
+            return bad(format!("{} link hints, more than {MAX_LINK_HINTS}", self.links.len()));
+        }
+        for (i, l) in self.links.iter().enumerate() {
+            if l.peers.is_empty() {
+                return bad(format!("link hint {} names no peer", i + 1));
+            }
+            let peers =
+                l.peers.iter().flat_map(|p| [Some(&p.platform), Some(&p.name), Some(&p.role), p.form_factor.as_ref(), p.runtime.as_ref()]);
+            for text in [Some(&l.kind), Some(&l.role), l.mechanism.as_ref()].into_iter().chain(peers).flatten() {
+                if text.len() > MAX_HINT_BYTES || text.chars().any(|c| c.is_control() || ignorable(c)) {
+                    return bad(format!("link hint {}: a field is longer than {MAX_HINT_BYTES} bytes or holds control characters", i + 1));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn validate_tree(&self, stored: &BTreeSet<&str>) -> Result<()> {
         let bad = |s: String| Err(Error::Manifest(s));
         let mut paths = BTreeSet::new();

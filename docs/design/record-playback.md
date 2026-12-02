@@ -501,9 +501,19 @@ and the answer cached per path until the file's modification time or size change
 experimental: the transcode passes `-strict experimental` with it (`Report::audio_args`) and the inventory item notes it. `tooling_inventory`'s `kind:
 "ffmpeg"` item reports found or missing, the path, the version and those encoders.
 
+**Options, not just encoders** (#1617). An ffmpeg can have both encoders and still not know an
+option the transcode sets: ffmpeg 4.4 (Ubuntu 22.04's) has no `-fps_mode`, added in 5.1, and
+answers it with "Option not found". So the probe also reads `-hide_banner -h full` and keeps which
+frame-time option the build has, `-fps_mode`, else the older `-vsync` (the same `vfr` setting,
+which the transcode then passes), and checks that `libvpx-vp9` lists every option the transcode
+sets (`-crf -deadline -cpu-used -row-mt -tune-content -auto-alt-ref`) and `libopus` its `-vbr
+-application`. It reads the options rather than the version, since a git build's version (`N-…`)
+says nothing. A build missing one is refused up front like one missing an encoder: its version,
+the options, and the install hint, with the recording kept as H.264.
+
 **Optional.** Nothing in recording needs ffmpeg: segments are H.264 and play as they are
 (`video.state: "segments"`, `transcode_off`). Only the transcode and save steps need it, and when it
-is missing or lacks an encoder they say so with the host's install command (`brew install ffmpeg`,
+is missing or lacks an encoder or option they say so with the host's install command (`brew install ffmpeg`,
 `apt install ffmpeg`, `winget install ffmpeg`) and leave the recording as playable H.264, a correct if
 larger recording.
 
@@ -514,7 +524,7 @@ and simee doesn't check its license (owner decision, 2026-11-30: no LGPL enforce
 
 | Preset | Command shape | Use |
 | --- | --- | --- |
-| `size` (default) | `-c:v libvpx-vp9 -b:v 0 -crf 36 -pass 1/2 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr`; audio `-c:a libopus -b:a 48k -vbr on -application audio` | what the owner asked: the smallest file that scrubs. Two-pass constant-quality, screen-content tuning (a device screen is mostly flat), a 2 s keyframe so the WebM's Cues give a seek within 2 s of decode |
+| `size` (default) | `-c:v libvpx-vp9 -b:v 0 -crf 36 -pass 1/2 -deadline good -cpu-used 2 -row-mt 1 -tune-content screen -g 60 -auto-alt-ref 0 -fps_mode vfr` (`-vsync vfr` before ffmpeg 5.1); audio `-c:a libopus -b:a 48k -vbr on -application audio` | what the owner asked: the smallest file that scrubs. Two-pass constant-quality, screen-content tuning (a device screen is mostly flat), a 2 s keyframe so the WebM's Cues give a seek within 2 s of decode |
 | `fast` | single pass, `-cpu-used 5 -crf 38` | a farm that cannot spare the CPU; larger file |
 
 `-crf` and the keyframe interval are the first things the size benchmark tunes; the values above
@@ -666,6 +676,16 @@ canvas into **playback mode**:
 - **Transport**: play/pause (space), speed 0.25×–4×, step frame (←/→), step event (⇧←/⇧→, the
   previous/next row of the focused track), jump to marker (M / ⇧M), loop a range. All driven by the
   shared cursor below.
+- **Built so far** (#1054's first slice, `desktop/src/player.rs` over `sim_core::playback`): the
+  session per open recording, the transport (the keys above, plus `[` / `]` for the speed ladder
+  0.25, 0.5, 1, 1.5, 2, 4×, I / O for the range's start and end, L to loop it (the whole recording when
+  none is selected), Home / End, Esc back to the live device) and a scrubber; the frame index read
+  from the segments or the WebM; the decoder thread with the GOP cache; the stage switching to
+  playback. Until the timeline (#1066) says which lane has the focus, ⇧←/⇧→ step through the events
+  track's input, device and app rows as one list. The thread's source is still the one-shot
+  `recording_frame` per frame asked for (its own cache holds the last GOP it decoded); the
+  persistent VideoToolbox/OpenH264 decoder and ffmpeg pipe, the surface handoff, and the bezel and
+  rotation from recorded events are the issue's next slice.
 - **Timeline**: one lane per track under the screen, in this order: video filmstrip (hover shows
   `recording_frame`; a 1 fps strip is generated on demand and cached in memory, not stored);
   input (taps as dots, swipes as ranges); device events; app lifecycle and crashes; network (flows
@@ -673,6 +693,11 @@ canvas into **playback mode**:
   `cpu.pct`, `mem.footprint` as sparklines); attachments (ranges; double-click opens the file with
   `perf_record_open`); markers. Dragging selects a range; click or drag on any lane moves the
   cursor; the wheel zooms.
+  **Built** (#1066, `desktop/src/timeline.rs` over `sim_core::timeline::lanes`): under the
+  transport, the session holding it beside its cursor. A drag on a lane selects a range and a drag
+  on the ruler moves the cursor (a click anywhere moves it); the wheel zooms about the pointer and
+  pans sideways. The filmstrip is a placeholder band until the player makes thumbnails. The lanes
+  are drawn per pixel column, so their cost is the width's, not the row count's.
 
 ### One shared cursor
 

@@ -207,13 +207,15 @@ jobs:
       #   (g++ is on the runner) and `scripts/check.sh` lints the Linux target from macOS with no
       #   C++ cross toolchain. nasm gives it the x86_64 assembly (2.4x faster; the build warns
       #   without it).
+      # - `hevc`, `vp9`, `av1`: `simee-camera`'s pure-Rust HEVC, VP9 and AV1 `video:` decoders
+      #   (#682), forwarded like `openh264`. Off by default (binary size, and HEVC's patents).
       # - `tls`: the MCP server's HTTPS transport (`simee-mcp`, #481). On by default (#714).
       # - `inspect`: HTTPS inspection (`simee-netshape`, `simee-api`, #182). On by default
       #   (#714); both build aws-lc's C, which the `--no-default-features` cross-clippy skips.
       # ffmpeg (VP9 and Opus included) is what `simee-api`'s WebM tests decode with; SIMEE_REQUIRE_FFMPEG
       # makes them fail rather than print SKIP when it is missing.
       - run: sudo apt-get install -y --no-install-recommends nasm ffmpeg || (sudo apt-get update && sudo apt-get install -y --no-install-recommends nasm ffmpeg)
-      - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee-emu/openh264 --profile ci -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov,cargo-nextest
@@ -221,7 +223,7 @@ jobs:
       # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
       # (.config/nextest.toml's `compute` group).
-      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264 --cargo-profile ci --hide-progress-bar --test-threads 8
+      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
       # The crates again with `simee` out of the selection, so `tls` and `inspect` are off: the
       # tests of a build without them (`--no-default-features`, what the cross-clippy checks).
       - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
@@ -239,6 +241,7 @@ jobs:
       - run: scripts/test-coverage-prune.sh
       - run: scripts/test-release-changelog.sh
       - run: scripts/test-check-new-crates.sh
+      - run: scripts/test-ios-safe-areas.sh
       - run: scripts/coverage-prune.sh target/llvm-cov-target
       - run: |
           {

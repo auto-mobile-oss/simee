@@ -523,6 +523,7 @@ pub fn export(svc: &dyn Service, udid: &str, to: &Path, opts: &Options) -> Resul
         disks: Vec::new(),
         files: Vec::new(),
         tree: walked.tree,
+        links: Vec::new(),
     };
     let contents = Contents { disks: walked.disks, files: Vec::new() };
     let (manifest, summary) = crate::export(header, &contents, to, opts)?;

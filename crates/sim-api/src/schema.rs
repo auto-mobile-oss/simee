@@ -489,6 +489,9 @@ fn unit(method: &str, name: &str) -> Option<&'static str> {
     if IN_PIXELS.contains(&method) && matches!(name, "x" | "y" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y") {
         return Some("device pixels, not points");
     }
+    if matches!(method, "scene_locate" | "scene_tap") && matches!(name, "x" | "y") {
+        return Some("pixels of the scene's slot (scene_render's picture), from its top-left");
+    }
     Some(match name {
         _ if name.ends_with("_ms") => "milliseconds",
         _ if name.ends_with("_s") => "seconds",

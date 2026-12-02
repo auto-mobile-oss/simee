@@ -24,13 +24,14 @@
 //! resources, resources-memory, admission,
 //! admission-many, popped, list-booted, list-search, list-many, list-many-light, list-sort, toolbar-crowded, toolbar-empty, light,
 //! light-panes-hidden, new-device, new-device-android, network, network-light, network-android,
-//! network-inspected, network-replay, network-replay-confirm, network-mocks,
+//! network-inspected, network-replay, network-replay-confirm, network-mocks, network-paused, network-paused-light,
 //! android-light, `pane-<pane>` for each sidebar pane (and its -light, -android and -android-light),
 //! sidebar-narrow, sidebar-narrow-menu, sidebar-wide,
 //! title-menu, title-menu-light, title-menu-open-in, title-rename, title-rename-light,
 //! title-rename-error, api-unserved, row-menu, row-menu-light, confirm-delete, confirm-delete-light, tools-customize,
 //! tools-pinned, palette, palette-light, palette-android, tool-confirm, hud, hud-android, hud-3d, overlays,
-//! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light); a release
+//! overlays-android, `record-<idle|recording|ring|saving>-<ios|android|watch|tv>` and its -light,
+//! playback, playback-foldable, playback-watch and their -light); a release
 //! build needs `--features tooling` for it.
 //!
 //! The sidebar's Tools pane: its sections collapse, move and hide, tools pin to its
@@ -48,12 +49,14 @@
 mod admission;
 mod android;
 mod bezel;
+mod breakpoints;
 mod camera_tool;
 mod controls;
 mod data;
 mod debug;
 mod device;
 mod device_menu;
+mod disk_use;
 mod hud;
 mod icons;
 #[cfg(target_os = "macos")]
@@ -73,6 +76,7 @@ mod palette;
 mod panes;
 mod perf_pane;
 mod placement;
+mod player;
 mod popout;
 mod record;
 mod recordings;
@@ -95,6 +99,7 @@ mod stylus;
 mod surface;
 mod tabs;
 mod thumbs;
+mod timeline;
 mod tooling_pane;
 mod tools;
 mod view;
@@ -178,9 +183,11 @@ pub enum Action {
     Overlay(overlays::Command),
     /// A Tooling pane change the confirmation sheet said yes to ([`tooling_pane`], #868).
     Tooling(tooling_pane::Op),
-    /// A recording opened in the Recordings pane (a double-click or Open, [`recordings`], #1065).
-    /// The player (#1031) handles it; until then opening only selects the row.
+    /// A recording opened in the Recordings pane (a double-click or Open, [`recordings`], #1065)
+    /// or the palette: its row is selected and it plays on the stage ([`player`], #1054).
     OpenRecording(String),
+    /// The player's transport, and leaving playback ([`player::Op`]).
+    Playback(player::Op),
 }
 
 /// Device input, in device pixels.
@@ -276,6 +283,8 @@ pub struct State {
     pub hud: hud::Hud,
     /// The record button and the ring indicator ([`record`], #1053).
     pub rec: record::Rec,
+    /// The open recordings, and the one playing on the stage ([`player`], #1054).
+    pub player: player::Player,
     pub hud_scene: Option<sim_core::frames::Rollup>,
     /// The dev overlays over the screen ([`overlays`], #190).
     pub overlays: overlays::Overlays,
@@ -835,6 +844,7 @@ fn init() -> State {
         android_backend: None,
         hud: hud::Hud::default(),
         rec: record::Rec::default(),
+        player: player::Player::default(),
         hud_scene: None,
         overlays: overlays::Overlays::default(),
         scanner: None,
@@ -1636,6 +1646,37 @@ fn network_mocks_scene(s: &mut State) {
     let _ = st.mocks.take_list_request();
 }
 
+/// `network-paused`: two exchanges held by breakpoints (#709), a request and a response, with
+/// the form open on the response: its status changed and a body typed.
+fn network_paused_scene(s: &mut State) {
+    network_inspected_scene(s);
+    let st = &mut s.debug.requests;
+    st.paused.listed(&serde_json::json!({
+        "paused": [
+            {"id": "p1", "breakpoint": "pay", "stage": "request", "method": "POST", "host": "api.example.com", "path": "/v1/pay",
+             "request_headers": [["content-type", "application/json"], ["authorization", "[redacted]"], ["content-length", "58"]],
+             "held_ms": 6000, "timeout_ms": 30000, "remaining_ms": 24000},
+            {"id": "p2", "breakpoint": "me", "stage": "response", "method": "GET", "host": "api.example.com", "path": "/v1/me",
+             "request_headers": [["accept", "application/json"]], "status": 200,
+             "response_headers": [["content-type", "application/json"], ["cache-control", "no-store"], ["content-length", "112"]],
+             "held_ms": 1500, "timeout_ms": 30000, "remaining_ms": 28500},
+        ],
+        "breakpoints": [{"id": "pay", "match": {"method": "POST", "path": "/v1/pay"}}, {"id": "me", "on": "response"}],
+        "inspecting": true,
+    }));
+    st.paused.edit("p2");
+    if let Some(e) = st.paused.editor.as_mut() {
+        e.status = rune::TextEdit::new("401");
+        e.body = rune::TextEdit::new(r#"{"error":"session expired"}"#);
+    }
+}
+
+/// `network-paused-light`: `network-paused` in the light theme.
+fn network_paused_light_scene(s: &mut State) {
+    network_paused_scene(s);
+    s.dark = false;
+}
+
 /// `android-light`: the Android phone's panel, its tools, in the light theme.
 fn android_light_scene(s: &mut State) {
     android_scene(s);
@@ -1691,6 +1732,7 @@ fn setup(s: &mut State, waker: Waker) {
     if let Some(w) = s.waker.clone() {
         s.debug.start(w.clone());
         s.rec.start(w.clone());
+        s.player.connect(w.clone());
         s.resources.connect(w.clone());
         s.tooling.connect(w.clone());
         s.perf.connect(w.clone());
@@ -1832,6 +1874,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= device_menu::poll(s, tx);
     changed |= link_control::poll(s);
     changed |= thumbs::poll(s);
+    changed |= timeline::poll(s);
     changed |= view::close_stale_menu(s);
     // Before this poll's scan lands: what Return boots is what the list showed.
     list::keep_highlight(s);
@@ -1879,6 +1922,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             record::apply_main(s, op);
             continue;
         }
+        if let Action::Playback(op) = action {
+            player::apply(s, op);
+            continue;
+        }
         // Headless scenes and tests load nothing, but the pane on screen still says what's shown.
         if s.offline
             && let Action::Debug(debug::DebugAction::Showing(pane)) = action
@@ -1899,6 +1946,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             // (a scene has none, so nothing is called).
             match action {
                 Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
+                // Plays only where a test gave the player a source (a scene has none).
+                Action::OpenRecording(id) if s.player.can_open() => player::open(s, &id),
                 Action::Select(udid) => {
                     split_view::before_select(s, &udid);
                     s.selected = Some(udid);
@@ -2024,7 +2073,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             Action::Recenter => vision_nav::recenter(s),
             Action::ToggleView3d | Action::ToggleCarPlay | Action::Link(_) | Action::View3d(_) | Action::PopOut(_) | Action::PopIn(_) => {}
             Action::Tooling(op) => s.tooling.perform(op),
-            Action::OpenRecording(id) => s.debug.recordings.select(&id),
+            Action::OpenRecording(id) => player::open(s, &id),
             // The recordings are the host's: no device is needed to change them.
             Action::Debug(debug::DebugAction::Recordings(op)) => s.debug.recordings_do(op),
             // The camera permission and the catalog are the host's too (the Camera sources page).
@@ -2049,7 +2098,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
                     }
                 }
             }
-            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) => {}
+            Action::Pane(_) | Action::TogglePane(_) | Action::Overlay(_) | Action::Record(_) | Action::Playback(_) => {}
         }
     }
     // After the actions, so a device just selected is the latest focused in this very poll.
@@ -2247,6 +2296,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     changed |= perf_pane::poll(s, t, tx);
     changed |= hud::poll_main(s, t, tx);
     changed |= record::poll_main(s, t, tx);
+    changed |= player::poll(s, t, tx);
     changed |= panes::poll(s, t, tx);
     changed |= popout::poll(s, t, tx);
     changed |= split_view::poll(s, t, tx);
@@ -2365,6 +2415,8 @@ fn on_key(s: &mut State, k: &rune::KeyEvent, tx: &mut Tx) -> bool {
         || panes::on_key(s, k, tx)
         || sidebar::on_key(s, k, tx)
         || popout::on_key(s, k, tx)
+        // The transport's keys while a recording plays (#1054), before the list's type-to-find.
+        || player::on_key(s, k, tx)
         || list::on_key(s, k, tx)
         || palette::on_key(s, k, tx)
     {
@@ -2789,6 +2841,11 @@ static SCENES: &[Scene] = &[
     ("panel-empty", panes::panel_empty_scene),
     ("resources", resources::scene),
     ("perf-breach", perf_pane::breach_scene),
+    ("timeline", timeline::scene),
+    ("timeline-light", |s| {
+        timeline::scene(s);
+        s.dark = false;
+    }),
     ("perf-pass", perf_pane::pass_scene),
     ("resources-memory", resources::memory_scene),
     ("popped", popout::scene),
@@ -2815,6 +2872,8 @@ static SCENES: &[Scene] = &[
     ("network-replay", network_replay_scene),
     ("network-replay-confirm", network_replay_confirm_scene),
     ("network-mocks", network_mocks_scene),
+    ("network-paused", network_paused_scene),
+    ("network-paused-light", network_paused_light_scene),
     ("android-light", android_light_scene),
     ("tools-customize", tools::customize_scene),
     ("tools-pinned", tools::pinned_scene),
@@ -2829,6 +2888,8 @@ static SCENES: &[Scene] = &[
     ("camera-sources-blocked", camera_tool::page_blocked_scene),
     ("tooling-running", tooling_pane::running_scene),
     ("tooling-confirm", tooling_pane::confirm_scene),
+    ("tooling-disk-items", disk_use::items_scene),
+    ("tooling-disk-confirm", disk_use::confirm_scene),
     ("recordings-delete", recordings::delete_scene),
     ("recordings-rename", recordings::rename_scene),
     ("pane-recordings-empty", recordings::empty_scene),
@@ -2883,6 +2944,7 @@ fn main() {
             [
                 SCENES,
                 record::SCENES,
+                player::SCENES,
                 &sidebar::SCENES[..],
                 &layouts::SCENES[..],
                 &tabs::SCENES[..],

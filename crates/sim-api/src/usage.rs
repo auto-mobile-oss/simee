@@ -10,7 +10,21 @@ use crate::methods::Session;
 
 /// Every running device's usage, costliest first, with simee's own and the host's totals.
 pub fn devices_usage(s: &mut Session) -> Result<Value, String> {
-    labeled(s, &sim_host::global().usage())
+    let mut v = labeled(s, &sim_host::global().usage())?;
+    if v["devices"].as_array().is_some_and(|rows| !rows.is_empty()) {
+        put_link_ids(&mut v, &crate::links::device_links_of(s, None));
+    }
+    Ok(v)
+}
+
+/// `links` on each row of a `devices_usage` answer that names its platform: the ids of the links
+/// its device is in, so a farm can sum a linked group's cost.
+pub(crate) fn put_link_ids(v: &mut Value, by: &sim_core::link::DeviceLinks) {
+    for row in v.get_mut("devices").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(links) = crate::links::links_of(by, &row["platform"], &row["id"]) {
+            row["links"] = links.iter().map(|l| json!(l.id)).collect();
+        }
+    }
 }
 
 /// `report` as `devices_usage` returns it: each row labeled from its backend's listing.
@@ -96,6 +110,37 @@ pub(crate) fn rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn put_link_ids_gives_each_row_its_devices_link_ids() {
+        use sim_core::link::{DeviceLinks, LinkState, LinkView, RecordMember};
+        let m = |device: &str, role: &str| RecordMember { platform: "android".into(), device: device.into(), role: role.into() };
+        let view = |id: &str, members| LinkView {
+            id: id.into(),
+            kind: "watch-phone".into(),
+            mechanism: String::new(),
+            state: LinkState::Active,
+            members,
+        };
+        let by: DeviceLinks = sim_core::link::by_device(&[
+            view("lnk-00000001", vec![m("pixel", "phone"), m("wear", "watch")]),
+            view("lnk-00000002", vec![m("pixel", "phone"), m("wear2", "watch")]),
+        ]);
+        let mut v = json!({"devices": [
+            {"id": "Pixel", "platform": "android"},
+            {"id": "wear", "platform": "android"},
+            {"id": "U", "platform": "ios"},
+            {"id": "stray"},
+        ]});
+        put_link_ids(&mut v, &by);
+        assert_eq!(v["devices"][0]["links"], json!(["lnk-00000001", "lnk-00000002"]), "ids in any case");
+        assert_eq!(v["devices"][1]["links"], json!(["lnk-00000001"]));
+        assert_eq!(v["devices"][2]["links"], json!([]), "in no link");
+        assert!(v["devices"][3].get("links").is_none(), "a row with no platform is left as it was");
+        let mut none = json!({"available": false});
+        put_link_ids(&mut none, &by);
+        assert_eq!(none, json!({"available": false}));
+    }
     use sim_core::device::DeviceState;
     use sim_core::form_factor::FormFactor;
     use sim_core::platform::Platform;

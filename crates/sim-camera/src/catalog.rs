@@ -79,9 +79,52 @@ const VIDEO_SUPPORTED: bool = cfg!(any(target_os = "macos", all(target_os = "lin
 
 #[cfg(target_os = "macos")]
 const VIDEO_DESCRIPTION: &str = "a movie file's first video track, looped at its own frame rate (anything AVFoundation decodes)";
+/// The codecs past H.264 a Linux build decodes (its `hevc`, `vp9` and `av1` features), as the
+/// catalog lists them.
+#[cfg(all(target_os = "linux", feature = "openh264", feature = "hevc"))]
+macro_rules! hevc_listed {
+    () => {
+        "HEVC, "
+    };
+}
+#[cfg(all(target_os = "linux", feature = "openh264", not(feature = "hevc")))]
+macro_rules! hevc_listed {
+    () => {
+        ""
+    };
+}
+#[cfg(all(target_os = "linux", feature = "openh264", feature = "vp9"))]
+macro_rules! vp9_listed {
+    () => {
+        "VP9, "
+    };
+}
+#[cfg(all(target_os = "linux", feature = "openh264", not(feature = "vp9")))]
+macro_rules! vp9_listed {
+    () => {
+        ""
+    };
+}
+#[cfg(all(target_os = "linux", feature = "openh264", feature = "av1"))]
+macro_rules! av1_listed {
+    () => {
+        "AV1, "
+    };
+}
+#[cfg(all(target_os = "linux", feature = "openh264", not(feature = "av1")))]
+macro_rules! av1_listed {
+    () => {
+        ""
+    };
+}
 #[cfg(all(target_os = "linux", feature = "openh264"))]
-const VIDEO_DESCRIPTION: &str =
-    "a movie file's first video track, looped at its own frame rate (H.264, Motion JPEG and uncompressed RGB in MP4, M4V and MOV)";
+const VIDEO_DESCRIPTION: &str = concat!(
+    "a movie file's first video track, looped at its own frame rate (H.264, ",
+    hevc_listed!(),
+    vp9_listed!(),
+    av1_listed!(),
+    "Motion JPEG and uncompressed RGB in MP4, M4V and MOV, fragmented or not)"
+);
 #[cfg(all(target_os = "linux", not(feature = "openh264")))]
 const VIDEO_DESCRIPTION: &str = "a movie file's first video track, looped at its own frame rate; this build has no H.264 decoder (rebuild with the openh264 feature) and plays only Motion JPEG and uncompressed RGB movies";
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -241,6 +284,15 @@ pub(crate) mod tests {
         // Without the decoder the catalog says what to build, and what still plays.
         let without = cfg!(all(target_os = "linux", not(feature = "openh264")));
         assert_eq!(video.description.contains("openh264"), without, "{}", video.description);
+        // With it, the codecs past H.264 this build decodes are listed.
+        let with = cfg!(all(target_os = "linux", feature = "openh264"));
+        for (codec, built) in [
+            ("HEVC", cfg!(all(target_os = "linux", feature = "hevc"))),
+            ("VP9", cfg!(all(target_os = "linux", feature = "vp9"))),
+            ("AV1", cfg!(all(target_os = "linux", feature = "av1"))),
+        ] {
+            assert_eq!(with && video.description.contains(codec), with && built, "{}", video.description);
+        }
         for other in SYNTHETIC.iter().filter(|k| k.prefix != "video") {
             assert!(other.supported, "{}", other.prefix);
         }

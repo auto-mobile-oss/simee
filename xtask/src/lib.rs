@@ -78,6 +78,8 @@ pub struct Tools {
     pub targets: Vec<String>,
     /// `cargo xwin` (which cross-checks the Windows target without Visual Studio).
     pub xwin: bool,
+    /// clang, which assembles psm (Rune's stacker) for the desktop's macOS cross-lint from Linux.
+    pub clang: bool,
 }
 
 /// The linters `scripts/lint.sh` knows, in the order `scripts/check.sh` runs them.
@@ -116,6 +118,7 @@ impl Tools {
             nextest: works("cargo", &["nextest", "--version"]),
             targets,
             xwin: works("cargo", &["xwin", "--version"]),
+            clang: works("clang", &["--version"]),
         }
     }
 }
@@ -176,7 +179,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 17] = [
+pub const SHARED_LABELS: [&str; 18] = [
     "xcode-env test",
     "mac pool test",
     "desktop-app test",
@@ -184,6 +187,7 @@ pub const SHARED_LABELS: [&str; 17] = [
     "environment bench test",
     "release-changelog test",
     "check-new-crates test",
+    "ios-safe-areas test",
     "golden-cache test",
     "fmt",
     "fmt (desktop)",
@@ -200,6 +204,17 @@ pub const SHARED_LABELS: [&str; 17] = [
 const WINDOWS_TARGET: &str = "x86_64-pc-windows-msvc";
 /// What a cross-clippy prints when it runs without simee's default features (#714).
 const CROSS_NOTE: &str = "without simee's default features (inspection, TLS): no cross C compiler for aws-lc";
+
+/// What a desktop check off macOS says about the tests only a Mac runs (#1557).
+const MAC_ONLY_TESTS_NOTE: &str = "its macOS-only tests (the window's own drag) did not run here: CI's emu-desktop runs them";
+/// The macOS cross-lint from Linux, which has no Apple SDK (#1523): `--cfg simee_no_apple_sdk` swaps
+/// out the two dependencies whose build scripts need one (blake3's NEON C for its Rust code, str0m's
+/// CryptoKit shim for no DTLS backend). Nothing shipped sets it.
+const NO_APPLE_SDK: &str = "target.aarch64-apple-darwin.rustflags=[\"--cfg\", \"simee_no_apple_sdk\"]";
+/// What a macOS cross-lint from Linux prints about [`NO_APPLE_SDK`].
+const NO_APPLE_SDK_NOTE: &str = "with --cfg simee_no_apple_sdk: blake3 without its C, sim-rtc without CryptoKit";
+/// The C compiler for the desktop's macOS cross-lint: clang assembles psm's `.s` with no SDK.
+const APPLE_CC: &str = "env.CC_aarch64_apple_darwin=\"clang\"";
 
 /// `cargo`'s own way to say `RUSTDOCFLAGS="-D warnings"`, which needs no environment on any host.
 const DENY_DOC_WARNINGS: &str = "build.rustdocflags=[\"-D\", \"warnings\"]";
@@ -224,6 +239,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(skip("environment bench test", "bash not installed"));
         steps.push(skip("release-changelog test", "bash not installed"));
         steps.push(skip("check-new-crates test", "bash not installed"));
+        steps.push(skip("ios-safe-areas test", "bash not installed"));
         steps.push(skip("golden-cache test", "bash not installed"));
     } else {
         steps.push(step("xcode-env test", "bash", &["scripts/test-xcode-env.sh"]));
@@ -242,6 +258,7 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("environment bench test", "bash", &["scripts/bench/test-environment.sh"]));
         steps.push(step("release-changelog test", "bash", &["scripts/test-release-changelog.sh"]));
         steps.push(step("check-new-crates test", "bash", &["scripts/test-check-new-crates.sh"]));
+        steps.push(step("ios-safe-areas test", "bash", &["scripts/test-ios-safe-areas.sh"]));
         steps.push(step("golden-cache test", "bash", &["scripts/ci/test-golden-complete.sh"]));
     }
     if mode == Mode::Changed && docs_only(changed) {
@@ -276,6 +293,10 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
                 // are checked without simee's default features, and say so.
                 steps.push(note(&label, CROSS_NOTE));
                 let mut args = vec!["clippy", "--target", target, "--no-default-features"];
+                if host.os == "linux" {
+                    steps.push(note(&label, NO_APPLE_SDK_NOTE));
+                    args.extend(["--config", NO_APPLE_SDK]);
+                }
                 args.extend(["--all-targets", "--quiet", "--", "-D", "warnings"]);
                 steps.push(step(&label, "cargo", &args));
             } else {
@@ -346,18 +367,46 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(skip(label, "the desktop app doesn't build on Windows yet (#250)"));
         }
     } else if mode != Mode::Quick && (mode == Mode::All || touches_desktop(changed)) {
-        for (label, args) in [
-            ("desktop clippy", ["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"].as_slice()),
-            ("desktop rustdoc", ["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--quiet"].as_slice()),
-            ("desktop tests", ["test", "--quiet"].as_slice()),
-        ] {
-            steps.push(Planned::Run(Step {
+        let desktop = |label: &str, args: &[&str]| {
+            Planned::Run(Step {
                 label: label.into(),
                 program: "cargo".into(),
                 args: args.iter().map(|a| (*a).into()).collect(),
                 dir: Some("desktop"),
                 stream: false,
-            }));
+            })
+        };
+        steps.push(desktop("desktop clippy", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+        // Its macOS-only code type-checked from Linux (#1557); its tests still run only on a Mac.
+        if host.os == "linux" {
+            let mac = "aarch64-apple-darwin";
+            let label = format!("desktop clippy ({mac})");
+            if !have.targets.iter().any(|t| t == mac) {
+                steps.push(skip(&label, &format!("rustup target add {mac}")));
+            } else if !have.clang {
+                steps.push(skip(&label, "install clang (it assembles psm for the target)"));
+            } else {
+                let args = [
+                    "clippy",
+                    "--target",
+                    mac,
+                    "--config",
+                    NO_APPLE_SDK,
+                    "--config",
+                    APPLE_CC,
+                    "--all-targets",
+                    "--quiet",
+                    "--",
+                    "-D",
+                    "warnings",
+                ];
+                steps.push(desktop(&label, &args));
+            }
+        }
+        steps.push(desktop("desktop rustdoc", &["--config", DENY_DOC_WARNINGS, "doc", "--no-deps", "--quiet"]));
+        steps.push(desktop("desktop tests", &["test", "--quiet"]));
+        if host.os != "macos" {
+            steps.push(note("desktop tests", MAC_ONLY_TESTS_NOTE));
         }
     }
     steps
@@ -379,10 +428,10 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
     let total = Instant::now();
     for planned in steps {
         match planned {
-            Planned::Skip { label, why } => println!("check: {label:<34}skipped: {why}"),
-            Planned::Note { label, text } => println!("check: {label:<34}note: {text}"),
+            Planned::Skip { label, why } => println!("check: {label:<40}skipped: {why}"),
+            Planned::Note { label, text } => println!("check: {label:<40}note: {text}"),
             Planned::Run(step) => {
-                print!("check: {:<34}", step.label);
+                print!("check: {:<40}", step.label);
                 let start = Instant::now();
                 let dir = step.dir.map_or_else(|| root.to_path_buf(), |d| root.join(d));
                 let mut command = Command::new(&step.program);
@@ -392,13 +441,13 @@ fn execute(root: &Path, steps: &[Planned]) -> Result<(), Failure> {
                     let status = command.status();
                     let secs = start.elapsed().as_secs();
                     match status {
-                        Ok(s) if s.success() => println!("check: {:<34}ok  ({secs}s)", step.label),
+                        Ok(s) if s.success() => println!("check: {:<40}ok  ({secs}s)", step.label),
                         Ok(_) => {
-                            println!("check: {:<34}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
+                            println!("check: {:<40}FAILED ({secs}s)\n\n  rerun: {}", step.label, rerun(step));
                             return Err(Failure::Check);
                         }
                         Err(e) => {
-                            println!("check: {:<34}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
+                            println!("check: {:<40}FAILED ({secs}s)\n\n{}: {e}\n\n  rerun: {}", step.label, step.program, rerun(step));
                             return Err(Failure::Check);
                         }
                     }
@@ -490,6 +539,7 @@ mod tests {
             nextest: true,
             targets: vec!["aarch64-apple-darwin".into(), WINDOWS_TARGET.into()],
             xwin: true,
+            clang: true,
         }
     }
 
@@ -527,6 +577,7 @@ mod tests {
                 "environment bench test",
                 "release-changelog test",
                 "check-new-crates test",
+                "ios-safe-areas test",
                 "golden-cache test",
                 "build",
             ]
@@ -540,7 +591,7 @@ mod tests {
 
     #[test]
     fn windows_runs_fmt_clippy_and_tests_without_bash() {
-        let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false };
+        let have = Tools { linters: vec![], bash: false, python: true, nextest: false, targets: vec![], xwin: false, clang: false };
         let steps = plan(Mode::Changed, &windows(), &have, &files(&["crates/sim-core/src/lib.rs"]));
         let run: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
         assert_eq!(run, ["fmt", "fmt (desktop)", "clippy", "macOS test list", "tests"]);
@@ -625,7 +676,48 @@ mod tests {
             cross_args(&on_linux, "clippy (aarch64-apple-darwin)").is_some_and(|a| a.iter().any(|a| a == "--no-default-features")),
             "Linux has no Apple SDK for aws-lc's C either"
         );
-        assert!(notes(&on_linux) >= 1);
+        assert!(notes(&on_linux) >= 2, "aws-lc, and the Apple SDK");
+        // With no Apple SDK on Linux, the cfg that drops blake3's C and str0m's CryptoKit (#1523);
+        // the Linux target from macOS needs no such thing.
+        let has_cfg = |a: &Vec<String>| a.windows(2).any(|w| w[0] == "--config" && w[1] == NO_APPLE_SDK);
+        assert!(cross_args(&on_linux, "clippy (aarch64-apple-darwin)").is_some_and(|a| has_cfg(&a)));
+        assert!(cross_args(&steps, "clippy (x86_64-unknown-linux-gnu)").is_some_and(|a| !has_cfg(&a)));
+        assert!(NO_APPLE_SDK.contains("simee_no_apple_sdk"), "the cfg the manifests name");
+    }
+
+    /// #1557: from Linux the desktop's macOS code is type-checked too (clang assembles psm), and
+    /// the check says which of its tests only a Mac runs; macOS runs them, so says nothing.
+    #[test]
+    fn the_desktops_macos_code_is_linted_from_linux() {
+        let mac_lint = "desktop clippy (aarch64-apple-darwin)";
+        let desktop = |host: &Host, have: &Tools| plan(Mode::Changed, host, have, &files(&["desktop/src/panes.rs"]));
+        let steps = desktop(&linux(), &all_tools());
+        let args = steps.iter().find_map(|s| match s {
+            Planned::Run(s) if s.label == mac_lint => Some((s.args.clone(), s.dir)),
+            _ => None,
+        });
+        let (args, dir) = args.expect("the desktop's macOS clippy");
+        assert_eq!(dir, Some("desktop"));
+        for pair in [["--target", "aarch64-apple-darwin"], ["--config", NO_APPLE_SDK], ["--config", APPLE_CC]] {
+            assert!(args.windows(2).any(|w| w == pair), "{pair:?} in {args:?}");
+        }
+        let order = labels(&steps);
+        let at = |l: &str| order.iter().position(|x| *x == l).unwrap_or_else(|| panic!("{l}"));
+        assert!(at("desktop clippy") < at(mac_lint) && at(mac_lint) < at("desktop tests"), "{order:?}");
+        assert!(
+            steps.iter().any(|s| matches!(s, Planned::Note { label, text } if label == "desktop tests" && text.contains("emu-desktop")))
+        );
+        let skipped = |have: &Tools| {
+            desktop(&linux(), have).into_iter().find_map(|s| match s {
+                Planned::Skip { label, why } if label == mac_lint => Some(why),
+                _ => None,
+            })
+        };
+        assert_eq!(skipped(&Tools { clang: false, ..all_tools() }).as_deref(), Some("install clang (it assembles psm for the target)"));
+        assert_eq!(skipped(&Tools { targets: vec![], ..all_tools() }).as_deref(), Some("rustup target add aarch64-apple-darwin"));
+        let mac = desktop(&Host { os: "macos".into() }, &all_tools());
+        assert!(!labels(&mac).contains(&mac_lint), "a Mac builds it natively");
+        assert!(!mac.iter().any(|s| matches!(s, Planned::Note { label, .. } if label == "desktop tests")), "and runs every test");
     }
 
     #[test]
