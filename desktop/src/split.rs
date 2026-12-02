@@ -252,6 +252,110 @@ pub fn zone_rect([x, y, w, h]: [f32; 4], zone: Zone) -> [f32; 4] {
     }
 }
 
+/// What a pane's title bar has room for (#1545). The name always truncates; the rest goes into the
+/// pane menu (which has every one of them) as the pane narrows, in [`TitleFit::DROP`]'s order, so
+/// nothing runs past the pane's edge or over the name. Close goes last but one, since the menu has
+/// it too, and the menu's button last of all: only a title narrower than that button
+/// ([`TITLE_BUTTON_MIN`]) has no button, and its title still focuses it and ⌘⌥W closes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TitleFit {
+    /// The device's platform (`iPadOS`).
+    pub badge: bool,
+    /// The environment a 3D pane is lit by.
+    pub env: bool,
+    pub view3d: bool,
+    pub split_right: bool,
+    pub split_down: bool,
+    /// The pane menu's button.
+    pub menu: bool,
+    pub close: bool,
+    /// Tight padding and no room kept for the name: the step before the menu's button goes.
+    pub tight: bool,
+}
+
+/// A title bar's padding at its left and right, and between its items...
+pub const TITLE_PAD: (f32, f32) = (10.0, 4.0);
+pub const TITLE_GAP: f32 = 4.0;
+/// ...and a tight one's.
+pub const TITLE_PAD_TIGHT: (f32, f32) = (6.0, 2.0);
+pub const TITLE_GAP_TIGHT: f32 = 0.0;
+/// A title button: a 13 pt icon in 5 pt of padding each side.
+pub const TITLE_BUTTON_W: f32 = 23.0;
+/// The narrowest title a button is drawn in (the menu's, the last to go): one in tight padding.
+pub const TITLE_BUTTON_MIN: f32 = TITLE_PAD_TIGHT.0 + TITLE_BUTTON_W + TITLE_PAD_TIGHT.1;
+/// The name's share of a narrow title: below this the buttons go first, then the name truncates.
+pub const TITLE_NAME_MIN: f32 = 48.0;
+/// Points per character of the platform badge (12 pt mono) and of the environment's label (12 pt
+/// label, in 6 pt of padding each side): estimates on the generous side, since the badge and
+/// label also truncate when an estimate falls short.
+const BADGE_CHAR_W: f32 = 7.5;
+const ENV_CHAR_W: f32 = 7.0;
+const ENV_PAD: f32 = 12.0;
+
+impl TitleFit {
+    /// Everything: a pane not laid out yet, or one with the room.
+    pub const ALL: TitleFit =
+        TitleFit { badge: true, env: true, view3d: true, split_right: true, split_down: true, menu: true, close: true, tight: false };
+
+    /// The name alone, tightly: the narrowest title.
+    pub const BARE: TitleFit =
+        TitleFit { badge: false, env: false, view3d: false, split_right: false, split_down: false, menu: false, close: false, tight: true };
+
+    /// The order a narrowing title gives items up in: the longest and least needed first; the
+    /// actions before the platform, which says what the truncated name may not; then the room
+    /// around the name, Close (the menu has it), and last the menu's button, the way to everything.
+    pub const DROP: [fn(&mut TitleFit); 8] = [
+        |f| f.env = false,
+        |f| f.split_down = false,
+        |f| f.split_right = false,
+        |f| f.view3d = false,
+        |f| f.badge = false,
+        |f| f.tight = true,
+        |f| f.close = false,
+        |f| f.menu = false,
+    ];
+
+    /// Whether anything went into the pane menu.
+    pub fn collapsed(&self) -> bool {
+        *self != TitleFit::ALL
+    }
+
+    /// The padding at the title's left and right, and between its items.
+    pub fn padding(&self) -> ((f32, f32), f32) {
+        if self.tight { (TITLE_PAD_TIGHT, TITLE_GAP_TIGHT) } else { (TITLE_PAD, TITLE_GAP) }
+    }
+
+    /// The title's width with these items, the name at its minimum: `badge` and `env` are their
+    /// labels' lengths in characters, if the pane has them.
+    fn width(&self, badge: Option<usize>, env: Option<usize>) -> f32 {
+        let ((left, right), gap) = self.padding();
+        let item = |w: f32| w + gap;
+        let mut w = left + right + if self.tight { 0.0 } else { TITLE_NAME_MIN };
+        w += badge.filter(|_| self.badge).map_or(0.0, |n| item(n as f32 * BADGE_CHAR_W));
+        w += env.filter(|_| self.env).map_or(0.0, |n| item(n as f32 * ENV_CHAR_W + ENV_PAD));
+        let buttons = [self.view3d, self.split_right, self.split_down, self.menu, self.close];
+        w += buttons.iter().filter(|on| **on).count() as f32 * item(TITLE_BUTTON_W);
+        w
+    }
+}
+
+/// What a title `width` points wide shows (`None`: not laid out yet, so everything); `badge` and
+/// `env` are the lengths of its platform's and environment's labels, if it has them.
+pub fn title_fit(width: Option<f32>, badge: Option<usize>, env: Option<usize>) -> TitleFit {
+    let mut fit = TitleFit::ALL;
+    let Some(width) = width else { return fit };
+    if width < TITLE_BUTTON_MIN {
+        return TitleFit::BARE;
+    }
+    for drop in TitleFit::DROP {
+        if fit.width(badge, env) <= width {
+            break;
+        }
+        drop(&mut fit);
+    }
+    fit
+}
+
 impl Node {
     fn panes<'a>(&'a self, out: &mut Vec<&'a Pane>) {
         match self {
@@ -1033,5 +1137,57 @@ mod tests {
         let mut other = Tree::new(Some("Z".into()));
         let at = other.drop_pane(1, Zone::Edge(Edge::Right), pane).unwrap();
         assert_eq!(other.pane(at).unwrap().camera, Some(pose(2.0)));
+    }
+
+    #[test]
+    fn a_title_shows_everything_before_its_layout_and_with_the_room() {
+        assert_eq!(title_fit(None, Some(6), Some(9)), TitleFit::ALL);
+        assert_eq!(title_fit(Some(600.0), Some(6), Some(9)), TitleFit::ALL);
+        // An empty pane has no badge or environment: they take no room.
+        assert!(!title_fit(Some(200.0), None, None).collapsed());
+    }
+
+    #[test]
+    fn a_narrowing_title_gives_up_the_environment_then_the_splits_then_3d_then_the_platform() {
+        let at = |w| title_fit(Some(w), Some(6), Some(9));
+        let full = TitleFit::ALL.width(Some(6), Some(9));
+        assert_eq!(at(full), TitleFit::ALL);
+        assert_eq!(at(full - 1.0), TitleFit { env: false, ..TitleFit::ALL });
+        let no_env = TitleFit { env: false, ..TitleFit::ALL };
+        assert_eq!(at(no_env.width(Some(6), Some(9)) - 1.0), TitleFit { split_down: false, ..no_env });
+        // 240 pt: a third of the 960 pt stage's half (#1545's second and third panes).
+        let third = at(240.0);
+        assert!(!third.env && !third.split_down && third.split_right && third.view3d && third.badge, "{third:?}");
+        let narrow = at(170.0);
+        assert!(!narrow.split_right && !narrow.view3d && narrow.badge, "{narrow:?}");
+        let tiny = at(120.0);
+        assert_eq!(tiny, TitleFit { menu: true, close: true, tight: false, ..TitleFit::BARE });
+        // Narrower than the menu's button and Close with room for a name: tight padding...
+        assert_eq!(at(60.0), TitleFit { menu: true, close: true, ..TitleFit::BARE });
+        // ...narrower than both buttons, the menu's alone (it has Close)...
+        assert_eq!(at(40.0), TitleFit { menu: true, ..TitleFit::BARE });
+        assert_eq!(at(TITLE_BUTTON_MIN), TitleFit { menu: true, ..TitleFit::BARE });
+        // ...and narrower than that, the name alone.
+        assert_eq!(at(TITLE_BUTTON_MIN - 1.0), TitleFit::BARE);
+    }
+
+    #[test]
+    fn a_title_never_needs_more_than_its_width() {
+        let mut last = TitleFit::ALL;
+        for w in (0..=700).rev().map(|w| w as f32) {
+            for (badge, env) in [(Some(6), Some(9)), (Some(12), None), (None, None), (Some(4), Some(30))] {
+                let fit = title_fit(Some(w), badge, env);
+                assert!(fit.width(badge, env) <= w.max(TitleFit::BARE.width(badge, env)), "{w} pt: {fit:?}");
+                assert_eq!(fit.menu, w >= TITLE_BUTTON_MIN, "{w} pt: the menu's button from {TITLE_BUTTON_MIN} pt");
+                assert!(!fit.close || fit.menu, "{w} pt: Close only beside the menu's button");
+            }
+            // Narrower never shows more.
+            let fit = title_fit(Some(w), Some(6), Some(9));
+            let shown = |f: TitleFit| [f.badge, f.env, f.view3d, f.split_right, f.split_down, f.menu, f.close, !f.tight];
+            for (now, before) in shown(fit).into_iter().zip(shown(last)) {
+                assert!(!now || before, "{w} pt shows what a wider title didn't: {fit:?}");
+            }
+            last = fit;
+        }
     }
 }

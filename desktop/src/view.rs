@@ -664,8 +664,12 @@ pub fn selection(t: Theme, dark: bool) -> Selection {
 
 /// The device's sub-platform (`iPadOS`, `watchOS`, `Wear OS`), else its platform.
 pub fn platform_badge(d: &DeviceInfo, t: Theme) -> El {
-    let name = d.sub_platform.map_or_else(|| d.platform.label(), |s| s.label());
-    text(name).font(type_::MONO_CAPTION).color(t.text_secondary)
+    text(platform_name(d)).font(type_::MONO_CAPTION).color(t.text_secondary)
+}
+
+/// A device's platform as its badge says it: the sub-platform (`iPadOS`) when it has one.
+pub fn platform_name(d: &DeviceInfo) -> &'static str {
+    d.sub_platform.map_or_else(|| d.platform.label(), |s| s.label())
 }
 
 pub use sim_core::runtime_label::runtime_label;
