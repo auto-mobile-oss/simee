@@ -274,16 +274,21 @@ fn saves_while_the_ring_is_written_are_each_consistent() {
     let rig = Rig::new();
     rig.arm(5);
     rig.wait_segments(1);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut saved = 0;
-    while Instant::now() < deadline {
+    // A fixed number of saves, each after the ring has taken units since the one before: the
+    // count doesn't depend on how fast the host saves, and every save meets a ring being written.
+    let units = || rig.call("record_ring", json!({"device": "pixel"})).unwrap()["video"]["units"].as_u64().unwrap();
+    const SAVES: u64 = 10;
+    for _ in 0..SAVES {
+        let before = units();
         let s = rig.call("record_save", json!({"device": "pixel"})).unwrap();
         check_saved(&rig, &s);
-        saved += 1;
-        std::thread::sleep(Duration::from_millis(150));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while units() <= before {
+            assert!(Instant::now() < deadline, "the ring took no unit after unit {before}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
-    assert!(saved >= 10);
-    assert_eq!(rig.call("record_ring", json!({"device": "pixel"})).unwrap()["saves"], saved);
+    assert_eq!(rig.call("record_ring", json!({"device": "pixel"})).unwrap()["saves"], SAVES);
 }
 
 #[test]
