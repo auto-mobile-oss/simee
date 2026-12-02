@@ -190,6 +190,51 @@ Reading it: on iOS 27 the guest rejects 800×480, and at 720×480 CarPlayApp cra
 is in; with both the dashboard renders. On iOS 26.5 the attach works at 800×480 without the shim
 since #831's `enableCarPlay:` call. The screenshots and logs: `bench/results/carplay-<date>/`.
 
+## dtuhidd input switch (Xcode 27)
+
+Xcode 27's CoreSimulator (1174.21 in Xcode 27.2) puts `dtuhidd`, a UniversalHID daemon, and its
+own `SimulatorHID` into every runtime it boots. `SimulatorHID`, inside the device's `backboardd`,
+watches the Darwin notification `com.apple.coredevice.dtuhidd.active`. When its state turns
+non-zero (Device Hub sets it), it disconnects the legacy services that Simulator.app's Indigo HID
+messages reach, and those are the messages simee sends. Before #1177 simee didn't notice: `tap`
+and `type` reported success and nothing happened.
+
+Measured on iOS 27.2 (24B8117), iPhone 17 Pro, 2026-12-01. The flag was set the way Device Hub
+does it (`notifyutil -s com.apple.coredevice.dtuhidd.active 1` and `-p` in the device):
+
+| Case | Result |
+| --- | --- |
+| Flag set, then `tap` on an icon (×3), `type` | Dropped. Every call reported success. backboardd logged "Disconnecting service" for `ExternalKeyboardService` and the main screen's `ScreenTouchService`, then "Connecting dtuhidd-suppressed service due to IndigoHID event" on the first touch and key, but no touch arrived |
+| Flag set, then `button home` | Arrives (`MainScreenButtonsService` isn't disconnected, or comes back on its first press) |
+| Flag cleared and posted, nothing else | Touches still dropped |
+| `launchctl kickstart -k system/com.apple.backboardd` | Touches arrive again. SpringBoard restarts with backboardd: a tap 6 s after the restart was lost, one at 9 s arrived, and SpringBoard posted `com.apple.springboard.finishedstartup` at 7 s |
+| Flag set after a backboardd restart | Only the keyboard service was disconnected and taps still arrived. Which services the switch takes depends on the device's history, so simee refuses every input but buttons while the flag is set |
+
+What simee does now (`sim_core::dtuhidd`):
+
+- Before each input call it reads the flag through `-[SimDevice darwinNotificationGetState:name:error:]`,
+  at most once every 2 s per device. While the flag is set, `tap`, `swipe`, `touch`, `type`, `key`,
+  `stylus`, `pointer` and the other HID input fail with an error that names `dtuhidd`, says what
+  sets it and how to repair it. `button` is still sent. A CoreSimulator without that selector reads
+  as clear.
+- `repair_input` (`simee repair-input <device>`) clears and posts the flag, starts waiting for
+  SpringBoard's `finishedstartup`, restarts `backboardd`, waits for the notification and then
+  3 s more (a tap 1 s after the notification was still lost). That takes about 10 s and sends the
+  app in front to the background. It returns the flag before and after. `repair: true` on an input
+  call repairs first and then sends the input.
+- `info` reports `input`: `{dtuhidd_active, path: legacy|dtuhidd|unknown, note?}` for a booted
+  device.
+
+Live run (lane-owned iPhone 17 Pro, iOS 27.2, a fresh boot with the flag set): `button home`
+arrived, `tap` failed with the dtuhidd error, `repair-input` printed "input path: dtuhidd before,
+legacy after (9780 ms)", and the next tap opened Settings. `tap {repair: true}` with the flag set
+also opened Settings.
+
+Not measured: the same on iOS 26.5 under Xcode 27's CoreSimulator (the runtimes don't ship
+`SimulatorHID`, so the overlay and its switch apply there too), watchOS and tvOS input, and running
+with Device Hub open. Device Hub may set the flag again after a repair, and simee then refuses
+input again.
+
 ## iPhone Duo
 
 The iPhone Duo (`iPhone19,4`) is iOS's foldable: simee lists it as `form_factor: foldable`,

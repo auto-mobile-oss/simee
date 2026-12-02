@@ -72,6 +72,7 @@ pub fn about(pane: PaneId) -> &'static str {
         PaneId::Memory => "The memory tools",
         PaneId::Camera => "Each camera's linked source, with previews: link a webcam, a virtual camera or a pattern",
         PaneId::Tooling => "The Android SDK: what it takes, updates to stage and apply, and a cleanup plan",
+        PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
     }
 }
 

@@ -139,6 +139,15 @@ impl Store {
         std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Removes the device's file (a deleted device keeps no environment).
+    pub fn remove(&self, device: &str) -> Result<(), String> {
+        let path = self.file(device)?;
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+            _ => Ok(()),
+        }
+    }
+
     /// When the device's file last changed, for a cheap poll.
     pub fn modified(&self, device: &str) -> Option<std::time::SystemTime> {
         std::fs::metadata(self.file(device).ok()?).and_then(|m| m.modified()).ok()
