@@ -779,9 +779,63 @@ and playing that file back through the image's own player:
 The cache is on for every image but google-xr, as on stock: without it the software decoder
 crashes on each image whose playback was exercised. google-xr images keep it off (the one
 departure from stock here), because with it on the abort above takes SystemUI down, which is
-worse than the decoder crash it avoids. The abort is RenderEngine on Vulkan failing to import
-the decoder's YV12 buffers, the same family as the glasses' BGRA abort above; the cache goes on
-for google-xr (`sim_core::image_features::NO_YUV_CACHE_TAG`) once emu's RenderEngine imports YV12.
+worse than the decoder crash it avoids. The abort is RenderEngine (Skia GL on the guest's ANGLE
+over its Vulkan) failing to import the decoder's YV12 buffers, the same family as the glasses'
+BGRA abort above; the cache goes on for google-xr (`sim_core::image_features::NO_YUV_CACHE_TAG`)
+once that import works (the decode check below shows it).
+
+### Video decode check (#1542)
+
+`scripts/android-decode-check.sh <serial> [out-dir]` checks decoded video on a booted device with
+no app installed and no network: it makes a 320x240 H.264 clip of SMPTE color bars with ffmpeg,
+plays it with the image's own decoder (MediaCodec, from `scripts/android-decode-check/DecodeCheck.java`
+compiled with javac and d8 and run by `app_process`) into a SurfaceControl layer of its own above
+everything at the display's top-left corner, and while it plays captures the screen from the host
+(`simee screenshot`, or the stock console's `screenrecord screenshot`) and from the guest
+(`screencap`). It reads the seven bars back from each (`picture`, `green`, `black` or `wrong`)
+and lists the `Fatal signal` / `Abort message` lines logcat recorded meanwhile. Photos, the only
+video viewer on the google_apis images, needs onboarding and never started decoding in the boot
+smoke above; this path doesn't depend on any app.
+
+Results, 2026-12-02, release emu, renderer 37.3.10, one fresh AVD per image (`lane1542-*`):
+
+| Image | Renderer config | Host frame | Guest `screencap` | Aborts |
+|---|---|---|---|---|
+| android-30 google_apis, emu (YUV cache on, the default) | GL + Vulkan composition | green (0,136,0) | picture | none |
+| android-30 google_apis, stock 37.2.13 | GL composition (`useVulkanComposition: false`) | picture | picture | none |
+| android-30 google_apis, emu, `EMU_RENDERER_FEATURES=HostComposition:disabled` | GL + Vulkan composition | black (no host frame) | picture | none |
+| android-33 google_apis, emu | GL + Vulkan composition | green (0,136,0) | picture | none |
+| android-34 google-xr, emu, `EMU_RENDERER_FEATURES=YuvCache:enabled` | Vulkan only | none (SurfaceFlinger died) | black | SurfaceFlinger's RenderEngine: "Failed to create a valid texture ... [384,240] ... format:842094169" |
+| android-34 google-xr, emu, `YuvCache:enabled,VulkanUseDedicatedAhbMemoryType:enabled` (stock's value) | Vulkan only | black | black | the same abort |
+| android-35 google_apis, emu (ANGLE guest) | Vulkan only | white (SurfaceFlinger restarting) | white | the same abort, twice (SurfaceFlinger restarts and aborts again) |
+| android-36 google_apis, emu (ANGLE guest, `skiavk` HWUI) | Vulkan only | picture | picture | none |
+
+What this shows:
+
+- **Green host frames are host composition, not the decoder.** The guest's own composition of the
+  same layer (`screencap`, RenderEngine drawing the YV12 buffer through the guest's GLES) shows the
+  bars, so the decoded frames and the YUV upload reach the renderer's GL texture. The host frame is
+  the renderer's Vulkan compositor (`useVulkanComposition: true`, from the `VULKAN_NATIVE_SWAPCHAIN`
+  flag emu passes), which reads each color buffer's Vulkan image; for a YUV color buffer that image
+  holds zeros, which convert to (0,136,0). Stock runs API 30 with GL composition
+  (`VulkanNativeSwapchain = 0`, `useVulkanComposition: false`) and its host frame shows the bars.
+  It affects every image whose renderer keeps GL under Vulkan composition (API 29 to 33 here),
+  not only API 30. emu's GL composition (`EMU_GL_COMPOSITION=1`) doesn't boot API 30: the first
+  `rcCompose` waits forever in `FrameBuffer::Impl::compose` on a post worker that never runs
+  (`sample` shows no post thread), and SurfaceFlinger stops behind it. Turning host composition
+  off leaves no host frame at all.
+- **google-xr 34's abort is in the guest's import of a YV12 buffer.** Its RenderEngine is
+  `skiaglthreaded` on ANGLE over the guest's Vulkan (not Skia on Vulkan), and it aborts the first
+  time the decoder's buffer reaches it, with the cache on; offering stock's
+  `VulkanUseDedicatedAhbMemoryType` doesn't change it. The remaining guest-visible difference from
+  stock on this image is the transport: stock gives it `gltransport=pipe` (no virtio-gpu,
+  `VirtioGpuNext = 0`, `opengles.version=131072`), emu `virtio-gpu-asg` (`196609`). The cache
+  stays off for google-xr.
+- **API 35 phones abort the same way, by default.** They run on ANGLE under emu (stock runs them
+  on the GLES encoder), and their RenderEngine aborts on the first decoded YV12 buffer, so any
+  video playback restarts SurfaceFlinger there. API 36's guest driver imports the same buffer and
+  shows the bars on both captures, so the failing import belongs to the older images' guest
+  graphics stack on ANGLE, not to the renderer alone.
 
 ## Automotive
 
