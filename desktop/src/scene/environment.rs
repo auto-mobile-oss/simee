@@ -191,16 +191,26 @@ fn frame_begin_at(now: Instant) -> Instant {
     now
 }
 
+/// What a metered frame was, for the governor and the frame log.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metering {
+    /// Some scene on the frame is lit (the window's own 3D view or any split pane: `gpu::metered`),
+    /// so the governor is fed the frame's cost, whether or not the window's own device is lit
+    /// (#1460). False for the frame log's unlit baseline (#1384), which feeds nothing.
+    pub govern: bool,
+    /// The window's own environment's quality and whether it is pinned ([`drawn`]), when it has one.
+    pub drawn: Option<(Quality, bool)>,
+}
+
 /// The frame's CPU time: encoding the scene, apart from what the GPU then spends. It and the
-/// interval go to the governor as one sample ([`render_sample`]). `drawn` is the quality the
-/// frame drew at ([`drawn`]); with none (no environment, metered only for the frame log) the
-/// governor has nothing to govern and isn't fed.
-pub fn frame_end(began: Instant, drawn: Option<(Quality, bool)>) {
-    frame_end_at(began, Instant::now(), drawn);
+/// interval go to the governor as one sample ([`render_sample`]) when the frame
+/// [`Metering::govern`]s.
+pub fn frame_end(began: Instant, metering: Metering) {
+    frame_end_at(began, Instant::now(), metering);
 }
 
 /// [`frame_end`] at `now`, on the caller's clock like [`frame_begin_at`].
-fn frame_end_at(began: Instant, now: Instant, drawn: Option<(Quality, bool)>) {
+fn frame_end_at(began: Instant, now: Instant, metering: Metering) {
     let cpu = now.saturating_duration_since(began).as_secs_f32() * 1000.0;
     let (row, step) = meter(|m| {
         m.cpu.push(cpu);
@@ -212,8 +222,10 @@ fn frame_end_at(began: Instant, now: Instant, drawn: Option<(Quality, bool)>) {
         let interval = m.interval.take();
         let mut render = None;
         let mut step = None;
-        if let (Some(interval), Some(_)) = (interval, drawn) {
-            let before = m.governor.quality();
+        let before = m.governor.quality();
+        // A frame lit only by a split pane draws at the governor's quality: the log says so.
+        let drawn = metering.drawn.or(metering.govern.then_some((before, false)));
+        if let (Some(interval), true) = (interval, metering.govern) {
             let sample = render_sample(Some(interval), cpu, m.gpu_latest);
             render = Some(sample);
             if let Some(to) = m.governor.push(sample) {
@@ -996,6 +1008,39 @@ mod tests {
         panic!("the meter was reset during every attempt");
     }
 
+    /// #1460 with #1384: a frame whose only lit scene is a split pane beside an unlit stage still
+    /// feeds the governor its cost (and the log calls it the governor's quality); the frame log's
+    /// unlit baseline feeds nothing.
+    #[test]
+    fn a_frame_lit_only_by_a_side_pane_feeds_the_governor_and_the_baseline_does_not() {
+        let _turn = serial();
+        let run = |metering: Metering| {
+            for _ in 0..50 {
+                reset_meter();
+                let epoch = super::epoch();
+                let mut clock = Clock::new();
+                let _ = frame_begin_at(clock.0);
+                for _ in 0..200 {
+                    let began = frame_begin_at(clock.advance(13));
+                    gpu_sample(30.0, super::epoch());
+                    frame_end_at(began, clock.advance(3), metering);
+                }
+                let fed = meter(|m| m.governor.quality());
+                // A reset from another module's window test (it bumps the epoch, as a step does,
+                // but leaves the governor at high) is told apart by the governor still at high.
+                if super::epoch() != epoch && fed == Quality::High {
+                    continue;
+                }
+                return fed;
+            }
+            panic!("the meter was reset during every attempt");
+        };
+        assert!(run(Metering { govern: true, drawn: None }) < Quality::High, "the lit pane's 30 ms steps the governor down");
+        assert_eq!(run(Metering { govern: false, drawn: None }), Quality::High, "the baseline governs nothing");
+        let row = Row { interval_ms: None, cpu_ms: 1.0, gpu_ms: None, render_ms: None, drawn: Some((Quality::Medium, false)) };
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&row.json(0)).expect("json")["quality"], "medium");
+    }
+
     #[test]
     fn the_uniform_is_what_the_shader_reads() {
         let r = resolved(Settings { name: "daylight".into(), time_of_day: Some(12.0), ..Settings::default() });
@@ -1039,7 +1084,7 @@ mod tests {
     }
 
     /// A frame drawn at the governor's quality (the quality named isn't what it governs on).
-    const AUTO: Option<(Quality, bool)> = Some((Quality::High, false));
+    const AUTO: Metering = Metering { govern: true, drawn: Some((Quality::High, false)) };
 
     /// The meter, the governor and the `Live` poll are process-wide: tests that touch them take turns.
     static SERIAL: Mutex<()> = Mutex::new(());

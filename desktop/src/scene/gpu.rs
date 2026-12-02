@@ -541,10 +541,10 @@ impl Compositor<State> for Scene {
             .collect();
         // With the frame log on (#1384), the window's 3D view is metered with no environment too:
         // the baseline. A pop-out's never is, so its frames don't mix into the window's.
-        let metered = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()))
-            || (super::environment::logging() && job.is_some());
-        let drawn = super::environment::drawn(&f.rt.state);
-        self.render_jobs(f, job, panes, env, metered, drawn);
+        let lit = metered(true, job.is_some() && env.is_some(), panes.iter().map(|(.., e)| e.is_some()));
+        let metering = super::environment::Metering { govern: lit, drawn: super::environment::drawn(&f.rt.state) };
+        let metered = lit || (super::environment::logging() && job.is_some());
+        self.render_jobs(f, job, panes, env, metered, metering);
     }
 
     fn draws_own(&self) -> bool {
@@ -571,7 +571,7 @@ impl Compositor<crate::popout::Window> for Scene {
             })
             .collect();
         let metered = metered(false, false, panes.iter().map(|(.., e)| e.is_some()));
-        self.render_jobs(f, None, panes, None, metered, None);
+        self.render_jobs(f, None, panes, None, metered, super::environment::Metering { govern: false, drawn: None });
     }
 
     fn draws_own(&self) -> bool {
@@ -609,7 +609,7 @@ impl Scene {
         panes: Vec<Lit>,
         env: Option<super::environment::Draw>,
         metered: bool,
-        drawn: Option<(sim_core::environment::Quality, bool)>,
+        metering: super::environment::Metering,
     ) {
         // A pane that left 3D lets go of its targets.
         self.panes.retain(|(mark, _)| panes.iter().any(|(m, ..)| m == mark));
@@ -662,7 +662,7 @@ impl Scene {
         });
         self.drew = gpu.ready || side.iter().any(|(_, g)| g.ready);
         if let Some(began) = began {
-            super::environment::frame_end(began, drawn);
+            super::environment::frame_end(began, metering);
         }
     }
 }
