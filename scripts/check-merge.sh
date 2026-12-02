@@ -33,7 +33,7 @@ step() {
   shift
   local start out
   start=$(date +%s)
-  printf 'check: %-34s' "$name"
+  printf 'check: %-40s' "$name"
   if out=$("$@" 2>&1); then
     printf 'ok  (%ss)\n' $(($(date +%s) - start))
   else
@@ -52,18 +52,18 @@ done
 $quick && exit 0
 
 if ! git fetch --quiet origin main 2>/dev/null; then
-  printf 'check: %-34sskipped: git fetch origin main failed (offline?)\n' "merge with main"
+  printf 'check: %-40sskipped: git fetch origin main failed (offline?)\n' "merge with main"
   exit 0
 fi
 if git merge-base --is-ancestor origin/main HEAD; then
-  printf 'check: %-34sok  (branch already contains origin/main)\n' "merge with main"
+  printf 'check: %-40sok  (branch already contains origin/main)\n' "merge with main"
   exit 0
 fi
 
 base=$(git merge-base HEAD origin/main)
 changed=$(git diff --name-only "$base"...HEAD)
 if ! command grep -qvE '\.md$|^docs/|\.png$' <<<"$changed"; then
-  printf 'check: %-34sskipped: only docs changed\n' "merge with main"
+  printf 'check: %-40sskipped: only docs changed\n' "merge with main"
   exit 0
 fi
 

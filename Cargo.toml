@@ -171,6 +171,11 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"
+# `simee_no_apple_sdk`: the macOS cross-lint from a host with no Apple SDK (`scripts/check.sh`,
+# `cargo xtask check`, docs/development.md "Linting macOS code from Linux"). It swaps out the two
+# dependencies that build Apple-SDK code in their build scripts (blake3's NEON C, str0m's CryptoKit
+# shim); nothing shipped sets it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(simee_no_apple_sdk)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
