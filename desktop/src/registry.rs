@@ -95,6 +95,7 @@ pub fn about(pane: PaneId) -> &'static str {
              Xcode: simulator runtimes, SDK mismatches and a simulator cleanup plan"
         }
         PaneId::Recordings => "Every recording on this host: open, keep, rename and delete",
+        PaneId::Performance => "The device's recorded frame rate, jank and CPU, with its budget's breaches marked and a pass/fail line",
     }
 }
 
